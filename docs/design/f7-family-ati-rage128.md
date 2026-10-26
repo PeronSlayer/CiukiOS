@@ -1,5 +1,9 @@
 # ATI Rage 128 family 3D backend (f7-23)
 
+Current disposition: **software-only under D-F4**. Review round 1 at the end
+supersedes the earlier DMA alternative and firmware availability questions.
+The bus-master ring helper is host research only and excluded from the kernel.
+
 Design recorded after `date -Is`: 2026-10-26T17:04:49+01:00.
 This is a host implementation, not hardware qualification. Publication of a
 hardware capability requires a successful qualification on this boot, for this
@@ -209,3 +213,135 @@ overlap, wrap padding and 100000 independent packet mutations/truncations are
 covered. The earlier 20000 state-stream and 20000 request mutations remain.
 No H1 replay, application hardware capabilities or silicon qualification are
 claimed from these helper tests.
+
+## Review round 1 — Lead amendment 1
+
+Recorded after `date -Is`: 2026-10-26T21:31:18+01:00. This section supersedes
+the transport alternatives and firmware decisions above. D-F4 prohibits the
+bus-master route. The earlier ring helper is moved to
+`tests/host/rage3d_ring.{c,h}` and removed from the kernel source list; it is not a production
+transport. No DMA, AGP or GART setup is added.
+
+### Primary-source transport finding and decision
+
+The newly supplied local sources resolve access problems, but do **not**
+establish the requested PIO transport:
+
+* [Linux v2.6.12 CCE](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/r128_cce.c)
+  (`L2/r128_cce.c:386-399`) explicitly rejects every mode except four
+  bus-master configurations. Its PIO cases at :401-419 only choose FIFO
+  capacities **after** that rejection. Start (:231-246), flush (:195-205),
+  idle (:210-224), and reset (:249-268) operate on the initialized ring;
+  they do not specify even/odd PIO writes, pairing/padding, or PIO completion.
+* [X.Org r128 6.12.1](https://www.x.org/releases/individual/driver/xf86-video-r128-6.12.1.tar.xz)
+  (`X/r128_driver.c:1271-1277`) exposes CCEPIOMode, but its default
+  (`X/r128_dri.h:44`) is 64PIO/64VCBM/64INDBM: vertex and indirect
+  fetches still bus-master. The mode is handed to DRM
+  (`X/r128_dri.c:632-666`); the rejection above applies.
+* `X/r128_exa_render.c:712-742` does establish GEN_PRIM inline vertex
+  framing. However, OUT_RING writes a CPU mapped indirect buffer
+  (`X/r128.h:669-706`), submitted by DRM_R128_INDIRECT
+  (`X/r128_accel.c:1612-1640`). It never writes the PIO FIFO data registers.
+  `X/r128_reg.h:1092-1093` defines those registers but provides no protocol.
+* [Linux v6.1 CCE](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/r128/r128_cce.c)
+  (:383-395) retains the bus-master restriction. Mesa uses that DRM service.
+
+Apply D-F4's explicit fallback: keep the family NOT_IMPLEMENTED and the
+backend unqualified, with zero hardware features in native and copied-wire
+capability snapshots. Firmware availability and a fake engine must not promote
+the descriptor. No boot probe, upload, clear, copy or restore is issued without
+a source-backed PIO lifecycle. In particular, a successful bus-master ring
+fixture cannot qualify PIO. All context rendering stays in software.
+This is an evidence refusal under the amendment, not a firmware/licensing
+decision awaiting the owner. A future PIO implementation needs a primary
+reference for startup, even/odd FIFO emission, tail padding/flush, idle and
+restore before implementing owner claims and the three boot probes.
+
+### Firmware delivery
+
+The local [linux-firmware r128 image](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/r128/r128_cce.bin)
+is 2048 bytes. Its 512 big-endian words match the original ATI array in
+`L2/r128_cce.c:39-90`; `L/r128_cce.c:147-189` specifies the size and
+big-endian DATAH/DATAL ordering. The
+[WHENCE](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/WHENCE)
+entry (:1880-1889 in the supplied file) identifies MIT and the AMD copyright.
+No immutable linux-firmware revision was supplied; provenance pins the exact
+local bytes by SHA-256 and independently ties the firmware to Linux v2.6.12.
+The source URLs ending in main identify origin, not an invented commit pin.
+
+Stage `/System/firmware/r128_cce.bin`, the exact relevant WHENCE excerpt and
+the MIT/source notices from repository assets. Check size and hash before
+building an image, include these payloads in its manifest and SFC baseline,
+and fail closed if missing or changed. Merely installing the file does not
+load it onto a device: firmware upload remains gated with the unproven PIO
+startup. No proprietary driver bytes are redistributed.
+
+### Exact local file identities
+
+M and L retain the versioned meanings above; L2 is the lead-supplied Linux
+v2.6.12 raw source, X is extracted from the release archive (SHA-256
+`7d023c2b171f1664e43d12a1d21674079d8065536f82bb95b448bfce4981c741`),
+and F is the lead-supplied linux-firmware subset. The earlier GitHub-connector
+L2 and UAPI hashes identify whitespace-normalized research artifacts; the
+following hashes identify the newly supplied actual files used in this review.
+
+| File cited | SHA-256 |
+| --- | --- |
+| `L2/r128_cce.c` | `08dc55b9ebb94dee9fa3ac9100ae51e091395c267a5f804c0b9dbb7ca77cfa16` |
+| `F/r128/r128_cce.bin` | `13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63` |
+| `F/WHENCE` | `ee6fcbd18f7b69d331ade28de5a7b0b9ba68220e86f26d445679a3f939906353` |
+| `M/r128_state.c` | `0adaefb0fc44d4422e86c5608ee2df3acb0ef9cbb7eb16dd955a4badd464d6b4` |
+| `M/r128_texstate.c` | `d4bf6fc8cf3f2ef1f46b3aa7ca1da363cd6c358753763f387153d35f36a143c3` |
+| `M/r128_texmem.c` | `a924b9044202baf79fbfe78be96c580b7202c50dfbbafac16a545a40de734080` |
+| `M/r128_tex.c` | `f35ad1700b78e1a8818337acf631d61f1cff7728d0e021fb7d77099b45e7ace2` |
+| `M/r128_tris.c` | `8781d278663a09596baa67c4eb99a218c19d5b07b519f0437e72ed8512ec0b82` |
+| `M/r128_context.c` | `3d230312aa7ac047e550610ddc3cce9073472b150d542ebcbdd18603e18e325b` |
+| `M/r128_context.h` | `f7a35ca8ace849a2a20806d091854b1686c6c84757f8b0df45ac4f88f2f04435` |
+| `M/r128_span.c` | `d2cb0e34b01d981eba1aaad45a6ea54bdf179e9f3e3a680aa65de710a4e535f0` |
+| `M/server/r128_reg.h` | `52c6a15f841a5ffd7935c3083086ba0b5cf73f48d26aa679e72cbccfc7470c9d` |
+| `L/r128_drv.h` | `cebff8cd9d781c898b1d3b7e22fffce386a78c3d871d8d9dcef79850249d64f4` |
+| `L/r128_cce.c` | `1d86cb143ca6f425110765d0de2ee230e02b1fa45352d6f4a700b6dedf75ff3c` |
+| `L/r128_state.c` | `2dfce1719d9e0100a2c79823b9b787c6ca01f5179db26e8389b75eb7babce522` |
+| `L/uapi/r128_drm.h` | `b57b21d42c398705dfee7a19943169d028afdb6ae10ae5bd6712b7924aeabfe3` |
+| `X/r128_driver.c` | `120d32393eff732fe299fc82700933ee43ba67d6c70e3306874554f432b92c93` |
+| `X/r128_dri.c` | `87142e6dc0e060ed4c992cd827a41ab84869d378c6550e5c7b9c3a32c4e7272c` |
+| `X/r128_dri.h` | `f344d09eed5cc9a8d712d2a2d4aaa50e8e0a27e190728553117e793f77fbac50` |
+| `X/r128.h` | `bc98fef1b8af7f9c47422eb51ae263f0afe1078ed1e9f09a565e2b104591d815` |
+| `X/r128_accel.c` | `f75ca9fcf634a0790c5d0e09e523c2c39f7944b8151ab8f45e2b6ca91fdbca74` |
+| `X/r128_exa_render.c` | `0b06bee550bfd3b0d910bf46c64f51bf67e236deb51ca59fa7bfb946246c764c` |
+| `X/r128_reg.h` | `8b41a1a62a1ff5b88bdddfa4e57092d8f0e48a69e8a92b3e79511dceea11f3b6` |
+| Resource Kit `wrkc12_1.htm` (read-only, not redistributed) | `1baa4413eb736f0619541f804bd916a833132a1afa7a1cc27c9c40182b652960` |
+
+### Additional research lead (not an implementation source)
+
+A supplementary web search located a third-party
+[transcription of ATI SDK-G04000 Rev 0.01](https://doczz.net/doc/734710/software-development-guide)
+and a [mirrored vendor PDF](https://www.vgamuseum.info/index.php/cpu/item/download/149_d3f545e32599f0c9934597816a71e5b5).
+The search/transcription shows a PIO example in chapter 5. This is a candidate
+for closing the source gap, not evidence that the supplied Linux initializer
+supports PIO. Neither host is an approved download origin in this directive,
+and no PDF bytes/hash or publisher provenance have been established locally.
+No mirror bytes are saved or vendored and no register programming is based
+on that transcription. The lead can supply a verified vendor source (or
+explicitly amend the source-origin restriction) for the next implementation
+round. The current refusal is limited to the audited, allowed sources; it
+is not a claim that PIO hardware or documentation never existed.
+
+### Review verification boundary
+
+The host-only ring differential/fuzz suites, firmware payload checks, production
+2D lifecycle, strict display source inventory, generic display tests, Savage,
+render3d, libgl and kernel-latency suites pass. The relocated ring implementation
+is byte-identical; the strict inventory now covers all 61 production video C
+files with no exclusion. Both normal and adversarially promoted family states
+complete 24 H1 software frames at 640x480/1024x768 with zero GPU work/writes,
+3000/4600 CPU triangles per complete single/multipass frame, stable checksums
+and freed service allocations.
+
+The ASan family run and full Win32 GL run fail at LeakSanitizer thread
+inspection/ptrace shutdown in the sandbox. All 13 Win32 failure diagnostics
+contain that fatal error; they are not green sanitizer evidence. The C H1
+assertions complete before it. The lead's D-F6 rerun remains required. Exact
+commands, all failures and corrections, and H1 fragment counts are recorded in
+`build/codex/f7-23-report.md`. None of these results establishes a PIO transport,
+real-chip precision, boot qualification or hardware capabilities.

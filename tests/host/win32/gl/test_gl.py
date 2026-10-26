@@ -30,7 +30,7 @@ class GLTests(unittest.TestCase):
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
   units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c']
-  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c')]
+  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c','rage128/rage3d.c')]
   units += [ROOT/'src/kernel/lib/fmt.c']
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
@@ -124,6 +124,19 @@ class GLTests(unittest.TestCase):
  def test_hardware_adapter(self):
   p=subprocess.run([str(self.binary),'--hardware'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+ def test_rage128_software_fallback_replay(self):
+  p=subprocess.run([str(self.binary),'--rage128-fallback'],capture_output=True,text=True,timeout=300)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_R128_H1 status=(\S+) width=(\d+) height=(\d+) scope=(\S+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) checksum=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),24)
+  for status,w,h,scope,frame,gpu,fragments,cpu,cpu_fragments,writes,checksum in rows:
+   self.assertIn(status,('not-implemented','unqualified'))
+   self.assertIn((w,h),(('640','480'),('1024','768')))
+   self.assertIn(scope,('complete','complete-multipass'))
+   self.assertLess(int(frame),3)
+   self.assertEqual((gpu,fragments,writes),('0','0','0'))
+   self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+   self.assertGreater(int(cpu_fragments),0);self.assertGreater(int(checksum),0)
  def test_render3d_minimum(self):
   binary=self.out/'minimum'
   subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

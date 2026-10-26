@@ -18,28 +18,30 @@ class Rage3DTests(unittest.TestCase):
             '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
             '-I', str(ROOT / 'src/kernel/include'),
             str(ROOT / ('tests/host/rage3d_' + name + '_test.c')),
-            *[str(VIDEO / p) for p in sources],
+            *[str(ROOT / p if p.startswith('tests/') else VIDEO / p) for p in sources],
             '-lm', '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
 
     def test_compiler_and_fallback(self):
-        self.run_fixture('compiler', ('rage128/rage3d.c', 'render3d.c', 'render3d_scalar.c'))
+        self.run_fixture('compiler', ('rage128/rage3d.c', 'render3d.c', 'render3d_scalar.c', 'render3d_transport.c'))
 
     def test_ring(self):
-        self.run_fixture('ring', ('rage128/rage3d.c', 'rage128/rage3d_ring.c', 'render3d.c', 'render3d_scalar.c'))
+        self.run_fixture('ring', ('rage128/rage3d.c', 'tests/host/rage3d_ring.c', 'render3d.c', 'render3d_scalar.c'))
 
     def test_target_objects(self):
         OUT.mkdir(parents=True, exist_ok=True)
         tree = ast.parse((ROOT / 'scripts/build_kernel.py').read_text())
+        # D-F4 forbids the earlier DMA research helper in the production image.
+        self.assertNotIn('rage128/rage3d_ring.c', (ROOT / 'scripts/build_kernel.py').read_text())
         env = {}
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):
                 exec(compile(ast.Module(body=[node], type_ignores=[]), '<flags>', 'exec'), env)
         definitions = {}
-        for name in ('rage128/rage3d.c', 'rage128/rage3d_ring.c', 'rage128/driver.c', 'rage128/engine.c'):
+        for name in ('rage128/rage3d.c', 'tests/host/rage3d_ring.c', 'rage128/driver.c', 'rage128/engine.c'):
             obj = OUT / (name.replace('/', '_') + '.o')
             subprocess.run(['clang', *env['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
-                            '-c', str(VIDEO / name), '-o', str(obj)], check=True)
+                            '-c', str(ROOT / name if name.startswith('tests/') else VIDEO / name), '-o', str(obj)], check=True)
             nm = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(obj)], text=True)
             for line in nm.splitlines():
                 row = line.split()

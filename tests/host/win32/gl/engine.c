@@ -307,6 +307,9 @@ int main(int argc, char **argv) {
   }
   extern void gl_kernel_replay(void);
   if (argc > 1 && !strcmp(argv[1], "--kernel-transport")) { gl_kernel_replay(); test_reset(); return 0; }
+  if (argc > 1 && !strcmp(argv[1], "--rage128-fallback")) {
+    extern void gl_quake3_rage128(void); gl_quake3_rage128(); test_reset(); return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }

@@ -2,6 +2,7 @@
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */
 #include "savage3d_backend_fixture.inc"
 #include "../../../../src/kernel/drivers/video/render3d_transport.h"
+#include "../../../../src/kernel/drivers/video/rage128/rage3d.h"
 static unsigned wire_pid=7, lease_token, lease_generation, wire_presented;
 static uint32_t frame_pixels[1024*768];
 static unsigned mode_width=640,mode_height=480;
@@ -49,6 +50,22 @@ void gl_kernel_setup(int qualified)
     render3d_init(&scratch3d,&host,42,savage3d_backend(),&gpu3d,gpu3d.heap);
     gpu3d.consumer=&scratch3d; wire_pid=7;
     lease_token=1234; lease_generation=42; wire_presented=0;
+}
+/* D-F4 negative H1: use the actual unavailable family backend behind the
+ * production copied-wire service. A fabricated positive status cannot open it. */
+void gl_rage128_setup(int promoted)
+{
+    gl_kernel_setup(0);
+    struct render3d_host host={0,allocate3d,free3d,clock3d,0};
+    static struct r1283d_device device;
+    device=(struct r1283d_device){.heap={0x800000,sizeof(ram3d)},
+        .texture_bytes=R1283D_TEXTURE_MIN,.width=mode_width,.height=mode_height};
+    const struct render3d_family family={.status=promoted ? R3D_UNQUALIFIED : R3D_NOT_IMPLEMENTED,
+        .backend=r1283d_backend};
+    render3d_init_family(&scratch3d,&host,42,&family,&device,device.heap);
+    struct ciuki_r3d_caps caps;
+    render3d_wire_caps(&scratch3d,&caps);
+    CHECK(!caps.features && !caps.max_size && !caps.texture_bytes);
 }
 void gl_kernel_teardown(void)
 {

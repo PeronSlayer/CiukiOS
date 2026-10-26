@@ -20,7 +20,8 @@
 #include "rage3d.h"
 static const struct render3d_family render_family = {
     .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=1024,
-    /* Source audit/transport and boot qualification are still required. */
+    /* D-F4: named primary sources do not establish a non-DMA PIO lifecycle.
+     * Firmware delivery cannot open admission; see the family design review. */
     .backend=r1283d_backend
 };
 

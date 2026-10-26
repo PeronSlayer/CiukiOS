@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
-#include "../../src/kernel/drivers/video/rage128/rage3d_ring.h"
+#include "rage3d_ring.h"
 static struct r1283d_device device;
 static struct r1283d_ring ring;
 static struct render3d_request request;

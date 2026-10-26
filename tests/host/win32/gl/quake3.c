@@ -631,3 +631,57 @@ void gl_quake3_savage(void) {
   }
   gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
 }
+
+/* Same complete H1 frames, with the source-gated Rage 128 family. This is
+ * software-fallback evidence; no positive PIO/fake-engine claim is made. */
+void gl_quake3_rage128(void) {
+  extern void gl_hardware_native(int),gl_rage128_setup(int),gl_kernel_teardown(void);
+  extern void gl_kernel_mode(unsigned,unsigned);
+  extern unsigned gl_kernel_draws(void),gl_kernel_writes(void);
+  extern uint64_t gl_kernel_fragments(void);
+  unsigned golden[2][2]={{0}};
+  gl_hardware_native(1); savage_frames=1;
+  for (unsigned promoted=0;promoted<2;promoted++) for (unsigned size=0;size<2;size++) {
+    unsigned w=size ? 1024 : 640,h=size ? 768 : 480;
+    gl_kernel_mode(w,h); gl_rage128_setup(promoted);
+    for (unsigned scenario=0;scenario<2;scenario++) {
+      unsigned *pixels=calloc(w*h,4); assert(pixels);
+      struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
+      HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
+      PIXELFORMATDESCRIPTOR p={.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+        .cColorBits=32,.cDepthBits=16};
+      assert(SetPixelFormat(dc,ChoosePixelFormat(dc,&p),&p));
+      HGLRC rc=wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+      glViewport(0,0,w,h); glEnable(GL_SCISSOR_TEST); glScissor(0,0,w,h);
+      glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+      for (unsigned u=0;u<2;u++) {
+        glActiveTextureARB(GL_TEXTURE0_ARB+u); texture(1024+u,256>>u);
+        glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+      }
+      glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
+      for (unsigned f=0;f<3;f++) {
+#ifdef SW_PROFILE
+        memset(work,0,sizeof(work));
+#endif
+        frame(scenario); glFinish();
+        unsigned hash=checksum(w,h);
+        if (!promoted && !f) golden[size][scenario]=hash;
+        assert(hash==golden[size][scenario]);
+        assert(!gl_kernel_draws() && !gl_kernel_fragments() && !gl_kernel_writes());
+#ifdef SW_PROFILE
+        assert(work[SW_TRIANGLE]==(scenario ? 4600u : 3000u));
+        assert(work[SW_FRAGMENT]);
+        printf("GL_R128_H1 status=%s width=%u height=%u scope=%s frame=%u "
+          "gpu_draws=0 gpu_fragments=0 cpu_draws=%llu cpu_fragments=%llu writes=0 checksum=%u\n",
+          promoted ? "unqualified" : "not-implemented",w,h,scenario ? "complete-multipass" : "complete",f,
+          (unsigned long long)work[SW_TRIANGLE],(unsigned long long)work[SW_FRAGMENT],hash);
+#endif
+        assert(glGetError()==GL_NO_ERROR);
+      }
+      assert(wglMakeCurrent(0,0) && wglDeleteContext(rc)); assert(DeleteDC(dc)); free(pixels);
+    }
+    gl_kernel_teardown();
+  }
+  gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
+  puts("PASS Rage 128 complete H1 software fallback: 24 frames, zero GPU work/writes, stable checksums");
+}

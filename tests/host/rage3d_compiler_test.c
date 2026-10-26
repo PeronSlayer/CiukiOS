@@ -8,6 +8,7 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/rage128/rage3d.h"
+#include "../../src/kernel/drivers/video/render3d_transport.h"
 static struct render3d_request q;
 static struct r1283d_device d;
 static struct render3d_resource records[5],*refs[5];
@@ -256,6 +257,24 @@ static void fallback(void)
         struct ciuki_r3d_caps caps; memset(&caps,0xff,sizeof(caps)); render3d_backend_caps(&service,&caps);
         const uint8_t *bytes=(const void *)&caps; for (unsigned n=0;n<sizeof(caps);n++) assert(!bytes[n]);
         assert(!b->qualified(&d,i));
+        struct render3d_caps native;
+        render3d_query_caps(&service,&native);
+        assert(!native.hardware_features && !native.hardware_max_size);
+        assert(b->enter(&d)==-EOPNOTSUPP && b->idle(&d)==-EOPNOTSUPP);
+        assert(b->execute(&d,&q,refs)==-EOPNOTSUPP);
+        const struct r1283d_device saved=d;
+        b->leave(&d); b->quarantine(&d);
+        assert(!memcmp(&d,&saved,sizeof(d)));
+        struct render3d_transport transport={.service=&service};
+        for (unsigned format=0;format<2;format++) {
+            struct ciuki_w32_render3d_args wire={.action=CIUKI_R3D_QUERY,
+                .width=1024,.height=768,.format=CIUKI_R3D_ARGB8888,
+                .kind=CIUKI_R3D_D16,.levels=format ? 8 : 0,.bytes=sizeof(caps)};
+            memset(&caps,0xff,sizeof(caps));
+            assert(!render3d_transport_dispatch(&transport,7,&wire,&caps,sizeof(caps)));
+            assert(caps.version==CIUKI_R3D_VERSION && caps.generation==service.generation);
+            assert(!caps.features && !caps.max_size && !caps.texture_bytes);
+        }
         if (!i) { assert(!render3d_close(&service)); continue; }
         unsigned context;
         assert(render3d_create_context(&service,7,R3D_HARDWARE_REQUIRED,&context)==-EOPNOTSUPP);

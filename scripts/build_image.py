@@ -29,7 +29,7 @@ BOOTSTAT_SECTOR = 9
 # system payloads only; mutable, regenerated or very large data stays out.
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
-               "/system/wallpapers/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
+               "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
 SFC_EXCLUDE_SUFFIX = (".sf2",)
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
@@ -752,6 +752,30 @@ def check_image(image, volume):
     print("T1 PASS: MBR, FAT32 geometry, fsck, loader size and CRC32")
 
 
+def firmware_payloads(folder=None):
+    """Ship pinned firmware and notices without enabling a hardware backend."""
+    folder = Path(folder) if folder is not None else ROOT / "assets/firmware"
+    record = json.loads((folder / "manifest.json").read_text())
+    require(record.get("schema") == 1 and record.get("files"), "firmware inventory")
+    sources = {}
+    for row in record["files"]:
+        relative = Path(row["source"])
+        path = row["path"]
+        require(not relative.is_absolute() and ".." not in relative.parts,
+                "firmware source path")
+        require(path.startswith("/System/firmware/") and
+                len(Path(path).parts) == 4 and Path(path).name not in (".", ".."),
+                "firmware destination path")
+        require(path.casefold() not in {name.casefold() for name in sources},
+                "duplicate firmware destination")
+        source = folder / relative
+        require(source.is_file(), f"firmware missing: {relative}")
+        require(source.stat().st_size == row["size"] and sha256(source) == row["sha256"],
+                f"firmware identity: {relative}")
+        sources[path] = source
+    return sources, {"/System", "/System/firmware"}, record
+
+
 def soundfont_payloads(folder=None):
     """Install only measured, pinned banks; never fetch or generate an image input."""
     folder=Path(folder or ROOT / "assets/audio/soundfonts")
@@ -888,6 +912,9 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     builtin_sources, builtin_directories, metadata["win32"] = win32_payloads()
     sources.update(builtin_sources)
     directories.update(builtin_directories)
+    firmware_sources, firmware_directories, metadata["firmware"] = firmware_payloads()
+    sources.update(firmware_sources)
+    directories.update(firmware_directories)
     bank_sources,metadata["soundfonts"]=soundfont_payloads()
     sources.update(bank_sources)
     registry_sources, registry_directories = registry_payloads(out.parent / "registry")

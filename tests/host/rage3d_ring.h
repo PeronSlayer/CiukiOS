@@ -1,11 +1,12 @@
-/* Private CCE ring submission; GPL-2.0-only.
+/* Host research fixture only, excluded from the kernel build under D-F4.
+ * Private CCE ring submission; GPL-2.0-only.
  * This is NOT a DMA allocator, GART installer, firmware loader or boot probe.
  * An owner must supply exclusive, pinned mappings and a started PCI CCE.
  * The production descriptor stays unavailable until that owner exists. */
 #ifndef CIUKI_RAGE3D_RING_H
 #define CIUKI_RAGE3D_RING_H
-#include "rage3d.h"
-#include "rage128.h"
+#include "../../src/kernel/drivers/video/rage128/rage3d.h"
+#include "../../src/kernel/drivers/video/rage128/rage128.h"
 #define R1283D_RING_WORDS 1024u
 #define R1283D_RING_PAD_WORDS 32u
 #define R1283D_VERTEX_WORDS (R3D_VERTICES * 9u)
