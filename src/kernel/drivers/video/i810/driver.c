@@ -48,8 +48,12 @@
 #include "registers.h"
 
 #include "../render3d.h"
+extern const struct render3d_backend *i8103d_backend(void) __attribute__((weak));
+extern void i8103d_boot_diagnostic(struct i810_engine *) __attribute__((weak));
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=2048
+    /* Packet research is compiled; the production 3D owner is still absent. */
+    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=2048,
+    .backend=i8103d_backend
 };
 
 #define RING_HEAD_MASK 0x001ffffcu
@@ -440,7 +444,10 @@ static const struct accel_ops *fallback(void)
 static int begin(struct vfs *v) { return video_marker_begin(&engine.native,v); }
 static int end(struct vfs *v) { return video_marker_end(&engine.native,v); }
 static int failed(struct vfs *v) { return video_marker_failed(&engine.native,v); }
-static void record(void) { video_record(&engine.native); }
+static void record(void) {
+    video_record(&engine.native);
+    if (i8103d_boot_diagnostic) i8103d_boot_diagnostic(&engine);
+}
 static void quarantine(const char *why) { (void)video_fault(&engine.native,why,-EIO); }
 static bool summary(bool *r, bool *u, const char **why) { return video_summary(&engine.native,r,u,why); }
 static void snapshot(struct ciuki_accel_info *out) { video_snapshot(&engine.native,out); }

@@ -586,8 +586,9 @@ void gl_quake3_benchmark(unsigned iterations, int default_format) {
 
 /* Complete H1 frames through production GL/GDI/wire and fake Savage packets.
  * No game assets; both one-pass and two-pass lightmapped worlds. */
-void gl_quake3_savage(void) {
+static void quake3_kernel_replay(int unqualified) {
   extern void gl_hardware_native(int),gl_kernel_setup(int),gl_kernel_teardown(void);
+  extern void gl_kernel_setup_i810(void),gl_kernel_i810_refusal_check(void);
   extern void gl_kernel_mode(unsigned,unsigned),gl_savage_begin(void);
   extern unsigned gl_kernel_draws(void);
   extern uint64_t gl_kernel_fragments(void);
@@ -595,7 +596,11 @@ void gl_quake3_savage(void) {
   gl_hardware_native(1); savage_frames=1;
   for (unsigned size=0;size<2;size++) {
     unsigned w=size ? 1024 : 640,h=size ? 768 : 480;
-    gl_kernel_mode(w,h); gl_kernel_setup(2);
+    unsigned reference[2]={0};
+    for (unsigned attempt=0;attempt<(unqualified ? 2u : 1u);attempt++) {
+    gl_hardware_native(!unqualified || attempt);
+    gl_kernel_mode(w,h);
+    if (unqualified) gl_kernel_setup_i810(); else gl_kernel_setup(2);
     for (unsigned scenario=0;scenario<2;scenario++) {
       unsigned *pixels=calloc(w*h,4); assert(pixels);
       struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
@@ -611,23 +616,43 @@ void gl_quake3_savage(void) {
         glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
       }
       glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
-      for (unsigned f=0;f<3;f++) {
+      for (unsigned f=0;f<(unqualified && !attempt ? 1u : 3u);f++) {
         unsigned before=gl_kernel_draws(); uint64_t fragments=gl_kernel_fragments();
 #ifdef SW_PROFILE
         memset(work,0,sizeof(work));
 #endif
         extern void gl_savage_scope(unsigned);
-        gl_savage_scope(scenario); gl_savage_begin(); frame(scenario); glFinish();
+        if (!unqualified) { gl_savage_scope(scenario); gl_savage_begin(); }
+        frame(scenario); glFinish();
+        if (unqualified) {
+          unsigned hash=checksum(w,h);
+          if (!attempt) reference[scenario]=hash;
+          else {
+            assert(hash==reference[scenario] && gl_kernel_draws()==before && gl_kernel_fragments()==fragments);
+            gl_kernel_i810_refusal_check();
+#ifdef SW_PROFILE
+            assert(work[SW_TRIANGLE]==(scenario ? 4600u : 3000u) && work[SW_FRAGMENT]);
+            printf("GL_I810_H1 width=%u height=%u frame=%u passes=%u gpu_draws=0 gpu_fragments=0 cpu_draws=%llu cpu_fragments=%llu writes=0 checksum=%u reference=%u\n",
+              w,h,f,scenario+1,(unsigned long long)work[SW_TRIANGLE],(unsigned long long)work[SW_FRAGMENT],hash,reference[scenario]);
+#endif
+          }
+        } else {
 #ifdef SW_PROFILE
         gl_savage_end(w,h,f,gl_kernel_draws()-before,gl_kernel_fragments()-fragments,work[SW_TRIANGLE],work[SW_FRAGMENT]);
 #else
         gl_savage_end(w,h,f,gl_kernel_draws()-before,gl_kernel_fragments()-fragments,0,0);
 #endif
+        }
         assert(glGetError()==GL_NO_ERROR);
       }
       assert(wglMakeCurrent(0,0) && wglDeleteContext(rc)); assert(DeleteDC(dc)); free(pixels);
     }
     gl_kernel_teardown();
+    }
   }
   gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
 }
+void gl_quake3_savage(void) { quake3_kernel_replay(0); }
+/* The same asset-free H1 stream, through the real unqualified backend and
+ * production capability snapshot. This is fallback evidence, not a GPU pass. */
+void gl_quake3_i810(void) { quake3_kernel_replay(1); }

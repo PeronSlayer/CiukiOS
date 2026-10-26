@@ -2,10 +2,12 @@
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */
 #include "savage3d_backend_fixture.inc"
 #include "../../../../src/kernel/drivers/video/render3d_transport.h"
+#include "../../../../src/kernel/drivers/video/i810/i8103d.h"
 static unsigned wire_pid=7, lease_token, lease_generation, wire_presented;
 static uint32_t frame_pixels[1024*768];
 static unsigned mode_width=640,mode_height=480;
 static unsigned work_submissions,work_vertices[2],work_refusals;
+static unsigned capability_queries;
 static uint64_t work_peak,work_total;
 void gl_kernel_work_reset(void) {
     work_submissions=work_refusals=0; work_peak=work_total=0;
@@ -48,7 +50,25 @@ void gl_kernel_setup(int qualified)
     }
     render3d_init(&scratch3d,&host,42,savage3d_backend(),&gpu3d,gpu3d.heap);
     gpu3d.consumer=&scratch3d; wire_pid=7;
-    lease_token=1234; lease_generation=42; wire_presented=0;
+    lease_token=1234; lease_generation=42; wire_presented=capability_queries=0;
+}
+void gl_kernel_setup_i810(void)
+{
+    gl_kernel_setup(0);
+    CHECK(!render3d_close(&scratch3d));
+    struct render3d_host host={0,allocate3d,free3d,clock3d,0};
+    /* Exercise the actual placeholder too, even if a caller nominated it as
+     * an implemented but unqualified family. No positive fake proof. */
+    struct render3d_family family={R3D_UNQUALIFIED,2,2048,i8103d_backend};
+    render3d_init_family(&scratch3d,&host,42,&family,0,gpu3d.heap);
+    CHECK(scratch3d.backend==i8103d_backend());
+    struct ciuki_r3d_caps caps; render3d_backend_caps(&scratch3d,&caps);
+    const struct ciuki_r3d_caps zero={0}; CHECK(!memcmp(&caps,&zero,sizeof(caps)));
+}
+void gl_kernel_i810_refusal_check(void)
+{
+    CHECK(capability_queries && !scratch3d.queued && !draw3d && !fragments3d && !writes3d);
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) CHECK(!scratch3d.contexts[i].live);
 }
 void gl_kernel_teardown(void)
 {
@@ -75,6 +95,7 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
     }
     struct render3d_transport t={&scratch3d,0,present_wire};
     int e=render3d_transport_dispatch(&t,wire_pid,&copied,data,copied.bytes);
+    if (a->action==CIUKI_R3D_QUERY) capability_queries++;
     if (a->action==CIUKI_R3D_SUBMIT) {
         const struct render3d_request *q=data;
         if (e) work_refusals++;

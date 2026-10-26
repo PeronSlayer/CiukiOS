@@ -30,7 +30,7 @@ class GLTests(unittest.TestCase):
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
   units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c']
-  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c')]
+  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c','i810/i8103d.c')]
   units += [ROOT/'src/kernel/lib/fmt.c']
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
@@ -156,6 +156,17 @@ class GLTests(unittest.TestCase):
   p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=120)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   check_quake3(p.stdout,sanitize=True,default_format=True)
+ def test_i810_quake3_refusal(self):
+  p=subprocess.run([str(self.binary),'--i810-quake3'],capture_output=True,text=True,timeout=180)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_H1 width=(\d+) height=(\d+) frame=(\d+) passes=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for w,h,frame,passes,gpu,gpu_fragments,cpu,cpu_fragments,writes,checksum,reference in rows:
+   self.assertIn((w,h),(('640','480'),('1024','768')))
+   self.assertEqual((gpu,gpu_fragments,writes),('0','0','0'))
+   self.assertEqual(int(cpu),4600 if passes=='2' else 3000)
+   self.assertGreater(int(cpu_fragments),0)
+   self.assertEqual(checksum,reference)
  def test_quake3_default_format_replay(self):
   p=subprocess.run([str(self.binary),'--quake3-default'],capture_output=True,text=True,timeout=120)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
