@@ -1,4 +1,4 @@
-"""f7-28 pure preparation. No backend qualification or rasterizer claim.
+"""f7-28 helpers and independent guarded direct-register experiment.
 
 UBSan by default; CIUKI_DISPLAY_ASAN=1 adds ASan with default leak detection.
 """
@@ -11,9 +11,26 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'src/kernel/drivers/video/tdfx/tdfx3d.c'
+EXPERIMENT = SOURCE.with_name('tdfx3d_experiment.c')
 
 
 class Tdfx3dTests(unittest.TestCase):
+    def test_register_experiment(self):
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='tdfx3d-engine-', dir=out) as folder:
+            binary = Path(folder) / 'engine'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/tdfx3d_experiment_test.c'), str(SOURCE),
+                            str(EXPERIMENT), str(SOURCE.parent.parent / 'render3d.c'),
+                            str(SOURCE.parent.parent / 'render3d_scalar.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_helpers(self):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)
@@ -37,15 +54,19 @@ class Tdfx3dTests(unittest.TestCase):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx3d-object-', dir=out) as folder:
-            obj = Path(folder) / 'tdfx3d.o'
-            subprocess.run(['clang', *flags['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
-                            '-c', str(SOURCE), '-o', str(obj)], check=True)
-            disassembly = subprocess.check_output(['objdump', '-d', str(obj)], text=True)
-            self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
-            symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(obj)], text=True)
-            names = [line.split()[-1] for line in symbols.splitlines()]
-            self.assertEqual(len(names), len(set(names)))
-            self.assertTrue(all(name.startswith('tdfx3d_') for name in names), names)
+            all_names = set()
+            for source in (SOURCE, EXPERIMENT):
+                obj = Path(folder) / (source.stem + '.o')
+                subprocess.run(['clang', *flags['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
+                                '-c', str(source), '-o', str(obj)], check=True)
+                disassembly = subprocess.check_output(['objdump', '-d', str(obj)], text=True)
+                self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+                symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(obj)], text=True)
+                names = [line.split()[-1] for line in symbols.splitlines()]
+                self.assertEqual(len(names), len(set(names)))
+                self.assertFalse(all_names.intersection(names))
+                all_names.update(names)
+                self.assertTrue(all(name.startswith('tdfx3d_') for name in names), names)
 
 
 if __name__ == '__main__':
