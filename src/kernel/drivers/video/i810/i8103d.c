@@ -26,7 +26,7 @@ static bool disjoint(const void *a,size_t bytes,const void *b,size_t other)
 int i8103d_image_layout(const struct render3d_resource *r,struct i8103d_image *out)
 {
     if (!r || !out || !r->width || !r->height || r->width>R3D_MAX_SIZE ||
-        r->height>R3D_MAX_SIZE || r->kind<R3D_COLOR || r->kind>R3D_LINEAR_COLOR) return -EINVAL;
+        r->height>R3D_MAX_SIZE || r->kind<R3D_COLOR || (r->kind>R3D_LINEAR_COLOR && r->kind!=R3D_COLOR565 && r->kind!=R3D_LINEAR565)) return -EINVAL;
     struct i8103d_image im={0};
     if (r->kind==R3D_TEXTURE) {
         if (render3d_texture_shape(r)) return -EINVAL;
@@ -41,10 +41,13 @@ int i8103d_image_layout(const struct render3d_resource *r,struct i8103d_image *o
         uint32_t pitch=r->width*(r->kind==R3D_D16 ? 2u : 4u);
         if (r->pitch!=pitch || r->bytes!=pitch*r->height) return -EINVAL;
         im.pitch=native_pitch(r->width);
-        im.payload=im.pitch*r->height;
+        im.payload=im.pitch*((r->height+15u)&~15u);
+        im.fence_bytes=512u*1024u;
+        while (im.fence_bytes<im.payload) im.fence_bytes*=2;
+        im.payload=im.fence_bytes;
     }
     im.payload=align_page(im.payload);
-    im.reserved=im.payload+2*I8103D_GUARD;
+    im.reserved=im.fence_bytes ? 2*im.fence_bytes+I8103D_GUARD : im.payload+2*I8103D_GUARD;
     *out=im; return 0;
 }
 static bool heap_valid(const struct i8103d_heap *h)
@@ -71,7 +74,7 @@ int i8103d_validate(const struct i8103d_heap *h,const struct render3d_request *q
 {
     if (!heap_valid(h) || !q || !r || !q->flags || (q->flags&~R3D_ALL_FEATURES) ||
         q->count>R3D_VERTICES || q->count%3 || q->clear_depth>65535 ||
-        render3d_validate_state(q) || !r[0] || r[0]->kind!=R3D_COLOR) return -EINVAL;
+        render3d_validate_state(q) || !r[0] || (r[0]->kind!=R3D_COLOR && r[0]->kind!=R3D_COLOR565)) return -EINVAL;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         if (!resource_valid(h,r[i])) return -EINVAL;
         for (unsigned j=0;j<i;j++) if (r[j] && r[i]!=r[j] &&
@@ -83,7 +86,7 @@ int i8103d_validate(const struct i8103d_heap *h,const struct render3d_request *q
     if (depth!=!!r[1] || tex!=!!r[2] || tex1!=!!r[4] || copy!=!!r[3] ||
         (tex1 && !tex) || (tex && !q->count)) return -EINVAL;
     for (unsigned i=1;i<R3D_REFS;i++) if (r[i]) {
-        unsigned kind=i==1 ? R3D_D16 : i==3 ? R3D_LINEAR_COLOR : R3D_TEXTURE;
+        unsigned kind=i==1 ? R3D_D16 : i==3 ? (r[0]->kind==R3D_COLOR565 ? R3D_LINEAR565 : R3D_LINEAR_COLOR) : R3D_TEXTURE;
         if (r[i]->kind!=kind || ((i==1 || i==3) &&
             (r[i]->width!=r[0]->width || r[i]->height!=r[0]->height))) return -EINVAL;
     }
@@ -145,7 +148,21 @@ static uint32_t depth_ieee(uint32_t n)
 struct writer { uint32_t *out; size_t n; };
 static void word(struct writer *w,uint32_t v)
 { if (w->out) w->out[w->n]=v; w->n++; }
-static uint32_t base(const struct render3d_resource *r) { return r->offset+I8103D_GUARD; }
+uint32_t i8103d_base(const struct render3d_resource *r)
+{
+    struct i8103d_image im;
+    if (i8103d_image_layout(r,&im)) return 0;
+    uint32_t at=r->offset+I8103D_GUARD;
+    return im.fence_bytes ? (at+im.fence_bytes-1)&~(im.fence_bytes-1) : at;
+}
+uint32_t i8103d_fence(const struct render3d_resource *r)
+{
+    struct i8103d_image im;
+    if (i8103d_image_layout(r,&im) || !im.fence_bytes) return 0;
+    return i8103d_base(r)|(ilog2(im.fence_bytes/(512u*1024u))<<8)|
+        (ilog2(im.pitch/128u)<<4)|1u;
+}
+static uint32_t base(const struct render3d_resource *r) { return i8103d_base(r); }
 static uint32_t compare(unsigned c)
 {
     static const uint8_t map[]={2,1,8,3,4,5,6,7}; return map[c];
@@ -245,9 +262,6 @@ int i8103d_encode(const struct i8103d_heap *heap,const struct render3d_request *
     if (!out || !written || (uintptr_t)out%_Alignof(uint32_t) ||
         (uintptr_t)written%_Alignof(size_t)) return -EINVAL;
     int e=i8103d_validate(heap,q,r); if (e) return e;
-    /* A triangle plan does not implement clear/copy. Those operations need
-     * a separately validated upload/blit/readback owner transaction. */
-    if (q->flags&(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_COPY)) return -EOPNOTSUPP;
     struct writer measure={0}; encode(&measure,q,r);
     if (measure.n>I8103D_WORDS || measure.n>capacity) return -ENOSPC;
     size_t bytes=measure.n*sizeof(*out);
@@ -282,14 +296,4 @@ int i8103d_pack_texture(const struct render3d_resource *r,void *dest,size_t byte
         w=w>1 ? w/2 : 1; h=h>1 ? h/2 : 1;
     }
     return 0;
-}
-/* Admission remains closed until the actual low-ring/GTT/tiling owner and
- * canonical precision policy have positive qualification. No fake proof. */
-static bool qualified(void *owner,uint32_t generation) { (void)owner; (void)generation; return false; }
-static int attach(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
-{ (void)s; (void)h; (void)g; return -EOPNOTSUPP; }
-const struct render3d_backend *i8103d_backend(void)
-{
-    static const struct render3d_backend backend={.qualified=qualified,.attach=attach};
-    return &backend;
 }

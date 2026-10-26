@@ -171,7 +171,7 @@ class RenderTests(unittest.TestCase):
             descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
-            self.assertIn('R3D_UNQUALIFIED' if folder=='s3savage' else 'R3D_NOT_IMPLEMENTED',source)
+            self.assertIn('R3D_UNQUALIFIED' if folder in ('s3savage','i810') else 'R3D_NOT_IMPLEMENTED',source)
             self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
@@ -192,7 +192,7 @@ class RenderTests(unittest.TestCase):
         OUT.mkdir(parents=True,exist_ok=True)
         changed=subprocess.check_output(['git','diff','--name-only'],cwd=ROOT,text=True).splitlines()
         new=['src/kernel/drivers/video/'+n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
-            's3savage/savage3d.c','s3savage/savage3d_owner.c','i810/i8103d.c','i810/i8103d_owner.c')]
+            's3savage/savage3d.c','s3savage/savage3d_owner.c','i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c','i810/i8103d_owner.c')]
         new += ['src/kernel/core/'+n for n in ('render3d_transport.c','display_present.c','display.c')]
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
@@ -212,7 +212,7 @@ class RenderTests(unittest.TestCase):
                 self.assertNotIn(parts[2],definitions,(parts[2],obj,definitions.get(parts[2])))
                 definitions[parts[2]]=obj
         for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
-                     's3savage_savage3d.c','s3savage_savage3d_owner.c','i810_i8103d.c','i810_i8103d_owner.c'):
+                     's3savage_savage3d.c','s3savage_savage3d_owner.c','i810_i8103d.c','i810_i8103d_runtime.c','i810_i8103d_probe.c','i810_i8103d_owner.c'):
             obj=OUT/('drivers_video_'+name+'.o')
             dis=subprocess.check_output(['objdump','-d',str(obj)],text=True)
             self.assertNotRegex(dis,r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')

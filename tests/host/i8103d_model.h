@@ -1,5 +1,7 @@
-/* Independent exploratory decoder of the emitted i810 wire subset. Host only.
- * It models linear payloads, NOT silicon GTT/tiling or ring arbitration.
+/* Independent decoder of the emitted i810 wire subset. Host only.
+ * Memory is the logical CPU aperture view through X-major fences. Physical
+ * GTT-page swizzling is not emulated; the separate owner fixture audits ring,
+ * fence, GTT ownership and restoration operations.
  * It never calls render3d_scalar_slice or the production packet encoder.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <math.h>
@@ -33,7 +35,10 @@ static uint16_t model_encode565(uint32_t c)
 { return (uint16_t)((((c>>16)&255)/8)*2048+(((c>>8)&255)/4)*32+(c&255)/8); }
 static bool model_resource(const struct render3d_resource *r,uint32_t address,unsigned pitch)
 {
-    return r && address==r->offset+4096 &&
+    if (!r) return false;
+    unsigned size=524288u;
+    while (size<pitch*((r->height+15u)&~15u)) size*=2;
+    return address==((r->offset+4096+size-1)&~(size-1)) &&
         pitch==(r->width<=256 ? 512u : r->width<=512 ? 1024u : 2048u);
 }
 static int model_decode(const uint32_t *p,size_t words,struct render3d_resource *const r[R3D_REFS],

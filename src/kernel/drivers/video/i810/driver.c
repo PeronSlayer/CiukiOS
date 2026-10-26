@@ -50,9 +50,11 @@
 #include "../render3d.h"
 extern const struct render3d_backend *i8103d_backend(void) __attribute__((weak));
 extern void i8103d_boot_diagnostic(struct i810_engine *) __attribute__((weak));
+extern int i8103d_owner_stop(struct i810_engine *) __attribute__((weak));
+extern void i8103d_bind_vfs(struct vfs *) __attribute__((weak));
 static const struct render3d_family render_family = {
-    /* Packet research is compiled; the production 3D owner is still absent. */
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=2048,
+    /* No hardware capabilities before the current-mode boot qualification. */
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
     .backend=i8103d_backend
 };
 
@@ -114,6 +116,7 @@ static int hide(struct video_native *s)
 static int restore(struct video_native *s)
 {
     struct i810_engine *e=(struct i810_engine *)s;
+    if (i8103d_owner_stop && i8103d_owner_stop(e)) return -EIO;
     if (e->ring_started) {
         uint32_t control=video_read(s,32,IRING+12);
         if (control==UINT32_MAX) return -EIO;
@@ -342,11 +345,14 @@ bool i810_gtt_region(struct i810_engine *e, uint32_t offset, uint32_t bytes, uin
             !video_disjoint(p,4096,s->fb.phys,s->fb.size)) return false;
         if (!n) first=p;
         else if (p!=(uint64_t)first+n*4096) return false;
-        for (unsigned i=0;i<GTT_ENTRIES;i++) {
-            if (i==offset/4096+n) continue;
-            uint32_t other=video_read(s,32,GTT+i*4);
-            if ((other&1) && (other&~4095u)==p) return false;
-        }
+    }
+    /* Contiguous backing makes the complete-table alias proof linear. This
+     * covers aliases within the run as well as outside it without one full
+     * 16K-entry scan per page of a full-size 3D reservation. */
+    for (unsigned i=0;i<GTT_ENTRIES;i++) {
+        uint32_t other=video_read(s,32,GTT+i*4),p=other&~4095u;
+        if ((other&1u) && p>=first && (uint64_t)p<(uint64_t)first+bytes &&
+            i!=offset/4096+(p-first)/4096) return false;
     }
     *physical=first; return true;
 }
@@ -441,7 +447,10 @@ fail:
 }
 static const struct accel_ops *fallback(void)
 { struct video_native *s=&engine.native; if (s->touched) { (void)video_sync(s); return &s->ops; } return 0; }
-static int begin(struct vfs *v) { return video_marker_begin(&engine.native,v); }
+static int begin(struct vfs *v) {
+    if (i8103d_bind_vfs) i8103d_bind_vfs(v);
+    return video_marker_begin(&engine.native,v);
+}
 static int end(struct vfs *v) { return video_marker_end(&engine.native,v); }
 static int failed(struct vfs *v) { return video_marker_failed(&engine.native,v); }
 static void record(void) {

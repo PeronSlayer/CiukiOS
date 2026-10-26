@@ -3400,6 +3400,11 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_PROJECTIVE_BILINEAR 1u
 /* Earlier exact affine subset remains available after precision refusal. */
 #define CIUKI_R3D_AFFINE_EXACT 2u
+/* Constant nearest sampling is restricted to exact texel centers. */
+#define CIUKI_R3D_NEAREST_CENTERS 4u
+/* Alpha reference low two bits must be zero (no implicit rounding);
+ * tested vertex alpha must be constant within each triangle. */
+#define CIUKI_R3D_ALPHA_REF_6BIT 8u
 /* Qualified sample-space policy, not a silicon precision specification. */
 #define CIUKI_R3D_SAMPLE_DELTA_Q16 4096u
 #define CIUKI_R3D_FILTER_FRACTION_BITS 8u
@@ -3451,6 +3456,10 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_RESOURCE_D16 2u
 #define CIUKI_R3D_RESOURCE_TEXTURE 3u
 #define CIUKI_R3D_RESOURCE_LINEAR_COLOR 4u
+/* f7-12 RGB565 attachments: canonical opaque ARGB8888 shadows.
+ * Value 5 is reserved for the independently integrated D24S8 attachment. */
+#define CIUKI_R3D_RESOURCE_COLOR565 6u
+#define CIUKI_R3D_RESOURCE_LINEAR565 7u
 
 struct ciuki_r3d_sampler {
     uint32_t combine;

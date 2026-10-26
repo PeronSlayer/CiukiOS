@@ -29,8 +29,8 @@ class GLTests(unittest.TestCase):
   (out/'savage3d_backend_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int frozen_3d_main(int argc,char **argv)'))
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
-  units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c']
-  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c','i810/i8103d.c')]
+  units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c',HERE/'i810_engine.c']
+  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c','i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c')]
   units += [ROOT/'src/kernel/lib/fmt.c']
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
@@ -166,6 +166,19 @@ class GLTests(unittest.TestCase):
    self.assertEqual((gpu,gpu_fragments,writes),('0','0','0'))
    self.assertEqual(int(cpu),4600 if passes=='2' else 3000)
    self.assertGreater(int(cpu_fragments),0)
+   self.assertEqual(checksum,reference)
+ def test_i810_positive(self):
+  p=subprocess.run([str(self.binary),'--i810-positive'],capture_output=True,text=True,timeout=120)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('RGB565 production GL positive PASS',p.stdout)
+ def test_i810_rgb565_replay(self):
+  p=subprocess.run([str(self.binary),'--i810-rgb565-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_RGB565_H1 .*gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+).*checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for gpu,frags,cpu,cpufrags,checksum,reference in rows:
+   self.assertEqual((gpu,frags),('0','0'))
+   self.assertIn(int(cpu),(3000,4600));self.assertGreater(int(cpufrags),0)
    self.assertEqual(checksum,reference)
  def test_quake3_default_format_replay(self):
   p=subprocess.run([str(self.binary),'--quake3-default'],capture_output=True,text=True,timeout=120)

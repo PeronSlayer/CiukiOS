@@ -211,6 +211,7 @@ static void triangle(const struct render3d_request *q, struct render3d_resource 
         if (q->state.alpha_test && !compare(shaded>>24,q->state.alpha_ref,q->state.alpha_func)) continue;
         uint32_t *destination=(uint32_t *)r[0]->shadow+y*r[0]->width+x;
         *destination=blend(shaded,*destination,&q->state);
+        if (r[0]->kind==R3D_COLOR565) *destination=render3d_expand565(render3d_pack565(*destination));
         if (q->flags&R3D_DEPTH_WRITE) *depth=(uint16_t)z;
       }
     }
@@ -227,7 +228,7 @@ int render3d_scalar_slice(const struct render3d_request *q, struct render3d_reso
             for (unsigned y=j->row;y<end;y++) {
               if (y>j->row && host && host->now_us(host->ctx)-start>=1000) { end=y; break; }
               for (unsigned x=0;x<r[0]->width;x++) {
-                if (q->flags&R3D_CLEAR_COLOR) ((uint32_t *)r[0]->shadow)[y*r[0]->width+x]=q->clear_color;
+                if (q->flags&R3D_CLEAR_COLOR) ((uint32_t *)r[0]->shadow)[y*r[0]->width+x]=r[0]->kind==R3D_COLOR565 ? render3d_expand565(render3d_pack565(q->clear_color)) : q->clear_color;
                 if (q->flags&R3D_CLEAR_DEPTH) ((uint16_t *)r[1]->shadow)[y*r[1]->width+x]=(uint16_t)q->clear_depth;
               }
             }

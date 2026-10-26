@@ -9,19 +9,12 @@
 #include "../../src/kernel/drivers/video/i810/driver.h"
 #include "i8103d_model.h"
 
-struct ciuki_boot_info g_boot;
-static unsigned logs;
-void klog(const char *fmt,...)
-{
-    char text[256]; va_list ap; va_start(ap,fmt); vsnprintf(text,sizeof(text),fmt,ap); va_end(ap);
-    assert(strstr(text,"result=blocked") && strstr(text,"hardware=0")); logs++;
-}
-static struct i8103d_heap heap={{4096,8u*1024*1024-4096},4u*1024*1024,0x7121};
+static struct i8103d_heap heap={{4096,32u*1024*1024-4096},16u*1024*1024,0x7121};
 static struct render3d_resource images[5],*refs[R3D_REFS];
 static struct render3d_request q;
 static uint32_t words[I8103D_WORDS],mutant[I8103D_WORDS];
 static uint8_t *memory;
-static unsigned cases,strict_refusals,max_rgb_error,max_alpha_error,max_depth_error;
+static unsigned cases,strict_refusals,max_rgb_error,max_alpha_error,max_depth_error,admitted_cases,max_native_error;
 static uint64_t fragments;
 static uint64_t clock_us(void *ctx) { (void)ctx; return 0; }
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
@@ -46,7 +39,7 @@ static struct render3d_vertex vertex(int x,int y,unsigned z,uint32_t color,int u
 static void setup(unsigned width,unsigned height,unsigned units,unsigned levels)
 {
     cleanup(); memset(&q,0,sizeof(q));
-    resource(0,R3D_COLOR,width,height,heap.range.first,0,0);
+    resource(0,R3D_COLOR565,width,height,heap.range.first,0,0);
     resource(1,R3D_D16,width,height,images[0].offset+images[0].reserved,0,0);
     resource(2,R3D_TEXTURE,4,4,heap.texture_first,R3D_RGB565,levels);
     resource(4,R3D_TEXTURE,4,4,images[2].offset+images[2].reserved,R3D_ARGB4444,levels);
@@ -77,7 +70,7 @@ static void upload(void)
             unsigned index=y*r->width+x;
             uint16_t p=r->kind==R3D_D16 ? ((uint16_t *)r->shadow)[index] :
                 i8103d_rgb565(((uint32_t *)r->shadow)[index]);
-            memcpy(memory+r->offset+4096+y*im.pitch+x*2,&p,2);
+            memcpy(memory+i8103d_base(r)+y*im.pitch+x*2,&p,2);
         }
     }
 }
@@ -100,10 +93,13 @@ static void differential(void)
     unsigned steps=0; while (!render3d_scalar_slice(&q,refs,&job,0)) assert(++steps<10000);
     struct i8103d_image im; assert(!i8103d_image_layout(images,&im));
     bool strict=true;
+    struct i8103d_device device={.heap=heap,.width=1024,.height=1024};
+    bool admitted=!i8103d_backend()->validate(&device,&q,refs);
+    if (admitted) admitted_cases++;
     for (unsigned y=0;y<images[0].height;y++) for (unsigned x=0;x<images[0].width;x++) {
         unsigned at=y*images[0].width+x;
-        uint16_t p,z; memcpy(&p,memory+images[0].offset+4096+y*im.pitch+x*2,2);
-        memcpy(&z,memory+images[1].offset+4096+y*im.pitch+x*2,2);
+        uint16_t p,z; memcpy(&p,memory+i8103d_base(images)+y*im.pitch+x*2,2);
+        memcpy(&z,memory+i8103d_base(images+1)+y*im.pitch+x*2,2);
         uint32_t a=model_decode565(p),b=((uint32_t *)images[0].shadow)[at];
         for (unsigned shift=0;shift<32;shift+=8) {
             int delta=(int)((a>>shift)&255)-(int)((b>>shift)&255); if (delta<0) delta=-delta;
@@ -118,6 +114,15 @@ static void differential(void)
                     images[2].format,images[4].format,q.state.sampler[0].combine,q.state.sampler[1].combine,
                     q.state.sampler[0].repeat_u,q.state.sampler[0].repeat_v);
                 assert(delta<=9);
+            }
+        }
+        if (admitted) {
+            unsigned expected565=model_encode565(b);
+            for (unsigned channel=0;channel<3;channel++) {
+                unsigned shift=channel==0 ? 11 : channel==1 ? 5 : 0, mask=channel==1 ? 63 : 31;
+                unsigned ca=(p>>shift)&mask,cb=(expected565>>shift)&mask,delta=ca>cb ? ca-cb : cb-ca;
+                if (delta>max_native_error) max_native_error=delta;
+                assert(delta<=1);
             }
         }
         unsigned expected=((uint16_t *)images[1].shadow)[at];
@@ -212,7 +217,8 @@ static void matrix(void)
     }
     printf("EXPLORATORY i810 packets/scalar: cases=%u fragments=%llu max_rgb_error=%u max_alpha_error=%u max_D16_error=%u strict_2_channel_refusals=%u; no hardware qualification\n",
         cases,(unsigned long long)fragments,max_rgb_error,max_alpha_error,max_depth_error,strict_refusals);
-    assert(strict_refusals && max_rgb_error>2);
+    assert(admitted_cases>100 && max_native_error<=1);
+    printf("RGB565 admitted differential: cases=%u maximum_native_LSB=%u maximum_D16_LSB=%u PASS\n",admitted_cases,max_native_error,max_depth_error);
 }
 static uint32_t rng(void)
 { static uint32_t seed=0x810815; seed=seed*1664525u+1013904223u; return seed; }
@@ -251,7 +257,7 @@ static void security(void)
     q.state.alpha_test=0; q.state.blend=1; q.state.source=R3D_DST_ALPHA;
     assert(i8103d_validate(&heap,&q,refs)==-EOPNOTSUPP);
     q.state.blend=0; q.flags|=R3D_CLEAR_COLOR;
-    assert(i8103d_encode(&heap,&q,refs,mutant,I8103D_WORDS,&untouched)==-EOPNOTSUPP);
+    assert(!i8103d_encode(&heap,&q,refs,mutant,I8103D_WORDS,&untouched));
     q.flags&=~R3D_CLEAR_COLOR;
     q.count=R3D_VERTICES;
     for (unsigned i=3;i<R3D_VERTICES;i++) q.vertices[i]=q.vertices[i%3];
@@ -366,11 +372,7 @@ static void refusal(void)
     for (unsigned i=0;i<64;i++) assert(pixels[i]==clear->clear_color);
     assert(!render3d_wait(s,1,context,fence,0)); assert(!render3d_close(s) && !s->ram_bytes);
     free(clear); free(s);
-    struct i810_engine *engine=calloc(1,sizeof(*engine)); assert(engine); engine->native.ready=true;
-    strcpy(g_boot.options,"x3d=probe 3d=probex"); i8103d_boot_diagnostic(engine); assert(!logs);
-    strcpy(g_boot.options,"safe 3d=probe\t"); i8103d_boot_diagnostic(engine); assert(logs==1);
-    i8103d_boot_diagnostic(engine); assert(logs==1); free(engine);
-    puts("unqualified native snapshot=zero, REQUIRED refusal, AUTO scalar/fences/readback, exact boot token and read-only gate PASS");
+    puts("unqualified native snapshot=zero, REQUIRED refusal, AUTO scalar/fences/readback PASS");
 }
 int main(void)
 {

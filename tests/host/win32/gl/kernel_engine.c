@@ -8,6 +8,11 @@ static uint32_t frame_pixels[1024*768];
 static unsigned mode_width=640,mode_height=480;
 static unsigned work_submissions,work_vertices[2],work_refusals;
 static unsigned capability_queries;
+static bool i810_model_active;
+extern void i810_model_setup(struct render3d_service *,const struct render3d_host *,unsigned,unsigned);
+extern void i810_model_finish(void);
+extern unsigned i810_model_draws(void),i810_model_writes(void);
+extern uint64_t i810_model_fragments(void);
 static uint64_t work_peak,work_total;
 void gl_kernel_work_reset(void) {
     work_submissions=work_refusals=0; work_peak=work_total=0;
@@ -20,7 +25,7 @@ void gl_kernel_work_check(unsigned w,unsigned h) {
         w,h,(unsigned long long)work_peak,(unsigned long long)work_total);
 }
 void gl_kernel_mode(unsigned w,unsigned h) { mode_width=w; mode_height=h; }
-uint64_t gl_kernel_fragments(void) { return fragments3d; }
+uint64_t gl_kernel_fragments(void) { return i810_model_active ? i810_model_fragments() : fragments3d; }
 static int present_wire(void *ctx,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                         const void *data,uint32_t bytes)
 {
@@ -30,7 +35,7 @@ static int present_wire(void *ctx,uint32_t pid,const struct ciuki_w32_render3d_a
 }
 void gl_kernel_setup(int qualified)
 {
-    CHECK(!allocations3d);
+    CHECK(!allocations3d); i810_model_active=false;
     prepare(32); m.reg[0x48578/4]=0;
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
@@ -65,6 +70,14 @@ void gl_kernel_setup_i810(void)
     struct ciuki_r3d_caps caps; render3d_backend_caps(&scratch3d,&caps);
     const struct ciuki_r3d_caps zero={0}; CHECK(!memcmp(&caps,&zero,sizeof(caps)));
 }
+void gl_kernel_setup_i810_qualified(void)
+{
+    gl_kernel_setup(0); CHECK(!render3d_close(&scratch3d));
+    const struct render3d_host host={0,allocate3d,free3d,clock3d,0};
+    i810_model_setup(&scratch3d,&host,mode_width,mode_height); i810_model_active=true;
+    struct ciuki_r3d_caps caps; render3d_backend_caps(&scratch3d,&caps);
+    CHECK(caps.color_formats==CIUKI_R3D_RGB565 && caps.filters==1 && caps.generation==42);
+}
 void gl_kernel_i810_refusal_check(void)
 {
     CHECK(capability_queries && !scratch3d.queued && !draw3d && !fragments3d && !writes3d);
@@ -73,13 +86,14 @@ void gl_kernel_i810_refusal_check(void)
 void gl_kernel_teardown(void)
 {
     CHECK(!render3d_close(&scratch3d)); CHECK(!allocations3d && !scratch3d.ram_bytes);
+    if (i810_model_active) { i810_model_finish(); i810_model_active=false; }
     finish(); CHECK(!failures);
 }
 void gl_kernel_revoke(void) { lease_token++; }
 void gl_kernel_process_exit(void) { render3d_process_exit(&scratch3d,7); }
-unsigned gl_kernel_draws(void) { return draw3d; }
+unsigned gl_kernel_draws(void) { return i810_model_active ? i810_model_draws() : draw3d; }
 unsigned gl_kernel_copies(void) { return copy3d; }
-unsigned gl_kernel_writes(void) { return writes3d; }
+unsigned gl_kernel_writes(void) { return i810_model_active ? i810_model_writes() : writes3d; }
 unsigned gl_kernel_presents(void) { return wire_presented; }
 const uint32_t *gl_kernel_pixels(void) { return frame_pixels; }
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)

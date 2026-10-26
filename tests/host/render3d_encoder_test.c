@@ -28,6 +28,12 @@ int main(void)
     g.state.alpha_test=1;g.state.alpha_func=GL_GREATER;g.state.alpha_ref=128;
     assert(!gl_hw_encode(&caps,&g,1,2,0,&q));caps.alpha_functions=1;
     assert(gl_hw_encode(&caps,&g,1,2,0,&q));caps.alpha_functions=255;
+    caps.sampling_features=CIUKI_R3D_ALPHA_REF_6BIT;
+    g.state.alpha_ref=127; assert(gl_hw_encode(&caps,&g,1,2,0,&q));
+    g.state.alpha_ref=128; assert(!gl_hw_encode(&caps,&g,1,2,0,&q));
+    g.vertices[1].color[3]=128; assert(gl_hw_encode(&caps,&g,1,2,0,&q));
+    g.vertices[1].color[3]=255; assert(!gl_hw_encode(&caps,&g,1,2,0,&q));
+    caps.sampling_features=0;
     struct sw_texture tex={.wrap_s=GL_CLAMP_TO_EDGE,.wrap_t=GL_CLAMP_TO_EDGE,.min=GL_NEAREST,.mag=GL_NEAREST};
     uint32_t pixels[4]={~0u,~0u,~0u,~0u};tex.image[0]=(struct sw_image){.w=2,.h=2,.pixels=pixels,.internal=GL_RGBA};
     for (unsigned i=0;i<2;i++) g.state.unit[i]=(struct sw_unit){.enabled=1,.mode=GL_MODULATE,.texture=&tex};
@@ -58,6 +64,12 @@ int main(void)
     assert(gl_hw_encode(&caps,&g,1,2,0,&q)); /* Reject all coordinates before mip-gradient arithmetic. */
     g.vertices[0].x=g.vertices[2].x=0;
     tex.min=GL_NEAREST;tex.mag=GL_NEAREST;
+    caps.sampling_features=CIUKI_R3D_NEAREST_CENTERS|CIUKI_R3D_ALPHA_REF_6BIT;
+    assert(!gl_hw_encode(&caps,&g,1,2,0,&q));
+    for (unsigned i=0;i<3;i++) g.vertices[i].uv[0][0]=0;
+    assert(gl_hw_encode(&caps,&g,1,2,0,&q));
+    for (unsigned i=0;i<3;i++) g.vertices[i].uv[0][0]=16384;
+    assert(!gl_hw_encode(&caps,&g,1,2,0,&q));
     uint32_t d24=0;g.state.depth24=&d24;assert(gl_hw_encode(&caps,&g,1,2,0,&q));
     puts("PASS capability-driven encoder: two stages, depth/alpha/blend masks, filter/combiner mismatch, sampling boundary, D24 and offset refusal");
     return 0;
