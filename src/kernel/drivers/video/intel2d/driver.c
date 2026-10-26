@@ -11,9 +11,11 @@
 #include "../../../fs/vfs.h"
 #include "intel2d.h"
 
-#include "../render3d.h"
+#include "intel3d.h"
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=4, .potential_texture_size=2048
+    /* Packet candidate exists; owner/boot gates are still incomplete. */
+    .status=R3D_NOT_IMPLEMENTED, .potential_units=4, .potential_texture_size=2048,
+    .backend=intel3d_backend
 };
 
 #define MMIO_BYTES 0x80000u
