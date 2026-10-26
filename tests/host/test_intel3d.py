@@ -16,6 +16,9 @@ class Intel3DTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
+        fixture = (ROOT / 'tests/host/intel3d_test.c').read_text()
+        (OUT / 'intel3d_fixture.inc').write_text(fixture.replace(
+            'int main(int argc,char **argv)', 'int intel3d_fixture_main(int argc,char **argv)'))
         cls.binary = OUT / 'test'
         sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
@@ -23,6 +26,7 @@ class Intel3DTests(unittest.TestCase):
                         '-I', str(ROOT / 'src/kernel/include'),
                         str(ROOT / 'tests/host/intel3d_test.c'),
                         str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d.c'),
+                        str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d_probe.c'),
                         str(ROOT / 'src/kernel/drivers/video/render3d.c'),
                         str(ROOT / 'src/kernel/drivers/video/render3d_scalar.c'),
                         '-lm', '-o', str(cls.binary)], check=True)
@@ -32,6 +36,24 @@ class Intel3DTests(unittest.TestCase):
 
     def test_packet_and_validator_fuzz(self):
         subprocess.run([str(self.binary), 'fuzz'], check=True)
+
+    def test_owner(self):
+        sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+        binary = OUT / 'owner'
+        sources = ['tests/host/intel3d_owner_test.c',
+                   'src/kernel/drivers/video/intel2d/intel3d_owner.c',
+                   'src/kernel/drivers/video/intel2d/intel3d_probe.c',
+                   'src/kernel/drivers/video/intel2d/intel3d.c',
+                   'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c']
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-function', '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host'), '-I', str(OUT),
+                        *[str(ROOT / n) for n in sources], '-lm', '-o', str(binary)], check=True)
+        for variant in range(9):
+            subprocess.run([str(binary), str(variant)], check=True)
+        names = [line.split()[-1] for line in subprocess.check_output(
+            ['nm', '--defined-only', '--extern-only', str(binary)], text=True).splitlines()]
+        self.assertEqual(len(names), len(set(names)))
 
     def test_h1_replay(self):
         # Reuse the exact existing H1 stream and production GL/GDI provider;
@@ -54,7 +76,7 @@ class Intel3DTests(unittest.TestCase):
         units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
         units += [ROOT / 'sdk/libgl/software/renderer.c']
         units += [ROOT / 'src/kernel/drivers/video' / n for n in
-                  ('render3d.c', 'render3d_scalar.c', 'render3d_transport.c', 'intel2d/intel3d.c')]
+                  ('render3d.c', 'render3d_scalar.c', 'render3d_transport.c', 'intel2d/intel3d.c', 'intel2d/intel3d_probe.c')]
         sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
         binary = OUT / 'h1'
         flags = ['-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-DSW_PROFILE', '-O2', '-g',
@@ -82,12 +104,45 @@ class Intel3DTests(unittest.TestCase):
                         '-o', str(obj)], check=True)
         disassembly = subprocess.check_output(['objdump', '-d', str(obj)], text=True)
         self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+        owner = OUT / 'intel3d_owner.o'
+        subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
+                        '-c', str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d_owner.c'),
+                        '-o', str(owner)], check=True)
         symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(obj)], text=True)
         names = [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), {'intel3d_fixed_ieee', 'intel3d_layout', 'intel3d_mip_row', 'intel3d_validate',
-                                      'intel3d_encode', 'intel3d_backend'})
-        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, six unique external definitions')
+                                      'intel3d_encode', 'intel3d_backend', 'intel3d_baseline'})
+        probe = OUT / 'intel3d_probe.o'
+        subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
+                        '-c', str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d_probe.c'),
+                        '-o', str(probe)], check=True)
+        symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(probe)], text=True)
+        self.assertEqual({line.split()[-1] for line in symbols.splitlines()},
+                         {'intel3d_probe_begin', 'intel3d_probe_step', 'intel3d_heap_bytes'})
+        disassembly = subprocess.check_output(['objdump', '-d', str(probe)], text=True)
+        self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+        disassembly = subprocess.check_output(['objdump', '-d', str(owner)], text=True)
+        self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+        all_names = []
+        for unit in (obj, probe, owner):
+            symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
+            all_names += [line.split()[-1] for line in symbols.splitlines()]
+        self.assertEqual(len(all_names), len(set(all_names)))
+        self.assertEqual(len(all_names), 15)
+        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 15 unique backend/probe/owner definitions')
+        for source in ('engine.c', 'driver.c'):
+            unit = OUT / source.replace('.c', '.o')
+            subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
+                            '-c', str(ROOT / 'src/kernel/drivers/video/intel2d' / source),
+                            '-o', str(unit)], check=True)
+            disassembly = subprocess.check_output(['objdump', '-d', str(unit)], text=True)
+            self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+            symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
+            all_names += [line.split()[-1] for line in symbols.splitlines()]
+        self.assertEqual(len(all_names), len(set(all_names)))
+        self.assertEqual(len(all_names), 32)
+        print('PASS all five Intel production units: 32 unique external definitions')
 
 
 if __name__ == '__main__':

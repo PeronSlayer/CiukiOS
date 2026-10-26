@@ -97,8 +97,15 @@ int intel3d_validate(const struct intel3d_device *d,const struct render3d_reques
     }
     bool depth=(q->flags&(R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE))!=0;
     bool texture=(q->flags&R3D_TEXTURED)!=0, copy=(q->flags&R3D_COPY)!=0;
-    unsigned mw=d->fullsize_qualified ? d->mode_width : INTEL3D_LIMIT;
-    unsigned mh=d->fullsize_qualified ? d->mode_height : INTEL3D_LIMIT;
+    bool full=d->fullsize_qualified || (d->probing && d->fullsize_testing);
+    bool precision=d->precision_qualified || (d->probing && d->precision_testing);
+    /* Even nearest affine sampling is discontinuous at a repeat seam.
+     * The new independent witnesses disagree there; a minimum triangle is
+     * not a sampling envelope. Keep all client texturing in software until
+     * a real precision gate exists. Private probes may diagnose the subset. */
+    if (texture && !precision && !d->probing) return -EOPNOTSUPP;
+    unsigned mw=full ? d->mode_width : INTEL3D_LIMIT;
+    unsigned mh=full ? d->mode_height : INTEL3D_LIMIT;
     if (!mw || !mh || mw>R3D_MAX_SIZE || mh>R3D_MAX_SIZE || r[0]->width>mw || r[0]->height>mh)
         return -EOPNOTSUPP;
     if (depth ? (!r[1] || r[1]->kind!=R3D_D16 || r[1]->width!=r[0]->width ||
@@ -132,6 +139,16 @@ int intel3d_validate(const struct intel3d_device *d,const struct render3d_reques
              * difference below one D16 unit, before rounding. Wider gradients
              * need a separately measured envelope; never widen the oracle. */
             if ((q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE)) && hz-lz>32768u) return -EOPNOTSUPP;
+            /* A one-unit interpolation bound does not prove which side of
+             * a depth/alpha comparison threshold a sample lands on. Until
+             * precision is measured, client comparisons use constant depth
+             * and constant alpha (flat shading already supplies the latter). */
+            if (!precision && !d->probing) {
+                if ((q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE)) && hz!=lz) return -EOPNOTSUPP;
+                if (q->state.alpha_test && !q->state.flat &&
+                    ((q->vertices[i-2].color>>24)!=(v->color>>24) ||
+                     (q->vertices[i-1].color>>24)!=(v->color>>24))) return -EOPNOTSUPP;
+            }
             work+=(uint64_t)((hx-lx+65535)>>16)*((hy-ly+65535)>>16);
         }
     }
@@ -140,15 +157,15 @@ int intel3d_validate(const struct intel3d_device *d,const struct render3d_reques
         if (memcmp(&q->vertices[i],&zero,sizeof(zero)) || q->uv1[i][0] || q->uv1[i][1]) return -EINVAL;
     }
     if (work>4u*mw*mh) return -EOPNOTSUPP;
-    if (!d->precision_qualified && (q->flags&R3D_TEXTURE1)) return -EOPNOTSUPP;
-    if (texture && !d->precision_qualified) {
+    if (!precision && (q->flags&R3D_TEXTURE1)) return -EOPNOTSUPP;
+    if (texture && !precision) {
         if (q->state.sampler[0].filter!=R3D_NEAREST || q->state.sampler[0].combine==R3D_DECAL ||
             r[2]->format==R3D_L8 || r[2]->format==R3D_A8 || r[2]->levels!=1) return -EOPNOTSUPP;
         for (unsigned i=0;i<q->count;i+=3) if (q->vertices[i].rhw!=q->vertices[i+1].rhw ||
             q->vertices[i].rhw!=q->vertices[i+2].rhw) return -EOPNOTSUPP;
     }
     for (unsigned i=2;i<R3D_REFS;i+=2) if (r[i]) {
-        unsigned limit=d->precision_qualified ? 256u : INTEL3D_LIMIT;
+        unsigned limit=precision ? 256u : INTEL3D_LIMIT;
         if (r[i]->width>limit || r[i]->height>limit) return -EOPNOTSUPP;
     }
     return 0;
@@ -248,10 +265,35 @@ int intel3d_encode(const struct intel3d_device *d,const struct render3d_request 
     *out=p; return 0;
 }
 
+int intel3d_baseline(struct intel3d_device *d,const struct render3d_request *q,
+                     struct render3d_resource *const r[R3D_REFS])
+{
+    if (!d || !q || !d->shadow_baseline || d->locked || d->baseline_valid ||
+        q->count!=3 || !(q->flags&R3D_TEXTURE1) || !(q->flags&R3D_DEPTH_WRITE) ||
+        q->state.sampler[0].combine!=R3D_DECAL || q->state.sampler[1].combine!=R3D_DECAL ||
+        !r || !r[2] || !r[4] || r[2]->format!=R3D_ARGB8888 || r[4]->format!=R3D_ARGB8888)
+        return -EINVAL;
+    /* Construct all state through the audited serializer, including both
+     * map addresses and each combiner's argument 0. Strip the primitive;
+     * no client resource may back this permanent owner's baseline. */
+    struct intel3d_device candidate=*d;
+    candidate.precision_qualified=true;
+    struct intel3d_packet packet;
+    int e=intel3d_encode(&candidate,q,r,0,&packet);
+    if (e) return e;
+    const unsigned primitive=1u+3u*9u;
+    if (packet.count<=primitive || packet.words[packet.count-primitive]!=0x7f00001au)
+        return -EINVAL;
+    packet.count-=primitive;
+    d->baseline=packet; d->baseline_valid=true;
+    return 0;
+}
+
 static bool callbacks(const struct intel3d_device *d)
 {
     return d && d->io.owns && d->io.enter && d->io.leave && d->io.now &&
-        d->io.idle && d->io.save && d->io.restore && d->io.read && d->io.write &&
+        d->io.idle && (d->shadow_baseline ? d->baseline_valid : d->io.save && d->io.restore) &&
+        d->io.read && d->io.write &&
         d->io.submit && d->io.quarantine;
 }
 static bool owner(const struct intel3d_device *d)
@@ -263,7 +305,7 @@ static bool owner(const struct intel3d_device *d)
 static bool qualified(void *device,uint32_t generation)
 {
     const struct intel3d_device *d=device;
-    return owner(d) && d->qualified && generation==d->generation &&
+    return owner(d) && d->qualified && !d->probing && generation==d->generation &&
         (!d->fullsize_qualified || (d->mode_width && d->mode_height &&
          d->mode_width<=R3D_MAX_SIZE && d->mode_height<=R3D_MAX_SIZE));
 }
@@ -298,6 +340,7 @@ static void quarantine(void *device)
     if (!d || d->lost) return;
     d->qualified=d->probing=false; d->lost=true;
     d->fullsize_qualified=d->precision_qualified=false;
+    d->fullsize_testing=d->precision_testing=false;
     if (d->io.quarantine) d->io.quarantine(d->io.ctx);
 }
 static int checkpoint(struct intel3d_device *d,uint64_t deadline)
@@ -371,7 +414,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     uint32_t saved[INTEL3D_SAVED_WORDS]={0};
     e=d->io.idle(d->io.ctx,deadline);
     if (e) { quarantine(d); return e; }
-    e=d->io.save(d->io.ctx,saved,ARRAY_SIZE(saved),deadline);
+    e=d->shadow_baseline ? 0 : d->io.save(d->io.ctx,saved,ARRAY_SIZE(saved),deadline);
     if (e) return e; /* save is read-only, no transaction to restore */
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) {
         e=guards(d,r[i],true,deadline);
@@ -400,7 +443,9 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     }
     int restored=proof;
     if (!proof) {
-        restored=d->io.restore(d->io.ctx,saved,ARRAY_SIZE(saved),recovery);
+        restored=d->shadow_baseline ?
+            d->io.submit(d->io.ctx,d->baseline.words,d->baseline.count,recovery) :
+            d->io.restore(d->io.ctx,saved,ARRAY_SIZE(saved),recovery);
         if (!restored) restored=d->io.idle(d->io.ctx,recovery);
     }
     if (restored) e=restored;
@@ -413,10 +458,10 @@ static uint32_t texture_pool_bytes(void *device)
 static void query_caps(void *device,struct ciuki_r3d_caps *out)
 {
     const struct intel3d_device *d=device;
-    *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.features=R3D_FEATURES,.max_size=INTEL3D_LIMIT,
-        .max_vertices=3,.texture_units=1,.max_texture_size=INTEL3D_LIMIT,
-        .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,.texture_formats=15,
-        .depth_functions=255,.alpha_functions=255,.blend_factors=1023,.combine_modes=7,.filters=1,
+    *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.features=R3D_FEATURES&~R3D_TEXTURED,.max_size=INTEL3D_LIMIT,
+        .max_vertices=3,
+        .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
+        .depth_functions=255,.alpha_functions=255,.blend_factors=1023,
         .max_pixel_work=4*INTEL3D_LIMIT*INTEL3D_LIMIT};
     if (d && d->fullsize_qualified) {
         out->max_size=d->mode_width>d->mode_height ? d->mode_width : d->mode_height;
@@ -432,11 +477,14 @@ static void query_caps(void *device,struct ciuki_r3d_caps *out)
         out->sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR;
     }
 }
+extern int intel3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
+extern void intel3d_owner_detach(struct render3d_service *,void *) __attribute__((weak));
 const struct render3d_backend *intel3d_backend(void)
 {
     static const struct render3d_backend backend={
         .features=R3D_ALL_FEATURES,.qualified=qualified,.layout=layout,.validate=validate,
         .enter=enter,.leave=leave,.execute=execute,.idle=idle,.quarantine=quarantine,
+        .attach=intel3d_owner_attach,.detach=intel3d_owner_detach,
         .max_size=R3D_MAX_SIZE,.texture_pool_bytes=texture_pool_bytes,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct intel3d_device)+4095u)&~4095u};
     return &backend;

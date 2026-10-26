@@ -27,6 +27,7 @@ struct model {
     struct state state;
     unsigned writes,reads,submits,saves,restores,enters,leaves,quarantines,fragments;
     unsigned fail_submit,fail_write,fail_read,fail_save,fail_restore,idle_calls,fail_idle,revoke_write;
+    unsigned selfchecks,fail_selfcheck;
     bool live,lock,frozen,corrupt_guard;
     uint64_t clock,step;
     unsigned capacity;
@@ -352,13 +353,28 @@ static int submit(void *ctx,const uint32_t *words,unsigned count,uint64_t deadli
     return e;
 }
 static void quarantine_model(void *ctx) { (void)ctx; model.quarantines++; }
+static int selfcheck2d(void *ctx,uint64_t deadline)
+{
+    (void)ctx; (void)deadline; assert(model.lock); model.selfchecks++;
+    /* Model a disjoint 2D scratch FILL/COPY, pixel oracle and restoration.
+     * The real callback must run these operations through the owned 2D ring. */
+    if (model.selfchecks==model.fail_selfcheck) return -EIO;
+    uint32_t saved[8],expected[8];
+    memcpy(saved,model.memory+model.capacity-32,sizeof(saved));
+    for (unsigned i=0;i<4;i++) expected[i]=0xff123456;
+    memcpy(expected+4,expected,16);
+    memcpy(model.memory+model.capacity-32,expected,sizeof(expected));
+    assert(!memcmp(model.memory+model.capacity-32,expected,sizeof(expected)));
+    memcpy(model.memory+model.capacity-32,saved,sizeof(saved));
+    return 0;
+}
 static void setup(void)
 {
     memset(&model,0,offsetof(struct model,memory)); model.capacity=BYTES;
     memset(model.memory,0x5a,BYTES);
     memset(&model.state,0x37,sizeof(model.state)); model.live=true;
     device=(struct intel3d_device){.generation=42,.pci_device=0x3582,.heap={FIRST,BYTES},.qualified=true,
-        .io={0,owns,lock,unlock,clock_us,idle_engine,save,restore,read_memory,write_memory,submit,quarantine_model}};
+        .io={0,owns,lock,unlock,clock_us,idle_engine,save,restore,read_memory,write_memory,submit,quarantine_model,selfcheck2d,0}};
     for (unsigned i=0;i<5;i++) {
         images[i]=(struct render3d_resource){.handle=i+1,.kind=i==1 ? R3D_D16 : i==2 || i==4 ? R3D_TEXTURE :
             i==3 ? R3D_LINEAR_COLOR : R3D_COLOR,.width=32,.height=32,.format=R3D_ARGB8888,.levels=1,
@@ -423,7 +439,8 @@ static void differential(void)
     for (unsigned tex=0;tex<2;tex++) for (unsigned flat=0;flat<2;flat++)
       for (unsigned winding=0;winding<2;winding++) for (unsigned mode=0;mode<3;mode++) {
         setup(); request.state.flat=flat; request.flat_color[0]=0x80402010;
-        if (tex) { request.flags|=R3D_TEXTURED; request.texture=3; refs[2]=images+2;
+        if (tex) { device.precision_qualified=true; /* synthetic packet differential */
+            request.flags|=R3D_TEXTURED; request.texture=3; refs[2]=images+2;
             request.state.sampler[0].combine=mode;
             request.state.sampler[0].repeat_u=winding; request.state.sampler[0].repeat_v=winding; }
         if (winding) { struct render3d_vertex v=request.vertices[1]; request.vertices[1]=request.vertices[2]; request.vertices[2]=v; }
@@ -509,7 +526,8 @@ static void extended(void)
       }
     setup();
     struct ciuki_r3d_caps caps; intel3d_backend()->query_caps(&device,&caps);
-    assert(caps.texture_units==1 && !caps.sampling_features && caps.max_size==64);
+    assert(!caps.texture_units && !caps.sampling_features && caps.max_size==64);
+    assert(!(caps.features&R3D_TEXTURED) && !caps.texture_formats && !caps.filters && !caps.max_texture_size);
     device.precision_qualified=true; intel3d_backend()->query_caps(&device,&caps);
     assert(caps.texture_units==2 && caps.sampling_features && caps.filters==31 && caps.texture_formats==63);
     request.flags|=R3D_TEXTURED|R3D_TEXTURE1; request.texture=request.texture1=3;
@@ -693,7 +711,7 @@ static void service_fallback(void)
 }
 static void service_residency(void)
 {
-    setup();
+    setup(); device.precision_qualified=true; /* synthetic resident-packet owner */
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     struct render3d_host host={0,allocate,release,clock_us,0};
     render3d_init(s,&host,42,intel3d_backend(),&device,device.heap);
@@ -747,11 +765,11 @@ static void snapshots(void)
     render3d_init(s,&host,42,intel3d_backend(),&device,device.heap);
     struct ciuki_r3d_caps caps;
     render3d_backend_caps(s,&caps);
-    assert(caps.max_size==64 && caps.max_vertices==3 && caps.texture_units==1 && !caps.sampling_features);
+    assert(caps.max_size==64 && caps.max_vertices==3 && !caps.texture_units && !caps.sampling_features);
     device.fullsize_qualified=true; device.mode_width=640; device.mode_height=480;
     render3d_backend_caps(s,&caps);
     assert(caps.max_size==640 && caps.max_width==640 && caps.max_height==480 && caps.max_vertices==R3D_VERTICES);
-    assert(!caps.sampling_features && caps.texture_units==1);
+    assert(!caps.sampling_features && !caps.texture_units && !(caps.features&R3D_TEXTURED));
     device.precision_qualified=true;
     render3d_backend_caps(s,&caps);
     assert(caps.features==R3D_ALL_FEATURES && caps.texture_units==2 && caps.max_texture_size==256 && caps.sampling_features);
@@ -767,9 +785,145 @@ static void snapshots(void)
     free(s);
     puts("PASS live snapshots: minimum/full-size/precision separation, mode refusal, generation/ownership loss and quarantine revoke all capabilities");
 }
+static void baseline_fixture(void)
+{
+    device.shadow_baseline=true;
+    request.flags=R3D_CLEAR_COLOR|R3D_TEXTURED|R3D_TEXTURE1|R3D_DEPTH_WRITE;
+    request.depth=2; request.texture=3; request.texture1=5;
+    request.state.sampler[0].combine=request.state.sampler[1].combine=R3D_DECAL;
+    refs[1]=images+1; refs[2]=images+2; refs[4]=images+4;
+    assert(!intel3d_baseline(&device,&request,refs));
+    assert(device.baseline_valid && device.baseline.count && !model.submits && !model.writes);
+    assert(!decode(device.baseline.words,device.baseline.count,true));
+    device.io.save=0; device.io.restore=0; /* write-only hardware */
+    request.flags=R3D_CLEAR_COLOR; request.depth=request.texture=request.texture1=0;
+    request.state.sampler[0].combine=request.state.sampler[1].combine=0;
+    refs[1]=refs[2]=refs[4]=0;
+}
+static void shadow_restoration(void)
+{
+    const struct render3d_backend *b=intel3d_backend();
+    setup(); request.flags|=R3D_TEXTURED; request.texture=3; refs[2]=images+2;
+    assert(b->validate(&device,&request,refs)==-EOPNOTSUPP);
+    assert(!b->enter(&device)); assert(b->execute(&device,&request,refs)==-EOPNOTSUPP); b->leave(&device);
+    assert(!model.submits && !model.writes && !model.saves);
+    puts("PASS minimum gate refuses client texture sampling before I/O until a precision envelope exists");
+    setup(); request.flags|=R3D_DEPTH_TEST; request.depth=2; refs[1]=images+1; request.vertices[1].z++;
+    assert(b->validate(&device,&request,refs)==-EOPNOTSUPP);
+    setup(); request.state.alpha_test=1;
+    assert(b->validate(&device,&request,refs)==-EOPNOTSUPP);
+    request.state.flat=1; assert(!b->validate(&device,&request,refs));
+    for (unsigned fault=0;fault<6;fault++) {
+        setup(); baseline_fixture(); struct state baseline=model.state;
+        if (fault==1) model.fail_write=2;
+        if (fault==2) model.fail_submit=1;
+        if (fault==3) model.fail_read=2;
+        if (fault==4) model.fail_submit=2; /* baseline submission fails */
+        if (fault==5) model.fail_idle=2; /* never submit into an unproved stop */
+        assert(!b->enter(&device)); int e=b->execute(&device,&request,refs); b->leave(&device);
+        assert((e==0)==(fault==0));
+        assert(!model.saves && !model.restores && model.enters==model.leaves);
+        if (fault<4) assert(!memcmp(&baseline,&model.state,sizeof(baseline)));
+        if (fault) assert(device.lost && model.quarantines==1);
+        if (fault==5) assert(model.submits==1);
+    }
+    setup(); baseline_fixture(); request.count=1;
+    assert(!b->enter(&device)); assert(b->execute(&device,&request,refs)==-EINVAL); b->leave(&device);
+    assert(!model.submits && !model.writes && !model.saves && !model.restores);
+    puts("PASS D-F2 write-only shadow baseline: complete state packets, success/refusal/fault recovery, failed stop containment");
+}
+
+static struct render3d_resource probe_scalar[R3D_REFS];
+static struct intel3d_probe probe;
+static void probe_fixture(enum intel3d_probe_phase phase)
+{
+    setup(); baseline_fixture();
+    device.qualified=phase!=INTEL3D_MINIMUM;
+    device.fullsize_qualified=phase==INTEL3D_PRECISION;
+    device.mode_width=96; device.mode_height=80;
+    probe=(struct intel3d_probe){.phase=phase,.request=&request};
+    uint32_t at=FIRST+0x50000; /* baseline's permanent surfaces stay below */
+    unsigned w=phase==INTEL3D_MINIMUM ? 64 : device.mode_width;
+    unsigned h=phase==INTEL3D_MINIMUM ? 64 : device.mode_height;
+    for (unsigned i=0;i<R3D_REFS;i++) {
+        struct render3d_resource *r=images+i;
+        bool texture=i==2 || i==4;
+        r->width=texture ? 16 : w; r->height=texture ? 16 : h;
+        r->pitch=r->width*(i==1 ? 2u : 4u);
+        r->bytes=r->pitch*r->height; r->levels=1;
+        memset(r->level_offset,0,sizeof(r->level_offset));
+        if (texture && phase==INTEL3D_PRECISION) {
+            r->levels=5; r->bytes=0;
+            for (unsigned level=0,side=16;level<5;level++,side/=2) {
+                r->level_offset[level]=r->bytes; r->bytes+=side*side*4;
+            }
+        }
+        r->shadow=malloc(r->bytes); assert(r->shadow);
+        r->offset=at; assert(!intel3d_layout(r)); at+=r->reserved;
+        probe_scalar[i]=*r; probe_scalar[i].hardware=false;
+        probe_scalar[i].shadow=malloc(r->bytes); assert(probe_scalar[i].shadow);
+        probe.hw[i]=r; probe.scalar[i]=probe_scalar+i;
+    }
+    assert(at<FIRST+BYTES);
+}
+static void probe_free(void)
+{
+    for (unsigned i=0;i<R3D_REFS;i++) { free(images[i].shadow); free(probe_scalar[i].shadow); }
+}
+static void qualification(void)
+{
+    for (unsigned phase=0;phase<3;phase++) {
+        probe_fixture(phase); assert(!intel3d_probe_begin(&device,&probe));
+        assert(!intel3d_backend()->qualified(&device,42));
+        int e;
+        while (!(e=intel3d_probe_step(&device,&probe))) {
+            assert(model.enters==model.leaves && model.selfchecks==probe.next);
+            assert(!intel3d_backend()->qualified(&device,42));
+        }
+        if (phase!=2 && e!=1)
+            fprintf(stderr,"probe phase %u case %u error %d color %u depth %u\n",
+                phase,probe.next,e,probe.color_error,probe.depth_error);
+        assert(phase==2 ? (e==-EIO || e==-EOPNOTSUPP) : e==1);
+        assert(probe.samples && !probe.active && !device.probing && !device.lost);
+        assert(model.selfchecks==probe.cases && !model.saves && !model.restores);
+        assert(device.qualified && device.fullsize_qualified==(phase!=0) && !device.precision_qualified);
+        printf("PASS budgeted probe phase=%u cases=%u samples=%u color_error=%u depth_error=%u selfchecks=%u precision_token=0\n",
+            phase,probe.cases,probe.samples,probe.color_error,probe.depth_error,model.selfchecks);
+        if (phase==2 && probe.error==-EIO)
+            printf("PRECISION REFUSED first_case=%u resource=%u pixel=%u expected=%08x actual=%08x\n",
+                probe.failed_case,probe.failed_resource,probe.failed_pixel,probe.expected,probe.actual);
+        probe_free();
+    }
+    for (unsigned fault=0;fault<7;fault++) {
+        probe_fixture(INTEL3D_MINIMUM);
+        if (fault==0) device.io.selfcheck2d=0;
+        void *oracle=probe_scalar[0].shadow;
+        if (fault==1) probe.scalar[0]->shadow=images[0].shadow;
+        if (fault<2) {
+            assert(intel3d_probe_begin(&device,&probe)==-EINVAL);
+            probe_scalar[0].shadow=oracle;
+            assert(!model.enters && !model.submits && !model.writes);
+        } else {
+            assert(!intel3d_probe_begin(&device,&probe));
+            if (fault==2) model.fail_selfcheck=1;
+            if (fault==3) model.fail_write=2;
+            if (fault==4) model.fail_idle=3; /* post-draw proof fails; recovery self-check can still run */
+            if (fault==5) model.live=false;
+            if (fault==6) model.fail_submit=1;
+            assert(intel3d_probe_step(&device,&probe)<0);
+            assert(!probe.active && !device.qualified && !device.fullsize_qualified && !device.precision_qualified);
+            assert(device.lost && model.enters==model.leaves && model.quarantines==1);
+            if (fault==3 || fault==6) assert(model.selfchecks==1);
+            if (fault==5) assert(!model.submits && !model.writes);
+        }
+        probe_free();
+    }
+    puts("PASS probe refusal, oracle isolation, 2D self-check failure, upload/submit/idle faults and generation loss containment");
+}
 int main(int argc,char **argv)
 {
     if (argc==2 && !strcmp(argv[1],"fuzz")) fuzz();
-    else { fixed(); differential(); extended(); failures(); fallback(); service_fallback(); service_residency(); snapshots(); }
+    else { fixed(); differential(); extended(); failures(); fallback(); service_fallback(); service_residency(); snapshots();
+        shadow_restoration(); qualification(); }
     return 0;
 }

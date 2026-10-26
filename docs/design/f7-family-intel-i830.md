@@ -1,69 +1,98 @@
-# Intel gen2 3D: source audit and contained implementation
+# Intel gen2 3D backend — Review round 1
 
-Prepared after checking `date` on 2026-10-26. Directive:
-[f7-22](../directives/f7-22-intel-i830.md). **Not silicon qualification and
-not closure of f7-22.** No image or guest execution is evidence for this work.
+Date checked with `date -Is`: 2026-10-26T22:18:11+01:00. Implements **Lead amendment 1** of
+[f7-22](../directives/f7-22-intel-i830.md), including D-F2/D-F3/D-F6/D-F7.
+This document supersedes the earlier partial source-availability assessment.
+Host models and target compilation are not silicon qualification.
 
-## Source pins and availability
+## Admission and covered devices
 
-* [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
-  SHA-256 `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357`.
-  The lead's existing archive under `build/downloads/f7-sources/` was read;
-  selected files were extracted under ignored `build/research/f7-22/`.
-  Paths below are relative to `Mesa-7.11.2/src/mesa/drivers/dri/`.
-  The worktree's downloads directory links to the read-only lead checkout;
-  no shared download or source file was changed.
-* [Linux v6.1 legacy ring submission](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/i915/gt/intel_ring_submission.c)
-  was read through the browser: request allocation invalidates caches before
-  context switching. The requested
-  [gen2 engine file](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/i915/gt/gen2_engine_cs.c)
-  could not be retrieved (browser cache miss; shell DNS fails). No downloaded
-  file or checksum is claimed for either browser view. Existing ring retirement
-  remains the source-audited f2-107 implementation, not a newly invented flush.
-* [X.Org release index](https://www.x.org/releases/individual/driver/) was
-  accessible, but the 2.9.1/2.21.15 archives and `i830_render.c` were not.
-  [Intel's documentation index](https://www.intel.com/content/www/us/en/developer/articles/guide/intel-graphics-developers-guides.html)
-  did not supply a gen2 PRM. Newer-generation PRMs are not substitutes.
-* `third_party/drivers/# Description.txt` and the driver-pack filenames were
-  checked: this is a DOS peripheral pack, with no Intel graphics manual.
-  The read-only Resource Kit's `wrkc24_3.htm:204-212` and `wrkc26_5.htm:12-28`
-  describe incremental acceleration and DIB fallback, not GTT ownership or
-  Intel packet programming. No proprietary material is copied.
+The gen2 descriptor is `R3D_UNQUALIFIED`. Ordinary boot does not reserve a 3D
+heap or grant hardware capabilities. The explicit `3d=probe` path may attach
+only after the actual device passes guarded minimum/full-mode comparisons,
+shadow-baseline restoration, real 2D checks and durable marker completion.
+No production path grants a precision token. **All application texturing stays
+software-only**, including nearest affine; the independent seam witnesses
+below disprove unconditional equivalence. Unsupported state uses the existing
+whole-context GL migration and remains pinned in software.
 
-## Chips and limits
+The existing 2D table remains authoritative:
 
-The existing `intel2d/driver.c` match table is authoritative:
-
-| PCI vendor:device | Chip | Current prerequisite |
+| PCI vendor:device | Chip | Prerequisite |
 | --- | --- | --- |
 | 8086:3577 | 830M | Existing chipset-publication refusal retained |
-| 8086:2562 | 845G | Qualified 2D owner still required |
-| 8086:3582 | 852GM/855GM | Qualified 2D owner still required |
+| 8086:2562 | 845G | Qualified shared 2D owner, BIOS GTT and CLFLUSH support |
+| 8086:3582 | 852GM/855GM | Qualified shared 2D owner, BIOS GTT and CLFLUSH support |
 | 8086:2572 | 865G | Existing chipset-publication refusal retained |
-| 8086:2582 | 915G | Gen3; excluded from this gen2 backend |
+| 8086:2582 | 915G | Gen3, excluded; separate NOT_IMPLEMENTED descriptor |
 
-Mesa `i915/i830_context.h:115` and `i830_context.c:84-97` describe four
-texture units, twelve mip levels (2048 side), and twofold anisotropy. These
-are research limits, not advertised capabilities. Hardware provides screen
-triangle setup, XYZ/XYZW vertices, BGRA diffuse, up to four coordinate sets,
-fixed-function combiners, alpha test, blend, fog, D16 and D24S8. Sources:
-`i830_reg.h:65-83,106-193,196-252,350-372,442-488,528-650`.
+Mesa `i830_context.h:115`, `i830_context.c:84-97` describes four hardware
+texture units, 2048-side textures (12 levels) and twofold anisotropy. Triangle
+setup accepts XYZ/XYZW, BGRA diffuse and coordinate sets; hardware has fixed
+combiners, alpha/blend, fog, D16 and D24S8 (`i830_reg.h:65-83,106-252,350-372,
+442-488,528-650`). These are research limits, not advertised capabilities.
 
-The implemented contained subset is linear ARGB8888 color, D16, flat or
-Gouraud triangles, all eight depth/alpha comparisons, legal native blend
-factors, MODULATE/REPLACE/ADD/DECAL, and clamp/repeat. Canonical texture
-shadows support ARGB/RGBA8888, RGB565, ARGB4444, L8 and A8 inputs. The
-source-backed candidate now covers two stages, nearest/bilinear/mip/trilinear,
-and shared reciprocal W. Minimum admission retains the original single-stage
-nearest subset and 64-square surfaces; broader states refuse before emission
-unless the private precision gate is present. Full-size admission is bounded
-by the qualified mode (at most 1024 per side), with 256-square textures.
-These private gates have **no production setter or owner attachment** here.
-Stencil, fog, polygon offset and other state outside the native contract stay
-in software. The host-only synthetic H1 owner exercises the packet candidate
-at 640x480 and 1024x768; it does not close any real boot gate.
+The source-backed candidate implements ARGB8888/D16, flat/Gouraud triangles,
+eight depth/alpha comparisons, legal blend factors, two texture stages,
+MODULATE/REPLACE/ADD/DECAL, nearest/bilinear/mip/trilinear, clamp/repeat,
+shared reciprocal W and canonical ARGB/RGBA8888, RGB565, ARGB4444, L8/A8 inputs.
+Its maximum candidate texture side is 256, maximum target side 1024. Minimum
+native admission is 64 square; full-size admission is mode-bound. Without
+precision qualification, client depth must be constant per triangle and
+alpha-tested Gouraud alpha must be constant. The existing 32768 D16 span
+bound remains for candidate precision experiments. Stencil, fog, polygon
+offset and state outside the native contract remain software-only.
+
+Quake III needs varying depth, texture sampling and commonly two stages, so
+its complete state set currently migrates to software. Synthetic H1 fixtures
+can exercise every source-backed packet under explicitly synthetic precision
+flags; those flags never become production qualification.
+
+## Primary source decisions
+
+The missing GMCH delegate was retrieved through the read-only GitHub connector
+at the pinned **Linux v6.1** tag. Earlier shell DNS and browser failures are
+not a remaining source blocker. Sources are stored under ignored
+`build/downloads/f7-sources/linux-v6.1-gmch/`. The worktree's former shared
+`build/downloads` symlink was replaced by a local directory of links to the
+same shared entries, with a local f7-sources overlay for these four files;
+no shared source was written or copied wholesale.
+
+* [Linux v6.1 intel-gtt.c](https://github.com/torvalds/linux/blob/v6.1/drivers/char/agp/intel-gtt.c):
+  `733-742` encodes gen2 GPU-uncached PTEs as physical address plus VALID;
+  `844-880` writes entries, reads them back, then flushes the chipset;
+  `708-731` uses WBINVD plus HIC and documents proof specifically for
+  855GM/845G. `789-803` locates the existing gen2 GTT window; `1191-1202`
+  selects these routines for gen2. `intel-agp.h:61,64` supplies PTE_BASE and
+  VALID. No new GTT control/base, global scratch replacement or chipset
+  enable is imported. Unknown/valid foreign entries refuse.
+* [Linux v6.1 i915_gem_domain.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/i915/gem/i915_gem_domain.c):
+  `31-45,49-87,464-493` requires CPU write publication and waiting for GPU
+  completion before invalidating the CPU domain.
+  [i915_gem_clflush.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/i915/gem/i915_gem_clflush.c):21-27
+  flushes backing pages. Ciuki keeps its single WB direct-map view, uses the
+  existing gen2 WBINVD/HIC publication before TAIL, and CLFLUSH after GPU idle
+  before CPU readback. No incompatible UC alias of normal RAM is introduced.
+* [Linux v6.1 gen2_engine_cs.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/i915/gt/gen2_engine_cs.c):17-43
+  confirms the twelve store/flush workaround already used by the 2D transport;
+  `intel_ring_submission.c:877,908,991,1145,1180` confirms invalidation and
+  gen2's gen3 breadcrumb selection. The supplied `intel_ggtt_gmch.c:20-50,
+  92-130` and `intel_ggtt.c:1143-1190` were checked against the delegate.
+* [X.Org Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+  `src/uxa/i830_render.c:567-650,859-878`, re-emits invariant and complete
+  render setup. Its `intel_memory.c:211-260` delegates allocation to libdrm;
+  this release does not contain the historical `i830_memory.c` allocator.
+* [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2)
+  remains the authoritative packet/state source below. `i830_vtbl.c:300-365`
+  explicitly emits invariant stream/transform/W state. Newer-generation PRMs
+  are not gen2 evidence; no suitable public gen2 PRM was obtained.
+* The read-only Resource Kit `wrkc24_3.htm:204-212`, `wrkc26_5.htm:12-28`
+  describes DIB fallback and incremental display acceleration. The local
+  driver-pack description is for DOS peripherals, not gen2 programming.
+  No proprietary text or driver is copied.
 
 ## Exact command evidence
+
 
 The implementation names only the following source-defined commands. It
 does not introduce a new MMIO register, GTT mapping, reset or interrupt.
@@ -87,128 +116,181 @@ rounding, including the rational normalized D16 depth. Native coordinates
 already have the renderer's screen origin. No API-origin inversion is hidden
 in packet encoding. Half-pixel destination biases follow Mesa exactly.
 
-## Ownership, submission and admission
 
-The backend accepts an **owner-supplied**, page-aligned disjoint heap only.
-Each surface has page guards and a 64-byte pitch. Texture residency uses the
-existing service's reference-aware heap/eviction rules; transfers always
-upload current shadows, then read mutable targets back after idle. An extent
-or pairwise-overlap failure must precede every memory/packet write.
-Both stages may reuse the same immutable texture descriptor. Distinct
-descriptors with overlapping extents and all writable aliases refuse.
+## Positive heap ownership (D-F3)
 
-The proposed owner must place the heap below the existing last-25-page 2D
-reservation, above scanout, using only independently proved free GPU pages
-and pinned backing. A minimum full-mode budget is two guarded color surfaces,
-one guarded D16 surface and the texture pool. Each target consumes
-`align4096(align64(width*bpp)*height)+8192` bytes; each mip chain uses its base
-pitch and consecutive two-row-aligned levels. An unused aperture address is
-not proof that either its GPU span or physical backing is free. No fixed
-production heap size or new hardware memory limit is selected in this patch.
+The **existing 2D adapter** is the reservation producer. For an explicit gen2
+probe it computes a mode-sized heap from two guarded color buffers, one
+D16 buffer, a 256 KiB texture pool and four permanent 12 KiB baseline extents.
+Dimensions are at least 64 square for the minimum qualification. Each target
+uses `align4096(align64(width*bpp)*height)+8192`. No existing system memory
+limit is changed. The adapter records required bytes and free/reserved host
+pages before allocation. Allocation failure can retain the ordinary 25-page
+2D path with no renderer heap.
 
-Submission uses the existing owned primary ring, not a second ring, AGP
-allocator, or foreign context. Every bounded command group uses existing
-publication, flush, breadcrumb and gen2 INSTDONE proof. An overall deadline
-and command/transfer caps complement its frozen-clock polling limit.
-Generation-specific ownership must hold before transfers and submission.
+The producer allocates one contiguous PMM run, claims its MM_DMA ownership
+and pins it bidirectionally below 4 GiB. PMM is already limited to the direct
+map. The renderer backing precedes the original 25 pages (ring 16, physical
+status 1, scanline scratch 8). It claims the matching disjoint aperture range
+under the same registry lease, above scanout and the BIOS stolen GPU prefix.
+Both physical and aperture provenance are positive owner allocations; no
+valid BIOS mapping or apparently unused stolen page is adopted.
 
-The device boundary requires presenter/engine enter/leave, live heap ownership,
-state save/restore, memory access, and bounded submission/idle callbacks.
-Save must complete before any upload or engine write; restore is attempted
-after every started transaction for which idle is still provable. Failed
-idle never licenses CPU restoration into memory the GPU might still write.
-Failures close admission and retain owner resources for quarantine.
+The complete GTT is checked for physical aliases of both halves. Every new
+renderer slot must be invalid, and its exact previous bits are saved in
+owner-allocated storage. The common start path verifies those originals,
+writes only the owned entries, posts readback **before** chipset publication,
+then verifies again. Stop proves GPU retirement, restores the disabled ring
+and every original renderer/2D PTE, posts and flushes those stores, verifies
+again, and only then releases claims, pins, pages and saved-PTE storage.
+A failed stop/readback/publication retains the complete allocation and lease.
 
-The affected state consists of default diffuse/specular/Z, texture streams 0/1,
-coordinate and vertex transform enables, W state, AA/raster/stipple,
-independent alpha blend, enables 1/2, modes 1–5, vertex formats 0/1,
-coordinate bindings, color/depth buffer descriptors, destination format,
-draw rectangle, scissor enable, texture maps/coordinates/cube state 0/1 and
-both stages' color/alpha combiner operations/arguments. The 256-word private
-snapshot buffer is a capacity bound, **not** an invented hardware context
-layout. A source-proven capture/restore of those fields is a prerequisite
-for implementing the production callbacks.
+The service heap excludes the four permanent baseline extents. The texture
+pool remains subject to the generic immutable-shadow, LRU eviction, queued
+reference and fence rules. Every memory callback checks the generation,
+claim and CPU-safety proof; application bytes never become packet pointers.
 
-**The current 2D owner has no such heap or state snapshot.** Its 25 pinned
-pages are exactly ring, physical status page and 2D scanline scratch;
-`intel_reserve` proves only those mappings. Neither the VBE aperture size nor
-unused stolen RAM proves additional backing. Therefore this patch supplies
-no runtime owner attachment and never sets a live qualification token.
-The descriptor references the candidate but remains NOT_IMPLEMENTED until
-the complete owner and gates exist; this pointer does not advertise hardware.
-The internal backend can be exercised with a fake, positively claimed owner.
-Applications see zero hardware capabilities and AUTO uses the existing
-scalar renderer; HARDWARE_REQUIRED reports unsupported. Public ABI/SDK and
-generic family-selection code do not change.
+## Shared submission, restoration and lifecycle (D-F2)
 
-## Qualification still required before attachment
+There is one primary ring and one 2D/3D owner. The existing disabled-ring,
+physical-HWS, secondary-ring/fence, PCI identity, scanout and chipset gates
+remain. There is no reset, PCI command write, interrupt enabling, new ring,
+foreign drain, global GTT takeover or arbitrary host-memory operand.
 
-Use the current explicit `3d=probe` hook when implementing the owner; f7-13
-is absent at this worktree base. A durable device-keyed attempt marker must
-be committed before writes. Measure free/reserved host pages and the complete
-registry/GTT inventory before allocating. Claim a non-overlapping aperture
-interval and pinned backing, check invalid original PTEs and physical aliases,
-and retain both on any failed stop. The 2D heap and scanout are excluded.
+The shared bounded submit buffer is 256 words, fitting a 128-word renderer
+packet plus the existing gen2 flush/breadcrumb overhead. Odd payloads get an
+MI_NOOP for 8-byte tail alignment. Publication, breadcrumb, INSTDONE, ring
+bounds, the 8-byte ring gap and frozen-clock polling cap remain mandatory;
+HEAD==TAIL alone is never completion. One deadline bounds a submission;
+recovery has a separate bounded proof window and retains backing on failure.
 
-1. Minimum: guarded 64-square color/D16/texture/copy, winding, flat/Gouraud,
-   texture quadrants, clear, all depth/alpha functions, blend, fence and
-   restore. Compare covered pixels and D16 against scalar reference.
-2. Full-size: repeat at the current mode dimensions, corners/strips/shared
-   edges, batches, maximum admitted work, texture replacement and eviction.
-3. Precision: independent sample-space witnesses, signed UV, both stages,
-   mip transitions, varying positive reciprocal W, sampled alpha and blend.
-   Measure the family-specific precision envelope; do not copy the Savage
-   envelope without evidence. The current candidate subset claims no
-   projective or bilinear sampling bit.
+Ciuki's 2D path emits only blits and never writes 3D state. As the sole 3D
+writer, the backend implements the lead's contract B.4 decision by restoring
+its **shadowed baseline**, not reading write-only state. The normal serializer
+constructs that baseline over permanent color/depth/two-texture resources,
+including every affected stream, coordinate, comparison, mask, combiner and
+argument; its primitive is stripped. No special invented context layout is
+used. State validation occurs before memory or packet writes. Each started
+transaction re-emits the baseline after a fresh idle/ownership proof; a
+preflight refusal leaves state untouched. Unproved idle never licenses more
+submission or CPU restoration: quarantine retains the common owner.
 
-Host comparison allows at most two levels per color channel and one D16
-unit for candidate interpolation; coverage, guards, addresses and restoration
-must match exactly. These tolerances are host diagnostics, not an approved
-gen2 precision envelope. No successful fake run grants silicon admission.
+`intel_engine_selfcheck` performs genuine FILL and scratch-mediated COPY,
+compares eight saved scanout pixels and restores them only after completion.
+Activation and the post-3D callback use the same implementation, with a
+single deadline, normal flush/fence/idle proof and no renderer-counter credit.
+A failed check quarantines. After an unsafe failure, inability to prove the
+2D path also leaves the owner quarantined.
 
-## Continuation: source-backed texture candidate
+The explicit boot hook uses the existing family `record` orchestration (f7-13
+is absent at this base). It pins the presenter generation, allocates CPU
+scratch outside presenter ownership, commits a keyed `intel3d` attempt marker
+before 3D writes, then executes one probe case per window with preemption
+points between windows. The marker is also declared for generic display
+recovery. Retained/failed markers refuse admission. File I/O never runs under
+presenter/engine ownership. Attachment waits for completed marker persistence,
+matching generation, live ownership and qualification; only one service
+attaches at a time. Detach permits ordinary client recreation. Shared stop
+closes/cancels the consumer before the 2D owner can unmap or unpin backing.
+Mode/generation loss invalidates admission; boot qualification is once per
+boot, and another mode can remain software until reboot.
 
-The contained encoder is extended using the same pinned Mesa archive, without
-adding live ownership. `i915/i915_tex_layout.c:204-230` specifies the gen2
-linear mip tree: common base pitch and consecutive, two-row-aligned levels.
-This is distinct from the i945 layout. `i830_texstate.c:161-175,205-284`
-defines per-unit texture loads, min/mag/mip filters and the chip-specific
-maximum mip field. `i830_texblend.c:150-159,200-203,224-265,350-405`
-defines CURRENT, texture arguments, alpha replication and the three-argument
-interpolate operator. `i830_vtbl.c:322-354` supplies stream/coordinate bindings
-for each unit. These allow two stages, bilinear/mip/trilinear, DECAL and the
-canonical RGB/L8/A8 environment semantics without new registers.
+## Qualification and measured precision limits
 
-Encoding those packets is separate from admitting their numerical behavior.
-The backend keeps conservative minimum admission unless an owner supplies
-full-size and precision qualification for the current generation. No fake
-test may create a production qualification token. The incomplete real owner
-and source-backed state snapshot remain prerequisites to attachment.
+The owner supplies disjoint canonical hardware/scalar shadows and a request
+allocated off the kernel stack. All descriptors/extents are preflighted.
+Scalar reference work is outside presenter ownership and yields between
+slices. A case's engine work,
+guards, uploads/readback, restoration and 2D check are bounded. No allocation
+or logging occurs inside the critical window.
 
-The independent model decodes all emitted stages, arguments, filters and mip
-addresses, recovers projective coordinates with host floating point, and
-compares with the production integer scalar oracle. It includes signed UV,
-gradient color/depth and subpixel witnesses. Full H1 replay reuses the existing
-production stream, GL/GDI batching and copied-wire adapter, linking no Savage
-engine. Counts distinguish a synthetic owner from an unqualified device.
-H1 counts are workload evidence, not pixel equivalence or a timing estimate.
+1. Minimum: 126 64-square cases for winding, flat/Gouraud, texture diagnostics,
+   eight depth/alpha functions, legal blend pairs, clear/copy and shared edges.
+2. Full-size: 128 cases at the actual mode, including corners, complementary
+   edges, maximum 768-vertex submission and the four-frame-area work limit.
+   Host owner evidence uses 96x80; separate
+   H1 candidate evidence covers 640x480 and 1024x768. Neither is silicon proof.
+3. Precision: 80 two-stage/filter/combiner/signed-repeat/mip/reciprocal-W
+   witnesses. Every safely restored numerical mismatch retains the first
+   case/resource/pixel and expected/actual values, records maximum error and
+   continues collecting witnesses. A transport/ownership/check failure stops
+   immediately. This diagnostic **never sets a precision bit**, even if all
+   witnesses happen to agree: a complete silicon envelope is still missing.
 
-The added gradient differential exposed a two-unit D16 discrepancy for wide
-depth gradients. `render3d_scalar.c:19-20,165-169` truncates two barycentric
-weights to Q16 and recovers the third. For depth span S, the resulting
-mathematical interpolation error is strictly below `2*S/65536`. The candidate
-therefore refuses depth-test/write triangles with span above 32768 before
-emission. The differential retains its one-unit D16 limit; it is not widened
-to make the new witness pass. This conservative native admission restriction
-does not establish gen2 silicon precision or depth-comparison equivalence
-at arbitrary thresholds; those remain part of the missing precision gate.
+The comparison keeps exact coverage and guards, at most two color levels and
+one D16 unit. Those are existing diagnostic limits, not a measured gen2
+sampling envelope. The fake's 126 minimum cases pass with 622,592 samples;
+128 full-size cases pass with 1,182,720 samples (maximum color error 2).
+The 80 precision cases cover 614,400 samples and expose maximum color error
+**60**. First mismatch: case 0, color resource 0, pixel 120, scalar `911d3223`,
+model `91383223`. All 334 completed normal windows run the 2D callback model;
+the real ring self-check is tested separately through its independent model.
 
-## Risks and unfinished integration
+The scalar truncates two barycentric weights to Q16 and recovers the third
+(`render3d_scalar.c:165-169`), then floors texture coordinates (`:73-88`). The
+independent mathematical model can select another texel at a repeat seam;
+a small coordinate error need not imply a small color error. No oracle
+limit is widened. Application texture sampling therefore refuses before I/O
+until a measured precision envelope and its complete predicate exist. Client
+varying depth and varying alpha at comparison thresholds also refuse without
+precision. Untextured qualified capabilities remain separate from potential
+packet support and from the synthetic H1 flags.
 
-Unproved chipset publication on 830M/865G, CLFLUSH unavailable on Pentium III,
-foreign GTT aliases, stale state retaining freed addresses, gen2 flush errata,
-and differences between scalar and hardware rasterization all require explicit
-refusal rather than guessed programming. Complete Linux/X.Org source retrieval,
-state save/restore evidence, a real claimed-heap owner, three boot gates,
-and the measured gen2 precision envelope are outstanding.
-The host tests and exact limitations are recorded in the implementation report.
+## Remaining hardware evidence and risks
+
+Source-backed ownership, baseline restoration, marker/attach/stop orchestration
+and fake-engine tests are implemented. The next canonical image and real-card
+qualification belong to the lead. There is no silicon evidence on this clone.
+Unmeasured gen2 raster/filter/LOD behavior, physical cache-publication behavior,
+full-mode transfer cost under deadlines and the retained 830M/865G gates remain
+material limits. Actual-card failure must leave software admission or retain
+quarantined resources; host execution is never an FPS estimate. Hardware
+procedure and exact verification commands are in the implementation report.
+
+## Source-file SHA-256
+
+Mesa paths below are relative to `Mesa-7.11.2/src/mesa/drivers/dri/`; X.Org
+paths to `xf86-video-intel-2.21.15/`; Linux paths are within the pinned v6.1
+repository. No upstream C translation unit is vendored into the build.
+
+| Source file | SHA-256 |
+| --- | --- |
+| `Mesa i915/i830_context.c` | `02ce9b040cc15e79f8d4a7b7fc6e532e9943a89b02766c2509c803e4d3cba2b4` |
+| `Mesa i915/i830_context.h` | `31681b4fb3ec8543c8ad9e049891b6969591cd3f61796d8e094b965db0a260e2` |
+| `Mesa i915/i830_reg.h` | `4fe2a675d674b010c65d2c82ca54c31e23c470ec4968291b1ea5668e28d1c292` |
+| `Mesa i915/i830_state.c` | `8cb85e8022c59ef774888a312c9d3d033efbd145889dd9934d8e4939c552945a` |
+| `Mesa i915/i830_texblend.c` | `90e580dad110996398b99483e37a0a6f3eb0cd286d3b30f967d192a09454a7f4` |
+| `Mesa i915/i830_texstate.c` | `668bb3abb200c53fd7077b6a87a193e208cf7e74df4a6a03191df0fb0e5cedc8` |
+| `Mesa i915/i830_vtbl.c` | `61ea29f81cbb8d58b0b40dbefebd3bae5509c581d16254f44e45417843be43d7` |
+| `Mesa i915/i915_tex_layout.c` | `435b4e5b8b050f5565fd7fb50aef6e9e1ea032d8d9c53d62ec97b5ab46987ec5` |
+| `Mesa i915/intel_mipmap_tree.c` | `34697d6c3855764271685be4d1e066499ee5adddda55cfa8096001fb40f45627` |
+| `Mesa i915/intel_tex_layout.c` | `131b8630accd9308f97f285aa6f831b448a30e5a66218b23e74013d1d666d30f` |
+| `Mesa intel/intel_context.h` | `191022469f52c4e42832a69d0857f4393947dca938e59604807fb057d3dd3d14` |
+| `Mesa intel/intel_reg.h` | `e403b9f86aa051408113fd05a54fc79784102e8cd863af2887b51a84c9729259` |
+| `Mesa intel/intel_tex_layout.c` | `131b8630accd9308f97f285aa6f831b448a30e5a66218b23e74013d1d666d30f` |
+| `X.Org COPYING` | `5808e89f4b9a30afc59f335bfa8219ecf2dacb89a81d16b322bc6d92993a48fa` |
+| `X.Org src/uxa/i830_reg.h` | `5d6cc5522246c78e2447df48c77fe2635d2dcc6bc544e6726507dbb366df43fc` |
+| `X.Org src/uxa/i830_render.c` | `6b2bc2884fd2f439873ae2cf35d491b3714bfffe2ca8c3afb4246f6c14d1eb6b` |
+| `X.Org src/uxa/intel_driver.c` | `f06994f86e886a90fe1a725ae5afad934798a286608cc6c5be689fbef67379f8` |
+| `X.Org src/uxa/intel_memory.c` | `2f1ac215b02659fd11c85583d3fdbc63c5f3d4398c2975c4a3857c64e54d0346` |
+| `Linux drivers/gpu/drm/i915/gt/gen2_engine_cs.c` | `66b78fe894e6f4d957e197633235fee19df8a1508975cc5a29d7b574832f7241` |
+| `Linux drivers/gpu/drm/i915/gt/intel_ring_submission.c` | `957820d7efa762518641430c01a1614b82c13e7cc26e4ea3008d764ec448b083` |
+| `Linux drivers/gpu/drm/i915/gt/intel_ggtt_gmch.c` | `4ec9c875e4faa71f0cb54f3d25ca3e9973a591b2aa98d6b7239a2da0d9d4ceb5` |
+| `Linux drivers/gpu/drm/i915/gt/intel_ggtt.c` | `ded9fa5941afc63361e96227e1674017c3d9d3bbe458826d1e1dd5632a93abd5` |
+| `Linux drivers/char/agp/intel-gtt.c` | `3ac63c308f16996682d82d915f2d1744d7c170a5ae84852668b75f04c0f9f9b0` |
+| `Linux drivers/char/agp/intel-agp.h` | `cb3bce560a2a3921f516b88cf0d9e01fcf53ee837df52033ad0a84dd6e9a3faa` |
+| `Linux drivers/gpu/drm/i915/gem/i915_gem_domain.c` | `62b486663fd27219f128cc3ed886268a14f8a6d2ac59aecb0bf949ce797189db` |
+| `Linux drivers/gpu/drm/i915/gem/i915_gem_clflush.c` | `f6fd8f0200f4c4212203c6a00062214acc6f9c09eb68adab8fa0a0850e580e79` |
+
+Archive hashes:
+
+- Mesa 7.11.2: `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357`.
+- X.Org Intel 2.21.15: `7d5a140f82a72fd1cbc8a664d66c3d4eca47ee240ca4927b8a98d7af6f65d6fc`.
+
+Read-only ancillary sources (no proprietary text is copied):
+
+| File | SHA-256 |
+| --- | --- |
+| Resource Kit `wrkc24_3.htm` | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
+| Resource Kit `wrkc26_5.htm` | `4e115ceba3762aeceefe86bd40b6a242f3be0d52e35f11c44020197244f04a64` |
+| Driver-pack `# Description.txt` | `202ab47270dd336b37fe80ffbe38a2471323b90b9e29ffc1591c9abe537c1171` |
