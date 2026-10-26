@@ -5,6 +5,8 @@
 #include <string.h>
 #include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
+#include <ciuki/display_driver.h>
+_Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include "../../sdk/win32/include/w32/gl_extensions.h"
 _Static_assert(GL_TEXTURE_COMPRESSION_HINT_ARB == 0x84efu,
                "f7-08 GL_TEXTURE_COMPRESSION_HINT_ARB");

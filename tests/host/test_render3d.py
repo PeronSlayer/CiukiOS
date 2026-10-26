@@ -171,8 +171,13 @@ class RenderTests(unittest.TestCase):
             descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
-            self.assertIn('R3D_UNQUALIFIED' if folder=='s3savage' else 'R3D_NOT_IMPLEMENTED',source)
-            self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
+            self.assertIn('R3D_UNQUALIFIED' if folder in ('s3savage','sis') else 'R3D_NOT_IMPLEMENTED',source)
+            if folder=='sis':
+                self.assertIn('"C:/system/settings/sis300.cfg",&render_family',source)
+                self.assertIn('"C:/system/settings/sis315.cfg",&software_family',source)
+                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
+            else:
+                self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
         for folder in ('cirrus','chipshiqv','neomagic','s3trio64'):

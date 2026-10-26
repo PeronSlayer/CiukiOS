@@ -1,0 +1,52 @@
+/* Private SiS 300 MMIO backend; GPL-2.0-only. No client addresses. */
+#ifndef CIUKI_SIS3D_H
+#define CIUKI_SIS3D_H
+#include "sis.h"
+#include "../render3d.h"
+#define SIS3D_TEXTURE_MIN (256u * 1024u)
+#define SIS3D_WAIT_US 20000u
+#define SIS3D_READ_LIMIT 100000u
+#define SIS3D_QUALIFY_US (30u * 1000000u)
+struct sis3d_memory {
+    void *ctx;
+    uint32_t (*read)(void *, uint32_t, unsigned);
+    void (*write)(void *, uint32_t, uint32_t, unsigned);
+    int (*enter)(void *, uint32_t);
+    void (*leave)(void *);
+};
+struct sis3d_device {
+    struct sis_engine *engine;
+    struct sis3d_memory memory;
+    struct render3d_extent heap;
+    uint32_t generation, texture_bytes, mode_width, mode_height;
+    bool qualified, probing, locked, lost;
+    bool minimum_passed, fullsize_qualified, fullsize_testing, perspective_qualified;
+    uint64_t packets, triangles, copies, slice_started;
+    uint32_t failed_phase, expected, actual, guard_offset;
+    uint32_t sample_delta_q16, filter_fraction_bits, precision_samples;
+    uint32_t measured_filter_levels[2], precision_phase;
+    int32_t precision_error;
+    uint32_t sample_count, reference_checksum, hardware_checksum;
+    uint32_t max_channel_error, max_depth_error;
+    uint64_t fullsize_us;
+    uint64_t qualification_started;
+    struct render3d_service *consumer;
+    void (*lost_notify)(void *);
+};
+struct sis3d_level { uint32_t offset, pitch, width, height; };
+const struct render3d_backend *sis3d_backend(void);
+int sis3d_mip_layout(const struct render3d_resource *, unsigned, struct sis3d_level *);
+uint32_t sis3d_texture_bytes(const struct render3d_resource *);
+uint32_t sis3d_fixed_ieee(uint32_t, unsigned);
+/* A bounded register group, not a hardware command buffer or client ABI. */
+struct sis3d_write { uint32_t reg, value; unsigned width; };
+int sis3d_triangle(const struct render3d_request *, unsigned, struct sis3d_write [27]);
+int sis3d_mode_heap(const struct sis_engine *, const struct fb_device *, uint32_t,
+                    struct render3d_extent *, uint32_t *);
+int sis3d_probe(struct sis3d_device *);
+int sis3d_fullsize_probe(struct sis3d_device *, struct render3d_service *);
+void sis3d_bind_vfs(struct vfs *);
+void sis3d_boot_diagnostic(struct sis_engine *, const struct fb_device *);
+int sis3d_owner_stop(struct sis_engine *);
+int sis3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+#endif
