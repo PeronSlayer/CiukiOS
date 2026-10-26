@@ -236,6 +236,12 @@ static void texture_decode(const struct render3d_texture_desc *t,struct render3d
         w=w>1 ? w/2 : 1; h=h>1 ? h/2 : 1;
     }
 }
+static void canonicalize_color(struct render3d_resource *r)
+{
+    if (r->kind!=R3D_COLOR565 && r->kind!=R3D_LINEAR565) return;
+    uint32_t *pixels=r->shadow;
+    for (unsigned i=0;i<r->width*r->height;i++) pixels[i]=render3d_expand565(render3d_pack565(pixels[i]));
+}
 static int create_resource(struct render3d_service *s, uint32_t p, uint32_t id,
     enum render3d_kind kind, uint32_t w, uint32_t h, const struct render3d_texture_desc *t, uint32_t *out)
 {
@@ -243,7 +249,7 @@ static int create_resource(struct render3d_service *s, uint32_t p, uint32_t id,
     struct render3d_context *c=context(s,p,id);
     if (!c || c->dying || c->generation!=s->generation) return -ENOENT;
     if (c->failure) return c->failure;
-    if (!out || kind<R3D_COLOR || kind>R3D_LINEAR_COLOR || !w || !h || w>R3D_MAX_SIZE || h>R3D_MAX_SIZE) return -EINVAL;
+    if (!out || kind<R3D_COLOR || (kind>R3D_LINEAR_COLOR && kind!=R3D_COLOR565 && kind!=R3D_LINEAR565) || !w || !h || w>R3D_MAX_SIZE || h>R3D_MAX_SIZE) return -EINVAL;
     if (kind==R3D_TEXTURE && ((w&(w-1)) || (h&(h-1)))) return -EINVAL;
     uint32_t pitch=w*(kind==R3D_D16 ? 2u : 4u), size=pitch*h;
     struct render3d_resource r={.kind=kind,.width=w,.height=h,.pitch=pitch,.bytes=size,.hardware=c->hardware};
@@ -269,6 +275,7 @@ static int create_resource(struct render3d_service *s, uint32_t p, uint32_t id,
     r.handle=handle(s); if (!r.handle) return -ENOSPC;
     r.shadow=allocate(s,size); if (!r.shadow) return -ENOMEM;
     if (t) texture_decode(t,&r);
+    canonicalize_color(&r);
     r.live=true; *slot=r; *out=r.handle; return 0;
 }
 int render3d_create_texture(struct render3d_service *s,uint32_t p,uint32_t c,
@@ -317,14 +324,15 @@ static int validate(struct render3d_context *c, const struct render3d_request *q
     if (!q->flags || (q->flags&~R3D_ALL_FEATURES) || q->count>R3D_VERTICES || q->count%3 || q->clear_depth>65535) return -EINVAL;
     if (render3d_validate_state(q)) return -EINVAL;
     resources(c,q,r);
-    if (!r[0] || r[0]->pending_free || r[0]->kind!=R3D_COLOR) return -EINVAL;
+    if (!r[0] || r[0]->pending_free || (r[0]->kind!=R3D_COLOR && r[0]->kind!=R3D_COLOR565)) return -EINVAL;
     if ((q->flags&(R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE)) ?
         (!r[1] || r[1]->pending_free || r[1]->kind!=R3D_D16 || r[1]->width!=r[0]->width || r[1]->height!=r[0]->height) : q->depth!=0) return -EINVAL;
     if ((q->flags&R3D_TEXTURED) ? (!r[2] || r[2]->pending_free || r[2]->kind!=R3D_TEXTURE || !q->count) : q->texture!=0) return -EINVAL;
     if ((q->flags&R3D_TEXTURE1) ? (!(q->flags&R3D_TEXTURED) || !r[4] || r[4]->pending_free ||
         r[4]->kind!=R3D_TEXTURE || !q->count) : q->texture1!=0) return -EINVAL;
     if ((q->flags&R3D_COPY) ? (!r[3] || r[3]->pending_free || r[3]==r[0] ||
-        (r[3]->kind!=R3D_COLOR && r[3]->kind!=R3D_LINEAR_COLOR) ||
+        (r[0]->kind==R3D_COLOR565 ? r[3]->kind!=R3D_LINEAR565 :
+         (r[3]->kind!=R3D_COLOR && r[3]->kind!=R3D_LINEAR_COLOR)) ||
         r[3]->width!=r[0]->width || r[3]->height!=r[0]->height) : q->copy_target!=0) return -EINVAL;
     uint64_t pixels=0;
     for (unsigned i=0;i<q->count;i++) {
@@ -371,7 +379,7 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
     struct render3d_request *q=(void *)s->ring[slot];
     struct render3d_resource *r[R3D_REFS]; uint32_t work;
     int e=validate(c,q,r,&work); if (e) return e;
-    bool software=!c->hardware;
+    bool software=!c->hardware || c->software_latched;
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
     if (c->hardware) {
         if (!usable(s)) return -EIO;
@@ -397,6 +405,7 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         }
     }
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
+    if (software && c->hardware && c->policy==R3D_AUTO && s->backend->whole_context_fallback) c->software_latched=true;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         r[i]->references++;
         r[i]->last_use=s->sequence+1;
@@ -520,7 +529,7 @@ int render3d_upload(struct render3d_service *s, uint32_t p, uint32_t id,
     if (!s->admission || c->failure) return c->failure ? c->failure : -ENODEV;
     if (!input || bytes!=r->bytes || r->kind==R3D_TEXTURE) return -EINVAL;
     if (r->references) return -EAGAIN;
-    memcpy(r->shadow,input,bytes); r->resident=false; return 0;
+    memcpy(r->shadow,input,bytes); canonicalize_color(r); r->resident=false; return 0;
 }
 void render3d_process_exit(struct render3d_service *s, uint32_t p)
 {

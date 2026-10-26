@@ -89,8 +89,17 @@ enum render3d_kind {
     R3D_COLOR = CIUKI_R3D_RESOURCE_COLOR,
     R3D_D16 = CIUKI_R3D_RESOURCE_D16,
     R3D_TEXTURE = CIUKI_R3D_RESOURCE_TEXTURE,
-    R3D_LINEAR_COLOR = CIUKI_R3D_RESOURCE_LINEAR_COLOR
+    R3D_LINEAR_COLOR = CIUKI_R3D_RESOURCE_LINEAR_COLOR,
+    R3D_COLOR565 = CIUKI_R3D_RESOURCE_COLOR565,
+    R3D_LINEAR565 = CIUKI_R3D_RESOURCE_LINEAR565
 };
+static inline uint32_t render3d_pack565(uint32_t p)
+{ return ((p>>8)&0xf800)|((p>>5)&0x7e0)|((p>>3)&31); }
+static inline uint32_t render3d_expand565(uint32_t p)
+{
+    unsigned r=p>>11&31,g=p>>5&63,b=p&31;
+    return 0xff000000u|((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2);
+}
 enum render3d_status { R3D_SOFTWARE_ONLY, R3D_NOT_IMPLEMENTED, R3D_UNQUALIFIED };
 struct render3d_backend;
 /* Potential features are research metadata, NEVER application capabilities. */
@@ -140,7 +149,7 @@ struct render3d_context {
     uint64_t submitted, completed;
     uint64_t ordinal_submitted, ordinal_completed;
     int failure;
-    bool live, hardware, dying;
+    bool live, hardware, dying, software_latched;
     struct render3d_resource *resources;
 };
 struct render3d_job {
@@ -176,6 +185,7 @@ struct render3d_backend {
     const struct ciuki_r3d_caps *capabilities;
     void (*query_caps)(void *, struct ciuki_r3d_caps *);
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
+    bool whole_context_fallback; /* AUTO stays scalar after its first refusal. */
 };
 struct render3d_host {
     void *ctx;

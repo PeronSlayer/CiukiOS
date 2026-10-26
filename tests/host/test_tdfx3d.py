@@ -26,10 +26,31 @@ class Tdfx3dTests(unittest.TestCase):
                             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                             '-I', str(ROOT / 'src/kernel/include'),
                             str(ROOT / 'tests/host/tdfx3d_experiment_test.c'), str(SOURCE),
-                            str(EXPERIMENT), str(SOURCE.parent.parent / 'render3d.c'),
+                            str(EXPERIMENT), str(SOURCE.with_name('tdfx3d_backend.c')), str(SOURCE.with_name('tdfx3d_probe.c')),
+                            str(SOURCE.parent.parent / 'render3d.c'),
                             str(SOURCE.parent.parent / 'render3d_scalar.c'),
                             '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+
+    def test_runtime_owner(self):
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='tdfx3d-owner-', dir=out) as folder:
+            binary = Path(folder) / 'owner'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-Wno-unused-function', '-DTDFX3D_OWNER_HOST', '-fsanitize=' + sanitizer,
+                            '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections',
+                            '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/tdfx3d_experiment_test.c'),
+                            *(str(SOURCE.with_name(n)) for n in ('tdfx3d.c', 'tdfx3d_experiment.c',
+                              'tdfx3d_backend.c', 'tdfx3d_probe.c', 'tdfx3d_owner.c')),
+                            str(SOURCE.parent.parent / 'render3d.c'),
+                            str(SOURCE.parent.parent / 'render3d_scalar.c'), '-lm', '-o', str(binary)], check=True)
+            for scenario in ('h3-success', 'h5-success', 'h3-retained', 'h5-marker', 'h5-clear',
+                             'h5-map', 'h5-activate', 'h5-pin', 'h5-inventory', 'h5-fault',
+                             'h3-format', 'h5-noopt', 'h5-2dloss', 'h5-fifo', 'h5-delayed'):
+                subprocess.run([str(binary), scenario], check=True)
 
     def test_helpers(self):
         out = ROOT / 'build/host'
@@ -55,7 +76,8 @@ class Tdfx3dTests(unittest.TestCase):
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx3d-object-', dir=out) as folder:
             all_names = set()
-            for source in (SOURCE, EXPERIMENT):
+            for source in (SOURCE, EXPERIMENT, SOURCE.with_name('tdfx3d_backend.c'),
+                           SOURCE.with_name('tdfx3d_probe.c'), SOURCE.with_name('tdfx3d_owner.c')):
                 obj = Path(folder) / (source.stem + '.o')
                 subprocess.run(['clang', *flags['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                                 '-c', str(source), '-o', str(obj)], check=True)

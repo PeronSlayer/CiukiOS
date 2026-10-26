@@ -1,12 +1,14 @@
 # 3dfx Voodoo family (f7-28)
 
-Research checkpoint: 2026-10-26. Review round 1 applies lead amendment 1; see the new section below. This document distinguishes the proposed
-backend from the implementation: the checked-in helpers do not constitute a
-qualified renderer. The family remains `R3D_NOT_IMPLEMENTED`, with zero
-hardware capabilities. Do not nominate a backend until all the gates below
-are implemented and tested. No real-card evidence is available here.
-The helpers are enumerated in the kernel's source census and compile with
-the target flags, but no runtime driver path calls them.
+Review round 2 supersedes the implementation status in the initial research
+and Review round 1 checkpoints below. The family now nominates a reduced
+`R3D_UNQUALIFIED` direct-register backend. It remains software-only until the
+current device/mode/generation completes the owner probe and durable marker
+clear. No real-card qualification is claimed. The wider private plane encoder
+is exercised by the host oracle; production sampling admits exact constant
+nearest coordinates and shared constant reciprocal W only. Bilinear/mip LOD
+precision, general perspective sampling and the full Quake III state set
+remain software-only. The final section records those limits and evidence.
 
 ## Sources and repository comparison
 
@@ -435,3 +437,166 @@ official Mesa archive index was reachable. New citations use these bytes:
 | `tdfx.h` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `942e69aec2e3c1b073dab72d907b2c7e80438b845d509c3cdbcdd4e641b04103` |
 | `tdfxdefs.h` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `379a44ff62b7c1fbf1912ca4d957074941d9f7ed95fea51fe864e690c70ee0df` |
 | `wrkc24_3.htm` | Owner-provided read-only Resource Kit; no text redistributed | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
+
+
+## Review round 2: implementation contract
+
+This round uses D-F1's typed RGB565 attachments (the compatible 6/7 resource
+ordinals from f7-12) and opaque canonical shadows. Public records retain their
+existing shape. D24/stencil and the f7-12 GL format-ranking integration remain
+separate dependencies; no guessed D24 or 2048-texture capability is published.
+
+Texture submission uses direct registers, linear VRAM and the exact semantic
+sequence in pinned H3 `gsst.c:871-891`: 2D NOP/GO before the CPU upload, inverted
+TMU base, broadcast 3D NOP, restored base, 2D NOP/GO afterwards. H3
+`gtexdl.c:1238-1249,1318-1371` establishes linear LFB upload and the need for
+this flush even with idle and immutable handles. Non-packet macros being empty
+is not taken as proof that flushing is unnecessary. Every command reserves
+FIFO room. No CMDFIFO or bus mastering is enabled. This is a new direct-MMIO
+implementation of the packet's register semantics, requiring real-chip Q1-Q4.
+The 2D command register is 0x100070 (H3 `h3regs.h` SstGRegs, command);
+NOP/GO is 0x100. TMU0/1 are 3D+0x800/0x1000 (H3 `h3defs.h:1269`).
+TMU texture mode/LOD/detail/base are at bank+0x300..0x30c (H3
+`h3regs.h:359-366`); S/T/W and gradients are bank+0x34..0x3c,
+0x54..0x5c,0x74..0x7c (`h3regs.h:220-247`). Their formats are 14.18,
+14.18,2.30. Fixed planes are normalized together before conversion.
+
+Each texture's service reservation represents two equal physical reservations,
+one in each disjoint TMU half. Both contain guards and the same immutable
+canonical image, so binding one texture to both units is safe. The service's
+existing pinned-reference LRU eviction supplies lifetime fencing; uploads occur
+after idle and are flushed before sampling. No resource pointer is retained in
+an independent residency cache. Square power-of-two textures 4..256 are the
+initial envelope. H3 uses source RGB565/ARGB4444, H5 also native ARGB8888.
+Linear mip addresses subtract the hypothetical larger levels as in H3
+`ditex.c:459-490`; H5 retains the 256-coordinate convention for non-big textures
+(`gtex.c:2850-2909,3738-3759`). Unsupported rectangular, mip/filter/combiner
+states must refuse before writes; their shared scalar implementation remains
+available. A reduced envelope is permitted by B.5, never a wider tolerance.
+
+The runtime owner extends the MMIO claim by one page, reserves the heap from
+an inventory snapshot above the complete framebuffer mapping and below the
+cursor reservation, and uses the existing presenter pin/attempt marker hooks.
+The old synchronous diagnostic seam is used because f7-13 is absent here;
+lead integration must move it into the common background budgeted worker.
+The baseline is a driver-owned write-only shadow per D-F2; each transaction
+re-emits it and executes an independent offscreen 2D readback self-check.
+No scanout or clock register is changed. Loss retains claims and markers.
+Qualification must be bound to identity, framebuffer format, mode and generation;
+Q1/Q2/Q3 results alone never bypass marker clearing or publish Q4.
+
+
+### Review round 2: implemented envelope and containment
+
+The production `render3d_backend` validates the complete request before entry.
+All triangles' gradients are preflighted; a late invalid triangle emits nothing.
+Valid coordinates outside the family envelope return `EOPNOTSUPP`. Public
+RGB565 colour/linear resources use the f7-12 ordinals 6/7; canonical shadows
+are normalized at creation, upload and every scalar fragment/clear. No ABI
+record size/version changes. The new constants have independent oracle rows.
+
+The mirrored texture reservations divide the logical allocation's offset and
+size by two in each TMU half. Uploads fence before CPU access and execute the
+source-backed base-inversion flush afterwards. Immutable RAM shadows and the
+shared pinned-reference LRU provide eviction/reload, without retaining stale
+resource pointers. One texture can occupy both TMUs. Host tests exercise
+maximum-size eviction, native RGB565/ARGB4444 and H5 ARGB8888/RGBA8888 storage,
+and scalar differentials. Small/rectangular resources and mip-filtering states are refused;
+they are never silently converted to a different sampling state.
+
+The source declarations specify filter/LOD controls, but do not give a bound
+for address rounding or fractional bilinear/mip interpolation sufficient to
+prove the common 1/16-texel/1/16-LOD envelope. No numerical filter precision
+is invented in the fake engine. Production nearest sampling is therefore
+constant per triangle: normalized W is exactly 1/4, S/T have exact Q16 input
+recovery, and no derivative or reciprocal interpolation changes the sampled
+texel. Varying affine/perspective planes remain private experiment/probe
+witnesses, not production admission; `sampling_features` stays zero. The GL
+encoder already interprets that zero as constant sampling. H5 remains limited
+to <=256 textures and D16 in this backend. The shared D24/stencil/2048 interface
+and full f7-12 GL format-ranking work are not imported by this change.
+
+The runtime owner claims/maps the extra TMU1 page at BAR0+0x201000 separately,
+and takes a fresh registry snapshot for the entire offscreen heap. It never
+widens the 2D PCI matches. A private guarded 2D fill page is outside the service
+heap. Its 2D register offsets are H3 `h3regs.h:162-199`: clip 0 at 0x100008/0x10000c,
+destination base/format 0x100010/0x100014, foreground 0x100064, size/XY
+0x100068/0x10006c and command 0x100070. The fill is RECTFILL|GO|COPY, from
+`h3gdefs.h:43-73`; source/destination formats are corroborated by X.Org
+`tdfx_accel.c:124-159,451-458`. The baseline owner already keeps commandEx
+zero. The self-check saves/restores readable 2D state, checks its readback,
+all eight rows and both guard pages. No command is replayed during restoration.
+
+CPU transfers release presenter/engine ownership every four rows, call the
+owner's preemption point outside the locks, reacquire the same generation and
+prove idle again before any CPU VRAM access. There is no allocation, oracle,
+logging or marker I/O inside those ownership intervals. Failure to re-enter
+after partial work quarantines rather than replaying a partly blended frame.
+Each MMIO wait retains its clock deadline and frozen-clock read cap. No reset,
+AGP/DMA, scanout/PLL write or panic is introduced.
+
+Q1 has 64-square Gouraud/textured, colour/depth/copy and guard witnesses. Q2
+repeats mode-sized Gouraud, one/two-TMU and private perspective witnesses.
+Q3 runs 23 reduced-envelope phases: 14 differential draws (including depth
+functions, alpha, blend and repeat) and nine pre-emission refusal witnesses
+for unqualified filter/combiner/alpha/coordinate/W states. RGB565 compares
+quantized scalar 5/6/5 units within one LSB; H5 compares channels and recovered
+D16 within one unit. Q4 is never set by the oracle: only the owner can publish
+it after Q1-Q3 and successful durable marker clear. Native attach and both GL
+queries use that generation/mode snapshot. Texture budgets and pixel-work
+limits come from the claimed heap/current mode.
+
+A fresh durable marker also covers runtime attachment, separately from the
+completed qualification transaction. Ordinary worker close clears it only
+while CPU safety is proved. Faults retain it with both-engine quarantine and
+all claims. Forced stop/mode revocation runs under presenter and retains the
+runtime marker instead of doing filesystem I/O there; an administrator may
+need to clear it before a later boot's probe. Moving marker cleanup and the
+probe to f7-13's background owner is an integration follow-up for the lead.
+
+AUTO whole-context software latching is a backend option in the private
+service interface. This backend enables it; existing families retain their
+established native-service recovery policy. Public GL already latches its
+own context fallback. No family name or policy enters generic code.
+
+The synthetic ordered state replay reports eight real GPU triangles followed
+by four CPU triangles per chip, including permanent fallback after an
+unsupported filter. This is distinct from H1. The unchanged complete H1 GL
+workload reports **zero GPU triangles**, 3000/4600 CPU triangles per frame for
+one/two-pass worlds, at 640x480 and 1024x768 on both models. Those results prove
+honest fallback, not Quake III acceleration. Voodoo3's GL RGB565 provider still
+needs the full f7-12 dependency, and H1's varying bilinear/mipmapped shaders
+are outside the measured sampling envelope on both chips. No speed or full
+feature claim is made from these results.
+
+The H1 and ABI binaries completed their assertions but the sandbox prevented
+LeakSanitizer's final thread inspection. Leak detection was left enabled;
+these commands are **not green** and require a lead rerun. See the exact
+verification table and remaining acceptance items in
+`build/codex/f7-28-report.md`. No QEMU/image/hardware evidence was produced.
+
+New primary-source checksum (all other cited file hashes are in the manifest
+above, rechecked against the lead cache):
+
+| File | Primary provenance | SHA-256 |
+| --- | --- | --- |
+| `glide3x/h3/incsrc/h3gdefs.h` | [pinned upstream](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/incsrc/h3gdefs.h) | `4b72398568fa521aa587352ff92c07c8a06434d2b732566ec99b9c6e42c18f62` |
+
+The direct-submit owner additionally refuses any inherited enabled or nonempty
+command FIFO before claims or writes. Its read-only controls are CAGP+0x24,
++0x44 (FIFO0 baseSize/depth), +0x54/+0x74 (FIFO1), with CAGP at 0x80000.
+Sources: H3 `h3regs.h:117-145`, `h3defs.h:1152-1155,1274`; H5
+`h3regs.h:190-218`, `h3defs.h:1802-1803,2093`. No queue or AGP control is
+changed to make a board eligible. A 2D quarantine or generation/mode/format
+change immediately closes the shared capability snapshot through an owner
+readiness predicate, before another submission can emit.
+
+
+The final texture storage path includes consecutive square mip chains through
+1x1. H3 `gtexdl.c:1256-1329` (H5 `:1495-1581`) computes the larger-level prefix and the small-level
+alignment tail; for the admitted square formats this is the consecutive texel
+sum (16-byte base alignment, 2/4 bytes per texel). Both partitions reserve and
+upload the entire chain, including the small tail, and preserve its canonical
+shadow across LRU eviction. `tLOD` remains clamped to level zero for NEAREST;
+this does not qualify derivative-selected mip filtering. The fake engine tests
+physical payloads for every stored level independently of the bound sampler.

@@ -1,6 +1,5 @@
 /* Original CiukiOS helpers using the register facts in pinned Glide3.
  * See docs/design/f7-family-3dfx-voodoo.md for provenance and limitations.
- * This is not a renderer and is deliberately not nominated by driver.c.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "tdfx3d.h"

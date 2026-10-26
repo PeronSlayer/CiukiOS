@@ -20,9 +20,10 @@
 #include "engine.h"
 #include "registers.h"
 
-#include "../render3d.h"
+#include "tdfx3d.h"
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=2048
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
+    .backend=tdfx3d_backend
 };
 
 static struct tdfx_engine engine={.cpu_safe=true,.reason="pending"};
@@ -33,6 +34,7 @@ static int register_claim=-1, cursor_claim=-1;
 static gen_t register_generation, cursor_generation;
 static int (*engine_stop)(void *);
 static bool authorized, blocked;
+static struct vfs *render_vfs;
 static struct vfs_table marker_table;
 static const struct display_match matches[]={{0x121a,0x0005,3,255},{0x121a,0x0009,3,255}};
 
@@ -149,7 +151,8 @@ static int release_access(void)
 }
 static int runtime_stop(void *ctx)
 {
-    int err=engine_stop ? engine_stop(ctx) : engine.cpu_safe ? 0 : -EIO;
+    int err=tdfx3d_owner_stop(&engine);
+    if (!err) err=engine_stop ? engine_stop(ctx) : engine.cpu_safe ? 0 : -EIO;
     if (!err) err=release_access();
     if (err) { blocked=true; tdfx_engine_quarantine(&engine,"stop_failed"); }
     else { engine.io.read=0; engine.io.write=0; engine.shape=false; }
@@ -289,7 +292,7 @@ out:
 }
 static int attempt_begin(struct vfs *vfs)
 {
-    authorized=false;
+    authorized=false; render_vfs=vfs;
     const struct pci_func *p=qualified(fbdev_get()); if (!p) return -EOPNOTSUPP;
     int err=marker(vfs,p,false);
     if (err) { blocked=true; if (strncmp(engine.reason,"previous_attempt",sizeof("previous_attempt"))) engine.reason="marker_unavailable"; }
@@ -318,6 +321,7 @@ static void snapshot(struct ciuki_accel_info *out)
 }
 static void record(void)
 {
+    tdfx3d_boot_diagnostic(&engine,render_vfs);
     static bool recorded;
     static unsigned last_state;
     static const char *last_reason;

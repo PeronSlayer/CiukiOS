@@ -6,22 +6,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#undef WIFEXITED
+#undef WEXITSTATUS
+#undef WIFSIGNALED
+#undef WTERMSIG
 #include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/tdfx/tdfx3d.h"
 
 #define FIRST 0x100000u
-#define BYTES (128u*1024u)
+#define BYTES (14u*1024u*1024u)
 static struct {
-    uint32_t reg[0x210/4];
+    uint32_t reg[0x1310/4];
     uint8_t ram[BYTES];
     unsigned writes,reads,memwrites,memreads,draws,clears,locks,unlocks,checks,quarantines;
     uint64_t clock;
     bool busy,freeze,full,dead,after_launch,corrupt,check_fail,deny_enter,reverse_clock,sdram;
     unsigned launch_fault; /* fail room at the Nth submitted register */
     enum tdfx3d_chip chip;
+    bool inverted[2],barrier[2],flush_pending[2];
+    unsigned flushes;
+    uint64_t fragments;
+    uint32_t regs2d[0x74/4];
+    unsigned checks2d;
+    uint32_t inherited_fifo;
+    bool bad_copy;
 } m;
+static uint8_t texture_cache[2][BYTES];
 static struct tdfx3d_experiment device;
-static struct render3d_resource resources[4],*refs[R3D_REFS],oracle_resources[4],*oracle_refs[R3D_REFS];
+static struct render3d_resource resources[5],*refs[R3D_REFS],oracle_resources[5],*oracle_refs[R3D_REFS];
 static uint32_t colors[64*64],copies[64*64],expected_colors[64*64],expected_copies[64*64];
 static uint16_t depths[64*64],expected_depths[64*64];
 static struct render3d_request request,reference_request;
@@ -67,7 +79,7 @@ static uint32_t blend(uint32_t src,uint32_t dst,unsigned alpha)
 static void clear_engine(void)
 {
     unsigned w=m.reg[0x118/4]&0xfff,h=m.reg[0x11c/4]&0xfff,b=color_bytes(),mode=m.reg[0x110/4];
-    assert(w<=64 && h<=64);
+    assert(w<=1024 && h<=1024);
     assert(!m.sdram || (mode&1040)!=1040);
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
         if (mode&512) store(m.reg[0x1ec/4]+y*m.reg[0x1f0/4]+x*b,
@@ -87,6 +99,38 @@ static unsigned plane(unsigned index,double dx,double dy,unsigned scale,unsigned
     value=floor(value/scale+0.5);
     return value<0 ? 0 : value>maximum ? maximum : (unsigned)value;
 }
+static double texture_plane(unsigned unit,unsigned attr,double dx,double dy)
+{
+    unsigned bank=0x800u<<unit;
+    return (int32_t)m.reg[(bank+0x34+attr*4)/4]+dx*(int32_t)m.reg[(bank+0x54+attr*4)/4]+
+        dy*(int32_t)m.reg[(bank+0x74+attr*4)/4];
+}
+static uint32_t sample_texture(unsigned unit,double dx,double dy)
+{
+    unsigned bank=0x800u<<unit,mode=m.reg[(bank+0x300)/4],lod=m.reg[(bank+0x304)/4];
+    unsigned level=(lod&63)/4,w=256>>level,format=(mode>>8)&15,b=format==15 ? 4 : 2;
+    assert(w>=4 && w<=256 && (format==10 || format==12 || format==15));
+    assert((lod&63)==((lod>>6)&63) && (mode&9)==9 && m.flushes);
+    double rw=texture_plane(unit,2,dx,dy); assert(rw>0);
+    int x=(int)floor(texture_plane(unit,0,dx,dy)*16/rw*w);
+    int y=(int)floor(texture_plane(unit,1,dx,dy)*16/rw*w);
+    if (mode&64) { if (x<0) x=0; if ((unsigned)x>=w) x=w-1; } else x&=w-1;
+    if (mode&128) { if (y<0) y=0; if ((unsigned)y>=w) y=w-1; } else y&=w-1;
+    unsigned prefix=0; for (unsigned n=256;n>w;n/=2) prefix+=n*n*b;
+    unsigned addr=((m.reg[(bank+0x30c)/4]&0xfffff0u)+prefix)&0xffffffu;
+    addr+=((unsigned)y*w+(unsigned)x)*b;
+    assert(addr>=FIRST && (uint64_t)addr+b<=FIRST+BYTES);
+    unsigned v=0; memcpy(&v,texture_cache[unit]+(addr-FIRST),b);
+    if (format==10) return expand(v);
+    if (format==12) return ((v&0xf000)*0x11000u)|((v&0xf00)*0x1100u)|((v&0xf0)*0x110u)|((v&15)*17u);
+    return v;
+}
+static unsigned multiply_colors(unsigned a,unsigned b)
+{
+    unsigned out=0;
+    for (unsigned s=0;s<32;s+=8) out|=((((a>>s)&255)*((b>>s)&255)+127)/255)<<s;
+    return out;
+}
 static void draw_engine(unsigned command)
 {
     struct vertex v[3];
@@ -97,7 +141,7 @@ static void draw_engine(unsigned command)
     if (area<0) { struct vertex t=v[1]; v[1]=v[2]; v[2]=t; }
     unsigned b=color_bytes(),alpha=m.reg[0x10c/4],mode=m.reg[0x110/4];
     unsigned w=m.reg[0x118/4],h=m.reg[0x11c/4];
-    assert(w<=64 && h<=64 && m.reg[0x104/4]==(1u<<28) && !m.reg[0x108/4]);
+    assert(w<=1024 && h<=1024 && !m.reg[0x108/4]);
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
         bool covered=true;
         for (unsigned j=0;j<3;j++) {
@@ -114,11 +158,18 @@ static void draw_engine(unsigned command)
             unsigned attr=i==3 ? 4 : 2-i;
             c|=plane(attr,dx,dy,4096,255)<<(i*8);
         }
+        if (m.reg[0x104/4]&(1u<<27)) {
+            unsigned tex=sample_texture(0,dx,dy),mode=m.reg[0xb00/4];
+            if ((mode&(1u<<12))==0) tex=multiply_colors(tex,sample_texture(1,dx,dy));
+            unsigned path=m.reg[0x104/4];
+            if (path&(1u<<13)) c=multiply_colors(c,tex);
+            else c=(path&4) ? tex : (c&0xff000000u)|(tex&0xffffffu);
+        }
         if ((alpha&1) && !compare(c>>24,alpha>>24,(alpha>>1)&7)) continue;
         uint32_t off=m.reg[0x1ec/4]+y*m.reg[0x1f0/4]+x*b;
         unsigned old=load(off,b);
         c=blend(c,b==2 ? expand(old) : old,alpha);
-        if (mode&512) store(off,b==2 ? pack(c) : c,b);
+        if (mode&512) { store(off,b==2 ? pack(c) : c,b); m.fragments++; }
         if (mode&1024) store(depth,z,b);
     }
     m.draws++;
@@ -127,7 +178,12 @@ static void draw_engine(unsigned command)
 }
 static unsigned read_reg(void *ctx,unsigned off)
 {
-    (void)ctx; assert(off==0); m.reads++;
+    (void)ctx;
+    if (off>=0x100000 && off<0x100074 && !(off&3)) return m.regs2d[(off-0x100000)/4];
+    if (off==0x80024 || off==0x80054) return m.inherited_fifo;
+    if (off==0x80044 || off==0x80074) return 0;
+    if (off==0x1c) return m.sdram ? 1u<<30 : 0;
+    assert(off==0); m.reads++;
     if (m.dead) return UINT32_MAX;
     return (m.full ? 0 : 31)|(m.busy ? 512 : 0);
 }
@@ -135,17 +191,50 @@ static void write_reg(void *ctx,unsigned off,unsigned val)
 {
     (void)ctx;
     /* Independently authored whitelist, not the production predicate. */
+    if (off>=0x100000 && off<0x100074 && !(off&3)) {
+        m.regs2d[(off-0x100000)/4]=val;
+        m.writes++;
+        if (off!=0x100070) return;
+        if ((val&15)==5) {
+            assert((val>>24)==0xcc && (val&256));
+            unsigned format=m.regs2d[0x14/4],b=((format>>16)&7)==3 ? 2 : 4;
+            assert((format&0xffff)==32 && m.regs2d[0x68/4]==(8u|(8u<<16)) && !m.regs2d[0x6c/4]);
+            for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8;x++)
+                store(m.regs2d[0x10/4]+y*32+x*b,m.regs2d[0x64/4],b);
+            m.checks2d++; return;
+        }
+        assert(val==256);
+        for (unsigned u=0;u<2;u++) if (m.flush_pending[u]) {
+            memcpy(texture_cache[u],m.ram,sizeof(m.ram)); m.flush_pending[u]=false; m.flushes++;
+        }
+        return;
+    }
     assert(off>=0x200000 && !(off&3));
     unsigned r=off-0x200000;
-    bool state=(r>=8 && r<=0x30) || (r>=0x40 && r<=0x50) || (r>=0x60 && r<=0x70) ||
+    bool bank=false;
+    for (unsigned t=0x800;t<=0x1000;t+=0x800) {
+        unsigned b=r-t;
+        if ((b>=0x34 && b<=0x3c) || (b>=0x54 && b<=0x5c) ||
+            (b>=0x74 && b<=0x7c) || (b>=0x300 && b<=0x30c)) bank=true;
+    }
+    bool state=bank || (r>=8 && r<=0x30) || (r>=0x40 && r<=0x50) || (r>=0x60 && r<=0x70) ||
         (r>=0x104 && r<=0x11c) || r==0x130 || r==0x148 || (r>=0x1ec && r<=0x1f8) ||
         (m.chip==TDFX3D_VSA100 && (r==0x1e0 || r==0x1e4 || r==0x1e8 || r==0x208));
     assert(state || r==0x80 || r==0x120 || r==0x124);
     m.writes++;
-    if (state) m.reg[r/4]=val;
+    if (state) {
+        for (unsigned u=0;u<2;u++) if (r==(0x800u<<u)+0x30c) {
+            if ((val&0xff000000)==0xff000000) { m.inverted[u]=true; m.barrier[u]=false; }
+            else if (m.inverted[u] && m.barrier[u]) { m.flush_pending[u]=true; m.inverted[u]=false; }
+        }
+        m.reg[r/4]=val;
+    }
     else if (r==0x80) draw_engine(val);
     else if (r==0x124) { assert(val==1); clear_engine(); }
-    else assert(!val);
+    else {
+        assert(!val);
+        for (unsigned u=0;u<2;u++) if (m.inverted[u]) m.barrier[u]=true;
+    }
     if (m.launch_fault && m.writes==m.launch_fault) m.full=true;
 }
 static uint64_t now(void *ctx)
@@ -154,9 +243,11 @@ static int delay(void *ctx,unsigned us)
 { (void)ctx; if (!m.freeze) m.clock+=us; return 0; }
 static void drain(void *ctx) { (void)ctx; }
 static unsigned memory_read(void *ctx,unsigned off,unsigned b)
-{ (void)ctx; assert(!m.busy && !m.dead); m.memreads++; return load(off,b); }
+{ (void)ctx; assert(!m.busy && !m.dead && m.locks==m.unlocks+1); m.memreads++; return load(off,b); }
 static void memory_write(void *ctx,unsigned off,unsigned v,unsigned b)
-{ (void)ctx; assert(!m.busy && !m.dead); m.memwrites++; store(off,v,b); }
+{ (void)ctx; assert(!m.busy && !m.dead && m.locks==m.unlocks+1); m.memwrites++;
+    if (m.bad_copy && off>=resources[3].offset+4096 && off<resources[3].offset+4096+resources[3].bytes) v^=1;
+    store(off,v,b); }
 static int enter(void *ctx,unsigned generation)
 { (void)ctx; assert(generation==42); if (m.deny_enter) return -EBUSY; m.locks++; return 0; }
 static void leave(void *ctx) { (void)ctx; assert(m.locks==m.unlocks+1); m.unlocks++; }
@@ -200,11 +291,11 @@ static void setup(enum tdfx3d_chip chip)
 static void restored(void)
 {
     assert(device.restored && !device.lost && !device.failed_phase);
-    assert(m.locks==1 && m.unlocks==1 && m.checks==1 && !m.quarantines);
+    assert(m.locks==m.unlocks && m.checks>=1 && !m.quarantines);
     for (unsigned i=0;i<device.baseline_count;i++) assert(m.reg[(device.baseline[i].offset-0x200000)/4]==device.baseline[i].value);
     /* The unused portion beyond all experiment allocations is intact. */
     unsigned end=resources[3].offset+resources[3].reserved;
-    for (unsigned i=end-FIRST;i<BYTES;i++) assert(m.ram[i]==0x7a);
+    for (unsigned i=end-FIRST;i<(device.texture_first ? device.texture_first-FIRST : BYTES);i++) assert(m.ram[i]==0x7a);
 }
 static void differential(void)
 {
@@ -216,7 +307,7 @@ static void differential(void)
     while (!render3d_scalar_slice(&reference_request,oracle_refs,&job,0)) {}
     assert(!tdfx3d_experiment_run(&device,&request,refs));
     restored();
-    assert(m.draws==(request.count ? 1u : 0u));
+    assert(m.draws==request.count/3);
     for (unsigned i=0;i<64*64;i++) {
         unsigned expected=expected_colors[i];
         if (device.chip==TDFX3D_VOODOO3) expected=expand(pack(expected));
@@ -325,8 +416,8 @@ static void refusals(void)
     }
     for (unsigned i=0;i<50000;i++) {
         unsigned reg=random_word(&seed),chip=i&1;
-        if (reg<0x200000 || reg>0x200208 || (reg&3)) assert(!tdfx3d_register_allowed(chip,reg,false));
-        if (reg!=0x200080 && reg!=0x200120 && reg!=0x200124) assert(!tdfx3d_register_allowed(chip,reg,true));
+        if (reg<0x200000 || reg>0x20130c || (reg&3)) assert(!tdfx3d_register_allowed(chip,reg,false));
+        if (reg!=0x200080 && reg!=0x200120 && reg!=0x200124 && reg!=0x100070) assert(!tdfx3d_register_allowed(chip,reg,true));
     }
     printf("PASS %u pre-emission refusals, 50000 whitelist inputs, missing claim/marker/shadow/loss/lock prerequisites\n",refused);
 }
@@ -366,10 +457,9 @@ static void free_memory(void *ctx,void *ptr) { (void)ctx; free(ptr); }
 static uint64_t software_clock(void *ctx) { (void)ctx; return 0; }
 static void fallback(void)
 {
-    /* Same unimplemented nomination as production driver.c. The shared
-     * service must refuse hardware-required contexts and emit no device IO,
-     * including for textured work which the experiment refuses outright. */
-    const struct render3d_family family={.status=R3D_NOT_IMPLEMENTED,.potential_units=2,.potential_texture_size=2048};
+    /* Production nomination is inert before this boot qualifies. The shared
+     * service must refuse hardware-required contexts and emit no device IO. */
+    const struct render3d_family family={.status=R3D_UNQUALIFIED,.backend=tdfx3d_backend,.potential_units=2,.potential_texture_size=2048};
     struct render3d_host host={0,allocate,free_memory,software_clock,0};
     struct render3d_service *service=calloc(1,sizeof(*service)); assert(service);
     for (unsigned chip=0;chip<2;chip++) {
@@ -401,9 +491,15 @@ static void fallback(void)
     free(service);
     puts("PASS unqualified service: zero hardware capabilities, hardware-required refusal, complete textured scalar fallback, zero MMIO/VRAM emissions on both models");
 }
+#include "tdfx3d_round2.inc"
+#ifdef TDFX3D_OWNER_HOST
+#include "tdfx3d_owner_fixture.inc"
+#else
 int main(void)
 {
-    cases(); refusals(); failures(); fallback();
-    puts("No Q1-Q4 qualification or H1 acceleration claimed by this experiment.");
+    cases(); refusals(); failures(); fallback(); round2();
+    puts("Host model evidence only; real-card Q1-Q4 is required in every boot.");
     return 0;
 }
+
+#endif

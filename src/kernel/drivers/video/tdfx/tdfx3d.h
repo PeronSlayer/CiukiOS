@@ -1,4 +1,4 @@
-/* Source-backed preparation for f7-28. No backend nomination or admission.
+/* Private f7-28 backend; current-boot owner qualification is mandatory.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_TDFX3D_H
 #define CIUKI_TDFX3D_H
@@ -8,6 +8,8 @@
 #define TDFX3D_PAGE 4096u
 #define TDFX3D_TMU_MIN (128u * 1024u)
 #define TDFX3D_EXCLUSIONS 64u
+/* Do not inherit stencil or future global feature bits after f7-12 merges. */
+#define TDFX3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
 enum tdfx3d_chip { TDFX3D_VOODOO3, TDFX3D_VSA100 };
 /* Research metadata, never ciuki_r3d_caps. The shared API has lower limits. */
 struct tdfx3d_limits {
@@ -47,16 +49,15 @@ struct tdfx3d_wait_result {
 int tdfx3d_wait(const struct tdfx_io *, unsigned, bool, struct tdfx3d_wait_result *);
 int tdfx3d_fence(const struct tdfx_io *, struct tdfx3d_wait_result *);
 
-/* Guarded direct-register experiment, NOT a nominated render3d backend.
- * The owner must prove a private claimed heap, durable fresh marker and
- * exclusive 3D shadow ownership. No function here grants qualification.
- * RGB565 canonical shadows remain 32-bit; physical experimental surfaces
- * have two-byte colour/depth. These are NOT public R3D_COLOR attachments. */
-#define TDFX3D_REGISTERS 48u
+/* Guarded direct-register executor shared by probes and the backend.
+ * The owner proves a claimed heap, durable marker and exclusive shadows.
+ * Public RGB565 attachments retain canonical opaque ARGB8888 RAM shadows.
+ * Private varying-plane experiments never broaden production capabilities. */
+#define TDFX3D_REGISTERS 80u
 struct tdfx3d_register { uint32_t offset, value; };
 struct tdfx3d_commands {
     struct tdfx3d_register state[TDFX3D_REGISTERS];
-    struct tdfx3d_register triangle[22];
+    struct tdfx3d_register triangle[40];
     unsigned states, triangles;
     uint32_t clear_mode, draw_mode, clear_color, clear_depth;
 };
@@ -81,12 +82,22 @@ struct tdfx3d_experiment {
     uint64_t triangles, copies, register_writes;
     uint32_t failed_phase, guard_offset;
     bool restored;
+    /* One service reservation spans mirrored slots in these TMU halves. */
+    uint32_t texture_first, texture_bytes, mode_width, mode_height;
+    bool qualified, probing, cpu_idle, phase_pass[4];
+    uint32_t expected, actual, samples, qualification_phase;
+    uint64_t cpu_copies, uploads;
+    struct render3d_service *consumer;
+    void (*detach_notify)(void *);
+    void (*yield)(void *);
+    bool (*owner_ready)(void *);
+    void (*record_phase)(void *, unsigned, int, uint64_t);
 };
 /* Baseline whitelist enumeration; caller supplies the actual shadow values. */
 unsigned tdfx3d_shadow_registers(enum tdfx3d_chip, struct tdfx3d_register [TDFX3D_REGISTERS]);
 bool tdfx3d_register_allowed(enum tdfx3d_chip, uint32_t, bool command);
-/* Pure preflight, including every resource and gradient. Failure leaves out
- * unchanged. TEXTURED/TEXTURE1 and unproven alpha blend states are refused. */
+/* Pure preflight of every resource, state and gradient; failure leaves out
+ * unchanged. The production backend adds its stricter measured envelope. */
 int tdfx3d_encode(const struct tdfx3d_experiment *, const struct render3d_request *,
     struct render3d_resource *const [R3D_REFS], struct tdfx3d_commands *);
 /* Executes only through the explicitly armed experiment seam. Restores
@@ -94,4 +105,13 @@ int tdfx3d_encode(const struct tdfx3d_experiment *, const struct render3d_reques
  * A failed idle never permits CPU VRAM access. No software rasterization. */
 int tdfx3d_experiment_run(struct tdfx3d_experiment *, const struct render3d_request *,
     struct render3d_resource *const [R3D_REFS]);
+uint32_t tdfx3d_texture_address(const struct tdfx3d_experiment *, const struct render3d_resource *, unsigned);
+int tdfx3d_layout(void *, struct render3d_resource *);
+const struct render3d_backend *tdfx3d_backend(void);
+/* Q1-Q3 execute real commands and compare to a separate scalar service.
+ * Q4 is committed by the owner only after durable marker clear. */
+int tdfx3d_qualify(struct tdfx3d_experiment *, const struct render3d_host *);
+void tdfx3d_boot_diagnostic(struct tdfx_engine *, struct vfs *);
+int tdfx3d_owner_stop(struct tdfx_engine *);
+int tdfx3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 #endif
