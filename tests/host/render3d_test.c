@@ -12,7 +12,7 @@
 static struct render3d_service service;
 static uint64_t now;
 static unsigned allocations,outstanding,fail_allocation,hardware_writes,entered,left,quarantines;
-static bool qualify,invalid_layout,invalid_command,stuck;
+static bool qualify,invalid_layout,invalid_command,unsupported_command,stuck;
 struct ciuki_boot_info g_boot;
 static struct pci_func probe_pci={.vendor=0x5333,.device=0x8c2e,.revision=1};
 const struct pci_func *display_driver_owner(void) { return &probe_pci; }
@@ -43,7 +43,7 @@ static bool qualified(void *ctx,uint32_t gen) { (void)ctx; return qualify && gen
 static int layout(void *ctx,struct render3d_resource *r)
 { (void)ctx; if (r->width>64) return -EOPNOTSUPP; r->reserved=invalid_layout ? UINT32_MAX : (r->bytes+4095)&~4095u; return 0; }
 static int validate_packet(void *ctx,const struct render3d_request *r,struct render3d_resource *const resources[R3D_REFS])
-{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : 0; }
+{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : unsupported_command ? -EOPNOTSUPP : 0; }
 static int enter(void *ctx) { (void)ctx; entered++; return 0; }
 static void leave(void *ctx) { (void)ctx; left++; }
 static int execute(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -64,7 +64,7 @@ static void init(const struct render3d_backend *b)
 {
     assert(!outstanding);
     allocations=fail_allocation=hardware_writes=entered=left=quarantines=0; now=0;
-    qualify=invalid_layout=invalid_command=stuck=false;
+    qualify=invalid_layout=invalid_command=unsupported_command=stuck=false;
     if (b==&fake_family) render3d_init_family(&service,&host,17,&fake_descriptor,NULL,(struct render3d_extent){0x300000,0xc00000});
     else render3d_init(&service,&host,17,b,NULL,(struct render3d_extent){0x300000,0xc00000});
 }
@@ -227,6 +227,19 @@ static void hardware(void)
     t=image(1,c,R3D_COLOR,128,128,NULL);
     assert(!service.contexts[0].hardware && !service.contexts[0].resources[0].hardware);
     q=clear(t,0xabcdef); submit(1,c,&q); drain(); assert(!hardware_writes);
+    assert(!render3d_close(&service));
+    /* Refusal after a completed GPU draw permanently selects the canonical
+     * scalar path; a later supported state cannot switch this context back. */
+    init(&fake_family); qualify=true; c=create(1,R3D_AUTO);
+    t=image(1,c,R3D_COLOR,16,16,NULL); q=clear(t,0xff112233);
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    unsupported_command=true; q.clear_color=0xff445566;
+    submit(1,c,&q); drain();
+    assert(!service.contexts[0].hardware && hardware_writes==1);
+    assert(!service.contexts[0].resources[0].offset && !service.contexts[0].resources[0].hardware);
+    unsupported_command=false; q.clear_color=0xff778899;
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xff778899);
     assert(!render3d_close(&service));
     /* Quarantine retains every possibly referenced allocation, no retry. */
     init(&fake_family); qualify=true; c=create(1,R3D_AUTO); t=image(1,c,R3D_COLOR,16,16,NULL);

@@ -310,6 +310,10 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }
+  if (argc>1 && !strcmp(argv[1],"--virge-quake3")) {
+    extern void gl_virge_h1_enable(void),gl_quake3_savage(void);
+    gl_virge_h1_enable(); gl_quake3_savage(); test_reset(); return 0;
+  }
   if (argc > 1 && (!strcmp(argv[1], "--hardware-quake3") ||
                    !strcmp(argv[1], "--hardware-quake3-default"))) {
     gl_hardware_enable(); gl_quake3_benchmark(3,!strcmp(argv[1], "--hardware-quake3-default"));

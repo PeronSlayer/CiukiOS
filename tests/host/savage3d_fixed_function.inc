@@ -275,8 +275,9 @@ static void texture_security3d(const struct render3d_host *host)
         uint32_t h; CHECK(render3d_create_texture(&scratch3d,9,c,&bad,&h)==-EINVAL);
         CHECK(writes3d==before && memory3d==mem);
     }
-    /* Alternate hardware, unsupported A8 DECAL, then hardware on the SAME
-     * target without clearing: canonical color/depth must survive both ways. */
+    /* Unsupported A8 DECAL latches the SAME native context to software.
+     * Canonical colour/depth survive later supported states without a
+     * hardware re-entry (f7 family contract, whole-context fallback). */
     struct render3d_texture_desc alpha; texture_fixture3d(&alpha,R3D_A8,64,1);
     uint32_t ah; CHECK(!render3d_create_texture(&scratch3d,9,c,&alpha,&ah));
     good.flags&=~(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_TEXTURE1); good.texture1=0;
@@ -288,8 +289,9 @@ static void texture_security3d(const struct render3d_host *host)
     CHECK(expected[0]==0x80664626);
     good.texture=tex; good.state.sampler[0].combine=R3D_MODULATE;
     good.state.blend=1; good.state.source=R3D_SRC_ALPHA; good.state.destination=R3D_INV_SRC_ALPHA;
-    CHECK(!render3d_submit(&scratch3d,9,c,&good,sizeof(good),&f)); CHECK(render3d_step(&scratch3d)==1);
-    CHECK(writes3d>before && scratch3d.contexts[0].hardware);
+    CHECK(!render3d_submit(&scratch3d,9,c,&good,sizeof(good),&f));
+    while (scratch3d.queued) CHECK(render3d_step(&scratch3d)==1);
+    CHECK(writes3d==before && !scratch3d.contexts[0].hardware);
     CHECK(!render3d_readback(&scratch3d,9,c,copy,expected,sizeof(expected)) && expected[0]==0x71553b21);
     /* Large canonical textures remain available without silently raising the
      * probe's 64x64 execution ceiling. Hardware-required refuses before MMIO. */
@@ -297,12 +299,19 @@ static void texture_security3d(const struct render3d_host *host)
     for (unsigned i=0;i<128*128;i++) large[i]=UINT32_MAX;
     uint32_t lh; CHECK(!render3d_create_resource(&scratch3d,9,c,R3D_TEXTURE,128,128,large,sizeof(large),&lh));
     good.texture=lh; before=writes3d;
-    scratch3d.contexts[0].policy=R3D_HARDWARE_REQUIRED;
-    CHECK(render3d_submit(&scratch3d,9,c,&good,sizeof(good),&f)==-EOPNOTSUPP && writes3d==before);
-    scratch3d.contexts[0].policy=R3D_AUTO;
+    uint32_t required,rt,rz,rc,rl;
+    CHECK(!render3d_create_context(&scratch3d,9,R3D_HARDWARE_REQUIRED,&required));
+    CHECK(!render3d_create_resource(&scratch3d,9,required,R3D_COLOR,16,16,0,0,&rt));
+    CHECK(!render3d_create_resource(&scratch3d,9,required,R3D_D16,16,16,0,0,&rz));
+    CHECK(!render3d_create_resource(&scratch3d,9,required,R3D_LINEAR_COLOR,16,16,0,0,&rc));
+    CHECK(!render3d_create_resource(&scratch3d,9,required,R3D_TEXTURE,128,128,large,sizeof(large),&rl));
+    struct render3d_request required_draw=good;
+    required_draw.target=rt; required_draw.depth=rz; required_draw.copy_target=rc; required_draw.texture=rl;
+    CHECK(render3d_submit(&scratch3d,9,required,&required_draw,sizeof(required_draw),&f)==-EOPNOTSUPP && writes3d==before);
+    CHECK(!render3d_destroy_context(&scratch3d,9,required));
     CHECK(!render3d_submit(&scratch3d,9,c,&good,sizeof(good),&f));
     while (scratch3d.queued) CHECK(render3d_step(&scratch3d)==1);
-    CHECK(writes3d==before && scratch3d.contexts[0].hardware);
+    CHECK(writes3d==before && !scratch3d.contexts[0].hardware);
     CHECK(!render3d_readback(&scratch3d,9,c,copy,expected,sizeof(expected)) && expected[0]==0x795e4124);
     uint32_t tiled_copy; CHECK(!render3d_create_resource(&scratch3d,9,c,R3D_COLOR,16,16,0,0,&tiled_copy));
     good.texture=tex; good.copy_target=tiled_copy;
@@ -311,7 +320,7 @@ static void texture_security3d(const struct render3d_host *host)
     CHECK(writes3d==before);
     CHECK(!render3d_readback(&scratch3d,9,c,tiled_copy,expected,sizeof(expected)) && expected[0]==0x6b4f371f);
     CHECK(!render3d_close(&scratch3d) && !allocations3d);
-    puts("Savage new state/extent/mip/size/overflow no-write rejection and hardware/scalar/hardware transitions PASS");
+    puts("Savage state/extent/mip/size/overflow no-write rejection and native whole-context software latch PASS");
 }
 static void texture_lru3d(const struct render3d_host *host)
 {

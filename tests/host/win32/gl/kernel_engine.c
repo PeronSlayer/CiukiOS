@@ -2,6 +2,11 @@
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */
 #include "savage3d_backend_fixture.inc"
 #include "../../../../src/kernel/drivers/video/render3d_transport.h"
+#include "../../virge3d_model.h"
+static struct virge_model virge_h1_model;
+static struct virge3d_device virge_h1_device;
+static bool virge_h1;
+void gl_virge_h1_enable(void) { virge_h1=true; }
 static unsigned wire_pid=7, lease_token, lease_generation, wire_presented;
 static uint32_t frame_pixels[1024*768];
 static unsigned mode_width=640,mode_height=480;
@@ -29,6 +34,13 @@ static int present_wire(void *ctx,uint32_t pid,const struct ciuki_w32_render3d_a
 void gl_kernel_setup(int qualified)
 {
     CHECK(!allocations3d);
+    if (virge_h1) {
+        vm_init(&virge_h1_model,&virge_h1_device);
+        struct render3d_host host={&virge_h1_model,allocate3d,free3d,vm_now,0};
+        render3d_init(&scratch3d,&host,42,virge3d_backend(),&virge_h1_device,virge_h1_device.heap);
+        lease_token=1234; lease_generation=42; wire_presented=0;
+        return;
+    }
     prepare(32); m.reg[0x48578/4]=0;
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
@@ -53,6 +65,10 @@ void gl_kernel_setup(int qualified)
 void gl_kernel_teardown(void)
 {
     CHECK(!render3d_close(&scratch3d)); CHECK(!allocations3d && !scratch3d.ram_bytes);
+    if (virge_h1) {
+        CHECK(!virge_h1_model.writes && !virge_h1_model.memory_writes && !virge_h1_model.draws);
+        return;
+    }
     finish(); CHECK(!failures);
 }
 void gl_kernel_revoke(void) { lease_token++; }
@@ -115,6 +131,7 @@ void gl_savage_begin(void) {
 }
 void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardware) {
     if (!admission_live) return;
+    if (virge_h1) { CHECK(!hardware); admission_cpu++; return; }
     static struct gl_hw_command g;
     static struct render3d_request q;
     struct ciuki_r3d_caps caps; savage3d_backend()->query_caps(&gpu3d,&caps);
@@ -135,6 +152,14 @@ void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardwar
 void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint64_t gpu_fragments,
                    uint64_t cpu_draws,uint64_t cpu_fragments) {
     admission_live=0;
+    if (virge_h1) {
+        printf("GL_VIRGE_H1 scope=%s width=%u height=%u frame=%u gpu_draws=%u gpu_fragments=%llu cpu_draws=%llu cpu_fragments=%llu writes=%u qualified=0\n",
+            admission_scope ? "complete-multipass" : "complete",w,h,frame,gpu_draws,
+            (unsigned long long)gpu_fragments,(unsigned long long)cpu_draws,
+            (unsigned long long)cpu_fragments,virge_h1_model.writes);
+        CHECK(!gpu_draws && !gpu_fragments && cpu_draws && cpu_fragments && !admission_gpu);
+        return;
+    }
     printf("GL_SAVAGE_H1 scope=%s width=%u height=%u frame=%u gpu_draws=%u gpu_fragments=%llu cpu_draws=%llu cpu_fragments=%llu "
         "eligible_world=%llu/%llu eligible_entities=%llu/%llu queued_gpu=%llu direct_cpu=%llu switches=%u queued_switches=%u "
         "refused_alpha=%llu refused_blend=%llu refused_fog=%llu refused_offset=%llu refused_numeric=%llu context_software=%llu\n",

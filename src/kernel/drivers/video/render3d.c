@@ -397,6 +397,19 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         }
     }
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
+    if (software && c->hardware) {
+        /* A refused state selects software for the whole native context.
+         * Hardware submissions above require an empty queue; the canonical
+         * shadows therefore contain every completed draw, with no pending
+         * device references to the released offsets. Never re-enter the
+         * engine merely because a later request uses a smaller state set. */
+        c->hardware=false;
+        for (unsigned i=0;i<R3D_RESOURCES;i++) {
+            struct render3d_resource *a=&c->resources[i];
+            a->hardware=a->resident=false;
+            a->offset=a->reserved=0;
+        }
+    }
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         r[i]->references++;
         r[i]->last_use=s->sequence+1;

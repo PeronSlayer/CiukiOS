@@ -31,6 +31,7 @@ class GLTests(unittest.TestCase):
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
   units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c']
   units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c')]
+  units += [ROOT/'src/kernel/drivers/video/s3virge/virge3d.c']
   units += [ROOT/'src/kernel/lib/fmt.c']
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
@@ -51,6 +52,14 @@ class GLTests(unittest.TestCase):
   assert len(external)==len(set(external)), 'duplicate external GL symbol'
   cls.present=out/('present' if sanitize else 'present-benchmark')
   subprocess.run(['clang',*flags,'-include',str(ROOT/'tests/host/desktop/replay_base.h'),str(HERE/'present_test.c'),str(ROOT/'apps/desktop/gl_present.c'),str(ROOT/'apps/desktop/protocol.c'),str(ROOT/'apps/libdeskui/v3.c'),'-o',str(cls.present)],check=True)
+ def test_virge_h1_fallback(self):
+  p=subprocess.run([str(self.binary),'--virge-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_VIRGE_H1 .*gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) qualified=0$',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for gpu,fragments,cpu,cpu_fragments,writes in rows:
+   self.assertEqual((int(gpu),int(fragments),int(writes)),(0,0,0))
+   self.assertGreater(int(cpu),0);self.assertGreater(int(cpu_fragments),0)
  def test_export_surface_and_probe_registration(self):
   from scripts.win32 import census,opengl32
   opengl32.build(self.out/'builtin')
