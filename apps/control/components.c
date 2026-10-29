@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "component_state_io.h"
 #ifdef __i386__
 #define component_stat stat
 #else
@@ -137,19 +138,87 @@ static int file_state(struct cp_component_store *s,const struct component_file *
 }
 /* A retry must still run after file publication succeeded but its verification
  * update failed. Keep actual presence and verification disagreement separate. */
-static int verification_state(struct cp_component_store *s,unsigned char state[2080])
+static int verification_state(struct cp_component_store *s,unsigned char state[2080],unsigned *pending)
 {
     char path[1024]; int e=full_path(s,"/System/SFC.CMP",path,0);
     if (e==-ENOENT) return 0;
     if (e) return e;
-    FILE *f=fopen(path,"rb"); if (!f) return errno==ENOENT ? 0 : -errno;
-    size_t got=fread(state,1,2080,f); int extra=fgetc(f);
-    e=ferror(f) ? -EIO : got!=2080 || extra!=EOF ? -EILSEQ : 0;
-    if (fclose(f) && !e) e=-errno;
+    int loaded=component_state_read(s->root,state,pending);
+    /* No verification file yet: the original baseline applies. */
+    if (loaded<=0) return loaded;
     char hash[65],expected[65]; uint64_t bytes=0;
     if (!e) e=full_path(s,CP_COMPONENT_CATALOG,path,0);
     if (!e) e=digest(path,hash,&bytes);
     if (!e) { sha256_hex(state,expected); if (strcmp(hash,expected)) e=-EILSEQ; }
+    return e;
+}
+/* Callback completion is a separate, caller-owned transaction. Its intent
+ * precedes the SYSTEM job and remains until every shortcut/icon callback has
+ * succeeded, even when file presence already agrees with SFC.CMP. */
+struct component_retry { unsigned char catalogue[32],action[CP_COMPONENT_MAX],checksum[32]; };
+static int retry_path(struct cp_component_store *s,char path[1024])
+{ return full_path(s,s->retry_path ? s->retry_path : "/Windows/Start Menu/Programs/SETUP.PND",path,0); }
+static int retry_read(struct cp_component_store *s,struct component_retry *r)
+{
+    char path[1024],hex[65],expected[65]; uint64_t bytes;
+    memset(r,0,sizeof(*r)); int e=retry_path(s,path); if (e) return e==-ENOENT ? 0 : e;
+    struct stat st;
+    if (component_stat(path,&st)) return errno==ENOENT ? 0 : -errno;
+    if (!S_ISREG(st.st_mode)) return -EINVAL;
+    FILE *f=fopen(path,"rb"); if (!f) return -errno;
+    size_t got=fread(r,1,sizeof(*r),f); int extra=fgetc(f);
+    e=ferror(f) ? -EIO : got!=sizeof(*r) || extra!=EOF ? -EILSEQ : 0;
+    if (fclose(f) && !e) e=-errno;
+    unsigned char hash[32]; sha256(r,offsetof(struct component_retry,checksum),hash);
+    if (!e && memcmp(hash,r->checksum,32)) e=-EILSEQ;
+    for (unsigned i=0;!e && i<CP_COMPONENT_MAX;i++) if (r->action[i]>2) e=-EILSEQ;
+    if (!e) e=full_path(s,CP_COMPONENT_CATALOG,path,0);
+    if (!e) e=digest(path,hex,&bytes);
+    if (!e) { sha256_hex(r->catalogue,expected); if (strcmp(hex,expected)) e=-EILSEQ; }
+    return e;
+}
+static int retry_write(struct cp_component_store *s,struct component_retry *r)
+{
+    char path[1024],temp[1040],hex[65]; uint64_t bytes;
+    int e=full_path(s,CP_COMPONENT_CATALOG,path,0);
+    if (!e) e=digest(path,hex,&bytes);
+    if (!e) for (unsigned i=0;i<32;i++) {
+        unsigned a=(unsigned char)hex[2*i],b=(unsigned char)hex[2*i+1];
+        r->catalogue[i]=(unsigned char)(((a<='9' ? a-'0' : a-'a'+10)<<4)|(b<='9' ? b-'0' : b-'a'+10));
+    }
+    sha256(r,offsetof(struct component_retry,checksum),r->checksum);
+    if (!e) e=retry_path(s,path);
+    if (e) return e;
+    snprintf(temp,sizeof(temp),"%s.new",path);
+    struct stat st;
+    if (!component_stat(temp,&st)) { if (!S_ISREG(st.st_mode)) return -EINVAL; }
+    else if (errno!=ENOENT) return -errno;
+    int fd=open(temp,O_WRONLY|O_CREAT|O_TRUNC,0600); if (fd<0) return -errno;
+    size_t at=0;
+    while (!e && at<sizeof(*r)) {
+        ssize_t n=write(fd,(const char *)r+at,sizeof(*r)-at);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) e=n<0 ? -errno : -EIO; else at+=(size_t)n;
+    }
+    if (!e && fsync(fd)) e=-errno;
+    if (close(fd) && !e) e=-errno;
+    if (!e && rename(temp,path)) e=-errno;
+    if (!e) {
+        fd=open(path,O_RDONLY);
+        if (fd<0) e=-errno;
+        else { if (fsync(fd)) e=-errno; if (close(fd) && !e) e=-errno; }
+    }
+    /* Linux needs the containing directory barrier for rename durability;
+     * native directory fsync commits the same FAT volume metadata. */
+    if (!e) {
+        char *slash=strrchr(path,'/');
+        if (slash && slash!=path) {
+            *slash=0; fd=open(path,O_RDONLY);
+            if (fd<0) e=-errno;
+            else { if (fsync(fd)) e=-errno; if (close(fd) && !e) e=-errno; }
+        }
+    }
+    if (e) unlink(temp);
     return e;
 }
 int cp_components_list(struct cp_component_store *s,struct cp_component *out,unsigned cap)
@@ -157,8 +226,11 @@ int cp_components_list(struct cp_component_store *s,struct cp_component *out,uns
     if (!s || !out) return -EINVAL;
     struct catalogue *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
     unsigned char state[2080]={0};
+    unsigned pending=16384;
     int e=load(s,c);
-    if (!e) e=verification_state(s,state);
+    if (!e) e=verification_state(s,state,&pending);
+    struct component_retry retry;
+    if (!e) e=retry_read(s,&retry);
     if (!e && c->count>cap) e=-EOVERFLOW;
     for (unsigned i=0;!e && i<c->used;i++) {
         int present=file_state(s,&c->files[i],0);
@@ -167,8 +239,12 @@ int cp_components_list(struct cp_component_store *s,struct cp_component *out,uns
             struct cp_component *row=&c->rows[c->files[i].group];
             row->present+=(unsigned)present;
             int removed=!!(state[32+i/8]&(1u<<(i%8)));
-            if (removed==present) row->pending++;
+            if (removed==present || pending==i) row->pending++;
         }
+    }
+    for (unsigned i=0;!e && i<c->count;i++) if (retry.action[i]) {
+        c->rows[i].pending++;
+        c->rows[i].retry_action=retry.action[i];
     }
     int result=e ? e : (int)c->count;
     if (!e) memcpy(out,c->rows,c->count*sizeof(*out));
@@ -225,6 +301,24 @@ static int copy_file(struct cp_component_store *s,const struct component_file *r
     if (e) unlink(temp);
     free(buffer); return e;
 }
+/* Resume completed file jobs without demanding the CD again merely to repair
+ * menu links. Incomplete file jobs retain their intent for normal retry. */
+static int retry_callbacks(struct cp_component_store *s,struct catalogue *c,unsigned group,int install)
+{
+    unsigned char state[2080]={0}; unsigned pending=16384;
+    int e=verification_state(s,state,&pending); if (e) return e;
+    for (unsigned i=0;i<c->used;i++) if (c->files[i].group==group) {
+        int present=file_state(s,&c->files[i],1);
+        if (present<0) return present;
+        if (present!=install || pending==i || !!(state[32+i/8]&(1u<<(i%8)))==install) return 0;
+    }
+    for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group) {
+        if (!s->admin(s->ctx)) return -EPERM;
+        if (install && s->restored) e=s->restored(s->ctx,c->files[i].path);
+        if (!install && s->cleanup) e=s->cleanup(s->ctx,c->files[i].path);
+    }
+    return e ? e : 1;
+}
 int cp_components_change(struct cp_component_store *s,const char *id,int install)
 {
     if (!s || !id || (install!=0 && install!=1)) return -EINVAL;
@@ -233,6 +327,18 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
     int e=load(s,c); unsigned group=0;
     while (!e && group<c->count && strcmp(c->rows[group].id,id)) group++;
     if (!e && group==c->count) e=-ENOENT;
+    struct component_retry retry; int finished=0;
+    if (!e) e=retry_read(s,&retry);
+    for (unsigned i=0;!e && i<c->count;i++) if (retry.action[i]) {
+        unsigned action=retry.action[i];
+        int resumed=retry_callbacks(s,c,i,(int)action-1);
+        if (resumed<0) e=resumed;
+        else if (resumed) {
+            retry.action[i]=0; e=retry_write(s,&retry);
+            if (i==group && action==(unsigned)install+1) finished=1;
+        }
+    }
+    if (e || finished) { free(c->files); free(c); return e; }
     if (!e && install) e=check_cd(s);
     /* Check every source and destination before making any change. Preserve
      * modified installed data; an administrator can resolve it explicitly. */
@@ -245,6 +351,7 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
             if (!e && (bytes!=r->size || strcmp(hash,r->hash))) e=-EIO;
         }
     }
+    if (!e) { retry.action[group]=(unsigned char)(install+1); e=retry_write(s,&retry); }
     unsigned done=0;
     for (unsigned i=0;!e && i<c->used;i++) if (c->files[i].group==group) {
         struct component_file *r=&c->files[i];
@@ -268,5 +375,6 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
         if (!e && install && s->restored) e=s->restored(s->ctx,r->path);
         if (!e && s->progress) s->progress(s->ctx,++done,c->rows[group].files);
     }
+    if (!e) { retry.action[group]=0; e=retry_write(s,&retry); }
     free(c->files); free(c); return e;
 }

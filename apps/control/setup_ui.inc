@@ -44,7 +44,10 @@ static void setup_poll(struct cp_app *a)
     if (a->setup.count<0 || a->setup.count>(int)CP_COMPONENT_MAX) a->setup.count=0;
     if (a->setup.action<0) {
         a->setup_wanted=0;
-        for (int i=0;i<a->setup.count;i++) if (a->setup.rows[i].present) a->setup_wanted|=1u<<i;
+        for (int i=0;i<a->setup.count;i++) {
+            struct cp_component *r=&a->setup.rows[i];
+            if (r->retry_action ? r->retry_action==2 : r->present!=0) a->setup_wanted|=1u<<i;
+        }
     }
     int error=a->setup.error;
     if (!error) {

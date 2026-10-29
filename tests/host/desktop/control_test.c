@@ -176,6 +176,18 @@ static void setup_page(void)
     setup_cd_present=1;
     struct du_event retry={.type=DU_EV_DIALOG,.id=CP_SETUP_CD,.index=0}; du_dialog_close(&u); u.event(&u,&retry,u.user); cp_jobs_poll(&a);
     assert(!a.setup_busy && a.setup.rows[0].present==2 && !a.setup_todo);
+    /* Refreshed retry intent survives an applet restart even for a partial
+     * group; Apply uses its retained direction and schedules pending work. */
+    at_click_widget(&u,CP_SETUP_REFRESH);
+    setup_reply.rows[0].present=1; setup_reply.rows[0].pending=1; setup_reply.rows[0].retry_action=1;
+    cp_jobs_poll(&a); assert(!a.setup_wanted && !du_get(&u,CP_SETUP_CHECK)->value);
+    int retry_calls=setup_calls;
+    at_click_widget(&u,CP_SETUP_APPLY); cp_jobs_poll(&a);
+    assert(setup_calls==retry_calls+1 && !a.setup.rows[0].present);
+    at_click_widget(&u,CP_SETUP_REFRESH);
+    setup_reply.rows[0].present=0; setup_reply.rows[0].pending=1; setup_reply.rows[0].retry_action=2;
+    cp_jobs_poll(&a); assert(a.setup_wanted==1 && du_get(&u,CP_SETUP_CHECK)->value);
+    at_click_widget(&u,CP_SETUP_APPLY); cp_jobs_poll(&a); assert(a.setup.rows[0].present==2);
     /* Warning and transitive dependency confirmations are real UI events. */
     a.setup.count=3;
     a.setup.rows[0]=(struct cp_component){.id="dos",.title="DOS application support",.warning="DOS applications will be unavailable. Remove DOS application support?",.files=1,.present=1};

@@ -47,8 +47,13 @@ static void component_progress(void *ctx,unsigned done,unsigned count)
 static void setup_work(void *ctx)
 {
     struct cp_main *m=ctx;
+    char retry_path[512];
+    int length=snprintf(retry_path,sizeof(retry_path),"%s.components",profile_settings());
     struct cp_component_store store={.root=m->setup_root,.ctx=m,.admin=self_admin,
-        .cleanup=component_cleanup,.restored=component_restored,.progress=component_progress};
+        .retry_path=retry_path,.cleanup=component_cleanup,.restored=component_restored,.progress=component_progress};
+    if (length<0 || length>=(int)sizeof(retry_path)) {
+        m->setup_next=(struct cp_setup_result){.action=m->setup_action,.error=-ENAMETOOLONG}; return;
+    }
 #if defined(__CIUKIOS__) && !defined(__linux__)
     store.service=component_service;
 #endif

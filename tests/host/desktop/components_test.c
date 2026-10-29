@@ -12,18 +12,48 @@
 static int administrator=1;
 static unsigned progress;
 static unsigned admin_checks, revoke_after;
+static int fail_cleanup,fail_restored;
 static struct cp_program_store programs;
 static int admin(void *ctx) { (void)ctx; return administrator && (!revoke_after || ++admin_checks<=revoke_after); }
 static int cleanup(void *ctx,const char *path)
-{ (void)ctx; return !strncmp(path,"/Programs/",10) && !strchr(path+10,'/') ? cp_program_shortcuts(&programs,path) : 0; }
+{ (void)ctx; if (fail_cleanup && !strcmp(path,"/Programs/mines")) return -EIO; return !strncmp(path,"/Programs/",10) && !strchr(path+10,'/') ? cp_program_shortcuts(&programs,path) : 0; }
 static int restored(void *ctx,const char *path)
-{ (void)ctx; return cp_program_restore_shortcut(&programs,path); }
+{ (void)ctx; if (fail_restored && !strcmp(path,"/Programs/mines")) return -EIO; return cp_program_restore_shortcut(&programs,path); }
 static void advanced(void *ctx,unsigned done,unsigned total)
 { (void)ctx; assert(done<=total); progress=done*100/total; }
 static void fixture_path(char out[1024],const char *path)
 { int n=snprintf(out,1024,"%s%s",programs.root,path); assert(n>0 && n<1024); }
 static int exists(const char *path)
 { char full[1024]; fixture_path(full,path); return !access(full,F_OK); }
+/* Fixture SYSTEM job: publish bytes and their verification bit together.
+ * The kernel/FAT transaction itself is covered by system_services_test.c. */
+static int service(void *ctx,const char *id,const char *path,const char *source,int install)
+{
+    (void)ctx; (void)id; char full[1024],line[1024]; unsigned char state[2080]={0};
+    fixture_path(full,"/System/SFC.CMP"); FILE *f=fopen(full,"rb");
+    if (f) { assert(fread(state,1,sizeof(state),f)==sizeof(state) && !fclose(f)); }
+    fixture_path(full,CP_COMPONENT_CATALOG); f=fopen(full,"rb"); assert(f);
+    struct sha256_ctx sha; sha256_init(&sha); unsigned index=0;
+    while (fgets(line,sizeof(line),f)) {
+        sha256_update(&sha,line,strlen(line));
+        if (!strncmp(line,"F\t",2)) {
+            char *entry=strrchr(line,'\t'); assert(entry); entry[strlen(entry)-1]=0;
+            if (!strcmp(entry+1,path)) {
+                if (install) state[32+index/8]&=(unsigned char)~(1u<<(index%8));
+                else state[32+index/8]|=(unsigned char)(1u<<(index%8));
+            }
+            index++;
+        }
+    }
+    assert(!fclose(f)); sha256_final(&sha,state);
+    fixture_path(full,path);
+    if (install) {
+        FILE *in=fopen(source,"rb"); assert(in); char bytes[4]; assert(fread(bytes,1,4,in)==4 && !fclose(in));
+        f=fopen(full,"wb"); assert(f && fwrite(bytes,1,4,f)==4 && !fclose(f));
+    } else assert(!unlink(full) || errno==ENOENT);
+    fixture_path(full,"/System/SFC.CMP"); f=fopen(full,"wb");
+    assert(f && fwrite(state,1,sizeof(state),f)==sizeof(state) && !fclose(f)); return 0;
+}
 static void link_file(const char *label,const char *target)
 {
     struct desk_launch_record r={.show=1}; snprintf(r.label,sizeof(r.label),"%s",label); snprintf(r.target,sizeof(r.target),"%s",target);
@@ -91,6 +121,28 @@ int main(int argc,char **argv)
     assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2 && rows[games].pending==2);
     assert(!unlink(statepath));
     puts("PASS component retry: existing file bytes with a removed verification bit remain pending for Apply");
+    /* P2: the final file job is complete but the last shortcut callback
+     * fails. Reopen the store, then retry with no CD for callback-only work. */
+    s.service=service; fail_cleanup=1;
+    assert(cp_components_change(&s,"games-native",0)==-EIO);
+    assert(!exists("/Programs/mines") && !exists("/Programs/hearts") && exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
+    struct cp_component_store reopened=s;
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].present && rows[games].pending && rows[games].retry_action==1);
+    fail_cleanup=0;
+    /* A different next job also resumes the retained cleanup first. */
+    assert(cp_components_change(&reopened,"accessories",1)==0);
+    assert(!exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].pending && !rows[games].retry_action);
+    fail_restored=1;
+    assert(cp_components_change(&s,"games-native",1)==-EIO);
+    assert(exists("/Programs/mines") && exists("/Programs/hearts"));
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2 && rows[games].pending && rows[games].retry_action==2);
+    fail_restored=0; reopened.cd=NULL;
+    assert(!cp_components_change(&reopened,"games-native",1));
+    assert(exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].pending && !rows[games].retry_action);
+    assert(!unlink(statepath)); s.service=NULL;
+    puts("PASS R4 shortcut recovery: final cleanup/restoration failure persists across reopen, unrelated next job resumes cleanup, link restore retries without CD");
     assert(!cp_components_change(&s,"games-native",0));
     /* A corrupt source is refused before any of the group's files is added. */
     char source[1024],line[1024],name[16]={0}; fixture_path(target,CP_COMPONENT_CATALOG);

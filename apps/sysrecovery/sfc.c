@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "recovery.h"
 #include <ciuki/sha256.h>
+#include "../control/component_state_io.h"
 
 #define LINE 256u
 struct entry { char path[160], sha[65], component[96]; uint64_t size; };
@@ -81,13 +82,11 @@ struct removed_work { char p[512],line[1024],ids[16][32],titles[16][96]; uint8_t
 static int removed_load(const char *root, struct table *t, struct removed_work *w)
 {
     char *p=w->p,*line=w->line; uint8_t *state=w->state,digest[32];
-    int e=full(p,sizeof(w->p),root,"/System/SFC.CMP"); if (e) return e;
-    FILE *f=fopen(p,"rb"); if (!f) return errno==ENOENT ? 0 : -errno;
-    size_t got=fread(state,1,sizeof(w->state),f); int extra=fgetc(f);
-    e=ferror(f) ? -EIO : got!=sizeof(w->state) || extra!=EOF ? -EILSEQ : 0;
-    fclose(f); if (e) return e;
+    unsigned pending; int loaded=component_state_read(root,state,&pending); if (loaded<=0) return loaded;
+    int e=0;
     if ((e=full(p,sizeof(w->p),root,"/system/SETUP.LST"))) return e;
-    f=fopen(p,"rb"); if (!f) return -errno;
+    FILE *f=fopen(p,"rb"); if (!f) return -errno;
+    size_t got;
     struct sha256_ctx sha; sha256_init(&sha);
     while ((got=fread(line,1,sizeof(w->line),f))) sha256_update(&sha,line,got);
     e=ferror(f) ? -EIO : 0; sha256_final(&sha,digest);

@@ -18,10 +18,12 @@ struct cp_component {
     unsigned requires; /* catalogue row bitmask */
     uint64_t bytes;
     unsigned files, present, pending; /* file/verification state disagreement */
+    unsigned retry_action; /* 0: none, 1: remove, 2: add; private durable callback intent */
 };
 struct cp_component_store {
     const char *root; /* empty natively; host fixture prefix */
     const char *cd;   /* mounted ISO root, with COMPONEN/; NULL when absent */
+    const char *retry_path; /* caller-owned profile file; host fixture default when NULL */
     void *ctx;
     int (*admin)(void *); /* live query, required again before mutation */
     int (*cleanup)(void *, const char *); /* existing uninstall shortcut/icon cleanup */
