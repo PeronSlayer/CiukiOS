@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from . import host_services
 
@@ -17,6 +18,62 @@ ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 CD = Path('/run/media/peronslayer/Halflife')
 OUT = ROOT / 'build/host/win32/is5boot'
+
+
+def require_cd_files(test, *names):
+    """A leftover mount point or incomplete local disc is not test media.
+
+    Check only the inputs this exercise needs, before any build or PE launch.
+    Once admitted, extraction, execution and dialog failures remain failures.
+    """
+    try:
+        files = {p.name.upper(): p for p in CD.iterdir() if p.is_file()}
+        for name in names:
+            path = files.get(name.upper())
+            if path is None:
+                test.skipTest('original Half-Life CD input missing: ' + name)
+            with path.open('rb') as source:
+                if not source.read(1):
+                    test.skipTest('original Half-Life CD input empty: ' + name)
+    except OSError:
+        test.skipTest('original Half-Life CD inputs are not readable')
+    return files
+
+
+class MediaPrerequisiteTests(unittest.TestCase):
+    def test_missing_or_incomplete_disc_skips(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            root = Path(folder)
+            for disc in (root / 'absent', root):
+                with self.subTest(disc=disc.name), patch(__name__ + '.CD', disc):
+                    with self.assertRaises(unittest.SkipTest):
+                        require_cd_files(self, 'SETUP.EXE')
+            (root / 'setup.exe').write_bytes(b'MZ')
+            with patch(__name__ + '.CD', root):
+                with self.assertRaises(unittest.SkipTest):
+                    require_cd_files(self, 'SETUP.EXE', '_INST32I.EX_')
+                (root / '_inst32i.ex_').touch()
+                with self.assertRaises(unittest.SkipTest):
+                    require_cd_files(self, 'SETUP.EXE', '_INST32I.EX_')
+
+    def test_readable_inputs_use_case_insensitive_disc_names(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            root = Path(folder)
+            setup = root / 'setup.exe'
+            setup.write_bytes(b'MZ')
+            with patch(__name__ + '.CD', root):
+                self.assertEqual(require_cd_files(self, 'SETUP.EXE')['SETUP.EXE'], setup)
+
+    def test_incomplete_disc_never_starts_harness(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            with patch(__name__ + '.CD', Path(folder)), patch(__name__ + '.cd_services') as start:
+                case = LocalEngineTests('test_original_setup_to_first_dialog')
+                with self.assertRaises(unittest.SkipTest):
+                    case.harness()
+                start.assert_not_called()
 
 
 class BootstrapTests(unittest.TestCase):
@@ -42,12 +99,12 @@ class BootstrapTests(unittest.TestCase):
 
     @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')
     def test_local_archive_sizes(self):
-        archive = next(p for p in CD.iterdir() if p.name.upper() == '_INST32I.EX_')
+        archive = require_cd_files(self, '_INST32I.EX_')['_INST32I.EX_']
         subprocess.run([self.binary, archive], check=True)
 
     @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')
     def test_local_error_resources(self):
-        module = next(p for p in CD.iterdir() if p.name.upper() == '_SETUP.DLL')
+        module = require_cd_files(self, '_SETUP.DLL')['_SETUP.DLL']
         subprocess.run([self.binary, '--errors', module], check=True)
 
     def test_helper_pe_build(self):
@@ -269,6 +326,11 @@ MENU_CLICK = 'click=330,199,540,420'
 class LocalEngineTests(unittest.TestCase):
     def harness(self, options=None, volume=None, profile=None):
         """cd_services over a temporary root removed at cleanup."""
+        required = ['SETUP.EXE', 'SETUP.INS', '_INST32I.EX_', '_SETUP.DLL', '_SYS1.CAB', '_USER1.CAB']
+        if options and options.startswith('click='):
+            required.append('AUTORUN.EXE')
+        require_cd_files(self, *required)
+        OUT.mkdir(parents=True, exist_ok=True)
         scratch = tempfile.TemporaryDirectory(dir=OUT)
         self.addCleanup(scratch.cleanup)
         return cd_services(self, Path(scratch.name) / 'root', options, volume, profile=profile)

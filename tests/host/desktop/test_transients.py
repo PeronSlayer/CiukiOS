@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # F2-82: orb changes in frames containing desktop chrome; dialogs stay pinned.
 # F2-83: shaded bars and notification surfaces; dialog-only hashes stay pinned.
 # F2-99: balloon, notification and tooltip contain the new arrow/shadow; other pins unchanged.
+# fx-semver: tooltip-task includes About's human version and build metadata.
 GOLDENS = {
     "balloon": "39189cc3d28d061bae6a1dca4f330250c8975242e0c2d275aca92d13d89fe364",
     "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",
@@ -28,7 +29,7 @@ GOLDENS = {
     "tooltip": "925b21ad35eda558416858f8dc1dc185ab92243cbd42b3c6da1a4f428398a095",
     "tooltip-media": "4d13b0ca4b9878178f37d606e1ffc7437d49a8012f867865faba296abb5a0023",
     "tooltip-network": "10488773fba204ecfe95f98ac3142b359394a2b2ad424e2ee1830b8a0b63b08d",
-    "tooltip-task": "d67c8b98fae808af2d296cba326b58ed739e79d2003f41921f595c3d8e63899e",
+    "tooltip-task": "719384ac2a7deef3048f8a3e483acb04cb282a1bd823388f790c1e9c6907913f",
     "tooltip-volume": "9192417219cc8801a5fab09e3301b62b2cef2cd44e0c6316857a24bb129362ce",
     "warning": "43a94b327cd5807be7f35b7c2aad42f07341c63d8208f757cf6b3000c4951177"
 }
