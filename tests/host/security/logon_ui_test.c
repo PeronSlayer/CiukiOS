@@ -294,6 +294,16 @@ int main(int argc, char **argv)
     press(LUI_POWER_MENU, 0); press(LUI_SHUTDOWN, 0);
     CHECK(last_event_op == LGN_OP_POWER_EVENT && last_event_action == LGN_EVENT_SHUTDOWN && !event_session && event_console == 12);
     frame("power");
+    uint64_t waiting_hash=frame_hash();
+    script.flags=LGN_STATE_POWER_STOPPED;script.error=-ENOTSUP;set_mode(LGN_MODE_POWER);
+    CHECK(!item(LUI_POWER_MENU,0) && ui.item_count==0);
+    uint64_t stopped_hash=frame_hash();CHECK(stopped_hash!=waiting_hash);
+    script.error=-EIO;set_mode(LGN_MODE_POWER);(void)item(LUI_POWER_MENU,0);
+    CHECK(frame_hash()!=stopped_hash); /* failed method includes its error */
+    script.flags=LGN_STATE_POWER_UNCERTAIN;script.error=-EBUSY;set_mode(LGN_MODE_POWER);
+    CHECK(!item(LUI_POWER_MENU,0) && ui.item_count==0 && ui.state.error==-EBUSY);
+    CHECK(frame_hash()!=stopped_hash && frame_hash()!=waiting_hash);
+    script.flags=0;script.error=0;
     accounts = 0; set_mode(LGN_MODE_UNAVAILABLE);
     frame("unavailable");
     unsigned queries = calls[LGN_OP_UI_STATE];

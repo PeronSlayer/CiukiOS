@@ -138,12 +138,13 @@ static int preflight(void *ctx,const struct setup_answers *a)
 }
 int st_native_media(void *,bool,bool *,uint32_t *);
 int st_native_restart(void *);
+int st_native_power_query(void *);
 static uint64_t n_ms(void *ctx)
 { (void)ctx; struct timespec t={0}; if(clock_gettime(CLOCK_MONOTONIC,&t))return 0; return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000; }
 static void n_sleep(void *ctx,unsigned ms)
 { (void)ctx; struct timespec t={.tv_sec=ms/1000,.tv_nsec=(long)(ms%1000)*1000000}; while(nanosleep(&t,&t) && errno==EINTR) {} }
 const struct st_platform *st_native_platform(void)
 {
-    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart};
+    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart,st_native_power_query};
     return &p;
 }

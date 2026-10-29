@@ -10,6 +10,10 @@ struct vga_hardware_bus {
     void (*out)(void *, uint16_t, uint8_t);
     uint8_t (*read)(void *, unsigned);
     void (*write)(void *, unsigned, uint8_t);
+    /* Adapter capability: 3C3h returns the Video Subsystem Enable bit.
+     * False for generic/unqualified adapters (including QEMU std VGA).
+     * Capture then preserves the caller's initialized model enable state. */
+    bool readable_enable;
 };
 void vga_hardware_capture(cvga_state *, const struct vga_hardware_bus *);
 /* fx-22: registers plus the selected 4 KiB plane pages (bit n = offsets

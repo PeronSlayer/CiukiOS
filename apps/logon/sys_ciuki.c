@@ -23,6 +23,12 @@ static int power(void *ctx, unsigned action)
     (void)ctx;
     return ciuki_power(action==LGN_EVENT_RESTART ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF) ? -errno : 0;
 }
+static int power_query(void *ctx)
+{
+    (void)ctx;
+    int r=ciuki_power(CIUKI_POWER_QUERY);
+    return r<0 ? -errno : r;
+}
 static struct { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; } snapshot;
 static int pids(void *ctx, uint32_t *out, unsigned capacity)
 {
@@ -44,4 +50,4 @@ static int resumes(void *ctx, uint32_t *count)
 }
 
 const struct lgn_sys lgn_sys_ciuki={NULL,lgn_ciuki_security,lgn_ciuki_send,lgn_ciuki_recv,lgn_ciuki_close,lgn_ciuki_wait,
-                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes};
+                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query};

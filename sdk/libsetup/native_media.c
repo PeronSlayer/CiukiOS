@@ -36,3 +36,4 @@ int st_native_media(void *ctx,bool tray,bool *removed,uint32_t *generation)
     close(h); return e;
 }
 int st_native_restart(void *ctx) { (void)ctx; return ciuki_power(CIUKI_POWER_REBOOT)<0 ? -errno : 0; }
+int st_native_power_query(void *ctx) { (void)ctx; int r=ciuki_power(CIUKI_POWER_QUERY); return r<0 ? -errno : r; }

@@ -72,6 +72,8 @@ enum lgn_mode {
 #define LGN_STATE_SESSION 4u    /* an interactive session exists */
 #define LGN_STATE_DESKTOP 8u    /* the session's desktop answers SESSION_EVENT */
 #define LGN_STATE_RESTART 16u   /* LGN_MODE_POWER: restarting, not shutting down */
+#define LGN_STATE_POWER_STOPPED 64u     /* terminal: devices stopped, safe manual power off */
+#define LGN_STATE_POWER_UNCERTAIN 128u  /* terminal: stop proof failed or unavailable, reset required */
 /* UI_STATE message codes: a one-shot notice for the trusted screen. */
 enum lgn_message {
     LGN_MSG_NONE = 0,
