@@ -47,7 +47,7 @@ static inline struct desk_pointer_image *desk_pointer_read(const char *path)
     struct desk_pointer_image *p=NULL;
     if (!fseek(f,0,SEEK_END)) {
         long n=ftell(f);
-        if (n>0 && n<=CURSORX_FILE_MAX && !fseek(f,0,SEEK_SET)) {
+        if (n>0 && n<=(long)CURSORX_FILE_MAX && !fseek(f,0,SEEK_SET)) {
             unsigned char *data=malloc((size_t)n);
             if (data && fread(data,1,(size_t)n,f)==(size_t)n) {
                 p=desk_pointer_decode(data,(unsigned)n,0);

@@ -10123,6 +10123,14 @@ Optional row-aligned, caller-owned 64 x 64 ARGB previews for DU_THUMBS.
 
 ```c
 const uint32_t *const *previews;
+```
+
+Lists and trees: type-ahead (Win98: a typed letter jumps to the next item starting with it, a quick
+run of letters to the item starting with the run). own_find leaves the keys to the application.
+
+```c
+int own_find;
+    char find[16]; unsigned find_len; uint64_t find_ns;
 };
 
 #define DU_ANCHOR_LEFT   1u
