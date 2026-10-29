@@ -5,6 +5,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
 #include "dosvm_internal.h"
+#include "dos_storage_request.h"
 /* fx-4b background verifier (dosvm_image.c); weak for the harnesses that
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
@@ -482,7 +483,7 @@ static void disk_gate_take(struct dosvm *v)
         kwait_wait_until(&v->disk_wait, disk_gate_free, &v->disk_busy, deadline_after_ms(1000));
     }
 }
-/* f1-83 calldown context supplies the original DOS deadline. */
+/* f1-83 calldown context supplies the file or dedicated commit deadline. */
 static int disk_gate_request(struct dosvm *v)
 {
     const struct vfs_request *r=fs_request_current();
@@ -745,7 +746,9 @@ int dosvm_disk_flush(struct dosvm *v)
     if (v->file_volume) return dosvm_file_flush ? dosvm_file_flush(v) : -ENOSYS;
     struct blkdev provider;
     dosvm_disk_provider_init(v,&provider);
-    return provider_flush(&provider);
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    int e=provider_flush(&provider);
+    dos_storage_leave(&scope); return e;
 }
 
 int dosvm_disk_close(struct dosvm *v, bool forced)

@@ -221,3 +221,70 @@ build and resume the calibration/acceptance evidence. No new decision is
 needed within this directive. No public ABI/SDK header changed, no code was
 vendored, and no QEMU, systemd scope, image build, staging, commit or diary
 edit was performed.
+
+## Durability amendment 1: storage deadlines and FAT mirror serialization
+
+Scope: only the two P1 findings in `fx-dosc-commit.md` amendment 1.
+`dos_storage_request.h` gives synchronous close/commit and lazy durability a
+separate 30-second storage request. It preserves cancellation, task/owner and
+wait attribution and suspends only storage time in the DOS file budget.
+The entire close, including timestamp publication and final retirement,
+uses that request: these operations can themselves flush FAT. Failed
+admission preserves the native description for Retry. DOS-side storage
+timeouts enter the retryable critical-error path; they are not translated
+to write protection. Journal/cache/FAT error classification is unchanged
+here and remains the separate fx-wgate change required at integration.
+
+The private mount's lazy flush takes its writer turn before the provider
+disk gate. `vfs_turn_take_locked` releases volume reservations while
+waiting. The turn then spans the complete FAT flush, excluding a commit
+between an ongoing logical mutation's two FAT-copy writes. The three-second
+service cadence, journal format, quota and replay frontiers are unchanged.
+
+Research was checked before implementation against the read-only Windows
+98 Resource Kit at `/home/peronslayer/Desktop/CiukiOS/build/rskt`:
+`wrkc10_6.htm:539–545` (VCACHE), `wrkc10_7.htm:43–47` (VFAT deferred writes
+and IFSMGR), `wrkc26_4.htm:50–54` (lazy writing),
+`wrkc10_9.htm:378–390` (commit and write-behind settings), and
+`wrkc28_5.htm:18–36` (IFS arbitration and block I/O). Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+confirms synchronous commits as the Windows 98 default. The
+[MS-DOS Encyclopedia system calls](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/)
+documents disk reset, handle close and FCB close. The separate storage
+deadline and writer-turn serialization are CiukiOS implementation choices
+consistent with those semantics; the sources specify neither a 30-second
+deadline nor a three-second VCACHE timer. This is the Windows 9x IFS model.
+
+The added persistent-save fixture links the actual `dosvm_disk.c`
+provider, `dos_save_store.c`, journal, private and outer FAT/VFS and outer
+block cache; only CPU/scheduler/memory-allocation and physical transport
+are fixture boundaries. It verifies a 2.5-second barrier during timestamped
+unified IFS close, committed power-cut reopen, a 30-second admission timeout
+and successful INT 24h Retry, slow legacy close/0Dh/68h/6Ch/FCB close,
+and directory growth paused after the first FAT mirror write. A concurrent
+lazy flush queues without retaining volume reservations; after it completes,
+power-cut replay passes FAT ownership validation and permits another write.
+The delay is a deterministic request-clock advance, not a hardware timing
+measurement. The VM harness's context fixture now supports nested request
+scopes, while the persistent-save fixture uses the real context registry.
+
+Final sequential host verification (every host command at `nice -n 19`):
+
+| Command | Result |
+| --- | --- |
+| `bash tests/host/dos/run_persistent_saves.sh` | All original and new assertions PASS; exit 1 at LSan shutdown. |
+| `python3 -B -m unittest discover -s tests/host -p test_dos_desktop_c.py` | Six reader checks PASS; journal-writer LSan shutdown blocks the seven DesktopC install cases; exit 1. |
+| `python3 -B -m unittest tests.host.security.test_dos_identity` | Identity 451 checks, VM identity 487,510 checks and all persistent-save assertions PASS; three child LSan failures, one configured fork skip; exit 1. |
+| DOS VM section of `scripts/test/host_kernel_tests.sh` | Compilation passes; default harness 62,486,806 checks PASS, six disk traces and all 128/256/512 MiB ledger profiles complete; each execution exits 1 at LSan shutdown. |
+| `bash tests/host/dos/run_file_api.sh` | Exit 0: H50 1,844,442 checks, continuation 6,207,651 checks, cache/VFS integration and i686 compile checks PASS. Existing script sanitizer options unchanged. |
+| Canonical-flag compile-only check of seven VM C units | Exit 0. |
+| `git diff --check` | Exit 0. |
+
+Exact commands, compile recipes and logs are appended to
+`build/codex/fx-dosc-report.md`. LSan explicitly reports its sandbox/ptrace
+restriction; leak detection was not disabled where the repository enables
+it. The affected commands are not green gates. The lead must integrate
+fx-wgate's retryable timeout classification and rerun those gates outside
+this sandbox before calibration/acceptance. No new decision is needed
+within this amendment. No ABI/SDK change, vendored code, QEMU, systemd scope,
+image build, staging, commit, merge or diary edit was performed.

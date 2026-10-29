@@ -389,6 +389,22 @@ and extended-open commit flags in the [MS-DOS Programmer's Reference, including 
 (chapter 3.5.3, page 27).
 The VMM's unified IFS close is shared by handle and FCB calls. Its own
 trusted dirty state governs commits; guest SFT flags cannot suppress them.
+Amendment 1 separates durability from the DOS file request's two-second
+budget. A synchronous commit enters a dedicated, cancellable storage request
+with a fresh 30-second total deadline, inherited task/owner attribution and
+wait diagnostics. Close-time timestamp publication and final description
+retirement share that request, since either can reach a FAT barrier.
+Time spent there does not consume the remaining DOS file
+budget, including its final bookkeeping and INT 24h Retry. A storage timeout
+is a retryable critical error; timeout/device-error classification in the
+journal, cache and FAT belongs to fx-wgate. Thirty seconds is a CiukiOS
+storage bound, not a Windows timer claim. The lazy service uses the same
+storage bound. Before flushing a mounted private C:, it takes the volume's
+writer turn, releasing volume reservations while waiting, then enters the
+provider gate. This prevents a commit between a logical FAT operation's
+mirror writes. The Resource Kit's IFSMGR/VFAT account above and KB 247485
+require synchronous explicit durability; neither justifies sharing the DOS
+request deadline or flushing an incomplete FAT mutation.
 Orderly stop still flushes and seals; forced stop replays only a valid
 committed frontier. Journal format, per-user ownership, 64/256 MiB quotas,
 two commit barriers and reserved seal space remain the existing rules.
@@ -441,7 +457,7 @@ are neither trusted inputs to native pointers nor a disposable fake mirror.
 | Refcounts | Native authority plus transactional guest updates. 1116/1117/112E leave count management to DOS; `DosOpenSft` supplies an initial count only if zero. 1106's upstream caller expects the redirector to decrement count. Dup/clone and exit hooks must not count those changes a second time. |
 | SDA | `K:kernel/kernel.asm:584–600`: critical=+00, InDOS=+01, error locus/code/action/class=+03/+04/+06/+07, DTA=+0C, selected PSP=+10, default drive=+16. Register fields individually and update only owned fields at declared safe points. FreeDOS uses the following bytes for its own state. |
 | CDS | `K:hdr/cds.h:32–94`, `kernel/kernel.asm:388`: real VM-global cwd per drive and one default drive, shared across EXEC. `CDSNETWDRV` enables remote dispatch; its combination with `CDSPHYSDRV` denotes IFS. Pin returned 4409 flags/drive behavior to the agreed profile, not an invented network service. |
-| Errors and waits | DF5 persistent 59h, total 2000 ms wall deadline, cancellation/generation checks and INT24 continuation apply through every new route. A redirector has no right to wait while holding storage locks. |
+| Errors and waits | DF5 persistent 59h, 2000 ms file budget (suspended during the dedicated storage request for synchronous durability above), cancellation/generation checks and INT24 continuation apply through every new route. A redirector has no right to wait while holding storage locks. |
 
 **v1 cannot be bound unchanged.** Today `src/kernel/vm/dos_file_hook.inc:46–48`
 requires SDA, legacy entry, result and stack in the caller's single segment.

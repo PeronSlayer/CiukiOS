@@ -1,0 +1,38 @@
+/* Production dosvm_disk.c provider, with only CPU/memory/scheduler seams.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "durability_cpu_shim.h"
+#include <ciuki/kernel.h>
+#include "../../../src/kernel/vm/dosvm_internal.h"
+#include <assert.h>
+static struct dosvm vm;
+static struct blkdev provider;
+/* Provider callbacks are entered on two host threads by the mirror test. */
+static pthread_mutex_t irq_lock=PTHREAD_MUTEX_INITIALIZER;
+uint32_t durability_irq_save(void) { pthread_mutex_lock(&irq_lock); return 0; }
+void durability_irq_restore(uint32_t flags) { (void)flags; pthread_mutex_unlock(&irq_lock); }
+void kwait_wake_all(struct kwait *wait) { (void)wait; }
+bool kwait_wait_until(struct kwait *wait,bool (*ready)(void *),void *arg,uint64_t until)
+{ (void)wait; (void)until; while (!ready(arg)) { struct timespec t={0,1000000}; nanosleep(&t,0); } return true; }
+uint64_t deadline_after_ms(uint32_t ms) { return (uint64_t)fs_now_ms()+ms; }
+void task_sleep_ms(uint32_t ms) { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; nanosleep(&t,0); }
+void klog(const char *fmt,...) { (void)fmt; }
+/* No optional VM read cache is configured by this fixture. */
+uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; assert(0); return 0; }
+void pmm_free(uint32_t phys) { (void)phys; assert(0); }
+void *(kmalloc)(size_t bytes) { (void)bytes; assert(0); return 0; }
+void kfree(void *p) { (void)p; assert(0); }
+struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_identity *id) {
+    memset(&vm,0,sizeof(vm)); vm.info.key.generation=1;
+    assert(!vfs_table_init(outer,&vm.disk_table,2));
+    vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
+    vm.base_open=true; vm.base_sectors=8192; vm.persistent=true;
+    vm.save_file=(struct dos_save_file){.table=&vm.disk_table};
+    char path[DOS_SAVE_PATH]; unsigned archived=0;
+    assert(!dos_save_store_open(&vm.save_file,&vm.save,id,DOS_SAVE_ROOT,path,&archived)); assert(!archived);
+    vm.overlay_open=true; dosvm_disk_provider_init(&vm,&provider); return &provider;
+}
+struct dos_save *durability_provider_save(void) { return &vm.save; }
+void durability_provider_close(void) {
+    dos_save_release(&vm.save); vm.disk_table.request=0;
+    vfs_table_destroy(&vm.disk_table); vm.base_open=vm.overlay_open=false;
+}

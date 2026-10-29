@@ -443,9 +443,9 @@ int dosvm_file_disk(struct dosvm *v,uint32_t lba,void *sector,bool write) {
 }
 int dosvm_file_flush(struct dosvm *v) {
     if (!v->file_volume) return -ENOSYS;
-    /* No guest table/request is borrowed by the supervisor. The volume
-     * admission serializes with file and BIOS writes before the provider's
-     * journal commit. Its lifetime is pinned by save_lazy_busy. */
+    /* No guest table/request is borrowed by the supervisor. The private
+     * writer turn spans each file mutation before the provider's journal
+     * commit. Its lifetime is pinned by save_lazy_busy. */
     return dos_file_volume_flush(v->file_volume);
 }
 int dosvm_file_destroy(struct dosvm *v) {
