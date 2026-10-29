@@ -40,3 +40,15 @@ On Windows 98 a DOS box writes to the real disk:
 - Run the affected host tests sequentially with `nice -n 19`: the dosvm and dos_file tests and `tests/host/security` for the DOS identity rules.
 - Never commit or stage. Never run QEMU, `systemd-run` or image builds. Do not put large files in `/tmp`.
 - Write the report to `build/codex/fx-dosc-report.md` in the worktree. Lead with the facts of item 1, even if no change is needed.
+
+## Lead amendment 1 (2026-10-29 21:08): Codex review of 52afeece2
+
+Implementer for this amendment: Codex `gpt-6.1-sol`, effort `high`, in the same worktree. Branch `wt/fx-dosc` is already merged into integration 11b, so the fixes go on top of it. Full review: `build/lead-scratch/fx-dosc-review-2101.md` in the main checkout.
+
+1. **[P1] Journal handover race.** `dos_save_store.c:87` reads the file size before the deny-all handle is taken (line 92). Read the size through `vfs_handle_stat` after taking the exclusive handle. Add a deterministic test in which the first writer appends, commits and closes between the second opener's stat and its open.
+2. **[P2] Only a confirmed sharing conflict selects the transient C:.** `dosvm_disk.c:426` treats every `EACCES` or `EBUSY` as "another window", including authorization failures and a read-only journal. Distinguish the namespace sharing conflict and propagate the other denials. Test a read-only journal and a refused subject.
+3. **[P2] `ENOSPC` while committing** (`dos_save.c:44`) sets `failed` and `readonly` but not `full`, so "Drive C: is full" never appears. Set `full` on `ENOSPC` in every append, commit and barrier path, keeping the previous committed frontier. Test exhaustion during marker allocation.
+4. **[P2] `dos_games.desktop_c()` must verify the base.** Hash the exact base-file bytes. Require agreement with both the journal identity and the strictly validated sidecar. An explicit `base_sha` is an assertion, not a bypass.
+5. **[P2] The host reader must not pad short base reads** inside the declared size: fail instead. Generate zeros only beyond the cut-image boundary.
+
+Rules as above: no commit, no QEMU. Run the persistent-save, dosvm, security and `test_dos_desktop_c` tests sequentially. Append to the report.
