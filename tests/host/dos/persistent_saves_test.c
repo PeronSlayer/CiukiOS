@@ -8,6 +8,8 @@
 #include <ciuki/blkpart.h>
 #include <assert.h>
 #include <stdio.h>
+static uint64_t durability_clock=1000;
+static unsigned durability_slow_flush_us,durability_slow_flushes;
 #define OK(x) assert((x)==0)
 #define SMALL (4u*1024u*1024u)
 struct cut_file {
@@ -139,7 +141,16 @@ static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void 
     }
     return 0;
 }
-static int memory_flush(struct blkdev *d) { (void)d; return 0; }
+static int memory_flush(struct blkdev *d) {
+    (void)d;
+    if (durability_slow_flush_us) {
+        const struct vfs_request *r=fs_request_current();
+        assert(r && !strcmp(r->operation,"dos_commit"));
+        durability_clock+=durability_slow_flush_us;
+        durability_slow_flush_us=0; durability_slow_flushes++;
+    }
+    return fs_request_check();
+}
 static void format(uint8_t *disk,unsigned sectors)
 {
     unsigned fat_sectors=sectors/256u;
@@ -616,4 +627,10 @@ static void desktop_store_tests(void)
     puts("PASS fx-dosc desktop C:: namespace 0 in PROFILE\\Settings\\DOS, 1 MiB install (>1024 sectors) persists across close and reboot, one writer, titles/transient files/other users separate, stale transient and changed base archived, 64/256 MiB bounds");
 }
 #include "durability_test.inc"
-int main(void) { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); assert(!fs_host_contig_live); fflush(stdout); return 0; }
+#include "storage_commit_test.inc"
+int main(int argc,char **argv) {
+    setvbuf(stdout,0,_IOLBF,0);
+    if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); }
+    else { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); }
+    assert(!fs_host_contig_live); fflush(stdout); return 0;
+}

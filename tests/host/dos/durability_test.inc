@@ -10,7 +10,8 @@ static void durability_read(void *arg,uint32_t at,void *out,size_t n)
 static void durability_write(void *arg,uint32_t at,const void *in,size_t n)
 { (void)arg; memcpy(durability_guest+at,in,n); }
 static void durability_release(void *arg) { (void)arg; }
-static uint64_t durability_wall(void *arg) { (void)arg; return 1000; }
+static uint64_t durability_wall(void *arg) { (void)arg; return durability_clock; }
+static void durability_pause(void *arg) { (void)arg; durability_clock+=1000; }
 static struct dos_file_frame durability_call(struct dos_file *d,unsigned ax,unsigned bx,unsigned cx,unsigned dx)
 {
     struct dos_file_frame f={.ax=(uint16_t)ax,.bx=(uint16_t)bx,.cx=(uint16_t)cx,.dx=(uint16_t)dx,
@@ -21,7 +22,7 @@ static void durability_bind(struct dos_file *d,struct dos_file_volume *volume)
 {
     memset(durability_guest,0,sizeof(durability_guest));
     struct dos_file_ops ops={.check=durability_check,.read=durability_read,.write=durability_write,
-        .release=durability_release,.wall=durability_wall,.monitor=durability_wall};
+        .release=durability_release,.wall=durability_wall,.monitor=durability_wall,.pause=durability_pause};
     dos_file_init(d,1,1,&ops);
     struct dos_file_binding binding={{0,0x8000},{0,0x8100},{0,0x8200},{0,0x8300},0x30,32,
         {0x1050,0xf000},{0,0x8400},{0,0x8500},{0,0x8600},{0x10,0x8600}};

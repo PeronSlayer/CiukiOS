@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_file_volume.h"
+#include "dos_storage_request.h"
 #include <ciuki/vfs_hooks.h>
 int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,struct blkdev *provider,bool writable) {
     if (!provider || !provider->logical || provider->sector_size!=512) return -FS_EINVAL;
@@ -13,7 +14,21 @@ int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,str
     v->table_ready=true; return 0;
 }
 int dos_file_volume_flush(struct dos_file_volume *v) {
-    return v->mounted ? vfs_flush_volume_until(&v->space,2,0) : -FS_EINVAL;
+    if (!v->mounted) return -FS_EINVAL;
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    int e=vfs_admit(&v->space,1u<<2,&scope.request);
+    if (!e) {
+        /* Logical FAT drops admission around each provider call. Only the
+         * writer turn spans both mirror writes. Its wait drops reservations
+         * before sleeping; acquire it before the provider disk gate. */
+        uint32_t turn=0;
+        e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
+        if (!e && (!(v->space.active&(1u<<2)) || v->space.volumes[2]!=&v->fat)) e=-FS_EIO;
+        if (!e && !v->fat.readonly)
+            e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+        vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+    }
+    dos_storage_leave(&scope); return e;
 }
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;

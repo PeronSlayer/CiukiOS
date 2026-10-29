@@ -2,6 +2,7 @@
  * Research/decisions: docs/validation/f3-49-vmm-dos-file-api.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_file_hook.h"
+#include "dos_storage_request.h"
 #define BAD_POINTER (-207)
 #define BAD_DRIVE (-208)
 #define BAD_MODE (-209)
@@ -623,7 +624,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             for (unsigned j=0;j<i;j++) if (d->view[j].table==d->view[i].table && d->view[j].drive==d->view[i].drive && !d->view[j].readonly) duplicate=true;
             if (duplicate) continue;
             d->view[i].table->request=&d->request; d->active_drive=(uint8_t)i;
-            e=vfs_flush_drive(d->view[i].table,d->view[i].drive); if (e) return e;
+            e=dos_storage_flush_drive(d->view[i].table,d->view[i].drive,&d->request); if (e) return e;
         }
         return 0;
     }
@@ -643,8 +644,11 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         d->active_drive=s->drive;
         if ((e=handle_live(s))) return e;
         if (ah==0x3e) {
-            if (s->kind==DOS_FILE_REGULAR && s->written && (e=vfs_commit(s->table,s->handle))) return e;
-            return release_slot(d,p,f->bx);
+            if (s->kind!=DOS_FILE_REGULAR) return release_slot(d,p,f->bx);
+            struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
+            if (s->written) e=vfs_commit(s->table,s->handle);
+            if (!e) e=release_slot(d,p,f->bx);
+            dos_storage_leave(&scope); return e;
         }
         if (ah==0x45 || ah==0x46) {
             int target=ah==0x45 ? free_handle(p) : f->cx;
@@ -673,7 +677,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             return -FS_EOPNOTSUPP;
         }
         t=s->table;
-        if (ah==0x68) return vfs_commit(t,s->handle);
+        if (ah==0x68) return dos_storage_commit(t,s->handle,&d->request);
         if (ah==0x5c) { if (al>1) return -FS_EOPNOTSUPP; return vfs_lock_range(t,s->handle,((uint32_t)f->cx<<16)|f->dx,((uint32_t)f->si<<16)|f->di,al==1); }
         if (ah==0x57) {
             if (al>1) return -FS_EOPNOTSUPP;
@@ -697,7 +701,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             e=vfs_truncate(t,s->handle,position);
             if (!e) {
                 f->ax=0; s->written=true;
-                if (s->mode&0x4000) { e=vfs_commit(t,s->handle); d->pending_commit=e!=0; }
+                if (s->mode&0x4000) { e=dos_storage_commit(t,s->handle,&d->request); d->pending_commit=e!=0; }
             }
             return e;
         }
@@ -718,7 +722,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (writing && total) s->written=true;
         if (writing && total && e) { dos_file_error_from_fs(&p->error,e,true); f->ax=(uint16_t)total; return 0; }
         if (!e) f->ax=(uint16_t)total;
-        if (!e && writing && (s->mode&0x4000)) { e=vfs_commit(t,s->handle); d->pending_commit=e!=0; }
+        if (!e && writing && (s->mode&0x4000)) { e=dos_storage_commit(t,s->handle,&d->request); d->pending_commit=e!=0; }
         return e;
     }
     if (ah==0x47) {
@@ -847,9 +851,10 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
     if (!e && retry && d->pending_commit) {
         struct dos_file_description *s=get_handle(d,p,f->bx);
         e=!s ? -FS_EBADF : handle_live(s);
-        if (!e) e=vfs_commit(s->table,s->handle);
+        if (!e) e=dos_storage_commit(s->table,s->handle,&d->request);
         if (!e) { d->pending_commit=false; output.ax=(uint16_t)d->transferred; }
     } else if (!e) e=service(d,p,&output);
+    d->deadline=d->request.deadline;
     clear_requests(d);
     if (memory_ok && !retry && (e==-VFS_ECRITICAL_SHARE || (e==-VFS_ELOCK && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40)))) {
         for (unsigned attempt=0;attempt<d->retry_count && e;attempt++) {
@@ -857,7 +862,7 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
             if (until>d->deadline) until=d->deadline;
             while (d->ops.wall(d->ops.arg)<until && !vfs_request_check(&d->request)) d->ops.pause(d->ops.arg);
             if (vfs_request_check(&d->request)) break;
-            output=*f; e=service(d,p,&output); clear_requests(d);
+            output=*f; e=service(d,p,&output); d->deadline=d->request.deadline; clear_requests(d);
             if (e!=-VFS_ECRITICAL_SHARE && e!=-VFS_ELOCK) break;
         }
     }
@@ -870,7 +875,7 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
             output.ax=(uint16_t)((f->ax&0xff00)|255); output.flags=f->flags;
         }
         if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) output.ax=5;
-        bool critical=e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EAGAIN || e==-FS_ENXIO || e==-FS_EROFS ||
+        bool critical=e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EAGAIN || e==-FS_ENXIO || e==-FS_EROFS || e==-VFS_ETIMEOUT ||
             (e==-VFS_ELOCK && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40));
         bool no_critical=(f->ax==0x6c00 && (f->bx&0x2000));
         unsigned ah=f->ax>>8;

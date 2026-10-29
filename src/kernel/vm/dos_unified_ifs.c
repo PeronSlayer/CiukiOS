@@ -3,6 +3,7 @@
  * K2043 int2f.asm:353-485 and dosfns.c callers; RBIL INT 2F/11xxh).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_unified_ifs.h"
+#include "dos_storage_request.h"
 /* dos_file_error_from_fs() shares dos_file.c's internal error namespace. */
 #define IFS_BAD_POINTER (-207)
 #define IFS_BAD_DRIVE (-208)
@@ -64,7 +65,8 @@ unsigned dfv2_ifs_held(const struct dfv2_ifs *s) {
     return n;
 }
 
-/* ---- request context: 2000 ms total, cancellable, Retry keeps the start - */
+/* File work: 2000 ms, cancellable; synchronous storage suspends this budget.
+ * Retry keeps the remaining file budget and opens a fresh storage request. */
 static void begin(struct dfv2_ifs *s,uint64_t deadline,uint64_t start) {
     memset(&s->wait,0,sizeof(s->wait)); s->started=start;
     s->request=(struct vfs_request){.arg=s,.deadline=deadline,.now=now,.cancelled=cancelled,.pause=pause_,
@@ -207,23 +209,31 @@ static int apply_times(struct dfv2_ifs *s,struct dfv2_ifs_file *r,const struct s
 }
 static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
     struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+    /* Timestamp publication and final retirement may themselves flush FAT.
+     * Keep the whole close in one storage request, including those barriers. */
+    struct dos_storage_scope scope; dos_storage_table_enter(&scope,r->table,&s->request);
     int e=apply_times(s,r,&f);
+    if (e) goto out;
     /* Native close retires a description, not its FAT buffers. Commit even
      * a non-final DOS close, and never trust guest SFT_FCLEAN for durability.
      * Preserve the description on failure so DOS can retry the commit. */
     if (!e && (commit_only || r->dirty)) {
         e=vfs_commit(r->table,r->handle);
-        if (e) return e;
+        if (e) goto out;
         r->dirty=false;
     }
-    if (commit_only) return e;
+    if (commit_only) goto out;
     unsigned count=u16(f.b);
-    if (count>1) { w16(f.b,count-1); return sft_write(s,i,&f) ? e : IFS_BAD_POINTER; }
+    if (count>1) { w16(f.b,count-1); if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER; goto out; }
     /* Last reference (RBIL 2F/1106h: the redirector decrements the count;
      * K2043 dosfns.c:700 does not). Close before publishing count 0. */
-    int c=vfs_close(r->table,r->handle); file_unbind(s,r); r->used=false; s->stats.closes++;
-    w16(f.b,0); if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
-    return e ? e : c;
+    int c=vfs_close(r->table,r->handle);
+    if (c && r->table->handles[r->handle]) { e=c; goto out; }
+    file_unbind(s,r); r->used=false; s->stats.closes++;
+    w16(f.b,0); if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER;
+    if (!e) e=c;
+out:
+    dos_storage_leave(&scope); return e;
 }
 static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
@@ -258,7 +268,7 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
     if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
     if (writing && (u16(f.b+2)&O_SYNC)) {
-        e=vfs_commit(r->table,r->handle); if (e) return e;
+        e=dos_storage_commit(r->table,r->handle,&s->request); if (e) return e;
         r->dirty=false;
     }
     k->cx=(uint16_t)total; return 0;
@@ -471,12 +481,16 @@ static int do_find(struct dfv2_ifs *s,bool first) {
 static void process_end(struct dfv2_ifs *s,uint16_t psp) {
     for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) if (s->search[i].used && s->search[i].psp==psp) search_drop(s,&s->search[i]);
 }
-static void flush_all(struct dfv2_ifs *s) {
+static int flush_all(struct dfv2_ifs *s) {
     for (unsigned g=0;g<26;g++) if (s->owned&(1u<<g) && !s->view[g].readonly && !view_live(s,g)) {
         bool duplicate=false;
         for (unsigned h=0;h<g;h++) if (s->owned&(1u<<h) && s->view[h].table==s->view[g].table && s->view[h].drive==s->view[g].drive) duplicate=true;
-        if (!duplicate) (void)vfs_flush_drive(use(s,s->view[g].table,0),s->view[g].drive);
+        if (!duplicate) {
+            int e=dos_storage_flush_drive(use(s,s->view[g].table,0),s->view[g].drive,&s->request);
+            if (e) return e;
+        }
     }
+    return 0;
 }
 
 /* ---- errors and the critical result ---------------------------------- */
@@ -509,7 +523,7 @@ static void dos_error(struct dfv2_call *k,int e,bool writing,unsigned *cause) {
 }
 static bool critical_error(int e,unsigned sub) {
     return e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EUCLEAN || e==-FS_EQUARANTINED || e==-FS_EAGAIN || e==-FS_ENXIO ||
-           e==-FS_EROFS || (e==-VFS_ELOCK && (sub==0x08 || sub==0x09));
+           e==-FS_EROFS || e==-VFS_ETIMEOUT || (e==-VFS_ELOCK && (sub==0x08 || sub==0x09));
 }
 static bool same_request(const struct dfv2_call *a,const struct dfv2_call *b) {
     return a->ax==b->ax && a->bx==b->bx && a->cx==b->cx && a->dx==b->dx && a->si==b->si && a->di==b->di &&
@@ -532,7 +546,7 @@ static int dispatch(struct dfv2_ifs *s,struct dfv2_call *k,unsigned sub) {
     case 0x1b: return do_find(s,true);
     case 0x1c: return do_find(s,false);
     case 0x21: return do_seek_end(s,k);
-    case 0x20: flush_all(s); return IFS_CHAIN;            /* other redirectors still flush */
+    case 0x20: { int e=flush_all(s); return e ? e : IFS_CHAIN; } /* other redirectors still flush */
     case 0x22: process_end(s,k->ds); return IFS_CHAIN;    /* DS = terminating PSP */
     default: return IFS_CHAIN;   /* 1100h, 111Dh, 111E/1Fh, 1123h, 1125h: unowned/upstream */
     }
@@ -579,7 +593,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         uint8_t flags=(uint8_t)(0x18|(writing ? 1 : 0));
         c->ax=(uint16_t)(flags<<8|(g&0x1f)); c->di=(uint16_t)(code>=19 && code<=36 ? code-19 : 12);
         c->bp=layout(s)->driver_seg; c->si=0; c->raise=true;
-        s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1; s->retry.deadline=deadline;
+        s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1; s->retry.deadline=s->request.deadline;
         s->stats.critical++;
     }
     return DOS_FILE_DONE;
