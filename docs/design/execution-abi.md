@@ -1536,6 +1536,7 @@ reserved zeros. No hardware address or user DMA mapping is returned.
 | AUDIO_RESET | 0x4106 | ciuki_audio_command / 16 |
 | AUDIO_REFILL_READ | 0x4107 | ciuki_audio_command / 16 |
 | AUDIO_GET_PRODUCER | 0x4108 | ciuki_audio_producer / 32 (f1-101) |
+| AUDIO_SET_PRODUCER_TARGET | 0x4111 | ciuki_audio_producer_target / 16 (fx-w32audio amendment 1) |
 | MIXER_GET_MASTER | 0x4201 | ciuki_mixer_master / 32 |
 | MIXER_SET_MASTER | 0x4202 | ciuki_mixer_master / 32 |
 | MIXER_REFRESH_MASTER | 0x4204 | ciuki_mixer_master / 32 (f1-100) |
@@ -1562,6 +1563,7 @@ limits bound urgency and do not promise a hardware completion time.
 | command | reserved[2] |
 | status | queued_frames, state (0=idle,1=started,2=failed), output_rate, generation, u64 accepted_frames, consumed_frames, output_frames, fetched_frames, source_starvation, fifo_errors, dma_halts, deadline_misses; i32 last_error; stream_generation, max_service_us, max_irq_us, transport_frames, latency_frames |
 | producer (f1-101) | flags (1 behind, 2 boosted, 4 withheld by the budget), boosts, over_budget, producers, u64 boost_us; output only, like status |
+| producer target | output_frames, reserved |
 
 F1-101 amendment (2026-10-22): the kernel raises the producers of a native
 stream that is behind its target lead. The mixer measures the lead (frames
@@ -1576,6 +1578,18 @@ operation sets the state: `AUDIO_GET_PRODUCER` only reports it, with the
 stream's boost episodes, budget withholdings and boosted CPU since the
 stream was opened or reset. Validation:
 `docs/validation/f1-101-audio-producer-priority.md`.
+
+Fx-w32audio amendment 1: a producer with a smaller queue declares its target
+with `AUDIO_SET_PRODUCER_TARGET` before producing. The target is in output
+frames after resampling, must exceed 256 and fit the configured stream ring.
+The mixer enters behind below `target - 256` and recovers at `target`.
+Omitting the declaration preserves the native 1536/1792 thresholds; DOS SB16
+is unchanged. A configured/MIDI stream rejects changes with EBUSY. Reset
+retains the target; setting the format restores the default. Version, size,
+reserved and user-copy validation follow the other copied controls. WinMM
+declares `512 * output_rate / engine_rate`. The existing producer roles,
+shared budget and donation cap remain unchanged. See
+`docs/design/win32-audio-worker.md` for priority comparisons and replay bounds.
 
 | master | left, right, mute (0/1), save_state (0=defaults,1=saved,2=applied_unsaved), i32 save_error, reserved |
 

@@ -120,10 +120,20 @@ void audio_stream_lead(struct audio_stream *s)
     uint32_t rate = s->rate ? s->rate : AUDIO_RATE;
     uint32_t lead = s->queued * audio_output_rate() / rate; /* <= 2048 * 48000 */
     bool live = s->started && !s->draining && audio.ready && !audio.error;
-    bool behind = live && audio_producer_behind(s->producer_behind, lead, AUDIO_PRODUCER_BEHIND);
+    uint32_t target = s->producer_target ? s->producer_target : AUDIO_PRODUCER_TARGET;
+    bool behind = live && audio_producer_behind(s->producer_behind, lead,
+                                               target - AUDIO_QUANTUM, target);
     if (behind == s->producer_behind) return;
     s->producer_behind = behind;
     if (sched_audio_lead) sched_audio_lead(s, behind);
+}
+int audio_stream_producer_target(struct audio_stream *s, uint32_t output_frames)
+{
+    if (output_frames <= AUDIO_QUANTUM ||
+        output_frames > AUDIO_RING * audio_output_rate() / s->rate) return -EINVAL;
+    if (s->configured || s->midi) return -EBUSY;
+    s->producer_target = output_frames;
+    return 0;
 }
 void audio_stream_producer(struct audio_stream *s, struct task *t, unsigned role)
 {

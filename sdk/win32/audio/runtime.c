@@ -84,15 +84,17 @@ static int dev_open(void *o, uint32_t rate) {
                                  .channels = 2};
   int r = native(CIUKI_SYS_DEVCTL, audio_fd, AUDIO_SET_FORMAT, (uintptr_t)&f,
                  sizeof(f));
-  if (r < 0) {
-    native(CIUKI_SYS_CLOSE, audio_fd, 0, 0, 0);
-    audio_fd = -1;
+  if (!r) {
+    struct ciuki_audio_producer_target target = {.version=1, .size=sizeof(target),
+        .output_frames=WA_LEAD * f.output_rate / rate};
+    r=native(CIUKI_SYS_DEVCTL,audio_fd,AUDIO_SET_PRODUCER_TARGET,
+             (uintptr_t)&target,sizeof(target));
   }
   if (!r) {
     struct ciuki_audio_route route={.version=1,.size=sizeof(route),.source=CIUKI_AUDIO_MIXED};
     r=native(CIUKI_SYS_DEVCTL,audio_fd,AUDIO_SET_SOURCE,(uintptr_t)&route,sizeof(route));
-    if (r<0) { native(CIUKI_SYS_CLOSE,audio_fd,0,0,0); audio_fd=-1; }
   }
+  if (r<0) { native(CIUKI_SYS_CLOSE,audio_fd,0,0,0); audio_fd=-1; }
   return r;
 }
 static int dev_status(void *o, uint64_t *n, uint32_t *g) {
@@ -202,7 +204,10 @@ static uint32_t worker_pass(void) {
   wa_input_tick();
   uint32_t observed = GetTickCount();
   uint32_t r = wa_poll(&engine);
-  if (!r && engine.opened && engine.accepted - engine.consumed <= WA_QUANTUM) {
+  if (!r && engine.opened && engine.accepted - engine.consumed < WA_LEAD) {
+    /* Output quanta retire fractional source quanta after resampling. Refill
+     * any consumed frames; waiting for a whole source quantum would leave
+     * 44.1 kHz streams retrying at 1 ms with 277 frames still queued. */
     /* One pump writes at most a quantum. Bound work even on partial writes,
      * callback backpressure or a temporarily full native stream. */
     for (unsigned i = 0; i < WA_LEAD / WA_QUANTUM; i++) {
@@ -289,8 +294,9 @@ struct wa_engine *W32API CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
     changed = CreateEventA(0, 0, 0, 0);
     if (changed)
       worker = CreateThread(0, 65536, mixer_thread, 0, 4, 0);
-    /* Normal-high outside the kernel's bounded f1-101 producer boost. */
-    if (!worker || !SetThreadPriority(worker, 2)) {
+    /* Event-driven, bounded rendering; timers/capture need urgency even with
+     * no output producer. Wine's dsound mixer and winmm timer use this class. */
+    if (!worker || !SetThreadPriority(worker, 15)) {
       if (worker) {
         extern BOOL W32API TerminateThread(HANDLE, DWORD);
         TerminateThread(worker, 0);
