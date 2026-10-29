@@ -68,8 +68,9 @@ static uint32_t attachments(uint32_t width,uint32_t height)
 }
 static uint64_t probe_now(void)
 { return pending_engine->io.now(pending_engine->io.ctx); }
-static int probe_check(void)
+static int probe_check(void *ctx)
 {
+    (void)ctx;
     if (!budget_reason && !optional_reason) {
         uint64_t now=probe_now();
         uint64_t total=optional_gate ? UC3D_PROBE_TOTAL_US-UC3D_PROBE_MARKER_US : UC3D_PROBE_TOTAL_US;
@@ -106,9 +107,9 @@ static int probe_checkpoint(void *ctx)
 {
     (void)ctx;
     if (++checkpoint_count>1000000) budget_reason="budget_work"; /* frozen-clock bound */
-    if (probe_check()) return -ETIMEDOUT;
+    if (probe_check(0)) return -ETIMEDOUT;
     task_yield();
-    return probe_check();
+    return probe_check(0);
 }
 static void probe_phase(const char *name,unsigned index,bool begin,int error)
 {
@@ -194,6 +195,8 @@ static void probe_record(void *ctx,unsigned stage,unsigned phase,unsigned width,
 static void lost(void *ctx)
 {
     (void)ctx;
+    layout_key.valid=false; raster_precision=false;
+    memset(targets,0,sizeof(targets));
     if (heap_claim>=0) registry_quarantine(heap_claim,claim_generation);
 }
 static bool release_proof(int handle,gen_t generation)
@@ -268,7 +271,7 @@ static int claim_heap(const struct fb_device *fb,struct render3d_extent heap)
     else { claim_generation=r->generation; err=registry_activate(heap_claim,claim_generation); }
     if (!err) {
         if (window && capacity<heap.bytes) err=-ENOMEM;
-        if (!window) { capacity=heap.bytes; window=vmm_reserve_mmio(capacity); }
+        if (!window) { capacity=UC3D_UMA_MAX; window=vmm_reserve_mmio(capacity); }
         if (!err) mapping=window ? vmm_replace_mmio(window,capacity,fb->phys+heap.first,heap.bytes) : 0;
         if (!mapping) err=-ENOMEM;
     }
@@ -340,7 +343,7 @@ static void qualification(void)
         device=(struct uc3d_device){.engine=engine,.heap=heap,.generation=fb->generation,
             .mode_width=fb->width,.mode_height=fb->height,.texture_bytes=UC3D_PROBE_POOL,
             .memory={0,memory_read,memory_write,enter,leave,memory_valid},.lost_notify=lost,
-            .probe_record=probe_record,.job_yield=job_yield,.probe_checkpoint=probe_checkpoint,
+            .probe_record=probe_record,.job_yield=job_yield,.probe_checkpoint=probe_checkpoint,.probe_check=probe_check,
             .reserve=reserve_heap,.unreserve=return_heap};
         e=claim_heap(fb,heap); reason="heap_claim";
     }
@@ -366,7 +369,7 @@ static void qualification(void)
             revalidate_deadline=probe_now()+UC3D_REVALIDATE_US;
             probe_phase("revalidate",0,true,0);
             e=uc3d_probe_minimum(&device,&host); reason="Q1_revalidate";
-            if (!e) e=probe_check();
+            if (!e) e=probe_check(0);
             probe_phase("revalidate",0,false,e);
             revalidate_deadline=0;
             if (optional_reason) {
@@ -379,12 +382,12 @@ static void qualification(void)
             layout_key.valid=false; raster_precision=false;
             probe_phase("minimum",0,true,0);
             e=uc3d_probe_minimum(&device,&host); reason="Q1_minimum";
-            if (!e) e=probe_check();
+            if (!e) e=probe_check(0);
             probe_phase("minimum",0,false,e);
             if (!e) {
                 probe_phase("precision",0,true,0);
                 e=uc3d_probe_precision(&device,&host); reason="Q3_precision";
-                if (!e) e=probe_check();
+                if (!e) e=probe_check(0);
                 probe_phase("precision",0,false,e);
             }
             klog("[3d] precision driver=unichrome result=%s error=%d phase=%u samples=%u delta_q16=4096 channel_tolerance=2 depth_tolerance=1 filter_levels0=%u filter_levels1=%u",
@@ -411,7 +414,7 @@ static void qualification(void)
                     device.fill_ns=device.transfer_ns=0;
                     probe_phase("fullsize",i,true,0);
                     int g=uc3d_probe_fullsize(&device,&host,widths[i],heights[i]);
-                    if (!g) g=probe_check();
+                    if (!g) g=probe_check(0);
                     probe_phase("fullsize",i,false,g);
                     targets[i].full=!g && !device.lost;
                     targets[i].fill_ns=device.fill_ns; targets[i].transfer_ns=device.transfer_ns;
@@ -436,7 +439,7 @@ static void qualification(void)
         }
         if (device.lost) { layout_key.valid=false; e=-EIO; }
     }
-    if (!e) e=probe_check();
+    if (!e) e=probe_check(0);
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
     revalidate_deadline=0;
@@ -457,6 +460,7 @@ static void qualification(void)
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
     device.probe_checkpoint=0;
+    device.probe_check=0;
     klog("[3d] probe driver=unichrome result=%s reason=%s error=%d phase=%u precision_phase=%u samples=%u channel_error=%u depth_error=%u expected=%08x actual=%08x guard=%u packets=%llu triangles=%llu copies=%llu texture_bytes=%u job_work=%u wait_us=%u fill_ns=%u transfer_ns=%u marker=%s elapsed_us=%llu",
         !e ? "qualified" : device.lost ? "quarantined" : "refused",!e ? "Q1_Q4" : reason,e,device.failed_phase,
         device.precision_phase,device.samples,device.channel_error,device.depth_error,device.expected,device.actual,

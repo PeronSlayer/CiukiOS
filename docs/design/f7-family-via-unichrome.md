@@ -21,6 +21,46 @@ the fixed work bound and per-job readback below.
 
 ## Sources and reproducibility
 
+### Lead amendment 1: containment and pacing review
+
+Research checked on 2026-10-29 (`date -Is` before writing). This amendment
+applies contract B.1/B.3/B.4 from `wt/integ10` (restored f7-20 amendment).
+Linux v6.1 `via_dri1.c:1109–1155,3144–3164,3269–3281` retains verified
+CPU-fed PCI submission and the positive queue-empty/both-engines-idle proof.
+OpenChrome 0.6.0 `via_exa.c:478–509` agrees with that idle order; neither
+source authorizes concurrent engine programming. Mesa 7.11.2
+`via_context.c:556–563` still bounds the existing two-unit implementation.
+The exact source hashes and primary URLs are recorded below. The local
+read-only sources were rechecked because the pinned upstream URL fetches
+were unavailable. Resource Kit `wrkc28_8.htm:84–94` and
+`wrkc26_5.htm:12–29` continue to support family separation and fallback.
+
+The resulting implementation rule is to transfer only disjoint claimed
+linear UMA outside ownership, checking the earliest total/phase/revalidation
+deadline between chunks. Engine submission and restoration retain exclusive
+ownership, an absolute execution deadline and an independent bounded restore
+allowance. Guard corruption quarantines at detection, invalidates raster
+evidence and retains claims and the attempt marker. Reserve a 64 MiB virtual
+window (the existing UMA decoder's maximum), mapping only the active claim,
+so a smaller scanout can grow the heap without losing admission. Probe entry
+retries presenter contention through budgeted checkpoints. The shared
+whole-context latch synchronizes stale attachments with an aggregate call
+budget across presenter retries, preserving progress and returning `-EAGAIN`
+until all shadows are current before releasing hardware ownership.
+The latch slice is 20 ms across all presenter retries and attachments in
+one submission attempt. It checks the deadline before entering each
+download; an already entered backend download remains indivisible and
+retains that backend's existing transfer bound. No new backend hook or
+wire ABI is introduced. A 256-attachment fixture with 15 ms downloads and
+busy presenter retries limits each call to 35 ms, keeps each synchronized
+shadow fresh on `-EAGAIN`, and releases the heap exactly once after the last
+attachment finishes.
+
+Coordination check: `render3d.c` on `wt/f7-bgqual` matched this branch before
+these edits. Only this worktree's shared latch is changed; the background
+qualification branch's files are not edited. The lead must carry this shared
+change when integrating the two branches.
+
 The following source files were read, not inferred from the family name.
 Research downloads are untracked under `build/downloads/f7-sources/`. Mesa is
 the existing read-only lead download; the other files were fetched through
@@ -461,8 +501,16 @@ idle-priority `unichrome-3d-probe` task waits for the first desktop frame of
 the generation (`desktop_presented`), then runs the gates with a 5 s total,
 1.5 s per gate and 1 s per marker operation. `probe_checkpoint` yields the
 CPU between reference slices, comparisons and scenes, and enforces the
-budgets with a frozen-clock work bound. Engine ownership is taken per scene;
-allocation, scalar reference rendering and comparison stay outside it, and
+budgets with a frozen-clock work bound. After Lead amendment 1, only engine
+work takes ownership: uploads, complete guard checks and downloads use
+disjoint claimed linear UMA in 128-access checkpointed chunks outside it.
+Allocation is checked before and after each request; initialization and
+shadow copies use 4 KiB chunks, texture generation uses 128-pixel chunks.
+The non-yielding owner check clamps every chunk to the earliest total,
+phase or 250 ms recheck deadline, including after a checkpoint resumes.
+An initial short entered idle proof precedes the first UMA transfer; each
+scene restores and leaves before readback. Presenter entry retries through
+up to 4096 budgeted checkpoints. Allocation, scalar rendering and comparison stay outside ownership, and
 qualification scratch is page-backed and charged to the render3d RAM
 ceiling (the small kernel heap refuses requests above 2040 bytes). The
 `3d=probe` token, durable `3d-unichrome` marker and retained-marker refusal
@@ -524,6 +572,12 @@ software, and 3D returns when a measured mode is selected again; it is not
 off for the rest of the boot. The contract's "current mode only" for Q2
 admission still holds per mode: no admission uses another size's
 measurement.
+The virtual reservation covers the existing northbridge decoder's 64 MiB
+maximum; only the current heap claim is physically mapped. With 16 MiB UMA,
+one page of 2D scratch directly above scanout and a 64 KiB upper reserve,
+the 1024x768 and 640x480 heaps are respectively 13,561,856 and 15,478,784
+bytes. The round trip between those modes retains admission and the same
+virtual window, with fresh Q1 rechecks and balanced claim releases.
 
 ### Budgets (finding 6)
 
@@ -532,12 +586,18 @@ copy, in the service pixel measure) and the CPU time per VRAM access of its
 readback. The slowest rate per size is kept. Q4 derives for the selected
 mode: `max_pixel_work = min(4 x frame, 16 ms / fill_ns)`, then capped so
 `fill_ns x (work + 3 x frame) x 4 <= 250 ms`; a chip that cannot admit 4096
-pixels under that cap refuses Q4 cleanly. The engine deadline (drain waits
-and the whole dispatch) is `fill_ns x (work + 3 x frame) x 4 + 1 ms`, never
-below the original 20 ms window. A CPU transfer deadline is
+pixels under that cap refuses Q4 cleanly. One absolute execution deadline
+covers clears, depth clear, all triangle dispatches, copy and their drains:
+`fill_ns x (work + 3 x frame) x 4 + 1 ms`, never below the original 20 ms
+window. Each individual hardware wait also keeps its independent 20 ms
+limit and frozen-clock read cap. Restoration has one separate 20 ms
+allowance shared by 2D register recovery, HC baseline, self-check and
+runtime guard checks; it does not restart the execution allowance.
+A CPU transfer deadline is
 `transfer_ns x accesses x 4 + 20 ms` (presenter-yield slack), at most 2 s;
 before Q2 has measured it, the probe's 1.5 s gate bound applies. Every wait
-also keeps the 65536-read cap. A job past its deadline whose engine then
+also keeps the 65536-read cap. Guard CPU windows retain the independent
+1 ms bound, excluding scheduling time. A job past its deadline whose engine then
 proves idle restores the baseline and the 2D self-check and fails only its
 context (`-ETIMEDOUT`), without quarantine.
 
@@ -557,6 +617,15 @@ context (`-ETIMEDOUT`), without quarantine.
   context cleanly. The owner test drives the background worker, the
   revocable heap, the mode-sized pool and cached evidence across
   64x64, 640x480, an unmeasured 720x400 (software) and 1024x768.
+* Lead amendment 1 regressions inject guard corruption during an optional
+  Q2 download after the post-execute guard proof, check immediate quarantine,
+  cached-evidence invalidation and marker/claim retention, run the realistic
+  1024x768 -> 640x480 -> 1024x768 round trip, present desktop frames through
+  the shared exclusion fixture during slow transfers, exercise gradual
+  phase/total/recheck overruns, retry seven busy entries and bound permanent
+  contention. A clear/depth-clear/copy-only job tests the cumulative execution
+  deadline and successful restoration. The shared service tests all 256
+  stale attachments across paced latch retries and checks release ordering.
 
 ### Remaining risks
 

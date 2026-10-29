@@ -331,9 +331,9 @@ static void resident(void)
  * context failure, never a quarantine. */
 static void budgets(void)
 {
-    uc_prepare(64,64); uc_fake.pixel_ns=2000;
+    uc_prepare(64,64); uc_fake.pixel_ns=1000;
     assert(!uc3d_probe(&uc_device,&host));
-    assert(uc_device.fill_ns>=2000 && uc_device.fill_ns<2100);
+    assert(uc_device.fill_ns>=1000 && uc_device.fill_ns<1100);
     uint64_t frame=64*64,work=(uint64_t)UC3D_JOB_US*1000/uc_device.fill_ns;
     uint64_t wait=(uint64_t)uc_device.fill_ns*(work+3*frame)*UC3D_MARGIN/1000+1000;
     assert(work<4*frame && uc_device.job_work==work && uc_device.wait_us==wait && wait>UC_WAIT_US);
@@ -355,7 +355,7 @@ static void budgets(void)
     /* The next engine command stays busy past the derived deadline but
      * finishes before a second bounded wait: restored, idle, no quarantine. */
     request(R3D_CLEAR_COLOR|R3D_COPY);
-    uc_fake.slow_us=wait+wait/2;
+    uc_fake.slow_us=UC_WAIT_US+UC_WAIT_US/2;
     assert(render3d_submit(&service,7,context,&draw,sizeof(draw),&fence)==0);
     while (service.queued) (void)render3d_step(&service);
     assert(render3d_wait(&service,7,context,fence,100)==-ETIMEDOUT);
@@ -389,7 +389,7 @@ static void failures(void)
         if (fault==10) uc_fake.force_affine=true;
         int err=uc3d_probe(&uc_device,&host); assert(err<0 && !uc_device.qualified);
         if (fault==3) {
-            assert(err==-ETIMEDOUT && !uc_device.lost && uc_engine.cpu_safe && uc_engine.active && uc_fake.selfchecks==1);
+            assert(err==-ETIMEDOUT && !uc_device.lost && uc_engine.cpu_safe && uc_engine.active && !uc_fake.selfchecks);
             assert(!(uc_fake.state[0]&(UC3D_TEXTURE|UC3D_ZWRITE|2|0x800)));
         } else if (fault==2) assert(!uc_device.lost && !uc_fake.writes && !uc_fake.memory_writes);
         else if (fault>=8) assert(!uc_device.lost && uc_engine.active && uc_fake.selfchecks);
@@ -399,6 +399,22 @@ static void failures(void)
         uc_finish();
     }
     puts("PASS probe containment: stopped clock/read cap, dead MMIO, revocation, restored budget refusal, guards, restore mismatch, failed 2D handoff, in-flight hang; all writes owner-bounded");
+}
+static void cumulative_clear_timeout(void)
+{
+    uc_prepare(64,64); assert(!uc3d_probe(&uc_device,&host)); setup_service();
+    request(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_COPY);
+    draw.count=0; memset(draw.vertices,0,sizeof(draw.vertices)); memset(draw.uv1,0,sizeof(draw.uv1));
+    /* Each clear/copy alone fits 20 ms, their cumulative time does not. */
+    uc_device.wait_us=UC_WAIT_US; uc_fake.pixel_ns=8000;
+    uint64_t before=uc_fake.clock;
+    struct render3d_fence fence;
+    assert(run_job(&fence)==-ETIMEDOUT);
+    assert(uc_fake.clock-before>UC_WAIT_US && uc_fake.clock-before<2*UC_WAIT_US);
+    assert(uc_engine.cpu_safe && !uc_engine.quarantined && !uc_device.lost && !service.quarantined);
+    assert(uc_fake.regs[UC_MODE/4]==0x12340000 && !uc_device.execution_until && !uc_device.restore_until);
+    assert(!render3d_close(&service)); uc_finish();
+    puts("PASS absolute execution deadline: cumulative clear/depth-clear/copy timeout without triangles; separate bounded restoration, clean context failure");
 }
 static void qualification(void)
 {
@@ -424,6 +440,6 @@ int main(void)
 {
     qualification();
     states();
-    fallback(); work_bound(); resident(); budgets(); failures();
+    fallback(); work_bound(); resident(); budgets(); failures(); cumulative_clear_timeout();
     return 0;
 }

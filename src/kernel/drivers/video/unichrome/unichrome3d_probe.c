@@ -8,6 +8,7 @@ struct probe {
     struct render3d_resource hardware[R3D_REFS], reference[R3D_REFS];
     struct render3d_resource *gpu[R3D_REFS], *cpu[R3D_REFS];
 };
+static int pace(struct uc3d_device *,const struct render3d_host *,uint64_t);
 static void dispose(struct probe *p,const struct render3d_host *host)
 {
     for (unsigned i=0;i<R3D_REFS;i++) {
@@ -16,7 +17,8 @@ static void dispose(struct probe *p,const struct render3d_host *host)
     }
     host->free(host->ctx,p);
 }
-static int resources(struct probe *p,struct uc3d_device *d,const struct render3d_host *host,unsigned w,unsigned h)
+static int resources(struct probe *p,struct uc3d_device *d,const struct render3d_host *host,
+                     unsigned w,unsigned h,uint64_t started)
 {
     uint32_t at=d->heap.first,texture=d->heap.first+d->heap.bytes-d->texture_bytes;
     const unsigned kinds[]={R3D_COLOR,R3D_D16,R3D_TEXTURE,R3D_LINEAR_COLOR,R3D_TEXTURE};
@@ -38,25 +40,40 @@ static int resources(struct probe *p,struct uc3d_device *d,const struct render3d
         if ((uint64_t)r->offset+r->reserved>(tex ? (uint64_t)d->heap.first+d->heap.bytes :
             (uint64_t)d->heap.first+d->heap.bytes-d->texture_bytes)) return -ENOMEM;
         if (tex) texture+=r->reserved; else at+=r->reserved;
+        int err=pace(d,host,started); if (err) return err;
         r->shadow=host->alloc(host->ctx,bytes);
+        err=pace(d,host,started); if (err) return err;
         p->reference[i]=*r; p->reference[i].hardware=false;
+        p->reference[i].shadow=0;
         p->reference[i].shadow=host->alloc(host->ctx,bytes);
+        err=pace(d,host,started); if (err) return err;
         if (!r->shadow || !p->reference[i].shadow) return -ENOMEM;
-        memset(r->shadow,0,bytes);
+        for (unsigned at=0;at<bytes;at+=4096) {
+            err=pace(d,host,started); if (err) return err;
+            unsigned n=bytes-at; if (n>4096) n=4096;
+            memset((uint8_t *)r->shadow+at,0,n);
+        }
         if (tex) for (unsigned level=0;level<r->levels;level++) {
             unsigned lw=r->width>>level,lh=r->height>>level;
             if (!lw) lw=1;
             if (!lh) lh=1;
             uint32_t *pixels=(void *)((uint8_t *)r->shadow+r->level_offset[level]);
-            for (unsigned y=0;y<lh;y++) for (unsigned x=0;x<lw;x++)
+            for (unsigned y=0;y<lh;y++) for (unsigned x=0;x<lw;x++) {
+                if (!((y*lw+x)%128)) { err=pace(d,host,started); if (err) return err; }
                 pixels[y*lw+x]=0x80000000u|((64+x*96/lw+level*3)<<16)|((80+y*96/lh+level*3)<<8)|(96+level*3);
+            }
         }
-        memcpy(p->reference[i].shadow,r->shadow,bytes);
+        for (unsigned at=0;at<bytes;at+=4096) {
+            err=pace(d,host,started); if (err) return err;
+            unsigned n=bytes-at; if (n>4096) n=4096;
+            memcpy((uint8_t *)p->reference[i].shadow+at,(uint8_t *)r->shadow+at,n);
+        }
         p->gpu[i]=r; p->cpu[i]=&p->reference[i];
     }
     return 0;
 }
-static void scene(struct probe *p,unsigned w,unsigned h,unsigned phase)
+static int scene(struct probe *p,unsigned w,unsigned h,unsigned phase,struct uc3d_device *d,
+                  const struct render3d_host *host,uint64_t started)
 {
     if (phase>=7 && p->hardware[2].width==512) {
         /* As in the native GL precision contract, projective recovery is
@@ -140,6 +157,7 @@ static void scene(struct probe *p,unsigned w,unsigned h,unsigned phase)
             if (!th) th=1;
             uint32_t *pixels=(void *)((uint8_t *)r->shadow+r->level_offset[level]);
             for (unsigned y=0;y<th;y++) for (unsigned x=0;x<tw;x++) {
+                if (!((y*tw+x)%128)) { int err=pace(d,host,started); if (err) return err; }
                 unsigned ramp=(phase&1) ? ((x+y+level)&1)*255 : tw>1 ? x*255/(tw-1) : level*37%256;
                 unsigned cross=(phase&1) ? ((x/2+y/3+level)&1)*255 : th>1 ? y*255/(th-1) : level*29%256;
                 cross=(cross+level*37)&255; /* observable mip identity */
@@ -148,12 +166,17 @@ static void scene(struct probe *p,unsigned w,unsigned h,unsigned phase)
                 if (phase==8) pixels[y*tw+x]=stage ? 0xffff00ffu|((x&1)*255<<8) : 0xff00ffffu|((x&1)*255<<16);
             }
         }
-        memcpy(p->reference[index].shadow,r->shadow,r->bytes);
+        for (unsigned at=0;at<r->bytes;at+=4096) {
+            int err=pace(d,host,started); if (err) return err;
+            unsigned n=r->bytes-at; if (n>4096) n=4096;
+            memcpy((uint8_t *)p->reference[index].shadow+at,(uint8_t *)r->shadow+at,n);
+        }
     }
     for (unsigned i=0;i<R3D_REFS;i++) {
         bool use=i!=2 && i!=4 ? true : i==2 ? !!(q->flags&R3D_TEXTURED) : !!(q->flags&R3D_TEXTURE1);
         p->gpu[i]=use ? &p->hardware[i] : 0; p->cpu[i]=use ? &p->reference[i] : 0;
     }
+    return pace(d,host,started);
 }
 /* A positive precision result must match all RGBA channels and the alpha/
  * depth outcome at one common sample coordinate per stage. A finite search
@@ -241,8 +264,17 @@ static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_h
     }
     return 0;
 }
-/* One gate: scenes at w x h through the production validate/execute path,
- * then the attachments are read back inside the same engine ownership.
+static int probe_enter(struct uc3d_device *d,const struct render3d_host *host,uint64_t started)
+{
+    for (unsigned attempt=0;attempt<4096;attempt++) {
+        int err=pace(d,host,started); if (err) return err;
+        err=uc3d_backend()->enter(d);
+        if (err!=-EBUSY && err!=-EAGAIN) return err;
+    }
+    return -ETIMEDOUT;
+}
+/* One gate: upload claimed linear UMA outside ownership, enter only for
+ * engine work, restore and leave before paced readback.
  * stage: 1 minimum, 2 full-size (sampled rows, fill/transfer measured),
  * 3 precision. Allocation and reference rendering stay outside the lock. */
 static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned w,unsigned h,
@@ -253,27 +285,45 @@ static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned 
         w>d->mode_width || h>d->mode_height || d->lost || d->locked) return -EINVAL;
     uint64_t started=host->now_us(host->ctx);
     unsigned step=stage==2 ? 16 : 1;
+    int err=pace(d,host,started); if (err) return err;
     struct probe *p=host->alloc(host->ctx,sizeof(*p));
     if (!p) return -ENOMEM;
-    memset(p,0,sizeof(*p));
+    for (unsigned at=0;at<sizeof(*p);at+=4096) {
+        err=pace(d,host,started);
+        if (err) { host->free(host->ctx,p); return err; }
+        unsigned n=sizeof(*p)-at; if (n>4096) n=4096;
+        memset((uint8_t *)p+at,0,n);
+    }
     bool probing=d->probing;
     d->probing=true;
-    int err=resources(p,d,host,w,h);
+    err=pace(d,host,started);
+    if (!err) err=resources(p,d,host,w,h,started);
+    /* Establish idle before any unlocked UMA write, even on the first gate.
+     * Later CPU chunks never touch engine registers or desktop allocations. */
+    if (!err) err=probe_enter(d,host,started);
+    if (!err) {
+        err=uc3d_backend()->idle(d);
+        if (err && !d->engine->cpu_safe) uc3d_backend()->quarantine(d);
+        uc3d_backend()->leave(d);
+    }
     for (unsigned n=0;n<count && !err;n++) {
         unsigned phase=phases[n];
         uint64_t phase_started=host->now_us(host->ctx);
         d->precision_phase=phase;
-        scene(p,w,h,phase);
+        err=scene(p,w,h,phase,d,host,started);
         struct render3d_job job={0};
         while (!err && !(step>1 ? render3d_scalar_sample_slice(&p->request,p->cpu,&job,host) :
                          render3d_scalar_slice(&p->request,p->cpu,&job,host))) err=pace(d,host,started);
         if (!err) err=uc3d_backend()->validate(d,&p->request,p->gpu);
-        if (!err) err=uc3d_backend()->enter(d);
+        if (!err) err=uc3d_probe_upload(d,&p->request,p->gpu);
+        if (!err) err=probe_enter(d,host,started);
         uint64_t reads=0,read_us=0;
         if (!err) {
             err=uc3d_backend()->execute(d,&p->request,p->gpu);
+            uc3d_backend()->leave(d);
+            if (!err) err=uc3d_probe_upload(d,&p->request,p->gpu); /* execute's guard check, outside ownership */
             /* Colour, depth and copy stay resident after execute (f7-15):
-             * download them now, under the same ownership, guards included. */
+             * read only claimed linear UMA after restoration and leave. */
             uint64_t before=host->now_us(host->ctx);
             for (unsigned i=0;!err && i<R3D_REFS;i++) if (i!=2 && i!=4 && p->gpu[i]) {
                 err=uc3d_download_rows(d,p->gpu[i],step);
@@ -282,7 +332,7 @@ static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned 
                 reads+=(uint64_t)rows*p->gpu[i]->width+2048;
             }
             read_us=host->now_us(host->ctx)-before;
-            uc3d_backend()->leave(d);
+            if (!err) err=uc3d_probe_upload(d,&p->request,p->gpu); /* all guards, textures included */
         }
         if (!err && stage==2) {
             /* Q2 measurements behind the Q4 budgets: the slowest engine
@@ -300,6 +350,7 @@ static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned 
         if (!err && stage==3 && phase==8) {
             bool seen[2][256]={{false}};
             for (unsigned i=0;i<w*h;i++) {
+                if (!(i%128)) { err=pace(d,host,started); if (err) break; }
                 uint32_t color=((uint32_t *)p->hardware[0].shadow)[i];
                 if ((color&0xff0000ff)!=0xff0000ff) continue;
                 seen[0][(color>>16)&255]=seen[1][(color>>8)&255]=true;
