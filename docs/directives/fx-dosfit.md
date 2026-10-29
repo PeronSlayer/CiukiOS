@@ -32,3 +32,25 @@ On Windows 98, a windowed MS-DOS program's text is drawn with a chosen font size
 - Never commit or stage. Never run QEMU, `systemd-run` or image builds.
 - Run sequentially, with `nice -n 19`: the DOS window and DOS properties host tests (`tests.host.desktop.test_dosbox_properties`, the DOS window presenter tests you find) and the desktop module.
 - Write the report to `build/codex/fx-dosfit-report.md`.
+
+## Amendment 1 (2026-10-29 23:42, lead): from the Codex review of `d12e6169b`
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`, in the same worktree. The review is `build/lead-scratch/fx-dosfit-review-2338.md` on the lead's tree.
+
+The 480→452 filter is correct: its coverage, bounds, damage handling and i686 arithmetic all check out. One P1 remains.
+
+**P1: VESA 800×600 is decimated before the filter.**
+- **Where:** `src/kernel/vm/dosvm_vga_vbe.c:520` picks `floor(y*600/480)` rows, and the column loop at `:543` likewise drops 800→640.
+- **Effect:** a one-pixel line at guest y=4 or x=4 never reaches the window filter. This affects VESA modes 0x103 and 0x114.
+- **Required:**
+  - preserve coverage in both axes during VESA normalization, using integer arithmetic only, with no division per pixel;
+  - update damage dependencies for every contributing source row and column;
+  - keep the cost bounded on a Pentium III-class CPU (measure it in the existing bench).
+- **Tests:**
+  - native 800×600 horizontal and vertical line sweeps through the production presenter;
+  - 80×50 and 40×25 text fixtures, besides 80×25.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the DOS window properties tests, the window replay, the VGA/VBE presenter tests (the dosvm section) and the bench, sequentially with `nice -n 19`.
+- Append to `build/codex/fx-dosfit-report.md`.

@@ -46,3 +46,24 @@ Windows 98's lazy writer (VCACHE) writes dirty data back within seconds. A DOS p
   - `tests.host.security.test_dos_identity`;
   - the dosvm section of `scripts/test/host_kernel_tests.sh`.
 - Append to `build/codex/fx-dosc-report.md`.
+
+## Amendment 1 (2026-10-29 23:42, lead): from the Codex review of `2d52088d2`
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`, in the same worktree (`wt/fx-dosc`, now at `2d52088d2`). The review is `build/lead-scratch/fx-dosc-review-2336.md` on the lead's tree. It is quoted here.
+
+1. **P1: close and commit calls inherit the 2 s DOS request budget.**
+   - **Where:** `src/kernel/vm/dos_unified_ifs.c:215`, `dos_file.c:646` and `dos_file_fcb.inc:162` call `vfs_commit()` synchronously inside the INT 21h request scope. The provider runs `dos_save_commit()` and the outer VFS and cache barriers under that deadline. A slow flush returns `VFS_ETIMEOUT`, and `dos_save.c:52` then fails the journal for good. The existing 0Dh, 68h and 6Ch paths share this exposure.
+   - **Required:** durability work (close and commit calls, the lazy commit) runs under its own storage request with its own deadline, separate from the DOS file budget. Either queue it to the lazy worker and wait for completion outside the DOS budget, or open a dedicated request scope.
+     - The DOS program sees the commit complete, or a retryable critical error. It never sees write protection.
+     - Windows 98 makes commits synchronous (KB 247485); keep that, without the 2 s budget.
+   - **Split with fx-wgate.** fx-wgate (`wt/fx-wgate`, running now) owns the classification in `dos_save.c` (`save_io`, `save_failed`), `cache.c` and `fat.c`: a request timeout is retryable and only a device error fails the journal. Do not change that classification here. This amendment changes only where and under which deadline the DOS side calls the commit. The lead merges both.
+   - **Test:** a slow close through unified IFS, the production provider and the outer VFS and cache, with a flush slower than 2 s. The close completes, and the journal is committed and not failed.
+2. **P1: the lazy flush can commit an incomplete FAT update.**
+   - **Where:** `dos_file_volume.c:16`. `vfs_flush_volume_until()` takes volume admission, but `FAT_TX_COMMIT` bypasses the writer turn, and logical FAT changes release the volume guard around each provider call (`vfs.c:466`). The lazy flush can run between the two FAT-copy writes of `set_cluster()`. After a power cut, the FAT ownership scan then finds the copies disagreeing (`FAT_RO_COPIES`), and C: becomes read-only.
+   - **Required:** serialize the lazy flush with the private volume's writer turn. Take it before the provider disk gate, and release reservations while waiting.
+   - **Test:** an interleaving test that pauses directory growth between the two mirror writes, triggers lazy service, cuts the power and reopens. Both FAT copies must agree and C: must stay writable.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the four gates of this directive, sequentially with `nice -n 19`.
+- Append to `build/codex/fx-dosc-report.md`.
