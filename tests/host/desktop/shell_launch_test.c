@@ -1789,6 +1789,7 @@ int main(int argc,char **argv)
     test_display_restart();
     test_end_session();
     test_t23_hang_close();
+    test_close_run_focus();
     return 0;
 }
 
