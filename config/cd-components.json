@@ -181,15 +181,6 @@
       ]
     },
     {
-      "id": "soundfont",
-      "title": "General MIDI soundfonts",
-      "description": "FluidR3 General MIDI banks. Removing these makes MIDI music fall back to OPL synthesis.",
-      "warning": "MIDI music will fall back to OPL synthesis. Remove the General MIDI soundfonts?",
-      "paths": [
-        "/WINDOWS/SYSTEM/"
-      ]
-    },
-    {
       "id": "windows",
       "title": "Windows application support",
       "description": "Wine-derived Windows libraries, the Windows server and CD Player. Windows applications require this component.",

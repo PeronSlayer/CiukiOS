@@ -29,14 +29,15 @@ class SetupComponentsTests(unittest.TestCase):
             "/WINDOWS/SYSTEM/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
             "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")]
         data, files = g.catalogue(config, records)
-        self.assertEqual(len(files), 11)
-        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 11)
+        self.assertEqual(len(files), 10)
+        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 10)
         self.assertNotIn(b"/Programs/hearts", data)
         self.assertNotIn(b"VMM.ELF", data)
         self.assertNotIn(b"provision.seed", data)
         self.assertNotIn(b"licenses", data)
         self.assertEqual(data, g.catalogue(config, records[::-1])[0])
-        self.assertIn(b"W\tsoundfont\tMIDI music will fall back to OPL synthesis.", data)
+        self.assertNotIn(b"soundfont", data)
+        self.assertNotIn(b"FluidR3_GM.sf2", data)
         self.assertIn(b"D\tq3a-demo\twindows", data)
         self.assertIn(b"D\tdos-reference\tdos", data)
         cyclic = json.loads(json.dumps(config))
@@ -68,6 +69,11 @@ class SetupComponentsTests(unittest.TestCase):
             g.stage(config, sources, installed / "system")
             records = [{"path": p, "size": s.stat().st_size, "sha256": g.digest(s)} for p, s in sources.items()]
             g.stage_cd(config, records, sources, cd)
+            self.assertTrue(sources["/WINDOWS/SYSTEM/FluidR3_GM.sf2"].is_file())
+            catalogue = (cd / "COMPONEN/SETUP.LST").read_bytes()
+            self.assertNotIn(b"soundfont", catalogue)
+            self.assertNotIn(b"FluidR3_GM.sf2", catalogue)
+            self.assertEqual(len(list((cd / "COMPONEN").glob("*.BIN"))), 11)
             # The build uses staging hard links; a physical ISO is independent
             # from the installed disk. Break fixture links before corruption tests.
             for file in (cd / "COMPONEN").glob("*.BIN"):

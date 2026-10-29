@@ -36,7 +36,7 @@ Repository comparison and implementation decisions:
   accepted this extension of O1-A's ISO layout in round 2 and runs the normal
   CD size/hash qualification; the bulk system payload stays in the boot FAT image.
 - Selectable groups cover existing native games, accessories, NetSurf,
-  multimedia examples, developer tools, soundfonts, DOS and Windows support,
+  multimedia examples, developer tools, DOS and Windows support,
   a FreeDOS reference when present, Radeon firmware and the bundled installer.
   Only files actually in the payload map appear. The kernel, core drivers,
   the system licence catalogue and account provisioning are excluded. DOS titles inside UNIFIED.IMG
@@ -235,7 +235,7 @@ recovery medium. COMPONEN is accepted; the existing measured headroom remains
 Component file changes use a new administrator-only call-99 SYSTEM job. The
 SYSTEM-sealed SETUP.LST supplies the only permitted destinations, sizes and
 hashes; source bytes are read as the caller. A private deny-write description streams
-large soundfonts and DOS images in 4 KiB chunks, without applying the
+large component files such as DOS images in 4 KiB chunks, without applying the
 executable-loader snapshot limit or retaining whole files in memory. The same job removes or restores
 each file and updates the SYSTEM-sealed SFC.CMP verification companion. Its
 first 32 bytes bind it to SETUP.LST's SHA-256; the remaining 2,048 bytes are
@@ -255,7 +255,7 @@ Concurrent component jobs receive EBUSY rather than overwriting each other's
 verification state. Direct writes to the catalogue and companion are sealed.
 
 
-Round-2 catalogue coverage is manifest-backed: native games, accessories,
+Historical round-2 catalogue coverage (soundfont choice superseded below) is manifest-backed: native games, accessories,
 NetSurf, multimedia, developer tools, soundfonts, Windows application support,
 DOS application support, FreeDOS reference (when present), Radeon CP firmware,
 and the Quake III demo installer. The system licence catalogue and linked-in kernel parts
@@ -270,8 +270,7 @@ Read-only round-2 measurement against the lead's existing payload manifest:
 1,898 optional files / 318,808,838 bytes, with the reference group absent there.
 This exceeds the previously measured 196,007,936-byte CD headroom by
 122,800,902 bytes before ISO directory/alignment overhead. The figure is a
-planning warning, not a changed-CD measurement. The lead must resolve capacity
-at qualification; no image was built to infer a new qualified size or hash.
+planning warning, not a changed-CD measurement. Round 3 resolves this planning warning below; no image was built to infer a new qualified size or hash.
 
 The fixture-only memory-buffer floppy adapter was removed from production and
 kept in the storage test. Fixture filenames are ordinary DATA*.TXT, not DOS
@@ -279,3 +278,62 @@ kernel/shell names. The sector-zero publication helper is shared with FM-33's
 real formatting path, which now reads back the final sector and attempts to
 invalidate a failed publication. Existing raw diskette-copy functionality still
 uses that helper; no test claims a working Startup Disk.
+
+
+### Round 3: installed soundfonts and CD capacity
+
+Research rechecked on 2026-10-29 before implementation: Microsoft
+[KB142181](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/142/181.HTM)
+describes optional component selection separately from application uninstallers;
+[KB231793](https://ftp.zx.net.nz/pub/mirror/ftp.microsoft.com/MISC/KB/en-us/231/793.HTM)
+describes updating the Windows 98 SFC verification table;
+[KB296532](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/296/532.HTM)
+describes the Startup Disk workflow. The licensed Resource Kit was reread in
+place: `wrkc03_2.htm`, Optional Components / Dependencies / NoChoice, and
+`wrkc27_2.htm`, Tables 27.3–27.4 and the uninstall note. Dependencies and SFC
+ownership keep the round-2 behavior. Startup Disk remains deferred after beta.
+
+The lead's fx-cp-setup-r3 decision supersedes round 2 only for soundfonts:
+FluidR3 banks and their inventory stay installed as system files; they are
+absent from the removable catalogue, warnings and COMPONEN sources. The
+licence/source component classification remains for provenance. Repository
+comparison found that `stage_sfc` explicitly excluded `.sf2`, despite including
+`/WINDOWS/SYSTEM/`; remove that exclusion so the banks join the SYSTEM-sealed
+SFC baseline. Existing Windows path protection remains in force. The production
+SFC scanner hashes in 32 KiB chunks, so inclusion requires no whole-bank buffer
+or memory-limit change. All other optional groups retain their warnings and
+dependencies.
+
+Capacity estimation follows `scripts/build_cd.py:build_iso`: 2,048-byte blocks,
+ISO level 1, no Rock Ridge, numbered 8.3 component sources. The original
+[ECMA-119 second edition](https://ecma-international.org/wp-content/uploads/ECMA-119_2nd_edition_december_1987.pdf),
+sections 6.8–6.9 and 9.1, defines directory records, sector-boundary padding and
+path tables. Count every source rounded to a block; round SETUP.LST separately;
+pack its directory records without crossing a block (48 bytes per numbered
+file including `;1`, 44 for SETUP.LST, 34 each for dot/dot-dot). Reserve an extra
+root-directory block, one block for each endian path table, and 1 MiB additional
+slack for metadata growth (including the installed catalogue and new SFC rows).
+This deliberately charges all new COMPONEN contents against the prior headroom
+without reclaiming any earlier component allowance. It is a planning estimate;
+the lead still qualifies the canonical ISO's actual size and SHA-256.
+
+
+Read-only round-3 inventory, using the same existing payload manifest (image
+SHA-256 `7c01ad465503f9ab8401f3c0e412eb85007b869bf5bc97b9319e1b2f6127bfd0`):
+**1,895 files / 151,682,996 bytes**, nine present groups; FreeDOS reference is
+absent. Removed soundfont sources: three files / 167,125,842 bytes.
+
+| Planning charge | Bytes |
+| --- | ---: |
+| Source data rounded per file to 2,048 bytes | 154,118,144 |
+| SETUP.LST (275,113 bytes) rounded to blocks | 276,480 |
+| COMPONEN directory with record/sector padding | 94,208 |
+| Root record growth and both endian path-table block reserves | 6,144 |
+| Additional metadata growth reserve | 1,048,576 |
+| Total conservative extra charge | 155,543,552 |
+| Previously measured CD headroom | 196,007,936 |
+| Spare after this charge | **40,464,384 (38.59 MiB)** |
+
+The spare exceeds the required 20 MiB by 19,492,864 bytes. All other groups
+fit without compression or scope reduction. This is not a newly built ISO
+measurement. The lead retains actual ISO alignment/size/hash qualification.

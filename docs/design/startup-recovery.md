@@ -289,7 +289,9 @@ ScanDisk reports are appended to SCANDISK.LOG by the kernel as SYSTEM
 baseline): one `sha256 size path` line for every payload under
 `/Programs` and `/System`, except mutable files (registry, logs, settings,
 `BOOT.CFG`, `BUILD.TXT`, the page file and the list itself), from the
-same records as `build-manifest.json`. `apps/sysrecovery/sfc.c` reports
+same records as `build-manifest.json`. The installed FluidR3 `.sf2` banks
+under `/WINDOWS/SYSTEM/` are included (fx-cp-setup-r3); they are system
+files excluded from the removable component catalogue. `apps/sysrecovery/sfc.c` reports
 changed and deleted files, and per file: update the verification
 information (`/System/SFC.DAT` overrides), restore from a source folder
 (the current file first copied to `/System/Helpdesk/SFC`), or ignore;

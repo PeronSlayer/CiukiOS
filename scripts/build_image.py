@@ -26,11 +26,10 @@ BLACKBOX_SECTORS = 128
 # G14 boot-status sector CBS1 (src/kernel/include/ciuki/bootstat.h).
 BOOTSTAT_SECTOR = 9
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
-# system payloads only; mutable, regenerated or very large data stays out.
+# system payloads only; mutable and regenerated data stays out.
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
-SFC_EXCLUDE_SUFFIX = (".sf2",)
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -736,7 +735,7 @@ def stage_sfc(directory, sources):
     lines = []
     for name, source in sorted(sources.items(), key=lambda item: item[0].casefold()):
         folded = name.casefold()
-        if folded.startswith(SFC_INCLUDE) and not folded.endswith(SFC_EXCLUDE_SUFFIX):
+        if folded.startswith(SFC_INCLUDE):
             lines.append(f"{sha256(source)} {source.stat().st_size} {name}\n")
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "SFC.LST"
