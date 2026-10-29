@@ -166,8 +166,7 @@ messages of `MessageBeep` for every icon class and with the beep off;
 
 ## Gaps (reported, not delivered)
 
-- Open/Save As: a Network button, an Explorer-style tree of Look in;
-  `OFN_CREATEPROMPT`.
+- Open/Save As: network browsing awaits a network file service (NW-12).
 - Font: scripts beyond Western, printer fonts; the sample uses the toolkit's faces
   unless the application supplies a painter. The three lists use the tree
   control's rows (indented) because the toolkit has no plain list box.
@@ -568,3 +567,44 @@ failure left is `filedlg.c:1007` (the MRU of the Explorer box).
 
 Remaining: the MRU (`1007`); old-style `OFN_ALLOWMULTISELECT` (Wine
 `filedlg31.c`); a guest run.
+
+## fx-shell-gaps4 part A: native file dialogs (2026-10-29)
+
+Research before implementation:
+
+- Windows 98 Resource Kit, Appendix G, "Windows 98 Keyboard Shortcuts",
+  "Shortcuts in the common Open and Save dialog boxes", local read-only
+  `build/rskt/wrkappg_1.htm`: F4 opens Look In / Save In, Backspace goes up
+  one folder, Escape cancels the current task. This is period-specific
+  keyboard evidence; it does not specify the namespace row order or flags.
+- Microsoft [Introduction to the Shell Namespace](https://learn.microsoft.com/en-us/windows/win32/shell/namespace-intro):
+  Desktop is the root; My Computer contains drive roots. Use this hierarchy
+  for Look in, with drive icons and indented folder ancestors. The toolkit
+  keeps native POSIX paths internally; My Computer is a virtual drive view,
+  never a file name returned to a caller. Desktop uses the active profile's
+  Desktop folder. Existing Places remain available in the side pane.
+- Microsoft [OPENFILENAMEA](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamea),
+  `OFN_CREATEPROMPT`: confirmation returns the missing name; declining keeps
+  the picker open. Only one missing name may be specified with multiple
+  selection. The additive native flag is `DU_FILE_CREATE_PROMPT`; it applies
+  to Open, after extension/path validation and the existing FILE_MUST_EXIST
+  refusal. Yes returns the name, No and Cancel dismiss only the prompt.
+  Creation belongs to the caller. Existing overwrite and Read Only behaviour
+  is retained.
+- The same Microsoft reference defines `OFN_NONETWORKBUTTON` as hiding and
+  disabling Network. NW-12 is absent: a NIC/Internet connection does not
+  provide network file browsing. Keep Network absent from the toolbar and
+  Look in until a file service exists, with host assertions for both.
+
+Microsoft Learn describes the classic interfaces but is current documentation;
+no Vista Common Item Dialog behaviour is adopted. The prior visual-audit
+description of root-first Look in ordering above is superseded by this section.
+
+Host coverage is in `common_dialogs_test.c` and `dialog_places_test.c`, run
+sequentially by `test_deskui.py`. It covers hierarchy order, icons and depth,
+keyboard/path/ancestor selection, My Computer and drive navigation, live drive
+renames/removal (including an open drop-down), empty-drive failure, long paths,
+hidden Network, and create Yes/No/Cancel/Escape with extension, existence,
+multiple-selection and Read Only checks. Save As overwrite tests still apply.
+The 28 common-dialog and eight media/Places frames are pinned; this change adds
+seven frames and re-pins Look in plus the disabled Up button at Desktop.

@@ -154,6 +154,7 @@ _Static_assert(__builtin_offsetof(struct du_widget,previews)==1540,"fx-thumbnail
 _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
 _Static_assert(DU_FILE_READONLY_BOX==64u,"G16B DU_FILE_READONLY_BOX");
 _Static_assert(DU_FILE_READONLY==128u,"G16B DU_FILE_READONLY");
+_Static_assert(DU_FILE_CREATE_PROMPT==256u,"fx-cd2 DU_FILE_CREATE_PROMPT");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
