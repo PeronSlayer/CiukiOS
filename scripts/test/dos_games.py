@@ -125,7 +125,7 @@ def check_installation_plans(data, titles):
         require(isinstance(plan, dict) and set(plan) == {'id', 'target', 'media', 'extract', 'sources', 'steps', 'comparison'}, 'install plan fields')
         require(plan['id'] not in plans, 'duplicate install plan')
         title = next((t for t in titles if t['id'] == plan['id']), None)
-        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and plan['media'] == 'C:\\MEDIA\\' + title['target'], 'install destination/media')
+        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and plan['media'] == 'D:\\SYSTEM\\MEDIA\\' + title['target'], 'install destination/media')
         recipe = plan['extract']
         if recipe is None:
             require(plan['id'] in ('descent', 'descent2'), 'only SOW titles lack extraction')
@@ -160,7 +160,7 @@ def check_installation_plans(data, titles):
             require(set(step) == {'name', 'command', 'status', 'screen', 'goal'} | ({'calibration'} if calibrated else set()), 'install step fields')
             require(all(isinstance(step[k], str) and step[k].strip() for k in ('screen', 'goal')), 'calibration screen/goal')
             if step['command'] is not None:
-                require(isinstance(step['command'], str) and step['command'].startswith(('C:\\MEDIA\\' + title['target'] + '\\', plan['target'] + '\\')), 'install command directory')
+                require(isinstance(step['command'], str) and step['command'].startswith((plan['media'] + '\\', plan['target'] + '\\')), 'install command directory')
                 dos_titles.dos_path(step['command'][3:].replace('\\', '/'))
             if calibrated:
                 validate_install_calibration(step['calibration'])
@@ -492,6 +492,51 @@ def copy_files(volume, files, scratch, cancel_event=None):
             temporary.unlink(missing_ok=True)
         records.append({'path': path, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
     return records
+
+
+def stage_install_media(host, title, pin, plan, members, image, overlay, directory, root=ROOT):
+    """Original installer media in read-only DOS D:, never in the DOS base.
+
+    See docs/validation/fx-calstage.md for drive and credential-policy evidence.
+    Both the archive members and the existing base identity are read back.
+    """
+    from win32_inventory import FatVolume
+    directory = dos_fixtures.check_output(directory, root)
+    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2',
+            'stage into the run overlay only')
+    direct = plan['steps'][1]['name'] == 'direct-zip'
+    require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
+    folder = '/SYSTEM/MEDIA/' + title['target']
+    files = {folder + '/' + name: data for name, data in members.items()}
+    if direct:
+        require('CALCOPY.BAT' not in members, 'reserved direct ZIP copy batch name')
+        target = plan['target']
+        parents = {'C:\\GAME', target}
+        for name in members:
+            path = Path(name).parent
+            while str(path) != '.':
+                parents.add(target + '\\' + str(path).replace('/', '\\'))
+                path = path.parent
+        commands = ['@ECHO OFF']
+        commands += ['IF NOT EXIST ' + path + '\\NUL MD ' + path
+                     for path in sorted(parents, key=lambda p: (p.count('\\'), p))]
+        commands += ['COPY /B ' + plan['media'] + '\\' + name.replace('/', '\\') + ' ' +
+                     target + '\\' + name.replace('/', '\\') for name in sorted(members)]
+        files[folder + '/CALCOPY.BAT'] = ('\r\n'.join(commands) + '\r\n').encode('ascii')
+    offset, size = partition(image)
+    with host.export_writable(overlay, directory, offset, size) as volume:
+        with open(volume, 'rb') as stream:
+            existing = FatVolume(stream).walk()
+        require(('C:' + folder.replace('/', '\\')).upper() not in existing,
+                plan['media'] + ' already exists in the system volume of the canonical image')
+        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
+        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+                (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
+        records = copy_files(volume, files, directory)
+        dos_fixtures.run(['fsck.fat', '-n', volume])
+    return {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
+            'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha,
+            'redistribution': 'private-test-only', 'files': records}
 
 
 def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None):

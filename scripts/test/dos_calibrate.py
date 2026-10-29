@@ -11,7 +11,7 @@ session of docs/validation/fx-games20.md (steps 3-5):
   explore   the lead's QEMU run: the acceptance runner (run.py) on the
             canonical image, qemu-t23, a qcow2 overlay under build/test-runs/
             and the runner's capped scope; the pinned archive members staged
-            at C:\\MEDIA\\<DIR>; a desktop DOS Box opened through Run; per step
+            at D:\\SYSTEM\\MEDIA\\<DIR>; a desktop DOS Box opened through Run; per step
             the keys/text through QMP, a settle (text match, quiet period or
             timeout; an unmatched settle is recorded, never fatal) and
             build/calibration/<id>/<nn>-<step>.{txt,png,log}; after the
@@ -292,7 +292,8 @@ def draft(identity, plan, source, content, heading, body):
                 elif command:
                     folder = command.rsplit('\\', 1)[0]
                     add(group, 'Start ' + program, 'Run from its own directory: ' + command, number,
-                        [{'text': 'CD ' + folder}, {'keys': ['ret']}, {'text': program}, {'keys': ['ret']}], 'command')
+                        [{'text': folder[:2]}, {'keys': ['ret']}, {'text': 'CD ' + folder},
+                         {'keys': ['ret']}, {'text': program}, {'keys': ['ret']}], 'command')
             continue
         if group is None or not stripped:
             continue
@@ -307,7 +308,8 @@ def draft(identity, plan, source, content, heading, body):
             add(group, label(stripped), stripped, number, [], 'look')
     if not grouped[install]:
         add(install, phases[install]['screen'], 'install20 %s goal: %s' % (install, phases[install]['goal']), heading,
-            [{'text': 'DIR /W ' + target}, {'keys': ['ret']}], 'keys')
+            [{'text': plan['media'] + '\\CALCOPY.BAT'}, {'keys': ['ret']},
+             {'text': 'DIR /W ' + target}, {'keys': ['ret']}], 'keys')
     if not grouped['sound-setup']:
         add('sound-setup', phases['sound-setup']['screen'], 'install20 sound-setup goal: ' + phases['sound-setup']['goal'], heading, [], 'look')
     add('installed-return', 'Natural return to the DOS prompt; the installed tree listed',
@@ -692,37 +694,11 @@ def next_commands(identity, archive_dir=None):
 # ---- staging and the installed tree ---------------------------------------------------------
 
 def stage(host, spec, image, overlay, directory, root=ROOT):
-    """Before the guest starts: the unchanged outer archive members at
-    C:\\MEDIA\\<DIR> (Hexen and Jazz, the two direct-ZIP editions, also at
-    C:\\GAME\\<DIR>, G20-1) in this run's overlay only, then the nested
-    image's identity sidecar. No whole-image copy, no canonical write."""
+    """Stage the original archive through the shared read-only D: route."""
     title, pin = games.title_for(spec['title'], root)
     plan = games.installation_plans(root)[title['id']]
-    directory = dos_fixtures.check_output(directory, root)
-    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'stage into the run overlay only')
     members = extract.zip_members(extract.archive_path(title, pin, root, spec['archive_dir']))
-    direct = plan['steps'][1]['name'] == 'direct-zip'
-    require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
-    folders = ['MEDIA/' + title['target']] + (['GAME/' + title['target']] if direct else [])
-    files = {'/' + folder + '/' + name: data for folder in folders for name, data in members.items()}
-    offset, size = games.partition(image)
-    with host.export_writable(overlay, directory, offset, size) as volume:
-        inner_offset, inner_size = games.nested_extent(volume)
-    with host.export_writable(overlay, directory, offset + inner_offset, inner_size) as volume:
-        with open(volume, 'rb') as stream:
-            existing = FatVolume(stream).walk()
-        for folder in ('MEDIA/' + title['target'], 'GAME/' + title['target']):
-            require(('C:\\' + folder.replace('/', '\\')).upper() not in existing,
-                    'C:\\' + folder.replace('/', '\\') + ' already exists in the DOS volume of the canonical image')
-        records = games.copy_files(volume, files, directory)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
-    with host.export_writable(overlay, directory, offset, size) as volume:
-        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        records += games.copy_files(volume, {'/SYSTEM/DOS/UNIFIED.SHA': (base_sha + '\n').encode()}, directory)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
-    return {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
-            'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha, 'redistribution': 'private-test-only',
-            'files': records}
+    return games.stage_install_media(host, title, pin, plan, members, image, overlay, directory, root)
 
 
 def read_tree(volume, target):
@@ -774,15 +750,14 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
     """After the teardown: copy C:\\GAME\\<DIR> out of the overlay with the
     runner's FAT reader (read-only FUSE slice, win32_inventory.FatVolume).
     fx-dosc: the desktop DOS Box's C: is UNIFIED.IMG plus the committed
-    records of its journal in the user's profile (dos_games.desktop_c); an
-    image without that journal is read from UNIFIED.IMG as before.
+    records of its journal in the user's profile (dos_games.desktop_c).
+    A missing journal fails explicitly; there is no base-only fallback.
     A tree the guest never wrote (only staged bytes) is refused."""
     destination = local(root, title['installed']['directory'])
     require(not destination.exists(), str(destination) + ' exists')
     offset, size = games.partition(image)
     desktop = None
     with host.export_readonly(overlay, directory, offset, size) as view:
-        inner_offset, _ = games.nested_extent(view)
         with open(view, 'rb') as stream:
             found = games.desktop_c(stream, staged.get('base_sha256'))
             journal = found[2]['journal'].upper() if found else None
@@ -796,7 +771,7 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
                     disk, part_offset, desktop = found
                     files, directories = read_tree(FatVolume(disk, part_offset), plan['target'])
                 else:
-                    files, directories = read_tree(FatVolume(stream, inner_offset), plan['target'])
+                    raise ValueError('no desktop C: journal for the verified base; no DOS Box persisted C: writes')
             except ValueError as error:
                 where = ('; the desktop C: journal %s (%d committed bytes) does not hold it' % (desktop['journal'], desktop['committed'])
                          if desktop else '; no desktop C: journal in a profile (an image before fx-dosc, or no DOS Box wrote C:)')

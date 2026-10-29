@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.BAT",
-      "instruction": "Run from its own directory: C:\\MEDIA\\QUAKE\\INSTALL.BAT",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\QUAKE\\INSTALL.BAT",
       "source_line": 104,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\QUAKE"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\QUAKE"
         },
         {
           "keys": [

@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\ROTT\\INSTALL.EXE",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\ROTT\\INSTALL.EXE",
       "source_line": 226,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\ROTT"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\ROTT"
         },
         {
           "keys": [
@@ -253,6 +261,14 @@
       "instruction": "Run from its own directory: C:\\GAME\\ROTT\\SNDSETUP.EXE",
       "source_line": 247,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "CD C:\\GAME\\ROTT"
         },

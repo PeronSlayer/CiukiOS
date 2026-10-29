@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.BAT",
-      "instruction": "Run from its own directory: C:\\MEDIA\\DOOM\\INSTALL.BAT",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\DOOM\\INSTALL.BAT",
       "source_line": 24,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\DOOM"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\DOOM"
         },
         {
           "keys": [

@@ -38,6 +38,14 @@
       "source_line": 789,
       "actions": [
         {
+          "text": "D:\\SYSTEM\\MEDIA\\JAZZ\\CALCOPY.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
           "text": "DIR /W C:\\GAME\\JAZZ"
         },
         {
@@ -62,6 +70,14 @@
       "instruction": "Run from its own directory: C:\\GAME\\JAZZ\\SETUP.EXE",
       "source_line": 802,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "CD C:\\GAME\\JAZZ"
         },

@@ -114,8 +114,28 @@ def fat(path, megabytes, files=(), directories=()):
     return Path(path)
 
 
-def nested_image(work, files=(), directories=()):
+def nested_image(work, files=(), directories=(), real_cut=False):
     """UNIFIED.IMG: an MBR (type 6, LBA 1) and a 4 MiB FAT16 partition."""
+    if real_cut:
+        # Production geometry: 128 MiB logical disk, FAT16 at LBA 63.
+        part = work / 'nested.part'
+        with part.open('wb') as stream:
+            stream.truncate(262081 * 512)
+        mtools('mkfs.fat', '--invariant', '-F', '16', '-s', '4', part)
+        with part.open('rb') as stream:
+            end = part.stat().st_size
+            while end:
+                start = max(0, end - 65536)
+                stream.seek(start); block = stream.read(end - start).rstrip(b'\0')
+                if block:
+                    end = ((start + len(block) + 511) // 512) * 512
+                    break
+                end = start
+            stream.seek(0); data = stream.read(end)
+        part.unlink()
+        mbr = bytearray(63 * 512); mbr[450] = 14
+        struct.pack_into('<II', mbr, 454, 63, 262081); mbr[510:512] = b'\x55\xaa'
+        return bytes(mbr) + data
     part = fat(work / 'nested.part', 4, files, directories)
     data = part.read_bytes(); part.unlink()
     mbr = bytearray(512); mbr[450] = 6; struct.pack_into('<II', mbr, 454, 1, len(data) // 512); mbr[510:] = b'\x55\xaa'
@@ -132,26 +152,33 @@ def disk_image(work, nested, extra=()):
     return image
 
 
-def write_nested(disk, files, scratch):
-    """Simulate DOS guest writes that reached the overlay's DOS volume."""
+def write_nested(disk, files, scratch, directories=()):
+    """Simulate guest writes as a production journal; never edit base/sidecar."""
+    from win32_inventory import FatVolume
     offset, size = games.partition(disk)
     outer = Path(scratch) / 'outer-view.raw'
     with Path(disk).open('rb') as stream:
         stream.seek(offset); outer.write_bytes(stream.read(size))
-    inner_offset, inner_size = games.nested_extent(outer); outer.unlink()
-    inner = Path(scratch) / 'inner-view.raw'
-    with Path(disk).open('rb') as stream:
-        stream.seek(offset + inner_offset); inner.write_bytes(stream.read(inner_size))
-    games.copy_files(inner, files, scratch)
-    with Path(disk).open('r+b') as stream:
-        stream.seek(offset + inner_offset); stream.write(inner.read_bytes())
-    # Writes straight into the base (the pre-fx-dosc model) keep its sidecar
-    # true, as desktop_c() verifies the base bytes against UNIFIED.SHA.
-    digest = sha(inner.read_bytes()).encode() + b'\n'
-    inner.unlink()
-    with Path(disk).open('rb') as stream:
-        stream.seek(offset); outer.write_bytes(stream.read(size))
-    games.copy_files(outer, {'/SYSTEM/DOS/UNIFIED.SHA': digest}, scratch)
+    after = Path(scratch) / 'guest-after.raw'
+    with outer.open('rb') as stream:
+        fatvol = FatVolume(stream)
+        base = fatvol.content(fatvol.walk()['C:\\SYSTEM\\DOS\\UNIFIED.IMG'])
+        start, count = struct.unpack_from('<II', base, 454)
+        after.write_bytes(base)
+        with after.open('r+b') as output:
+            output.truncate((start + count) * 512)
+            current = games.desktop_c(stream)
+            if current:
+                for lba, data in current[0].sectors.items():
+                    output.seek(lba * 512); output.write(data)
+    volume = str(after) + '@@' + str(start * 512)
+    for directory in directories:
+        mtools('mmd', '-i', volume, '::' + directory)
+    games.copy_files(volume, files, scratch)
+    journal = desktop_journal(scratch, base, after)
+    after.unlink()
+    profile = '/Windows/Profiles/u000003e8/Settings/DOS/' + games.journal_name(sha(base))
+    games.copy_files(outer, {profile: journal}, scratch)
     with Path(disk).open('r+b') as stream:
         stream.seek(offset); stream.write(outer.read_bytes())
     outer.unlink()
@@ -169,11 +196,13 @@ def desktop_journal(work, base, after):
                         str(ROOT / 'src/kernel/vm/dos_save.c'), str(ROOT / 'tests/host/dos/journal_writer.c'),
                         '-o', str(writer)], check=True)
     paths = [Path(work) / name for name in ('journal-base.raw', 'journal-after.raw', 'journal.cow')]
-    paths[0].write_bytes(base); paths[1].write_bytes(after)
-    subprocess.run([str(writer), str(paths[0]), str(paths[1]), sha(base), str(paths[2])], check=True, capture_output=True)
+    paths[0].write_bytes(base)
+    if not isinstance(after, Path):
+        paths[1].write_bytes(after)
+    subprocess.run([str(writer), str(paths[0]), str(after if isinstance(after, Path) else paths[1]), sha(base), str(paths[2])], check=True, capture_output=True)
     data = paths[2].read_bytes()
     for path in paths:
-        path.unlink()
+        path.unlink(missing_ok=True)
     return data
 
 
@@ -291,7 +320,7 @@ class StepFileTests(Base):
         first = next(s for s in doom['steps'] if s['group'] == 'sound-setup')
         self.assertEqual((first['actions'], first['screen']), ([], 'SETUP.EXE started by the installer'))
         hexen = cal.generate()['hexen']
-        self.assertEqual(next(s for s in hexen['steps'] if s['group'] == 'direct-zip')['actions'][0], {'text': 'DIR /W C:\\GAME\\HEXEN'})
+        self.assertEqual(next(s for s in hexen['steps'] if s['group'] == 'direct-zip')['actions'][0], {'text': 'D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT'})
 
     def test_schema_refuses_unsafe_unbounded_and_ambiguous_steps(self):
         value = cal.generate()['doom']; plan = games.installation_plans()['doom']
@@ -533,7 +562,10 @@ class ExtractionTests(Base):
         files = {'/GAME/DOOM/' + n: d for n, d in (game or {}).items()}
         directories = ['/GAME', '/GAME/DOOM', '/GAME/DOOM/EMPTY'] if game is not None else []
         extra = {'/USERS/S1/SCRATCH/VM00000007.COW': b'\0' * 2048} if cow else {}
-        return disk_image(self.work, nested_image(self.work, files, directories), extra)
+        image = disk_image(self.work, nested_image(self.work), extra)
+        if game is not None:
+            write_nested(image, files, self.work, directories)
+        return image
 
     def extract(self, image, staged=()):
         return cal.extract_installed(SliceHost(image), image, self.work / 'run.qcow2', self.work, self.title, self.plan, self.root,
@@ -576,8 +608,14 @@ class ExtractionTests(Base):
         self.assertTrue(report['desktop_c']['sealed'] and report['desktop_c']['journal'].endswith(games.journal_name(sha(base))))
 
     def test_an_absent_tree_names_the_transient_overlay(self):
-        with self.assertRaisesRegex(ValueError, r'absent .*1 transient DOS overlay'):
+        with self.assertRaisesRegex(ValueError, r'no desktop C: journal.*1 transient DOS overlay'):
             self.extract(self.disk(None))
+        self.assertFalse((self.root / self.title['installed']['directory']).exists())
+
+    def test_a_tree_in_the_base_does_not_replace_a_missing_journal(self):
+        image = disk_image(self.work, nested_image(self.work, {'/GAME/DOOM/DOOM.EXE': b'MZ base'}))
+        with self.assertRaisesRegex(ValueError, 'no desktop C: journal'):
+            self.extract(image)
         self.assertFalse((self.root / self.title['installed']['directory']).exists())
 
     def test_only_staged_bytes_or_a_missing_executable_are_refused(self):
@@ -595,7 +633,7 @@ class ExtractionTests(Base):
         with self.assertRaisesRegex(ValueError, '8.3'):
             self.extract(image)
 
-    def test_staging_writes_media_and_the_sidecar_into_the_overlay_only(self):
+    def test_staging_preserves_base_and_sidecar_and_writes_outer_media_only(self):
         root = catalog_root(self.root)
         pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n', 'DOOMS_19.1': b'part one'})
         image = self.disk(None, cow=False); before = sha(image.read_bytes())
@@ -603,7 +641,7 @@ class ExtractionTests(Base):
         host = SliceHost(overlay)
         staged = cal.stage(host, {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
         self.assertEqual(sha(image.read_bytes()), before)
-        self.assertEqual((staged['members'], staged['direct_zip'], staged['media']), (2, False, 'C:\\MEDIA\\DOOM'))
+        self.assertEqual((staged['members'], staged['direct_zip'], staged['media']), (2, False, 'D:\\SYSTEM\\MEDIA\\DOOM'))
         offset, size = games.partition(overlay)
         view = self.work / 'view.raw'
         with overlay.open('rb') as stream:
@@ -614,24 +652,67 @@ class ExtractionTests(Base):
         inner = self.work / 'inner.raw'; inner_offset, inner_size = games.nested_extent(view)
         with overlay.open('rb') as stream:
             stream.seek(offset + inner_offset); inner.write_bytes(stream.read(inner_size))
-        self.assertEqual(mtools('mtype', '-i', inner, '::/MEDIA/DOOM/DOOMS_19.1').stdout, b'part one')
+        self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/DOOM/DOOMS_19.1').stdout, b'part one')
+        self.assertEqual(nested, nested_image(self.work))
         with self.assertRaises(ValueError):
             mtools('mdir', '-i', inner, '::/GAME')
         with self.assertRaisesRegex(ValueError, 'already exists'):
             cal.stage(host, {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
 
-    def test_direct_zip_editions_are_also_staged_at_the_game_folder(self):
+    def test_direct_zip_editions_copy_to_c_through_a_guest_batch(self):
         root = catalog_root(self.root)
-        pin_archive(root, 'hexen', {'HEXEN.EXE': b'MZ demo', 'SETUP.EXE': b'MZ setup'})
+        pin_archive(root, 'hexen', {'HEXEN.EXE': b'MZ demo', 'SETUP.EXE': b'MZ setup', 'DATA/LEVEL.DAT': b'level'})
         image = self.disk(None, cow=False); overlay = self.work / 'disk-copy.raw'; shutil.copyfile(image, overlay)
         staged = cal.stage(SliceHost(overlay), {'title': 'hexen', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
         paths = {r['path'] for r in staged['files']}
-        self.assertTrue({'/MEDIA/HEXEN/HEXEN.EXE', '/GAME/HEXEN/HEXEN.EXE', '/SYSTEM/DOS/UNIFIED.SHA'} <= paths)
+        self.assertEqual(paths, {'/SYSTEM/MEDIA/HEXEN/HEXEN.EXE', '/SYSTEM/MEDIA/HEXEN/SETUP.EXE',
+                                 '/SYSTEM/MEDIA/HEXEN/DATA/LEVEL.DAT', '/SYSTEM/MEDIA/HEXEN/CALCOPY.BAT'})
+        offset, size = games.partition(overlay)
+        with SliceHost(overlay).export_readonly(overlay, self.work, offset, size) as view:
+            batch = mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/HEXEN/CALCOPY.BAT').stdout
+            self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\HEXEN.EXE C:\\GAME\\HEXEN\\HEXEN.EXE\r\n', batch)
+            self.assertLess(batch.index(b'MD C:\\GAME\r\n'), batch.index(b'MD C:\\GAME\\HEXEN\\DATA\r\n'))
+            self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\DATA\\LEVEL.DAT C:\\GAME\\HEXEN\\DATA\\LEVEL.DAT\r\n', batch)
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, nested_image(self.work))
         self.assertTrue(staged['direct_zip'])
+
+    def test_staging_rejects_a_false_base_sidecar(self):
+        root = catalog_root(self.root)
+        pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n'})
+        image = disk_image(self.work, nested_image(self.work), {'/SYSTEM/DOS/UNIFIED.SHA': b'0' * 64 + b'\n'})
+        before = sha(image.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'UNIFIED.SHA does not match base bytes'):
+            cal.stage(SliceHost(image), {'title': 'doom', 'archive_dir': None}, image,
+                      self.work / 'run.qcow2', self.work, root)
+        self.assertEqual(sha(image.read_bytes()), before)
 
     def test_staging_refuses_paths_outside_the_run(self):
         with self.assertRaises(ValueError):
             cal.stage(SliceHost(self.work / 'x'), {'title': 'doom', 'archive_dir': None}, self.work / 'x', ROOT / 'build/f0/run.qcow2', ROOT / 'build/f0', ROOT)
+
+    def test_cut_base_stages_and_extracts_journal_writes_past_the_cut(self):
+        root = catalog_root(self.root)
+        pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n', 'DOOMS_19.1': b'part one'})
+        base = nested_image(self.work, real_cut=True)
+        self.assertEqual(struct.unpack_from('<II', base, 454), (63, 262081))
+        self.assertLess(len(base), games.JOURNAL_SECTORS * 512)
+        image = disk_image(self.work, base)
+        overlay = self.work / 'overlay.raw'; shutil.copyfile(image, overlay)
+        staged = cal.stage(SliceHost(overlay), {'title': 'doom', 'archive_dir': None}, image,
+                           self.work / 'run.qcow2', self.work, root)
+        program = bytes(range(256)) * 1536
+        write_nested(overlay, {'/GAME/DOOM/DOOM.EXE': program}, self.work)
+        report = cal.extract_installed(SliceHost(overlay), image, self.work / 'run.qcow2', self.work,
+                                       self.title, self.plan, self.root, staged)
+        self.assertEqual((self.root / self.title['installed']['directory'] / 'DOOM.EXE').read_bytes(), program)
+        self.assertEqual(report['guest_written'], ['DOOM.EXE'])
+        offset, size = games.partition(overlay)
+        with SliceHost(overlay).export_readonly(overlay, self.work, offset, size) as view:
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, base)
+            with view.open('rb') as stream:
+                merged, _, facts = games.desktop_c(stream)
+                self.assertTrue(any(lba * 512 >= len(base) for lba in merged.sectors))
+                self.assertTrue(facts['sealed'])
 
 
 # ---- the exploration through run.py and the fake QEMU ------------------------------------------------
@@ -700,7 +781,7 @@ class RunnerExplorationTests(Base):
         self.assertEqual(sorted(p.name for p in output.glob('01-*')), ['01-desktop-dosvm-1.log', '01-desktop-dosvm-1.png', '01-desktop-dosvm-1.txt'])
         self.assertTrue((output / '04-installed-return-1.png').read_bytes().startswith(PNG))
         # staged media reached the overlay before the guest started
-        self.assertEqual(report['staged']['media'], 'C:\\MEDIA\\DOOM')
+        self.assertEqual(report['staged']['media'], 'D:\\SYSTEM\\MEDIA\\DOOM')
         page = cal.review('doom', self.root).read_text()
         self.assertIn('<img src="01-desktop-dosvm-1.png"', page)
         self.assertLess(page.index('01 desktop-dosvm-1'), page.index('04 installed-return-1'))
@@ -727,7 +808,7 @@ class RunnerExplorationTests(Base):
         result, directory = self.explore({})
         report = result['dos_calibration']
         self.assertEqual(result['outcome'], 'not_run')
-        self.assertIn('C:\\GAME\\DOOM is absent', report['extraction']['error'])
+        self.assertIn('no desktop C: journal', report['extraction']['error'])
         self.assertIsNone(report['installed']); self.assertEqual(report['next_commands'], [])
         self.assertTrue((directory / 'run.qcow2').exists())
         self.assertFalse((self.root / 'build/downloads/dos-titles/doom-installed').exists())

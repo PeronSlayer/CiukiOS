@@ -4,7 +4,7 @@
     {
       "id": "doom",
       "target": "C:\\GAME\\DOOM",
-      "media": "C:\\MEDIA\\DOOM",
+      "media": "D:\\SYSTEM\\MEDIA\\DOOM",
       "extract": {
         "format": "zip-split",
         "parts": [
@@ -34,10 +34,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\DOOM\\INSTALL.BAT",
+          "command": "D:\\SYSTEM\\MEDIA\\DOOM\\INSTALL.BAT",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.BAT welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\DOOM; run INSTALL.BAT to natural exit. Enter C:\\GAME\\DOOM as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DOOM; run INSTALL.BAT to natural exit. Enter C:\\GAME\\DOOM as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -63,7 +63,7 @@
     {
       "id": "quake",
       "target": "C:\\GAME\\QUAKE",
-      "media": "C:\\MEDIA\\QUAKE",
+      "media": "D:\\SYSTEM\\MEDIA\\QUAKE",
       "extract": {
         "format": "lha-sfx",
         "member": "RESOURCE.1",
@@ -96,10 +96,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\QUAKE\\INSTALL.BAT",
+          "command": "D:\\SYSTEM\\MEDIA\\QUAKE\\INSTALL.BAT",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.BAT welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\QUAKE; run INSTALL.BAT to natural exit. Enter C:\\GAME\\QUAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\QUAKE; run INSTALL.BAT to natural exit. Enter C:\\GAME\\QUAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -125,7 +125,7 @@
     {
       "id": "wolf3d",
       "target": "C:\\GAME\\WOLF3D",
-      "media": "C:\\MEDIA\\WOLF3D",
+      "media": "D:\\SYSTEM\\MEDIA\\WOLF3D",
       "extract": {
         "format": "apogee-shr",
         "member": "W3DSW14.SHR"
@@ -152,10 +152,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\WOLF3D\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\WOLF3D\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\WOLF3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WOLF3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WOLF3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WOLF3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -181,7 +181,7 @@
     {
       "id": "rott",
       "target": "C:\\GAME\\ROTT",
-      "media": "C:\\MEDIA\\ROTT",
+      "media": "D:\\SYSTEM\\MEDIA\\ROTT",
       "extract": {
         "format": "zip-sfx",
         "member": "ROTTSW13.SHR"
@@ -213,10 +213,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\ROTT\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\ROTT\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\ROTT; run INSTALL.EXE to natural exit. Enter C:\\GAME\\ROTT as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\ROTT; run INSTALL.EXE to natural exit. Enter C:\\GAME\\ROTT as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -242,7 +242,7 @@
     {
       "id": "keen4",
       "target": "C:\\GAME\\KEEN4",
-      "media": "C:\\MEDIA\\KEEN4",
+      "media": "D:\\SYSTEM\\MEDIA\\KEEN4",
       "extract": {
         "format": "apogee-shr",
         "member": "CK4SW14.SHR"
@@ -269,10 +269,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\KEEN4\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\KEEN4\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\KEEN4; run INSTALL.EXE to natural exit. Enter C:\\GAME\\KEEN4 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\KEEN4; run INSTALL.EXE to natural exit. Enter C:\\GAME\\KEEN4 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -298,7 +298,7 @@
     {
       "id": "duke3d",
       "target": "C:\\GAME\\DUKE3D",
-      "media": "C:\\MEDIA\\DUKE3D",
+      "media": "D:\\SYSTEM\\MEDIA\\DUKE3D",
       "extract": {
         "format": "zip-sfx",
         "member": "DN3DSW13.SHR"
@@ -330,10 +330,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\DUKE3D\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\DUKE3D\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\DUKE3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DUKE3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -359,7 +359,7 @@
     {
       "id": "heretic",
       "target": "C:\\GAME\\HERETIC",
-      "media": "C:\\MEDIA\\HERETIC",
+      "media": "D:\\SYSTEM\\MEDIA\\HERETIC",
       "extract": {
         "format": "zip-split",
         "parts": [
@@ -389,10 +389,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\HERETIC\\INSTALL.BAT",
+          "command": "D:\\SYSTEM\\MEDIA\\HERETIC\\INSTALL.BAT",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.BAT welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\HERETIC; run INSTALL.BAT to natural exit. Enter C:\\GAME\\HERETIC as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\HERETIC; run INSTALL.BAT to natural exit. Enter C:\\GAME\\HERETIC as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -418,7 +418,7 @@
     {
       "id": "hexen",
       "target": "C:\\GAME\\HEXEN",
-      "media": "C:\\MEDIA\\HEXEN",
+      "media": "D:\\SYSTEM\\MEDIA\\HEXEN",
       "extract": {
         "format": "zip"
       },
@@ -468,7 +468,7 @@
     {
       "id": "descent",
       "target": "C:\\GAME\\DESCENT",
-      "media": "C:\\MEDIA\\DESCENT",
+      "media": "D:\\SYSTEM\\MEDIA\\DESCENT",
       "extract": null,
       "sources": [
         {
@@ -492,10 +492,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\DESCENT\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\DESCENT\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\DESCENT; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DESCENT as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DESCENT; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DESCENT as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -521,7 +521,7 @@
     {
       "id": "descent2",
       "target": "C:\\GAME\\DESCENT2",
-      "media": "C:\\MEDIA\\DESCENT2",
+      "media": "D:\\SYSTEM\\MEDIA\\DESCENT2",
       "extract": null,
       "sources": [
         {
@@ -545,10 +545,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\DESCENT2\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\DESCENT2\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\DESCENT2; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DESCENT2 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DESCENT2; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DESCENT2 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -574,7 +574,7 @@
     {
       "id": "shadowwarrior",
       "target": "C:\\GAME\\SW",
-      "media": "C:\\MEDIA\\SW",
+      "media": "D:\\SYSTEM\\MEDIA\\SW",
       "extract": {
         "format": "zip-sfx",
         "member": "SWSW12.SHR"
@@ -601,10 +601,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\SW\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\SW\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\SW; run INSTALL.EXE to natural exit. Enter C:\\GAME\\SW as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\SW; run INSTALL.EXE to natural exit. Enter C:\\GAME\\SW as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -630,7 +630,7 @@
     {
       "id": "wacky",
       "target": "C:\\GAME\\WACKY",
-      "media": "C:\\MEDIA\\WACKY",
+      "media": "D:\\SYSTEM\\MEDIA\\WACKY",
       "extract": {
         "format": "zip-sfx",
         "member": "WWSW11.SHR"
@@ -657,10 +657,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\WACKY\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\WACKY\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\WACKY; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WACKY as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WACKY; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WACKY as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -686,7 +686,7 @@
     {
       "id": "cosmo",
       "target": "C:\\GAME\\COSMO",
-      "media": "C:\\MEDIA\\COSMO",
+      "media": "D:\\SYSTEM\\MEDIA\\COSMO",
       "extract": {
         "format": "apogee-shr",
         "member": "COSSW12.SHR"
@@ -713,10 +713,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\COSMO\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\COSMO\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\COSMO; run INSTALL.EXE to natural exit. Enter C:\\GAME\\COSMO as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\COSMO; run INSTALL.EXE to natural exit. Enter C:\\GAME\\COSMO as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -742,7 +742,7 @@
     {
       "id": "duke2",
       "target": "C:\\GAME\\DUKE2",
-      "media": "C:\\MEDIA\\DUKE2",
+      "media": "D:\\SYSTEM\\MEDIA\\DUKE2",
       "extract": {
         "format": "zip-sfx",
         "member": "DN2SW10.SHR"
@@ -769,10 +769,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\DUKE2\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\DUKE2\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\DUKE2; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE2 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DUKE2; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE2 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -798,7 +798,7 @@
     {
       "id": "raptor",
       "target": "C:\\GAME\\RAPTOR",
-      "media": "C:\\MEDIA\\RAPTOR",
+      "media": "D:\\SYSTEM\\MEDIA\\RAPTOR",
       "extract": {
         "format": "zip-sfx",
         "member": "RAPSW12.SHR"
@@ -825,10 +825,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\RAPTOR\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\RAPTOR\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\RAPTOR; run INSTALL.EXE to natural exit. Enter C:\\GAME\\RAPTOR as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\RAPTOR; run INSTALL.EXE to natural exit. Enter C:\\GAME\\RAPTOR as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -854,7 +854,7 @@
     {
       "id": "hocus",
       "target": "C:\\GAME\\HOCUS",
-      "media": "C:\\MEDIA\\HOCUS",
+      "media": "D:\\SYSTEM\\MEDIA\\HOCUS",
       "extract": {
         "format": "zip-sfx",
         "member": "HPSW11.SHR"
@@ -881,10 +881,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\HOCUS\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\HOCUS\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\HOCUS; run INSTALL.EXE to natural exit. Enter C:\\GAME\\HOCUS as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\HOCUS; run INSTALL.EXE to natural exit. Enter C:\\GAME\\HOCUS as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -910,7 +910,7 @@
     {
       "id": "biomenace",
       "target": "C:\\GAME\\BIOMEN",
-      "media": "C:\\MEDIA\\BIOMEN",
+      "media": "D:\\SYSTEM\\MEDIA\\BIOMEN",
       "extract": {
         "format": "apogee-shr",
         "member": "BMSW11.SHR"
@@ -937,10 +937,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\BIOMEN\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\BIOMEN\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\BIOMEN; run INSTALL.EXE to natural exit. Enter C:\\GAME\\BIOMEN as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\BIOMEN; run INSTALL.EXE to natural exit. Enter C:\\GAME\\BIOMEN as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -966,7 +966,7 @@
     {
       "id": "blakestone",
       "target": "C:\\GAME\\BLAKE",
-      "media": "C:\\MEDIA\\BLAKE",
+      "media": "D:\\SYSTEM\\MEDIA\\BLAKE",
       "extract": {
         "format": "zip-sfx",
         "member": "BSSW30.SHR"
@@ -993,10 +993,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\BLAKE\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\BLAKE\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\BLAKE; run INSTALL.EXE to natural exit. Enter C:\\GAME\\BLAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\BLAKE; run INSTALL.EXE to natural exit. Enter C:\\GAME\\BLAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -1022,7 +1022,7 @@
     {
       "id": "terminal",
       "target": "C:\\GAME\\TV",
-      "media": "C:\\MEDIA\\TV",
+      "media": "D:\\SYSTEM\\MEDIA\\TV",
       "extract": {
         "format": "zip-sfx",
         "member": "TV12S.SHR"
@@ -1049,10 +1049,10 @@
         },
         {
           "name": "original-installer",
-          "command": "C:\\MEDIA\\TV\\INSTALL.EXE",
+          "command": "D:\\SYSTEM\\MEDIA\\TV\\INSTALL.EXE",
           "status": "needs-lead-calibration",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at C:\\MEDIA\\TV; run INSTALL.EXE to natural exit. Enter C:\\GAME\\TV as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\TV; run INSTALL.EXE to natural exit. Enter C:\\GAME\\TV as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
         },
         {
           "name": "sound-setup",
@@ -1078,7 +1078,7 @@
     {
       "id": "jazz",
       "target": "C:\\GAME\\JAZZ",
-      "media": "C:\\MEDIA\\JAZZ",
+      "media": "D:\\SYSTEM\\MEDIA\\JAZZ",
       "extract": {
         "format": "zip"
       },

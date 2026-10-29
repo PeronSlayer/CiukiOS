@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.BAT",
-      "instruction": "Run from its own directory: C:\\MEDIA\\HERETIC\\INSTALL.BAT",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\HERETIC\\INSTALL.BAT",
       "source_line": 439,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\HERETIC"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\HERETIC"
         },
         {
           "keys": [

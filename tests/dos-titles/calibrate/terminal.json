@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\TV\\INSTALL.EXE",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\TV\\INSTALL.EXE",
       "source_line": 702,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\TV"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\TV"
         },
         {
           "keys": [
@@ -329,6 +337,14 @@
       "instruction": "Run from its own directory: C:\\GAME\\TV\\SETUP.EXE",
       "source_line": 748,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "CD C:\\GAME\\TV"
         },

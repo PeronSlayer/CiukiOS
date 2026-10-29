@@ -38,6 +38,14 @@
       "source_line": 493,
       "actions": [
         {
+          "text": "D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
           "text": "DIR /W C:\\GAME\\HEXEN"
         },
         {
@@ -62,6 +70,14 @@
       "instruction": "Run from its own directory: C:\\GAME\\HEXEN\\SETUP.EXE",
       "source_line": 511,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "CD C:\\GAME\\HEXEN"
         },

@@ -34,11 +34,19 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\WACKY\\INSTALL.EXE",
+      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\WACKY\\INSTALL.EXE",
       "source_line": 117,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\WACKY"
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\WACKY"
         },
         {
           "keys": [
@@ -329,6 +337,14 @@
       "instruction": "Run from its own directory: C:\\GAME\\WACKY\\SETUP.EXE",
       "source_line": 163,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "CD C:\\GAME\\WACKY"
         },
