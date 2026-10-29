@@ -738,6 +738,15 @@ void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
         .capacity=DOSVM_SECTORS,.sector_size=512,.media_generation=v->info.key.generation,
         .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true,.ctx=v};
 }
+int dosvm_disk_flush(struct dosvm *v)
+{
+    /* Use FAT's normal volume flush and admission before committing the
+     * provider. Before activation BIOS writes have no native FAT mount. */
+    if (v->file_volume) return dosvm_file_flush ? dosvm_file_flush(v) : -ENOSYS;
+    struct blkdev provider;
+    dosvm_disk_provider_init(v,&provider);
+    return provider_flush(&provider);
+}
 
 int dosvm_disk_close(struct dosvm *v, bool forced)
 {

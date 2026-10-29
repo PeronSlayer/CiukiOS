@@ -148,3 +148,76 @@ are in `build/codex/fx-dosc-report.md`. Leak detection was not disabled
 where the repository enables it. The LSan ptrace/sandbox limitation requires
 a lead rerun before claiming a green host gate. No guest, QEMU, systemd
 scope, kernel/image build, diary edit or commit was performed.
+
+## Bounded commits (fx-dosc-commit, 2026-10-29)
+
+The missing durability boundary was independent of the journal identity
+repairs above. BIOS INT 13h CHS/EDD writes append sectors without a flush;
+its reset reports status only (`dosvm_bios.c`, `disk_bios`). The private
+logical FAT mount writes sectors directly through the same provider,
+bypassing the native block cache (`fat.c`, `logical_device`;
+`vfs.c`, `logical_once`). Allocation/directory publication barriers can
+commit a prefix, but there was no timed commit. Native `vfs_close` releases
+descriptions without a FAT commit, and both the DOS bridge and unified IFS
+close inherited that behavior. Disk reset (21h/0Dh), 68h and 6Ch write-through
+already invoked the appropriate VFS flush.
+
+The implementation adds a three-second periodic service for persistent VMs.
+PIT notification wakes the supervisor once per due interval; its normal DOS
+client poll flushes the private mount through VFS, or the raw provider before
+activation. No disk work runs on PIT or on the real-time VM clock. Halted,
+idle and full-screen parked VMs remain eligible. A busy pin prevents teardown
+from freeing the mount while that task sleeps in I/O; a bounded destroy
+timeout retains resources for retry. Continuous writes do not defer the
+periodic deadline. Clean intervals add no journal records.
+
+Written handle close and FCB close now commit before retirement. The unified
+IFS keeps a native dirty bit, independent of guest SFT clean flags, and
+commits non-final duplicate closes too. Creation/truncation, partial writes
+and explicit timestamps participate; failed commits retain the description
+for retry. The existing orderly flush/seal, two journal barriers, replay
+frontiers, ownership and 64/256 MiB quota accounting are unchanged.
+
+Research: the read-only Windows 98 Resource Kit, chapters 10/26/28,
+`wrkc10_6.htm:539–545`, `wrkc10_7.htm:43–47`, `wrkc26_4.htm:50–54`,
+`wrkc10_9.htm:378–390`, `wrkc28_5.htm:18–36`; Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM),
+[MS-DOS Encyclopedia system calls](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/)
+(0Dh/10h/3Eh), [MS-DOS 3.3 Programmer's Reference](https://www.pcjs.org/documents/books/mspl13/msdos/dosref33/)
+(68h), and [MS-DOS Programmer's Reference including version 5](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/microsoft/msdos_5/Microsoft_-_MS-DOS_Programmers_Reference_1991.pdf)
+(3.5.3, page 27, 6Ch commit mode). The sources establish deferred writes and
+synchronous explicit commits; they do not establish an exact VCACHE timer.
+Three seconds is the directive's permitted CiukiOS policy. This is the
+Windows 9x IFS/VCACHE model, not Windows NT NTVDM.
+
+New host coverage combines production DOS/FAT/VFS/journal power cuts with
+the production VM timer/lifecycle harness: 1,088-sector desktop burst,
+2,999/3,000 ms boundaries, coalesced PIT notifications, parked VM, clean
+interval, forced teardown and committed reopen, loss of only the next
+interval's tail, FAT-first callback selection, retained teardown pin,
+written/duplicate/FCB close, 0Dh/68h/6Ch, quota and marker accounting. The
+desktop reader also has unsealed committed-install and wholly uncommitted
+install fixtures; its writer now exposes child stderr on failure.
+
+Sequential final verification (`nice -n 19` for every host command):
+
+| Command | Result |
+| --- | --- |
+| `bash tests/host/dos/run_persistent_saves.sh` | All assertions PASS, including the new power-cut/explicit-commit cases; exit 1 at LSan shutdown. |
+| `python3 -B -m unittest discover -s tests/host -p test_dos_desktop_c.py` | Six reader checks PASS; DesktopC setup fails at the C writer's LSan shutdown. Its seven install cases, including the two new cases, are blocked. |
+| `python3 -B -m unittest tests.host.security.test_dos_identity` | Four tests, three failures from child LSan exits, one configured fork skip. All child assertions PASS: identity 451 checks; VM 487,507 checks, including lazy durability. |
+| DOS VM section of `scripts/test/host_kernel_tests.sh`, default harness | 62,486,803 checks PASS; exit 1 at LSan shutdown. |
+| Same harness, disk trace and memory-charge/ledger modes | All six traces and the 128/256/512 MiB ledger profiles complete their assertions; exit 1 at LSan shutdown. |
+| `bash tests/host/dos/run_file_api.sh` | Exit 0; H50 1,844,442 checks, continuation 6,207,651 checks, cache/VFS and target compiles PASS. The script's sanitizer options were unchanged. |
+| Compile all seven changed C translation units with canonical i686 flags | Exit 0. |
+| `git diff --check` | Exit 0. |
+
+Exact invocations, scratch compilation recipes and logs are recorded in the
+appended `build/codex/fx-dosc-report.md` section. LSan reports its ptrace
+restriction, as in the previous amendment. Leak detection was not disabled
+where the scripts enable it; these exits are not green test gates. The lead
+must rerun the affected host commands outside this sandbox, then integrate,
+build and resume the calibration/acceptance evidence. No new decision is
+needed within this directive. No public ABI/SDK header changed, no code was
+vendored, and no QEMU, systemd scope, image build, staging, commit or diary
+edit was performed.

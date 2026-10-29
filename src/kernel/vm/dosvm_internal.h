@@ -269,6 +269,10 @@ struct dosvm {
      * have lower addresses than this slot, which the address-ordered mutex
      * rule forbids; nobody takes this gate while holding those mutexes. */
     bool disk_busy; struct kwait disk_wait;
+    /* fx-dosc-commit: supervisor task owns lazy I/O; PIT only notifies it.
+     * Teardown waits for busy before unmounting the private FAT view. */
+    uint64_t save_lazy_next;
+    bool save_lazy_notified, save_lazy_busy;
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */
@@ -549,6 +553,7 @@ int dosvm_file_destroy(struct dosvm *) __attribute__((weak));
 void dosvm_file_dump(struct dosvm *) __attribute__((weak));
 void dosvm_file_deadline(struct dosvm *) __attribute__((weak));
 int dosvm_file_disk(struct dosvm *,uint32_t,void *,bool) __attribute__((weak));
+int dosvm_file_flush(struct dosvm *) __attribute__((weak));
 /* f3-61: kernel=unified binding evidence (vm-game probe); false without one. */
 struct dosvm_unified_info {
     bool active; uint32_t owned, requests, opens, closes, reads, failed, critical, expired, refusals, held, start;
@@ -568,6 +573,9 @@ int dosvm_cdaudio_reflect(struct dosvm *,struct v86_frame *,uint16_t image) __at
 int dosvm_cdaudio_open(struct dosvm *) __attribute__((weak));
 void dosvm_cdaudio_close(struct dosvm *) __attribute__((weak));
 void dosvm_disk_provider_init(struct dosvm *,struct blkdev *);
+#define DOSVM_SAVE_INTERVAL_MS 3000u
+int dosvm_disk_flush(struct dosvm *);
+void dosvm_disk_poll(void);
 int dosvm_disk_gate_enter(struct dosvm *);
 void dosvm_disk_gate_leave(struct dosvm *);
 void dosvm_file_rom_init(struct dosvm *) __attribute__((weak));

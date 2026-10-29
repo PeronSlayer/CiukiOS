@@ -509,7 +509,8 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
         if (status) *status=1;
     }
     *s=(struct dos_file_description){.refs=1,.kind=kind,.mode=mode,.table=table,.handle=fd,.owner=p->psp,
-        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[d->view[g].drive] : 0};
+        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[d->view[g].drive] : 0,
+        .written=kind==DOS_FILE_REGULAR && (flags&(VFS_CREATE|VFS_TRUNCATE))!=0};
     p->handles[h]=(uint8_t)index; return h;
 }
 /* A missing ancestor is not the same DOS error as a missing final component. */
@@ -641,7 +642,10 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         struct dos_file_description *s=get_handle(d,p,f->bx); if (!s) return -FS_EBADF;
         d->active_drive=s->drive;
         if ((e=handle_live(s))) return e;
-        if (ah==0x3e) return release_slot(d,p,f->bx);
+        if (ah==0x3e) {
+            if (s->kind==DOS_FILE_REGULAR && s->written && (e=vfs_commit(s->table,s->handle))) return e;
+            return release_slot(d,p,f->bx);
+        }
         if (ah==0x45 || ah==0x46) {
             int target=ah==0x45 ? free_handle(p) : f->cx;
             if (target<0) return target; if ((unsigned)target>=p->count) return -FS_EBADF;
@@ -673,7 +677,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (ah==0x5c) { if (al>1) return -FS_EOPNOTSUPP; return vfs_lock_range(t,s->handle,((uint32_t)f->cx<<16)|f->dx,((uint32_t)f->si<<16)|f->di,al==1); }
         if (ah==0x57) {
             if (al>1) return -FS_EOPNOTSUPP;
-            if (al==1) return vfs_handle_times(t,s->handle,f->dx,f->cx);
+            if (al==1) { e=vfs_handle_times(t,s->handle,f->dx,f->cx); if (!e) s->written=true; return e; }
             e=vfs_handle_stat(t,s->handle,&ent,0); if (!e) { f->cx=ent.times.write_time; f->dx=ent.times.write_date; } return e;
         }
         uint64_t position; e=vfs_handle_stat(t,s->handle,&ent,&position); if (e) return e;

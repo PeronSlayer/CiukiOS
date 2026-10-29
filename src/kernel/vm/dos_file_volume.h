@@ -12,6 +12,7 @@ struct dos_file_volume {
 };
 int dos_file_volume_open(struct dos_file_volume *,struct block_cache *workspace,struct blkdev *logical_provider,bool writable);
 int dos_file_volume_close(struct dos_file_volume *);
+int dos_file_volume_flush(struct dos_file_volume *);
 /* After a failed close, discard this quiescent private logical mount without
  * I/O. Refuses other tables/claims/in-flight operations; caller retains and
  * reports the original durability error. Never applies to native volumes. */

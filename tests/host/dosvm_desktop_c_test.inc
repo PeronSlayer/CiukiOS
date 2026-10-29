@@ -31,11 +31,25 @@ static void test_desktop_c(void)
     CHECK(desktop_opens == opens + 1 && !strcmp(v->overlay_path, desktop_path) &&
           !strncmp(v->overlay_path, store, sizeof(store) - 1) && strlen(v->overlay_path) == sizeof(store) - 1 + 64 + 4);
     CHECK(v->save.quota == DOS_SAVE_DESKTOP_QUOTA && !v->save.rows && v->save.sealed);
+    v->started=true; v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+    uint32_t initial_frontier=v->save.committed;
     for (uint32_t i = 0; i < DOSVM_OVERLAY_SECTORS + 64; i++) {
         memset(sector, (int)(i * 7 + 1), sizeof(sector));
         CHECK(!dosvm_disk_write(v, 4096 + i, sector));
     }
     CHECK(v->save.rows == DOSVM_OVERLAY_SECTORS + 64 && v->sector_count == v->save.rows && !v->save.full);
+    CHECK(v->save.committed==initial_frontier && v->save.pending==DOSVM_OVERLAY_SECTORS+64);
+    unsigned notified=lazy_notifications;
+    g_ticks=v->save_lazy_next-1; dosvm_tick(); dosvm_client_poll();
+    CHECK(lazy_notifications==notified && v->save.committed==initial_frontier);
+    g_ticks++; dosvm_tick(); dosvm_tick();
+    CHECK(lazy_notifications==notified+1 && v->save.committed==initial_frontier);
+    v->fullscreen_parked=true; dosvm_client_poll(); v->fullscreen_parked=false;
+    CHECK(!v->save.pending && !v->save.sealed &&
+          v->save.committed==initial_frontier+(DOSVM_OVERLAY_SECTORS+64)*1024u+512u);
+    uint32_t lazy_frontier=v->save.committed;
+    g_ticks=v->save_lazy_next; dosvm_tick(); dosvm_client_poll();
+    CHECK(v->save.committed==lazy_frontier); /* a clean interval costs no marker */
     memset(sector, (int)(DOSVM_OVERLAY_SECTORS * 7 + 1), sizeof(sector));
     CHECK(!dosvm_disk_read(v, 4096 + DOSVM_OVERLAY_SECTORS, got) && !memcmp(got, sector, sizeof(got)));
     struct dosvm_ledger ledger; dosvm_snapshot(&ledger); CHECK(ledger.overlay_rows == v->save.rows);

@@ -355,6 +355,44 @@ Short reads within the declared base fail; only bytes beyond the cut base
 are synthesized as zeros. These are validation and error-handling repairs;
 they add no new persistence policy or storage format.
 
+**Bounded durability (fx-dosc-commit, 2026-10-29).** The Resource Kit's
+`wrkc10_6.htm` (VCACHE), `wrkc10_7.htm` (VFAT lazy writes),
+`wrkc26_4.htm` (cache lazy writing) and `wrkc10_9.htm` (synchronous commits
+and write-behind) distinguish deferred writes from explicit commits.
+Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+also documents synchronous file commits as the Windows 98 default. These
+sources do not specify an exact lazy-write interval: **3 seconds is CiukiOS
+policy**, within the directive's 2–5 second bound, not a claimed Windows
+timer measurement. It is a periodic maximum dirty age, so continuous writes
+cannot postpone it indefinitely.
+
+The PIT only wakes the supervisor when a persistent VM's interval expires.
+In task context the supervisor flushes the VM's private FAT mount through
+VFS, then the provider commits the journal. The current logical FAT provider
+bypasses the native block cache: its data, directory and FAT sector writes
+already reach the journal directly. This adds no second write cache.
+Before the mount exists it flushes the raw provider instead. This also runs
+for halted, idle and parked VMs; no disk I/O runs on the PIT or VM audio clock.
+An in-flight flush pins the VM until teardown can safely release its mount.
+Idle journal commits add no records; one flush coalesces a sector burst.
+Storage errors retain the existing failure/read-only and recovery semantics;
+the interval is a service deadline, not a guarantee across failed storage or
+an unscheduled supervisor.
+
+DOS close (including duplicate handles and FCB close) commits changed files
+before releasing their native descriptions. Disk reset (0Dh), file commit
+(68h), and extended-open write-through (6Ch, mode bit 14) retain their
+synchronous VFS flush paths. Microsoft documents close/FCB close and disk
+reset in [The MS-DOS Encyclopedia, system calls](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/),
+68h in the [MS-DOS 3.3 Programmer's Reference](https://www.pcjs.org/documents/books/mspl13/msdos/dosref33/),
+and extended-open commit flags in the [MS-DOS Programmer's Reference, including version 5](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/microsoft/msdos_5/Microsoft_-_MS-DOS_Programmers_Reference_1991.pdf)
+(chapter 3.5.3, page 27).
+The VMM's unified IFS close is shared by handle and FCB calls. Its own
+trusted dirty state governs commits; guest SFT flags cannot suppress them.
+Orderly stop still flushes and seals; forced stop replays only a valid
+committed frontier. Journal format, per-user ownership, 64/256 MiB quotas,
+two commit barriers and reserved seal space remain the existing rules.
+
 **Sizing.** The figures were measured on the host with the production
 FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).
 An install costs 3.1–3.8 journal bytes per installed byte with 32 KiB or

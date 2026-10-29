@@ -610,4 +610,5 @@ static void desktop_store_tests(void)
     vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     puts("PASS fx-dosc desktop C:: namespace 0 in PROFILE\\Settings\\DOS, 1 MiB install (>1024 sectors) persists across close and reboot, one writer, titles/transient files/other users separate, stale transient and changed base archived, 64/256 MiB bounds");
 }
-int main(void) { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); assert(!fs_host_contig_live); fflush(stdout); return 0; }
+#include "durability_test.inc"
+int main(void) { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); assert(!fs_host_contig_live); fflush(stdout); return 0; }

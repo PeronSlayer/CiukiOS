@@ -17,6 +17,7 @@
 #pragma weak dosvm_lpt_stop
 #pragma weak dosvm_print_service
 #pragma weak dosvm_print_flush
+#pragma weak proc_notify
 /* fx-4 refusal record: zone figures and the inventory step. Weak only so the
  * guest-CPU harness, which links neither, keeps its fixture seams. */
 #pragma weak pmm_zone_free
@@ -1750,6 +1751,12 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     destroying[slot]=true;
     dosvm_stop(key, forced ? DOSVM_TERMINATE : DOSVM_EXIT);
     uint64_t until = deadline_after_ms(6000);
+    /* Stop prevents new lazy admissions. A supervisor flush may be asleep
+     * in native storage; retain its FAT mount/table until it returns. */
+    while (v->save_lazy_busy) {
+        if (deadline_passed(until)) { destroying[slot]=false; return -EBUSY; }
+        task_sleep_ms(1);
+    }
     while (v->task && task_alive(v->task)) {
         if (deadline_passed(until)) {
             klog("[dosvm] failure stage=destroy-wait vm=%u generation=%u result=%d fallback=retain",
@@ -2117,6 +2124,7 @@ int dosvm_boot(struct dosvm *v)
     v->ticks = g_ticks;
     v->input_since = g_ticks;
     v->info.state = DOSVM_BOOTING;
+    v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
     v->started = true;
     if (!dosvm_valid(input_focus)) input_focus = v->info.key;
     v86_prepare_return(&v->monitor, &v->frame);
@@ -2205,6 +2213,33 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     dosvm_present_checkpoint(v);
     return pending;
 }
+/* Supervisor context, independent of guest IRQs, idle and full-screen park.
+ * Periodic flushing bounds dirty age even while writes continue. A clean
+ * persistent journal makes the provider commit an allocation-free no-op. */
+void dosvm_disk_poll(void)
+{
+    for (unsigned i=0;i<DOSVM_LIMIT;i++) {
+        struct dosvm *v=&slots[i];
+        uint32_t flags=irq_save();
+        bool due=v->started && dosvm_valid(v->info.key) && v->persistent &&
+            v->overlay_open && v->save_file.writable && !v->save.failed &&
+            !v->save_discarding && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
+        if (due) {
+            v->save_lazy_busy=true;
+            v->save_lazy_notified=false;
+            v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+        }
+        irq_restore(flags);
+        if (!due) continue;
+        int e=dosvm_disk_flush(v);
+        if (e) {
+            v->info.data_loss=true;
+            klog("[dosvm] lazy-commit vm=%u generation=%u error=%d committed_bytes=%u pending=%u",
+                 v->info.key.id,v->info.key.generation,e,v->save.committed,v->save.pending);
+        }
+        v->save_lazy_busy=false;
+    }
+}
 /* PIT top half (task.c sched_tick, IF clear). fx-9: no VM state advances
  * here. Per started VM it samples which task the tick interrupted while the
  * SB16 entry is pending (the cadence record's descheduled/if_clear/parked
@@ -2219,6 +2254,14 @@ void dosvm_tick(void)
         struct dosvm *v = &slots[i];
         if (!v->started || !dosvm_valid(v->info.key)) continue;
         dosvm_audio_sample(v, g_current == v->task);
+        /* Only a wake on the PIT: never put FAT/journal I/O on the audio
+         * clock task, and coalesce notifications until the supervisor runs. */
+        if (v->persistent && v->overlay_open && v->save_file.writable &&
+            !v->save.failed && !v->save_lazy_busy && !v->save_lazy_notified &&
+            g_ticks>=v->save_lazy_next && proc_notify) {
+            v->save_lazy_notified=true;
+            proc_notify();
+        }
         started = true;
     }
     if (started) dosvm_clock_signal();

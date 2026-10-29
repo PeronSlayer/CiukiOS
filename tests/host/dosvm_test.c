@@ -49,6 +49,8 @@ static struct task caller;
 struct task *g_current = &caller;
 uint32_t g_task_count, g_user_mappings;
 volatile uint64_t g_ticks;
+static unsigned lazy_notifications;
+void proc_notify(void) { lazy_notifications++; }
 volatile bool g_need_resched;
 struct ciuki_boot_info g_boot;
 static uint32_t read_cr3(void) { return cpu_cr3; }
@@ -1144,7 +1146,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SAVE_TEST")) {
-        test_persistent_provider(); test_client_boundary();
+        test_persistent_provider(); test_lazy_provider(); test_client_boundary();
         free(ram); fflush(stdout); return 0;
     }
     if(getenv("CIUKI_VM_FLOPPY")){
@@ -1174,7 +1176,7 @@ int main(void)
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_PROGRAMS")){test_client_boundary();fflush(stdout);free(ram);return 0;}
-    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_desktop_c(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_desktop_c(); test_lazy_provider(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_KERNEL_CHOICE")){
         test_kernel_choice();test_client_boundary();
         printf("H55-04 native selector/overlay tests: PASS (%u checks)\n",checks);
@@ -1182,7 +1184,7 @@ int main(void)
     }
     test_serial_uart(); test_d48_bios_and_export();
     test_disk_cache(); test_disk_provider_deadline(); test_disk_cache_sizing(); test_default_disk_admission(); test_disk_latency(); test_zone_memory();
-    test_persistent_provider();
+    test_persistent_provider(); test_lazy_provider();
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
