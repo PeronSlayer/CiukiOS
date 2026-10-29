@@ -456,6 +456,68 @@ audit parses all apps C string literals, including UTF-8 hex/octal escapes; cont
 characters and byte-order signatures are not UI glyphs. Converter checks reject
 missing additional glyphs, with Inconsolata U+2011 using ordinary hyphen ink.
 
+## Fonts folder views (fx-shell-gaps5 C, 2026-10-29)
+
+Research: Windows 98 Resource Kit, chapter 11, **Manual Matching** and
+**Installing Fonts**, local `build/rskt/wrkc11_3.htm` (lines 130–166), requires
+View → List Fonts By Similarity and closest-first ordering. Microsoft's
+[OS/2 table specification](https://learn.microsoft.com/en-us/typography/opentype/spec/os2)
+defines PANOSE, `sFamilyClass`, `usWeightClass` and `fsSelection`; its
+[PANOSE reference](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-panose)
+defines the classification digits, including Any and No Fit. These sources
+do not specify the Windows 98 shell's exact distance function. The following
+bounded, deterministic approximation is the CiukiOS policy.
+
+The Fonts applet's View popup offers **Hide Variations (Bold, Italic, etc.)**
+and **List Fonts By Similarity**. The latter enables the **List fonts by
+similarity to** chooser, which includes every installed face, even hidden
+variations. Hide Variations groups by case-insensitive family name and chooses
+the upright face closest to weight 400 (then alphabetic style/file order).
+A family without a regular face remains visible with its closest available
+representative. Filtering and sorting use an index map over the installed
+inventory; preview selection follows the face, or its family representative
+when hidden. Both toggles persist while the applet is open, including page
+navigation and asynchronous enumeration; neither changes installed files.
+
+`ciuki_font_get_classification` exposes ten PANOSE bytes, the OS/2 family
+class, weight and selection bits without changing the existing metrics record.
+Optional OS/2 data is length-checked separately (42 bytes for classification,
+64 for selection). Without OS/2, family class/PANOSE are zero; weight and
+slant come from the face's style flags. Invalid weight values use 400/700.
+
+Similarity puts the reference face first if visible, then compares distance,
+then family/style/file. With defined PANOSE family kinds (2–5), different
+kinds cost 4096; equal kinds compare digits 1–9 with mismatch costs
+512, 64, 256, 32, 32, 32, 32, 32, 32. Any/No Fit digits (0/1) do not
+contribute. When either face lacks a defined family kind, fallback costs
+2048 for differing known family classes, 256 for differing known subclasses
+within the same class, plus absolute weight difference and 128 for differing
+slant. Unknown class zero is not interpreted as a known classification.
+These scores are a UI ordering heuristic, not a Windows font-mapper API.
+
+Inspection of the twelve pinned Liberation 2.1.5 files found **no faces
+without PANOSE**. All have family kind 2. Family class is 0x0805 for Mono
+and Sans and 0x0105 for Serif; Regular/Italic weigh 400 and Bold/BoldItalic
+700. Mono PANOSE starts 2,7; Sans 2,11; Serif 2,2. Host tests exercise all
+twelve references and both views together, plus absent/partial PANOSE and
+the family-class/weight fallback.
+
+### Combined installation and views (fx-fontviews-merge)
+
+The merged applet retains the File menu's Install New Font and Delete alongside
+both View commands. The system store includes the shipped fallback faces;
+registered installed faces join the same sorted inventory with their actual
+classification. Install/delete completion rebuilds the view index map using the
+current toggles, selected face and similarity reference. Face identity uses path
+and registration, rather than the old inventory index. A removed reference falls
+back to the first remaining face; a hidden variation previews its family
+representative. Completion on another page adopts data without repainting it.
+
+The Resource Kit and Microsoft sources above were rechecked for this merge;
+[WM_FONTCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-fontchange)
+requires notification of top-level windows after font-pool changes. The existing
+installation service and notification path are retained unchanged. The merge
+adds no new similarity algorithm or persistent view preference.
 ## fx-fonts-fallback research and implementation contract
 
 Research checked on 2026-10-29; this section supersedes the earlier absence of

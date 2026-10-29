@@ -171,6 +171,7 @@ int cp_font_service_catalog(struct cp_font_services *s,struct cp_font_entry *out
         struct ciuki_font_face *face=NULL;struct ciuki_font_metrics m;
         if(!ciuki_font_open(f.path,&face)) {
             if(!ciuki_font_get_metrics(face,&m)) { strcpy(f.family,m.family);strcpy(f.style,m.style); }
+            ciuki_font_get_classification(face,&f.classification);
             ciuki_font_close(face);
         }
         if(!f.family[0])snprintf(f.family,sizeof(f.family),"%.63s",f.registration);

@@ -7363,7 +7363,14 @@ shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
 class icon, else its executable's first icon group.
 
 ```c
-DESK_V3_WINDOW_ICON = 97
+DESK_V3_WINDOW_ICON = 97,
+```
+
+Server snapshot, window/generation/request zero, no descriptors.
+8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index.
+
+```c
+DESK_V3_CONTRAST = 98
 };
 ```
 
@@ -8148,6 +8155,19 @@ see docs/design/fonts-contract.md for the backend's trust requirements.
 #define CIUKI_FONT_CACHE_BYTES (256u * 1024u)
 #define CIUKI_FONT_NAME_MAX 128
 struct ciuki_font_face;
+```
+
+OS/2 classification for font-folder matching. Zero PANOSE/family_class
+means unavailable; selection uses OS/2 fsSelection bits. Without OS/2,
+weight (400/700) and selection (italic bit 0, bold bit 5) use face flags.
+
+```c
+struct ciuki_font_classification {
+    uint8_t panose[10];
+    uint16_t family_class;
+    uint16_t weight;
+    uint16_t selection;
+};
 struct ciuki_font_metrics {
     int ascent, descent, line_gap;
 ```
@@ -8199,6 +8219,7 @@ close requires all callers to have stopped using the face.
 int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
 int ciuki_font_get_metrics(struct ciuki_font_face *, struct ciuki_font_metrics *);
+int ciuki_font_get_classification(struct ciuki_font_face *, struct ciuki_font_classification *);
 int ciuki_font_get_size_metrics(struct ciuki_font_face *, unsigned em_size, struct ciuki_font_size_metrics *);
 int ciuki_font_lookup(struct ciuki_font_face *, uint32_t codepoint, unsigned *glyph);
 int ciuki_font_hmetrics(struct ciuki_font_face *, unsigned glyph, int *advance, int *bearing);

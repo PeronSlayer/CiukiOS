@@ -32,6 +32,10 @@ class Metrics(C.Structure):
                [(x, C.c_int) for x in ("has_os2", "typo_ascent", "typo_descent", "typo_line_gap")] + \
                [(x, C.c_uint) for x in ("win_ascent", "win_descent", "weight", "selection")] + [(x, C.c_char * 128) for x in ("family", "style")]
 
+class Classification(C.Structure):
+    _fields_ = [("panose", C.c_uint8 * 10), ("family_class", C.c_uint16),
+               ("weight", C.c_uint16), ("selection", C.c_uint16)]
+
 class Bitmap(C.Structure):
     _fields_ = [(x, C.c_uint) for x in ("width", "height", "stride")] + [(x, C.c_int) for x in ("left", "top", "advance")] + [("coverage", C.POINTER(C.c_uint8))]
 
@@ -135,6 +139,7 @@ class FontTests(unittest.TestCase):
         definitions = {
             "open": [C.c_char_p, C.POINTER(C.c_void_p)], "close": [C.c_void_p],
             "get_metrics": [C.c_void_p, C.POINTER(Metrics)], "lookup": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint)],
+            "get_classification": [C.c_void_p, C.POINTER(Classification)],
             "get_size_metrics": [C.c_void_p, C.c_uint, C.POINTER(SizeMetrics)],
             "hmetrics": [C.c_void_p, C.c_uint, C.POINTER(C.c_int), C.POINTER(C.c_int)],
             "raster": [C.c_void_p, C.c_uint, C.c_uint, C.POINTER(Bitmap)], "bitmap_free": [C.POINTER(Bitmap)],
@@ -190,6 +195,38 @@ class FontTests(unittest.TestCase):
                 advance, bearing = C.c_int(), C.c_int()
                 self.assertEqual(self.lib.ciuki_font_hmetrics(face, m.glyph_count - 1, C.byref(advance), C.byref(bearing)), 0)
                 self.assertEqual((advance.value, bearing.value), hmetrics(t, m.glyph_count - 1))
+
+    def test_font_classification_and_optional_os2(self):
+        for file in sorted(FONTS.glob("*.ttf")):
+            with self.subTest(file=file.name):
+                t = tables(file)["OS/2"]; c = Classification(); face = self.face(file)
+                self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+                self.assertEqual(bytes(c.panose), t[32:42])
+                self.assertEqual((c.family_class, c.weight, c.selection), (u16(t, 30), u16(t, 4), u16(t, 62)))
+                self.assertEqual(c.panose[0], 2)  # all twelve shipped faces supply PANOSE
+        c = Classification()
+        self.assertEqual(self.lib.ciuki_font_get_classification(None, C.byref(c)), -1)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, None), -1)
+        source = bytearray((FONTS / "LiberationSans-Regular.ttf").read_bytes())
+        record = next(12 + 16 * i for i in range(u16(source, 4)) if source[12 + 16 * i:16 + 16 * i] == b"OS/2")
+        offset = u32(source, record + 8)
+        # Keep the glyph/name data real; only optional classification metadata changes.
+        for length in (0, 41, 42, 63, 64):
+            data = bytearray(source)
+            if not length: data[record:record + 4] = b"NONE"
+            else: struct.pack_into(">I", data, record + 12, length)
+            fixture = self.folder / f"os2-{length}.ttf"; fixture.write_bytes(data)
+            face = self.face(fixture)
+            self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+            self.assertEqual(bytes(c.panose), source[offset + 32:offset + 42] if length >= 42 else bytes(10))
+            self.assertEqual(c.family_class, u16(source, offset + 30) if length >= 42 else 0)
+            self.assertEqual(c.weight, 400)
+        data = bytearray(source); data[offset + 32:offset + 42] = bytes(10)
+        struct.pack_into(">H", data, offset + 4, 65535)  # invalid weight uses face flags
+        fixture = self.folder / "os2-zero-panose.ttf"; fixture.write_bytes(data)
+        face = self.face(fixture)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+        self.assertEqual(bytes(c.panose), bytes(10)); self.assertEqual(c.weight, 400)
 
     def test_kerning_measure_and_paint_agree(self):
         observed_nonzero = False

@@ -76,6 +76,61 @@ static void finish(struct cp_app *a)
     for(unsigned i=0;i<4000 && a->fonts_loaded<0;i++) { cp_fonts_poll(a);nanosleep(&(struct timespec){.tv_nsec=1000000},NULL); }
     assert(a->fonts_loaded==1 && !a->font_job);
 }
+static unsigned find_font(struct cp_app *a,const char *file)
+{
+    for(unsigned i=0;i<a->font_count;i++)if(!strcmp(a->fonts[i].file,file))return i;
+    assert(0);return 0;
+}
+static void merged_views(struct cp_app *a,const char *regular,const char *baseline,const char *work)
+{
+    char from[520],to[520],source[260];
+    const char *slash=strrchr(regular,'/');assert(slash);
+    const char *files[]={"LiberationSans-Regular.ttf","LiberationSans-Bold.ttf","../fallback/DejaVuSans.ttf"};
+    for(unsigned i=0;i<3;i++) {
+        snprintf(from,sizeof(from),"%.*s/%s",(int)(slash-regular),regular,files[i]);
+        snprintf(to,sizeof(to),"%s/%s",baseline,i==2 ? "DejaVuSans.ttf" : files[i]);
+        assert(!copy_file(from,to));
+    }
+    snprintf(from,sizeof(from),"%.*s/LiberationMono-Regular.ttf",(int)(slash-regular),regular);
+    snprintf(source,sizeof(source),"%s/view.ttf",work);assert(!copy_file(from,source));
+    cp_fonts_close(a);cp_open(a,CP_FONTS);
+    assert(a->font_count==3 && du_get(a->ui,CP_FONT_INSTALL) && du_get(a->ui,CP_FONT_VIEW));
+    event(a,DU_EV_ACTIVATE,CP_FONT_HIDE_VARIATIONS,0,NULL,0);
+    event(a,DU_EV_ACTIVATE,CP_FONT_SIMILARITY,0,NULL,0);
+    unsigned bold=find_font(a,"LiberationSans-Bold.ttf"),sans=find_font(a,"LiberationSans-Regular.ttf");
+    event(a,DU_EV_SELECT,CP_FONT_REFERENCE,(int)bold,NULL,0);
+    assert(a->font_visible==2 && a->font_order[0]==sans);
+    event(a,DU_EV_SELECT,CP_FONT_LIST,0,NULL,0);
+    assert(a->font_selected==sans);
+    event(a,DU_EV_DIALOG,CP_FONT_PICK,0,source,DU_FILE_READONLY);
+    assert(du_get(a->ui,CP_FONT_INSTALL)->disabled && du_get(a->ui,CP_FONT_DELETE)->disabled);
+    finish(a);
+    assert(a->font_hide_variations && a->font_similarity && a->font_count==4 && a->font_visible==3);
+    assert(!strcmp(a->fonts[a->font_reference].file,"LiberationSans-Bold.ttf"));
+    assert(!strcmp(a->fonts[a->font_selected].file,"LiberationSans-Regular.ttf"));
+    assert(a->font_order[0]==a->font_selected && strstr(a->font_status,"installed"));
+    assert(!du_get(a->ui,CP_FONT_INSTALL)->disabled && !du_get(a->ui,CP_FONT_DELETE)->disabled);
+    assert((a->font_view_items[0].flags & DU_ITEM_CHECKED) && (a->font_view_items[1].flags & DU_ITEM_CHECKED));
+    unsigned mono=find_font(a,"view.ttf");
+    assert(a->fonts[mono].installed && a->fonts[mono].classification.panose[0]==2 && a->fonts[mono].classification.weight==400);
+    unsigned row=0;while(row<a->font_visible && a->font_order[row]!=mono)row++;
+    assert(row<a->font_visible && row!=mono); /* Delete must translate the view row. */
+    event(a,DU_EV_SELECT,CP_FONT_LIST,(int)row,NULL,0);
+    event(a,DU_EV_SELECT,CP_FONT_REFERENCE,(int)mono,NULL,0);
+    event(a,DU_EV_ACTIVATE,CP_FONT_DELETE,0,NULL,0);
+    assert(a->font_delete.installed && !strcmp(a->font_delete.file,"view.ttf"));
+    du_dialog_close(a->ui);event(a,DU_EV_DIALOG,CP_FONT_CONFIRM,0,NULL,0);
+    cp_open(a,CP_HOME);du_render(a->ui);assert(!a->ui->dirty);
+    finish(a);assert(!a->ui->dirty); /* Completion must not repaint Home. */
+    assert(a->font_reference==0 && a->font_hide_variations && a->font_similarity && a->font_count==3 && a->font_visible==2);
+    assert(strstr(a->font_status,"removed"));
+    cp_open(a,CP_FONTS);
+    assert(du_get(a->ui,CP_FONT_LIST)->count==2 && du_get(a->ui,CP_FONT_REFERENCE)->count==3);
+    struct ciuki_font_metrics m;assert(a->font_face && !ciuki_font_get_metrics(a->font_face,&m));
+    assert(!strcmp(m.family,a->fonts[a->font_selected].family));
+    event(a,DU_EV_ACTIVATE,CP_FONT_DELETE,0,NULL,0); /* Fallback/system faces remain protected. */
+    assert(!a->font_delete.installed && a->ui->dialog.id==CP_FONT_CONFIRM);du_dialog_close(a->ui);
+}
 int main(int argc,char **argv)
 {
     assert(argc==3);char source[260],target[260],regdir[260];
@@ -124,7 +179,9 @@ int main(int argc,char **argv)
     assert(notifications==3);assert(!remove_font(NULL,&a.fonts[0]) && !access(source,F_OK) && notifications==4);
     /* Baseline rows cannot be removed even through the native client API. */
     f.installed=0;assert(remove_font(NULL,&f)==-EBUSY);
+    assert(!cp_font_service_catalog(&services,&f,1));
+    merged_views(&a,argv[1],baseline,argv[2]);assert(notifications==6);
     cp_open(&a,CP_HOME);assert(!ui.menu_count);cp_detach(&a);wr_destroy(&registry);
-    puts("PASS Fonts install/remove: real UI, copy checkbox, registry persistence, no-copy, confirmation, administrator refusal, rollback and notification");
+    puts("PASS Fonts install/remove: real UI, copy checkbox, registry persistence, no-copy, confirmation, administrator refusal, rollback, notification and merged fallback/family/similarity refreshes");
     return 0;
 }

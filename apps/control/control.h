@@ -54,9 +54,15 @@ enum { CP_SAVER_KIND=1980, CP_SAVER_ENABLE, CP_SAVER_WAIT, CP_SAVER_PREVIEW, CP_
 #define CP_LOG_FILE "/system/logs/BOOT.LOG"
 #define CP_FONTS_MAX 32
 #define CP_FONT_LIST 900
-enum { CP_FONT_INSTALL=901, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
+#define CP_FONT_VIEW 901
+#define CP_FONT_HIDE_VARIATIONS 902
+#define CP_FONT_SIMILARITY 903
+#define CP_FONT_REFERENCE 904
+#define CP_FONT_REFERENCE_LABEL 905
+enum { CP_FONT_INSTALL=906, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
 struct cp_font_entry {
     char family[CIUKI_FONT_NAME_MAX], style[CIUKI_FONT_NAME_MAX], file[128];
+    struct ciuki_font_classification classification;
     char path[260], registration[160];
     int installed;
 };
@@ -378,7 +384,12 @@ struct cp_app {
     char adapter_lines[10][160];
     struct cp_font_entry fonts[CP_FONTS_MAX];
     struct du_item font_items[CP_FONTS_MAX];
-    unsigned font_count, font_selected;
+    unsigned font_count, font_selected, font_skipped;
+    unsigned font_visible, font_order[CP_FONTS_MAX], font_reference;
+    int font_hide_variations, font_similarity;
+    struct du_menu_item font_view_items[2];
+    struct du_item font_reference_items[CP_FONTS_MAX];
+    char font_reference_labels[CP_FONTS_MAX][CIUKI_FONT_NAME_MAX * 2 + 132];
     int fonts_loaded;
     struct cp_font_job *font_job;
     struct ciuki_font_face *font_face;
