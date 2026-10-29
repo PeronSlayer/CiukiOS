@@ -27,7 +27,7 @@ static void fill(struct paint_image *im, uint8_t c) { memset(im->pixels, c, (siz
 
 int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, int sx, int sy, int skew_h, int skew_v, uint8_t background)
 {
-    if (!src || !dst || !src->pixels || sx < PAINT_STRETCH_MIN || sx > PAINT_STRETCH_MAX || sy < PAINT_STRETCH_MIN || sy > PAINT_STRETCH_MAX ||
+    if (!src || !dst || !src->pixels || !fits(src->w,src->h) || sx < PAINT_STRETCH_MIN || sx > PAINT_STRETCH_MAX || sy < PAINT_STRETCH_MIN || sy > PAINT_STRETCH_MAX ||
         skew_h < -PAINT_SKEW_MAX || skew_h > PAINT_SKEW_MAX || skew_v < -PAINT_SKEW_MAX || skew_v > PAINT_SKEW_MAX) return -EINVAL;
     long w = ((long)src->w * sx + 50) / 100, h = ((long)src->h * sy + 50) / 100;
     if (w < 1) w = 1;
