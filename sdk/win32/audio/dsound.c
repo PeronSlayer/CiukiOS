@@ -1,6 +1,7 @@
 /* Original DirectSound software device. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "audio.h"
+#include <ciuki/abi.h>
 #define API W32API
 #define DSERR_INVALIDPARAM ((int32_t)0x80070057)
 #define DSERR_INVALIDCALL ((int32_t)0x88780032)
@@ -39,6 +40,7 @@ struct listener {
 struct device {
   struct com com, listener;
   uint32_t refs, coop, speakers;
+  uintptr_t hwnd;
   struct wa_engine *engine;
   struct listener live, deferred;
   uint32_t dirty;
@@ -322,10 +324,10 @@ static int32_t API duplicate(struct com *c, struct com *original,
   return 0;
 }
 static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
-  (void)hwnd;
   if (level < 1 || level > 4)
     return DSERR_INVALIDPARAM;
   dev(c)->coop = level;
+  dev(c)->hwnd = (uintptr_t)hwnd;
   return 0;
 }
 static int32_t API ds_caps(struct com *c, uint32_t *p) {
@@ -492,7 +494,9 @@ static int32_t API play(struct com *c, uint32_t reserved, uint32_t priority,
   CiukiAudioLock();
   b->source.playing = 1;
   b->source.looping = !!(flags & 1);
+  uintptr_t hwnd=b->device->hwnd;
   CiukiAudioUnlock();
+  CiukiAudioNotify(CIUKI_SOUND_DSOUND,hwnd);
   return 0;
 }
 static int32_t API set_position(struct com *c, uint32_t n) {

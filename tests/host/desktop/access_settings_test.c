@@ -33,7 +33,7 @@ static void defaults_and_round_trip(void)
     /* Every field survives. */
     s.access.sticky = 0x1ff & ~ACC_SKF_TRISTATE; s.access.filter = 0x7f | ACC_FKF_NOREPEAT; s.access.filter_wait = 2000; s.access.filter_delay = 300;
     s.access.filter_repeat = 1400; s.access.filter_bounce = 700; s.access.toggle = 0x3f; s.access.mouse = 0xff; s.access.mouse_max = 360;
-    s.access.mouse_time = 5000; s.access.mouse_ctrl = 20; s.access.sentry = 3; s.access.sentry_effect = ACC_SS_TITLE;
+    s.access.mouse_time = 5000; s.access.mouse_ctrl = 20; s.access.sentry = 3; s.access.sentry_effect = ACC_SS_TITLE; s.access.sentry_dos = 3;
     s.access.contrast = 0x7f; strcpy(s.access.scheme, "High Contrast #2"); s.access.timeout = 3; s.access.timeout_ms = 1800000;
     s.access.show_sounds = 1; s.access.status = 0; s.access.pointer = ACC_POINTER_LARGE_INVERTED;
     s.access.mag_on = 1; s.access.mag_level = 9; s.access.mag_follow = 7; s.access.mag_invert = 1; s.access.mag_dock = ACC_DOCK_BOTTOM; s.access.mag_percent = 50;
@@ -53,7 +53,7 @@ static void rejected_values(void)
         "access_sticky=zz\n", "access_sticky=\n", "access_sticky=1ff,2\n", "access_sticky=123456789\n",
         "access_filter=7e,1000,1000,500\n", "access_filter=7e,1000,1000,500,20001\n", "access_filter=7e,-1,1000,500,0\n",
         "access_mouse=7e,9,3000,8\n", "access_mouse=7e,361,3000,8\n", "access_mouse=7e,80,999,8\n", "access_mouse=7e,80,3000,0\n",
-        "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
+        "access_sentry_dos=1\n", "access_sentry_dos=4\n", "access_sentry_dos=\n", "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
         "access_timeout=3,59\n", "access_timeout=3,3601\n", "access_general=2,1,0\n", "access_general=0,0,4\n",
         "access_magnifier=1,0,7,0,0,25\n", "access_magnifier=1,10,7,0,0,25\n", "access_magnifier=1,2,8,0,0,25\n",
         "access_magnifier=1,2,7,0,2,25\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",

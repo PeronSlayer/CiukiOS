@@ -8,6 +8,7 @@
 #pragma weak sched_audio_producer
 #pragma weak sched_audio_lead
 #pragma weak audio_midi_mix
+#pragma weak audio_midi_active
 struct audio_state audio;
 /* f4-05 DOS VM sources (audio/vm_source.c); weak so host harnesses that link
  * only the native mixer keep working. */
@@ -66,9 +67,12 @@ void audio_mix(struct audio_frame *out, unsigned frames)
         if (!s || !s->started) continue;
         if (s->midi) {
             if (audio_midi_mix) audio_midi_mix(s,sums,frames);
+            if (audio_sound_played && audio_midi_active && audio_midi_active(s))
+                audio_sound_played(s->sound_pid,s->sound_window,
+                    s->sound_kind ? s->sound_kind : CIUKI_SOUND_NATIVE,s->sound_flags);
             continue;
         }
-        bool starved = false;
+        bool starved = false, played = false;
         for (unsigned i = 0; i < frames; i++) {
             /* Downsampling can owe a second source-frame advance when a
              * short producer batch ran empty. Settle it before interpolation. */
@@ -79,6 +83,7 @@ void audio_mix(struct audio_frame *out, unsigned frames)
                 continue;
             }
             struct audio_frame a = *audio_frame_at(s, s->head);
+            played = true;
             int32_t l = a.left, r = a.right;
             if (s->phase) {
                 struct audio_frame b = s->queued > 1 ? *audio_frame_at(s, (s->head + 1) % AUDIO_RING) : a;
@@ -98,6 +103,9 @@ void audio_mix(struct audio_frame *out, unsigned frames)
             s->phase += s->rate;
             while (s->phase >= output_rate && s->queued) mixer_retire(s,output_rate);
         }
+        if (played && audio_sound_played)
+            audio_sound_played(s->sound_pid,s->sound_window,
+                s->sound_kind ? s->sound_kind : CIUKI_SOUND_NATIVE,s->sound_flags);
         if (starved) s->starvation++;
         audio_stream_lead(s); /* f1-101: the mixer reports the lead it really has */
         kwait_wake_io(&s->changed);

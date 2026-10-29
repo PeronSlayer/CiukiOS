@@ -65,6 +65,7 @@ int dosvm_fullscreen_enter(struct dosvm_key);
 int dosvm_fullscreen_leave(struct dosvm_key, bool background);
 bool dosvm_fullscreen_active(struct dosvm_key);
 void dosvm_fullscreen_poll(void);
+void dosvm_sound_played(struct dosvm_key) __attribute__((weak));
 void dosvm_fullscreen_checkpoint(struct dosvm *);
 void dosvm_fullscreen_stopping(struct dosvm *);
 void dosvm_fullscreen_switch(const struct task *);

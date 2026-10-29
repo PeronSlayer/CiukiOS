@@ -171,6 +171,10 @@ static int access_assign(struct access_settings *a, const char *key, const char 
         if (!hex_field(&v, 0x7u, &n[0]) || !comma(&v) || !dec_field(&v, 0, ACC_SS_MAX, &n[1]) || *v) return 0;
         a->sentry = n[0]; a->sentry_effect = n[1]; return 1;
     }
+    if (!strcmp(key, "access_sentry_dos")) {
+        if (!dec_field(&v, 0, 3, &n[0]) || n[0]==1 || *v) return 0;
+        a->sentry_dos=n[0]; return 1;
+    }
     if (!strcmp(key, "access_contrast")) {
         if (!hex_field(&v, 0x7fu, &n[0]) || !comma(&v) || !access_scheme_valid(v)) return 0;
         a->contrast = n[0]; snprintf(a->scheme, sizeof(a->scheme), "%s", v); return 1;
@@ -426,12 +430,12 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     used+=(size_t)n;
     const struct access_settings *a = &s->access;
     n = snprintf(out + used, size - used,
-        "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\n"
+        "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"
         "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\n",
         (unsigned)(a->sticky & 0x1ffu), (unsigned)(a->filter & 0x107fu), (unsigned)a->filter_wait, (unsigned)a->filter_delay,
         (unsigned)a->filter_repeat, (unsigned)a->filter_bounce, (unsigned)(a->toggle & 0x3fu), (unsigned)(a->mouse & 0xffu),
         (unsigned)a->mouse_max, (unsigned)a->mouse_time, (unsigned)a->mouse_ctrl, (unsigned)(a->sentry & 7u),
-        (unsigned)a->sentry_effect, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
+        (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
         (unsigned)!!a->status, (unsigned)a->pointer, (unsigned)!!a->mag_on, (unsigned)a->mag_level, (unsigned)a->mag_follow,
         (unsigned)!!a->mag_invert, (unsigned)a->mag_dock, (unsigned)a->mag_percent);
     if (n <= 0 || (size_t)n >= size - used) return 0;

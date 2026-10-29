@@ -2489,6 +2489,38 @@ static void row_access(unsigned m)
         turn(100000000ull); step("flash still on");
         turn(200000000ull); desk_access_tick(&d); step("flash over"); assert(!d.acc.flash_active);
     }
+    /* A background program's caption/window, never the foreground program.
+     * Stale HWNDs and full-screen DOS are not desktop-compositor targets. */
+    struct fake_app *background=app_open("ciuknote",240,150,30,120); step("source window");
+    int source=d.focus;
+    assert(source>=0);
+    struct desk_client *sc=&d.clients[source];
+    sc->v3_win32_hwnd=0x7711;
+    struct ciuki_sound_event se={.version=1,.size=sizeof(se),.pid=sc->pid,
+        .window=0x7711,.kind=CIUKI_SOUND_PLAYSOUND,.flags=CIUKI_SOUND_HWND};
+    (void)background;
+    for (unsigned effect=ACC_SS_TITLE;effect<=ACC_SS_DISPLAY;effect++) {
+        d.sh.cfg.access.sentry_effect=effect;
+        desk_focus(&d,a->slot);
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_active);
+        if (effect==ACC_SS_TITLE) assert(d.acc.flash.x==sc->frame.x && d.acc.flash.h==DESK_TITLE);
+        if (effect==ACC_SS_WINDOW) assert(!memcmp(&d.acc.flash,&sc->frame,sizeof(sc->frame)));
+        if (effect==ACC_SS_DISPLAY) assert(d.acc.flash.w==(int)d.width && d.acc.flash.h==(int)d.height);
+        assert(strstr(d.sh.notification.text,"is playing a sound."));
+        uint64_t until=d.acc.flash_until;
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_until==until);
+        step("program sound target"); turn(300000000ull); desk_access_tick(&d); step("program sound ended");
+    }
+    d.sh.cfg.access.sentry_effect=ACC_SS_TITLE;
+    /* A native stream with no explicit window resolves only within its PID. */
+    se.window=0; se.flags=0; se.kind=CIUKI_SOUND_NATIVE;
+    desk_access_program_sound(&d,&se); assert(d.acc.flash_active && d.acc.flash.x==sc->frame.x);
+    step("native process sound"); turn(300000000ull); desk_access_tick(&d); step("native sound ended");
+    se.flags=CIUKI_SOUND_HWND; se.kind=CIUKI_SOUND_PLAYSOUND;
+    se.window=0xdead; desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    se.window=0x7711; se.flags|=CIUKI_SOUND_FULLSCREEN;
+    desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    desk_focus(&d,source);
     d.sh.cfg.access.sentry&=~ACC_ON; d.sh.cfg.access.show_sounds=0; access_settings();
     /* High contrast by its hot key, and back. */
     key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast hot key");

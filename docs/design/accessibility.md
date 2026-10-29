@@ -39,6 +39,59 @@ What Windows 98 does, as the sources state it:
 
 ## CiukiOS design
 
+### fx-shell-gaps5 A: program sound notifications (2026-10-29)
+
+Research: the owner's Windows 98 Resource Kit, appendix H, `wrkapph_3.htm`,
+"Features for Replacing Sounds with Visual Cues" (lines 414–454 of the local
+extraction), distinguishes SoundSentry's undifferentiated visual cue from
+ShowSounds' request for application captions. Microsoft's
+[SOUNDSENTRY record](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-soundsentrya)
+documents title/window/display effects, full-screen text border/display effects,
+and display-only graphics effects. It explicitly limits Windows 95/98's automatic
+trigger to the internal speaker and describes the windowed target as the active
+window. The directive explicitly chooses the source window instead. Covering
+native PCM, PlaySound, MessageBeep,
+DirectSound starts and waveOut opens is the directive's deliberate extension.
+[Supporting ShowSounds](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/dnacc/supporting-showsounds-in-your-applications)
+requires application-specific captions: the shell can identify a sound source,
+but cannot transcribe arbitrary audio. The existing process-local SPI flag is
+preserved; global SPI persistence remains a separate gap.
+
+The successful transitions are checked against Microsoft's
+[PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)),
+[waveOutOpen](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutopen),
+[IDirectSoundBuffer::Play](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/mt708933(v=vs.85))
+and [MessageBeep](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep)
+contracts: format queries, stops, and failed calls do not announce a new sound;
+MessageBeep remains asynchronous. A successful waveOut open is an explicit
+directive trigger even before data is written.
+
+Implementation decision: a 16-record mixer notification queue, with process/window
+identity, a 32-entry recent-source coalescing cache and a 250 ms interval. Matching
+pending records merge kind bits and saturating counts; overflow replaces the
+oldest queued source. Draining the queue does not reset the coalescing interval. Native
+PCM is observed at the mixer; WinMM/DirectSound also report their successful
+API transitions. The kernel supplies the process identity. The desktop alone
+may relay an authenticated MessageBeep window and consume the queue. Unknown
+or closed windows never cause a different application's caption to flash.
+The shell paints the source title/window or display and offers an honest
+generic ShowSounds indication. Native streams without an explicit window hint
+resolve a window only within the writer PID; Win32 APIs capture the calling
+thread's active HWND (DirectSound retains its cooperative-level HWND). USER
+lookup happens before the audio lock, avoiding the reverse of USER-to-audio
+focus calls. Desktop-owned sounds keep their named captions.
+
+Full-screen DOS is handled by the physical VGA owner, never by the audio
+worker touching registers. A separate persisted None/Border/Display setting
+selects the effect; graphics uses Display for a requested border, since
+overscan is not generally visible there. Register operations preserve indexes,
+restore before capture/mode change/return, and do not modify guest video RAM.
+The [IBM VGA/XGA Technical Reference, VGA Function](https://bitsavers.org/pdf/ibm/pc/cards/IBM_VGA_XGA_Technical_Reference_Manual_May92.pdf)
+defines sequencer clocking-mode bit 5 (screen off, sync maintained) and
+attribute overscan register 0x11. The existing VGA transport uses the same
+sequencer blanking mechanism. Visibility of overscan and panel/VBE blanking
+still requires lead-owned hardware validation.
+
 ### Where it lives
 
 - **`apps/desktop/access.c`, `access.h`** — the engine: pure, integer, no I/O. One raw input event or one clock tick in;
@@ -126,8 +179,8 @@ SoundSentry and ShowSounds: the desktop's alert sounds (error, information, ques
 connect/disconnect, AutoPlay, Recycle Bin emptied, start-up, shut-down, ready) trigger a 250 ms inverted flash of the
 active title bar, the active window or the whole screen (a shell overlay painted last, cut from screen copies like the
 other overlays) and, with ShowSounds, a caption in the notification area. Window and menu feedback sounds are interface
-clicks, not alerts, and do not flash. Full-screen DOS programs own the display and the input; their sounds and keys are
-not seen by the desktop (gap).
+clicks, not alerts, and do not flash. Program sounds now use the mixer notification path described above. Full-screen DOS
+sounds use the VGA-owner effect; filtering its input remains a separate gap.
 
 Status indicator: tray slot after the power icon, shown while StickyKeys, FilterKeys or MouseKeys is on (and
 "Show status indicator on screen"): three key rectangles (filled latched, solid locked), a mouse with the selected
@@ -156,7 +209,7 @@ tracking (only while the Magnifier is on); Start > Programs > Accessories > Magn
 
 `access_sticky=<hex>`, `access_filter=<hex>,<wait>,<delay>,<repeat>,<bounce>`, `access_toggle=<hex>`,
 `access_mouse=<hex>,<max>,<time>,<ctrl>`, `access_sentry=<hex>,<effect>`, `access_contrast=<hex>,<scheme>`,
-`access_timeout=<hex>,<seconds>`, `access_general=<showsounds>,<status>,<pointer>`, `access_magnifier=...`.
+`access_sentry_dos=<0|2|3>` (None/Border/Display), `access_timeout=<hex>,<seconds>`, `access_general=<showsounds>,<status>,<pointer>`, `access_magnifier=...`.
 Invalid values are rejected line by line (counted by `cfg_parse`, the default stays), including the Win32 ranges
 (MouseKeys 10..360 and 1000..5000 ms, filter times <= 20 s, time-out 1 to 60 minutes).
 

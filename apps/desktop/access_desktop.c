@@ -109,6 +109,41 @@ void desk_access_sound_cue(struct desktop *d, unsigned event)
     if (s->show_sounds)
         desk_shell_notify(d, "Sound", sound_caption[event], DU_DLG_ICON_INFO, SH_NOTIFY_DETAILS);
 }
+/* Identity is resolved at delivery, never by borrowing another process's focus. */
+void desk_access_program_sound(struct desktop *d,const struct ciuki_sound_event *e)
+{
+    if (!live(d) || !e->kind || (e->flags&CIUKI_SOUND_FULLSCREEN)) return;
+    int target=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (!c->window || c->pid!=e->pid || c->closing || c->minimized) continue;
+        uint32_t id=(e->flags&CIUKI_SOUND_HWND) ? c->v3_win32_hwnd : c->window_id;
+        if (e->window && id!=e->window) continue;
+        if (target<0 || i==d->focus) target=i;
+    }
+    const struct access_settings *s=&d->sh.cfg.access;
+    if ((s->sentry&ACC_ON) && s->sentry_effect && s->sentry_effect<=ACC_SS_MAX &&
+        (target>=0 || s->sentry_effect==ACC_SS_DISPLAY)) {
+        struct desk_access *x=&d->acc;
+        struct desk_box box={0,0,(int32_t)d->width,(int32_t)d->height};
+        if (s->sentry_effect!=ACC_SS_DISPLAY) {
+            box=d->clients[target].frame;
+            if (s->sentry_effect==ACC_SS_TITLE) box.h=DESK_TITLE;
+        }
+        /* Continuous PCM does not extend a flash indefinitely. */
+        if (!x->flash_active || memcmp(&box,&x->flash,sizeof(box))) {
+            if (x->flash_active) desk_damage_add(&d->damage,x->flash,d->width,d->height);
+            x->flash=box; x->flash_active=1; x->flash_until=d->now_ns+FLASH_NS;
+            desk_damage_add(&d->damage,box,d->width,d->height);
+        }
+    }
+    if (s->show_sounds) {
+        char text[160];
+        if (target>=0) snprintf(text,sizeof(text),"%s is playing a sound.",d->clients[target].title);
+        else snprintf(text,sizeof(text),"A program is playing a sound.");
+        desk_shell_notify(d,"Sound",text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
+    }
+}
 /* The screen flash: every colour of the box inverted, painted last (shell overlay). */
 void desk_access_flash_draw(struct desktop *d, struct desk_box clip)
 {

@@ -8,7 +8,7 @@ class Audio(unittest.TestCase):
     def test_pcm_and_com(self):
         out=ROOT/'build/host/win32/audio';out.mkdir(parents=True,exist_ok=True)
         exe=out/'pcm'
-        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),str(ROOT/'tests/host/win32/audio/pcm_test.c'),str(ROOT/'sdk/win32/audio/mix.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-lm','-o',str(exe)],check=True)
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/win32/audio/pcm_test.c'),str(ROOT/'sdk/win32/audio/mix.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-lm','-o',str(exe)],check=True)
         p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS PCM exact',p.stdout)
@@ -42,7 +42,7 @@ class Audio(unittest.TestCase):
     def test_runtime_wave_and_timers(self):
         out=ROOT/'build/host/win32/audio';out.mkdir(parents=True,exist_ok=True)
         exe=out/'runtime'
-        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/win32/audio/runtime_test.c'),*[str(ROOT/'sdk/win32/audio'/s) for s in ['mix.c','wave.c','timers.c']],str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(exe)],check=True)
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/win32/audio/runtime_test.c'),*[str(ROOT/'sdk/win32/audio'/s) for s in ['mix.c','wave.c','timers.c','playsound.c']],str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(exe)],check=True)
         p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS native audio',p.stdout)

@@ -17,6 +17,19 @@
 #pragma weak sched_audio_producer_stats /* f1-101: task.c, absent in audio-only hosts */
 #pragma weak audio_midi_write
 #pragma weak audio_midi_active
+extern void net_input_changed(void) __attribute__((weak));
+#include "sound_events.h"
+static struct sound_events sounds;
+static unsigned sentry_effect;
+unsigned audio_sentry_effect(void) { return sentry_effect; }
+void audio_sound_played(uint32_t pid,uint32_t window,uint32_t kind,uint32_t flags)
+{
+    struct ciuki_sound_event e={.pid=pid,.window=window,.kind=kind,.flags=flags};
+    uint32_t irq=irq_save();
+    int wake=sound_event_push(&sounds,e,g_ticks);
+    irq_restore(irq);
+    if (wake && net_input_changed) net_input_changed();
+}
 static struct vfs *settings_vfs;
 static struct file_description *capture_reserved_owner;
 /* fx-26: poll readiness of /dev/mixer (Windows 98 mixer drivers notify a
@@ -24,7 +37,6 @@ static struct file_description *capture_reserved_owner;
  * control changes; here POLLIN tells the tray to read the master now). The
  * fingerprint covers the whole record, so every writer of audio.master is
  * seen; master_changed wakes poll() at once on the paths that change it. */
-extern void net_input_changed(void) __attribute__((weak));
 static uint32_t master_fingerprint(const struct ciuki_mixer_master *m)
 {
     const uint8_t *p = (const uint8_t *)m; uint32_t h = 2166136261u;
@@ -35,7 +47,10 @@ static void master_changed(void) { if (net_input_changed) net_input_changed(); }
 int audio_mixer_poll_events(struct file_description *d)
 {
     struct ciuki_mixer_master m = audio.master;
-    return !d->observed_valid || d->observed != master_fingerprint(&m) ? POLLIN : 0;
+    uint32_t irq=irq_save();
+    bool pending=sounds.count && security_device_desktop(proc_current());
+    irq_restore(irq);
+    return pending || !d->observed_valid || d->observed != master_fingerprint(&m) ? POLLIN : 0;
 }
 static void master_observed(struct file_description *d, const struct ciuki_mixer_master *m)
 { d->observed = master_fingerprint(m); d->observed_valid = true; }
@@ -948,6 +963,7 @@ int audio_write_user(struct file_description *d, uint32_t address, uint32_t byte
     if (!o) return -ENOMEM;
     /* f1-101: the writing thread is this stream's producer (writer role). */
     audio_stream_producer(s, g_current, SCHED_PRODUCER_WRITER);
+    s->sound_pid=o->process->pid;
     int err = ua_pin(o->process->memory, &o->pin, address, bytes, false);
     o->pinned = !err;
     unsigned done = 0; uint32_t generation = s->generation;
@@ -992,6 +1008,8 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_DRAIN: case AUDIO_RESET: case AUDIO_REFILL_READ: return sizeof(struct ciuki_audio_command);
     case AUDIO_GET_PRODUCER: return sizeof(struct ciuki_audio_producer);
     case AUDIO_SET_SOURCE: return sizeof(struct ciuki_audio_route);
+    case AUDIO_NOTIFY_SOUND: case MIXER_GET_SOUND: case MIXER_REPORT_SOUND: return sizeof(struct ciuki_sound_event);
+    case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
     case AUDIO_MIDI_WRITE: return sizeof(struct ciuki_midi_data);
     case MIXER_GET_LINE: case MIXER_SET_LINE: return sizeof(struct ciuki_mixer_line);
     case AUDIO_CAPTURE_CAPS: case AUDIO_CAPTURE_START: case AUDIO_CAPTURE_STOP:
@@ -1020,14 +1038,17 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     int err = copy_from_user(record, address, size);
     if (!err && record[0] != 1) err = -EOPNOTSUPP;
     if (!err && record[1] != size) err = -EINVAL;
-    bool observation = op == AUDIO_GET_STATUS || op == AUDIO_GET_PRODUCER; /* output-only records */
+    bool observation = op == AUDIO_GET_STATUS || op == AUDIO_GET_PRODUCER || op == MIXER_GET_SOUND; /* output-only records */
     unsigned reserved = size / 4 - (op >= MIXER_GET_MASTER || op == AUDIO_SET_SOURCE ? 1 : observation ? 0 : 2);
+    if (op==AUDIO_NOTIFY_SOUND || op==MIXER_REPORT_SOUND) reserved=size/4-1;
     for (unsigned i = reserved; !err && i < size / 4; i++) if (record[i]) err = -EINVAL;
     if (!err) { err = ua_pin(p->memory, &o->pin, address, size, true); o->pinned = !err; }
     struct audio_stream *s = d->audio;
     if (!err && (!security_process_live(p) || file_fd(p,fd)!=d)) err=-EACCES;
     if (!err && (op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE) &&
         !security_device_desktop(p) && !security_device_system(p)) err=-EACCES;
+    if (!err && (op==MIXER_GET_SOUND || op==MIXER_REPORT_SOUND || op==MIXER_SET_SENTRY) &&
+        !security_device_desktop(p)) err=-EACCES;
     if (!err && interrupted()) err = -EINTR;
     bool capture_op=(op>=AUDIO_CAPTURE_CAPS && op<=AUDIO_CAPTURE_STOP) ||
         op==AUDIO_CAPTURE_ACQUIRE || op==AUDIO_CAPTURE_RELEASE;
@@ -1035,7 +1056,30 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (!err && capture_op && (d->flags&O_ACCMODE)!=O_RDONLY) err=-EACCES;
     if (!err && s && !observation && (audio.error || !audio.ready)) err = -EIO;
     if (!err) switch (op) {
+    case MIXER_SET_SENTRY:
+        if (record[2]!=CIUKI_SENTRY_NONE && record[2]!=CIUKI_SENTRY_BORDER && record[2]!=CIUKI_SENTRY_DISPLAY) err=-EINVAL;
+        else sentry_effect=record[2];
+        break;
+    case MIXER_GET_SOUND: {
+        uint32_t irq=irq_save();
+        *(struct ciuki_sound_event *)record=sound_event_pop(&sounds);
+        irq_restore(irq); break;
+    }
+    case AUDIO_NOTIFY_SOUND: case MIXER_REPORT_SOUND: {
+        struct ciuki_sound_event *e=(void *)record;
+        if (!e->kind || (e->kind&~31u) || (e->flags&~CIUKI_SOUND_HWND) || e->count ||
+            (op==AUDIO_NOTIFY_SOUND && e->pid) || (op==MIXER_REPORT_SOUND && !e->pid)) { err=-EINVAL; break; }
+        if (op==AUDIO_NOTIFY_SOUND) {
+            e->pid=p->pid;
+            s->sound_pid=p->pid; s->sound_window=e->window;
+            s->sound_kind=e->kind; s->sound_flags=e->flags;
+        }
+        audio_sound_played(e->pid,e->window,e->kind,e->flags);
+        break;
+    }
+
     case AUDIO_MIDI_WRITE:
+        if (s) s->sound_pid=p->pid;
         if (!audio_midi_write) { err=-EOPNOTSUPP; break; }
         kmutex_lock(&audio_lock.service);
         err=audio_midi_write(s,(struct ciuki_midi_data *)record);

@@ -858,6 +858,8 @@ void desk_access_tick(struct desktop *);                   /* every service turn
 uint64_t desk_access_wake(const struct desktop *, uint64_t now_ns);   /* next deadline, 0 none */
 void desk_access_settings_changed(struct desktop *);       /* desktop.cfg was reloaded or edited */
 void desk_access_sound_cue(struct desktop *, unsigned event) __attribute__((weak));
+void desk_access_program_sound(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
+int desk_sound_report(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
 static inline void desk_sound(struct desktop *d, unsigned e)
 { if (d->sound_event) d->sound_event(d,e); if (desk_access_sound_cue) desk_access_sound_cue(d,e); }
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
