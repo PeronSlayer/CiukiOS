@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include "dosmode_settings.h"
 
@@ -194,7 +195,9 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
 static inline int dosbox_profile_load(struct dosbox_profile *p)
 {
-    char path[192]; struct dosbox_profile next;
+    /* A profile with its DOS mode settings is about 2.6 KiB: the working
+     * copy lives on the heap (the target's frame limit is 4 KiB). */
+    char path[192];
     if (dosbox_profile_path(p->key,path,sizeof(path))) return -1;
     FILE *f=fopen(path,"rb");
     if (!f) {
@@ -202,37 +205,38 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
         /* fx-dosmode used a companion even without a G17 program profile. */
         return dosbox_dosmode_load(&p->dosmode)<0 ? -1 : 0;
     }
-    memset(&next,0,sizeof(next));
-    size_t n=fread(&next,1,sizeof(next),f);
+    struct dosbox_profile *next=calloc(1,sizeof(*next));
+    if (!next) { fclose(f); errno=ENOMEM; return -1; }
+    size_t n=fread(next,1,sizeof(*next),f);
     int extra=fgetc(f), error=ferror(f), close_error=fclose(f);
-    if (extra!=EOF || error || close_error || !memchr(next.key,0,sizeof(next.key)) || strcmp(next.key,p->key)) {
-        errno=EINVAL; return -1;
+    if (extra!=EOF || error || close_error || !memchr(next->key,0,sizeof(next->key)) || strcmp(next->key,p->key)) {
+        free(next); errno=EINVAL; return -1;
     }
     /* fx-dosfull: a DFP1 record had no usage of its own: "Window" was its
      * default, so a program's Window becomes the new default; an explicit
      * full-screen choice (1, 2) is kept. The prompt keeps its window. */
-    if (n==DOSBOX_PROFILE_V2_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V1 && next.screen<=DOSBOX_SCREEN_EXCLUSIVE) {
-        next.magic=DOSBOX_PROFILE_MAGIC_V2;
-        if (next.screen==DOSBOX_SCREEN_WINDOW && memchr(next.key,0,sizeof(next.key)) && strcmp(next.key,"@PROMPT"))
-            next.screen=DOSBOX_SCREEN_GRAPHICS;
+    if (n==DOSBOX_PROFILE_V2_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V1 && next->screen<=DOSBOX_SCREEN_EXCLUSIVE) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V2;
+        if (next->screen==DOSBOX_SCREEN_WINDOW && memchr(next->key,0,sizeof(next->key)) && strcmp(next->key,"@PROMPT"))
+            next->screen=DOSBOX_SCREEN_GRAPHICS;
     }
     /* fx-pif: a DFP2 record gets the Windows 98 defaults of the new fields. */
-    if (n==DOSBOX_PROFILE_V2_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V2) {
-        next.magic=DOSBOX_PROFILE_MAGIC_V3; next.screen_saver=1; next.windows_keys=DOSBOX_WINDOWS_KEYS;
+    if (n==DOSBOX_PROFILE_V2_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V2) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V3; next->screen_saver=1; next->windows_keys=DOSBOX_WINDOWS_KEYS;
         n=DOSBOX_PROFILE_V3_BYTES;
     }
     /* One migration path: DFP1 -> DFP2 -> DFP3 -> DFP4. A DFP4 record
      * already owns its mode settings; a leftover DFM1 never overrides it. */
-    if (n==DOSBOX_PROFILE_V3_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V3) {
-        next.magic=DOSBOX_PROFILE_MAGIC;
-        dosbox_dosmode_default(&next.dosmode,next.key);
-        if (dosbox_dosmode_load(&next.dosmode)<0) return -1;
-        n=sizeof(next);
+    if (n==DOSBOX_PROFILE_V3_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V3) {
+        next->magic=DOSBOX_PROFILE_MAGIC;
+        dosbox_dosmode_default(&next->dosmode,next->key);
+        if (dosbox_dosmode_load(&next->dosmode)<0) { int e=errno; free(next); errno=e; return -1; }
+        n=sizeof(*next);
     }
-    if (n!=sizeof(next) || !dosbox_profile_valid(&next)) {
-        errno=EINVAL; return -1;
+    if (n!=sizeof(*next) || !dosbox_profile_valid(next)) {
+        free(next); errno=EINVAL; return -1;
     }
-    *p=next; return 1;
+    *p=*next; free(next); return 1;
 }
 static inline int dosbox_profile_save(const struct dosbox_profile *p)
 {
@@ -242,10 +246,11 @@ static inline int dosbox_profile_save(const struct dosbox_profile *p)
     /* Refuse hash collisions; a malformed profile for this name can be repaired. */
     FILE *old=fopen(path,"rb");
     if (old) {
-        struct dosbox_profile previous;
+        /* Every record version begins with the magic and the key. */
+        union { struct { uint32_t magic; char key[97]; } head; unsigned char bytes[DOSBOX_PROFILE_V2_BYTES]; } previous;
         size_t n=fread(&previous,1,sizeof(previous),old); int error=ferror(old); fclose(old);
         if (error) { errno=EIO; return -1; }
-        if (n>=DOSBOX_PROFILE_V2_BYTES && memchr(previous.key,0,sizeof(previous.key)) && strcmp(previous.key,p->key)) {
+        if (n>=DOSBOX_PROFILE_V2_BYTES && memchr(previous.head.key,0,sizeof(previous.head.key)) && strcmp(previous.head.key,p->key)) {
             errno=EEXIST; return -1;
         }
     } else if (errno!=ENOENT) return -1;

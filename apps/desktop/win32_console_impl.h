@@ -218,22 +218,27 @@ void desk_console_poll(struct desktop *d) {
       dc_paste_tick(v);
       continue;
     }
-    uint8_t output[sizeof(struct w32c_state) +
-                   W32C_MAX_WIDTH * 25 * sizeof(CHAR_INFO)];
+    /* About 16 KiB: on the heap, the target's frame limit is 4 KiB. */
+    enum { DC_SNAPSHOT_BYTES = sizeof(struct w32c_state) +
+                               W32C_MAX_WIDTH * 25 * sizeof(CHAR_INFO) };
+    uint8_t *output = malloc(DC_SNAPSHOT_BYTES);
+    if (!output)
+      return;
     struct w32r_reply r = {0};
     if (!dc_rpc(W32C_SNAPSHOT, ids[k], v->follow ? ~0u : v->top, v->revision,
-                NULL, 0, output, sizeof(output), &r) &&
+                NULL, 0, output, DC_SNAPSHOT_BYTES, &r) &&
         r.data_bytes) {
-      if (r.data_bytes < sizeof(struct w32c_state))
-        continue;
       struct w32c_state state;
-      memcpy(&state, output, sizeof(state));
-      if (state.info.dwSize.X < 80 ||
+      if (r.data_bytes >= sizeof(state))
+        memcpy(&state, output, sizeof(state));
+      if (r.data_bytes < sizeof(state) || state.info.dwSize.X < 80 ||
           state.info.dwSize.X > (int)W32C_MAX_WIDTH ||
           state.info.dwSize.Y < 25 ||
           r.data_bytes != sizeof(state) + (unsigned)state.info.dwSize.X * 25 *
-                                              sizeof(CHAR_INFO))
+                                              sizeof(CHAR_INFO)) {
+        free(output);
         continue;
+      }
       unsigned old_font = v->state.font;
       v->state = state;
       v->revision = state.revision;
@@ -246,6 +251,7 @@ void desk_console_poll(struct desktop *d) {
         dc_geometry(d, index);
       damage(d, desk_outer(&d->clients[index]));
     }
+    free(output);
     dc_paste_tick(v);
   }
 }
@@ -266,10 +272,16 @@ static void dc_copy(struct desk_console_view *v) {
     dc_notice(v, "Choose Mark, then select text.");
     return;
   }
-  char text[80 * 25 * 3 + 51];
   unsigned at = 0;
   int x0 = v->x0 < v->x1 ? v->x0 : v->x1, x1 = v->x0 > v->x1 ? v->x0 : v->x1;
   int y0 = v->y0 < v->y1 ? v->y0 : v->y1, y1 = v->y0 > v->y1 ? v->y0 : v->y1;
+  /* Up to three UTF-8 bytes per cell and CR LF per row, on the heap. */
+  char *text = malloc((size_t)(x1 - x0 + 1) * 3 * (size_t)(y1 - y0 + 1) +
+                      2 * (size_t)(y1 - y0) + 1);
+  if (!text) {
+    dc_notice(v, "Copy failed.");
+    return;
+  }
   for (int y = y0; y <= y1; y++) {
     for (int x = x0; x <= x1; x++) {
       unsigned ch = v->cells[y * (unsigned)v->state.info.dwSize.X + x +
@@ -286,6 +298,7 @@ static void dc_copy(struct desk_console_view *v) {
   text[at] = 0;
   int error =
       !du_system_clipboard_text_set || du_system_clipboard_text_set(text, at);
+  free(text);
   dc_notice(v, error ? "Copy failed." : "Text copied.");
   if (!error)
     v->mark = v->selecting = v->selected = 0;

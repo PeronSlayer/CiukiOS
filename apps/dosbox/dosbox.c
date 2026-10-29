@@ -519,7 +519,7 @@ int main(int argc, char **argv)
          * when its program returns or EXIT ends the prompt; nothing of the
          * window's usage is remembered. Restart in MS-DOS mode (no command)
          * uses the current configuration and C:\DOSSTART.BAT. */
-        struct dosbox_dosmode_plan plan;
+        static struct dosbox_dosmode_plan plan;   /* once per process, beyond main's 4 KiB frame */
         int restart=!typed_length;
         if (dosbox_dosmode_map(restart ? NULL : &window.profile.dosmode,restart,&plan)) { fprintf(stderr,"dosbox: invalid MS-DOS mode settings\n"); return 2; }
         window.profile.screen=DOSBOX_SCREEN_EXCLUSIVE; window.profile.close_on_exit=1;

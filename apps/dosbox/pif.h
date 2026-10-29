@@ -97,70 +97,75 @@ static inline int dosbox_pif_import(const uint8_t *d, size_t n, struct dosbox_pr
         if (!strcmp((const char *)d+at,"WINDOWS VMM 4.0") && size>=DOSBOX_PIF_VMM) vmm=d+start;
         at=dosbox_pif_u16(d+at+16);
     }
-    struct dosbox_profile q=*p;
+    struct dosbox_profile *q=malloc(sizeof(*q));   /* about 2.6 KiB, beyond the 4 KiB frame */
+    if (!q) { errno=ENOMEM; return -1; }
+    *q=*p;
     char program[64], params[65], dir[65];
     dosbox_pif_text(d+0x24,63,program,sizeof(program));
     dosbox_pif_text(r386 ? r386+0x28 : d+0xA5,64,params,sizeof(params));
     dosbox_pif_text(d+0x65,64,dir,sizeof(dir));
     /* The program: its own PIF names it (by path or file name). */
-    if (program[0] && !strcasecmp(dosbox_pif_base(program),dosbox_pif_base(q.key))) {
-        char command[sizeof(q.command)];
-        int len=snprintf(command,sizeof(command),"%s%s%s",q.key,params[0] ? " " : "",params);
+    if (program[0] && !strcasecmp(dosbox_pif_base(program),dosbox_pif_base(q->key))) {
+        char command[sizeof(q->command)];
+        int len=snprintf(command,sizeof(command),"%s%s%s",q->key,params[0] ? " " : "",params);
         char lines[DOSBOX_LINES_MAX][DOSBOX_COMMAND_MAX+4];
-        if (len>0 && (size_t)len<sizeof(command) && dosbox_command_lines(command,lines)>0) memcpy(q.command,command,sizeof(command));
+        if (len>0 && (size_t)len<sizeof(command) && dosbox_command_lines(command,lines)>0) memcpy(q->command,command,sizeof(command));
     }
-    struct dosbox_profile t=q;
+    char kept[sizeof(q->directory)];   /* a field that would make the profile invalid stays as it was */
+    memcpy(kept,q->directory,sizeof(kept));
     for (char *s=dir;*s;s++) if (*s>='a' && *s<='z') *s=(char)(*s-32);
-    snprintf(t.directory,sizeof(t.directory),"%s",dir);
-    if (dosbox_profile_valid(&t)) q=t;
-    q.close_on_exit=(d[0x63]&0x10u)!=0;
+    snprintf(q->directory,sizeof(q->directory),"%s",dir);
+    if (!dosbox_profile_valid(q)) memcpy(q->directory,kept,sizeof(kept));
+    q->close_on_exit=(d[0x63]&0x10u)!=0;
     uint32_t flags=r386 ? dosbox_pif_u32(r386+0x10) : 0;
     if (r386) {
-        q.background=(flags&DOSBOX_PIF_BACKGROUND)!=0;
-        q.fast_paste=(flags&DOSBOX_PIF_FAST_PASTE)!=0;
-        q.windows_keys=DOSBOX_WINDOWS_KEYS&~(flags&DOSBOX_WINDOWS_KEYS);
-        q.memory=(flags&(DOSBOX_PIF_EMS_LOCKED|DOSBOX_PIF_XMS_LOCKED)) ? 1 : 0;
-        q.run=flags&DOSBOX_PIF_MINIMIZED ? DOSBOX_RUN_MINIMIZED : flags&DOSBOX_PIF_MAXIMIZED ? DOSBOX_RUN_MAXIMIZED : DOSBOX_RUN_NORMAL;
+        q->background=(flags&DOSBOX_PIF_BACKGROUND)!=0;
+        q->fast_paste=(flags&DOSBOX_PIF_FAST_PASTE)!=0;
+        q->windows_keys=DOSBOX_WINDOWS_KEYS&~(flags&DOSBOX_WINDOWS_KEYS);
+        q->memory=(flags&(DOSBOX_PIF_EMS_LOCKED|DOSBOX_PIF_XMS_LOCKED)) ? 1 : 0;
+        q->run=flags&DOSBOX_PIF_MINIMIZED ? DOSBOX_RUN_MINIMIZED : flags&DOSBOX_PIF_MAXIMIZED ? DOSBOX_RUN_MAXIMIZED : DOSBOX_RUN_NORMAL;
         unsigned conventional=dosbox_pif_u16(r386);
-        q.conventional=conventional>=640u ? 0 : conventional<160u ? 160u : conventional/40u*40u;
-        q.ems=dosbox_pif_limit(dosbox_pif_u16(r386+8),dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),1);
-        q.xms=dosbox_pif_limit(dosbox_pif_u16(r386+12),dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),1);
+        q->conventional=conventional>=640u ? 0 : conventional<160u ? 160u : conventional/40u*40u;
+        q->ems=dosbox_pif_limit(dosbox_pif_u16(r386+8),dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),1);
+        q->xms=dosbox_pif_limit(dosbox_pif_u16(r386+12),dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),1);
         if ((flags&DOSBOX_PIF_HOTKEY) && dosbox_pif_u16(r386+0x1C)) {
             /* Scan code, modifiers (Shift 3, Ctrl 4, Alt 8), E0 flag (Microsoft KB Q37617). */
             unsigned scan=dosbox_pif_u16(r386+0x18)&0xFFu, mods=dosbox_pif_u16(r386+0x1A), ext=dosbox_pif_u16(r386+0x1E)&1u;
             unsigned code=scan|(ext ? 0x100u : 0u), vk=dosbox_hotkey_vk(code);
             uint32_t hotkey=vk|(((mods&3u) ? DOSBOX_HOTKEY_SHIFT : 0u)|((mods&4u) ? DOSBOX_HOTKEY_CONTROL : 0u)|
                 ((mods&8u) ? DOSBOX_HOTKEY_ALT : 0u)|(ext ? DOSBOX_HOTKEY_EXT : 0u))<<8;
-            if (vk && dosbox_hotkey_valid(hotkey)) q.hotkey=hotkey;
+            if (vk && dosbox_hotkey_valid(hotkey)) q->hotkey=hotkey;
         }
     }
     int full=(flags&DOSBOX_PIF_FULLSCREEN)!=0;
     if (vmm) {
         unsigned program_flags=dosbox_pif_u16(vmm+0xAA), keys=dosbox_pif_u16(vmm+0xC4), mouse=dosbox_pif_u16(vmm+0xD6);
         char batch[81];
-        q.background=(program_flags&0x2u)!=0;
-        q.warn=!(program_flags&0x10u);
-        q.screen_saver=!(program_flags&0x20u);
-        q.idle=dosbox_pif_u16(vmm+0xB6)>100u ? 100u : dosbox_pif_u16(vmm+0xB6);
+        q->background=(program_flags&0x2u)!=0;
+        q->warn=!(program_flags&0x10u);
+        q->screen_saver=!(program_flags&0x20u);
+        q->idle=dosbox_pif_u16(vmm+0xB6)>100u ? 100u : dosbox_pif_u16(vmm+0xB6);
         full=full || (dosbox_pif_u16(vmm+0xB8)&0x100u);
-        q.fast_paste=keys&1u;
-        q.windows_keys=DOSBOX_WINDOWS_KEYS&~(keys&DOSBOX_WINDOWS_KEYS);
-        q.quickedit=!(mouse&1u);
-        q.mouse_exclusive=(mouse&2u)!=0;
-        q.font=(dosbox_pif_u16(vmm+0xDE)&0x800u) ? DOSBOX_FONT_TRUETYPE : DOSBOX_FONT_RASTER;
+        q->fast_paste=keys&1u;
+        q->windows_keys=DOSBOX_WINDOWS_KEYS&~(keys&DOSBOX_WINDOWS_KEYS);
+        q->quickedit=!(mouse&1u);
+        q->mouse_exclusive=(mouse&2u)!=0;
+        q->font=(dosbox_pif_u16(vmm+0xDE)&0x800u) ? DOSBOX_FONT_TRUETYPE : DOSBOX_FONT_RASTER;
         unsigned dpmi=dosbox_pif_u16(vmm+0x1A8);
-        q.dpmi=dpmi ? dosbox_pif_limit(dpmi,dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),0) : 0;
+        q->dpmi=dpmi ? dosbox_pif_limit(dpmi,dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),0) : 0;
         dosbox_pif_text(vmm+0x156,80,batch,sizeof(batch));
-        t=q; for (char *s=batch;*s;s++) if (*s>='a' && *s<='z') *s=(char)(*s-32);
-        snprintf(t.batch,sizeof(t.batch),"%s",batch);
-        if (dosbox_profile_valid(&t)) q=t;
+        char kept_batch[sizeof(q->batch)];
+        memcpy(kept_batch,q->batch,sizeof(kept_batch));
+        for (char *s=batch;*s;s++) if (*s>='a' && *s<='z') *s=(char)(*s-32);
+        snprintf(q->batch,sizeof(q->batch),"%s",batch);
+        if (!dosbox_profile_valid(q)) memcpy(q->batch,kept_batch,sizeof(kept_batch));
     }
     /* "Window" is the usage every automatically created PIF carries, not a
      * user's choice: it keeps CiukiOS's default (full screen at the first
      * graphics mode, owner decision 2026-10-27); "Full-screen" is kept. */
-    q.screen=full ? DOSBOX_SCREEN_FULL : strcmp(q.key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
-    if (!dosbox_profile_valid(&q)) { errno=EINVAL; return -1; }
-    *p=q; return 0;
+    q->screen=full ? DOSBOX_SCREEN_FULL : strcmp(q->key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
+    if (!dosbox_profile_valid(q)) { free(q); errno=EINVAL; return -1; }
+    *p=*q; free(q); return 0;
 }
 /* The PIF of profile p, DOSBOX_PIF_BYTES long. title: the window title. */
 static inline int dosbox_pif_export(const struct dosbox_profile *p, const char *title, uint8_t out[DOSBOX_PIF_BYTES])
@@ -321,11 +326,13 @@ static inline int dosbox_pif_adopt(struct dosbox_profile *p, char *name, size_t 
     if (n<0 || (size_t)n>=sizeof(path)) { errno=ENAMETOOLONG; return -1; }
     uint8_t *data=malloc(DOSBOX_PIF_MAX); if (!data) { errno=ENOMEM; return -1; }
     int bytes=dosbox_pif_read(path,data,DOSBOX_PIF_MAX);
-    struct dosbox_profile q=*p;
-    int e=bytes<0 ? -1 : dosbox_pif_import(data,(size_t)bytes,&q);
+    struct dosbox_profile *q=malloc(sizeof(*q));   /* about 2.6 KiB */
+    if (!q) { free(data); errno=ENOMEM; return -1; }
+    *q=*p;
+    int e=bytes<0 ? -1 : dosbox_pif_import(data,(size_t)bytes,q);
     free(data);
-    if (e || dosbox_profile_save(&q)) return -1;
-    *p=q; snprintf(name,name_size,"%s",pif);
+    if (e || dosbox_profile_save(q)) { int saved=errno; free(q); errno=saved; return -1; }
+    *p=*q; free(q); snprintf(name,name_size,"%s",pif);
     return 1;
 }
 /* Write the program's PIF beside it. 0 (name: the PIF's name), or -1 errno. */

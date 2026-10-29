@@ -280,11 +280,13 @@ static inline void db_advanced_ok(struct dosbox_window *w)
         db_notice(w,text); return;
     }
     if (!dosbox_dosmode_valid(m)) { db_notice(w,"These MS-DOS mode settings are not valid."); return; }
-    struct dosbox_dosmode_plan plan; char lines[96];
-    if (dosbox_dosmode_map(m,0,&plan)) { db_notice(w,"These MS-DOS mode settings are not valid."); return; }
-    dosbox_dosmode_report(&plan,lines,sizeof(lines));
+    struct dosbox_dosmode_plan *plan=malloc(sizeof(*plan)); char lines[96];   /* beyond the 4 KiB frame */
+    if (!plan) { db_notice(w,"Not enough memory to check these settings."); return; }
+    if (dosbox_dosmode_map(m,0,plan)) { free(plan); db_notice(w,"These MS-DOS mode settings are not valid."); return; }
+    dosbox_dosmode_report(plan,lines,sizeof(lines));
+    unsigned unsupported=plan->unsupported; free(plan);
     w->draft.dosmode=*m; w->advanced=0;
-    if (m->enabled && m->custom && plan.unsupported) snprintf(text,sizeof(text),"Not supported in CiukiOS MS-DOS mode: %s.",lines);
+    if (m->enabled && m->custom && unsupported) snprintf(text,sizeof(text),"Not supported in CiukiOS MS-DOS mode: %s.",lines);
     else snprintf(text,sizeof(text),"MS-DOS mode settings are saved with OK or Apply.");
     db_notice(w,text);
 }
