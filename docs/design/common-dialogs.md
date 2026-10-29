@@ -608,3 +608,74 @@ hidden Network, and create Yes/No/Cancel/Escape with extension, existence,
 multiple-selection and Read Only checks. Save As overwrite tests still apply.
 The 28 common-dialog and eight media/Places frames are pinned; this change adds
 seven frames and re-pins Look in plus the disabled Up button at Desktop.
+
+## fx-comdlg2 research and implementation contract (2026-10-29)
+
+Primary sources checked before implementation:
+[Microsoft OPENFILENAME](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamea)
+specifies space-separated short names for old-style multiple selection,
+`nFileOffset` at the first name, an unused `nFileExtension`, extended list
+selection, and `FNERR_BUFFERTOOSMALL` with the required size in the first
+WORD. [GetShortPathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew)
+provides filesystem aliases; the dialog must not invent them.
+The pinned Wine 10.0 sources (`dlls/comdlg32/filedlg31.c`, `filedlg.c`,
+`tests/filedlg.c`; [upstream tree](https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0/dlls/comdlg32))
+were inspected locally, together with the
+[upstream Explorer implementation](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/comdlg32/filedlg.c).
+Wine already writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32\LastVisitedMRU`
+as executable-NUL-folder-NUL binary records and a `MRUList` string, but
+loads it only for Win2000+. CiukiOS reports Win98, explaining the missing
+round trip. This directive explicitly extends the MRU lookup to that profile;
+it is a compatibility decision, not a claim that Microsoft documents this
+lookup order for Win98. Explicit initial folders and paths retain precedence.
+The extension history uses `ComDlg32\OpenSaveMRU\<extension>` and `\*`,
+full paths in `REG_SZ` letter slots and `MRUList`, with bounded eviction;
+no Vista PIDL records or separate process-local database. The local Resource
+Kit `wrkapph_3.htm` was checked; it supplies no MRU registry wire format.
+
+Implementation is a numbered LGPL Wine patch in the existing upper recipe.
+Old-style Open uses an extended-selection version of the standard template;
+custom templates retain their documented responsibility for that list style.
+Multiple results use the filesystem's short aliases and checked A/W lengths.
+Single-file results retain the existing full-path format. MRU updates happen
+only after successful acceptance, never after Cancel or a hook veto.
+Host execution of the authored and upstream file-dialog PEs remains assigned
+to the lead because the directive records sandbox SIGSYS; this worktree runs
+host loader/USER checks and compilation without claiming guest qualification.
+
+### fx-comdlg2 delivered code and host evidence
+
+Recorded 2026-10-29 15:08 CET. Patch 0017 implements the contract above.
+The authored fixture now has eighteen cases: the original ten plus A/W
+old-style multiple selection, quoted long names, actual list selection,
+A/W undersized buffers and MRU teach/recall. Recall resets CWD and omits
+the initial directory; it checks the returned path, recent-name combo and
+both registry formats. The upstream gate requires zero failures and exit
+zero with `WINETEST_PLATFORM=wine`, retaining Wine's own todos.
+
+- Kernel-loader host suite: **16 passed**, including the 137-image corpus.
+- USER32 host suite: **4 passed, 1 failed**. The rectangular-icon parser's
+  LeakSanitizer scan is blocked by sandbox ptrace restrictions; leak detection
+  remains enabled there. Production USER, GL lease, layout and PE/export
+  checks pass. No sanitizer options were changed.
+- The authored fixture compiles/links with the repository PE32 flags and
+  `-Wall -Wextra -Werror`; execution is pending the lead.
+- Two clean single-job upper builds: **all 22 PE records identical**.
+  New comdlg32 SHA-256:
+  `176fcef6ffd2e78b8027176a1152fa456c4e7b115b6a4fefdfa2f300698cd769`.
+  Its image grows from `0xed000` to `0xf4000`; the extra translated multiple
+  template and code move subsequent DLL bases by `0x10000` through the
+  existing recipe. The builtin reserve is unchanged.
+- The import audit reports **zero unresolved eager imports** for reused
+  DLLs. Standard record/cache/check operations and the two record/import
+  consistency checks pass; generated dependency tables are refreshed.
+  The recorder clears previous H0/H1/conformance evidence and qualifications:
+  the new PE hashes/base placements require fresh load qualification.
+- The upstream test builds with its previous SHA-256:
+  `353bc45045a9b6f8b591f61c47e91285ff6ca8de3bc239de83f5602625709207`;
+  its only generated runtime stub remains `kernel32.dll!GetProcessId`.
+
+No file-dialog PE was executed here: the directive assigns execution to the
+lead because of sandbox SIGSYS. **CD-8 stays partial**, pending the eighteen
+cases, zero-failure upstream unit, fresh load evidence and guest qualification.
+Exact commands and handoff: `build/codex/fx-comdlg2-report.md`.

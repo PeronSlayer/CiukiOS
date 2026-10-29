@@ -11,7 +11,7 @@ with a default extension and old-style boxes; it answers every box with
 posted messages and checks the returned OPENFILENAME. The upstream Wine
 comdlg32 `filedlg` unit runs on the same host when its conformance program
 exists (scripts/win32/wine_upper.py conformance-build, or the folder named
-by CIUKI_COMDLG32_TESTS); its counts are recorded, not asserted to pass.
+by CIUKI_COMDLG32_TESTS); it must pass beyond Wine's own todos.
 This is host evidence on the production DLLs, not a guest run.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
@@ -35,10 +35,13 @@ IMPORTS = {name: 'user32' for name in (
     'SetTimer', 'KillTimer', 'PostMessageW', 'SendMessageW', 'SendMessageA', 'GetDlgItem', 'SetDlgItemTextW',
     'GetDlgItemTextA', 'GetParent', 'GetWindow', 'EnumWindows', 'GetWindowThreadProcessId', 'GetClassNameA',
     'IsWindowVisible')}
+IMPORTS.update({name: 'advapi32' for name in ('RegOpenKeyExA', 'RegQueryValueExA', 'RegCloseKey')})
 IMPORTS.update({name: 'comdlg32' for name in (
     'GetOpenFileNameW', 'GetSaveFileNameW', 'GetOpenFileNameA', 'GetSaveFileNameA', 'CommDlgExtendedError')})
 CASES = ('resource-write', 'open-explorer', 'open-explorer-ansi', 'open-explorer-hook', 'open-explorer-template',
-         'open-multiselect', 'save-overwrite', 'save-defext', 'open-oldstyle-hook', 'save-oldstyle-ansi')
+         'open-multiselect', 'save-overwrite', 'save-defext', 'open-oldstyle-hook', 'save-oldstyle-ansi',
+         'open-old-multi-w', 'open-old-multi-a', 'open-old-multi-long', 'open-old-multi-list',
+         'open-old-multi-small-w', 'open-old-multi-small-a', 'mru-teach', 'mru-recall')
 LINE = re.compile(r'^FILEDLG case=(\S+) result=(PASS|FAIL)(.*)$', re.M)
 SUMMARY = re.compile(r'^\S+:filedlg: (\d+) tests executed \((\d+) marked as todo, (\d+) as flaky, '
                      r'(\d+) failures?\), (\d+) skipped\.', re.M)
@@ -76,6 +79,10 @@ def services(test, root):
     documents.mkdir(parents=True)
     (documents / 'letter.txt').write_bytes(b'Dear Ciuki,\r\n')
     (documents / 'notes.txt').write_bytes(b'Classic computing, one woof at a time.\r\n')
+    (documents / 'long letter.txt').write_bytes(b'Long file name.\r\n')
+    recent = Path(root) / 'C/TEST/MRU'
+    recent.mkdir()
+    (recent / 'recent.txt').write_bytes(b'Remember this folder.\r\n')
     return service
 
 
@@ -130,13 +137,15 @@ class FileDialogProgramTests(unittest.TestCase):
         # A file dialog only names files: the documents are unchanged and
         # Save As created nothing.
         documents = root / 'C/TEST/DOCS'
-        self.assertEqual(sorted(p.name for p in documents.iterdir()), ['letter.txt', 'notes.txt'])
+        self.assertEqual(sorted(p.name for p in documents.iterdir()), ['letter.txt', 'long letter.txt', 'notes.txt'])
         self.assertEqual((documents / 'letter.txt').read_bytes(), b'Dear Ciuki,\r\n')
+        self.assertEqual((documents / 'long letter.txt').read_bytes(), b'Long file name.\r\n')
+        self.assertEqual((root / 'C/TEST/MRU/recent.txt').read_bytes(), b'Remember this folder.\r\n')
 
     def test_upstream_wine_filedlg_unit(self):
         """Wine 10.0 dlls/comdlg32/tests/filedlg.c on the production DLLs.
-        Recorded (build/host/win32/filedlg/conformance.json), not a gate:
-        the unit must run to its summary line without an exception."""
+        Gate: no failures beyond upstream Wine's own todo_wine checks;
+        the unit must reach its summary without an exception."""
         folder = Path(os.environ.get('CIUKI_COMDLG32_TESTS', wu.CACHE / 'tests-pe'))
         programs = folder / 'programs.json'
         if not programs.is_file() or 'comdlg32' not in json.loads(programs.read_text()):
@@ -164,6 +173,8 @@ class FileDialogProgramTests(unittest.TestCase):
                   'skipped': skipped, 'todo': todo, 'flaky': flaky, 'failed_lines': failed}
         wu.dump(OUT / 'conformance.json', record)
         print('comdlg32:filedlg %d executed, %d failures, %d skipped; exit %s' % (executed, failures, skipped, code))
+        self.assertEqual(failures, 0, output[-8000:])
+        self.assertEqual(code, 0, output[-8000:])
 
 
 if __name__ == '__main__':

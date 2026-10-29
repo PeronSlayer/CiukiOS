@@ -57,6 +57,7 @@ typedef struct {
 
 #define OFN_OVERWRITEPROMPT 0x2u
 #define OFN_HIDEREADONLY 0x4u
+#define OFN_NOCHANGEDIR 0x8u
 #define OFN_ENABLEHOOK 0x20u
 #define OFN_ENABLETEMPLATE 0x40u
 #define OFN_ALLOWMULTISELECT 0x200u
@@ -77,6 +78,12 @@ typedef struct {
 #define IDCANCEL 2
 #define IDYES 6
 #define EDT1 0x480
+#define LST1 0x460
+#define LB_SETSEL 0x185
+#define LB_FINDSTRINGEXACT 0x1a2
+#define LBN_SELCHANGE 1
+#define FNERR_BUFFERTOOSMALL 0x3003u
+#define CBEM_GETITEMW 0x40du
 #define CMB13 0x47c
 #define GW_OWNER 4
 #define EXTRA_CONTROL 1234
@@ -106,6 +113,10 @@ typedef struct exception_record {
 typedef struct { EXCEPTION_RECORD *record; void *context; } EXCEPTION_POINTERS;
 typedef LONG(WINAPI *TOP_FILTER)(EXCEPTION_POINTERS *);
 TOP_FILTER WINAPI SetUnhandledExceptionFilter(TOP_FILTER);
+/* ADVAPI32: verify that the dialog history is in the user hive. */
+LONG WINAPI RegOpenKeyExA(HANDLE, const char *, DWORD, DWORD, HANDLE *);
+LONG WINAPI RegQueryValueExA(HANDLE, const char *, DWORD *, DWORD *, void *, DWORD *);
+LONG WINAPI RegCloseKey(HANDLE);
 /* USER32 */
 UINT_PTR WINAPI SetTimer(HWND, UINT_PTR, UINT, TIMERPROC);
 BOOL WINAPI KillTimer(HWND, UINT_PTR);
@@ -210,6 +221,9 @@ struct dialog_case {
     const char *title;         /* lpstrFileTitle, or 0 */
     int prompts;               /* overwrite prompts answered */
     int custom;                /* OFN_ENABLETEMPLATE: the FILEDLGEXTRA child */
+    int list_select;           /* select two actual list items instead of typing */
+    DWORD max_file;            /* nonzero: expect FNERR_BUFFERTOOSMALL */
+    int mru;                   /* no initial dir; recall supplies a bare name */
 };
 /* OPENFILENAME: with several files selected nFileExtension "is not used". */
 #define NOT_USED 0xffffu
@@ -218,34 +232,59 @@ struct dialog_case {
 static const struct dialog_case cases[] = {
     /* Explorer-style Open without a hook (Windows 98 Notepad-like). */
     {"open-explorer", 0, 0, 0, OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY, S(TEXT_FILTER), 1, "txt",
-     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, "letter.txt", 0, 0},
+     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, "letter.txt", 0, 0, 0, 0, 0},
     /* The same through the ANSI entry, as most 1998 programs call it. */
     {"open-explorer-ansi", 0, 1, 0, OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY, S(TEXT_FILTER), 1, "txt",
-     "notes.txt", 0, S("C:\\TEST\\DOCS\\notes.txt"), 13, 19, "notes.txt", 0, 0},
+     "notes.txt", 0, S("C:\\TEST\\DOCS\\notes.txt"), 13, 19, "notes.txt", 0, 0, 0, 0, 0},
     /* Explorer-style with a hook procedure: the hook gets WM_INITDIALOG
      * with the OPENFILENAME, CDN_INITDONE, CDN_FOLDERCHANGE and CDN_FILEOK,
      * and the hook itself fills File name and presses Open. */
     {"open-explorer-hook", 0, 0, 1, OFN_EXPLORER | OFN_ENABLEHOOK | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
-     S(TEXT_FILTER), 1, 0, "notes.txt", 0, S("C:\\TEST\\DOCS\\notes.txt"), 13, 19, 0, 0, 0},
+     S(TEXT_FILTER), 1, 0, "notes.txt", 0, S("C:\\TEST\\DOCS\\notes.txt"), 13, 19, 0, 0, 0, 0, 0, 0},
     /* A hook with the application's own child template (a preview area). */
     {"open-explorer-template", 0, 1, 1,
      OFN_EXPLORER | OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY, S(TEXT_FILTER), 1, 0,
-     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 0, 1},
+     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 0, 1, 0, 0, 0},
     /* Multiple selection: the folder, then each name, NUL separated. */
     {"open-multiselect", 0, 0, 0, OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
      S(TEXT_FILTER), 1, 0, "\"letter.txt\" \"notes.txt\"", 0, S("C:\\TEST\\DOCS\0letter.txt\0notes.txt\0"),
-     13, NOT_USED, 0, 0, 0},
+     13, NOT_USED, 0, 0, 0, 0, 0, 0},
     /* Save As over an existing file: the replace prompt is answered Yes. */
     {"save-overwrite", 1, 0, 0, OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
-     S(TEXT_FILTER), 1, "txt", "letter.txt", IDYES, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 1, 0},
+     S(TEXT_FILTER), 1, "txt", "letter.txt", IDYES, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 1, 0, 0, 0, 0},
     /* Save As with a type filter and a default extension: none typed. */
     {"save-defext", 1, 0, 0, OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
-     S(TEXT_FILTER), 1, "txt", "report", 0, S("C:\\TEST\\DOCS\\report.txt"), 13, 20, "report.txt", 0, 0},
+     S(TEXT_FILTER), 1, "txt", "report", 0, S("C:\\TEST\\DOCS\\report.txt"), 13, 20, "report.txt", 0, 0, 0, 0, 0},
     /* Old-style (Windows 3.1 look) boxes: a hook without OFN_EXPLORER. */
     {"open-oldstyle-hook", 0, 0, 0, OFN_ENABLEHOOK | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY, S(TEXT_FILTER), 1, 0,
-     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 0, 0},
+     "letter.txt", 0, S("C:\\TEST\\DOCS\\letter.txt"), 13, 20, 0, 0, 0, 0, 0, 0},
     {"save-oldstyle-ansi", 1, 1, 0, OFN_ENABLEHOOK | OFN_HIDEREADONLY, S(TEXT_FILTER), 1, "txt", "draft.txt", 0,
-     S("C:\\TEST\\DOCS\\draft.txt"), 13, 19, 0, 0, 0},
+     S("C:\\TEST\\DOCS\\draft.txt"), 13, 19, 0, 0, 0, 0, 0, 0},
+    {"open-old-multi-w", 0, 0, 0, OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "letter.txt notes.txt", 0,
+     S("C:\\TEST\\DOCS letter.txt notes.txt"), 13, NOT_USED, 0, 0, 0, 0, 0, 0},
+    {"open-old-multi-a", 0, 1, 0, OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "letter.txt notes.txt", 0,
+     S("C:\\TEST\\DOCS letter.txt notes.txt"), 13, NOT_USED, 0, 0, 0, 0, 0, 0},
+    {"open-old-multi-long", 0, 0, 0, OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "\"long letter.txt\" \"notes.txt\"", 0,
+     S("C:\\TEST\\DOCS LONGLE~1.TXT notes.txt"), 13, NOT_USED, 0, 0, 0, 0, 0, 0},
+    {"open-old-multi-list", 0, 1, 0, OFN_ALLOWMULTISELECT | OFN_ENABLEHOOK | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "", 0,
+     S("C:\\TEST\\DOCS LONGLE~1.TXT notes.txt"), 13, NOT_USED, .list_select = 1},
+    {"open-old-multi-small-w", 0, 0, 0, OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "letter.txt notes.txt", 0,
+     S("C:\\TEST\\DOCS letter.txt notes.txt"), 13, NOT_USED, .max_file = 16},
+    {"open-old-multi-small-a", 0, 1, 0, OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, 0, "letter.txt notes.txt", 0,
+     S("C:\\TEST\\DOCS letter.txt notes.txt"), 13, NOT_USED, .max_file = 16},
+    {"mru-teach", 0, 1, 0, OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, "txt", "C:\\TEST\\MRU\\recent.txt", 0,
+     S("C:\\TEST\\MRU\\recent.txt"), 12, 19, .mru = 1},
+    {"mru-recall", 0, 0, 0, OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+     S(TEXT_FILTER), 1, "txt", "recent.txt", 0,
+     S("C:\\TEST\\MRU\\recent.txt"), 12, 19, .mru = 2},
+
 };
 
 /* The running case's automation state (one box at a time, one thread). */
@@ -254,6 +293,7 @@ static HWND box, answered;
 static int typed, prompts, ticks, gave_up, hook_init, hook_initdone, hook_folder, hook_fileok, hook_custom,
     hook_extra;
 static WCHAR hook_path[260], hook_folder_path[260];
+static int history_visible;
 static char prompt_text[96]; /* the last prompt's message, for the result line */
 
 struct search {
@@ -280,12 +320,36 @@ static void type_name(HWND dlg) {
         n++;
     widen(text, running->typed, n);
     text[n] = 0;
+    if (running->mru == 2) {
+        struct {
+            UINT mask;
+            int item;
+            WCHAR *text;
+            int text_max, image, selected_image, overlay, indent;
+            LPARAM param;
+        } entry = {1, 0, text, 128, 0, 0, 0, 0, 0};
+        history_visible = SendMessageW(GetDlgItem(dlg, CMB13), CBEM_GETITEMW, 0, (LPARAM)&entry) &&
+                          wsame(text, "C:\\TEST\\MRU\\recent.txt", 23);
+        widen(text, running->typed, n);
+        text[n] = 0;
+    }
     /* File name is edt1 in the classic and hooked boxes, the cmb13
      * combo box in the Explorer box without a hook. The user clicks into
      * it first, so the focus is in File name when the box closes. */
     int field = GetDlgItem(dlg, EDT1) ? EDT1 : CMB13;
     SendMessageW(dlg, WM_NEXTDLGCTL, (WPARAM)GetDlgItem(dlg, field), 1);
-    if (!SetDlgItemTextW(dlg, field, text))
+    if (running->list_select) {
+        static const WCHAR long_name[] = {'l','o','n','g',' ','l','e','t','t','e','r','.','t','x','t',0};
+        static const WCHAR notes[] = {'n','o','t','e','s','.','t','x','t',0};
+        HWND list = GetDlgItem(dlg, LST1);
+        LRESULT a = SendMessageW(list, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)long_name);
+        LRESULT b = SendMessageW(list, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)notes);
+        if (a < 0 || b < 0) return;
+        SendMessageW(list, LB_SETSEL, 0, -1);
+        SendMessageW(list, LB_SETSEL, 1, a);
+        SendMessageW(list, LB_SETSEL, 1, b);
+        SendMessageW(dlg, WM_COMMAND, LST1 | (LBN_SELCHANGE << 16), (LPARAM)list);
+    } else if (!SetDlgItemTextW(dlg, field, text))
         return;
     typed = 1;
     PostMessageW(dlg, WM_COMMAND, IDOK, (LPARAM)GetDlgItem(dlg, IDOK));
@@ -371,6 +435,44 @@ static UINT_PTR WINAPI hook(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
 }
 
+static int recent_registry(void) {
+    const char *keys[] = {
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU\\txt",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU\\*",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedMRU"
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        HANDLE key = 0;
+        char order[32], slot[2] = {0}, value[1024];
+        DWORD size = sizeof(order), type = 0;
+        if (RegOpenKeyExA((HANDLE)0x80000001u, keys[i], 0, 1, &key)) return 0;
+        LONG error = RegQueryValueExA(key, "MRUList", 0, &type, order, &size);
+        if (error || type != 1 || size < 2 || size > sizeof(order) || order[0] < 'a' || order[0] > 'y') {
+            RegCloseKey(key);
+            return 0;
+        }
+        slot[0] = order[0];
+        size = sizeof(value);
+        error = RegQueryValueExA(key, slot, 0, &type, value, &size);
+        RegCloseKey(key);
+        if (error) return 0;
+        if (i < 2) {
+            static const char expected[] = "C:\\TEST\\MRU\\recent.txt";
+            if (type != 1 || size != sizeof(expected)) return 0;
+            for (unsigned j = 0; j < size; j++) if (value[j] != expected[j]) return 0;
+        } else {
+            WCHAR *w = (WCHAR *)value;
+            unsigned n = 0;
+            if (type != 3 || size % 2) return 0;
+            while (n < size / 2 && w[n]) n++;
+            if (n != 11 || !wsame(w, "filedlg.exe", 12)) return 0;
+            n++;
+            if (size / 2 - n != 12 || !wsame(w + n, "C:\\TEST\\MRU", 12)) return 0;
+        }
+    }
+    return 1;
+}
+
 static int run(const struct dialog_case *c) {
     static WCHAR file_w[512], title_w[64], filter_w[128], defext_w[8];
     static char file_a[512], title_a[64];
@@ -382,10 +484,11 @@ static int run(const struct dialog_case *c) {
     memset(title_a, 0, sizeof(title_a));
     running = c;
     box = answered = 0;
-    typed = prompts = ticks = gave_up = 0;
+    typed = prompts = ticks = gave_up = history_visible = 0;
     hook_init = hook_initdone = hook_folder = hook_fileok = hook_custom = hook_extra = 0;
     hook_path[0] = hook_folder_path[0] = 0;
     prompt_text[0] = 0;
+    SetCurrentDirectoryA("C:\\TEST"); /* MRU must work independently of CWD. */
     o.lStructSize = sizeof(o);
     o.nFilterIndex = c->filter_index;
     o.Flags = c->flags;
@@ -421,6 +524,11 @@ static int run(const struct dialog_case *c) {
             o.lpstrDefExt = defext_w;
         }
     }
+    if (c->max_file) o.nMaxFile = c->max_file;
+    if (c->mru) {
+        o.lpstrInitialDir = 0;
+        if (c->mru == 2) widen(file_w, "recent.txt", 11);
+    }
     UINT_PTR timer = SetTimer(0, 0, 20, tick);
     BOOL ok = c->ansi ? (c->save ? GetSaveFileNameA(&o) : GetOpenFileNameA(&o))
                       : (c->save ? GetSaveFileNameW(&o) : GetOpenFileNameW(&o));
@@ -431,6 +539,16 @@ static int run(const struct dialog_case *c) {
     unsigned got = 0;
     if (!timer)
         reason = "timer";
+    else if (c->max_file) {
+        if (ok || error != FNERR_BUFFERTOOSMALL || *(WORD *)o.lpstrFile != c->expect_bytes)
+            reason = "small-buffer-result";
+        else {
+            const uint8_t *data = o.lpstrFile;
+            unsigned cap = c->ansi ? c->max_file : c->max_file * 2;
+            unsigned end = c->ansi ? sizeof(file_a) : sizeof(file_w);
+            for (unsigned i = cap; i < end; i++) if (data[i]) reason = "small-buffer-overrun";
+        }
+    }
     else if (!ok)
         reason = gave_up ? "box-not-answered" : "returned-false";
     else if (error)
@@ -446,11 +564,11 @@ static int run(const struct dialog_case *c) {
                 if (file_a[i] != c->expect[i])
                     reason = "path";
     } else {
-        got = (c->flags & OFN_ALLOWMULTISELECT) ? wlen_list(file_w) : wlen(file_w) + 1;
+        got = ((c->flags & (OFN_ALLOWMULTISELECT | OFN_EXPLORER)) == (OFN_ALLOWMULTISELECT | OFN_EXPLORER)) ? wlen_list(file_w) : wlen(file_w) + 1;
         if (got != c->expect_bytes || !wsame(file_w, c->expect, got))
             reason = got != c->expect_bytes ? "path-length" : "path";
     }
-    if (!reason && (o.nFileOffset != c->offset || (c->extension != NOT_USED && o.nFileExtension != c->extension)))
+    if (!reason && !c->max_file && (o.nFileOffset != c->offset || (c->extension != NOT_USED && o.nFileExtension != c->extension)))
         reason = "offsets";
     if (!reason && c->title) {
         unsigned n = 0;
@@ -482,6 +600,8 @@ static int run(const struct dialog_case *c) {
             reason = "hook-template";
     } else if (!reason && (c->flags & OFN_ENABLEHOOK) && (hook_init != 1 || !hook_custom))
         reason = "hook-initdialog";
+    if (!reason && c->mru && !recent_registry()) reason = "registry-history";
+    if (!reason && c->mru == 2 && !history_visible) reason = "recent-name-combo";
     put("FILEDLG case=");
     put(c->name);
     put(reason ? " result=FAIL" : " result=PASS");
@@ -501,7 +621,7 @@ static int run(const struct dialog_case *c) {
     if (c->ansi)
         put(file_a);
     else
-        put_w(file_w, (c->flags & OFN_ALLOWMULTISELECT) ? wlen_list(file_w) : wlen(file_w));
+        put_w(file_w, ((c->flags & (OFN_ALLOWMULTISELECT | OFN_EXPLORER)) == (OFN_ALLOWMULTISELECT | OFN_EXPLORER)) ? wlen_list(file_w) : wlen(file_w));
     if (reason) {
         put(" reason=");
         put(reason);
