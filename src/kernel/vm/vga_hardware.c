@@ -152,7 +152,11 @@ unsigned vga_hardware_verify(const cvga_state *v, const struct vga_hardware_bus 
     static const uint8_t sr_mask[]={3,0x3D,15,0x3F,14};
     static const uint8_t gr_mask[]={15,15,15,31,3,0x7B,15,15,255};
     unsigned bad=0;
-    if (((hw_rd(b,0x3CC)^v->misc)&0xEF) || (hw_rd(b,0x3C3)&1)!=(v->enable&1)) bad|=1;
+    /* 3C3h (Video Subsystem Enable) is written by load but never verified: its
+     * readback is adapter-defined (add-in cards decode 46E8h instead; QEMU's
+     * VGA has no 3C3h handler and reads 00h, hw/display/vga.c vga_ioport_read).
+     * self-test dos.fullscreen_13h 2026-10-29: registers=1 on QEMU std VGA. */
+    if ((hw_rd(b,0x3CC)^v->misc)&0xEF) bad|=1;
     for (unsigned i=0;i<5;i++) {
         hw_wr(b,0x3C4,i);
         if ((hw_rd(b,0x3C5)^v->seq[i])&sr_mask[i]) bad|=2;

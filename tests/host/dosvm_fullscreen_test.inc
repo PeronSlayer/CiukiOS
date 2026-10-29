@@ -9,6 +9,9 @@ static void card_write(void *arg,unsigned a,uint8_t b) { card_access();cvga_writ
 static uint8_t card_in(void *arg,uint16_t p) { return cvga_read_port(arg,p,0); }
 static void card_out(void *arg,uint16_t p,uint8_t b) { cvga_write_port(arg,p,b); }
 static struct vga_hardware_bus card_bus={&fs_card,card_in,card_out,card_read,card_write};
+/* QEMU's std VGA has no 3C3h handler and reads 00h (hw/display/vga.c). */
+static uint8_t qemu_in(void *arg,uint16_t p) { return p==0x3C3 ? 0 : cvga_read_port(arg,p,0); }
+static struct vga_hardware_bus qemu_bus={&fs_card,qemu_in,card_out,card_read,card_write};
 static struct dosvm *fs_waiting_vm;
 static uint64_t fs_park_tick;
 static void delayed_fullscreen_park(void) {
@@ -58,6 +61,10 @@ static void test_fullscreen_transport(void)
         fs_card.gc[6]^=1;
         CHECK(vga_hardware_verify(&fs_saved,&card_bus)==4);
         fs_card.gc[6]^=1;
+        CHECK(!vga_hardware_verify(&fs_saved,&qemu_bus));   /* 3C3h readback is adapter-defined */
+        fs_card.misc^=0x01;
+        CHECK(vga_hardware_verify(&fs_saved,&qemu_bus)==1);
+        fs_card.misc^=0x01;
         CHECK(!memcmp(fs_saved.plane,fs_card.plane,sizeof(fs_card.plane)));
         CHECK(!memcmp(fs_saved.seq,fs_card.seq,sizeof(fs_card.seq)));
         CHECK(!memcmp(fs_saved.gc,fs_card.gc,sizeof(fs_card.gc)));
