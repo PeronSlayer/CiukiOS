@@ -46,6 +46,7 @@ class Audio(unittest.TestCase):
         p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS native audio',p.stdout)
+        print(p.stdout, end='')
 
     def test_pe_exports_imports_and_i686(self):
         import json,re

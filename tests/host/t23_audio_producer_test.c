@@ -68,6 +68,9 @@ void model_lead(const void *source, bool behind);
 #undef sched_audio_lead
 #include "../../src/kernel/audio/stream.c"
 #include "../../apps/music/player.h"
+#define WA_QUANTUM AUDIO_QUANTUM
+#include "../../sdk/win32/audio/worker_wait.h"
+#undef WA_QUANTUM
 /* The literal control replaces the lead report, nothing else. */
 void model_lead(const void *source, bool behind) { if (!literal) sched_audio_lead(source,behind); }
 static bool literal_behind;
@@ -497,6 +500,105 @@ static void unit_checks(void)
     sched_audio_producer_stats(pcm,&st); CHECK(!st.producers && !st.flags);
     puts("F1-101 producer unit checks: lead hysteresis 1536/1792, late registration, roles, draining, device class, donation cap 15, budget withholding and return, record, reset PASS");
 }
+/* fx-w32audio: the same T23 scheduler/device workload with a Win32 worker
+ * and a continuously runnable game thread. CPU costs are assumptions, not
+ * Quake III measurements: 2 us/rendered frame, 90 us fixed/pass, and
+ * 15/30/45 us/guard pair. The original empty timer scan takes 17 pairs
+ * including the mixer; the new one takes one pair. Charge the new event
+ * reset an additional entire pair. Also retain a deliberately pessimistic
+ * control with NO reduction in pass cost, to expose the bounded producer
+ * budget's limit. Stream/mixer/boost/device attribution remain production. */
+static bool win32_waits, win32_same_cost;
+static unsigned win32_guard_us, win32_wakes;
+static uint64_t win32_observed;
+static uint32_t win32_delay;
+static void win32_resume(struct actor *a)
+{
+    win32_wakes++;
+    unsigned lead=pcm->queued;
+    a->step=lead<512 && (!win32_waits || lead<=256) ? 512-lead : 0;
+    if (!win32_waits && a->step>256) a->step=256;
+    win32_observed=g_ticks;
+    win32_delay=wa_refill_wait(lead+a->step,48000);
+    unsigned pairs=win32_waits && !win32_same_cost ? 2 : 17;
+    a->remaining=90+pairs*win32_guard_us+a->step*2u;
+}
+static void win32_done(struct actor *a)
+{
+    if (a->step) {
+        audio_stream_producer(pcm,&decoder,SCHED_PRODUCER_WRITER);
+        CHECK(audio_stream_enqueue(pcm,zero_pcm,a->step*4u)==(int)(a->step*4u));
+    }
+    /* Production worker_pass subtracts processing/preemption time from its
+     * observed lead deadline; sleeping the full period after rendering is
+     * precisely the unsafe control this change must avoid. */
+    uint64_t elapsed=g_ticks-win32_observed;
+    unsigned delay=elapsed>=win32_delay ? 1 : win32_delay-(unsigned)elapsed;
+    sleep_then(a,win32_waits ? delay : 1,win32_resume);
+}
+static void game_resume(struct actor *a) { a->remaining=1000; }
+static void game_done(struct actor *a) { game_resume(a); }
+struct win32_result { unsigned gaps,wakes; double worker_pct,game_pct; };
+static struct win32_result win32_scenario(bool waits_)
+{
+    win32_waits=waits_; win32_wakes=0;
+    reset(); normal.state=hog.state=ui.state=T_BLOCKED; idle.all_next=0;
+    waiters=0; held=0; owned_queues=0; propagating=false; dependents=0; actor_count=0;
+    if (pcm) audio_stream_close(pcm);
+    memset(&audio,0,sizeof(audio)); audio.ready=true; audio.caps.output_rate=AUDIO_RATE;
+    pcm=0; CHECK(!audio_stream_open(&pcm));
+    mixed_periods=start_ms=0; started=false; literal=false;
+    refill_last=refill_gap_max=0; memset(boost_ms,0,sizeof(boost_ms));
+    CHECK(audio_stream_enqueue(pcm,zero_pcm,512*4)==512*4);
+    actor_add(&refill,"audio-refill",P_DEVICE,17,refill_resume,refill_done);
+    actor_add(&work,"device-work",P_DEVICE,9,work_resume,work_done);
+    actor_add(&net,"net-input",P_DEVICE,22,net_resume,net_done);
+    actor_add(&compositor,"desktop",P_INTERACTIVE,28,comp_resume,comp_done);
+    actor_add(&pump,"quake3",P_NORMAL,68,game_resume,game_done);
+    actor_add(&decoder,"quake3",waits_ ? P_NORMAL : P_INTERACTIVE,70,win32_resume,win32_done);
+    /* w32 priority_apply: normal class +2, versus TIME_CRITICAL -> cap 15. */
+    task_set_base(&decoder,waits_ ? P_NORMAL : P_INTERACTIVE,
+                  waits_ ? CIUKI_SCHED_NORMAL+2 : SCHED_BOOST_CAP);
+    task_set_audio_class(&refill); task_set_share_group(&compositor,true);
+    task_focus(&pump);
+    for (unsigned i=0;i<actor_count;i++) task_start(actors[i].t);
+    schedule(); run_until(SETTLE_MS);
+    unsigned base=(unsigned)pcm->starvation, wake_base=win32_wakes;
+    uint64_t worker_base=actors[5].cpu, game_base=actors[4].cpu;
+    run_until(RUN_MS);
+    double total=(RUN_MS-SETTLE_MS)*1000.0;
+    struct win32_result r={(unsigned)pcm->starvation-base,win32_wakes-wake_base,
+        100*(actors[5].cpu-worker_base)/total,100*(actors[4].cpu-game_base)/total};
+    CHECK(!audio_used);
+    for (unsigned i=0;i<overrun_used;i++) CHECK(overrun_events[i].id!=refill.id);
+    CHECK(boost_window_max()<=PRODUCER_BUDGET_MS*1000u+BOOST_SLACK_US);
+    return r;
+}
+static void win32_replay(void)
+{
+    use_trace=false; comp_us=2000; /* 10% compositor beside the 18% device load */
+    static const unsigned costs[]={15,30,45};
+    for (unsigned i=0;i<sizeof(costs)/sizeof(*costs);i++) {
+        win32_guard_us=costs[i]; win32_same_cost=false;
+        struct win32_result off=win32_scenario(false), on=win32_scenario(true);
+        printf("FX-W32AUDIO T23 assumed guard_pair_us=%u fixed_us=90 mix_us_per_frame=2: "
+               "poll worker=%.2f%% game=%.2f%% wakes=%u gaps=%u; "
+               "wait worker=%.2f%% game=%.2f%% wakes=%u gaps=%u\n",
+               costs[i],off.worker_pct,off.game_pct,off.wakes,off.gaps,
+               on.worker_pct,on.game_pct,on.wakes,on.gaps);
+        CHECK(on.worker_pct<off.worker_pct && on.game_pct>off.game_pct);
+        CHECK(on.wakes<off.wakes && on.gaps<=off.gaps && !on.gaps);
+        if (costs[i]==30) {
+            win32_same_cost=true;
+            struct win32_result stress=win32_scenario(true);
+            printf("FX-W32AUDIO sensitivity, pass cost held at 600us despite removed locks: "
+                   "worker=%.2f%% game=%.2f%% wakes=%u gaps=%u (boost-budget limit)\n",
+                   stress.worker_pct,stress.game_pct,stress.wakes,stress.gaps);
+            CHECK(stress.worker_pct<off.worker_pct && stress.game_pct>off.game_pct);
+            win32_same_cost=false;
+        }
+    }
+}
 int main(void)
 {
     g_tsc_per_ms=1000;
@@ -504,5 +606,7 @@ int main(void)
     trial_replay();
     interactive_load();
     budget_bound();
+    win32_replay();
+    audio_stream_close(pcm); pcm=0;
     return 0;
 }
