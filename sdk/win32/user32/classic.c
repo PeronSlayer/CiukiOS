@@ -1033,7 +1033,13 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   *handled = 1;
   switch (m) {
+  case WM_KEYUP:
+    if (wp == VK_APPS) return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    *handled = 0;
+    return 0;
   case WM_KEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
     if (wp == VK_F1 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0) {
       if (GetKeyState(VK_SHIFT) < 0)
         SendMessageA(h, WM_SYSCOMMAND, SC_CONTEXTHELP, 0);
@@ -1076,6 +1082,9 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return 0;
   }
   case WM_SYSKEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_MENU) >= 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSKEYUP:
   case WM_SYSCHAR:
     return u32_menu_key(h, m, wp, lp);

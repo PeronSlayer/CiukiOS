@@ -20,6 +20,8 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #undef W32_HOST_MODEL
 #endif
 _Static_assert(GGI_MARK_NONEXISTING_GLYPHS == 1u, "fx-fonts-fallback GGI flag");
+#include <ciuki/present_abi.h>
+_Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 #include <ciuki/bootstat.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_transport.h>

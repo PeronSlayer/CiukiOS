@@ -180,9 +180,10 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_DISPLAY: {
         const struct ciuki_w32_display_args *a=record;
-        if (a->result || a->error || a->action<1 || a->action>5) return -EINVAL;
+        if (a->result || a->error || a->action<1 || a->action>W32_DISPLAY_CAPTURE) return -EINVAL;
         if (a->action==W32_DISPLAY_GRANT) return a->token || a->generation || a->address || a->first || a->count ? -EINVAL : 0;
         if (a->mode || a->scale || !zero_bytes(&a->surface,sizeof(a->surface))) return -EINVAL;
+        if (a->action==W32_DISPLAY_CAPTURE) return a->first || (!a->address && a->count) ? -EINVAL : 0;
         if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return -EINVAL;
         return a->action==W32_DISPLAY_REVOKE && a->address ? -EINVAL : 0;
     }

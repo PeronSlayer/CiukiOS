@@ -425,6 +425,8 @@ struct du_ui {
     uint64_t menu_opened; unsigned menu_animation_step;
     struct du_menu *menus; unsigned menu_count;
     int menu, menu_item, menu_keyboard, menu_armed, menu_track;
+    struct du_menu_item text_menu[6];
+    struct du_widget *text_menu_owner;
     const struct du_menu_item *popup; unsigned popup_count; int popup_x, popup_y, popup_owner;
     struct du_dialog dialog;
     struct du_timer timers[DU_TIMERS];

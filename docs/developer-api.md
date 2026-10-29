@@ -8463,8 +8463,14 @@ Delegated-present transport. SPDX-License-Identifier: MIT
 #define W32_DISPLAY_FRAME 3u
 #define W32_DISPLAY_PALETTE 4u
 #define W32_DISPLAY_GAMMA 5u
+#define W32_DISPLAY_CAPTURE 6u
 ```
 
+CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
+the visible XRGB8888 layout in surface; otherwise count is destination byte
+capacity at address. Copies one completed visible frame, including borders.
+EAGAIN means a frame is in flight or the first frame has not completed.
+No mode switch, render-loop hook or retained screenshot buffer.
 GRANT/REVOKE: desktop only; pid is the connected Win32 client. GRANT
 supplies listed mode and source layout; scale=0 chooses largest <=3.
 FRAME/PALETTE/GAMMA: holder only, with exact token and framebuffer generation.
@@ -10098,6 +10104,8 @@ struct du_ui {
     uint64_t menu_opened; unsigned menu_animation_step;
     struct du_menu *menus; unsigned menu_count;
     int menu, menu_item, menu_keyboard, menu_armed, menu_track;
+    struct du_menu_item text_menu[6];
+    struct du_widget *text_menu_owner;
     const struct du_menu_item *popup; unsigned popup_count; int popup_x, popup_y, popup_owner;
     struct du_dialog dialog;
     struct du_timer timers[DU_TIMERS];
