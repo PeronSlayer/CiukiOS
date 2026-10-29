@@ -9,8 +9,12 @@
 #define DC32(dc) U32_PTR(dc)
 #define LOWORD_SB(x) ((UINT)(x) & 0xffffu)
 enum { BUTTON, EDIT, STATIC, LISTBOX, SCROLLBAR, COMBOBOX, COMBOLIST };
-static const char *const class_names[] = {"BUTTON",  "EDIT",      "STATIC",
-                                          "LISTBOX", "SCROLLBAR", "COMBOBOX",
+/* fx-filedlg: the system class names as Windows registers them (Microsoft
+ * Learn, About Window Classes, System Classes), which GetClassName returns;
+ * lookups stay case-insensitive. Programs compare them as written there
+ * (Wine's comdlg32 filedlg test: strcmp with "Edit"). */
+static const char *const class_names[] = {"Button",  "Edit",      "Static",
+                                          "ListBox", "ScrollBar", "ComboBox",
                                           "ComboLBox"};
 struct item {
   char *text;
