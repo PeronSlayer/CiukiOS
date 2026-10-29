@@ -828,6 +828,41 @@ static void frames(const char *folder)
 #ifdef DESKTOP_GUEST_FIXTURE
 #include "v3_guest_test.inc"
 #endif
+static struct ciuki_message ping_backlog[17];
+static unsigned ping_at, ping_count;
+static int ping_receive(int fd,struct ciuki_message *m,uint32_t flags)
+{
+    assert(fd==10 && flags==DONTWAIT);
+    if(ping_at<ping_count){*m=ping_backlog[ping_at++];return 1;}
+    errno=EAGAIN;return -1;
+}
+static void ping_receive_budget(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0);
+    desk_heartbeat(&d,1000000000ull);flush();
+    assert(d.clients[a].ping_pending && !d.clients[a].ping_queued);
+    for(unsigned n=0;n<16;n++){
+        desk_v3_message(&ping_backlog[n],DESK_PING,4,0,1,1);
+        ping_backlog[n].sender_pid=42;
+    }
+    desk_v3_message(&ping_backlog[16],DESK_PONG,4,0,1,1);
+    ping_backlog[16].sender_pid=42;
+    desk_put32(ping_backlog[16].data+16,d.clients[a].serial);
+    ping_at=0;ping_count=17;d.now_ns=6000000000ull;
+    desk_receive_turn(&d,root,ping_receive);
+    desk_heartbeat(&d,6000000000ull);
+    assert(ping_at==16 && !d.clients[a].unresponsive && !d.clients[b].unresponsive);
+    desk_receive_turn(&d,root,ping_receive);
+    desk_heartbeat(&d,6000000000ull);
+    assert(ping_at==17 && !d.clients[a].ping_pending && !d.clients[a].unresponsive);
+    assert(d.clients[b].unresponsive); /* its own serial was never answered */
+    desk_v3_message(&ping_backlog[0],DESK_PONG,4,0,2,1);
+    ping_backlog[0].sender_pid=42;
+    desk_put32(ping_backlog[0].data+16,d.clients[b].serial);
+    ping_at=0;ping_count=1;desk_receive_turn(&d,root,ping_receive);
+    assert(!d.clients[b].unresponsive);
+    cleanup();puts("PASS v3 PONG backlog: shared transport EAGAIN, per-window serial and recovery");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -839,6 +874,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
+    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

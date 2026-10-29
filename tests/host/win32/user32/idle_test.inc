@@ -1,9 +1,21 @@
 /* Production USER + kernel queues, with deterministic scheduler event times. */
 static UINT idle_marks, idle_advance, idle_services, idle_noise, idle_probe_wait;
+static BOOL idle_ping_armed;
 static int32_t idle_backend_call(void *record, DWORD bytes) {
   struct ciuki_w32_header *header=record;
   if(header->operation==W32_WAIT) {
     struct ciuki_w32_wait_args *a=record;
+    if(idle_ping_armed && a->timeout && (a->reserved&W32_WAIT_SERVICES)) {
+      idle_ping_armed=0;ui_kernel_pause(10);
+      for(UINT i=0;i<2;i++) {
+        struct u32_window *w=u32_window(windows[i]);
+        CHECK(w && w->wire && in_tail-in_head<256);
+        struct ciuki_message *m=&incoming[in_tail++%256];
+        desk_v3_message(m,DESK_PING,4,0,w->wire,w->generation);
+        desk_put32(m->data+16,0xacc100+i);
+      }
+      a->result=W32_WAIT_SERVICE;return 0;
+    }
     if(idle_probe_wait){idle_probe_wait=0;CHECK(a->timeout==0);}
     if(idle_noise && (a->reserved&(W32_WAIT_SERVICES|W32_WAIT_SESSION))) {
       CHECK(++idle_services<32); /* turn a regression spin into a bounded failure */
@@ -22,6 +34,32 @@ static int32_t idle_backend_call(void *record, DWORD bytes) {
      ((struct ciuki_w32_wait_args *)record)->result==W32_WAIT_SERVICE)
     CHECK(++idle_services<32);
   return status;
+}
+static UINT idle_pongs(UINT from,UINT which) {
+  struct u32_window *w=u32_window(windows[which]);UINT count=0;
+  for(UINT i=from;i<outgoing_count;i++) {
+    struct ciuki_message *m=&outgoing[i];
+    if(m->data[1]==DESK_PONG && desk_get32(m->data+8)==w->wire) {
+      CHECK(desk_get32(m->data+12)==w->generation && desk_get32(m->data+16)==0xacc100+which);
+      count++;
+    }
+  }
+  return count;
+}
+static void test_idle_desktop_ping(void) {
+  discard();UINT from=outgoing_count;DWORD start=ui_kernel_ticks();uint64_t deadline;
+  u32_backend.call=idle_backend_call;idle_ping_armed=1;
+  /* The transport adapter supplies one desktop wake. USER's actual parser,
+   * owner-thread deferral and the kernel application wait remain production. */
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0,0,6000,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
+  CHECK(ui_kernel_idle_end(&deadline)==1 && deadline==start+6000);
+  CHECK(ui_kernel_ticks()==start+6000 && !idle_ping_armed);
+  CHECK(idle_pongs(from,0)==1 && idle_pongs(from,1)==0);
+  ui_kernel_switch(1);MSG m;(void)PeekMessageA(&m,0,0,0,PM_NOREMOVE);
+  CHECK(idle_pongs(from,1)==1);ui_kernel_switch(0);
+  u32_backend.call=ui_kernel_call;discard();
+  puts("TRACE fx-acc-q3hung idle PING: owner replies, foreign thread defers, application timeout=6000 ms");
 }
 static void test_idle_timer_race(void) {
   discard();

@@ -1377,6 +1377,28 @@ void desk_saver_tick(struct desktop *d)
     }
 }
 
+/* Keep the IPC budget shared by the live desktop and its host replay. */
+void desk_receive_turn(struct desktop *d, int i,
+    int (*receive)(int, struct ciuki_message *, uint32_t))
+{
+    if (i<0 || i>=DESK_CLIENTS || !receive) return;
+    struct desk_client *c=&d->clients[i];
+    if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
+    c->rx_tracked=1;
+    c->rx_empty_ns=0;
+    for (unsigned n=0;n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending;n++) {
+        struct ciuki_message m;
+        int r=receive(c->channel,&m,DONTWAIT);
+        if (r==1) desk_receive(d,i,&m);
+        else {
+            if (r<0 && errno==EAGAIN) c->rx_empty_ns=client_clock(d);
+            else if (!r || errno!=EINTR) desk_drop_client(d,i);
+            break;
+        }
+    }
+    desk_flush(d,i);
+}
+
 void desk_heartbeat(struct desktop *d, uint64_t now)
 {
     d->now_ns = now;
@@ -1406,12 +1428,15 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
             desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now;
             session_ping_sent(d,i);
         }
-        /* One rule for every application: a PING unanswered for 5 s marks the window, but only when the desktop
-         * itself drained the channels after that deadline. A desktop-owned wait (a synchronous VFS lookup in a
-         * launch, a present, a worker mailbox) leaves the PONG unread in the channel and must not be charged
-         * to the application (f2-88). */
+        /* A bounded IPC turn may leave a PONG queued. Only EAGAIN on this
+         * transport after the deadline proves there is no answer to read.
+         * V3 windows share their anchor's receive queue. Direct protocol
+         * fixtures bypass receiving and retain their explicit drain clock. */
+        struct desk_client *transport=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+        uint64_t drained=transport->rx_tracked ? transport->rx_empty_ns : d->drain_ns;
+        int observed=(!transport->rx_tracked && !drained) || drained>=c->ping_sent_ns+5000000000ull;
         if (c->ping_pending && !c->ping_queued && now >= c->ping_sent_ns && now - c->ping_sent_ns >= 5000000000ull && !c->unresponsive &&
-            (!d->drain_ns || d->drain_ns >= c->ping_sent_ns + 5000000000ull)) {
+            observed) {
             c->unresponsive = 1;
             unresponsive_record(c, 1, "ping");
             if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);

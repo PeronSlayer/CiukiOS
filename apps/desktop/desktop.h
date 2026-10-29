@@ -176,6 +176,8 @@ struct desk_client {
     uint32_t minor, resize_serial, applied_serial;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
+    uint64_t rx_empty_ns; /* transport root: this receive turn's EAGAIN, zero if incomplete */
+    int rx_tracked;       /* real receive turns, versus direct protocol fixtures */
     struct ciuki_surface_info info;
     const uint32_t *pixels;
     struct desk_box frame;
@@ -416,7 +418,7 @@ struct desktop {
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
     void *wake_ctx;
-    uint64_t drain_ns;  /* f2-88: when the loop last drained every client channel (0: not tracked, host tests) */
+    uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
     int (*open_path)(struct desktop *,const char *); /* G8, shared with Files and G9 */
@@ -878,6 +880,8 @@ int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
+void desk_receive_turn(struct desktop *, int index,
+    int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
 void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);
