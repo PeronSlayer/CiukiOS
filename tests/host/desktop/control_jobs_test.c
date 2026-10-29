@@ -80,6 +80,15 @@ int ciuki_channel_recv(int fd,struct ciuki_message *msg,uint32_t flags)
     return n==(ssize_t)sizeof(*msg) ? 1 : -1;
 }
 /* Native services are outside the fixture; program inventory has one record. */
+/* Native font-service callbacks are retained by sanitizer global metadata. */
+uint32_t ciuki_syscall(uint32_t n,uint32_t b,uint32_t c,uint32_t d,uint32_t s,uint32_t i,uint32_t p)
+{ (void)n;(void)b;(void)c;(void)d;(void)s;(void)i;(void)p; assert(!"native syscall outside fixture"); return (uint32_t)-ENOSYS; }
+uint32_t desk_w32_exchange(const void *q,uint32_t n,void *r,uint32_t cap,uint32_t *used)
+{ (void)q;(void)n;(void)r;(void)cap;(void)used; assert(!"native font registry outside fixture"); return (uint32_t)-ENOSYS; }
+int desk_w32_native_path(const char *from,char *to,size_t cap)
+{ (void)from;(void)to;(void)cap; assert(!"native font path outside fixture"); return -ENOSYS; }
+int desk_w32_windows_path(const char *from,char *to,size_t cap)
+{ (void)from;(void)to;(void)cap; assert(!"Windows font path outside fixture"); return -ENOSYS; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 { (void)op; (void)c; return -1; }
 /* fx-uaccounts: a machine without network adapters; IPX setting refused. */
@@ -327,7 +336,10 @@ static void input_properties(void)
     char cursor_path[512]; assert(getcwd(cursor_path,sizeof(cursor_path)));
     strcat(cursor_path,"/assets/cursors/hourglass.ani");
     du_post(&m.ui,DU_EV_SELECT,4301,1); browse.text=cursor_path;
-    m.ui.event(&m.ui,&browse,m.ui.user); assert(!strcmp(input_saved.pointer_file[1],cursor_path));
+    m.ui.event(&m.ui,&browse,m.ui.user);
+    assert(m.app.pointer_job.started && !input_saved.pointer_file[1][0]);
+    await_completion(&m); idle(&m);
+    assert(!strcmp(input_saved.pointer_file[1],cursor_path));
     assert(!input_saved.pointer_file[0][0]);
     struct du_event name={.type=DU_EV_DIALOG,.id=4305,.text="My Pointers"};
     m.ui.event(&m.ui,&name,m.ui.user); assert(!strcmp(input_saved.pointer_name,"My Pointers"));
@@ -336,7 +348,7 @@ static void input_properties(void)
     du_post(&m.ui,DU_EV_ACTIVATE,4304,0); assert(!input_saved.pointer_saved[0].name[0]);
     cp_open(&m.app,CP_KEYBOARD);
     du_post(&m.ui,DU_EV_CHANGE,1500,3);du_post(&m.ui,DU_EV_CHANGE,1501,0);
-    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_CHANGE,1507,0);
+    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_SELECT,1507,0);
     assert(input_saved.repeat_delay==3 && !input_saved.repeat_speed && !input_saved.cursor_blink_ms && !input_saved.layout_switch);
     assert(input_saved.mouse_swap && input_saved.mouse_trails==7 && strstr(input_saved.extra,"foreign=preserved") && input_applied==11);
     puts("PASS WM-21 Mouse Pointers page, scheme list, Browse one role, Save As/Delete and reopen persistence");
@@ -344,10 +356,45 @@ static void input_properties(void)
     finish_panel(&m);puts("PASS G12 Keyboard/Mouse controls, double-click test, durable merge and apply");
 }
 
+static void pointer_browse_jobs(void)
+{
+    static struct cp_main m;
+    cfg_defaults(&input_saved);
+    init_panel(&m,CP_MOUSE); m.app.host.save=input_save; m.app.host.apply=input_apply;
+    du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    char folder[]="/tmp/ciuki-browse-XXXXXX"; assert(mkdtemp(folder));
+    char path[512]; snprintf(path,sizeof(path),"%s/slow.cur",folder); assert(!mkfifo(path,0600));
+    struct du_event browse={.type=DU_EV_DIALOG,.id=4306,.text=path};
+    m.ui.event(&m.ui,&browse,m.ui.user);
+    assert(m.app.pointer_job.started && !cp_job_ready(&m.app.pointer_job));
+    /* A blocked file open must not stall page navigation or job service. */
+    cp_jobs_poll(&m.app); cp_open(&m.app,CP_KEYBOARD);
+    assert(m.app.page==CP_KEYBOARD && m.app.pointer_job.started);
+    int writer=open(path,O_WRONLY); assert(writer>=0); close(writer);
+    await_completion(&m); idle(&m);
+    assert(!m.app.pointer_job.started && !input_saved.pointer_file[0][0] && !m.app.status[0]);
+    assert(!unlink(path) && !rmdir(folder));
+    /* Even a successful result is obsolete if the Pointers page was closed
+     * and reopened before adoption. It must not save into that new view. */
+    cp_open(&m.app,CP_MOUSE); du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    assert(getcwd(path,sizeof(path))); strcat(path,"/assets/cursors/hourglass.ani");
+    m.ui.event(&m.ui,&browse,m.ui.user); await_completion(&m);
+    assert(cp_job_ready(&m.app.pointer_job));
+    cp_open(&m.app,CP_KEYBOARD); cp_open(&m.app,CP_MOUSE);
+    idle(&m); assert(!m.app.pointer_job.started && !input_saved.pointer_file[0][0]);
+    /* A scheme change also invalidates a successful outstanding Browse. */
+    du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    m.ui.event(&m.ui,&browse,m.ui.user); await_completion(&m);
+    du_post(&m.ui,DU_EV_SELECT,4300,3); idle(&m);
+    assert(!m.app.pointer_job.started && input_saved.pointer_scheme==3 && !input_saved.pointer_file[0][0]);
+    finish_panel(&m);
+    puts("PASS Browse validates off UI thread, preserves responsive navigation, discards stale page and settings generations");
+}
+
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();idle_pages(); jobs(argv[1]); worker_pages(); independent_jobs(); guarded_adoption();
+    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

@@ -554,6 +554,7 @@ struct desktop {
     int cursor_valid, cursor_dirty;
     unsigned cursor_shape, cursor_loaded;
     struct desk_pointer_image *pointer_roles[CFG_POINTER_ROLES];
+    struct desk_pointer_worker *pointer_worker;
     char pointer_paths[CFG_POINTER_ROLES][CFG_PATH_MAX];
     const struct desk_pointer_image *pointer_animation;
     unsigned pointer_frame;
@@ -980,6 +981,7 @@ void desk_accel_reset(struct desktop *, uint32_t generation);
 int desk_accel_cache_step(struct desktop *, uint64_t now);
 void desk_pointer_release(struct desktop *);
 void desk_pointer_reload(struct desktop *);
+int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
 void desk_pointer_tick(struct desktop *);
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);

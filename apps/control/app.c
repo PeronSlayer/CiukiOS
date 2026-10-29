@@ -645,6 +645,24 @@ void cp_audio_result(struct cp_app *a, int result)
     text(a,C_STATUS,result ? "Audio test failed; see hardware diagnostics." : "Audio test finished; see hardware diagnostics.");
     sync(a);
 }
+/* Browse owns a private path until its completion; no UI/settings reads on
+ * the worker. A page or pointer-settings change invalidates its result. */
+static void pointer_validate(void *ctx)
+{
+    struct cp_app *a=ctx;
+    struct desk_pointer_image *p=desk_pointer_read(a->pointer_path);
+    a->pointer_valid=p!=NULL;
+    free(p);
+}
+static void pointer_browse_poll(struct cp_app *a)
+{
+    if (!cp_job_ready(&a->pointer_job)) return;
+    cp_job_finish(&a->pointer_job);
+    if (a->pointer_submitted!=a->pointer_generation || a->page!=CP_MOUSE || a->mouse_tab!=1) return;
+    if (!a->pointer_valid || cfg_pointer_browse(&a->cfg,a->pointer_requested_role,a->pointer_path))
+        text(a,C_STATUS,"Choose a valid CUR or ANI cursor (up to 64 pixels).");
+    else { a->cfg.pointer_name[0]=0; changed(a); build(a); }
+}
 /* fx-uaccounts: adopt every finished worker result (User Accounts / Users,
  * Network, Game properties). The native loop calls this on every turn after
  * a completion wake-up, on every page: these pages have no one-second
@@ -653,6 +671,7 @@ void cp_jobs_poll(struct cp_app *a)
 {
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
+    pointer_browse_poll(a);
     user_poll(a);
     network_poll(a);
     game_poll(a);
@@ -1019,12 +1038,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     switch (e->id) {
     case C_TABS:
         if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
-            a->mouse_tab=e->index; build(a);
+            a->pointer_generation++; a->mouse_tab=e->index; build(a);
         }
         break;
     case C_POINTER_SCHEMES:
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->pointer_count &&
-            !cfg_pointer_select(&a->cfg,a->pointer_indices[e->index])) { changed(a); build(a); }
+            !cfg_pointer_select(&a->cfg,a->pointer_indices[e->index])) { a->pointer_generation++; changed(a); build(a); }
         break;
     case C_POINTER_ROLES:
         if (e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_POINTER_ROLES) {
@@ -1037,15 +1056,21 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case C_POINTER_FILE:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            struct desk_pointer_image *p=desk_pointer_read(e->text);
-            if (!p || cfg_pointer_browse(&a->cfg,a->pointer_role,e->text))
-                text(a,C_STATUS,"Choose a valid CUR or ANI cursor (up to 64 pixels).");
-            else { a->cfg.pointer_name[0]=0; changed(a); build(a); }
-            free(p);
+            if (a->pointer_job.started) { text(a,C_STATUS,"Cursor validation is still running."); break; }
+            if (e->text[0]!='/' || strlen(e->text)>=sizeof(a->pointer_path)) {
+                text(a,C_STATUS,"Choose an absolute cursor path."); break;
+            }
+            strcpy(a->pointer_path,e->text);
+            a->pointer_requested_role=a->pointer_role;
+            a->pointer_submitted=++a->pointer_generation;
+            if (cp_job_start(&a->pointer_job,pointer_validate,a,a->host.job_notify,a->host.ctx))
+                text(a,C_STATUS,"The cursor could not be checked.");
+            else text(a,C_STATUS,"Checking cursor...");
         }
         break;
     case C_POINTER_DEFAULT:
         if (e->type==DU_EV_ACTIVATE) {
+            a->pointer_generation++;
             a->cfg.pointer_file[a->pointer_role][0]=0; a->cfg.pointer_name[0]=0; changed(a); build(a);
         }
         break;
@@ -1055,12 +1080,13 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_POINTER_NAME:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
             if (cfg_pointer_save(&a->cfg,e->text)<0) text(a,C_STATUS,"Use a unique name (up to 31 characters); four user schemes are available.");
-            else { changed(a); build(a); }
+            else { a->pointer_generation++; changed(a); build(a); }
         }
         break;
     case C_POINTER_DELETE:
         if (e->type==DU_EV_ACTIVATE) {
             for (unsigned k=0;k<CFG_POINTER_USERS;k++) if (a->cfg.pointer_name[0] && !strcmp(a->cfg.pointer_name,a->cfg.pointer_saved[k].name)) {
+                a->pointer_generation++;
                 cfg_pointer_delete(&a->cfg,k); changed(a); build(a); break;
             }
         }
@@ -2485,6 +2511,7 @@ void cp_open(struct cp_app *a, int page)
     }
     if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
+    a->pointer_generation++;
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;
     a->dm_updating = 0;
@@ -2541,4 +2568,4 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     cp_open(a, page);
     return 0;
 }
-void cp_detach(struct cp_app *a) { du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }

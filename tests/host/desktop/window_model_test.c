@@ -14,6 +14,7 @@
 #define DESKTOP_OCCLUSION_NO_MAIN
 #include <ciuki/w32_diagnostics.h>
 #include "occlusion_test.c"
+#include "pointer_wait.h"
 #include "../../../apps/dosbox/window.h"
 #include <errno.h>
 /* libreg/hardware.c (linked for autoplay_registry.c) asks the kernel for the device inventory: none here. */
@@ -1801,21 +1802,21 @@ static void row_input_preferences(unsigned m)
     struct ciuki_message setting;
     shell_message(&setting,DESK_INPUT_SETTINGS,16);
     desk_put32(setting.data+4,DESK_INPUT_SCHEME);desk_put32(setting.data+8,1);desk_put32(setting.data+12,1);
-    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);step("large pointer applied");
+    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);pointer_wait(&d);step("large pointer applied");
     pointer_to(0,0);step("large pointer clipped at top left");
     pointer_to((int)d.width-1,(int)d.height-1);step("large pointer clipped at bottom right");
     pointer_to(390,270);step("large pointer over a client");
-    d.sh.cfg.pointer_scheme=3;desk_preferences_changed(&d);step("64 pixel extra-large pointer");
+    d.sh.cfg.pointer_scheme=3;desk_preferences_changed(&d);pointer_wait(&d);step("64 pixel extra-large pointer");
     pointer_to(0,0);step("64 pixel pointer clipped at top left");
     pointer_to((int)d.width-1,(int)d.height-1);step("64 pixel pointer clipped at bottom right");
-    d.sh.cfg.pointer_scheme=6;desk_preferences_changed(&d);d.cursor_shape=DESK_CURSOR_BUSY;step("animated hourglass first frame");
+    d.sh.cfg.pointer_scheme=6;desk_preferences_changed(&d);d.cursor_shape=DESK_CURSOR_BUSY;pointer_wait(&d);step("animated hourglass first frame");
     turn(150000000);step("animated hourglass compositor deadline");
-    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);step("inverted pointer applied");
+    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);pointer_wait(&d);step("inverted pointer applied");
     pointer_to(415,260);step("inverted pointer follows the mouse");
     d.sh.cfg.mouse_trails=7;desk_preferences_changed(&d);step("trails enabled");
     for(int k=0;k<10;k++){pointer_to(280+k*9,200+k*3);step("trail footprints restored");}
     turn(200000000);step("stationary trail expiry");assert(!d.pointer_trail_count);
-    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);step("hardware pointer restored");
+    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);pointer_wait(&d);step("hardware pointer restored");
     unsigned layout=d.sh.cfg.keyboard;
     key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)(layout^1));step("Left Alt+Shift changes indicator");
     key(0x2a,2);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x2a,0);key(0x38,0);step("language chord released");
