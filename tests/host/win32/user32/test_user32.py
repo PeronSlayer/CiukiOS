@@ -113,6 +113,11 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        # fx-mdi (WM-15, KB-5, KB-9): mdi_test.inc
+        for part in ('creation','activation','keyboard','maximize','arrangement','window menu',
+                     'mouse','Alt+Hyphen','misc','conformance'):
+            self.assertIn('TRACE fx-mdi '+part+':',output)
+        self.assertIn('PASS fx-mdi MDICLIENT, DefFrameProc, DefMDIChildProc, CreateMDIWindow, TranslateMDISysAccel',output)
         for line in ('idle requests=0 elapsed_ms=1000 wait_enrollments=1',
                      'timer=10 latency_ms=0', 'timer=55 latency_ms=0',
                      'timer=1000 latency_ms=0', 'PostMessage latency_ms=0',

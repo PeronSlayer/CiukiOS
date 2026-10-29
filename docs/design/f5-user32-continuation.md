@@ -209,3 +209,11 @@ After desktop disconnection, USER keeps waiting on the session latch alone:
 an already observed channel hangup cannot repeatedly wake it. Readiness uses
 retained service endpoint identities, and pending secure links must name the
 exact server subject and an endpoint it still owns, matching ACCEPT.
+
+## fx-mdi: the multiple-document interface
+
+The MDI (inventory WM-15, KB-5, KB-9) and the child-window services it
+needs (WM_SIZE/WM_MOVE at creation, WM_PARENTNOTIFY, WM_CHILDACTIVATE,
+minimized/maximized children, child captions, move and size, the
+hierarchical WindowFromPoint, menu-bar system bitmaps and WM_MENUCHAR) are
+recorded with their sources and decisions in `docs/design/win32-mdi.md`.

@@ -651,6 +651,18 @@ void u32_child_hidden(struct u32_window *w, RECT old) {
   }
   hide_dcs(w);
 }
+/* fx-mdi: a visible child that moved, was resized or changed its place in
+ * the stacking: what lay under its old rectangle BEFORE (parent client
+ * coordinates) repaints, the parent and the siblings there, and the window
+ * repaints whole at its new place, frame and children included. */
+void u32_child_moved(struct u32_window *w, RECT before) {
+  struct u32_window *parent = u32_window(w->parent);
+  if (parent) {
+    InvalidateRect(parent->handle, &before, 1);
+    expose_children(parent, before, w);
+  }
+  u32_child_shown(w);
+}
 /* A child that becomes visible is painted whole, its children too (Windows
  * invalidates a window when it is shown). */
 void u32_child_shown(struct u32_window *w) {

@@ -21,6 +21,9 @@ BOOL u32_pointer_message(UINT m) {
   case WM_PAINTCLIPBOARD:
   case WM_SIZECLIPBOARD:
   case WM_ASKCBFORMATNAME:
+  case WM_MDICREATE:    /* fx-mdi: MDICREATESTRUCT */
+  case WM_MDIGETACTIVE: /* fx-mdi: BOOL *maximized */
+  case WM_NEXTMENU:     /* fx-mdi: MDINEXTMENU */
   case 0x2b:
   case 0x2c:
   case 0x46:
@@ -427,6 +430,8 @@ found:
     u32_key_state(t->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
 
   }
+  if (flags & PM_REMOVE)
+    u32_mouse_notify(out); /* fx-mdi: WM_PARENTNOTIFY for a button press */
   u32_hooks(3, 0, flags & 1, (LPARAM)out);
   u32_mark();
   return 1;

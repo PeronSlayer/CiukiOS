@@ -456,9 +456,11 @@ void u32_event(const struct desk_packet *p) {
                        ((uint32_t)(uint16_t)w->rect.top << 16));
     if (minimized != IsIconic(h) || zoomed != IsZoomed(h) ||
         old.right - old.left != w->rect.right - w->rect.left ||
-        old.bottom - old.top != w->rect.bottom - w->rect.top)
+        old.bottom - old.top != w->rect.bottom - w->rect.top) {
+      w->need_size = 0; /* fx-mdi: the first WM_SIZE came from the desktop */
       SendMessageA(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
                    IsIconic(h) ? 0 : ((uint16_t)p->width | (p->height << 16)));
+    }
     BOOL resized = old.right - old.left != w->rect.right - w->rect.left ||
                    old.bottom - old.top != w->rect.bottom - w->rect.top;
     if (shown != IsWindowVisible(h))
