@@ -39,6 +39,9 @@ class ServerLoopTests(unittest.TestCase):
     def test_shutdown_countdown_after_idle(self):
         self.execute(2)
 
+    def test_console_notification_enrollment(self):
+        self.execute(3)
+
 
 if __name__ == '__main__':
     unittest.main()

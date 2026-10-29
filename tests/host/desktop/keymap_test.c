@@ -33,7 +33,7 @@ int main(void)
     assert(du_keymap(DU_LAYOUT_IT, 0x1a, DU_KEYMAP_CAPS) == 0xe8);   /* Caps Lock leaves accented letters */
     assert(du_keymap(DU_LAYOUT_IT, 0x1e, DU_KEYMAP_CAPS) == 'A' && !du_keymap(DU_LAYOUT_IT, 0x01, 0) && !du_keymap(DU_LAYOUT_IT, 0x200, 0));
     assert(du_keymap(DU_LAYOUT_IT, 0x39, DU_KEYMAP_ALTGR) == ' ');
-    assert(du_layout_find("IT") == DU_LAYOUT_IT && du_layout_find("us") == DU_LAYOUT_US && du_layout_find("fr") == -1);
+    assert(du_layout_find("IT") == DU_LAYOUT_IT && du_layout_find("us") == DU_LAYOUT_US && du_layout_find("fr") == DU_LAYOUT_FR);
     char s[5];
     assert(du_utf8_encode(0xe8, s) == 2 && !strcmp(s, "\xc3\xa8"));
     assert(du_utf8_encode(0x20ac, s) == 3 && !strcmp(s, "\xe2\x82\xac"));

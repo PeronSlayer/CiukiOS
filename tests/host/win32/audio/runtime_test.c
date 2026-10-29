@@ -7,6 +7,8 @@
 static uint32_t now, opened, closed, thread_created, priority, callback_count;
 static uint64_t native_consumed, native_accepted;
 static int unavailable;
+static unsigned sound_notices;
+static uint32_t sound_kinds;
 static unsigned capture_available=1, capture_running, capture_frames, capture_reads;
 static int capture_failure, reservation_failure;
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
@@ -75,9 +77,13 @@ HANDLE W32API GetModuleHandleA(const char *n) {
   (void)n;
   return 0;
 }
+static HANDLE W32API active_sound_window(void) { return (HANDLE)0x778899; }
 void *W32API GetProcAddress(HANDLE h, const char *n) {
   (void)h;
-  (void)n;
+  if (!strcmp(n,"GetActiveWindow")) {
+    assert(!guard.RecursionCount); /* USER lookup must precede the audio lock. */
+    return (void *)active_sound_window;
+  }
   return 0;
 }
 void w32_diag(const char *a, const char *b, const char *c) {
@@ -134,6 +140,12 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
       assert(d == sizeof(*f) && f->version == 1 && f->channels == 2 &&
              f->format == 2);
       return 0;
+    }
+    if (b==AUDIO_NOTIFY_SOUND) {
+      const struct ciuki_sound_event *e=(void *)c;
+      assert(d==sizeof(*e) && e->version==1 && !e->pid && !e->count && !e->reserved);
+      assert(e->flags==CIUKI_SOUND_HWND && e->window==0x778899);
+      sound_notices++; sound_kinds|=e->kind; return 0;
     }
     if (b==AUDIO_SET_SOURCE) {
       struct ciuki_audio_route *p=(void *)c;
@@ -215,15 +227,44 @@ static void test_input(void) {
   assert(!private_bytes);
   puts("PASS waveIn query/caps/ownership/PCM/queue/stop/reset/error/callbacks/cleanup");
 }
+/* PlaySound's memory-WAV path uses the production parser/registry; file and
+ * resource boundaries are absent here and explicitly fail. */
+HANDLE wa_file_open(const void *p,int wide) { (void)p; (void)wide; return K32_INVALID; }
+void *W32API FindResourceA(void *m,const char *n,const char *t) { (void)m;(void)n;(void)t;return 0; }
+void *wa_resource_w(void *m,const WCHAR *n) { (void)m;(void)n;return 0; }
+void *W32API LoadResource(void *m,void *r) { (void)m;(void)r;return 0; }
+void *W32API LockResource(void *r) { (void)r;return 0; }
+uint32_t W32API SizeofResource(void *m,void *r) { (void)m;(void)r;return 0; }
+DWORD W32API GetFileSize(HANDLE h,DWORD *hi) { (void)h;(void)hi;return 0; }
+BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *got,OVERLAPPED *o)
+{ (void)h;(void)p;(void)n;(void)got;(void)o;return 0; }
+extern int W32API PlaySoundA(const char *,void *,uint32_t);
+static void test_memory_sound(void)
+{
+  uint8_t wav[48]={0};
+  w32_put32(wav,0x46464952); w32_put32(wav+4,40); w32_put32(wav+8,0x45564157);
+  w32_put32(wav+12,0x20746d66); w32_put32(wav+16,16);
+  w32_put16(wav+20,1); w32_put16(wav+22,1); w32_put32(wav+24,44100);
+  w32_put32(wav+28,88200); w32_put16(wav+32,2); w32_put16(wav+34,16);
+  w32_put32(wav+36,0x61746164); w32_put32(wav+40,4); w32_put32(wav+44,0x00020001);
+  unsigned before=sound_notices;
+  assert(PlaySoundA((const char *)wav,0,5));
+  assert(sound_notices==before+1 && (sound_kinds&CIUKI_SOUND_PLAYSOUND));
+  assert(PlaySoundA(0,0,0));
+  wav[0]=0; before=sound_notices;
+  assert(!PlaySoundA((const char *)wav,0,5) && sound_notices==before);
+}
 int main(void) {
   struct wa_format f = {1, 1, 44100, 88200, 2, 16, 0};
   uintptr_t wave;
   assert(!waveOutOpen(0, 0, &f, 0, 0, 1) && !opened);
+  assert(!sound_notices);
   unavailable = 1;
   assert(waveOutOpen(&wave, 0, &f, 0, 0, 0) == 4 && !wave && !thread_created);
   unavailable = 0;
   assert(!waveOutOpen(&wave, 0, &f, 123, 0, WA_CALLBACK_EVENT));
   assert(opened == 1 && thread_created == 1 && priority == 15);
+  assert(sound_notices==1 && sound_kinds==CIUKI_SOUND_WAVEOUT);
   uintptr_t other;
   assert(!waveOutOpen(&other, 0, &f, 0, 0, 0) && opened == 1);
   int16_t pcm[20] = {1, 2, 3};
@@ -261,6 +302,7 @@ int main(void) {
   wa_timers_tick(60);
   assert(callback_count == 34);
   assert(opened == 1 && thread_created == 1);
+  test_memory_sound();
   wa_close(&engine);
   assert(closed == 1);
   test_input();

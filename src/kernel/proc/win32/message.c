@@ -288,8 +288,20 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             a->error = 5;
         else if (pointer_message(a->message.message))
             a->error = 87;
-        else
-            a->error = enqueue(target, &a->message, a->bits ? a->bits : W32_QS_POSTMESSAGE, 0);
+        else {
+            /* fx-winpos review, finding 2: the queue class of real input
+             * (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY) is set only
+             * by the target's own process, whose USER turns its desktop
+             * events into input messages; a post from another process, or
+             * a class that is no single queue class of a posted or input
+             * message, is an ordinary posted message. SELECT reports the
+             * class (USER sends WM_PARENTNOTIFY for real input only). */
+            uint32_t bits = a->bits & (W32_QS_KEY | W32_QS_MOUSEMOVE | W32_QS_MOUSEBUTTON |
+                                       W32_QS_POSTMESSAGE | W32_QS_HOTKEY);
+            if (!bits || bits != a->bits || (bits & (bits - 1)) || target->process != t->process)
+                bits = W32_QS_POSTMESSAGE;
+            a->error = enqueue(target, &a->message, bits, 0);
+        }
         a->result = !a->error;
         return 0;
     }
@@ -338,6 +350,11 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             }
             return 0;
         }
+        /* fx-winpos: SELECT reports the queue class of a posted or input
+         * message in bits (USER sends WM_PARENTNOTIFY for real mouse input
+         * only, as Windows does for hardware messages). */
+        if (select && !n->send)
+            a->bits = n->bits;
         if (select && !n->send && !(flags & W32_SELECT_REMOVE)) {
             a->message = n->message; a->token = 0; a->result = 1; return 0;
         }

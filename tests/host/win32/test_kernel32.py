@@ -185,7 +185,7 @@ class Kernel32Files(unittest.TestCase):
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',
                      'Beep pipes completion ticks work items timers once delay-load atoms time zones',
-                     'console log handle queries W21 activation context WOW64 description'):
+                     'W21 activation context WOW64 description'):
             self.assertIn('PASS kernel32 upper '+part,out)
         self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))

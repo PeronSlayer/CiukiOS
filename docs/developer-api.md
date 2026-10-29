@@ -1153,6 +1153,27 @@ struct ciuki_devices_info {
 };
 ```
 
+fx-lowres: read-only call 76, exact size; header version/size on input.
+Normal-zone watermarks and reclaim counters come from the memory ledger.
+interactive is true only for the caller owning the visible user console.
+
+```c
+#define CIUKI_RESOURCE_STATUS_VERSION 4u
+struct ciuki_resource_status {
+    uint32_t version;
+    uint32_t size;
+    int64_t commit_available_pages;
+    uint32_t free_pages;
+    uint32_t low_pages;
+    uint32_t high_pages;
+    uint32_t pressure;
+    uint32_t reclaim_episodes;
+    uint32_t reclaim_stalls;
+    uint32_t fullscreen;
+    uint32_t interactive;
+};
+```
+
 f9-07: retained hardware identity, additive call 76 version 3.
 
 ```c
@@ -2436,6 +2457,46 @@ struct ciuki_mixer_line {
     uint32_t mute;
     uint32_t selected;
     uint32_t available;
+    uint32_t reserved;
+};
+```
+
+fx-shell-gaps5: bounded SoundSentry observation, not audio completion.
+AUDIO_NOTIFY_SOUND uses pid=0 (kernel fills it), optional window and HWND
+flag. MIXER_REPORT_SOUND is a desktop-only authenticated window relay.
+MIXER_GET_SOUND returns kind=0 when empty. All records use version=1;
+reserved must be zero. Only the desktop may read events or set DOS policy.
+
+```c
+#define AUDIO_NOTIFY_SOUND 0x4111u
+#define MIXER_GET_SOUND 0x4207u
+#define MIXER_REPORT_SOUND 0x4208u
+#define MIXER_SET_SENTRY 0x4209u
+#define CIUKI_SOUND_NATIVE 1u
+#define CIUKI_SOUND_PLAYSOUND 2u
+#define CIUKI_SOUND_WAVEOUT 4u
+#define CIUKI_SOUND_DSOUND 8u
+#define CIUKI_SOUND_BEEP 16u
+#define CIUKI_SOUND_DOS 32u
+#define CIUKI_SOUND_HWND 1u
+#define CIUKI_SOUND_FULLSCREEN 2u
+#define CIUKI_SENTRY_NONE 0u
+#define CIUKI_SENTRY_BORDER 2u
+#define CIUKI_SENTRY_DISPLAY 3u
+struct ciuki_sound_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t window;
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t reserved;
+};
+struct ciuki_sentry_policy {
+    uint32_t version;
+    uint32_t size;
+    uint32_t effect;
     uint32_t reserved;
 };
 #define CIUKI_AUDIO_DIAG_READY 1u
@@ -3946,6 +4007,32 @@ write fails.
 ```c
 #define CIUKI_RECOVERY_JOB 9u
 #define CIUKI_RECOVERY_SETTING 10u
+```
+
+fx-shell-gaps3 C: administrator font file operations. INSTALL reads a frozen
+TrueType source as the caller and exclusively creates /WINDOWS/FONTS/leaf.
+CHECK validates without copying; REMOVE accepts only an install-store leaf.
+NOTIFY follows a committed registry mutation. No SYSTEM fd is returned.
+
+```c
+#define CIUKI_RECOVERY_FONT 11u
+#define CIUKI_SYSTEM_FONT_VERSION 1u
+#define CIUKI_SYSTEM_FONT_INSTALL 1u
+#define CIUKI_SYSTEM_FONT_CHECK 2u
+#define CIUKI_SYSTEM_FONT_REMOVE 3u
+#define CIUKI_SYSTEM_FONT_NOTIFY 4u
+#define CIUKI_SYSTEM_FONT_AUTHORIZE 5u
+#define CIUKI_SYSTEM_FONT_PATH 260u
+#define CIUKI_SYSTEM_FONT_MAX 16777216u
+#define CIUKI_SYSTEM_FONT_PENDING 2u
+struct ciuki_system_font {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t reserved;
+    char source[CIUKI_SYSTEM_FONT_PATH];
+    char leaf[128];
+};
 #define CIUKI_SYSTEM_JOB_VERSION 1u
 #define CIUKI_SYSTEM_JOB_STARTUP_REPORT 1u
 struct ciuki_system_job {
@@ -5922,6 +6009,24 @@ struct ciuki_dosvm_text_chunk {
     uint32_t rows;
     uint8_t characters[CIUKI_DOSVM_TEXT_BYTES];
 };
+```
+
+fx-pif POLICY guest_keys: the Windows shortcut keys a program receives
+instead of the system (Windows 98 PIF Misc "Windows shortcut keys"
+cleared). The values are the PIF "WINDOWS 386 3.0" option bits. In full
+screen the kernel then passes Alt+Tab, Alt+Enter, Alt+PrtSc and PrtSc to
+the guest; a windowed Alt+Enter goes on to the DOS window. Any other bit
+returns EINVAL.
+
+```c
+#define CIUKI_DOSVM_KEY_ALT_TAB 0x20u
+#define CIUKI_DOSVM_KEY_ALT_ESC 0x40u
+#define CIUKI_DOSVM_KEY_ALT_SPACE 0x80u
+#define CIUKI_DOSVM_KEY_ALT_ENTER 0x100u
+#define CIUKI_DOSVM_KEY_ALT_PRTSC 0x200u
+#define CIUKI_DOSVM_KEY_PRTSC 0x400u
+#define CIUKI_DOSVM_KEY_CTRL_ESC 0x800u
+#define CIUKI_DOSVM_KEYS 0xFE0u
 struct ciuki_dosvm_policy {
     uint32_t marking;
 ```
@@ -5935,7 +6040,59 @@ uint32_t idle_sensitivity;
 0..100: empty BIOS keyboard poll detection
 
 ```c
-uint32_t reserved[8];
+uint32_t guest_keys;
+```
+
+fx-pif: CIUKI_DOSVM_KEY_* bits
+
+```c
+uint32_t reserved[7];
+};
+```
+
+fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
+words, which CREATE takes nowhere else; zero is Auto everywhere. The
+conventional total is the VM's INT 12h and 0040:0013 memory size, read by
+the DOS kernel at boot. EMS, XMS and DPMI limits cap what the program gets
+from the shared pool (handles, pages, blocks) and what the queries report;
+NONE leaves EMS or XMS without memory. Any other value returns EINVAL.
+
+```c
+#define CIUKI_DOSVM_LIMIT_AUTO 0u
+#define CIUKI_DOSVM_LIMIT_NONE 0xFFFFFFFFu
+#define CIUKI_DOSVM_LIMIT_MAX 65535u
+```
+
+KB: the PIF keeps 16-bit KB fields
+
+```c
+#define CIUKI_DOSVM_CONVENTIONAL_MIN 160u
+#define CIUKI_DOSVM_CONVENTIONAL_MAX 640u
+struct ciuki_dosvm_limits {
+    uint32_t conventional_kb;
+```
+
+Auto (640) or CONVENTIONAL_MIN..CONVENTIONAL_MAX
+
+```c
+uint32_t ems_kb;
+```
+
+Auto, NONE or 1..LIMIT_MAX
+
+```c
+uint32_t xms_kb;
+```
+
+Auto, NONE or 1..LIMIT_MAX
+
+```c
+uint32_t dpmi_kb;
+```
+
+Auto or 1..LIMIT_MAX
+
+```c
 };
 #define CIUKI_DOSVM_IMAGE_UNCHECKED 0u
 ```
@@ -6172,13 +6329,21 @@ WAIT_PRESENT
 
 ```c
 };
-       struct ciuki_rect damage;
+       union {
+        struct ciuki_rect damage;
 ```
 
 112
 
 ```c
+struct ciuki_dosvm_limits limits;
+```
+
+112: CREATE input (fx-pif)
+
+```c
 };
+      };
 ```
 
 PRESENT_BANDS with flags=SCANLINES returns 480 exact row bits.
@@ -7241,10 +7406,17 @@ class icon, else its executable's first icon group.
 DESK_V3_WINDOW_ICON = 97,
 ```
 
+Server snapshot, window/generation/request zero, no descriptors.
+8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index.
+
+```c
+DESK_V3_CONTRAST = 98,
+```
+
 fx-cursors CURSOR_FILE (WM-21): client to desktop, 12 bytes: cursor id
 (1..4), file bytes (1..1 MiB), viewport (1..64 pixels), with one tightly
-packed 256-wide surface holding the CUR/ANI file. 98-101 are taken by
-integration 12 (DESK_V3_CONTRAST and the v2 opcodes).
+packed 256-wide surface holding the CUR/ANI file. 99-101 stay with
+integration 12's v2 opcodes (DESK_DOS_POLICY/MODE, DESK_SET_WINDOW_FLAGS).
 
 ```c
 DESK_V3_CURSOR_FILE = 102
@@ -7252,17 +7424,21 @@ DESK_V3_CURSOR_FILE = 102
 ```
 
 G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
-flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 11 u32 values, changed key, flags.
+flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.
 Reply uses the request/window identity of the request; unsolicited snapshots
 use request 0. Appended after main's existing clipboard and limits opcodes (80–82).
 
 ```c
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
-#define DESK_INPUT_VALUES 11u
+#define DESK_INPUT_VALUES 14u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
-    DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE };
+    DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE,
+    DESK_INPUT_INSTALLED, DESK_INPUT_DEFAULT_LAYOUT, DESK_INPUT_INDICATOR };
+#define DESK_NATIVE_TOPMOST 1u
+#define DESK_NATIVE_TOPMOST_MENU 2u
+#define DESK_NATIVE_FLAGS 3u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -7505,8 +7681,61 @@ LEASE_EVENT (desktop to client, 76 bytes): the additive 72-byte v3
   the token and fb-generation (ciuki_gl_present).
 
 ```c
-DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+```
+
+fx-shell-gaps1: Files -> desktop, v2, no descriptors. Header followed
+by u32 offset, total UTF-8 path bytes, folder (0 clear, 1 publish),
+then 0..DESK_ARG_MAX raw bytes. Ordered chunks begin at offset zero;
+only the complete canonical path is usable. Empty folder is Computer.
+A clear has zero offset/total and no bytes.
+FOLDER_OPEN uses the same chunks; the third word is a nonzero launch
+serial. Opens a new Files window on the complete path, preserving the
+sender's identity. Replies through TASK_RESULT (request LAUNCH).
+
+```c
+DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98,
+```
+
+fx-pif DOS_POLICY (v2, a DOS window to the desktop, 20 bytes, no fds):
+the program's Windows 98 PIF settings the desktop applies. u32 flags
+(DESK_DOS_SAVER: the screen saver may start while the window has the
+focus; DESK_DOS_EXCLUSIVE: Misc mouse "Exclusive mode", the pointer is
+captured, clipped and hidden while it has the focus), the Windows
+shortcut keys the desktop keeps (CIUKI_DOSVM_KEY_*; a cleared one is
+routed to the window), the Program shortcut key (HOTKEYF virtual key |
+modifiers << 8, 0 none: it switches to this window), and Run (0 normal,
+1 minimised, 2 maximised): before CREATE_WINDOW the window's first
+state unless the launch named one; a later change minimises (1) or
+places (2) the window once (the DOS Box states Minimised only after
+typing its program's command). Sent before CREATE_WINDOW and after
+every change. Only a desktop-launched DOS Box may send it.
+
+```c
+DESK_DOS_POLICY = 99,
+```
+
+fx-dosmode (DOS-9), version 2, client to desktop, no fds: the DOS Box
+of a program whose MS-DOS mode is set asks for the MS-DOS mode session
+instead of opening a window. u32 serial, u32 flags (DESK_DOS_MODE_WARN:
+"Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
+printable ASCII command. Only a DOS Box the desktop launched may send
+it (others get TASK_RESULT EPERM); the desktop warns, asks every program
+(G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself.
+
+```c
+DESK_DOS_MODE = 100,
+```
+
+Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags.
+
+```c
+DESK_SET_WINDOW_FLAGS = 101
 };
+#define DESK_DOS_SAVER 1u
+#define DESK_DOS_EXCLUSIVE 2u
+#define DESK_DOS_FLAGS 3u
+#define DESK_DOS_MODE_WARN 1u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
@@ -7997,6 +8226,19 @@ see docs/design/fonts-contract.md for the backend's trust requirements.
 #define CIUKI_FONT_CACHE_BYTES (256u * 1024u)
 #define CIUKI_FONT_NAME_MAX 128
 struct ciuki_font_face;
+```
+
+OS/2 classification for font-folder matching. Zero PANOSE/family_class
+means unavailable; selection uses OS/2 fsSelection bits. Without OS/2,
+weight (400/700) and selection (italic bit 0, bold bit 5) use face flags.
+
+```c
+struct ciuki_font_classification {
+    uint8_t panose[10];
+    uint16_t family_class;
+    uint16_t weight;
+    uint16_t selection;
+};
 struct ciuki_font_metrics {
     int ascent, descent, line_gap;
 ```
@@ -8048,6 +8290,7 @@ close requires all callers to have stopped using the face.
 int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
 int ciuki_font_get_metrics(struct ciuki_font_face *, struct ciuki_font_metrics *);
+int ciuki_font_get_classification(struct ciuki_font_face *, struct ciuki_font_classification *);
 int ciuki_font_get_size_metrics(struct ciuki_font_face *, unsigned em_size, struct ciuki_font_size_metrics *);
 int ciuki_font_lookup(struct ciuki_font_face *, uint32_t codepoint, unsigned *glyph);
 int ciuki_font_hmetrics(struct ciuki_font_face *, unsigned glyph, int *advance, int *bearing);
@@ -8412,8 +8655,14 @@ Delegated-present transport. SPDX-License-Identifier: MIT
 #define W32_DISPLAY_FRAME 3u
 #define W32_DISPLAY_PALETTE 4u
 #define W32_DISPLAY_GAMMA 5u
+#define W32_DISPLAY_CAPTURE 6u
 ```
 
+CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
+the visible XRGB8888 layout in surface; otherwise count is destination byte
+capacity at address. Copies one completed visible frame, including borders.
+EAGAIN means a frame is in flight or the first frame has not completed.
+No mode switch, render-loop hook or retained screenshot buffer.
 GRANT/REVOKE: desktop only; pid is the connected Win32 client. GRANT
 supplies listed mode and source layout; scale=0 chooses largest <=3.
 FRAME/PALETTE/GAMMA: holder only, with exact token and framebuffer generation.
@@ -9619,6 +9868,12 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap);
 resolved default; 1 own, 0 none, -1 unknown
 
 ```c
+int du_file_icon_groups(const char *key);
+```
+
+cached group count; -1 pending, 0 absent/malformed; queues worker
+
+```c
 int du_file_icons_start(void (*wake)(void *), void *ctx);
 ```
 
@@ -9656,7 +9911,13 @@ struct du_icon_position {
     int x;
     int y;
 };
-enum du_view { DU_DETAILS, DU_ICONS, DU_LIST };
+enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL
+```
+
+FM-1: Small Icons, row-major 16 px
+
+```c
+, DU_THUMBS };
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -9856,6 +10117,12 @@ history-arrow/F4 open emits DU_EV_CHANGE with index = 1 first.
 
 ```c
 int suggestions;
+```
+
+Optional row-aligned, caller-owned 64 x 64 ARGB previews for DU_THUMBS.
+
+```c
+const uint32_t *const *previews;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -10029,6 +10296,8 @@ struct du_ui {
     uint64_t menu_opened; unsigned menu_animation_step;
     struct du_menu *menus; unsigned menu_count;
     int menu, menu_item, menu_keyboard, menu_armed, menu_track;
+    struct du_menu_item text_menu[6];
+    struct du_widget *text_menu_owner;
     const struct du_menu_item *popup; unsigned popup_count; int popup_x, popup_y, popup_owner;
     struct du_dialog dialog;
     struct du_timer timers[DU_TIMERS];
@@ -10291,13 +10560,17 @@ to replace it?" before accepting an existing Save As name;
 DU_FILE_FILE_MUST_EXIST and DU_FILE_PATH_MUST_EXIST refuse names that do
 not exist with the Windows wording. The New Folder button calls make_dir
 (NULL: mkdir(2) with mode 0777); with DU_FILE_NO_NEW_FOLDER it is hidden.
+DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
+returns the path without creating it, No/Cancel keep the picker open.
+FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
 Returns 0 or -errno (the folder could not be listed).
 
 ```c
 struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
-       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128 };
+       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
+       DU_FILE_CREATE_PROMPT = 256 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 ```
 
@@ -10637,6 +10910,14 @@ f2-33: any v2 request
 
 ```c
 int du_window_move(struct du_window *, int x, int y);
+#define DU_WINDOW_TOPMOST 1u
+#define DU_WINDOW_TOPMOST_MENU 2u
+```
+
+Sets this window's band and optional checked Always on Top window command.
+
+```c
+int du_window_set_flags(struct du_window *, unsigned flags);
 int du_window_set_title(struct du_window *, const char *title);
 void du_window_close(struct du_window *);
 ```

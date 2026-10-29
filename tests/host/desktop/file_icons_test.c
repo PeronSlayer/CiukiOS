@@ -7,6 +7,8 @@
 #endif
 #include "deskui.h"
 #include "iconx.h"
+#include "iconpng.h"
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -48,6 +50,52 @@ static void dump(const uint32_t *px, unsigned size)
     for (unsigned i = 0; i < size * size; i++) printf("%s%08x", i ? "," : "", px[i]);
 }
 
+/* Run the whole generated battery before process shutdown; assertions cover
+ * both the freestanding reader and the native worker's extraction entry. */
+static void wake(void *ctx);
+static void wait_generation(unsigned seen);
+static int oracle_cmd(const char *directory,unsigned cases)
+{
+    for (unsigned k=0;k<cases;k++) {
+        char path[1040]; int index,success; unsigned size;
+        snprintf(path,sizeof(path),"%s/%u.txt",directory,k);
+        FILE *f=fopen(path,"r"); assert(f && fscanf(f,"%d %u %d",&index,&size,&success)==3); fclose(f);
+        assert(size && size<=256);
+        snprintf(path,sizeof(path),"%s/%u.bin",directory,k);
+        uint32_t bytes; uint8_t *data=slurp(path,&bytes);
+        struct iconx_memory memory={data,bytes};
+        struct iconx *x=malloc(sizeof(*x)); assert(x);
+        size_t n=(size_t)size*size;
+        uint32_t *px=calloc(n+1,4),*native=calloc(n+1,4); assert(px && native);
+        px[n]=native[n]=0xaabbccddu;
+        iconx_init(x,iconx_memory_read,&memory,bytes); x->png=du_iconx_png;
+        int e=iconx_extract(x,index,size,px);
+        uint32_t *outs[]={native};
+        int ne=du_file_icon_extract(path,index,&size,outs,1);
+        assert((e==0)==success && (ne==0)==success && x->loaded<=ICONX_READ_BUDGET);
+        assert(px[n]==0xaabbccddu && native[n]==0xaabbccddu);
+        if (success) {
+            char key[1100]; snprintf(key,sizeof(key),"%s|%d",path,index);
+            if (k&1) assert(!du_file_icons_start(wake,NULL));
+            const uint32_t *cached=du_file_icon_flags(key,0,size,0);
+            if (!cached && (k&1)) {
+                unsigned seen=du_file_icons_generation();
+                cached=du_file_icon_flags(key,0,size,0);
+                if (!cached) { wait_generation(seen); cached=du_file_icon_flags(key,0,size,0); }
+            }
+            assert(cached && !memcmp(px,cached,n*4) && du_file_icon_groups(key)==1);
+            du_file_icons_stop();
+            snprintf(path,sizeof(path),"%s/%u.argb",directory,k);
+            uint32_t expected_bytes; uint8_t *expected=slurp(path,&expected_bytes);
+            assert(expected_bytes==n*4 && !memcmp(px,expected,n*4) && !memcmp(native,expected,n*4));
+            free(expected);
+        }
+        free(px); free(native); free(x); free(data);
+    }
+    printf("PASS icon oracle: %u generated cases, core/native/cache pixels, sync/worker groups, refusal, output guards and read budgets\n",cases);
+    fflush(stdout);
+    return 0;
+}
 static int extract_cmd(const char *file, int index, unsigned size, int full)
 {
     uint32_t n;
@@ -56,6 +104,7 @@ static int extract_cmd(const char *file, int index, unsigned size, int full)
     struct iconx *x = malloc(sizeof(*x));
     uint32_t *px = calloc((size_t)size * size, 4);
     iconx_init(x, iconx_memory_read, &m, n);
+    x->png = du_iconx_png;
     int kind = iconx_kind(x), count = iconx_count(x);
     int e = iconx_extract(x, index, size, px);
     printf("status=%d kind=%d count=%d group=%u width=%u height=%u depth=%u entry=%u id=%u loaded=%u calls=%u",
@@ -88,6 +137,7 @@ static int fuzz_cmd(const char *file, unsigned rounds)
         uint32_t len = r % 5 == 4 ? (seed >> 4) % n : n;   /* truncations too */
         struct iconx_memory m = {copy, len};
         iconx_init(x, iconx_memory_read, &m, len);
+        x->png = du_iconx_png;
         static const unsigned sizes[] = {16, 32, 48};
         for (unsigned s = 0; s < 3; s++) {
             int e = iconx_extract(x, (int)(r % 3) - 1, sizes[s], px);
@@ -205,8 +255,8 @@ static int cache_cmd(int argc, char **argv)
         const uint32_t *p48 = du_file_icon_flags(key, 0, 48, flags);
         char fallback[64] = "";
         int own = du_file_icon_fallback(key, fallback, sizeof(fallback));
-        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d key=%s\n", own, fallback,
-               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), key);
+        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d groups=%d key=%s\n", own, fallback,
+               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), du_file_icon_groups(key), key);
     }
     struct du_file_icon_stats s;
     du_file_icons_snapshot(&s);
@@ -239,12 +289,14 @@ static int mtime_cmd(const char *key, const char *replacement, const char *host)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     if (argc < 2) return 2;
     const char *root = getenv("FILE_ICONS_ROOT");
     if (root) du_file_icons_root(root);
     const char *store = getenv("ICONS_STORE");
     if (store) du_icon_paths(store, getenv("ICONS_PORTRAIT"));
     const char *c = argv[1];
+    if (!strcmp(c,"oracle") && argc==4) return oracle_cmd(argv[2],(unsigned)atoi(argv[3]));
     if (!strcmp(c, "extract") && argc >= 5) return extract_cmd(argv[2], atoi(argv[3]), (unsigned)atoi(argv[4]), argc > 5);
     if (!strcmp(c, "fuzz") && argc >= 4) return fuzz_cmd(argv[2], (unsigned)atoi(argv[3]));
     if (!strcmp(c, "link") && argc >= 3) return link_cmd(argv[2]);

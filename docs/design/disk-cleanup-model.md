@@ -29,11 +29,12 @@ The Internet cache category is unavailable: the actual NetSurf port sets
 `disc_cache_size=0` and `disc_cache_path=NULL` in
 `sdk/netsurf/port/chrome.c`. No unrelated directory is treated as its cache.
 
-The Resource Kit does not give the threshold curve. CiukiOS uses a stated
-interpolation: 25 MiB through 512 MiB capacity, linear growth to 65 MiB at
-2 GiB, then 65 MiB. Per-drive session state suppresses repeated low warnings;
-zero-free-space warnings are never suppressed. Integration calls the helper
-on allocation activity, rather than warning merely because a drive is viewed.
+The Resource Kit does not give the threshold curve. fx-lowres replaces G29's
+approximate interpolation with Microsoft KB Q191824's capacity bins; see
+[the warning broker](low-resource-warnings.md). Native Files delegates warning
+episodes to that desktop-session broker, avoiding duplicate notices per Files
+window. The standalone Files model retains its allocation-triggered once-per-
+session low warning and repeated full-drive warning for focused fixtures.
 
 The path-based VFS cannot make checking and deleting atomic. Identity,
 attributes, timestamps and ancestry checks narrow that race but cannot replace

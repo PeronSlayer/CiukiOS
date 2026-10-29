@@ -98,7 +98,7 @@ WNDPROC u32_proc_decode(uintptr_t v, BOOL caller_wide, BOOL *wide) {
 
 /* ---- message translation ---------------------------------------------- */
 enum { PLAIN, IN_TEXT, OUT_TEXT, CHARACTER, CHARACTER_LOW, CREATE, LINE,
-       LIST_TEXT, DIALOG_CODE, RESULT_CHARACTER, ASK_FORMAT };
+       LIST_TEXT, DIALOG_CODE, RESULT_CHARACTER, ASK_FORMAT, MDI_CREATE };
 static BOOL list_strings(HWND h, UINT m) {
   struct u32_window *w = u32_window(h);
   if (!w)
@@ -114,6 +114,8 @@ static int kind(HWND h, UINT m) {
   case WM_NCCREATE:
   case WM_CREATE:
     return CREATE;
+  case WM_MDICREATE: /* fx-mdi: MDICREATESTRUCTA/W */
+    return MDI_CREATE;
   case WM_SETTEXT:
   case 0x1au: /* WM_SETTINGCHANGE / WM_WININICHANGE */
   case 0x1bu: /* WM_DEVMODECHANGE */
@@ -224,8 +226,38 @@ LRESULT u32_convert(BOOL to_wide, u32_caller call, void *context, HWND h,
     }
     copy.lpszName = name;
     copy.lpszClass = klass;
+    /* fx-mdi: an MDI child's lpCreateParams is its MDICREATESTRUCT, whose
+     * class and title take the converted strings too (Wine 10.0
+     * user32/winproc.c, WM_CREATE of a WS_EX_MDICHILD window). */
+    MDICREATESTRUCTA mdi;
+    struct u32_window *w = u32_window(h);
+    if (w && (w->exstyle & WS_EX_MDICHILD) && copy.lpCreateParams) {
+      mdi = *(const MDICREATESTRUCTA *)copy.lpCreateParams;
+      mdi.szClass = klass;
+      mdi.szTitle = name;
+      copy.lpCreateParams = &mdi;
+    }
     LRESULT r = call(context, h, m, wp, (LPARAM)&copy);
     u32_text_free(name);
+    u32_text_free(klass);
+    return r;
+  }
+  case MDI_CREATE: {
+    if (!lp)
+      break;
+    /* MDICREATESTRUCTA and MDICREATESTRUCTW share one layout. */
+    MDICREATESTRUCTA copy = *(const MDICREATESTRUCTA *)lp;
+    void *title = copy.szTitle ? text_copy(to_wide, (LPARAM)copy.szTitle) : 0;
+    void *klass = copy.szClass ? text_copy(to_wide, (LPARAM)copy.szClass) : 0;
+    if ((copy.szTitle && !title) || (copy.szClass && !klass)) {
+      u32_text_free(title);
+      u32_text_free(klass);
+      return 0;
+    }
+    copy.szTitle = title;
+    copy.szClass = klass;
+    LRESULT r = call(context, h, m, wp, (LPARAM)&copy);
+    u32_text_free(title);
     u32_text_free(klass);
     return r;
   }
@@ -782,6 +814,22 @@ BOOL W32API SystemParametersInfoW(UINT action, UINT param, void *value,
   U32_GUARD;
   uint8_t a[340], *w = value;
   switch (action) {
+  case 66: case 67: { /* HIGHCONTRASTW contains a pointer, not inline characters. */
+    struct hc_record { UINT cb; DWORD flags; void *scheme; };
+    if(!value || param!=sizeof(struct hc_record) || w32_u32(value)!=sizeof(struct hc_record)) return u32_fail(87);
+    struct hc_record *wide=value, ansi={sizeof(ansi),wide->flags,0};
+    if(action==66) {
+      static WCHAR name[64];
+      if(!SystemParametersInfoA(action,sizeof(ansi),&ansi,flags)) return 0;
+      u32_to_wide(name,64,ansi.scheme,-1);
+      wide->flags=ansi.flags; wide->scheme=name; return 1;
+    }
+    char *name=wide->scheme ? u32_narrow(wide->scheme) : 0;
+    if(wide->scheme && !name) return 0;
+    ansi.scheme=name;
+    BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
+    u32_text_free(name); return ok;
+  }
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!w)
       return u32_fail(87);

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Desktop wallpaper engine: the approved Ciuki portrait on the desktop
  * colour ("ciuki"), procedural CiukiOS wallpapers rendered at the screen's
- * resolution, and image files (PNG/JPEG/BMP, image.c) placed centred,
+ * resolution, and image files (PNG/JPEG/BMP/GIF, image.c) placed centred,
  * stretched, tiled, fitted or filled. Pure memory functions, integer-only. */
 #ifndef CIUKI_DESKTOP_WALLPAPER_H
 #define CIUKI_DESKTOP_WALLPAPER_H

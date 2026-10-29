@@ -212,6 +212,7 @@ int du_file_icon_native(const char *location, const char *base, char *out, size_
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size);   /* flags DU_FILE_ICON_DEFAULT */
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags);
 int du_file_icon_fallback(const char *key, char *out, size_t cap);   /* resolved default; 1 own, 0 none, -1 unknown */
+int du_file_icon_groups(const char *key);   /* cached group count; -1 pending, 0 absent/malformed; queues worker */
 int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker; 0 or -errno */
 void du_file_icons_stop(void);                               /* joins the worker, empties the cache */
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
@@ -229,7 +230,7 @@ struct du_icon_position {
     int x;
     int y;
 };
-enum du_view { DU_DETAILS, DU_ICONS, DU_LIST };
+enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row-major 16 px */, DU_THUMBS };
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -311,6 +312,8 @@ struct du_widget {
      * no initial hot entry. Typing edits; arrows preview; Enter accepts. A
      * history-arrow/F4 open emits DU_EV_CHANGE with index = 1 first. */
     int suggestions;
+    /* Optional row-aligned, caller-owned 64 x 64 ARGB previews for DU_THUMBS. */
+    const uint32_t *const *previews;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -422,6 +425,8 @@ struct du_ui {
     uint64_t menu_opened; unsigned menu_animation_step;
     struct du_menu *menus; unsigned menu_count;
     int menu, menu_item, menu_keyboard, menu_armed, menu_track;
+    struct du_menu_item text_menu[6];
+    struct du_widget *text_menu_owner;
     const struct du_menu_item *popup; unsigned popup_count; int popup_x, popup_y, popup_owner;
     struct du_dialog dialog;
     struct du_timer timers[DU_TIMERS];
@@ -584,11 +589,15 @@ int du_file_dialog(struct du_ui *, int id, int save, const char *title, const ch
  * DU_FILE_FILE_MUST_EXIST and DU_FILE_PATH_MUST_EXIST refuse names that do
  * not exist with the Windows wording. The New Folder button calls make_dir
  * (NULL: mkdir(2) with mode 0777); with DU_FILE_NO_NEW_FOLDER it is hidden.
+ * DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
+ * returns the path without creating it, No/Cancel keep the picker open.
+ * FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
  * Returns 0 or -errno (the folder could not be listed). */
 struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
-       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128 };
+       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
+       DU_FILE_CREATE_PROMPT = 256 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 /* Optional caller-owned output, valid until the dialog ends. files receives a
  * full path plus two NULs for one file; directory\0name\0name\0\0 for several.
@@ -789,6 +798,10 @@ void du_window_present(struct du_window *);
 int du_window_ping(struct du_window *, uint32_t serial);
 int du_window_queue(struct du_window *, struct ciuki_message *);  /* f2-33: any v2 request */
 int du_window_move(struct du_window *, int x, int y);
+#define DU_WINDOW_TOPMOST 1u
+#define DU_WINDOW_TOPMOST_MENU 2u
+/* Sets this window's band and optional checked Always on Top window command. */
+int du_window_set_flags(struct du_window *, unsigned flags);
 int du_window_set_title(struct du_window *, const char *title);
 void du_window_close(struct du_window *);
 /* Reply to CLOSE_REQUEST: later=1 (the program asks the user; no deadline

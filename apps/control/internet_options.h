@@ -4,8 +4,10 @@
 #define CIUKI_INTERNET_OPTIONS_H
 #include <string.h>
 #define INTERNET_OPTIONS_PATH "/system/settings/internet.cfg"
+#define INTERNET_SEARCH_DEFAULT "https://lite.duckduckgo.com/lite/"
 struct cp_internet_options {
     char home[512],proxy[254];
+    char search[512];
     unsigned port,cache_mb,history_days;
     char proxy_user[96],proxy_password[96],trusted[254],restricted[254];
     unsigned bypass_local,scripts[4];
@@ -54,9 +56,18 @@ static inline unsigned internet_zone(const struct cp_internet_options *o,const c
     return 0;
 }
 static inline void internet_defaults(struct cp_internet_options *o)
-{ *o=(struct cp_internet_options){.home="about:welcome",.port=8080,.cache_mb=2,.history_days=20,.scripts={1,1,1,0}}; }
+{ *o=(struct cp_internet_options){.home="about:welcome",.search=INTERNET_SEARCH_DEFAULT,.port=8080,.cache_mb=2,.history_days=20,.scripts={1,1,1,0}}; }
+static inline int internet_search_valid(const char *url,size_t capacity)
+{
+    if(!memchr(url,0,capacity))return 0;
+    unsigned prefix=!strncmp(url,"https://",8)?8:!strncmp(url,"http://",7)?7:0;
+    if(!prefix || !url[prefix] || url[prefix]=='/' || url[prefix]=='?' || url[prefix]=='#' || url[prefix]==':')return 0;
+    for(const unsigned char *p=(const void *)url;*p;p++)if(*p<=32 || *p==127 || *p=='\\')return 0;
+    return 1;
+}
 static inline int internet_valid(const struct cp_internet_options *o)
 {
+    if(!internet_search_valid(o->search,sizeof(o->search)))return 0;
     if(!memchr(o->proxy_user,0,sizeof(o->proxy_user)) || !memchr(o->proxy_password,0,sizeof(o->proxy_password)) ||
         !memchr(o->trusted,0,sizeof(o->trusted)) || !memchr(o->restricted,0,sizeof(o->restricted)) ||
         o->history_days>999 || o->bypass_local>1 || !internet_sites_valid(o->trusted) || !internet_sites_valid(o->restricted))return 0;

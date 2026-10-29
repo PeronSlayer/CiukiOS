@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #include "../../../../sdk/win32/user32/internal.h"
 #include <w32/controls.h>
+#include "../../../../sdk/win32/user32/unicode.h"
+#include "../../../../apps/desktop/high_contrast.h"
 #include "../../../../apps/desktop/help_request.h"
 #include "../../../../apps/desktop/sounds.h"
 #include <assert.h>
@@ -38,6 +40,7 @@ int32_t ui_kernel_call(void *, uint32_t);
 uint32_t ui_kernel_child_handle(uint32_t);
 void ui_kernel_close_handle(uint32_t), ui_kernel_child_wait(uint32_t, uint32_t);
 void ui_kernel_session_notify(uint32_t,uint32_t);
+void ui_kernel_fonts_changed(void);
 void ui_kernel_idle_begin(uint32_t);
 unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
@@ -407,8 +410,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   for (UINT i = 0; i < 18; i++)
     desk_put32(b + i * 4, words[i]);
 }
-static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1};
-static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1};
+static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
+static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
@@ -2165,6 +2168,14 @@ static const struct ciuki_message *last_sent(UINT opcode) {
       return &outgoing[i];
   return 0;
 }
+/* fx-winpos: the desktop's zoom of zoom_window answers its PLACE state 3 */
+static struct u32_window *zoom_window;
+static void zoom_answer(const struct ciuki_message *sent, BOOL after_result) {
+  if (after_result || sent->data[1] != DESK_V3_PLACE || desk_get32(sent->data + 16 + 20) != 3)
+    return;
+  UINT zoomed[] = {700, 500, 1, 9, 0, 32, 3, 0};
+  event(zoom_window, DESK_CONFIGURE, zoomed, 8);
+}
 static void test_zoom_limits(void) {
   HWND h = CreateWindowExA(0, "USER fixture", "zoom", WS_VISIBLE | WS_CAPTION,
                            30, 40, 220, 160, 0, 0, 0, 0);
@@ -2184,20 +2195,32 @@ static void test_zoom_limits(void) {
   CHECK(SetWindowPos(h, 0, 33, 41, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
   CHECK(sent_count(DESK_V3_LIMITS) == 1);   /* unchanged */
   minmax_set = 0;
-  /* ShowWindow(SW_MAXIMIZE): the placement asks for state 3 */
+  /* ShowWindow(SW_MAXIMIZE): the placement asks for state 3. The desktop
+   * answers it with its zoom before the RESULT (apps/desktop v3_place), and
+   * fx-winpos makes that answer part of the same ShowWindow: one
+   * WM_WINDOWPOSCHANGED, one WM_SIZE SIZE_MAXIMIZED with the desktop's size. */
   traces = 0;
+  zoom_window = w;
+  desk_reply_hook = zoom_answer;
   ShowWindow(h, 3);
+  desk_reply_hook = 0;
   const struct ciuki_message *pl = last_sent(DESK_V3_PLACE);
   CHECK(IsZoomed(h) && pl && desk_get32(pl->data + 16 + 20) == 3);
-  /* the desktop zoomed the window: WM_SIZE with SIZE_MAXIMIZED */
+  UINT size_zoom = 0, changed = 0;
+  for (UINT i = 0; i < traces; i++) {
+    if (trace[i].h == h && trace[i].m == WM_SIZE && trace[i].wp == SIZE_MAXIMIZED &&
+        trace[i].lp == (700 | (500 << 16)))
+      size_zoom++;
+    changed += trace[i].h == h && trace[i].m == WM_WINDOWPOSCHANGED;
+  }
+  CHECK(size_zoom == 1 && changed == 1 && IsZoomed(h) && !IsIconic(h));
+  /* the same geometry again later (a fresh serial): no message */
+  traces = 0;
   UINT zoomed[] = {700, 500, 1, 9, 0, 32, 3, 0};
   event(w, DESK_CONFIGURE, zoomed, 8);
   u32_pump();
-  UINT size_zoom = 0;
   for (UINT i = 0; i < traces; i++)
-    if (trace[i].h == h && trace[i].m == WM_SIZE && trace[i].wp == SIZE_MAXIMIZED)
-      size_zoom++;
-  CHECK(size_zoom == 1 && IsZoomed(h) && !IsIconic(h));
+    CHECK(trace[i].h != h || (trace[i].m != WM_SIZE && trace[i].m != WM_WINDOWPOSCHANGED));
   /* fx-is5boot: GetWindowPlacement reports the state USER holds. */
   extern BOOL W32API GetWindowPlacement(HWND, void *);
   struct { UINT length, flags, show; POINT minimum, maximum; RECT normal; } place;
@@ -2701,6 +2724,101 @@ static void test_lifecycle(void) {
          "dependent WM_DESTROY, timers hooks clipboard released, thread detach "
          "destruction, service identity teardown\n");
 }
+static void contrast_notices(BOOL expected)
+{
+  MSG msg;
+  for(unsigned thread=0;thread<3;thread++) {
+    ui_kernel_switch(thread);
+    unsigned colour=0,setting=0;
+    for(unsigned n=0;n<128 && PeekMessageA(&msg,0,0,0,1);n++) {
+      if(msg.message==21) { CHECK(msg.hwnd==windows[thread] && !msg.wParam && !msg.lParam); colour++; }
+      if(msg.message==0x1a && msg.wParam==67) { CHECK(msg.hwnd==windows[thread] && !msg.lParam); setting++; }
+      DispatchMessageA(&msg);
+    }
+    CHECK(colour==(unsigned)expected && setting==(unsigned)expected);
+  }
+  ui_kernel_switch(0);
+}
+static void test_high_contrast_file(void)
+{
+#ifndef U32_TEST_EXTERNAL_MODULES
+  /* Initial state comes from the real settings reader before a desktop
+   * snapshot has established authority. The last valid line wins. */
+  g23_files_enabled=1;
+  strcpy(g23_config,"access_contrast=7f,High Contrast White\naccess_contrast=garbage\n");
+  ui_kernel_pause(1000);
+  struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
+  CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f && !strcmp(hc.scheme,"High Contrast White"));
+  CHECK(GetSysColor(5)==0xffffff && !GetSysColor(8));
+  strcpy(g23_config,"access_contrast=7e,High Contrast White\n"); ui_kernel_pause(1000);
+  CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+  g23_files_enabled=0;
+  /* Reset the scheme for the existing default-value assertions. */
+  u32_contrast_load(0x7e,0,0);
+  for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
+  ui_kernel_switch(0);
+#endif
+}
+static void test_high_contrast(void)
+{
+  struct appearance saved; ap_default(&saved,0); saved.dpi=120;
+  saved.item[AP_SCROLLBAR].size=19; /* restored after leaving High Contrast */
+  char encoded[AP_HEX_BYTES+1]; ap_encode(&saved,encoded); u32_appearance_load(encoded);
+  /* This server snapshot also wakes a program blocked on its desktop
+   * channel; it does not depend on input or a file-polling timer. */
+  for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
+  ui_kernel_switch(0);
+  struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
+  struct { UINT cb; DWORD flags; WCHAR *scheme; } wide={sizeof(wide),0,0};
+  for(unsigned scheme=0;scheme<HC_COUNT;scheme++) {
+    /* Source equality is checked separately by test_classic_schemes. */
+    const uint32_t *expected=classic_schemes[hc_palettes[scheme].classic].colour;
+    struct ciuki_message wire; struct desk_packet packet;
+    desk_v3_message(&wire,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(wire.data+16,0x7f); desk_put32(wire.data+20,scheme);
+    CHECK(desk_parse(&wire,0,0,&packet)); u32_event(&packet);
+    contrast_notices(1);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f && !strcmp(hc.scheme,hc_palettes[scheme].name));
+    CHECK(SystemParametersInfoW(66,sizeof(wide),&wide,0) && wide.flags==0x7f && wide.scheme);
+    for(unsigned j=0;j<=strlen(hc.scheme);j++) CHECK(wide.scheme[j]==(unsigned char)hc.scheme[j]);
+    for(int c=0;c<29;c++) {
+      uint32_t rgb=expected[c];
+      CHECK(GetSysColor(c)==(((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)));
+    }
+    const struct classic_scheme *source=&classic_schemes[hc_palettes[scheme].classic];
+    CHECK(GetSystemMetrics(2)==ap_scale(&saved,source->size[1]));
+    CHECK(GetSystemMetrics(3)==ap_scale(&saved,source->size[7]));
+    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2]));
+    CHECK(GetSystemMetrics(54)==ap_scale(&saved,source->size[10]));
+    uint8_t metrics[340]={0}; w32_put32(metrics,sizeof(metrics));
+    CHECK(SystemParametersInfoA(41,sizeof(metrics),metrics,0));
+    CHECK(w32_u32(metrics+16)==(unsigned)ap_scale(&saved,source->size[8]));
+    CHECK(w32_u32(metrics+84)==(unsigned)ap_scale(&saved,source->size[9]));
+    CHECK(w32_u32(metrics+156)==(unsigned)ap_scale(&saved,source->size[4]));
+    CHECK((int32_t)w32_u32(metrics+24)==-(int)((source->font[0].points*120+36)/72));
+    CHECK(w32_u32(metrics+40)==(source->font[0].style&1 ? 700u : 400u));
+    CHECK(!GetSysColor(-1) && !GetSysColor(29));
+    CHECK(SystemParametersInfoW(67,sizeof(wide),&wide,0));
+    struct { UINT cb; DWORD flags; char *scheme; } bad={sizeof(bad),0x7f,"Missing scheme"};
+    CHECK(!SystemParametersInfoA(67,sizeof(bad),&bad,0) && GetLastError()==87);
+    /* An unchanged snapshot and stale file cannot toggle it or notify twice. */
+    u32_event(&packet); u32_contrast_load(0x7e,0,0); contrast_notices(0);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f);
+    packet.flags=0x7e; u32_event(&packet); contrast_notices(1);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+    CHECK(GetSystemMetrics(2)==24); /* saved 19 px at 120 DPI */
+  }
+  u32_appearance_load("");
+  /* Source metrics also apply without any saved G23 appearance record. */
+  u32_contrast_load(0x7f,5,1);
+  uint8_t icons[76]={0}; w32_put32(icons,sizeof(icons));
+  CHECK(SystemParametersInfoA(45,sizeof(icons),icons,0));
+  CHECK(w32_u32(icons+4)==75 && w32_u32(icons+8)==75);
+  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==38);
+  CHECK((int32_t)w32_u32(icons+16)==-23);
+  u32_contrast_load(0x7e,0,1);
+  puts("TRACE fx-hicontrast: 12 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
+}
 static void test_g23_appearance(void) {
   struct appearance value; ap_default(&value,0); value.dpi=144;
   value.item[AP_SELECTED].colour=0x112233;
@@ -2913,11 +3031,12 @@ static void test_spi(void) {
   char scheme[64] = "";
   struct { UINT cb; DWORD flags; char *scheme; } hc = {sizeof(hc), 0, scheme};   /* HIGHCONTRASTA */
   CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7e &&
-        !strcmp(scheme, "High Contrast Black"));
-  strcpy(scheme, "High Contrast White"); hc.flags = 0x7f;
+        !strcmp(hc.scheme, "High Contrast Black"));
+  strcpy(scheme, "High Contrast White"); hc.scheme=scheme; hc.flags = 0x7f;
   CHECK(SystemParametersInfoA(67, sizeof(hc), &hc, 0));
   scheme[0] = 0; hc.flags = 0;
-  CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7f && !strcmp(scheme, "High Contrast White"));
+  CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7f && !strcmp(hc.scheme, "High Contrast White"));
+  hc.flags=0x7e; CHECK(SystemParametersInfoA(67,sizeof(hc),&hc,0));
   w32_fill(rec, 0, sizeof(rec)); w32_put32(rec, 12);
   CHECK(SystemParametersInfoA(60, 12, rec, 0) && w32_u32(rec + 4) == 0 && w32_u32(rec + 8) == 300000);
   w32_put32(rec + 4, 3); w32_put32(rec + 8, 600000);
@@ -3301,6 +3420,8 @@ static void test_production_gdi(void) {
 #include "../shell/clients.inc"
 #include "g18_test.inc"
 #endif
+#include "mdi_test.inc"
+#include "winpos_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -3366,6 +3487,35 @@ static void test_cursor_files(void) {
   puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles");
 }
 #endif
+static unsigned font_changes[3];
+static LRESULT W32API font_change_proc(HWND h,UINT m,WPARAM wp,LPARAM lp)
+{
+    if(m==0x1d) { CHECK(!wp && !lp);font_changes[ui_kernel_current()]++;return 0; }
+    return DefWindowProcA(h,m,wp,lp);
+}
+static void test_machine_font_change(void)
+{
+    WNDCLASSA c={.lpfnWndProc=font_change_proc,.lpszClassName="MachineFonts"};
+    CHECK(RegisterClassA(&c));
+    HWND top[3];
+    for(unsigned i=0;i<3;i++) {
+        ui_kernel_switch(i);
+        top[i]=CreateWindowExA(0,"MachineFonts","Fonts",WS_CAPTION,0,0,60,60,0,0,0,0);CHECK(top[i]);
+    }
+    ui_kernel_switch(0);
+    HWND child=CreateWindowExA(0,"MachineFonts","child",WS_CHILD,0,0,20,20,top[0],0,0,0);CHECK(child);
+    ui_kernel_fonts_changed();ui_kernel_fonts_changed(); /* coalesced, no session RPC */
+    for(unsigned i=0;i<3;i++) {
+        ui_kernel_switch(i);u32_session_pump();MSG m;
+        while(PeekMessageA(&m,0,0x1d,0x1d,PM_REMOVE))DispatchMessageA(&m);
+        CHECK(font_changes[i]==1);
+        u32_session_pump();CHECK(font_changes[i]==1);
+    }
+    ui_kernel_switch(0);DestroyWindow(child);
+    for(unsigned i=0;i<3;i++) { ui_kernel_switch(i);DestroyWindow(top[i]); }
+    ui_kernel_switch(0);CHECK(UnregisterClassA("MachineFonts",0));
+    puts("TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced");
+}
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -3432,6 +3582,7 @@ static void run(void) {
   #ifndef U32_TEST_EXTERNAL_MODULES
   test_help_requests();
   #endif
+  test_high_contrast_file();
   test_spi();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
@@ -3450,7 +3601,11 @@ static void run(void) {
 #ifdef U32_TEST_GL
   test_gl_failure();
 #endif
+  test_high_contrast();
   test_g23_appearance();
+  test_mdi();
+  test_winpos();
+  test_machine_font_change();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

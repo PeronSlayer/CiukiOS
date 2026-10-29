@@ -35,6 +35,7 @@ def audit_code(path,m):
         if re.search(r'%(?:xmm|ymm|zmm|mm)[0-9]+',ins[2]):bad.append(line)
     assert not bad,'SSE/MMX audit: '+str(bad[:8])
 
+OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root'}
 def inspect(path):
     b=path.read_bytes();h=struct.unpack_from('<16sHHIIIIIHHHHHH',b)
     assert h[0][:9]==b'\x7fELF\x01\x01\x01\x00\x00' and h[1]==2 and h[2]==3 and h[3]==1 and h[7]==0 and h[8]==52,'ELF32/i386 static ABI'
@@ -52,7 +53,11 @@ def inspect(path):
             loads.append((va,end));entry|=bool(flags&1 and va<=h[4]<va+filesz)
     assert entry and stack and len(loads)==3,'entry, GNU_STACK, distinct RX/R/RW required'
     m=json.loads((SDK/'manifest.json').read_text()); readelf=m['tools']['llvm-readelf']['path'];objdump=m['tools']['llvm-objdump']['path']
-    symbols=run([readelf,'--symbols',path]);assert not re.search(r'\b(?:GLOBAL|WEAK)\s+\S+\s+UND\b',symbols),'undefined symbol'
+    # libfont's SystemLink fallback reads the registry only when the program links
+    # libreg (fx-fonts-fallback); those weak references resolve to null otherwise.
+    symbols=run([readelf,'--symbols',path])
+    undefined=[(b,n) for b,n in re.findall(r'\b(GLOBAL|WEAK)\s+\S+\s+UND\s+(\S+)',symbols) if not (b=='WEAK' and n in OPTIONAL_WEAK)]
+    assert not undefined,f'undefined symbol {undefined}'
     sections=run([readelf,'--sections',path]);assert not re.search(r'\b(?:DYNAMIC|DYNSYM)\b',sections)
     audit_code(path,m)
     size=run([m['tools']['llvm-size']['path'],path]);print(size.strip())

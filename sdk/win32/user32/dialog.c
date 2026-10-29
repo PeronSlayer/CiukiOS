@@ -659,7 +659,9 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   static UINT order = 0x7fffffffu;
   for (UINT i = 0; i < t->count && IsWindow(h); i++) {
     const struct u32_template_item *it = &t->items[i];
-    DWORD cs = it->style | WS_CHILD, cex = it->ex;
+    /* fx-mdi: the dialog manager's controls do not send WM_PARENTNOTIFY
+     * (Wine 10.0 user32/dialog.c DIALOG_CreateControls32). */
+    DWORD cs = it->style | WS_CHILD, cex = it->ex | WS_EX_NOPARENTNOTIFY;
     BOOL edit_like = !u32_stricmp(it->klass, "EDIT") ||
                      !u32_stricmp(it->klass, "LISTBOX") ||
                      !u32_stricmp(it->klass, "COMBOBOX");

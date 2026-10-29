@@ -32,6 +32,10 @@ class Metrics(C.Structure):
                [(x, C.c_int) for x in ("has_os2", "typo_ascent", "typo_descent", "typo_line_gap")] + \
                [(x, C.c_uint) for x in ("win_ascent", "win_descent", "weight", "selection")] + [(x, C.c_char * 128) for x in ("family", "style")]
 
+class Classification(C.Structure):
+    _fields_ = [("panose", C.c_uint8 * 10), ("family_class", C.c_uint16),
+               ("weight", C.c_uint16), ("selection", C.c_uint16)]
+
 class Bitmap(C.Structure):
     _fields_ = [(x, C.c_uint) for x in ("width", "height", "stride")] + [(x, C.c_int) for x in ("left", "top", "advance")] + [("coverage", C.POINTER(C.c_uint8))]
 
@@ -135,6 +139,7 @@ class FontTests(unittest.TestCase):
         definitions = {
             "open": [C.c_char_p, C.POINTER(C.c_void_p)], "close": [C.c_void_p],
             "get_metrics": [C.c_void_p, C.POINTER(Metrics)], "lookup": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint)],
+            "get_classification": [C.c_void_p, C.POINTER(Classification)],
             "get_size_metrics": [C.c_void_p, C.c_uint, C.POINTER(SizeMetrics)],
             "hmetrics": [C.c_void_p, C.c_uint, C.POINTER(C.c_int), C.POINTER(C.c_int)],
             "raster": [C.c_void_p, C.c_uint, C.c_uint, C.POINTER(Bitmap)], "bitmap_free": [C.POINTER(Bitmap)],
@@ -190,6 +195,38 @@ class FontTests(unittest.TestCase):
                 advance, bearing = C.c_int(), C.c_int()
                 self.assertEqual(self.lib.ciuki_font_hmetrics(face, m.glyph_count - 1, C.byref(advance), C.byref(bearing)), 0)
                 self.assertEqual((advance.value, bearing.value), hmetrics(t, m.glyph_count - 1))
+
+    def test_font_classification_and_optional_os2(self):
+        for file in sorted(FONTS.glob("*.ttf")):
+            with self.subTest(file=file.name):
+                t = tables(file)["OS/2"]; c = Classification(); face = self.face(file)
+                self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+                self.assertEqual(bytes(c.panose), t[32:42])
+                self.assertEqual((c.family_class, c.weight, c.selection), (u16(t, 30), u16(t, 4), u16(t, 62)))
+                self.assertEqual(c.panose[0], 2)  # all twelve shipped faces supply PANOSE
+        c = Classification()
+        self.assertEqual(self.lib.ciuki_font_get_classification(None, C.byref(c)), -1)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, None), -1)
+        source = bytearray((FONTS / "LiberationSans-Regular.ttf").read_bytes())
+        record = next(12 + 16 * i for i in range(u16(source, 4)) if source[12 + 16 * i:16 + 16 * i] == b"OS/2")
+        offset = u32(source, record + 8)
+        # Keep the glyph/name data real; only optional classification metadata changes.
+        for length in (0, 41, 42, 63, 64):
+            data = bytearray(source)
+            if not length: data[record:record + 4] = b"NONE"
+            else: struct.pack_into(">I", data, record + 12, length)
+            fixture = self.folder / f"os2-{length}.ttf"; fixture.write_bytes(data)
+            face = self.face(fixture)
+            self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+            self.assertEqual(bytes(c.panose), source[offset + 32:offset + 42] if length >= 42 else bytes(10))
+            self.assertEqual(c.family_class, u16(source, offset + 30) if length >= 42 else 0)
+            self.assertEqual(c.weight, 400)
+        data = bytearray(source); data[offset + 32:offset + 42] = bytes(10)
+        struct.pack_into(">H", data, offset + 4, 65535)  # invalid weight uses face flags
+        fixture = self.folder / "os2-zero-panose.ttf"; fixture.write_bytes(data)
+        face = self.face(fixture)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+        self.assertEqual(bytes(c.panose), bytes(10)); self.assertEqual(c.weight, 400)
 
     def test_kerning_measure_and_paint_agree(self):
         observed_nonzero = False
@@ -384,12 +421,23 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 15); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 27); self.assertEqual(len(record["files"]), 12)
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
                 self.assertEqual(metadata["files"]["/System/fonts/" + filename], record["files"][filename])
+        fallback = ROOT / "assets/fonts/fallback"
+        extra = json.loads((fallback / "UPSTREAM.json").read_text())
+        for name, expected in extra["files"].items():
+            self.assertEqual(hashlib.sha256(sources["/System/fonts/" + name].read_bytes()).hexdigest(), expected)
+        self.assertEqual({name for name in extra["files"] if name.endswith(".ttf")},
+                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"})
+        self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
+        self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
+        self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
+        windows = {"/WINDOWS/FONTS/" + source.name: source for name, source in sources.items() if name.endswith(".ttf")}
+        for entry in image.payload_records(windows): self.assertEqual(entry["attributes"], 33)
         payloads = image.payload_records(sources)
         for entry in payloads: self.assertEqual(entry["sha256"], metadata["files"][entry["path"]])
         contract = (ROOT / "docs/design/fonts-contract.md").read_text()
@@ -425,6 +473,31 @@ class FontTests(unittest.TestCase):
         self.assertGreater(data["cold_us_per_glyph"], 0); self.assertGreater(data["warm_us_per_glyph"], 0)
         (ROOT / "build/codex/f2-63-benchmark.json").write_text(json.dumps(data, indent=2) + "\n")
         print("FONT_BENCHMARK", json.dumps(data, sort_keys=True))
+
+    def test_fonts_install_and_remove(self):
+        toolkit = module("install_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
+        icons = module("install_icons", ROOT / "tests/host/desktop/icon_assets.py")
+        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c",
+                   "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c",
+                   "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
+                   "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+                   "apps/desktop/protocol.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
+                   "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT,
+                   *(f"apps/w32srv/{name}.c" for name in ("registry", "storage", "defaults", "directory", "posix_io"))]
+        binary = self.folder / "font-install"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-pthread", *icons.defines(), "-I", str(ROOT / "apps/control"),
+                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(),
+                        *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)],
+                       check=True, env=self.env)
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            result = subprocess.run([binary, FONTS / "LiberationSans-Regular.ttf", work],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS Fonts install/remove", result.stdout)
+            print(result.stdout, end="")
 
     def test_open_reads_face_in_one_request(self):
         """fx-11, T23 trial 423b803a: NetSurf's first layout spent 2,117,000 of

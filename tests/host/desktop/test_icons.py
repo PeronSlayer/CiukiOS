@@ -217,7 +217,7 @@ class IconStoreTests(unittest.TestCase):
         programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
         self.assertEqual(len(set(programs)), 40)  # integration Programs, G27 games/Serial and G30 tools
-        self.assertEqual(len(accessories), 27)  # integration accessories, G27 games/Serial and G30 tools
+        self.assertEqual(len(accessories), 29)  # integration accessories, G27 games/Serial, G30 tools, Media Player and Quick View
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
         # f6-19: native application records (name, label, Tango icon, description) agree
@@ -231,7 +231,8 @@ class IconStoreTests(unittest.TestCase):
         games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)"\}', catalog)
         self.assertEqual(len(games), 5)  # Four existing demos plus Duke Nukem 3D
         self.assertEqual(set(games), {table["menu:game"]})
-        rows = dict(re.findall(r'item\(m,\s*"([^"]+)",\s*"([a-z-]+)"', shell))
+        # fx-desk-arrange: a renamed desktop icon names its menu row; the default label is the last literal.
+        rows = dict(re.findall(r'item\(m,\s*(?:[^,"]*\?[^,"]*:\s*)?"([^"]+)",\s*"([a-z-]+)"', shell))
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).

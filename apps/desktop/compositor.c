@@ -175,7 +175,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
     int i=-1;
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].minimized &&
         inside(d->clients[k].frame,x,y) && (i<0 || d->clients[k].order>d->clients[i].order)) i=k;
-    if (i<0) return 0;
+    if (i<0 || (d->shell && inside(desk_taskbar(d),x,y) && desk_taskbar_above(d,i))) return 0;
     for (int k=0; k<3; k++) {
         if (k && !d->shell) break;
         if (k && d->clients[i].owner_id) continue;
@@ -203,8 +203,16 @@ void desk_collapse(struct desktop *d, int i)
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
+int desk_taskbar_above(const struct desktop *d, int i)
+{
+    if (i<0) return 1;
+    return d->sh.bar_order>d->clients[i].order;
+}
 int desk_taskbar_front(const struct desktop *d)
-{ return d->sh.cfg.taskbar_top || d->sh.cfg.taskbar_autohide || d->sh.bar_raised || d->sh.bar_drag; }
+{
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_taskbar_above(d,i)) return 0;
+    return 1;
+}
 struct desk_box desk_taskbar(const struct desktop *d)
 {
     int size=d->sh.cfg.taskbar_size;
@@ -259,7 +267,7 @@ int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 }
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
-    unsigned icons = 3 + (d->sh.cfg.layout_switch != 0) +
+    unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
         ((d->sh.media.removable_mask & ~7u) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
@@ -284,7 +292,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
     if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||
-        (icon == SH_TRAY_LANGUAGE && !d->sh.cfg.layout_switch) ||
+        (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
         (icon == SH_TRAY_ACCESS && !d->acc.shown_visible) ||
@@ -294,7 +302,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
         icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_POWER ? 3 + has_media :
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
-        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.layout_switch != 0) :
+        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
         (int)icon + 1;
     return (struct desk_box){c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP),
                             c.y + (c.h - SH_TRAY_ICON_SIZE) / 2, SH_TRAY_ICON_SIZE, SH_TRAY_ICON_SIZE};
@@ -846,7 +854,8 @@ int desk_catalog_takes_file(const char *name)
 const char *desk_app_program(int kind) { return kind==DESK_APP_NOTE ? "ciuknote" : "files"; }
 int desk_program_kind(const char *name)
 { return !strcmp(name,"files") ? DESK_APP_FILES : !strcmp(name,"ciuknote") ? DESK_APP_NOTE : !strcmp(name,"control") ? DESK_APP_CONTROL :
-         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL : 0; }
+         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL :
+         !strcmp(name,"quickview") ? DESK_APP_QUICKVIEW : 0; }
 void desk_shell_draw(struct desktop *d, struct desk_box clip)
 {
     /* Shared shaded surface; the
@@ -1176,6 +1185,15 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
  * before any of its own updates can reach those pixels. */
 void desk_stack_damage(struct desktop *d)
 {
+    /* Compare the taskbar with each window in the previous painted stack. */
+    for (int i=0;d->shell && i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i]; struct desk_box overlap;
+        if (c->window && !c->minimized && d->stack_window[i]==c->window_id &&
+            (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i) &&
+            desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
+            desk_damage_add(&d->damage,overlap,d->width,d->height);
+    }
+    d->stack_bar_order=d->sh.bar_order;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *a=&d->clients[i];
         if (!a->window || a->minimized || !a->window_id || d->stack_window[i]!=a->window_id) continue;
@@ -1332,11 +1350,16 @@ static void scene(struct desktop *d, struct desk_box clip)
     uint64_t s = d->now_ns / 1000000000ull;
     snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
     if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
-    if (d->shell && !desk_taskbar_front(d) && desk_shell_bar) desk_shell_bar(d,clip);
-    for (unsigned n=0; n<count; n++)
+    int bar_painted=0;
+    for (unsigned n=0; n<count; n++) {
+        if (d->shell && !bar_painted && !desk_taskbar_above(d,windows[n])) {
+            if (desk_shell_bar) desk_shell_bar(d,clip);
+            bar_painted=1;
+        }
         visible_paint(d,clip,windows+n+1,count-n-1,visible_window,windows[n]);
-    if (d->shell && desk_taskbar_front(d)) DESK_PROFILE("bars_menus", desk_shell_draw(d,clip));
-    else if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
+    }
+    if (d->shell && !bar_painted && desk_shell_bar) desk_shell_bar(d,clip);
+    if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
     if (d->animation.active) {
         struct desk_box b=d->animation.box;
         struct desk_paint p=paint_of(d,clip);

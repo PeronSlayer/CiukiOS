@@ -374,10 +374,101 @@ static int system_setting(struct security_subject *s, struct trap_frame *tf)
 }
 /* ---- end sec-sysvc2 ---- */
 
+/* fx-shell-gaps3 C: Fonts-folder SYSTEM file service. */
+extern void w32_fonts_changed(void) __attribute__((weak));
+static uint32_t font_be32(const uint8_t *p)
+{ return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
+/* Check directory bounds before the userspace FreeType parser sees the copy. */
+static int font_snapshot(const struct ciuki_file *f)
+{
+    uint8_t header[12], row[16];
+    if (f->bytes<12 || f->bytes>CIUKI_SYSTEM_FONT_MAX) return -EINVAL;
+    int e=f->read(f->cookie,0,header,sizeof(header)); if(e)return e;
+    uint32_t tag=font_be32(header); unsigned count=(unsigned)header[4]*256+header[5];
+    if ((tag!=0x10000 && tag!=0x74727565) || !count || count>64 || 12+16*count>f->bytes) return -EINVAL;
+    unsigned found=0;
+    static const char required[][5]={"head","hhea","maxp","hmtx","cmap","glyf","loca","name"};
+    for(unsigned i=0;i<count;i++) {
+        e=f->read(f->cookie,12+16*i,row,sizeof(row)); if(e)return e;
+        uint32_t at=font_be32(row+8),bytes=font_be32(row+12);
+        if(at<12+16*count || at>f->bytes || bytes>f->bytes-at)return -EINVAL;
+        for(unsigned k=0;k<8;k++)if(!memcmp(row,required[k],4))found|=1u<<k;
+    }
+    return found==255 ? 0 : -EINVAL;
+}
+static bool font_leaf(const char *s)
+{
+    size_t n=strlen(s); if(n<5 || n>=128 || s[0]=='.' || s[n-1]==' ')return false;
+    for(size_t i=0;i<n;i++)if((uint8_t)s[i]<32 || s[i]=='/' || s[i]=='\\' || s[i]==':' ||
+        s[i]=='*' || s[i]=='?' || s[i]=='"' || s[i]=='<' || s[i]=='>' || s[i]=='|')return false;
+    return s[n-4]=='.' && (s[n-3]|32)=='t' && (s[n-2]|32)=='t' && (s[n-1]|32)=='f';
+}
+static bool font_terminated(const char *s,size_t capacity)
+{ for(size_t i=0;i<capacity;i++)if(!s[i])return true;return false; }
+static int system_font(struct process *p,struct security_subject *s,struct trap_frame *tf)
+{
+    if(tf->edx!=sizeof(struct ciuki_system_font))return -EINVAL;
+    if(!sysvc_admin(s))return -EPERM;
+    struct ciuki_system_font *r=kzalloc(sizeof(*r)); if(!r)return -ENOMEM;
+    int e=copy_from_user(r,tf->ecx,sizeof(*r));
+    if(!e && (r->version!=CIUKI_SYSTEM_FONT_VERSION || r->size!=sizeof(*r) || r->reserved ||
+        !font_terminated(r->source,sizeof(r->source)) || !font_terminated(r->leaf,sizeof(r->leaf))))e=-EINVAL;
+    if(!e && (r->action==CIUKI_SYSTEM_FONT_NOTIFY || r->action==CIUKI_SYSTEM_FONT_AUTHORIZE)) {
+        if(r->source[0] || r->leaf[0])e=-EINVAL;
+        else if(r->action==CIUKI_SYSTEM_FONT_AUTHORIZE) { /* authority check only */ }
+        else if(!w32_fonts_changed)e=-ENOSYS;
+        else w32_fonts_changed();
+        kfree(r); return e;
+    }
+    bool install=r->action==CIUKI_SYSTEM_FONT_INSTALL,check=r->action==CIUKI_SYSTEM_FONT_CHECK;
+    if(!e && !install && !check && r->action!=CIUKI_SYSTEM_FONT_REMOVE)e=-EINVAL;
+    if(!e && ((!check && !font_leaf(r->leaf)) || (check && r->leaf[0]) ||
+        ((install || check) ? r->source[0]!='/' : r->source[0]!=0)))e=-EINVAL;
+    struct ciuki_file source={0};
+    if(!e && (install || check)) {
+        if(!p || !p->cwd)e=-EACCES;
+        else e=file_image_open_as(p->cwd,s,r->source,true,&source);
+        if(!e)e=font_snapshot(&source);
+        if(!e && !sysvc_admin(s))e=-EPERM;
+    }
+    struct sfc_work *w=NULL;
+    if(!e && !check) {
+        w=fs_contig_alloc(sizeof(*w));
+        if(!w)e=-ENOMEM;
+        else { memset(w,0,sizeof(*w)); e=sysvc_table(&w->t,0,&w->drive); w->table=!e; }
+        if(!e)e=sysvc_path(w->target,w->drive,"/WINDOWS/FONTS",r->leaf,0);
+        if(!e && install) {
+            e=sysvc_path(w->scratch,w->drive,"/WINDOWS",0,0);
+            if(!e) { e=sysvc_error(vfs_mkdir(&w->t,w->scratch,0)); if(e==-EEXIST)e=0; }
+            if(!e)e=sysvc_path(w->scratch,w->drive,"/WINDOWS/FONTS",0,0);
+            if(!e) { e=sysvc_error(vfs_mkdir(&w->t,w->scratch,0)); if(e==-EEXIST)e=0; }
+            int fd=e ? e : vfs_open(&w->t,w->target,VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+            if(!e && fd<0)e=sysvc_error(fd);
+            if(fd>=0) {
+                for(uint32_t at=0;!e && at<source.bytes;) {
+                    if(!sysvc_admin(s)) { e=-EPERM;break; }
+                    uint32_t want=source.bytes-at; if(want>sizeof(w->buffer))want=sizeof(w->buffer);
+                    size_t done=0; e=source.read(source.cookie,at,w->buffer,want);
+                    if(!e)e=sysvc_error(vfs_write(&w->t,fd,w->buffer,want,&done));
+                    if(!e && done!=want)e=-EIO;
+                    at+=want;
+                }
+                if(!e)e=sysvc_error(vfs_commit(&w->t,fd));
+                int closed=sysvc_error(vfs_close(&w->t,fd)); if(!e)e=closed;
+                if(e)(void)vfs_delete(&w->t,w->target);
+            }
+        } else if(!e) e=sysvc_error(vfs_delete(&w->t,w->target));
+        if(!e)e=sysvc_error(vfs_flush_drive(&w->t,w->drive));
+    }
+    if(source.close)source.close(source.cookie);
+    if(w) { if(w->table)vfs_table_destroy(&w->t); fs_contig_free(w,sizeof(*w)); }
+    kfree(r); return e;
+}
 /* Returns 1 when op is one of these services (result in *out). */
 int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_frame *tf, int32_t *out)
 {
     switch (tf->ebx) {
+    case CIUKI_RECOVERY_FONT: *out = system_font(p,s,tf); return 1;
     case CIUKI_RECOVERY_JOB: *out = system_job(s, tf); return 1;          /* sec-sysvc2 */
     case CIUKI_RECOVERY_SETTING: *out = system_setting(s, tf); return 1;  /* sec-sysvc2 */
     case CIUKI_RECOVERY_BOOT_CONFIG: *out = boot_config(s, tf); return 1;

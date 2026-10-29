@@ -1,0 +1,107 @@
+fx-netsurf2: native navigation handoffs, click activation, Window.open and print CSS.
+--- a/netsurf/desktop/browser_window.c
++++ b/netsurf/desktop/browser_window.c
+@@ -3337,11 +3337,15 @@
+ 	assert(bw);
+ 	assert(url);
+ #ifdef CIUKI_NETSURF
++	{
++		extern int ciuki_chrome_handoff(struct browser_window *, struct nsurl *);
++		int handoff = ciuki_chrome_handoff(bw, url);
++		if (handoff >= 0) return (nserror)handoff;
++	}
+ 	if (bw->ciuki_external_target) {
+-		extern bool ciuki_chrome_new_window(struct nsurl *);
++		extern bool ciuki_chrome_target(struct nsurl *, struct nsurl *, const char *, const struct fetch_multipart_data *);
+ 		bw->ciuki_external_target = false;
+-		if (fetch_is_post) return NSERROR_NOT_IMPLEMENTED;
+-		return ciuki_chrome_new_window(url) ? NSERROR_OK : NSERROR_NOMEM;
++		return ciuki_chrome_target(url, referrer, post_urlenc, post_multipart) ? NSERROR_OK : NSERROR_NOMEM;
+ 	}
+ #endif
+ 
+--- a/netsurf/content/handlers/html/interaction.c
++++ b/netsurf/content/handlers/html/interaction.c
+@@ -1458,8 +1458,20 @@
+ 
+ 
+ /* exported interface documented in html/interaction.h */
+-nserror
+-html_mouse_action(struct content *c,
++static nserror ciuki_html_mouse_action(struct content *, struct browser_window *, browser_mouse_state, int, int);
++
++nserror html_mouse_action(struct content *c, struct browser_window *bw,
++                         browser_mouse_state mouse, int x, int y)
++{
++    extern void ciuki_chrome_activation(bool);
++    ciuki_chrome_activation((mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) != 0);
++    nserror result = ciuki_html_mouse_action(c, bw, mouse, x, y);
++    ciuki_chrome_activation(false);
++    return result;
++}
++
++static nserror
++ciuki_html_mouse_action(struct content *c,
+ 		  struct browser_window *bw,
+ 		  browser_mouse_state mouse,
+ 		  int x, int y)
+--- a/netsurf/content/handlers/javascript/duktape/Window.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Window.bnd
+@@ -493,6 +493,16 @@
+ 	name = duk_to_string(ctx, -1);
+ 	browser_window_set_name(priv->win, name);
+ 	return 0;
++%}
++
++method Window::open()
++%{
++    extern bool ciuki_chrome_script_open(struct nsurl *, const char *);
++    const char *address = duk_get_top(ctx) ? duk_safe_to_string(ctx, 0) : "about:blank";
++    (void)ciuki_chrome_script_open(priv->htmlc->base_url, address);
++    /* Native process windows cannot expose an in-process WindowProxy. */
++    duk_push_null(ctx);
++    return 1;
+ %}
+ 
+ method Window::alert()
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -532,6 +532,9 @@
+ 		if (host) lwc_string_unref(host);
+ 	}
+ #endif
++#ifdef CIUKI_NETSURF
++    { extern void ciuki_print_html_setup(struct html_content *); ciuki_print_html_setup(c); }
++#endif
+ 	c->base.active = 1; /* The html content itself is active */
+ 
+ 	if (lwc_intern_string("*", SLEN("*"), &c->universal) != lwc_error_ok) {
+--- a/netsurf/content/handlers/html/css.c
++++ b/netsurf/content/handlers/html/css.c
+@@ -227,7 +227,7 @@
+ 	/* media contains 'screen' or 'all' or not present */
+ 	exc = dom_element_get_attribute(style, corestring_dom_media, &val);
+ 	if (exc == DOM_NO_ERR && val != NULL) {
+-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
++		if (strcasestr(dom_string_data(val), c->media.type == CSS_MEDIA_PRINT ? "print" : "screen") == NULL &&
+ 				strcasestr(dom_string_data(val),
+ 						"all") == NULL) {
+ 			dom_string_unref(val);
+@@ -424,7 +424,7 @@
+ 	/* media contains 'screen' or 'all' or not present */
+ 	exc = dom_element_get_attribute(node, corestring_dom_media, &media);
+ 	if (exc == DOM_NO_ERR && media != NULL) {
+-		if (strcasestr(dom_string_data(media), "screen") == NULL &&
++		if (strcasestr(dom_string_data(media), htmlc->media.type == CSS_MEDIA_PRINT ? "print" : "screen") == NULL &&
+ 		    strcasestr(dom_string_data(media), "all") == NULL) {
+ 			dom_string_unref(media);
+ 			return true;
+@@ -699,7 +699,7 @@
+ 			css_ret = css_select_ctx_append_sheet(select_ctx,
+ 							      sheet,
+ 							      origin,
+-							      "screen");
++							      c->media.type == CSS_MEDIA_PRINT ? "print" : "screen");
+ 			if (css_ret != CSS_OK) {
+ 				css_select_ctx_destroy(select_ctx);
+ 				return css_error_to_nserror(css_ret);

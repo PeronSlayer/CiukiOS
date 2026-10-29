@@ -2,6 +2,7 @@
  */
 #include "audio.h"
 #include <w32/kernel32.h>
+#include <ciuki/abi.h>
 extern void W32API GlobalMemoryStatus(MEMORYSTATUS *);
 extern HANDLE W32API CreateFileMappingA(HANDLE, SECURITY_ATTRIBUTES *, DWORD,
                                         DWORD, DWORD, const char *);
@@ -34,6 +35,68 @@ static struct midi *device;
 static uint32_t midi_volume = 0xffffffffu;
 static const void *bank;
 static HANDLE section;
+/* Missing SoundFont: use the existing per-descriptor native FM renderer.
+ * No synth implementation or SMF parser is duplicated here. */
+static int fm_fd=-1;
+#if !defined(W32_HOST_MODEL) || defined(MPLAYER_TEST_FM)
+static uint32_t fm_count,fm_sent;
+static uint8_t fm_pending[128];
+extern int wa_capture_native(uint32_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t);
+static uint32_t fm_bytes(const uint8_t *p,uint32_t n) {
+  if(n>CIUKI_MIDI_BYTES)return 11;
+  if(fm_count){
+    if(n!=fm_count)return WA_BUSY;
+    for(uint32_t i=0;i<n;i++)if(p[i]!=fm_pending[i])return WA_BUSY;
+  }else{w32_copy(fm_pending,p,n);fm_count=n;fm_sent=0;}
+  struct ciuki_midi_data b={.version=1,.size=sizeof(b),.bytes=fm_count-fm_sent};
+  w32_copy(b.data,fm_pending+fm_sent,b.bytes);
+  int e=wa_capture_native(CIUKI_SYS_DEVCTL,fm_fd,AUDIO_MIDI_WRITE,(uintptr_t)&b,sizeof(b));
+  if(e==-EAGAIN)return WA_BUSY;
+  if(e<0 || b.accepted>b.bytes){fm_count=fm_sent=0;return 6;}
+  fm_sent+=b.accepted;
+  if(fm_sent<fm_count)return WA_BUSY;
+  fm_count=fm_sent=0;return 0;
+}
+static uint32_t fm_open(void) {
+  fm_fd=wa_capture_native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/audio",O_WRONLY|O_CLOEXEC,0,0);
+  if(fm_fd<0)return 6;
+  const uint8_t stop[]={0xb0,120,0};uint32_t e=fm_bytes(stop,sizeof(stop));
+  if(e){wa_capture_native(CIUKI_SYS_CLOSE,fm_fd,0,0,0);fm_fd=-1;}
+  return e;
+}
+static void fm_close(void) {
+  if(fm_fd>=0)wa_capture_native(CIUKI_SYS_CLOSE,fm_fd,0,0,0);
+  fm_fd=-1;fm_count=fm_sent=0;
+}
+#else
+static uint32_t fm_bytes(const uint8_t *p,uint32_t n) {(void)p;(void)n;return 6;}
+static uint32_t fm_open(void) {return 6;}
+static void fm_close(void) {fm_fd=-1;}
+#endif
+static uint32_t synth_short(uint32_t msg) {
+  if(fm_fd<0)return wa_synth_short(msg);
+  if((msg&255)<0x80 || (msg&255)>=0xf0)return 11;
+  uint8_t b[]={(uint8_t)msg,(uint8_t)((msg>>8)&127),(uint8_t)((msg>>16)&127)};
+  return fm_bytes(b,(b[0]&0xe0)==0xc0?2:3);
+}
+static void synth_reset(void);
+static uint32_t synth_long(const uint8_t *p,uint32_t n) {
+  /* The native FM port ignores SysEx. Accept GM reset explicitly. */
+  if(fm_fd<0)return wa_synth_long(p,n);
+  if(n==6 && p[0]==0xf0 && p[1]==0x7e && p[3]==9 && p[4]==1 && p[5]==0xf7){
+    synth_reset();
+    return 0;
+  }
+  return 8;
+}
+static void synth_reset(void) {
+  if(fm_fd<0){wa_synth_reset();return;}
+#if !defined(W32_HOST_MODEL) || defined(MPLAYER_TEST_FM)
+  fm_count=fm_sent=0;
+  struct ciuki_audio_command reset={.version=1,.size=sizeof(reset)};
+  (void)wa_capture_native(CIUKI_SYS_DEVCTL,fm_fd,AUDIO_RESET,(uintptr_t)&reset,sizeof(reset));
+#endif
+}
 static uint32_t load_bank(void) {
   if (bank)
     return 0;
@@ -44,7 +107,7 @@ static uint32_t load_bank(void) {
                           : "C:\\WINDOWS\\SYSTEM\\FluidR3_Ciuki.sf2";
   HANDLE file = CreateFileA(path, 0x80000000, 1, 0, 3, 0, 0);
   if (file == K32_INVALID)
-    return 6;
+    return fm_open();
   uint32_t hi = 0, size = GetFileSize(file, &hi);
   if (hi || size > 192 * 1024 * 1024) {
     CloseHandle(file);
@@ -101,7 +164,7 @@ void wa_midi_tick(void);
 static void midi_render(void *context, int32_t *sum, uint32_t n,
                         uint32_t rate) {
   wa_midi_tick();
-  wa_synth_render(context, sum, n, rate);
+  if(fm_fd<0)wa_synth_render(context, sum, n, rate);
 }
 uint32_t W32API midiOutGetNumDevs(void) { return 1; }
 static uint32_t caps(uintptr_t id, void *out, uint32_t n, int wide) {
@@ -154,8 +217,10 @@ uint32_t W32API midiOutOpen(uintptr_t *out, uint32_t id, uintptr_t cb,
   error = load_bank();
   if (!error) {
     device = wa_alloc(sizeof(*device));
-    if (!device)
+    if (!device) {
+      fm_close();
       error = 7;
+    }
     else {
       device->callback = (struct wa_callback){cb, user, flags};
       device->tempo = 500000;
@@ -176,7 +241,8 @@ uint32_t W32API midiOutClose(uintptr_t h) {
   if (!r) {
     r = callback(d, 0x3c8, 0);
     if (!r) {
-      wa_synth_reset();
+      synth_reset();
+      fm_close();
       wa_free(d);
       device = 0;
     }
@@ -208,7 +274,7 @@ uint32_t W32API midiOutUnprepareHeader(uintptr_t h, struct midi_header *p,
 }
 uint32_t W32API midiOutShortMsg(uintptr_t h, uint32_t msg) {
   CiukiAudioLock();
-  uint32_t r = get(h) ? wa_synth_short(msg) : 5;
+  uint32_t r = get(h) ? synth_short(msg) : 5;
   CiukiAudioUnlock();
   return r;
 }
@@ -225,7 +291,7 @@ uint32_t W32API midiOutLongMsg(uintptr_t h, struct midi_header *p, uint32_t n) {
   struct wa_engine *e = wa_process_engine();
   uint32_t r = e->callback_count == WA_CALLBACKS
                    ? 4
-                   : wa_synth_long((const void *)p->data, p->bytes);
+                   : synth_long((const void *)p->data, p->bytes);
   if (!r) {
     p->flags = (p->flags & ~1u) | 4;
     midi_done(device, p, e->consumed);
@@ -257,7 +323,7 @@ uint32_t W32API midiOutReset(uintptr_t h) {
       d->queued = d->offset = d->scheduled = 0;
       d->deadline = wa_process_engine()->rendered;
       d->remainder = 0;
-      wa_synth_reset();
+      synth_reset();
     }
   }
   CiukiAudioUnlock();
@@ -433,6 +499,12 @@ void wa_midi_tick(void) {
       return;
     if (e->callback_count + 2 >= WA_CALLBACKS)
       return;
+    uint32_t type = event >> 24 & 0xbf, result=0;
+    if(type==0)result=synth_short(event&0xffffff);
+    else if(type==0x80)result=synth_long(b+d->offset+12,event&0xffffff);
+    /* Preserve both the scheduled delta and byte cursor across a partial
+     * native FM write. Retrying must neither duplicate nor discard bytes. */
+    if(result==WA_BUSY)return;
     d->deadline = d->next_deadline;
     d->remainder = d->next_remainder;
     d->scheduled = 0;
@@ -445,13 +517,8 @@ void wa_midi_tick(void) {
       wa_event(e, &v);
     }
     d->offset += 12;
-    uint32_t type = event >> 24 & 0xbf;
     if (type == 1)
       d->tempo = event & 0xffffff;
-    else if (type == 0)
-      wa_synth_short(event & 0xffffff);
-    else if (type == 0x80)
-      wa_synth_long(b + d->offset, event & 0xffffff);
     if (event & 0x80000000)
       d->offset += ((event & 0xffffff) + 3) & ~3u;
   }

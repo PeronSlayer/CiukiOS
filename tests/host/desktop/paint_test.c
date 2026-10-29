@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/paint/paint.h"
 #include "../../../apps/paint/xform.h"
+#include "../../../apps/libdeskui/clipboard.h"
+#include "../../../apps/libdeskui/clipstore.h"
 #include "../../../apps/desktop/catalog.h"
 #include "../../../assets/cursors/paint.h"
 #include "acc_test.h"
@@ -13,6 +15,10 @@
 static struct du_ui ui;
 static uint32_t pixels[PAINT_W*PAINT_H+1];
 static int include_cursor;
+static struct clip_store shared;
+static unsigned paint_client=1, other_client=2;
+static int transport(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_clip_wire *r,void **out)
+{ return clip_request(&shared,*(unsigned *)ctx,w,data,r,out); }
 static unsigned print_requests,setup_requests;
 static void host_print(void *arg,int setup) { (void)arg;if(setup)setup_requests++;else print_requests++; }
 static struct paint_state state(void) { struct paint_state s; paint_snapshot(&s); return s; }
@@ -31,6 +37,10 @@ static void dialog_button(unsigned b)
 { struct du_rect r=du_dialog_button(&ui,b); at_click(&ui,r.x+r.w/2,r.y+r.h/2); }
 static void common_rgb(const char *red, const char *green, const char *blue)
 {
+    /* Exercise the real Define Custom Colors button before editing RGB. */
+    for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-10400 && !ui.dialog.items[i].disabled) {
+        struct du_event e={.type=DU_EV_ACTIVATE,.id=-10400}; assert(ui.dialog.on_event(&ui,&e)); break;
+    }
     const char *values[] = {red, green, blue};
     for (unsigned c = 0; c < 3; c++) {
         int id = -10423 - (int)c; struct du_widget *w = NULL;
@@ -472,6 +482,9 @@ static void xform_tests(void)
     /* Limits. */
     assert(paint_stretch_skew(&src,&out,0,100,0,0,9)==-EINVAL && paint_stretch_skew(&src,&out,501,100,0,0,9)==-EINVAL);
     assert(paint_stretch_skew(&src,&out,100,100,90,0,9)==-EINVAL && paint_stretch_skew(&src,&out,100,100,0,-90,9)==-EINVAL);
+    struct paint_image invalid={0,2,data};
+    out=(struct paint_image){7,9,NULL};
+    assert(paint_stretch_skew(&invalid,&out,100,100,0,0,9)==-EINVAL && out.w==7 && out.h==9 && !out.pixels);
     uint8_t *wide=calloc(2048,1); struct paint_image big={2048,1,wide};
     assert(paint_stretch_skew(&big,&out,500,100,0,0,9)==-EFBIG); assert(paint_stretch_skew(&big,&out,100,500,0,0,9)==0); free(out.pixels);   /* 2048x5 fits */
     free(wide);
@@ -488,7 +501,22 @@ static void gif_round_trip(const char *scratch)
         for(size_t i=0;i<n;i++) { seed=seed*1103515245u+12345u; px[i]=(uint8_t)(counts[colours-1]==1 ? 40 : 16+(seed>>16)%(unsigned)counts[colours-1]); }
         struct paint_image im={w,h,px},back={0};
         assert(!paint_write_image(path,PAINT_GIF,&im,pal));
-        FILE *f=fopen(path,"rb"); uint8_t head[6]; assert(f && fread(head,1,6,f)==6 && !memcmp(head,"GIF89a",6)); fclose(f);
+        FILE *f=fopen(path,"rb"); uint8_t head[13]; assert(f && fread(head,1,13,f)==13 && !memcmp(head,"GIF89a",6));
+        unsigned entries=1u<<((head[10]&7)+1); assert(head[10]&128);
+        uint8_t seen[PAINT_COLORS]={0}; unsigned count=0,expected_entries=2;
+        for(size_t i=0;i<n;i++) if(!seen[px[i]]) { seen[px[i]]=1; count++; }
+        while(expected_entries<count) expected_entries*=2;
+        assert(entries==expected_entries);
+        assert(entries<=256);
+        uint8_t table[256*3]; assert(fread(table,3,entries,f)==entries); fclose(f);
+        /* Every used source color occurs exactly in this image's adaptive table. */
+        for(size_t i=0;i<n;i++) {
+            int found=0; unsigned c=px[i];
+            for(unsigned j=0;j<entries;j++) if(table[j*3]==(uint8_t)((pal[c*3]<<2)|(pal[c*3]>>4)) &&
+                table[j*3+1]==(uint8_t)((pal[c*3+1]<<2)|(pal[c*3+1]>>4)) &&
+                table[j*3+2]==(uint8_t)((pal[c*3+2]<<2)|(pal[c*3+2]>>4))) { found=1; break; }
+            assert(found);
+        }
         int r=paint_read_image(path,pal,&back);
         if(r) fprintf(stderr,"gif %dx%d colours=%d: error %d (%s)\n",w,h,counts[colours-1],r,stbi_failure_reason());
         assert(!r && back.w==w && back.h==h);
@@ -548,18 +576,19 @@ static void g27(const char *scratch)
     undo();
     /* Edit Colours: a colour the picture does not use takes a free palette entry and becomes the foreground. */
     paint_command(M_NEW); ui.dialog.kind=0; dialog_button(1); ui.dialog.kind=0;
-    paint_command(M_COLOURS); assert(ui.dialog.kind == DU_DLG_COLOR);
+    foreground(14); paint_command(M_COLOURS); assert(ui.dialog.kind == DU_DLG_COLOR);
     common_rgb("255","128","0");
     dialog_button(0); assert(!ui.dialog.kind);
     uint8_t custom=state().foreground; assert(paint_rgb(custom)==0xff8200u && custom>=16);
     foreground(2); assert(state().foreground!=custom);
-    foreground(14); assert(state().foreground==custom);                                          /* the first custom box */
+    foreground(14); assert(state().foreground==custom);                                          /* the edited box */
     paint_command(M_COLOURS); common_rgb("255","128","0"); dialog_button(0);
     assert(state().foreground==custom);                                                          /* the same colour reuses its entry */
-    paint_command(M_COLOURS); common_rgb("10","200","40"); dialog_button(0);
+    foreground(15); paint_command(M_COLOURS); common_rgb("10","200","40"); dialog_button(0);
     uint8_t second=state().foreground; assert(second!=custom && paint_rgb(custom)==0xff8200u);   /* a different entry; the first is untouched */
     foreground(15); assert(state().foreground==second);
-    for(int i=0;i<16;i++) {                                                                        /* more colours than custom boxes: they cycle */
+    for(int i=0;i<16;i++) {
+        foreground(14+i%14);
         paint_command(M_COLOURS); char v[8]; snprintf(v,sizeof(v),"%d",20+i*8);
         common_rgb(v,"7","90"); dialog_button(0);
     }
@@ -593,10 +622,140 @@ static void wallpaper_tests(const char *scratch)
     paint_command(M_WALL_CENTER); assert(wallpaper_calls==2 && ui.dialog.kind); dialog_button(0);    /* the picture could not be saved: no wallpaper change */
     paint_wallpaper_callback(NULL,NULL,NULL);
 }
+static struct du_widget *dialog_item(int id)
+{
+    for(unsigned i=0;i<ui.dialog.count;i++) if(ui.dialog.items[i].id==id) return &ui.dialog.items[i];
+    assert(0); return NULL;
+}
+static void restart(void)
+{ paint_detach(); du_init(&ui,pixels,PAINT_W,PAINT_H); assert(!paint_attach(&ui)); }
+/* Read the first 8-bit JPEG quantization table coefficient, independent of
+ * the encoder's internal state; a lower quality must quantize more coarsely. */
+static int jpeg_quant(const char *path)
+{
+    FILE *f=fopen(path,"rb"); assert(f); int prev=0,c;
+    while((c=fgetc(f))!=EOF) {
+        if(prev==255 && c==0xdb) {
+            int hi=fgetc(f),lo=fgetc(f),id=fgetc(f),q=fgetc(f);
+            assert(hi>=0 && lo>=0 && (hi*256+lo)>=67 && id==0 && q>0);
+            assert(!fclose(f)); return q;
+        }
+        prev=c;
+    }
+    assert(0); fclose(f); return 0;
+}
+static void settings_and_quality(const char *scratch,const char *renders)
+{
+    restart();
+    char cfg[1100],jpg[1100],reference[1100];
+    snprintf(cfg,sizeof(cfg),"%s/ciukpaint.cfg",scratch);
+    snprintf(jpg,sizeof(jpg),"%s/quality.jpg",scratch);
+    snprintf(reference,sizeof(reference),"%s/reference.jpg",scratch);
+    assert(paint_settings_load(cfg)==-ENOENT);
+    paint_command(M_STRETCH); render(renders,"paint-stretch-skew"); dialog_button(1);
+    foreground(6); uint32_t original=paint_rgb(state().foreground);
+    paint_command(M_COLOURS); assert(ui.dialog.kind==DU_DLG_COLOR);
+    assert(dialog_item(-10423)->hidden); render(renders,"paint-colors-basic");
+    common_rgb("19","111","213");
+    assert(!dialog_item(-10423)->hidden && !strcmp(dialog_item(-10423)->text,"19"));
+    render(renders,"paint-colors-custom");
+    dialog_button(0);
+    uint32_t edited=paint_rgb(state().foreground); assert(edited!=original);
+    foreground(5); foreground(6); assert(paint_rgb(state().foreground)==edited);
+    assert(!state().dirty); /* palette settings do not alter picture pixels */
+    /* Custom dialog colors survive Cancel and a process-style restart. */
+    paint_command(M_COLOURS); common_rgb("210","20","60");
+    struct du_event add={.type=DU_EV_ACTIVATE,.id=-10399}; assert(ui.dialog.on_event(&ui,&add));
+    dialog_button(1); assert(!ui.dialog.kind && paint_rgb(state().foreground)==edited);
+    paint_command(M_SAVEAS); assert(!strcmp(ui.dialog.items[8].text,"90"));
+    struct du_rect radio=ui.dialog.items[6].box; at_click(&ui,radio.x+10,radio.y+10);
+    du_set_text(&ui.dialog.items[8],"0"); dialog_button(0); assert(ui.dialog.kind==DU_DLG_MESSAGE);
+    du_set_text(&ui.dialog.items[8],"101"); dialog_button(0); assert(ui.dialog.kind==DU_DLG_MESSAGE);
+    dialog_button(1); paint_command(M_SAVEAS);
+    radio=ui.dialog.items[6].box; at_click(&ui,radio.x+10,radio.y+10);
+    du_set_text(&ui.dialog.items[8],"37"); render(renders,"paint-save-quality");
+    dialog_button(0); assert(ui.dialog.kind); dialog_button(1); /* cancel file choice */
+    assert(!ui.dialog.kind);
+    uint32_t swatches[28];
+    for(int i=0;i<28;i++) { foreground(i); swatches[i]=paint_rgb(state().foreground); }
+    restart(); assert(!paint_settings_load(cfg));
+    for(int i=0;i<28;i++) { foreground(i); assert(paint_rgb(state().foreground)==swatches[i]); }
+    foreground(6); assert(paint_rgb(state().foreground)==edited);
+    paint_command(M_COLOURS); common_rgb("1","2","3");
+    struct du_rect cell=dialog_item(-10397)->box;
+    struct du_event select={.type=DU_EV_POINTER,.index=DU_POINTER_DOWN,.id=-10397,.x=cell.x+4,.y=cell.y+4,.key=1};
+    assert(ui.dialog.on_event(&ui,&select));
+    assert(!strcmp(dialog_item(-10423)->text,"210") && !strcmp(dialog_item(-10424)->text,"20") && !strcmp(dialog_item(-10425)->text,"60"));
+    dialog_button(1);
+    paint_command(M_SAVEAS); assert(!strcmp(ui.dialog.items[8].text,"37"));
+    du_set_text(&ui.dialog.items[8],"99"); dialog_button(1);
+    paint_command(M_SAVEAS); assert(!strcmp(ui.dialog.items[8].text,"37")); dialog_button(1);
+    /* Actual saved JPEG uses 37, not the codec's default or canceled 99. */
+    assert(!paint_save(jpg,PAINT_JPEG));
+    uint8_t pal[PAINT_COLORS*3],px[64*48]; palette6(pal);
+    for(unsigned i=0;i<sizeof(px);i++) px[i]=(uint8_t)(16+i%100);
+    struct paint_image im={64,48,px},back={0};
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,37));
+    assert(jpeg_quant(jpg)==jpeg_quant(reference));
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,20)); int coarse=jpeg_quant(reference);
+    assert(!paint_read_image(reference,pal,&back) && back.w==64 && back.h==48); free(back.pixels);
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,90)); assert(coarse>jpeg_quant(reference));
+    assert(!paint_read_image(reference,pal,&back) && back.w==64 && back.h==48); free(back.pixels);
+    int previous=jpeg_quant(reference);
+    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,pal,0)==-EINVAL && jpeg_quant(reference)==previous);
+    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,pal,101)==-EINVAL && jpeg_quant(reference)==previous);
+    /* All-or-nothing input: invalid versions, palette indices/components,
+     * truncation and trailing data must retain the complete default state. */
+    FILE *f=fopen(cfg,"rb"); assert(f); uint8_t data[1024]; size_t n=fread(data,1,sizeof(data),f); assert(n>460 && n<sizeof(data)); fclose(f);
+    for(unsigned variant=0;variant<6;variant++) {
+        restart(); uint8_t bad[1024]; memcpy(bad,data,n); size_t bytes=n;
+        if(variant==0) bad[0]='?';
+        if(variant==1) bad[8]=0;
+        if(variant==2) bad[9]=64;
+        if(variant==3) bad[9+PAINT_COLORS*3]=255;
+        if(variant==4) bytes--;
+        if(variant==5) bad[bytes++]=0;
+        f=fopen(cfg,"wb"); assert(f && fwrite(bad,1,bytes,f)==bytes && !fclose(f));
+        assert(paint_settings_load(cfg)==-EINVAL); foreground(6); assert(paint_rgb(state().foreground)==original);
+    }
+    restart(); assert(paint_settings_load("/nonexistent-folder/ciukpaint.cfg")==-ENOENT);
+    foreground(6); paint_command(M_COLOURS); common_rgb("19","111","213"); dialog_button(0);
+    assert(ui.dialog.kind && paint_rgb(state().foreground)==edited); dialog_button(0);
+    paint_command(M_SAVEAS); dialog_button(0); /* settings failure must not block image export */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE); dialog_button(0);
+    assert(ui.dialog.kind==DU_DLG_SAVE); dialog_button(1);
+    restart(); remove(cfg); remove(jpg); remove(reference);
+    puts("paint settings: PASS 28 persistent swatches, custom colors, checked load/save, JPEG quality/cancel/round-trip");
+}
+static void shared_clipboard(void)
+{
+    /* Paint -> independent reader and another program -> Paint, through the
+     * real clipboard service/client/DIB codecs and the public menu commands. */
+    attributes(8,6); foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,0,0,7,5,1);
+    uint32_t copied=paint_rgb(paint_pixel(1,1)); paint_command(M_SELALL); paint_command(M_COPY);
+    du_clip_bind(transport,&other_client);
+    void *dib=NULL; uint32_t bytes=0,*rgb=NULL; unsigned w=0,h=0;
+    assert(!du_clip_open() && !du_clip_get(DESK_CF_DIB,&dib,&bytes) && !du_clip_close());
+    assert(!clip_dib_decode(dib,bytes,&rgb,&w,&h) && w==8 && h==6 && rgb[9]==copied);
+    free(dib); free(rgb);
+    uint32_t foreign[4]={paint_rgb(80),paint_rgb(79),paint_rgb(79),paint_rgb(80)};
+    assert(!clip_dib_encode(foreign,2,2,2,&dib,&bytes));
+    assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(DESK_CF_DIB,dib,bytes) && !du_clip_close()); free(dib);
+    du_clip_bind(transport,&paint_client); paint_command(M_PASTE);
+    assert(state().floating && state().selection_w==2 && state().selection_h==2);
+    for(int y=0;y<2;y++) for(int x=0;x<2;x++) assert(paint_rgb(paint_pixel(x,y))==foreign[y*2+x]);
+    undo();
+    /* Clear the system store. Paste must not resurrect Paint's cached copy. */
+    du_clip_bind(transport,&other_client); assert(!du_clip_open() && !du_clip_empty() && !du_clip_close());
+    du_clip_bind(transport,&paint_client); paint_command(M_PASTE); assert(!state().floating);
+    puts("paint clipboard: PASS cross-client CF_DIB copy/paste, replacement and empty store");
+}
 int main(int argc,char **argv)
 {
     assert(argc==3); pixels[PAINT_W*PAINT_H]=0xdeadbeefu;
+    clip_init(&shared); du_clip_bind(transport,&paint_client);
     du_init(&ui,pixels,PAINT_W,PAINT_H); assert(!paint_attach(&ui));
+    assert(ui.menu_count==6 && !strcmp(ui.menus[4].label,"&Colors") && ui.menus[4].items[0].id==M_COLOURS);
     paint_print_callback(host_print);paint_command(M_PAGESETUP);assert(setup_requests==1);
     struct paint_state initial_print=state();at_chord(&ui,DU_KEY_LCTRL,0x19);assert(print_requests==1);
     paint_print_callback(NULL);at_chord(&ui,DU_KEY_LCTRL,0x19);assert(print_requests==1);
@@ -621,5 +780,7 @@ int main(int argc,char **argv)
     render(argv[2],"paint-resized"); du_resize(&ui,pixels,PAINT_W,PAINT_H); free(large);
     paint_command(M_HELP); render(argv[2],"paint-help"); dialog_button(0);
     paint_command(M_ABOUT); render(argv[2],"paint-about"); dialog_button(0);
-    cursors(argv[2]); footprint_matches_stamp(); freeform_and_text(argv[2]); g27(argv[1]); wallpaper_tests(argv[1]); paint_detach(); assert(!ui.count); puts("paint: PASS"); return 0;
+    cursors(argv[2]); footprint_matches_stamp(); freeform_and_text(argv[2]); g27(argv[1]); wallpaper_tests(argv[1]);
+    settings_and_quality(argv[1],argv[2]); shared_clipboard();
+    paint_detach(); assert(!ui.count); du_clip_bind(NULL,NULL); clip_destroy(&shared); puts("paint: PASS"); return 0;
 }

@@ -18,7 +18,7 @@ class NativeEventWaitTests(unittest.TestCase):
             work = Path(tmp)
             include = work / "include/ciuki"
             include.mkdir(parents=True)
-            for name in ("dosvm.h", "channel.h", "surface.h"):
+            for name in ("dosvm.h", "channel.h", "surface.h", "font.h"):
                 (include / name).write_bytes((ROOT / "sdk/sysroot-overlay/include/ciuki" / name).read_bytes())
             (include / "desktop.h").write_bytes((ROOT / "apps/desktop/protocol.h").read_bytes())
             binary = work / "dos-error"

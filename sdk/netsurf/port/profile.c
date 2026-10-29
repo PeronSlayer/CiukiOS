@@ -19,6 +19,8 @@ void ciuki_profile_history_days(unsigned days) { if(days<=999)history_days=days;
 static unsigned count;
 static char *pending[HISTORY_MAX];
 static unsigned pending_count;
+static char observed_change[64];
+static char observed_clear[96];
 static size_t pending_bytes;
 static uint64_t profile_now(void) { time_t now=time(NULL);return now>0?(uint64_t)now:0; }
 static int importing;
@@ -53,7 +55,7 @@ int ciuki_profile_init(const char *path)
 {
     if(!path || strlen(path)>=sizeof(directory)) { errno=ENAMETOOLONG;return -1; }
     strcpy(directory,path);
-    if(mkdir(path,0777) && errno!=EEXIST)return -1;
+    if(mkdir(path,0700) && errno!=EEXIST)return -1;
     for(unsigned i=0;i<4;i++)snprintf(paths[i],sizeof(paths[i]),"%s/%s",path,names[i]);
     struct internet_profile_lock lock;
     if(internet_profile_lock(directory,&lock))return -1;
@@ -125,7 +127,50 @@ int ciuki_profile_replace(const char *name,int (*write_file)(const char *,void *
     if(close(fd) && !result) { result=-1;saved=errno; }
     if(!result && rename(temp,path)) { result=-1;saved=errno; }
     if(result)unlink(temp);
+    else {
+        /* A unique token avoids timestamp granularity and same-size edits.
+         * Data is committed first. A notification failure is reported, never
+         * followed by a stale rollback of the already committed store. */
+        char change[600],next[600];
+        snprintf(change,sizeof(change),"%s/Changed",directory);
+        snprintf(next,sizeof(next),"%s/.changed-XXXXXX",directory);
+        int notice=mkstemp(next);
+        if(notice<0) { result=-1;saved=errno; }
+        else {
+            const char *token=strrchr(next,'/')+1;
+            if(write(notice,token,strlen(token))!=(ssize_t)strlen(token) || fsync(notice)) { result=-1;saved=errno?errno:EIO; }
+            if(close(notice) && !result) { result=-1;saved=errno; }
+            if(!result && rename(next,change)) { result=-1;saved=errno; }
+            if(result)unlink(next);
+        }
+    }
     errno=saved;return result;
+}
+int ciuki_profile_changed(void)
+{
+    char path[600],token[64]={0};snprintf(path,sizeof(path),"%s/Changed",directory);
+    FILE *f=fopen(path,"r");
+    if(!f) { if(errno!=ENOENT)return -1; }
+    else {
+        size_t n=fread(token,1,sizeof(token)-1,f);
+        int error=ferror(f) || !feof(f) || !n;
+        if(fclose(f))error=1;
+        if(error)return -1;
+    }
+    marker_read();
+    if(!strcmp(token,observed_change) && !strcmp(current_marker,observed_clear))return 0;
+    strcpy(observed_change,token);strcpy(observed_clear,current_marker);return 1;
+}
+int ciuki_profile_history_reload(void)
+{
+    struct internet_profile_lock lock;if(internet_profile_lock(directory,&lock))return -1;
+    marker_sync();
+    while(count)free(history[--count]);history_bytes=history_serial_bytes=0;
+    importing=1;int result=history_import();
+    if(!result)for(unsigned i=0;i<pending_count;i++) {
+        import_time=pending_visits[i];if(ciuki_profile_visit(pending[i])) { result=-1;break; }
+    }
+    importing=0;int error=errno;internet_profile_unlock(&lock);errno=error;return result;
 }
 int ciuki_profile_visit(const char *url)
 {
@@ -188,4 +233,6 @@ void ciuki_profile_fini(void)
 {
     while(count)free(history[--count]);while(pending_count)free(pending[--pending_count]);
     pending_bytes=0;history_bytes=history_serial_bytes=0;
+    observed_change[0]=0;
+    observed_clear[0]=0;
 }

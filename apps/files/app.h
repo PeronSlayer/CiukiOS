@@ -52,6 +52,7 @@ struct files_app {
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
     uint64_t job_ui_ns;
     struct files_worker *worker;
+    struct files_thumbnails *thumbnails;
     struct files_transfer *transfer;
     uint64_t media_poll_ns;
     int media_polled, poll_clipboard;
@@ -81,6 +82,7 @@ struct files_app {
     int shell_action; char shell_action_path[FM_PATH];
     char **shell_paths; unsigned shell_count;
     int (*shell_open)(struct files_app *, const char *);
+    int (*folder_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);
@@ -93,7 +95,9 @@ struct files_app {
     int (*drag_begin)(struct files_app *, int button, unsigned count);
     void (*drag_status)(struct files_app *, uint32_t serial, unsigned effect, unsigned allowed);
     uint32_t drag_serial; char **drag_paths; char *drag_types; unsigned drag_count;
-    int drag_widget, drag_index, drag_hover_node; uint64_t drag_hover_ns, drag_refresh_until;
+    int drag_widget, drag_index; uint64_t drag_hover_ns, drag_refresh_until;
+    int drag_hover_widget, drag_hover_opened;
+    char drag_hover_path[FM_PATH];
     unsigned drag_effect, drag_allowed;
     uint8_t *band_original, *band_hits; unsigned band_capacity, band_modifiers;
     struct ciuki_media_state media;
@@ -122,6 +126,7 @@ struct files_app {
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);
     const struct fm_vfs *cleanup_fs;
+    int global_resource_warnings; /* native desktop owns ER-6 session episodes */
     int disk_pending, disk_drive;
     uint32_t disk_low_seen;
     int (*file_info)(const char *, struct ciuki_file_info *);
@@ -135,6 +140,9 @@ struct files_app {
      * other file; set_dos_usage stores only the usage. */
     int (*dos_usage)(const char *, unsigned *);
     int (*set_dos_usage)(const char *, unsigned);
+    /* fx-pif: open the program's other PIF pages (Program, Font, Memory,
+     * Misc) in the DOS Box sheet: protocol LAUNCH "dosbox --settings=<path>". */
+    int (*dos_settings)(struct files_app *, const char *);
     unsigned property_dos_usage;
     int property_have_dos;
     int (*volume_label)(unsigned, char out[33]);
@@ -146,6 +154,8 @@ struct files_app {
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
+    char select_request[FM_PATH];
+    unsigned select_revision;
     char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
     char insert_path[1040]; int insert_drive;
     char removal_label[96];
@@ -162,6 +172,7 @@ struct files_app {
 
 void files_shell_action(struct files_app *, int action, const char *path);
 void files_open_document(struct files_app *,const char *);
+int files_select_target(struct files_app *,const char *);
 
 void files_properties_path(struct files_app *, const char *);
 /* G29: asynchronous disk dialogs; drive is zero-based (C: = 2). */

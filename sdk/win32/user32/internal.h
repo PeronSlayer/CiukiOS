@@ -6,6 +6,7 @@
 #include <w32/user_surface.h>
 #include "../../../apps/desktop/appearance.h"
 void u32_appearance_load(const char *);
+void u32_contrast_load(DWORD,unsigned,BOOL);
 BOOL u32_appearance_commit(const struct appearance *);
 BOOL u32_clip_call(UINT, HWND, UINT, DWORD, const void *, DWORD, struct w32r_reply *, void *, DWORD);
 void u32_clip_event(const struct desk_packet *);
@@ -81,12 +82,41 @@ struct u32_window {
                          * program's prompt, or it ignored SC_CLOSE) declines with CLOSE_ACK 0 */
   BOOL flash;
   BOOL modal_prompt;    /* review 4, finding 6: created as a modal dialog (U32_EX_MODAL_PROMPT), known before its CREATE packet */
+  /* fx-filedlg: the desktop focuses a top-level window when it is created,
+   * also a hidden one; Windows activates it only when it is shown (or on an
+   * explicit SetActiveWindow). 1 or 2 (2: the application is active) is a
+   * desktop focus kept until then; focus_requested marks the explicit call. */
+  BOOL focus_pending, focus_requested;
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
   HANDLE menu, system_menu;
   BOOL unicode; /* f5-20B: the window procedure takes Unicode messages */
   HANDLE rgn;   /* f5-20B: SetWindowRgn region, owned by USER (window coordinates) */
   HICON icon_big, icon_small; /* fx-exeicons: WM_SETICON */
+  /* fx-mdi: child windows keep their own minimized/maximized geometry
+   * (top-level windows are zoomed by the desktop). NORMAL is the restored
+   * rectangle in parent client coordinates while WS_MINIMIZE or WS_MAXIMIZE
+   * is set; RESTORE_MAX restores a minimized window to maximized
+   * (WPF_RESTORETOMAXIMIZED). NC_ACTIVE is the caption state of the last
+   * WM_NCACTIVATE (child captions are drawn by USER). MDI is the MDICLIENT
+   * record of an MDI client window (mdi.c). */
+  RECT normal;
+  BOOL restore_max, nc_active;
+  BOOL need_size; /* WM_SIZE/WM_MOVE still due at the first show (WIN_NEED_SIZE) */
+  void *mdi;
+  /* fx-winpos: the client rectangle (parent client coordinates, screen
+   * coordinates for a top-level window) the window was last told about,
+   * which SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE compare against (Wine keeps it
+   * as the window's client rect); PLACING counts the desktop placements in
+   * progress whose DESK_CONFIGURE answer belongs to the current
+   * SetWindowPos; MMI is the WM_GETMINMAXINFO answer and its defaults of
+   * the SetWindowPos in progress (MMI_ROUND), reused by its placement;
+   * ROUNDS counts the calls in progress (u32_set_window_pos saves and
+   * restores the answer around a nested call). */
+  RECT client;
+  UINT placing, rounds;
+  BOOL mmi_round;
+  MINMAXINFO mmi, mmi_default;
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -115,7 +145,7 @@ struct u32_thread {
   void *hook_frame;
   UINT event_count;
   MSG text[64];
-  UINT text_count, dead_accent, key_scan;
+  UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
 };
@@ -167,6 +197,12 @@ DWORD u32_pid(void);
 DWORD u32_ticks(void);
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
+struct u32_thread *u32_existing_thread(DWORD);
+void u32_keyboard_reset(void);
+void u32_keyboard_prune(UINT);
+static inline UINT u32_thread_layout(const struct u32_thread *t) {
+  return t && t->keyboard_layout ? t->keyboard_layout-1 : u32_layout;
+}
 struct u32_window *u32_window(HWND);
 struct u32_window *u32_root(struct u32_window *);
 struct u32_class *u32_class(const char *, HINSTANCE);
@@ -204,7 +240,7 @@ BOOL u32_destroy(struct u32_window *, UINT);
 /* q3exec4: a child window is painted only while it and its ancestors are
  * visible (a hidden control draws nothing into its parent's surface). */
 BOOL u32_paintable(struct u32_window *);
-void u32_child_hidden(struct u32_window *, RECT);
+void u32_child_hidden(struct u32_window *, RECT, BOOL redraw);
 void u32_child_shown(struct u32_window *);
 HANDLE u32_dib_bitmap(const void *, DWORD);
 void u32_palette_deliver(void);
@@ -316,4 +352,47 @@ BOOL u32_progman_message(HWND,UINT,WPARAM,LPARAM,LRESULT *);
 void u32_progman_cleanup(DWORD);
 void u32_session_pump(void);
 UINT u32_utf8(char *, UINT, const char *);
+/* fx-mdi: window-manager services of child windows (windows.c, paint.c,
+ * childframe.c) and the MDI hooks of window creation and destruction
+ * (mdi.c). */
+void u32_parent_notify(struct u32_window *, UINT event, LPARAM);
+void u32_size_messages(struct u32_window *, BOOL creation);
+/* fx-winpos: the window-position core (windows.c). Internal SetWindowPos
+ * flags that Windows also reports in WINDOWPOS.flags (Wine 10.0
+ * include/ntuser.h): the client area kept its size/place, the window
+ * changed its minimized/maximized state. U32_POS_DESKTOP: the desktop
+ * already placed the window (a user move/size or zoom), it is told again
+ * only if the window changed the proposal; U32_POS_NOWIRE: the desktop
+ * already shows the window as it is (creation). */
+#define SWP_NOCLIENTSIZE 0x0800u
+#define SWP_NOCLIENTMOVE 0x1000u
+#define SWP_STATECHANGED 0x8000u
+#define U32_POS_DESKTOP 1u
+#define U32_POS_NOWIRE 2u
+BOOL u32_set_window_pos(WINDOWPOS *, UINT mode);
+RECT u32_client_in_parent(struct u32_window *);
+void u32_minmax(struct u32_window *, MINMAXINFO *result, MINMAXINFO *defaults);
+void u32_configure(struct u32_window *, const struct desk_packet *);
+void u32_mouse_notify(const MSG *);
+void u32_child_moved(struct u32_window *, RECT before);
+RECT u32_child_icon_slot(struct u32_window *);
+void u32_child_caption(struct u32_window *, HDC, RECT inside);
+UINT u32_child_hit(struct u32_window *, POINT screen);
+LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);
+void u32_child_track(HWND, UINT command, LPARAM);
+HICON u32_window_small_icon(struct u32_window *);
+void u32_menu_system(HWND, const POINT *at);
+#define U32_CHILD_CAPTION 18 /* caption band of a child window with WS_CAPTION */
+#define U32_CHILD_FRAME 3    /* sizing border of a child window with WS_THICKFRAME */
+struct u32_mdi_create {
+  MDICREATESTRUCTA cs; /* lpCreateParams of the child's WM_NCCREATE/WM_CREATE */
+  HWND client;
+};
+BOOL u32_mdi_prepare(struct u32_mdi_create *, HWND client, DWORD *style, int *x, int *y,
+                     int *cx, int *cy, HANDLE *id, void **param,
+                     const char *klass, const char *title, HINSTANCE);
+void u32_mdi_created(HWND child, HWND client);
+void u32_mdi_destroyed(HWND);
+LRESULT W32API u32_mdi_client_proc(HWND, UINT, WPARAM, LPARAM);
+#define U32_MDI_CLASS "MDICLIENT"
 #endif

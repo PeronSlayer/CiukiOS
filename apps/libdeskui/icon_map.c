@@ -53,6 +53,8 @@ const struct du_icon_map du_icon_map[] = {
     {"program:clock", "haiku-clock"},              /* Tango has no clock application icon */
     {"program:help", "help-browser"},
     {"program:logview", "haiku-log-viewer"},             /* Log Viewer (G13) */
+    {"program:mplayer", "video-x-generic"},
+    {"program:quickview", "document-print-preview"},   /* Quick View (FM-32), as its catalogue row */
     {"program:music", "audio-x-generic"},
     {"program:mixer", "audio-volume-high"},
     {"program:viewer", "image-x-generic"},

@@ -34,6 +34,9 @@ int paint_open_begin(const char *);
 int paint_open_poll(void); /* 0 pending, 1 installed, negative error */
 int paint_open(const char *);
 int paint_save(const char *, enum paint_format);
+/* Configure/load immediately after attach, before opening an image. Missing
+ * file returns -ENOENT with defaults retained; later edits save to this path. */
+int paint_settings_load(const char *);
 int paint_request_close(void); /* 1: unsaved prompt pending; 0: safe to close */
 /* G27 Set As Wallpaper: the picture is saved as a 24-bit bitmap named CiukPaint.bmp in `folder`, then
  * set(host, path, mode) installs it (mode PAINT_WALL_TILE or PAINT_WALL_CENTER). 0 or -errno. */
