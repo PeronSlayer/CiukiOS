@@ -92,6 +92,20 @@ HANDLE WINAPI FindResourceA(HANDLE, const char *, const char *);
 HANDLE WINAPI LoadResource(HANDLE, HANDLE);
 void *WINAPI LockResource(HANDLE);
 DWORD WINAPI SizeofResource(HANDLE, HANDLE);
+BOOL WINAPI VirtualProtect(void *, DWORD, DWORD, DWORD *);
+typedef struct {
+    DWORD base, allocation_base, allocation_protect, region_size, state, protect, type;
+} MEMORY_INFO;
+DWORD WINAPI VirtualQuery(const void *, MEMORY_INFO *, DWORD);
+typedef struct exception_record {
+    DWORD code, flags;
+    struct exception_record *record;
+    void *address;
+    DWORD count, info[15];
+} EXCEPTION_RECORD;
+typedef struct { EXCEPTION_RECORD *record; void *context; } EXCEPTION_POINTERS;
+typedef LONG(WINAPI *TOP_FILTER)(EXCEPTION_POINTERS *);
+TOP_FILTER WINAPI SetUnhandledExceptionFilter(TOP_FILTER);
 /* USER32 */
 UINT_PTR WINAPI SetTimer(HWND, UINT_PTR, UINT, TIMERPROC);
 BOOL WINAPI KillTimer(HWND, UINT_PTR);
@@ -508,6 +522,24 @@ static int run(const struct dialog_case *c) {
 /* Petzold's POEPOEM pattern: LockResource, then change the bytes in place.
  * The resource section is read-only; Windows continues the write fault in
  * UnhandledExceptionFilter (no handler of the program is involved). */
+static volatile uint8_t *protected_resource;
+static unsigned noaccess_seen;
+static LONG WINAPI resource_filter(EXCEPTION_POINTERS *p) {
+    MEMORY_INFO info;
+    DWORD old;
+    if (p->record->code != 0xc0000005u || p->record->count < 2 || p->record->info[0] != 1 ||
+        p->record->info[1] != (DWORD)(uintptr_t)protected_resource ||
+        VirtualQuery((const void *)protected_resource, &info, sizeof(info)) != sizeof(info) ||
+        info.state != 0x1000 || info.type != 0x1000000 || info.protect != 1)
+        return 0;
+    /* Only the program restores access. Recovery must not swallow the AV.
+     * Continue the real store once it is writable, then test the ordinary
+     * read-only resource recovery separately below. */
+    if (!VirtualProtect((void *)protected_resource, 1, 4, &old) || old != 1)
+        return 0;
+    noaccess_seen++;
+    return -1;
+}
 static int resource_write(void) {
     HANDLE module = GetModuleHandleA(0);
     HANDLE found = FindResourceA(module, (const char *)1, (const char *)10 /* RT_RCDATA */);
@@ -517,10 +549,30 @@ static int resource_write(void) {
     if (!bytes || SizeofResource(module, found) != 6 || bytes[0] != 'C')
         reason = "resource";
     else {
+        DWORD old;
+        MEMORY_INFO info;
+        protected_resource = bytes;
+        TOP_FILTER previous = SetUnhandledExceptionFilter(resource_filter);
+        if (!VirtualProtect((void *)bytes, 1, 1, &old) || old != 2)
+            reason = "noaccess-protect";
+        else {
+            bytes[0] = 'C'; /* A real access violation must reach resource_filter. */
+            if (noaccess_seen != 1)
+                reason = "noaccess-filter";
+        }
+        SetUnhandledExceptionFilter(previous);
+        if (!VirtualProtect((void *)bytes, 1, 2, &old))
+            reason = "restore-readonly";
+        put("FILEDLG protection=noaccess");
+        put(reason ? " result=FAIL" : " result=PASS");
+        flush();
         bytes[0] = 'c';
         bytes[5] = '!';
         if (bytes[0] != 'c' || bytes[5] != '!' || bytes[1] != 'i')
             reason = "write";
+        if (VirtualQuery((const void *)bytes, &info, sizeof(info)) != sizeof(info) ||
+            info.state != 0x1000 || info.type != 0x1000000 || info.protect != 4)
+            reason = "recovered-protect";
     }
     put("FILEDLG case=resource-write");
     put(reason ? " result=FAIL reason=" : " result=PASS");

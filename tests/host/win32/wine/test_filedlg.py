@@ -124,6 +124,7 @@ class FileDialogProgramTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(verdict, 'PASS', fields)
         self.assertIn('FILEDLG done errors=0', output)
+        self.assertIn('FILEDLG protection=noaccess result=PASS', output)
         self.assertEqual(code, 0, output[-4000:])
         self.assertNotIn('unhandled exception', output)
         # A file dialog only names files: the documents are unchanged and
