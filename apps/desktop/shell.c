@@ -5242,7 +5242,8 @@ void desk_shell_tick(struct desktop *d)
         for (int k=0;k<d->sh.icon_count;k++) damage(d,d->sh.icons[k].box);
         menus_damage(d);
         damage(d,desk_taskbar(d));
-        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_AUTOPLAY) damage(d,desk_outer(&d->clients[i]));
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window &&
+            (d->clients[i].internal==DESK_INTERNAL_AUTOPLAY || d->clients[i].internal==DESK_INTERNAL_SHORTCUT)) damage(d,desk_outer(&d->clients[i]));
     }
     bar_autohide(d);
     dnd_tick(d);

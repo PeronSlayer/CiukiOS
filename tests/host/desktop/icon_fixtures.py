@@ -204,14 +204,14 @@ def _resource_tree(types):
     return bytes(out)
 
 
-def pe(groups, plus=False, extra_types=None):
+def pe(groups, plus=False, extra_types=None, raw=None):
     """A minimal PE32 (PE32+ when plus) image with RT_ICON/RT_GROUP_ICON.
     groups: [(name, [Image, ...]), ...] in any order; name int or str."""
     icons, grps, next_id = [], [], 1
     for name, images in groups:
         ids = list(range(next_id, next_id + len(images)))
         next_id += len(images)
-        icons += [(rid, image.dib()) for rid, image in zip(ids, images)]
+        icons += [(rid, raw.get(rid, image.dib()) if raw else image.dib()) for rid, image in zip(ids, images)]
         grps.append((name, group(images, ids)))
     types = {3: icons, 14: grps} if groups else {}
     if extra_types:

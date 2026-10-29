@@ -151,6 +151,8 @@ struct desk_shell {
     struct desk_launch_record shortcut_record;
     char shortcut_source[260], shortcut_number[24], shortcut_status[160];
     unsigned shortcut_field, shortcut_repair;
+    unsigned shortcut_picker, shortcut_icon_focus, shortcut_icon_page, shortcut_icon_selected;
+    char shortcut_icon_file[260], shortcut_icon_loaded[260];
     int shortcut_index;
     struct ciuki_settings cfg;
     struct user_profile profile;

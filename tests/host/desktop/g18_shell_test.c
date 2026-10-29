@@ -5,6 +5,7 @@
 #include "g18_shortcut_test.h"
 int main(void)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     (void)wm_rows; (void)wm_fuzz; (void)report;
     (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)fuzz;
     for (unsigned m=0;m<WM_MODES;m++) { row_g18_shortcuts(m); row_g18_tray(m); }

@@ -1480,7 +1480,22 @@ static void scan_poll(struct files_app *a)
     int pending = s->error ? 0 : a->pending_command;
     a->pending_command = 0;
     memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice));
+    int select_ready=!s->error && s->revision==a->select_revision;
     scan_free(s);
+    if (a->select_request[0]) {
+        int selected=-1;
+        if (select_ready && fm_drive_root(a->select_request) && !a->model.path[0]) {
+            char drive[FM_PATH];
+            if (!fm_display_path(drive,a->select_request)) { drive[2]=0; selected=fm_select_name(&a->model,drive,0); }
+        } else if (select_ready) {
+            selected=fm_select_name(&a->model,fm_basename(a->select_request),0);
+        }
+        if (select_ready) {
+            if (selected<0) { fm_select_none(&a->model); snprintf(a->note,sizeof(a->note),"The target is not visible in this folder."); }
+            files_update(a); du_list_ensure(W(a,W_LIST),W(a,W_LIST)->active); du_focus(a->ui,W_LIST);
+        }
+        a->select_request[0]=0;
+    }
     if (a->shell_action) {
         int action=a->shell_action; a->shell_action=0;
         if (a->shell_paths) {
@@ -1523,6 +1538,7 @@ static int navigate_as(struct files_app *a,const char *path,enum scan_kind kind)
     if (r) { error_box(a, "Files", "Cannot open the folder.", r); return r; }
     if (a->rename_index >= 0) rename_hide(a);
     a->note[0] = 0; a->select_created = a->refresh_checkpoint = a->pending_command = 0;
+    a->select_request[0]=0;
     r = scan_submit(a, kind, target, 0);
     if (r) error_box(a, "Files", "Cannot open the folder.", r);
     return r;
@@ -2064,6 +2080,21 @@ static void job_tick(struct files_app *a)
 
 /* A completion or an ordinary UI event services both mailboxes. No retry
  * timer is armed; the short mailbox locks never contain VFS operations. */
+int files_select_target(struct files_app *a,const char *target)
+{
+    char path[FM_PATH],parent[FM_PATH];
+    int e=fm_posix_path(path,target);
+    if (e || path[0]!='/') return e ? e : -EINVAL;
+    if ((e=fm_parent(parent,path))) return e;
+    /* Drive roots belong to Computer, whose rows are named "D:" etc. */
+    e=files_navigate(a,fm_drive_root(path) ? FM_COMPUTER : parent);
+    if (!e) {
+        snprintf(a->select_request,sizeof(a->select_request),"%s",path);
+        a->select_revision=__atomic_load_n(&a->worker->revision,__ATOMIC_ACQUIRE);
+    }
+    return e;
+}
+
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
