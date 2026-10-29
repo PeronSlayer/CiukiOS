@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-#include "people.h"
+/* profile_lock.h pulls in <signal.h>; it must precede people.h (abi.h defines ILL_* macros that clash with it). */
 #include "../control/profile_lock.h"
+#include "people.h"
 
 #define PEOPLE_HEADER "CiukiOS Address Book 1\n"
 #define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + PEOPLE_CONTACTS * 320)

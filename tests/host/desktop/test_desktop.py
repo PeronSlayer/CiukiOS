@@ -42,17 +42,17 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # G16 (2026-10-24): the two dialogs frames show the toolkit Open dialog (New Folder, List/Details, Files of type).
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
-RUN_GOLDEN = "5c6f33f5f4ac21afc2be8e0ea4adc0074314be6ca4b00cbc4569d164da70ad55"  # tray: language/power indicator rules
+RUN_GOLDEN = "c066e72ca496daec20ff46fbdc2d9e6da8e5913431bae066d9eade1e2b926be8"  # tray: language/power indicator rules
 SHUTDOWN_GOLDEN = "bc92e7f646e8f12a358e7dec61cfe1f0f714ccfea166232f52fe0908d0d97342"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "7df31bb6a63521603a2203fb1b84982f530574f702d49e19b857cbb175079e4f",
-    "ciuki-blue-dialogs.ppm": "94e8d579ebb69348375a8e77c845d472ea5d7b4308f33467656e55cef07fd522",
-    "ciuki-blue-tray-disabled.ppm": "a434503b360bf51aeddd818be6c9fa88d66c009191c35c45ac960e5edc162c55",
-    "ciuki-blue-tray-media.ppm": "152b033c88b3884672819d9e546b2c7048ab2d72d2f0f24a4b976053f8d7e308",
-    "platinum-desktop.ppm": "1c4cf9cc98f42f861cbf56ae2795b7f77c3dd4e5543a55a0789bf9766b67a481",
-    "platinum-dialogs.ppm": "8367b0a18a75837523ea42bd7657c5e0ce0d84beed2b5f77e76c4469a5094cab",
-    "platinum-tray-disabled.ppm": "5597b23f63195811836ba0444277e72ccd44c53799a871409d4cda67f7926cd5",
-    "platinum-tray-media.ppm": "497774ef29cae94838ce27516924fc723c191a695e069ec04985ad51e7526ea0"
+    "ciuki-blue-desktop.ppm": "278d44ec2a2cacefced9a2e5af1f10f679308bec4d4cb581aec25219448449c4",
+    "ciuki-blue-dialogs.ppm": "8cf1bdb03984901888c148c71734f6783ce52e6644da9fb1a97982464fa50cdf",
+    "ciuki-blue-tray-disabled.ppm": "002de8a8f183e1c43b2f79a3274b181fd0cb60749f6836fe090348d0c2419acf",
+    "ciuki-blue-tray-media.ppm": "10b294e72c0aa61c17e2e96a12eb72150344f8bab3ea3296ac4dc38f9bc7fdc3",
+    "platinum-desktop.ppm": "d6664212c42fb67f60635dd48282c9587ba6f5ac89b540fc271a830dc916c700",
+    "platinum-dialogs.ppm": "0966a10723d1d6df8cfb49b5fc83a7f9fc3e7e0aa626fccaa41013137e7f017a",
+    "platinum-tray-disabled.ppm": "afb51158b5464e273c1b5132b25204ee337528e52f486df972dacea92aad9377",
+    "platinum-tray-media.ppm": "8615c01ec4963aec929e039e78cf36914b86ce65462115ee88c7b592891abd42"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
@@ -768,7 +768,7 @@ class DesktopTests(unittest.TestCase):
                                            "sectest",  # U6-4: retained in the image; hidden from Start and Add/Remove Programs.
                                            "ciuki-portrait.xrgb",  # f3-02 /Programs/dosbox; desktop shell /Programs/control
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
-                                           "calc", "charmap", "clock", "help", "hwreport", "mixer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
         self.assertEqual(m["icons"]["store_sha256"], m["files"]["tango.cis"])
         expected = build.inputs()
         self.assertTrue(build.current_build(expected))
@@ -779,7 +779,7 @@ class DesktopTests(unittest.TestCase):
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
         expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/Programs/demo", "/Programs/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
-                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
+                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
                                         "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
                                         "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
                                         "/system/assets/ciuki-portrait.xrgb",
