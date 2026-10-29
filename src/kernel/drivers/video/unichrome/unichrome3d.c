@@ -1,5 +1,4 @@
 /* Source-derived encodings and a deliberately restricted verifier.
- * No dispatcher, MMIO, probing, or positive hardware capability here.
  * Source/rule citations: docs/design/f7-family-via-unichrome.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
@@ -20,6 +19,13 @@ enum uc3d_chip uc3d_chip_class(uint16_t vendor,uint16_t device)
     case 0x3118: return UC3D_PM800;
     default: return UC3D_UNKNOWN;
     }
+}
+bool uc3d_framebuffer_format(const struct fb_device *fb)
+{
+    return fb && fb->present && fb->bpp==32 && fb->width && fb->height && fb->width<=1024 && fb->height<=1024 &&
+        fb->red_size==8 && fb->red_pos==16 && fb->green_size==8 && fb->green_pos==8 &&
+        fb->blue_size==8 && fb->blue_pos==0 && fb->pitch>=fb->width*4 &&
+        (uint64_t)fb->pitch*fb->height<=fb->size;
 }
 static bool power2(uint32_t n) { return n && !(n&(n-1)); }
 static unsigned log2u(uint32_t n) { return 31u-(unsigned)__builtin_clz(n); }
@@ -145,6 +151,7 @@ static bool bindings_valid(const struct uc3d_bindings *b)
         if (payload[i].first<4096 || payload[i].bytes>UINT32_MAX-8192 ||
             !inside(b->heap,payload[i].first-4096,payload[i].bytes+8192)) return false;
         for (unsigned j=0;j<i;j++) if (payload[j].bytes &&
+            !(i==3 && j==2 && payload[i].first==payload[j].first && payload[i].bytes==payload[j].bytes) &&
             overlap(payload[i].first-4096,payload[i].bytes+8192,payload[j].first-4096,payload[j].bytes+8192)) return false;
     }
     return true;
@@ -152,13 +159,14 @@ static bool bindings_valid(const struct uc3d_bindings *b)
 
 struct texture_state {
     uint32_t low[UC3D_LEVELS],high[4],pitch[UC3D_LEVELS],width[2],height[2],range,format;
-    uint16_t lows,pitches;
+    uint16_t lows,pitches,shader;
     uint8_t highs,widths,heights,seen;
 };
 struct verifier {
     uint32_t enable,zlow,zhigh,ztype,zmode,dlow,dhigh,dtype,tb,lr;
     uint32_t seen,units;
     bool general;
+    uint16_t fragment;
     struct texture_state texture[2];
 };
 static int nontexture(struct verifier *s,const struct uc3d_bindings *b,unsigned a,uint32_t v)
@@ -178,7 +186,7 @@ static int nontexture(struct verifier *s,const struct uc3d_bindings *b,unsigned 
     }
     switch (a) {
     case ENABLE:
-        if (v&~(UC3D_ZTEST|UC3D_ZWRITE|UC3D_TEXTURE|UC3D_ALPHAWRITE)) return -EINVAL;
+        if (v&~(UC3D_ZTEST|UC3D_ZWRITE|UC3D_TEXTURE|UC3D_ALPHAWRITE|0x10802u)) return -EINVAL;
         s->enable=v; bit=0; break;
     case ZLOW: s->zlow=v; bit=1; break;
     case ZHIGH: if (v>255) return -EINVAL; s->zhigh=v; bit=2; break;
@@ -192,11 +200,14 @@ static int nontexture(struct verifier *s,const struct uc3d_bindings *b,unsigned 
     case CLIPTB: s->tb=v; bit=10; break;
     case CLIPLR: s->lr=v; bit=11; break;
     case XYOFFSET: if (v) return -EINVAL; bit=12; break;
-    default: return -EINVAL; /* default forbidden, not a permissive table */
+    default:
+        if (!uc3d_state_word(a,v)) return -EINVAL;
+        if (a>=0x33 && a<=0x3e) s->fragment|=1u<<(a-0x33);
+        return 0;
     }
     s->seen|=1u<<bit; return 0;
 }
-static int texture_word(struct texture_state *s,const struct uc3d_texture *t,unsigned a,uint32_t v)
+static int texture_word(struct texture_state *s,const struct uc3d_texture *t,unsigned unit,unsigned a,uint32_t v)
 {
     if (!t->bytes) return -EINVAL;
     uint32_t expected=0;
@@ -218,7 +229,12 @@ static int texture_word(struct texture_state *s,const struct uc3d_texture *t,uns
             expected|=log2u(a<0x51 ? t->level[i].width : t->level[i].height)<<(4*(i-base));
     } else if (a==0x77) expected=(t->levels-1)*64;
     else if (a==0x7b) expected=0x990000;
-    else return -EINVAL;
+    else {
+        static const uint8_t regs[]={0x78,0x79,0x80,0x81,0x82,0x83,0x85,0x86,0x87,0x88,0x89,0x8a,0x7e,0x7f};
+        if (!uc3d_sampler_word(unit,a,v)) return -EINVAL;
+        for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (a==regs[i]) s->shader|=1u<<i;
+        return 0;
+    }
     if (v!=expected) return -EINVAL;
     if (a<10) { s->low[a]=v; s->lows|=1u<<a; }
     else if (a>=0x20 && a<=0x23) { s->high[a-0x20]=v; s->highs|=1u<<(a-0x20); }
@@ -254,8 +270,10 @@ static bool check_texture(const struct texture_state *s,const struct uc3d_textur
 }
 static bool ready(const struct verifier *s,const struct uc3d_bindings *b,unsigned units)
 {
+    if ((s->enable&0x800u) && !(s->fragment&1u)) return false;
+    if ((s->enable&2u) && (s->fragment&0xffeu)!=0xffeu) return false;
     const uint32_t color_seen=1u|(255u<<5); /* enable, D state, mask/ROP, clip, XY */
-    if (!(s->enable&UC3D_ALPHAWRITE) || (s->seen&color_seen)!=color_seen || (s->dhigh<<24|s->dlow)!=b->color.first ||
+    if (!(s->enable&0x10000u) || !(s->enable&UC3D_ALPHAWRITE) || (s->seen&color_seen)!=color_seen || (s->dhigh<<24|s->dlow)!=b->color.first ||
         (s->dtype&0x3fff)!=b->color.pitch || s->tb!=b->color.height || s->lr!=b->color.width) return false;
     if (s->enable&(UC3D_ZTEST|UC3D_ZWRITE)) {
         if ((s->seen&30u)!=30u || !b->depth.bytes || (s->zhigh<<24|s->zlow)!=b->depth.first ||
@@ -263,7 +281,7 @@ static bool ready(const struct verifier *s,const struct uc3d_bindings *b,unsigne
     }
     if (units) {
         if (!s->general || s->units!=units || (s->enable&UC3D_TEXTURE)!=UC3D_TEXTURE) return false;
-        for (unsigned i=0;i<units;i++) if (!check_texture(&s->texture[i],&b->texture[i])) return false;
+        for (unsigned i=0;i<units;i++) if (!check_texture(&s->texture[i],&b->texture[i]) || s->texture[i].shader!=0x3fff) return false;
     } else if (s->enable&UC3D_TEXTURE) return false;
     return true;
 }
@@ -286,7 +304,7 @@ int uc3d_verify(const uint32_t *words,size_t count,const struct uc3d_bindings *b
             unsigned units=bcmd==0xec007400 ? 0 : bcmd==0xec007d80 ? 1 : 3;
             /* Multitex is carried by general state, NOT a B bit. */
             if (bcmd==0xec007d80 && s.general && s.units==2) units=2;
-            if (units>2 || acmd!=0xee021000 || !ready(&s,b,units)) return -EINVAL;
+            if ((result.triangles && units!=result.texture_units) || units>2 || acmd!=0xee021000 || !ready(&s,b,units)) return -EINVAL;
             unsigned stride=4+(units ? 3u : 0u)+(units==2 ? 2u : 0u);
             if (count-at<stride*3+1) return -EINVAL;
             for (unsigned v=0;v<3;v++,at+=stride) {
@@ -308,11 +326,11 @@ int uc3d_verify(const uint32_t *words,size_t count,const struct uc3d_bindings *b
                 int e;
                 if (selector==UC3D_NOTEX) e=nontexture(&s,b,a,value);
                 else if (selector==UC3D_TEXGENERAL) {
-                    if (a || (value&~8u)) return -EINVAL;
+                    if (a || (value&~9u)) return -EINVAL;
                     s.units=(value&8) ? 2 : 1; s.general=true; e=0;
                 } else {
                     unsigned unit=selector==UC3D_TEX1;
-                    e=texture_word(&s.texture[unit],&b->texture[unit],a,value);
+                    e=texture_word(&s.texture[unit],&b->texture[unit],unit,a,value);
                 }
                 if (e) return e;
             }
@@ -332,10 +350,10 @@ int uc3d_verify(const uint32_t *words,size_t count,const struct uc3d_bindings *b
 
 int uc3d_target_packet(const struct uc3d_bindings *b,unsigned enable,unsigned compare,uint32_t *out,size_t capacity)
 {
-    if (!out || capacity<((enable&(UC3D_ZTEST|UC3D_ZWRITE)) ? 15u : 11u) || !bindings_valid(b) || (enable&~(UC3D_ZTEST|UC3D_ZWRITE|UC3D_TEXTURE)) ||
+    if (!out || capacity<((enable&(UC3D_ZTEST|UC3D_ZWRITE)) ? 15u : 11u) || !bindings_valid(b) || (enable&~(UC3D_ZTEST|UC3D_ZWRITE|UC3D_TEXTURE|0x802u)) ||
         compare>7 || ((enable&(UC3D_ZTEST|UC3D_ZWRITE)) && !b->depth.bytes)) return -EINVAL;
     const struct uc3d_surface *c=&b->color,*z=&b->depth;
-    const uint32_t words[]={UC3D_HEADER2,UC3D_NOTEX,WORD(ENABLE,enable|UC3D_ALPHAWRITE),
+    const uint32_t words[]={UC3D_HEADER2,UC3D_NOTEX,WORD(ENABLE,enable|UC3D_ALPHAWRITE|0x10000u),
         WORD(DLOW,c->first&0xffffff),WORD(DHIGH,c->first>>24),WORD(DTYPE,0x90000|c->pitch),
         WORD(MASK,0xffffff),WORD(ROP,0xcff),WORD(CLIPTB,c->height),WORD(CLIPLR,c->width),WORD(XYOFFSET,0)};
     memcpy(out,words,sizeof(words));

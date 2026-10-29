@@ -176,6 +176,7 @@ struct render3d_backend {
     const struct ciuki_r3d_caps *capabilities;
     void (*query_caps)(void *, struct ciuki_r3d_caps *);
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
+    bool whole_context_fallback; /* Refused state retires this context's VRAM. */
 };
 struct render3d_host {
     void *ctx;
@@ -241,4 +242,9 @@ void render3d_device_lost(struct render3d_service *);
 /* Private software slice; returns 1 when complete, 0 for another slice. */
 int render3d_scalar_slice(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],
                           struct render3d_job *, const struct render3d_host *);
+/* Read-only boot oracle: one clear-based triangle on the half-pixel grid.
+ * Rational edge weights avoid ordinary Q16 weight truncation. Offsets are
+ * normalized UV Q16 and LOD Q8, bounded to the shared precision envelope. */
+int render3d_scalar_probe_pixel(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],
+    unsigned, unsigned, const int32_t [2][3], uint32_t *, uint32_t *);
 #endif

@@ -1,8 +1,9 @@
-/* Pure pre-submission helpers. No hardware authorization or MMIO access.
+/* Owner-private VIA PCI backend; no public ABI.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_UNICHROME3D_H
 #define CIUKI_UNICHROME3D_H
 #include "../render3d.h"
+#include "engine.h"
 
 #define UC3D_LEVELS 10u
 #define UC3D_MAX_TEXTURE 512u
@@ -39,6 +40,7 @@ struct uc3d_verified {
     uint32_t words, groups, triangles, texture_units;
 };
 enum uc3d_chip uc3d_chip_class(uint16_t, uint16_t);
+bool uc3d_framebuffer_format(const struct fb_device *);
 uint32_t uc3d_fixed_ieee(uint32_t, unsigned);
 int uc3d_surface_layout(uint32_t, uint32_t, uint32_t, bool, struct uc3d_surface *);
 int uc3d_texture_layout(uint32_t, uint32_t, uint32_t, uint32_t, struct uc3d_texture *);
@@ -55,4 +57,43 @@ int uc3d_target_packet(const struct uc3d_bindings *, unsigned, unsigned, uint32_
 int uc3d_texture_packet(const struct uc3d_texture *, unsigned, uint32_t *, size_t);
 int uc3d_triangle_packet(const struct render3d_vertex [3], unsigned,
                          const int32_t [3][2], uint32_t *, size_t);
+/* State image has no addresses. Only these finite, audited encodings pass
+ * the verifier. Textures in canonical RAM are expanded to local ARGB8888. */
+int uc3d_state_packet(const struct render3d_state *, unsigned, uint32_t *, size_t);
+bool uc3d_state_word(unsigned, uint32_t);
+bool uc3d_sampler_word(unsigned, unsigned, uint32_t);
+#define UC3D_COMMAND_WORDS 10000u
+struct uc3d_memory {
+    void *ctx;
+    uint32_t (*read)(void *, uint32_t, unsigned);
+    void (*write)(void *, uint32_t, uint32_t, unsigned);
+    int (*enter)(void *, uint32_t);
+    void (*leave)(void *);
+    bool (*valid)(void *);
+};
+struct uc3d_device {
+    struct uc_engine *engine;
+    struct uc3d_memory memory;
+    struct render3d_extent heap;
+    uint32_t generation, mode_width, mode_height, texture_bytes;
+    bool qualified, fullsize_qualified, perspective_qualified, probing, locked, lost;
+    struct render3d_service *consumer;
+    void (*lost_notify)(void *);
+    void (*probe_record)(void *, unsigned, unsigned, unsigned, unsigned, uint64_t, int);
+    uint32_t commands[UC3D_COMMAND_WORDS], baseline[160];
+    unsigned baseline_words;
+    struct uc3d_bindings baseline_bindings;
+    uint64_t packets, triangles, copies, fragments, started;
+    uint32_t failed_phase, expected, actual, guard_offset, precision_phase, samples;
+    uint32_t channel_error, depth_error;
+    uint32_t filter_levels[2];
+};
+const struct render3d_backend *uc3d_backend(void);
+int uc3d_dispatch(struct uc3d_device *, const uint32_t *, unsigned, const struct uc3d_bindings *);
+/* Offscreen self-check, never the scanout activation test. */
+int uc3d_selfcheck(struct uc3d_device *);
+int uc3d_probe(struct uc3d_device *, const struct render3d_host *);
+void uc3d_boot_diagnostic(struct uc_engine *, const struct fb_device *, struct vfs *, uint32_t);
+int uc3d_owner_stop(struct uc_engine *);
+int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 #endif

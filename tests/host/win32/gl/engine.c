@@ -306,6 +306,9 @@ int main(int argc, char **argv) {
     extern void gl_census_tests(void); gl_census_tests(); test_reset(); return 0;
   }
   extern void gl_kernel_replay(void);
+  if (argc>1 && !strcmp(argv[1],"--kernel-h1")) {
+    extern void gl_quake3_savage(void); gl_quake3_savage(); test_reset(); return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "--kernel-transport")) { gl_kernel_replay(); test_reset(); return 0; }
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;

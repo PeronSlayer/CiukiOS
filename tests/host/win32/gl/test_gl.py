@@ -18,7 +18,7 @@ class GLTests(unittest.TestCase):
  def setUpClass(cls):
   cls.build(sanitize=True)
  @classmethod
- def build(cls,sanitize,profile=True,gamma_hooks=True):
+ def build(cls,sanitize,profile=True,gamma_hooks=True,kernel_fixture='kernel_engine.c'):
   out=ROOT/'build/host/win32/gl';out.mkdir(parents=True,exist_ok=True);cls.out=out
   spec=importlib.util.spec_from_file_location('glbuild',ROOT/'sdk/libgl/build.py');gl=importlib.util.module_from_spec(spec);spec.loader.exec_module(gl)
   lib=gl.host(sanitize=sanitize)
@@ -29,10 +29,16 @@ class GLTests(unittest.TestCase):
   (out/'savage3d_backend_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int frozen_3d_main(int argc,char **argv)'))
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
-  units += [HERE/'hardware.c',HERE/'kernel_engine.c',HERE/'kernel_replay.c']
-  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage/savage3d.c')]
+  units += [HERE/'hardware.c',HERE/kernel_fixture,HERE/'kernel_replay.c']
+  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c')]
+  if kernel_fixture == 'kernel_unichrome.c':
+   units += [ROOT/'src/kernel/drivers/video/unichrome'/f'{n}.c' for n in ('engine','unichrome3d','unichrome3d_state','unichrome3d_backend','unichrome3d_probe')]
+   units += [ROOT/'src/kernel/drivers/video/swdib.c']
+  else:
+   units += [ROOT/'src/kernel/drivers/video/s3savage/savage3d.c']
   units += [ROOT/'src/kernel/lib/fmt.c']
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
+  if kernel_fixture != 'kernel_engine.c': cls.binary=cls.binary.with_name(cls.binary.name+'-'+Path(kernel_fixture).stem)
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
   flags+=['-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'tests/host'),'-I'+str(out)]
   if sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']

@@ -79,6 +79,7 @@ static size_t stream(uint32_t *out,unsigned units,unsigned enable,unsigned compa
             int n=uc3d_texture_packet(&binding.texture[i],i,out+count,512-count); assert(n>0); count+=(size_t)n;
         }
     }
+    int state_words=uc3d_state_packet(&request.state,units,out+count,512-count); assert(state_words>0); count+=(size_t)state_words;
     int32_t uv1[3][2]={{0,0},{65536,0},{0,65536}};
     int n=uc3d_triangle_packet(request.vertices,units,uv1,out+count,512-count); assert(n>0);
     return count+(size_t)n;
@@ -106,7 +107,7 @@ static void packets_and_fuzz(void)
         assert(result.triangles==1 && result.texture_units==units);
         assert(words[3]==0x40002000 && words[4]==0x41000000 && words[5]==0x42090080);
         assert(words[count-1]==0xee121300);
-        if (!units) assert(words[17]==0xec007400 && words[18]==0xee021000);
+        if (!units) assert(words[32]==0xec007400 && words[33]==0xee021000);
         for (size_t end=0;end<count;end++) {
             int e=uc3d_verify(words,end,&binding,&result);
             if (!e) assert(drm_h2_oracle(words,end));
@@ -168,6 +169,7 @@ static void packets_and_fuzz(void)
     int n=uc3d_texture_packet(&binding.texture[0],0,words+count,512-count);
     assert(n==32 && words[count+24]==0x20020201); count+=(size_t)n;
     n=uc3d_texture_packet(&binding.texture[1],1,words+count,512-count); assert(n==29); count+=(size_t)n;
+    n=uc3d_state_packet(&request.state,2,words+count,512-count); assert(n>0); count+=(size_t)n;
     const int32_t uv1[3][2]={{0,0},{65536,0},{0,65536}};
     n=uc3d_triangle_packet(request.vertices,2,uv1,words+count,512-count); assert(n==32); count+=(size_t)n;
     assert(!uc3d_verify(words,count,&binding,&result) && result.texture_units==2 && drm_h2_oracle(words,count));
@@ -275,6 +277,6 @@ int main(void)
     request.vertices[1]=(struct render3d_vertex){32*65536,0,32768,65536,0xff112233,65536,0};
     request.vertices[2]=(struct render3d_vertex){0,32*65536,65535,65536,0xff445566,0,65536};
     layouts(); packets_and_fuzz(); differential();
-    puts("No MMIO dispatcher or boot qualification; textured raster/H1 GPU evidence remains unimplemented.");
+    puts("PASS pure packet suite; runtime and independent textured fake engine are tested separately.");
     return 0;
 }

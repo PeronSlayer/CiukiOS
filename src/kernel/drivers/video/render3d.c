@@ -396,6 +396,17 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
             if (e) return e;
         }
     }
+    /* A refused state latches the whole context to software. The hardware
+     * branch above requires an empty queue, and completed jobs published
+     * canonical shadows before their receipts. No device object is still
+     * in flight here; release its allocator slots without replaying a draw. */
+    if (software && c->hardware && s->backend->whole_context_fallback) {
+        for (unsigned i=0;i<R3D_RESOURCES;i++) {
+            struct render3d_resource *a=&c->resources[i];
+            a->hardware=a->resident=false; a->offset=a->reserved=0;
+        }
+        c->hardware=false;
+    }
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         r[i]->references++;
