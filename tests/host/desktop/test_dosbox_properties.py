@@ -50,6 +50,8 @@ class DOSPropertiesTests(unittest.TestCase):
             self.assertIn("PASS G17 DOS program properties and window controls", result.stdout)
             self.assertIn("PASS fx-dosfit text", result.stdout)
             self.assertIn("PASS fx-dosfit graphics", result.stdout)
+            self.assertIn("PASS fx-dosfit text 80x50:", result.stdout)
+            self.assertIn("PASS fx-dosfit text 40x25:", result.stdout)
             for line in ("PASS fx-pif profile", "PASS fx-pif codec", "PASS fx-pif files", "PASS fx-pif sheet",
                          "PASS fx-pif TrueType text"):
                 self.assertIn(line, result.stdout)
@@ -114,6 +116,24 @@ class DOSPropertiesTests(unittest.TestCase):
                               'void probe(uint32_t *dst, const uint32_t *guest, unsigned y) {\n'
                               'const struct db_fit_row *r=&db_fit_rows()[y];\n'
                               'db_fit_scanline(dst,guest+r->source*640,r,0); }\n')
+            subprocess.run(["clang", "--target=i686-none-elf", "-march=pentium3", "-mno-sse", "-mno-sse2", "-mno-mmx",
+                            "-ffreestanding", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
+                            "-c", str(source), "-o", str(obj)], check=True)
+            symbols = subprocess.run(["nm", "-u", str(obj)], check=True, text=True, capture_output=True).stdout
+            self.assertEqual(symbols.strip(), "", symbols)
+            asm = subprocess.run(["objdump", "-d", str(obj)], check=True, text=True, capture_output=True).stdout
+            self.assertNotRegex(asm, r"\b(?:idiv|div|fdiv|fadd|fmul)\w*\s|\b(?:xmm|ymm|mm)[0-9]+\b")
+
+    def test_vbe_coverage_i686_arithmetic(self):
+        """The native VESA reduction also runs on the Pentium III baseline."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vbe-coverage-i686-", dir=parent) as tmp:
+            source, obj = Path(tmp) / "probe.c", Path(tmp) / "probe.o"
+            source.write_text('#include "src/kernel/vm/vbe_coverage.h"\n'
+                              'void probe(uint32_t *dst, const uint8_t *a, const uint8_t *b, '
+                              'unsigned bpp, uint8_t mask, const uint32_t *lut, unsigned wy) {\n'
+                              'vbe_coverage_row(dst,a,b,bpp,mask,lut,wy); }\n')
             subprocess.run(["clang", "--target=i686-none-elf", "-march=pentium3", "-mno-sse", "-mno-sse2", "-mno-mmx",
                             "-ffreestanding", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
                             "-c", str(source), "-o", str(obj)], check=True)
