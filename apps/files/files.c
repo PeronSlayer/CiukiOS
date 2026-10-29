@@ -18,6 +18,7 @@
 #include "../desktop/tz_env.h"
 #include "../dosbox/program.h"
 #include "../desktop/profile.h" /* sec-user-05 */
+#include "people.h"
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
@@ -313,10 +314,21 @@ static int native_set_dos_usage(const char *path, unsigned usage)
     return dosbox_profile_usage_save(key,usage) ? -errno : 0;
 }
 
+static int find_people(int channel)
+{
+    struct { struct du_window window; struct du_ui ui; struct people_app app; } *m=calloc(1,sizeof(*m));
+    if(!m)return 1;
+    if(du_window_open(&m->window,&m->ui,channel,600,376,"Find People")) { free(m);return 1; }
+    char directory[256];
+    people_attach(&m->app,&m->ui,profile_data(directory,sizeof(directory),PEOPLE_DATA,1));
+    int result=du_run(&m->window,NULL,NULL);
+    du_window_destroy(&m->window);free(m);
+    return result<0?1:0;
+}
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, shell_action=0, folder_options=0;
     const char *shell_path=NULL,*open_document=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
@@ -336,6 +348,7 @@ int main(int argc, char **argv)
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
         else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }
         else if (!strcmp(argv[i], "find:")) { find = 1; path = FM_COMPUTER; }
+        else if (!strcmp(argv[i], "people:")) people=1;
         else if (!strncmp(argv[i],"--file-action=",14)) {
             char *end; long action=strtol(argv[i]+14,&end,10);
             if (*end!=':' || action<FILES_UNDO || action>FILES_NEW_REGISTERED) return 2;
@@ -352,6 +365,7 @@ int main(int argc, char **argv)
         else if (argv[i][0] != '-') path = argv[i];
         else return 2;
     }
+    if(people)return find_people(channel);
     if (property) { if (property[0]!='/' || fm_parent(property_parent,property)) return 2; path=property_parent; }
     struct files_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
