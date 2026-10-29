@@ -135,7 +135,10 @@ struct ciuki_w32_message_args {
  * message.message/wparam are inclusive range bounds (0/0=all).
  * token input: REMOVE=1, SENT_ONLY=2. Output token identifies a sent record;
  * output bits is the QS class of a returned posted or input message
- * (QS_POSTMESSAGE for PostMessage, QS_KEY/QS_MOUSE* for real input).
+ * (QS_POSTMESSAGE for PostMessage, QS_KEY/QS_MOUSE* for real input). POST
+ * keeps an input class (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY)
+ * only from a thread of the target's own process; anything else is
+ * queued as QS_POSTMESSAGE.
  * STATUS returns changed QS bits in message.wparam and clears requested bits.
  * MARK sets synthetic wake bits for this or another same-process thread; the
  * mask is in message.wparam. QUIT is coalesced and bypasses retrieval filters. */

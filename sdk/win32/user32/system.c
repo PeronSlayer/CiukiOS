@@ -141,14 +141,20 @@ int W32API GetSystemMetrics(int n) {
     u32_screen_h = d.height;
   }
   switch (n) {
+  /* fx-winpos review, finding 4: SM_CXMAXTRACK/SM_CYMAXTRACK leave room for
+   * the frame, the screen plus 4 and twice SM_CXFRAME/SM_CYFRAME (Wine 10.0
+   * win32u/sysparams.c), so DefWindowProc does not shrink a framed window
+   * whose client area is as wide as the screen. */
+  case 59:
+    return (int)u32_screen_w + 4 + 2 * GetSystemMetrics(32);
+  case 60:
+    return (int)u32_screen_h + 4 + 2 * GetSystemMetrics(33);
   case 0:
   case 16:
-  case 59:
   case 61:
     return u32_screen_w;
   case 1:
   case 17:
-  case 60:
   case 62:
     return n == 17 ? (int)u32_screen_h - 32 : (int)u32_screen_h;
   case 2:

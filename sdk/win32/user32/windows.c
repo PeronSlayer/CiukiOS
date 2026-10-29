@@ -1069,15 +1069,27 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
   }
   return 1;
 }
+/* fx-winpos review, finding 3: the WM_GETMINMAXINFO answer kept for the
+ * placement belongs to one call. A SetWindowPos nested in the window's
+ * WM_WINDOWPOSCHANGING (or anywhere inside the call) starts without it and
+ * gives the outer call its own answer back when it returns. */
 BOOL u32_set_window_pos(WINDOWPOS *pos, UINT mode) {
   HWND h = pos->hwnd;
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
+  BOOL outer_round = w->mmi_round;
+  MINMAXINFO outer = w->mmi, outer_default = w->mmi_default;
   w->rounds++;
+  w->mmi_round = 0;
   BOOL ok = set_pos(pos, mode);
-  if ((w = u32_window(h)) && w->rounds && !--w->rounds)
-    w->mmi_round = 0;
+  if ((w = u32_window(h))) {
+    if (w->rounds)
+      w->rounds--;
+    w->mmi_round = outer_round;
+    w->mmi = outer;
+    w->mmi_default = outer_default;
+  }
   return ok;
 }
 BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,

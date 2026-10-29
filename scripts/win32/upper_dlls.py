@@ -271,12 +271,15 @@ STUB_FAILURES = {
     # a NULL HTHEME answered E_HANDLE without touching the last error, and
     # IsThemePartDefined FALSE with E_HANDLE.
     'E_HANDLE': '0x80070006u', 'NULL E_PROP_ID_UNSUPPORTED': '0u', 'NULL keep': '0u',
-    'FALSE keep': '0u', 'FALSE E_HANDLE': '0u'}
-# The last error of a failure (ntdll w32_shim_stub conventions): 7 keeps it,
-# 8 E_PROP_ID_UNSUPPORTED, 9 E_HANDLE; every other failure sets
-# ERROR_CALL_NOT_IMPLEMENTED (0).
-STUB_LAST_ERROR = {'E_HANDLE': 7, 'NULL keep': 7, 'FALSE keep': 7, 'NULL E_PROP_ID_UNSUPPORTED': 8,
-                   'FALSE E_HANDLE': 9}
+    'NULL keep, E_HANDLE without a window': '0u', 'FALSE keep': '0u', 'FALSE E_HANDLE': '0u'}
+# The last error of a failure, a C expression over the arguments a0, a1, ...
+# (ntdll w32_shim_stub conventions): 7 keeps it, 8 E_PROP_ID_UNSUPPORTED,
+# 9 E_HANDLE; every other failure sets ERROR_CALL_NOT_IMPLEMENTED (0).
+# fx-winpos review, finding 5: GetWindowTheme(NULL) sets E_HANDLE, a window
+# without a theme keeps the last error (the stub cannot tell other invalid
+# windows, which Windows also answers with E_HANDLE).
+STUB_LAST_ERROR = {'E_HANDLE': '7u', 'NULL keep': '7u', 'FALSE keep': '7u', 'NULL E_PROP_ID_UNSUPPORTED': '8u',
+                   'FALSE E_HANDLE': '9u', 'NULL keep, E_HANDLE without a window': 'a0 ? 7u : 9u'}
 _SSPI = {n: 'SEC_E_UNSUPPORTED_FUNCTION' for n in (
     'AcceptSecurityContext', 'CompleteAuthToken', 'DecryptMessage', 'DeleteSecurityContext',
     'EncryptMessage', 'EnumerateSecurityPackagesA', 'EnumerateSecurityPackagesW',
@@ -309,7 +312,7 @@ ABSENT_DELAYED = {
         'GetThemeFont', 'GetThemeInt', 'GetThemeMargins', 'GetThemePartSize',
         'GetThemeTextExtent')},
         'DrawThemeParentBackground': 'E_NOTIMPL', 'EnableThemeDialogTexture': 'E_NOTIMPL',
-        'GetWindowTheme': 'NULL keep', 'OpenThemeData': 'NULL E_PROP_ID_UNSUPPORTED',
+        'GetWindowTheme': 'NULL keep, E_HANDLE without a window', 'OpenThemeData': 'NULL E_PROP_ID_UNSUPPORTED',
         'OpenThemeDataForDpi': 'NULL E_PROP_ID_UNSUPPORTED',
         'IsThemeBackgroundPartiallyTransparent': 'FALSE keep', 'IsThemePartDefined': 'FALSE E_HANDLE'},
     'windowscodecs.dll': {'WICConvertBitmapSource': 'E_NOTIMPL'},
@@ -341,7 +344,7 @@ def absent_stub_sources(dll):
         unused = ''.join(f'(void)a{i}; ' for i in range(words))
         c.append(f'static volatile unsigned once_{index};\n'
                  f'unsigned __attribute__((stdcall)) w21_{index:02d}({args}) {{ {unused}'
-                 f'(void)w32_shim_stub(&once_{index}, "{dll}", "{name}", {STUB_LAST_ERROR.get(failure, 0)}); '
+                 f'(void)w32_shim_stub(&once_{index}, "{dll}", "{name}", {STUB_LAST_ERROR.get(failure, "0")}); '
                  f'return {STUB_FAILURES[failure]}; }}')
         target = f'_w21_{index:02d}@{words * 4}'
         definition.append(f'    W32_Ordinal_{ordinal}={target} @{ordinal} NONAME' if ordinal is not None

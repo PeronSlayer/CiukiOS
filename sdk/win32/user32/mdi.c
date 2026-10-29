@@ -282,8 +282,11 @@ static LRESULT set_menu(struct mdi *ci, HMENU frame_menu, HMENU window_menu) {
   if (frame_menu) {
     if (frame_menu == ci->frame_menu)
       return (LRESULT)frame_menu;
-    if (ci->maximized)
+    if (ci->maximized) {
       restore_menu(ci, ci->maximized);
+      if (!(ci = mdi_of(client)))
+        return 0;
+    }
   }
   if (window_menu && window_menu != ci->window_menu) {
     if (ci->window_menu && ci->count) {
@@ -370,6 +373,19 @@ static void child_activate(struct mdi *ci, HWND child) {
   if (IsWindow(child))
     SendMessageA(child, WM_MDIACTIVATE, (WPARAM)previous, (LPARAM)child);
 }
+/* The maximized CHILD leaves the frame: its menu-bar items and the title
+ * go. fx-winpos review, finding 1: DrawMenuBar and the title reach the
+ * frame's procedure (WM_WINDOWPOSCHANGING, a desktop round trip), which may
+ * destroy the client and so this record; FALSE then. */
+static BOOL leave_maximized(struct mdi *ci, HWND child) {
+  HWND client = ci->client;
+  ci->maximized = 0;
+  restore_menu(ci, child);
+  if (!(ci = mdi_of(client)))
+    return 0;
+  frame_text(ci, 0);
+  return mdi_of(client) != 0;
+}
 /* MDIDestroyChild. DESTROY: WM_MDIDESTROY, which activates the next child
  * (keeping a maximized state) before destroying; otherwise the child is
  * being destroyed (WM_PARENTNOTIFY): it is hidden and, as on Windows 98,
@@ -382,26 +398,18 @@ static LRESULT destroy_child(struct mdi *ci, HWND child, BOOL destroy) {
       switch_child(ci, next, 1);
     else {
       ShowWindow(child, 0);
-      if (!(ci = mdi_of(client)))
+      if (!(ci = mdi_of(client)) || (child == ci->maximized && !leave_maximized(ci, child)) ||
+          !(ci = mdi_of(client)))
         return 0;
-      if (child == ci->maximized) {
-        restore_menu(ci, child);
-        ci->maximized = 0;
-        frame_text(ci, 0);
-      }
       if (destroy)
         child_activate(ci, 0);
       else
         ci->active = 0;
     }
   }
-  if (!(ci = mdi_of(client)))
+  if (!(ci = mdi_of(client)) || (child == ci->maximized && !leave_maximized(ci, child)) ||
+      !(ci = mdi_of(client)))
     return 0;
-  if (child == ci->maximized) {
-    restore_menu(ci, child);
-    ci->maximized = 0;
-    frame_text(ci, 0);
-  }
   unlist(ci, child);
   if (destroy) {
     SendMessageA(client, WM_MDIREFRESHMENU, 0, 0);
@@ -841,11 +849,10 @@ LRESULT W32API DefMDIChildProcA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   switch (m) {
   case WM_SETTEXT: {
     DefWindowProcA(h, m, wp, lp);
-    if ((ci = mdi_of(client))) {
-      if (ci->maximized == h)
-        frame_text(ci, 0);
+    if ((ci = mdi_of(client)) && ci->maximized == h)
+      frame_text(ci, 0);
+    if ((ci = mdi_of(client)))
       refresh_menu(ci); /* the window menu shows the new title */
-    }
     return 1;
   }
   case WM_GETMINMAXINFO: {
@@ -898,12 +905,12 @@ LRESULT W32API DefMDIChildProcA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     break;
   case WM_SIZE:
     /* The one place a child enters or leaves the maximized state. */
-    if (ci->maximized == h && wp != SIZE_MAXIMIZED) {
-      ci->maximized = 0;
-      restore_menu(ci, h);
-      if ((ci = mdi_of(client)))
-        frame_text(ci, 0);
-    }
+    /* fx-winpos review, finding 1: every menu, frame and title change below
+     * may reach the frame's procedure, which may destroy the client: the
+     * record is looked up again after each. */
+    if (ci->maximized == h && wp != SIZE_MAXIMIZED)
+      leave_maximized(ci, h);
+    ci = mdi_of(client);
     if (ci && wp == SIZE_MAXIMIZED && ci->maximized != h) {
       HWND old = ci->maximized;
       if (old) {
@@ -920,7 +927,9 @@ LRESULT W32API DefMDIChildProcA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       if ((ci = mdi_of(client))) {
         ci->maximized = h;
         augment_menu(ci, h);
-        frame_text(ci, 0);
+        if ((ci = mdi_of(client)))
+          frame_text(ci, 0);
+        ci = mdi_of(client);
       }
     }
     if (ci && wp == SIZE_MINIMIZED && ci->active == h) {
@@ -1094,13 +1103,17 @@ void u32_mdi_destroyed(HWND h) {
     w->mdi = 0;
     return;
   }
-  struct mdi *ci = mdi_of(w->parent);
+  HWND client = w->parent;
+  struct mdi *ci = mdi_of(client);
   if (!ci)
     return;
   if (ci->maximized == h) {
-    if (!u32_exiting)
-      restore_menu(ci, h);
     ci->maximized = 0;
+    if (!u32_exiting) {
+      restore_menu(ci, h);
+      if (!(ci = mdi_of(client)))
+        return;
+    }
   }
   if (ci->active == h)
     ci->active = 0;

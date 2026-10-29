@@ -28,12 +28,24 @@ static BOOL wp_own_changed;    /* WM_WINDOWPOSCHANGED handled without DefWindowP
 static BOOL wp_track;          /* WM_GETMINMAXINFO: 60x40 .. 150x100, or wp_track_min */
 static POINT wp_track_min = {60, 40}, wp_track_max = {150, 100};
 static UINT wp_menu_char;      /* WM_MENUCHAR answer for 'z' */
+/* fx-winpos review, finding 3: in WM_WINDOWPOSCHANGING, DefWindowProc
+ * (the outer call's WM_GETMINMAXINFO answer), then other tracking sizes and
+ * a nested SetWindowPos */
+static int wp_nested;
+static POINT wp_nested_min = {240, 130};
 static LRESULT W32API wp_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (wp_logged < 4096) {
     struct wp_entry *e = &wp_log[wp_logged++];
     *e = (struct wp_entry){h, m, wp, lp, {0}};
     if ((m == WM_WINDOWPOSCHANGING || m == WM_WINDOWPOSCHANGED) && lp)
       e->pos = *(WINDOWPOS *)lp;
+  }
+  if (m == WM_WINDOWPOSCHANGING && wp_nested == 1) {
+    wp_nested = 2;
+    DefWindowProcA(h, m, wp, lp);
+    wp_track_min = wp_nested_min;
+    CHECK(SetWindowPos(h, 0, 0, 0, 300, 220, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    return 0;
   }
   if (m == WM_WINDOWPOSCHANGING) {
     WINDOWPOS *pos = (WINDOWPOS *)lp;
@@ -261,8 +273,64 @@ static void winpos_track(HWND parent) {
   r = wp_rect(popup);
   CHECK(r.right - r.left == 20 && r.bottom - r.top == 10);
   CHECK(DestroyWindow(top) && DestroyWindow(popup) && DestroyWindow(plain) && DestroyWindow(c));
+  /* fx-winpos review, finding 4: the default largest tracking size leaves
+   * room for the frame (Wine sysparams.c: the screen + 4 + 2 * SM_CXFRAME):
+   * a framed window whose client area is as wide as the screen keeps it, on
+   * an 800x600 and a 1024x768 screen; a client as tall as the screen is
+   * held to SM_CYMAXTRACK, as on Windows */
+  UINT saved_w = u32_screen_w, saved_h = u32_screen_h;
+  for (UINT k = 0; k < 2; k++) {
+    u32_screen_w = k ? 1024 : 800;
+    u32_screen_h = k ? 768 : 600;
+    int sw = (int)u32_screen_w, sh = (int)u32_screen_h, frame_x = GetSystemMetrics(32),
+        frame_y = GetSystemMetrics(33);
+    CHECK(GetSystemMetrics(59) == sw + 4 + 2 * frame_x && GetSystemMetrics(60) == sh + 4 + 2 * frame_y);
+    DWORD style = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME;
+    HWND game = CreateWindowExA(0, "winpos", "game", style, 0, 0, 100, 100, 0, 0, 0, 0);
+    CHECK(game);
+    RECT want = {0, 0, sw, sh - 100}, client;
+    AdjustWindowRectEx(&want, style, 0, 0);
+    CHECK(SetWindowPos(game, 0, 0, 0, want.right - want.left, want.bottom - want.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    GetClientRect(game, &client);
+    CHECK(client.right == sw && client.bottom == sh - 100);
+    want = (RECT){0, 0, sw, sh};
+    AdjustWindowRectEx(&want, style, 0, 0);
+    CHECK(SetWindowPos(game, 0, 0, 0, want.right - want.left, want.bottom - want.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    GetClientRect(game, &client);
+    r = wp_rect(game);
+    CHECK(client.right == sw && r.bottom - r.top == GetSystemMetrics(60));
+    CHECK(DestroyWindow(game));
+  }
+  u32_screen_w = saved_w;
+  u32_screen_h = saved_h;
+  /* fx-winpos review, finding 3: a SetWindowPos nested in
+   * WM_WINDOWPOSCHANGING does not leave its WM_GETMINMAXINFO answer to the
+   * outer call: the outer placement tells the desktop the outer answer */
+  HWND nest = CreateWindowExA(0, "winpos", "nested", WS_VISIBLE | WS_CAPTION | WS_THICKFRAME, 30, 30, 260,
+                              180, 0, 0, 0, 0);
+  CHECK(nest);
+  wp_track = 1;
+  wp_track_min = (POINT){220, 120};
+  wp_track_max = (POINT){600, 500};
+  wp_nested = 1;
+  UINT limits = sent_count(DESK_V3_LIMITS);
+  CHECK(SetWindowPos(nest, 0, 0, 0, 280, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+  const struct ciuki_message *l = last_sent(DESK_V3_LIMITS);
+  CHECK(wp_nested == 2 && sent_count(DESK_V3_LIMITS) == limits + 2 && l &&
+        desk_get32(l->data + 16) == 220 - 6 && desk_get32(l->data + 20) == 120 - 27);
+  r = wp_rect(nest);
+  CHECK(r.right - r.left == 280 && r.bottom - r.top == 200);
+  wp_nested = 0;
+  wp_track = 0;
+  wp_track_min = (POINT){60, 40};
+  wp_track_max = (POINT){150, 100};
+  CHECK(DestroyWindow(nest));
   puts("TRACE fx-winpos track sizes: WM_GETMINMAXINFO in WM_WINDOWPOSCHANGING holds sizable children "
-       "and overlapped windows to ptMinTrackSize/ptMaxTrackSize, not plain children and popups");
+       "and overlapped windows to ptMinTrackSize/ptMaxTrackSize, not plain children and popups; default "
+       "SM_CXMAXTRACK/SM_CYMAXTRACK with the frame on 800x600 and 1024x768; nested SetWindowPos keeps "
+       "its own WM_GETMINMAXINFO answer");
 }
 
 /* Maximize, restore, minimize, restore from minimized, restore to
