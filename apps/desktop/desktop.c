@@ -2810,7 +2810,8 @@ static int run_history_idle(void)
         !w->history_requested && !w->history_busy && !w->history_done && !w->desktop->sh.run_save_count;
     pthread_mutex_unlock(&w->mutex); return idle;
 }
-static void links_scan_once(struct links_worker *w, int games)
+/* Its scan state (profile path, scratch) stays out of links_thread's 4 KiB target frame. */
+__attribute__((noinline)) static void links_scan_once(struct links_worker *w, int games)
 {
     struct links_scan s={.out=w->scratch,.stamps=w->scratch_stamps,.cap=DESK_LINKS,
         .previous=w->published,.previous_stamps=w->published_stamps,.previous_count=w->count};
