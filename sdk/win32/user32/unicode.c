@@ -782,6 +782,22 @@ BOOL W32API SystemParametersInfoW(UINT action, UINT param, void *value,
   U32_GUARD;
   uint8_t a[340], *w = value;
   switch (action) {
+  case 66: case 67: { /* HIGHCONTRASTW contains a pointer, not inline characters. */
+    struct hc_record { UINT cb; DWORD flags; void *scheme; };
+    if(!value || param!=sizeof(struct hc_record) || w32_u32(value)!=sizeof(struct hc_record)) return u32_fail(87);
+    struct hc_record *wide=value, ansi={sizeof(ansi),wide->flags,0};
+    if(action==66) {
+      static WCHAR name[64];
+      if(!SystemParametersInfoA(action,sizeof(ansi),&ansi,flags)) return 0;
+      u32_to_wide(name,64,ansi.scheme,-1);
+      wide->flags=ansi.flags; wide->scheme=name; return 1;
+    }
+    char *name=wide->scheme ? u32_narrow(wide->scheme) : 0;
+    if(wide->scheme && !name) return 0;
+    ansi.scheme=name;
+    BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
+    u32_text_free(name); return ok;
+  }
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!w)
       return u32_fail(87);

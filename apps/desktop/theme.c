@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Themes, settings file, anti-aliased text and integer paint helpers. */
 #include "theme.h"
+#include "high_contrast.h"
 #include <stdio.h>
 #include <string.h>
 #include "ui_fonts.h"
@@ -70,12 +71,9 @@ static const struct desk_theme themes[] = {
     .title_style = DESK_TITLE_FLAT, .title_center = 0, .control_style = 0, .focus_style = DESK_FOCUS_RING, .text_aa = 1, \
     .radius = 0, .shadow_size = 0, .button = 15, .icon_small = 16, .icon_toolbar = 22, .icon_large = 32, \
     .font_ui = DESK_FONT_UI, .font_bold = DESK_FONT_BOLD, .font_title = DESK_FONT_TITLE, \
-    .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE }
+    .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE },
 static const struct desk_theme contrast_themes[] = {
-    HC_THEME("High Contrast Black", "White on black, cyan selection", 0x000000u, 0xffffffu, 0x3ff23fu, 0x1aebffu, 0x000000u, 0xffff00u),
-    HC_THEME("High Contrast White", "Black on white, deep purple selection", 0xffffffu, 0x000000u, 0x600000u, 0x37006eu, 0xffffffu, 0x00009fu),
-    HC_THEME("High Contrast #1", "Yellow on black, blue selection", 0x000000u, 0xffff00u, 0x00ff00u, 0x0000ffu, 0xffffffu, 0xffffffu),
-    HC_THEME("High Contrast #2", "Green on black, yellow selection", 0x000000u, 0x00ff00u, 0xc0c0c0u, 0xffff00u, 0x000000u, 0x00ffffu),
+    HC_PALETTES(HC_THEME)
 };
 #define CONTRAST_THEMES (int)(sizeof(contrast_themes) / sizeof(contrast_themes[0]))
 #define THEMES (int)(sizeof(themes) / sizeof(themes[0]))
@@ -92,7 +90,19 @@ int desk_item_font(int item) { return desk_appearance_active ? DESK_FONTS+item :
 void desk_appearance_apply(const struct appearance *a)
 {
     if(!a || !ap_valid(a)) { desk_appearance_active=0; return; }
-    desk_appearance=*a; desk_appearance_active=1; customised=*desk_theme;
+    desk_appearance=*a; desk_appearance_active=1;
+    int contrast=hc_index(desk_theme->name);
+    if(contrast>=0) {
+        hc_appearance(&desk_appearance,(unsigned)contrast);
+        customised=contrast_themes[contrast];
+        customised.font_ui=(uint8_t)desk_item_font(AP_MESSAGE);
+        customised.font_title=(uint8_t)desk_item_font(AP_ACTIVE_TITLE);
+        customised.font_bold=(uint8_t)desk_item_font(AP_MENU);
+        customised.text_aa=!!(a->effects&AP_SMOOTH);
+        customised.icon_large=(a->effects&AP_LARGE_ICONS) ? 48 : 32;
+        desk_theme=&customised; return;
+    }
+    customised=*desk_theme;
     const struct ap_item *v=a->item;
     customised.desktop=v[AP_DESKTOP].colour; customised.desktop_label=v[AP_ICON].text;
     customised.title[0]=v[AP_ACTIVE_TITLE].colour; customised.title[1]=v[AP_ACTIVE_TITLE].gradient;
@@ -850,17 +860,11 @@ static size_t span(const char *s, size_t a, size_t b, size_t *end)
     return a;
 }
 
-/* The exact name of a high-contrast scheme, or NULL. */
-static const char *contrast_name(const char *name)
-{
-    for (int i = 0; i < CONTRAST_THEMES; i++) if (!strcmp(contrast_themes[i].name, name)) return contrast_themes[i].name;
-    return NULL;
-}
-
 int desk_settings_theme(const char *text, size_t length, char *name, size_t size)
 {
     int found = 0;
-    char contrast[40] = "";     /* the last valid "access_contrast=<flags>,<scheme>" line that is switched on */
+    uint32_t flags=0; unsigned scheme=0;
+    int contrast=hc_settings(text,(unsigned)length,&flags,&scheme);
     for (size_t at = 0; at < length;) {
         size_t stop = at, k0, k1, v0, v1;
         while (stop < length && text[stop] != '\n') stop++;
@@ -873,21 +877,6 @@ int desk_settings_theme(const char *text, size_t length, char *name, size_t size
         if (eq == k1) continue;
         k0 = span(text, k0, eq, &k1);
         v0 = span(text, eq + 1, stop, &v1);
-        if (k1 - k0 == 15 && !memcmp(text + k0, "access_contrast", 15) && v1 - v0 < 64) {
-            /* Flags are hexadecimal: bit 0 is HCF_HIGHCONTRASTON. */
-            char value[64]; memcpy(value, text + v0, v1 - v0); value[v1 - v0] = 0;
-            char *comma = strchr(value, ',');
-            contrast[0] = 0;
-            if (comma) {
-                *comma = 0;
-                unsigned long flags = 0; int digits = 0;
-                for (const char *c = value; (*c >= '0' && *c <= '9') || ((*c | 32) >= 'a' && (*c | 32) <= 'f'); c++, digits++)
-                    flags = flags << 4 | (unsigned long)(*c <= '9' ? *c - '0' : (*c | 32) - 'a' + 10);
-                const char *scheme = contrast_name(comma + 1);
-                if (digits && digits < 9 && (flags & 1) && scheme) snprintf(contrast, sizeof(contrast), "%s", scheme);
-            }
-            continue;
-        }
         if (k1 - k0 != 5 || memcmp(text + k0, "theme", 5) || v1 - v0 >= size || v1 - v0 >= 64) continue;
         char value[64];
         memcpy(value, text + v0, v1 - v0); value[v1 - v0] = 0;
@@ -896,7 +885,9 @@ int desk_settings_theme(const char *text, size_t length, char *name, size_t size
         snprintf(name, size, "%s", canonical);
         found = 1;
     }
-    if (contrast[0] && strlen(contrast) < size) { snprintf(name, size, "%s", contrast); return 0; }
+    if (contrast && (flags&1) && strlen(hc_palettes[scheme].name)<size) {
+        snprintf(name,size,"%s",hc_palettes[scheme].name); return 0;
+    }
     return found ? 0 : -1;
 }
 

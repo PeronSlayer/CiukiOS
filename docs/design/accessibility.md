@@ -39,6 +39,37 @@ What Windows 98 does, as the sources state it:
 
 ## CiukiOS design
 
+### fx-hicontrast research and implementation boundary
+
+The Windows 98 Resource Kit, appendix H (`wrkapph_3.htm`, “Features Available
+Through Control Panel” and “High-Contrast Mode”), specifies 27 custom schemes
+and 12 high-contrast selections, but supplies neither their RGB tables nor a
+complete catalogue of names. The extracted book and the Resource Kit media
+were checked; they are not evidence for inventing historical RGB values.
+The existing four palettes remain explicitly the G25 Windows 10-derived
+palettes until the Windows 98 scheme data can be sourced.
+
+Microsoft's [HIGHCONTRASTA contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-highcontrasta)
+defines the on flag, default scheme name and left Alt+left Shift+Print Screen
+shortcut. [High contrast parameter](https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter)
+requires programs to requery the flag and use GetSysColor when colours change.
+[WM_SYSCOLORCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange)
+is delivered to top-level windows, which forward it to their controls.
+[WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange)
+identifies the SPI action in wParam; the palette query uses the
+[GetSysColor indices and COLORREF result](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
+These API contracts supplement the historical Resource Kit; they do not
+establish Windows 98 palette values.
+
+The implementation shares the native palette data with USER, gives High
+Contrast precedence over a saved Appearance colour record, and sends an
+unsolicited desktop snapshot on theme changes. That snapshot wakes idle
+programs and carries the flags and scheme directly, including changes made
+by the hotkey before the settings file is saved. USER posts WM_SYSCOLORCHANGE
+and WM_SETTINGCHANGE (SPI_SETHIGHCONTRAST) to its top-level windows after
+updating the effective colours. The existing settings-file read supplies the
+initial state. No kernel or public SDK ABI extension is required.
+
 ### Where it lives
 
 - **`apps/desktop/access.c`, `access.h`** — the engine: pure, integer, no I/O. One raw input event or one clock tick in;
@@ -174,9 +205,12 @@ used meanwhile is not undone; it re-reads the file once a second and shows the d
 `SystemParametersInfo` gets and sets STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS, SOUNDSENTRY, HIGHCONTRAST and
 ACCESSTIMEOUT with the Microsoft validation (cbSize and uiParam, the BounceKeys exclusion, 20 s, MouseKeys ranges, no
 custom SoundSentry effect, reserved fields), and `GetSystemMetrics(SM_SHOWSOUNDS)` follows `SPI_SETSHOWSOUNDS`. Like every
-other SPI value they are per process (`sdk/win32/user32/system.c` header comment): a Win32 program cannot yet change the
-system, and the desktop's settings are not visible to it. Bridging both ways is a field copy once G12's persistence
-channel exists. SerialKeys (SPI 62/63) is not provided.
+other accessibility SPI value they remain per process, except HIGHCONTRAST:
+fx-hicontrast supplies the desktop flag/name and colours, with colour/setting
+notifications through the desktop channel. ANSI and Unicode GET return a
+system-owned scheme-name pointer, as the structure has no buffer-length field.
+The legacy HIGHCONTRAST SET is still process-local; the next desktop snapshot
+supersedes it. SerialKeys (SPI 62/63) is not provided.
 
 ### Screen-changing events (fx-15 window model)
 
@@ -190,8 +224,10 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 2. **ToggleKeys hold time**: five seconds (the Resource Kit hot-key table and the inventory), not eight (Microsoft
    Learn and the Resource Kit's own procedure).
 3. **MouseKeys speed unit** is pixels per second (above); Windows 98 does not define it.
-4. **High-contrast palette** follows Windows 10 values and the four scheme names `High Contrast Black/White/#1/#2`;
-   the Resource Kit's 12 selections need large-font variants that depend on G23 (DPI).
+4. **Historical palette catalogue** remains incomplete: the four G25 palettes
+   follow Windows 10 values. The Resource Kit specifies 12 selections and 27
+   custom schemes without providing their RGB/name tables. G23 now supplies
+   120/custom DPI metrics; the original scheme data is still required.
 5. **Pointer schemes** are offered in Accessibility Options > Display; the Mouse page (G12) should list the same four
    (`access_general` pointer index) when it lands.
 6. **Hot-key confirmation** is Yes/No, not Windows 98's OK/Cancel/Settings.
@@ -199,6 +235,6 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 ## Not done (listed in the report)
 
 Accessibility Wizard; scalable interface elements (large fonts, DPI: G23); SerialKeys; "follow text editing" (no caret
-channel); extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the desktop's settings;
+channel); extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the other accessibility settings (High Contrast is bridged by fx-hicontrast);
 filtering of full-screen DOS sessions; free-floating status indicator window; per-user settings; QEMU and T23
 evidence (not run, by the rules of this task).

@@ -2,6 +2,7 @@
 #include "protocol.h"
 #include "settings_catalog.h"
 #include "sounds.h"
+#include "high_contrast.h"
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
@@ -257,6 +258,11 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (p->window_id || p->generation || client!=(p->opcode==DESK_V3_CLIPBOARD) ||
             !clip_parse(b,n,client,m->fd_count,&p->clip)) return 0;
         return client ? p->request==p->clip.serial : !p->request;
+    }
+    if(p->opcode==DESK_V3_CONTRAST) {
+        if(client || n!=8 || m->fd_count || p->window_id || p->generation || p->request) return 0;
+        p->flags=desk_get32(b); p->index=desk_get32(b+4);
+        return p->flags<=0x7f && p->index<HC_COUNT;
     }
     if ((!p->window_id || !p->generation) && !((p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
