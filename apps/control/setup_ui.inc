@@ -20,7 +20,15 @@ static void setup_issue(struct cp_app *a,int action,const char *id)
 static void setup_next(struct cp_app *a)
 {
     if (!a->setup_todo) return;
-    unsigned i=0; while (!(a->setup_todo&(1u<<i))) i++;
+    unsigned i=0;
+    for (; i<(unsigned)a->setup.count; i++) if (a->setup_todo&(1u<<i)) {
+        unsigned blocked=0;
+        if (a->setup_wanted&(1u<<i)) blocked=a->setup.rows[i].requires&a->setup_todo;
+        else for (unsigned j=0;j<(unsigned)a->setup.count;j++)
+            if ((a->setup_todo&(1u<<j)) && !(a->setup_wanted&(1u<<j)) && (a->setup.rows[j].requires&(1u<<i))) blocked=1;
+        if (!blocked) break;
+    }
+    if (i==(unsigned)a->setup.count) { a->setup_todo=0; text(a,C_STATUS,"Invalid component dependencies. Refresh and try again."); return; }
     a->setup_current=i;
     setup_issue(a,!!(a->setup_wanted&(1u<<i)),a->setup.rows[i].id);
 }
@@ -70,11 +78,34 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
         else { a->setup_todo=0; text(a,C_STATUS,"Component changes cancelled. Choose Apply to try again."); }
         return 1;
     }
+    if (e->id==CP_SETUP_CONFIRM && e->type==DU_EV_DIALOG) {
+        if (!e->index && setup_admin(a)) a->setup_wanted=a->setup_pending;
+        build(a); return 1;
+    }
     if (a->setup_tab!=1) return 0;
     if (e->id>=CP_SETUP_CHECK && e->id<CP_SETUP_CHECK+(int)CP_COMPONENT_MAX && e->type==DU_EV_CHANGE) {
         unsigned i=(unsigned)(e->id-CP_SETUP_CHECK);
         if (i<(unsigned)a->setup.count && setup_admin(a)) {
-            if (e->index) a->setup_wanted|=1u<<i; else a->setup_wanted&=~(1u<<i);
+            unsigned next=e->index ? a->setup_wanted|(1u<<i) : a->setup_wanted&~(1u<<i);
+            for (unsigned pass=0;pass<(unsigned)a->setup.count;pass++)
+                for (unsigned j=0;j<(unsigned)a->setup.count;j++) {
+                    if (e->index && (next&(1u<<j))) next|=a->setup.rows[j].requires;
+                    else if (!e->index && (next&(1u<<j)) && (a->setup.rows[j].requires&~next)) next&=~(1u<<j);
+                }
+            unsigned others=(next^a->setup_wanted)&~(1u<<i);
+            if (others || (!e->index && *a->setup.rows[i].warning)) {
+                char message[1024]; size_t at=0;
+                int n=snprintf(message,sizeof(message),"%s%s",!e->index ? a->setup.rows[i].warning : "",others ? (e->index ? " Required components will also be selected: " : " Dependent components will also be removed: ") : "");
+                if (n>0) at=(size_t)n;
+                for (unsigned j=0;j<(unsigned)a->setup.count && at<sizeof(message)-1;j++) if (others&(1u<<j)) {
+                    n=snprintf(message+at,sizeof(message)-at,"%s; ",a->setup.rows[j].title);
+                    if (n>0) at+=(size_t)n<sizeof(message)-at ? (size_t)n : sizeof(message)-at-1;
+                }
+                a->setup_pending=next;
+                static const char *const buttons[]={"Continue","Cancel"};
+                du_message(a->ui,CP_SETUP_CONFIRM,"Windows Setup",message,DU_DLG_ICON_INFO,buttons,2,1,1);
+                du_get(a->ui,CP_SETUP_CHECK+(int)i)->value=!!(a->setup_wanted&(1u<<i));
+            } else a->setup_wanted=next;
             text(a,C_STATUS,a->setup.rows[i].description);
         }
         return 1;
@@ -94,7 +125,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
         a->setup_todo=0;
         for (int i=0;i<a->setup.count;i++) {
             struct cp_component *r=&a->setup.rows[i]; int wanted=!!(a->setup_wanted&(1u<<i));
-            if (wanted ? r->present!=r->files : r->present!=0) a->setup_todo|=1u<<i;
+            if (r->pending || (wanted ? r->present!=r->files : r->present!=0)) a->setup_todo|=1u<<i;
         }
         setup_next(a); return 1;
     }
@@ -120,8 +151,8 @@ static void setup_build(struct cp_app *a)
         add(a,DU_LABEL,8400,24,52,500,56,"Create a bootable rescue disk in drive A: to start the computer when the installed system cannot start.");
         add(a,DU_BUTTON,CP_SETUP_CREATE,24,124,128,26,"Create Disk...")->disabled=1;
         add(a,DU_LABEL,8401,24,170,500,72,admin ?
-            "The unified CiukiDOS rescue floppy payload is not available. Use the CiukiOS Setup CD Rescue page." :
-            "You must be an administrator to create a startup disk.");
+            "Startup Disk is deferred until after 1.0.0 beta. Use the CiukiOS Setup CD Rescue page." :
+            "Startup Disk is deferred until after 1.0.0 beta. Use the CiukiOS Setup CD Rescue page. Administrator rights are required to create disks.");
         return;
     }
     add(a,DU_LABEL,8402,24,46,500,22,"Components (clear a check box to remove its installed files):");

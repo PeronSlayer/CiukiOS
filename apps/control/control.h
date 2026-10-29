@@ -12,7 +12,7 @@ struct cp_setup_result {
     unsigned progress;
 };
 enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_SETUP_NEXT,
-       CP_SETUP_PROGRESS, CP_SETUP_CD, CP_SETUP_CREATE, CP_SETUP_CHECK=8200, CP_SETUP_DETAILS=8300 };
+       CP_SETUP_PROGRESS, CP_SETUP_CD, CP_SETUP_CREATE, CP_SETUP_CONFIRM, CP_SETUP_CHECK=8200, CP_SETUP_DETAILS=8300 };
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/textarea.h"
 #include "../desktop/settings.h"
@@ -285,7 +285,7 @@ struct cp_app {
     unsigned remove_pending;
     struct du_item setup_tabs[3];
     struct cp_setup_result setup;
-    unsigned setup_tab, setup_page, setup_wanted, setup_todo, setup_current;
+    unsigned setup_tab, setup_page, setup_wanted, setup_todo, setup_current, setup_pending;
     int setup_busy, setup_loaded;
     struct du_ui *ui;
     struct cp_host host;

@@ -1,3 +1,14 @@
+#if defined(__CIUKIOS__) && !defined(__linux__)
+/* SYSTEM owns both the mutation and verification update. */
+static int component_service(void *ctx,const char *id,const char *path,const char *source,int install)
+{
+    (void)ctx;
+    struct ciuki_component_job r={.version=CIUKI_COMPONENT_VERSION,.size=sizeof(r),.action=(unsigned)install};
+    if (strlen(id)>=sizeof(r.component) || strlen(path)>=sizeof(r.path) || strlen(source)>=sizeof(r.source)) return -ENAMETOOLONG;
+    strcpy(r.component,id); strcpy(r.path,path); strcpy(r.source,source);
+    return ciuki_component_change(&r) ? -errno : 0;
+}
+#endif
 /* Windows Setup worker. SPDX-License-Identifier: MIT */
 static void component_forget(void *ctx,const char *label)
 { struct cp_main *m=ctx; cfg_icon_forget(m->setup_cfg,label); }
@@ -15,7 +26,7 @@ static int component_persist(void *ctx)
 }
 static int component_cleanup(void *ctx,const char *path)
 {
-    if (strncmp(path,"/Programs/",10) || strchr(path+10,'/')) return 0;
+    if (strncmp(path,"/Programs/",10) && strcasecmp(path,"/WINDOWS/CDPLAYER.EXE")) return 0;
     struct cp_program_store store=programs;
     store.ctx=ctx; store.profile=profile_root_path(); store.root=((struct cp_main *)ctx)->setup_root;
     store.forget_icon=component_forget; store.persist=component_persist;
@@ -38,6 +49,9 @@ static void setup_work(void *ctx)
     struct cp_main *m=ctx;
     struct cp_component_store store={.root=m->setup_root,.ctx=m,.admin=self_admin,
         .cleanup=component_cleanup,.restored=component_restored,.progress=component_progress};
+#if defined(__CIUKIOS__) && !defined(__linux__)
+    store.service=component_service;
+#endif
     /* Search mounted optical sources only. The installed OS sees ISO files;
      * Setup's synthetic C: boot-image view is not a runtime mount service. */
     int media=open("/dev/media",O_RDONLY|O_CLOEXEC);

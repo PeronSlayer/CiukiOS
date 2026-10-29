@@ -137,14 +137,15 @@ void rc_wire_get(struct rc_backup *, const uint8_t in[RC_WIRE]);
 #define SFC_OVERRIDES "/System/SFC.DAT"
 #define SFC_HELPDESK "/System/Helpdesk/SFC"
 #define SFC_LOG "/System/LOGS/SFC.LOG"
-enum sfc_state { SFC_OK, SFC_CHANGED, SFC_DELETED };
+enum sfc_state { SFC_OK, SFC_CHANGED, SFC_DELETED, SFC_REMOVED_COMPONENT };
 struct sfc_problem {
     char path[160];
+    char component[96];
     enum sfc_state state;
     uint64_t expected_size, size;
     char expected[65];              /* SHA-256 hex of the baseline */
 };
-struct sfc_result { unsigned checked, changed, deleted, count; struct sfc_problem *problems; };
+struct sfc_result { unsigned checked, changed, deleted, count, removed; struct sfc_problem *problems; };
 /* Scan every baseline entry; problems are allocated (sfc_free). */
 int sfc_scan(const char *root, struct sfc_result *out);
 void sfc_free(struct sfc_result *);

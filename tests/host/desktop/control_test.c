@@ -176,6 +176,21 @@ static void setup_page(void)
     setup_cd_present=1;
     struct du_event retry={.type=DU_EV_DIALOG,.id=CP_SETUP_CD,.index=0}; du_dialog_close(&u); u.event(&u,&retry,u.user); cp_jobs_poll(&a);
     assert(!a.setup_busy && a.setup.rows[0].present==2 && !a.setup_todo);
+    /* Warning and transitive dependency confirmations are real UI events. */
+    a.setup.count=3;
+    a.setup.rows[0]=(struct cp_component){.id="soundfont",.title="General MIDI soundfonts",.warning="MIDI music will fall back to OPL synthesis.",.files=1,.present=1};
+    a.setup.rows[1]=(struct cp_component){.id="windows",.title="Windows application support",.files=1,.present=1};
+    a.setup.rows[2]=(struct cp_component){.id="q3a-demo",.title="Quake III Arena demo installer",.requires=2,.files=1,.present=1};
+    a.setup_wanted=7; setup_select_tab(1);
+    at_click_widget(&u,CP_SETUP_CHECK); assert(du_dialog_id(&u)==CP_SETUP_CONFIRM && strstr(u.dialog.text,"OPL synthesis"));
+    assert(a.setup_wanted==7);
+    struct du_event confirm={.type=DU_EV_DIALOG,.id=CP_SETUP_CONFIRM,.index=1};
+    du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(a.setup_wanted==7 && du_get(&u,CP_SETUP_CHECK)->value);
+    at_click_widget(&u,CP_SETUP_CHECK); confirm.index=0; du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(a.setup_wanted==6);
+    at_click_widget(&u,CP_SETUP_CHECK+1); assert(du_dialog_id(&u)==CP_SETUP_CONFIRM && strstr(u.dialog.text,"Quake III Arena demo installer"));
+    assert(a.setup_wanted==6); du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(!a.setup_wanted);
+    at_click_widget(&u,CP_SETUP_CHECK+2); assert(du_dialog_id(&u)==CP_SETUP_CONFIRM && strstr(u.dialog.text,"Windows application support"));
+    du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(a.setup_wanted==6);
     setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
     cp_detach(&a); du_release(&u);
     setup_is_admin=0; attach(CP_HOME); a.host.self_admin=setup_test_admin; a.host.setup_begin=setup_test_begin; a.host.setup_poll=setup_test_poll;
@@ -185,7 +200,7 @@ static void setup_page(void)
     struct du_event forged={.type=DU_EV_ACTIVATE,.id=CP_SETUP_APPLY}; u.event(&u,&forged,u.user); assert(before==setup_calls);
     setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
     cp_detach(&a); du_release(&u); setup_is_admin=1;
-    puts("PASS Windows Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; Startup Disk truthfully gated on missing payload");
+    puts("PASS Windows Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; soundfont OPL warning and dependency confirmations; Startup Disk deferred after beta");
 }
 static void programs_page(void)
 {

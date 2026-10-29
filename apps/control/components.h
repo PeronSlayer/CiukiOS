@@ -14,8 +14,10 @@ struct cp_component {
     char id[32];
     char title[96];
     char description[256];
+    char warning[256];
+    unsigned requires; /* catalogue row bitmask */
     uint64_t bytes;
-    unsigned files, present;
+    unsigned files, present, pending; /* file/verification state disagreement */
 };
 struct cp_component_store {
     const char *root; /* empty natively; host fixture prefix */
@@ -24,6 +26,7 @@ struct cp_component_store {
     int (*admin)(void *); /* live query, required again before mutation */
     int (*cleanup)(void *, const char *); /* existing uninstall shortcut/icon cleanup */
     int (*restored)(void *, const char *); /* recreate a shipped program's default link */
+    int (*service)(void *, const char *, const char *, const char *, int); /* SYSTEM job */
     void (*progress)(void *, unsigned, unsigned);
 };
 int cp_components_list(struct cp_component_store *, struct cp_component *, unsigned);

@@ -90,6 +90,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                                                    'owner_vfs', 'security_policy', 'security_path', 'sysvc', 'sysvc_drivers',
                                                    'sysvc_jobs')]
         sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
+                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
@@ -97,7 +98,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *owner]
         program = OUT / 'native'
-        subprocess.run(['clang', *WARN, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+        subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env)
@@ -154,7 +155,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/fs/owner_vfs.c', 'src/kernel/fs/security_path.c', *owner, *dos]
         program = OUT / 'dos'
-        subprocess.run(['clang', *WARN, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+        subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env, cwd=ROOT)

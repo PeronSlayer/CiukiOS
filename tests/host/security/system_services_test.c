@@ -472,6 +472,56 @@ static void test_sfc_restore(void)
     puts("H16 System File Checker restore: sealed VMM.ELF and SFC.LST refuse direct writes; administrators restore the baseline's original (read as the caller, size and SHA-256 checked, Helpdesk backup, one replacing rename); EPERM for standard user/Guest, EILSEQ/ENOENT/EINVAL PASS");
 }
 
+/* ---- Windows Setup SYSTEM job and SFC verification companion ---- */
+extern void component_sfc_check(const char *, const uint8_t *, bool);
+static int32_t component_job(struct actor *a, unsigned action, const char *id, const char *path, const char *source)
+{
+    struct ciuki_component_job r={.version=CIUKI_COMPONENT_VERSION,.size=sizeof(r),.action=action};
+    snprintf(r.component,sizeof(r.component),"%s",id); snprintf(r.path,sizeof(r.path),"%s",path);
+    snprintf(r.source,sizeof(r.source),"%s",source);
+    return service(a,CIUKI_RECOVERY_COMPONENT,&r,sizeof(r));
+}
+static void test_components(void)
+{
+    CHECK(!make_dir("/Programs"));
+    const char original[]="test"; uint8_t digest[32],state[2080]; char hex[65],catalog[1024]; size_t got=0;
+    sha256(original,4,digest); sha256_hex(digest,hex);
+    int n=snprintf(catalog,sizeof(catalog),"CIUKICMP1\nC\tgames-native\tGames\tNative games.\nF\tgames-native\tF0000000.BIN\t4\t%s\t/Programs/mines\n",hex);
+    kernel_file("C:/System/SETUP.LST",catalog,(size_t)n);
+    kernel_file("C:/Programs/mines",original,4);
+    kernel_file("C:/Program Files/cd/mines",original,4);
+    CHECK(sys_open_as(&admin,"/System/SETUP.LST",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.CMP",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(component_job(&alice,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EPERM);
+    CHECK(component_job(&guest,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines")==-EPERM);
+    CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/System/VMM.ELF","")==-ENOENT);
+    kernel_file("C:/Programs/mines","changed",7);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EBUSY);
+    CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
+    kernel_file("C:/Programs/mines",original,4);
+    CHECK(!component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines",""));
+    CHECK(!kernel_exists("C:/Programs/mines"));
+    CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && state[32]==1);
+    sha256(catalog,(size_t)n,digest); CHECK(!memcmp(state,digest,32));
+    component_sfc_check(catalog,state,true);
+    CHECK(sys_open_as(&admin,"/System/SFC.CMP",O_RDWR)==-EACCES);
+    CHECK(component_job(&alice,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines")==-EPERM);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/System/Security/cd/System/VMM.ELF")==-EACCES);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/bad/System/VMM.ELF")==-EILSEQ);
+    CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+    CHECK(kernel_exists("C:/Programs/mines"));
+    CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && !state[32]);
+    component_sfc_check(catalog,state,false);
+    /* Wrong-build or truncated state must fail before deleting a file. */
+    state[0]^=1; kernel_file("C:/System/SFC.CMP",state,sizeof(state));
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EILSEQ && kernel_exists("C:/Programs/mines"));
+    state[0]^=1; kernel_file("C:/System/SFC.CMP",state,8);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EILSEQ && kernel_exists("C:/Programs/mines"));
+    kernel_file("C:/System/SFC.CMP",state,sizeof(state));
+    puts("H16 CIUKI_RECOVERY_COMPONENT CIUKI_COMPONENT_REMOVE CIUKI_COMPONENT_ADD: SYSTEM removal/re-add updates sealed SFC baseline; actual SFC reports removed-component Games with zero changed/deleted, restore clears state; standard/Guest refused, modified files and wrong state preserved PASS");
+}
+
 /* ---- sec-sysvc2: SYSTEM jobs, sealed boot settings, Registry Checker's
  * SYSTEM-only backups (fs/sysvc_jobs.c, fs/security_policy.c) ---- */
 #define SCANDISK_TEXT_VFORMAT vsnprintf
@@ -792,7 +842,8 @@ static int32_t h13_security(struct actor *a, uint32_t operation, uint32_t target
 }
 static int32_t h13_recovery(struct actor *a, uint32_t op, uint32_t bytes)
 {
-    uint8_t record[512] = {0}; uint32_t v[2] = {1, bytes}; memcpy(record, v, sizeof(v));
+    uint8_t record[sizeof(struct ciuki_component_job)] = {0}; uint32_t v[2] = {1, bytes};
+    CHECK(bytes <= sizeof(record)); memcpy(record, v, sizeof(v));
     as(a); CHECK(!ua_write(a->p->memory, REC, record, bytes));
     struct trap_frame tf = {.eax = CIUKI_SYS_RECOVERY, .ebx = op, .ecx = REC, .edx = bytes}; int32_t r = 0;
     return sysvc_syscall(a->p, a->p->subject, &tf, &r) ? r : -ENOSYS;
@@ -838,6 +889,7 @@ static void h13_native(void)
         H13_REFUSED(a, "SYSTEM process", h13_proc(a, CIUKI_SYS_PROC_TERMINATE, system_p->pid, SIGKILL, CIUKI_PROC_NO_AUTHORITY), -EPERM, -EPERM);
         /* call 99: every administrator service. */
         static const struct { uint32_t op, bytes; } admin_ops[] = {{CIUKI_RECOVERY_BOOT_CONFIG, sizeof(struct ciuki_boot_config)},
+            {CIUKI_RECOVERY_COMPONENT, sizeof(struct ciuki_component_job)},
             {CIUKI_RECOVERY_DRIVER_PACK, sizeof(struct ciuki_driver_pack_job)}, {CIUKI_RECOVERY_SFC_RESTORE, sizeof(struct ciuki_sfc_restore)},
             {CIUKI_RECOVERY_SETTING, sizeof(struct ciuki_system_setting)}};
         for (unsigned i = 0; i < sizeof(admin_ops) / sizeof(*admin_ops); i++)
@@ -894,7 +946,7 @@ static void h13_native(void)
     static const uint32_t unknown_101[] = {0, 15, 16, 255, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
-    static const uint32_t unknown_99[] = {11, 12, 64, 0x7fffffffu, 0xffffffffu};
+    static const uint32_t unknown_99[] = {12, 13, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
@@ -1077,7 +1129,7 @@ int main(int argc,char **argv)
     identity(&service_subject,"service",1002,1,545,0); /* sec-sysvc2 */
     session(&alice,0,ALICE_HOME); session(&bob,1,BOB_HOME); session(&guest,2,GUEST_HOME); session(&interim,3,0);
     bind_policy();
-    test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore();
+    test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */
     test_k08_settings(); /* sec-k08 */
 #ifdef CIUKI_POLICY_COVERAGE

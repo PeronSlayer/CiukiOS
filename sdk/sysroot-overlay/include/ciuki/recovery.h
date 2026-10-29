@@ -40,6 +40,8 @@ int ciuki_system_log_write(unsigned scope, const char *name, int replace, const 
 int ciuki_driver_pack(struct ciuki_driver_pack_job *job);
 /* System File Checker "Restore file" (administrators): source + path must be
  * the baseline's original (EILSEQ otherwise, ENOENT: not in SFC.LST). */
+/* Administrator-only sealed catalogue file and SFC verification job. */
+int ciuki_component_change(struct ciuki_component_job *job);
 int ciuki_sfc_restore(const char *path, const char *source);
 /* sec-sysvc2: SYSTEM jobs and sealed boot settings of call 99 (abi.h
  * "sec-sysvc2"). Each returns 0, or -1 with errno.

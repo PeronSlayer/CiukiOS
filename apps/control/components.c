@@ -85,6 +85,17 @@ static int load(struct cp_component_store *s,struct catalogue *c)
             if (e) break;
             struct cp_component *r=&c->rows[c->count++];
             strcpy(r->id,fields[1]); strcpy(r->title,fields[2]); strcpy(r->description,fields[3]);
+        } else if (n==3 && (!strcmp(fields[0],"W") || !strcmp(fields[0],"D"))) {
+            unsigned group=0; while (group<c->count && strcmp(c->rows[group].id,fields[1])) group++;
+            if (c->used || group==c->count) { e=-EINVAL; break; }
+            if (*fields[0]=='W') {
+                if (strlen(fields[2])>=sizeof(c->rows[group].warning)) { e=-EINVAL; break; }
+                strcpy(c->rows[group].warning,fields[2]);
+            } else {
+                unsigned dep=0; while (dep<c->count && strcmp(c->rows[dep].id,fields[2])) dep++;
+                if (dep==c->count || dep==group) { e=-EINVAL; break; }
+                c->rows[group].requires|=1u<<dep;
+            }
         } else if (n==6 && !strcmp(fields[0],"F")) {
             unsigned group=0; while (group<c->count && strcmp(c->rows[group].id,fields[1])) group++;
             char *end; errno=0; unsigned long long size=strtoull(fields[3],&end,10);
@@ -124,15 +135,40 @@ static int file_state(struct cp_component_store *s,const struct component_file *
     }
     return 1;
 }
+/* A retry must still run after file publication succeeded but its verification
+ * update failed. Keep actual presence and verification disagreement separate. */
+static int verification_state(struct cp_component_store *s,unsigned char state[2080])
+{
+    char path[1024]; int e=full_path(s,"/System/SFC.CMP",path,0);
+    if (e==-ENOENT) return 0;
+    if (e) return e;
+    FILE *f=fopen(path,"rb"); if (!f) return errno==ENOENT ? 0 : -errno;
+    size_t got=fread(state,1,2080,f); int extra=fgetc(f);
+    e=ferror(f) ? -EIO : got!=2080 || extra!=EOF ? -EILSEQ : 0;
+    if (fclose(f) && !e) e=-errno;
+    char hash[65],expected[65]; uint64_t bytes=0;
+    if (!e) e=full_path(s,CP_COMPONENT_CATALOG,path,0);
+    if (!e) e=digest(path,hash,&bytes);
+    if (!e) { sha256_hex(state,expected); if (strcmp(hash,expected)) e=-EILSEQ; }
+    return e;
+}
 int cp_components_list(struct cp_component_store *s,struct cp_component *out,unsigned cap)
 {
     if (!s || !out) return -EINVAL;
     struct catalogue *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
+    unsigned char state[2080]={0};
     int e=load(s,c);
+    if (!e) e=verification_state(s,state);
     if (!e && c->count>cap) e=-EOVERFLOW;
     for (unsigned i=0;!e && i<c->used;i++) {
         int present=file_state(s,&c->files[i],0);
-        if (present<0) e=present; else c->rows[c->files[i].group].present+=(unsigned)present;
+        if (present<0) e=present;
+        else {
+            struct cp_component *row=&c->rows[c->files[i].group];
+            row->present+=(unsigned)present;
+            int removed=!!(state[32+i/8]&(1u<<(i%8)));
+            if (removed==present) row->pending++;
+        }
     }
     int result=e ? e : (int)c->count;
     if (!e) memcpy(out,c->rows,c->count*sizeof(*out));
@@ -215,6 +251,12 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
         if (!s->admin(s->ctx)) { e=-EPERM; break; }
         int state=file_state(s,r,1);
         if (state<0) e=state;
+        else if (s->service) {
+            char source[1024]="";
+            if (install) e=source_path(s,r,source);
+            if (!e) e=s->service(s->ctx,id,r->path,source,install);
+            if (!e && !install && s->cleanup) e=s->cleanup(s->ctx,r->path);
+        }
         else if (install && !state) e=copy_file(s,r);
         else if (!install) {
             /* Run the existing uninstall cleanup even after an interrupted

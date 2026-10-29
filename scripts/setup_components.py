@@ -19,6 +19,14 @@ def catalogue(config, payloads):
     rows = config["optional_components"]
     if len(rows) > 16 or len({r["id"] for r in rows}) != len(rows):
         raise ValueError("optional component count or duplicate id")
+    by_id = {r["id"]: r for r in rows}
+    def visit(ident, seen):
+        if ident not in by_id or ident in seen:
+            raise ValueError("missing or circular optional dependency: " + ident)
+        for dep in by_id[ident].get("requires", []):
+            visit(dep, seen | {ident})
+    for ident in by_id:
+        visit(ident, set())
     files, selected = [], set()
     for record in sorted(payloads, key=lambda r: r["path"].casefold()):
         owners = [r for r in rows if any(matches(record["path"], p) for p in r["paths"])]
@@ -39,6 +47,18 @@ def catalogue(config, payloads):
                     (row["id"], row["title"], row["description"]) for c in field)):
                 raise ValueError("invalid optional component metadata")
             lines.append("\t".join(("C", row["id"], row["title"], row["description"])))
+    for row in rows:
+        if row["id"] not in selected:
+            continue
+        warning = row.get("warning", "")
+        if len(warning) >= 256 or any(c in warning for c in "\r\n\t"):
+            raise ValueError("invalid optional warning")
+        if warning:
+            lines.append("\t".join(("W", row["id"], warning)))
+        for dep in row.get("requires", []):
+            if dep not in selected:
+                raise ValueError("optional dependency has no payload: " + dep)
+            lines.append("\t".join(("D", row["id"], dep)))
     for ident, source, record in files:
         path = record["path"]
         if not path.startswith("/") or any(c in path for c in "\r\n\t\\:") or any(p in ("", ".", "..") for p in path[1:].split("/")):

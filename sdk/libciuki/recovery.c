@@ -108,6 +108,11 @@ int ciuki_driver_pack(struct ciuki_driver_pack_job *job)
     if (!job) { errno = EINVAL; return -1; }
     return call(CIUKI_RECOVERY_DRIVER_PACK, job, sizeof(*job));
 }
+int ciuki_component_change(struct ciuki_component_job *job)
+{
+    if (!job) { errno = EINVAL; return -1; }
+    return call(CIUKI_RECOVERY_COMPONENT, job, sizeof(*job));
+}
 int ciuki_sfc_restore(const char *path, const char *source)
 {
     struct ciuki_sfc_restore r;

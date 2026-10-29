@@ -206,6 +206,11 @@ static void editor_lease(void)
     CHECK(storage_disk_io(s,1,&owner,true,100*512,data,512)==-EACCES);
     stop(s);
 }
+/* Test adapter only; the production path streams the caller's snapshot. */
+static int fixture_copy(void *ctx,uint32_t offset,void *buffer,uint32_t bytes,bool output)
+{ if (output) memcpy((uint8_t *)ctx+offset,buffer,bytes); else memcpy(buffer,(uint8_t *)ctx+offset,bytes); return 0; }
+static int storage_floppy_image(struct storage *s,struct ciuki_floppy_image *r,void *image,bool write)
+{ return storage_floppy_copy(s,r,fixture_copy,image,write); }
 static void readonly_copy(void)
 {
     struct storage *s=start(0);
@@ -230,7 +235,7 @@ static void blank_and_copy(void)
     CHECK(!s->volumes[0].unformatted && s->vfs.volumes[0]);
     /* File-backed FAT12 snapshot fixture, not a qualified DOS rescue payload.
      * Check file bytes through the production VFS after the raw publication. */
-    static const char *const files[]={"/KERNEL.SYS","/COMMAND.COM","/REPAIR.TXT"};
+    static const char *const files[]={"/DATA1.TXT","/DATA2.TXT","/DATA3.TXT"};
     static const char payload[]="fx-cp-setup snapshot fixture (not executable)";
     static struct vfs_table table;
     OK(vfs_table_init(&s->vfs,&table,0));

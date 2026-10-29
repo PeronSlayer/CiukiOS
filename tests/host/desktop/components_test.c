@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/control/components.h"
 #include "../../../apps/control/programs.h"
+#include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -36,9 +37,19 @@ int main(int argc,char **argv)
     assert(argc==3); programs.root=argv[1];
     struct cp_component_store s={.root=argv[1],.cd=argv[2],.admin=admin,.cleanup=cleanup,.restored=restored,.progress=advanced};
     struct cp_component rows[CP_COMPONENT_MAX]; int n=cp_components_list(&s,rows,CP_COMPONENT_MAX);
-    assert(n==5); unsigned games=CP_COMPONENT_MAX;
+    assert(n==11); unsigned games=CP_COMPONENT_MAX;
     for (int i=0;i<n;i++) { assert(rows[i].present==rows[i].files && rows[i].bytes); if (!strcmp(rows[i].id,"games-native")) games=(unsigned)i; }
     assert(games<CP_COMPONENT_MAX && rows[games].files==2);
+    unsigned sf=0,win=0,q3=0;
+    for (int i=0;i<n;i++) {
+        if (!strcmp(rows[i].id,"soundfont")) sf=(unsigned)i;
+        if (!strcmp(rows[i].id,"windows")) win=(unsigned)i;
+        if (!strcmp(rows[i].id,"q3a-demo")) q3=(unsigned)i;
+    }
+    assert(strstr(rows[sf].warning,"OPL synthesis") && rows[q3].requires==(1u<<win));
+    assert(!cp_components_change(&s,"soundfont",0) && !exists("/WINDOWS/SYSTEM/FluidR3_GM.sf2"));
+    assert(!cp_components_change(&s,"soundfont",1) && exists("/WINDOWS/SYSTEM/FluidR3_GM.sf2"));
+    puts("PASS soundfont: separate removable catalogue group with OPL synthesis warning, remove/re-add; Windows installer dependency follows manifest");
     assert(cp_components_list(&s,rows,1)==-EOVERFLOW);
     link_file("Minesweeper","/Programs/mines"); link_file("Keep","/Programs/control");
     administrator=0;
@@ -57,11 +68,27 @@ int main(int argc,char **argv)
     assert(!truncate(target,4));
     assert(!cp_components_change(&s,"games-native",0) && progress==100);
     assert(!exists("/Programs/mines") && !exists("/Programs/hearts") && !exists("/Windows/Start Menu/Programs/Minesweeper.lnk") && exists("/Windows/Start Menu/Programs/Keep.lnk"));
-    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==5 && rows[games].present==0);
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==0);
     s.cd=NULL; assert(cp_components_change(&s,"games-native",1)==CP_COMPONENT_NO_CD); assert(!exists("/Programs/mines")); s.cd=argv[2];
     assert(!cp_components_change(&s,"games-native",1) && progress==100);
     assert(exists("/Programs/mines") && exists("/Programs/hearts") && exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
-    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==5 && rows[games].present==2);
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==2);
+    /* A verification-write failure after ADD must remain retryable in the UI. */
+    char catpath[1024],statepath[1024],record[1024]; unsigned char state[2080]={0};
+    fixture_path(catpath,CP_COMPONENT_CATALOG); fixture_path(statepath,"/System/SFC.CMP");
+    FILE *cf=fopen(catpath,"rb"); assert(cf); struct sha256_ctx sha; sha256_init(&sha); unsigned file_index=0;
+    while (fgets(record,sizeof(record),cf)) {
+        sha256_update(&sha,record,strlen(record));
+        if (!strncmp(record,"F\t",2)) {
+            if (strstr(record,"\tgames-native\t")) state[32+file_index/8]|=(unsigned char)(1u<<(file_index%8));
+            file_index++;
+        }
+    }
+    assert(!fclose(cf)); sha256_final(&sha,state);
+    cf=fopen(statepath,"wb"); assert(cf && fwrite(state,1,sizeof(state),cf)==sizeof(state) && !fclose(cf));
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==2 && rows[games].pending==2);
+    assert(!unlink(statepath));
+    puts("PASS component retry: existing file bytes with a removed verification bit remain pending for Apply");
     assert(!cp_components_change(&s,"games-native",0));
     /* A corrupt source is refused before any of the group's files is added. */
     char source[1024],line[1024],name[16]={0}; fixture_path(target,CP_COMPONENT_CATALOG);

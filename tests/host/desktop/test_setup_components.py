@@ -25,15 +25,24 @@ class SetupComponentsTests(unittest.TestCase):
         records = [{"path": p, "size": 1024, "sha256": "a" * 64} for p in (
             "/Programs/mines", "/Programs/calc", "/Programs/netsurf", "/Programs/recorder",
             "/System/sdk/include/stdio.h", "/Programs/control", "/system/VMM.ELF",
-            "/System/Security/provision.seed", "/system/licenses/example.txt")]
+            "/System/Security/provision.seed", "/system/licenses/example.txt",
+            "/WINDOWS/SYSTEM/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
+            "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")]
         data, files = g.catalogue(config, records)
-        self.assertEqual(len(files), 5)
-        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 5)
+        self.assertEqual(len(files), 11)
+        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 11)
         self.assertNotIn(b"/Programs/hearts", data)
         self.assertNotIn(b"VMM.ELF", data)
         self.assertNotIn(b"provision.seed", data)
         self.assertNotIn(b"licenses", data)
         self.assertEqual(data, g.catalogue(config, records[::-1])[0])
+        self.assertIn(b"W\tsoundfont\tMIDI music will fall back to OPL synthesis.", data)
+        self.assertIn(b"D\tq3a-demo\twindows", data)
+        self.assertIn(b"D\tdos-reference\tdos", data)
+        cyclic = json.loads(json.dumps(config))
+        cyclic["optional_components"][0]["requires"] = ["games-native"]
+        with self.assertRaises(ValueError):
+            g.catalogue(cyclic, records)
         config["optional_components"].append(config["optional_components"][0])
         with self.assertRaises(ValueError):
             g.catalogue(config, records)
@@ -46,7 +55,9 @@ class SetupComponentsTests(unittest.TestCase):
             installed, cd = work / "installed", work / "cd"
             sources = {}
             for p in ("/Programs/mines", "/Programs/hearts", "/Programs/calc", "/Programs/netsurf",
-                      "/Programs/recorder", "/System/sdk/include/stdio.h", "/Programs/control"):
+                      "/Programs/recorder", "/System/sdk/include/stdio.h", "/Programs/control",
+                      "/WINDOWS/SYSTEM/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
+                      "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe"):
                 dest = installed / p[1:]
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(b"test")

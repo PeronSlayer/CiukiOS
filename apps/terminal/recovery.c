@@ -165,7 +165,7 @@ static int sfc(struct terminal *t, int n, char **a)
     struct sfc_result r;
     if ((e = sfc_scan("", &r))) return e;
     for (unsigned i = 0; i < r.count; i++)
-        term_printf(t, "%s %s\n", r.problems[i].state == SFC_DELETED ? "Deleted:" : "Changed:", r.problems[i].path);
+        term_printf(t, "%s %s %s\n", r.problems[i].state == SFC_REMOVED_COMPONENT ? "Removed component:" : r.problems[i].state == SFC_DELETED ? "Deleted:" : "Changed:", r.problems[i].path, r.problems[i].component);
     term_printf(t, "System File Checker: %u files checked, %u changed, %u deleted.\n", r.checked, r.changed, r.deleted);
     if (r.count) term_write(t, "SFC /UPDATE file keeps a new version; SFC /RESTORE file source restores the original.\n");
     (void)sfc_log("", &r, (int64_t)time(NULL));

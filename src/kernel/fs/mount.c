@@ -741,6 +741,20 @@ static int format_bad_fat(struct storage_volume *v, const struct ciuki_media_for
     }
     return 0;
 }
+/* FM-33 and whole-diskette copy share the durable final publication. */
+static int format_publish_boot(struct storage_volume *v,uint32_t generation,const uint8_t *boot,uint8_t *check)
+{
+    int e=format_flush(v,generation);
+    if (!e) e=format_transfer(v,generation,0,1,(void *)boot,true);
+    if (!e) e=format_flush(v,generation);
+    if (!e) e=format_transfer(v,generation,0,1,check,false);
+    if (!e && memcmp(boot,check,512)) e=-FS_EIO;
+    if (e) {
+        memset(check,0,512);
+        if (!format_transfer(v,generation,0,1,check,true)) (void)format_flush(v,generation);
+    }
+    return e;
+}
 static int format_write(struct storage_volume *v, const struct ciuki_media_format *r,
                          const struct removable_geometry *g, const char label[11], uint8_t *b)
 {
@@ -817,9 +831,7 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     if (!serial) serial=1;
     format_boot(b,g,v,label,serial,sectors_per_track,heads);
     if (g->type==32) e=format_transfer(v,r->generation,6,1,b,true);
-    if (!e) e=format_flush(v,r->generation);
-    if (!e) e=format_transfer(v,r->generation,0,1,b,true);
-    if (!e) e=format_flush(v,r->generation);
+    if (!e) e=format_publish_boot(v,r->generation,b,b+512);
     return e;
 }
 int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bool execute)
@@ -957,10 +969,7 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     /* Only verified, durable data may become bootable. Publish sector zero
      * as a single sector, then verify it like every other transfer. */
     if (!e && write) {
-        e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,boot,true));
-        if (!e) e=VFS_IO(&s->vfs,format_flush(v,r->generation));
-        if (!e) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,check,false));
-        if (!e && memcmp(check,boot,512)) e=-FS_EIO;
+        e=VFS_IO(&s->vfs,format_publish_boot(v,r->generation,boot,check));
     }
     /* Failed writes leave an unpublished raw identity for an explicit
      * retry/format; never remount a partially copied FAT as usable. */
@@ -993,16 +1002,6 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     if (boot) fs_page_free(boot);
     vfs_unlock(&s->vfs);
     return e;
-}
-static int floppy_memory_copy(void *ctx,uint32_t offset,void *buffer,uint32_t bytes,bool output)
-{
-    if (output) memcpy((uint8_t *)ctx+offset,buffer,bytes);
-    else memcpy(buffer,(uint8_t *)ctx+offset,bytes);
-    return 0;
-}
-int storage_floppy_image(struct storage *s,struct ciuki_floppy_image *r,void *buffer,bool write)
-{
-    return buffer ? storage_floppy_copy(s,r,floppy_memory_copy,buffer,write) : -FS_EINVAL;
 }
 void storage_reserve_slot_locked(struct storage *s, unsigned d, unsigned type)
 {

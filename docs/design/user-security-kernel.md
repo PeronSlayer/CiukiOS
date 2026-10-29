@@ -1946,3 +1946,16 @@ implementation, target KDF measurements, runtime security/installer evidence and
 hardware qualification remain outstanding. The proposed security QEMU suite
 still needs the lead's existing policy authorization before execution; this
 document grants none. No runtime evidence is claimed by the design.
+
+
+fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (11), and the
+REMOVE/ADD actions. A live administrator or SYSTEM is required before parsing
+and again before mutation. SETUP.LST and SFC.CMP are POLICY_SEALED; direct writes
+are refused even to administrators. SYSTEM checks membership in the sealed
+catalogue and preserves modified files; ADD reads the caller's source using the
+retained caller subject and verifies the sealed size and SHA-256. File mutation
+and its bounded, catalogue-bound SFC removal bit share the same SYSTEM job.
+The applet receives no SYSTEM descriptor or baseline-editing API. Census rows
+cover the call, both service actions and both private applet actions. H16 tests
+run the production adapter/VFS/policy and SFC scanner together for removal,
+re-addition, Standard/Guest refusal, sealed direct routes and invalid state.

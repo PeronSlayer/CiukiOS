@@ -3921,6 +3921,63 @@ char source[256];
 };
 ```
 
+Administrator-only Windows Setup job. Only a file in the SYSTEM-sealed
+SETUP.LST is accepted. ADD reads source as the caller and checks the sealed
+size/hash; REMOVE preserves modified files. SYSTEM mutates the file and
+its removed-component verification bit in sealed SFC.CMP. No descriptor
+or general baseline-edit capability is returned.
+
+```c
+#define CIUKI_RECOVERY_COMPONENT 11u
+#define CIUKI_COMPONENT_VERSION 1u
+#define CIUKI_COMPONENT_REMOVE 0u
+#define CIUKI_COMPONENT_ADD 1u
+struct ciuki_component_job {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t action;
+```
+
+8
+
+```c
+uint32_t reserved;
+```
+
+12
+
+```c
+char component[32];
+```
+
+16: sealed catalogue group id
+
+```c
+char path[260];
+```
+
+48: sealed destination
+
+```c
+char source[256];
+```
+
+308: ADD original file, REMOVE empty
+
+```c
+};
+```
+
 ---- end sec-sysvc ----
 
 ---- sec-sysvc2: SYSTEM jobs and sealed boot settings on call 99
@@ -8575,7 +8632,10 @@ int ciuki_driver_pack(struct ciuki_driver_pack_job *job);
 System File Checker "Restore file" (administrators): source + path must be
 the baseline's original (EILSEQ otherwise, ENOENT: not in SFC.LST).
 
+Administrator-only sealed catalogue file and SFC verification job.
+
 ```c
+int ciuki_component_change(struct ciuki_component_job *job);
 int ciuki_sfc_restore(const char *path, const char *source);
 ```
 

@@ -33,36 +33,29 @@ Repository comparison and implementation decisions:
   1,641 optional files / 34,432,228 bytes; its existing CD manifest reports
   196,007,936 bytes of headroom. These are planning measurements for that
   existing source state, not qualification of the changed image. The lead
-  must review this extension of O1-A's ISO layout and run its normal CD
-  size/hash checks; the bulk system payload stays in the boot FAT image.
-- Selectable groups describe existing native games, accessories, NetSurf,
-  multimedia examples and developer tools. Only files actually in the payload
-  map appear. The kernel, drivers, service binaries, licences and account
-  provisioning are excluded. DOS titles inside UNIFIED.IMG retain the existing
-  Install/Uninstall machinery; a whole DOS kernel image is never treated as an
-  optional game. Network client means NetSurf, not unloading kernel networking.
-- Component mutation requires a live administrator query, plus the existing
-  kernel path policy. File copies verify hashes, flush temporary files and
+  accepted this extension of O1-A's ISO layout in round 2 and runs the normal
+  CD size/hash qualification; the bulk system payload stays in the boot FAT image.
+- Selectable groups cover existing native games, accessories, NetSurf,
+  multimedia examples, developer tools, soundfonts, DOS and Windows support,
+  a FreeDOS reference when present, Radeon firmware and the bundled installer.
+  Only files actually in the payload map appear. The kernel, core drivers,
+  the system licence catalogue and account provisioning are excluded. DOS titles inside UNIFIED.IMG
+  retain the existing Install/Uninstall machinery; the separate DOS support
+  group disables the whole personality when removed. Network client means NetSurf, not unloading kernel networking.
+- Component mutation requires a live administrator query and a catalogue-bound
+  SYSTEM job, plus the kernel path policy. File copies verify hashes, flush temporary files and
   rename; removal preserves modified files and uses the uninstall shortcut
   and icon cleanup. Partial operations report an error and refresh actual state.
   Group presence is computed from installed files, not a claimed success flag.
-- Startup Disk has an unresolved payload prerequisite: the current Rescue page
-  runs native hardware-report, log export and account-repair code. There is no
-  unified CiukiDOS floppy carrying these tools. Native ELF repair tools cannot
-  execute under DOS. Do not reuse the historical floppy profile or claim a DOS
-  shell is the requested rescue environment. The lead must supply a qualified
-  DOS rescue payload or approve a boot path to the native rescue tools.
-- Raw floppy image writes previously published sector zero first. Publish it
-  last, after invalidation and verified data writes; failed writes must retain
-  an invalid boot signature. This strengthens the existing media operation,
-  without adding a public command or new panic path.
-
-Integration follow-up: `apps/sysrecovery/sfc.c` still compares all baseline
-programs against `SFC.LST`. Intentionally removed optional binaries therefore
-appear as deleted in its independent report. The lead must settle how component
-removal updates verification information before closing CP-3; this applet does
-not have a SYSTEM baseline-editing service. Likewise, the selectable groups
-above do not make a whole DOS/Windows personality or the soundfont removable.
+- Startup Disk is deferred until after 1.0.0 beta (fx-cp-setup-r2). Create Disk
+  remains disabled, with the Setup CD Rescue page named as the recovery medium.
+  No bootable rescue floppy is claimed. The fixture-only memory copy adapter
+  lives in the storage test; FM-33 and raw diskette copies share the safe final
+  sector-zero publication helper.
+- SYSTEM updates SFC's sealed verification companion after component changes.
+  Removed files show their component name and do not count as changed/deleted;
+  verified re-addition restores their entries. The round-2 format, authority and
+  full coverage details are recorded below.
 
 The existing Control Panel applet owns one sorted list and confirmation. It
 combines the copied HKLM/HKCU registry adapter, bundled game provenance already
@@ -222,3 +215,67 @@ re-arms the check when it ends (`dos-dpmi-contract.md`, fx-4b section).
 
 Focused host evidence and environmental sanitizer limitations are recorded in
 `build/codex/f2-87-report.md`. Guest evidence remains the lead's responsibility.
+
+## Round 2 lead decisions and SFC verification policy
+
+Research checked 2026-10-29: Windows 98 Resource Kit `wrkc27_2.htm`,
+Tables 27.3–27.4 and the uninstall note immediately after them, describes
+updating verification information after deliberate changes and deletions.
+Microsoft [KB231793](https://ftp.zx.net.nz/pub/mirror/ftp.microsoft.com/MISC/KB/en-us/231/793.HTM)
+confirms this Windows 98 verification-table workflow. `wrkc03_2.htm`,
+Optional Components and Dependencies, describes required components and forbids
+cycles. These sources were read before round-2 implementation; modern NT SFC
+is not the behavioral reference.
+
+The lead's fx-cp-setup-r2 decisions supersede the unresolved prerequisites above:
+Startup Disk is deferred until after 1.0.0 beta; the Setup CD Rescue page is the
+recovery medium. COMPONEN is accepted; the existing measured headroom remains
+196,007,936 bytes, pending canonical CD qualification by the lead.
+
+Component file changes use a new administrator-only call-99 SYSTEM job. The
+SYSTEM-sealed SETUP.LST supplies the only permitted destinations, sizes and
+hashes; source bytes are read as the caller. A private deny-write description streams
+large soundfonts and DOS images in 4 KiB chunks, without applying the
+executable-loader snapshot limit or retaining whole files in memory. The same job removes or restores
+each file and updates the SYSTEM-sealed SFC.CMP verification companion. Its
+first 32 bytes bind it to SETUP.LST's SHA-256; the remaining 2,048 bytes are
+removed-component bits in catalogue file order (at most 16,384 files). Missing
+state means the original installed baseline. Invalid state fails the scan.
+This preserves the immutable build hashes in SFC.LST, grants no baseline editor
+to the applet, and bounds state storage independently of operation count.
+Partial operations return errors; successful per-file state survives retries.
+The applet tracks disagreements between file presence and verification bits,
+so Apply can retry a failed verification write even after bytes were published
+or removed.
+SFC lists removed-component entries with their component name without counting
+them as changed or deleted. Re-add verifies original bytes and clears the bit.
+A VFS writer turn covers the final modified-file check and publication or
+deletion, preventing shared sample edits from racing that check.
+Concurrent component jobs receive EBUSY rather than overwriting each other's
+verification state. Direct writes to the catalogue and companion are sealed.
+
+
+Round-2 catalogue coverage is manifest-backed: native games, accessories,
+NetSurf, multimedia, developer tools, soundfonts, Windows application support,
+DOS application support, FreeDOS reference (when present), Radeon CP firmware,
+and the Quake III demo installer. The system licence catalogue and linked-in kernel parts
+(lwIP, jitterentropy) remain installed. DOS reference requires DOS support;
+the Windows installer requires Windows support. Warnings describe the OPL MIDI
+fallback, loss of DOS/Windows applications and loss of Radeon CP acceleration.
+Selection asks before also removing dependents or adding their prerequisites;
+execution removes dependents before their prerequisites and adds prerequisites
+first.
+
+Read-only round-2 measurement against the lead's existing payload manifest:
+1,898 optional files / 318,808,838 bytes, with the reference group absent there.
+This exceeds the previously measured 196,007,936-byte CD headroom by
+122,800,902 bytes before ISO directory/alignment overhead. The figure is a
+planning warning, not a changed-CD measurement. The lead must resolve capacity
+at qualification; no image was built to infer a new qualified size or hash.
+
+The fixture-only memory-buffer floppy adapter was removed from production and
+kept in the storage test. Fixture filenames are ordinary DATA*.TXT, not DOS
+kernel/shell names. The sector-zero publication helper is shared with FM-33's
+real formatting path, which now reads back the final sector and attempts to
+invalidate a failed publication. Existing raw diskette-copy functionality still
+uses that helper; no test claims a working Startup Disk.
