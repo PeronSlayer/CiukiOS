@@ -147,6 +147,63 @@ static void test_probe_budgets(void)
     printf("PASS F2-79 probe: root=256 sub=64 sniff<=8, generic fallback, phases; slow popup_ms=%llu entries=%u\n",
         (unsigned long long)(elapsed/1000000ull),slow.sh.autoplay.content.entries);
 }
+/* fx-acc-autoplay: desk_w32_poll marks LOGON-server transports as awaiting
+ * a remote first frame. A retained/hidden client must not block every later
+ * insertion. Exercise the real mailbox, probe, dialog and profile hive. */
+static void test_session_launch_feedback(void)
+{
+    const char *base=registry_dir;
+    char profiles[2][512];
+    for (unsigned i=0;i<2;i++) {
+        assert(snprintf(profiles[i],sizeof(profiles[i]),"%s/profile%u",base,i)>0);
+        assert(!mkdir(profiles[i],0700));
+    }
+    fake_tree_reset();
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    for (unsigned session=0;session<3;session++) {
+        registry_dir=profiles[session==2];
+        fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+        d.logon_session=1; d.presents=1;
+        d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference;
+        assert(!desk_autoplay_prepare(&d));
+        fake_channel(60); int slot=desk_add_client(&d,60); assert(slot>=0);
+        struct desk_client *c=&d.clients[slot];
+        c->pid=701; c->launch_feedback_remote=session!=2; c->launched_ns=1000000000ull;
+        c->awaiting_frame=session!=1; c->launch_frame_pending=session==1;
+        struct ciuki_media_volume media[26]={0};
+        media[3]=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media[3]),
+            .drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=42};
+        strcpy(media[3].id,"iso-1234"); strcpy(media[3].label,"CIUKI_STD");
+        d.now_ns=c->launched_ns+5000000000ull-1;
+        desk_autoplay_update(&d,media); desk_autoplay_service(&d);
+        assert(d.sh.autoplay.waiting==(1u<<3) && d.sh.autoplay.phase==AP_IDLE);
+        d.now_ns++;
+        /* Actual input ownership still wins even after feedback expires. */
+        assert(desk_internal_open(&d,DESK_INTERNAL_RUN)>=0);
+        desk_autoplay_service(&d);
+        assert(d.sh.autoplay.waiting==(1u<<3) && !d.sh.autoplay.open);
+        key(DU_KEY_ESC);
+        autoplay_drain(&d);
+        assert(!d.sh.autoplay.waiting && d.sh.autoplay.content.entries==3);
+        assert(d.sh.autoplay.open==(session!=1));
+        assert(c->awaiting_frame || c->launch_frame_pending); /* no fabricated frame */
+        if (session==0) {
+            select_action(AP_NOTHING); key(DU_KEY_SPACE); key(DU_KEY_ENTER);
+            autoplay_drain(&d);
+            assert(ap_preference_get(registry_dir,"iso-1234")==AP_NOTHING);
+        } else if (session==2) {
+            assert(ap_preference_get(registry_dir,"iso-1234")==-1);
+            key(DU_KEY_ESC);
+        }
+        for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+        desk_autoplay_stop(&d); desk_render_release(&d);
+        free(d.sh.icons); free(d.sh.autoplay.workspace);
+        assert(!fake_live()); fake_assert_clean();
+    }
+    registry_dir=base;
+    puts("PASS fx-acc-autoplay: expired remote/native launch flags, five-second boundary, Run retains input, logoff/new logon, per-user choices, CD probe entries=3");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -340,6 +397,7 @@ int main(int argc,char **argv)
     desk_autoplay_stop(&d); free(d.sh.autoplay.workspace);
     free(d.pixels); d.pixels=NULL; desk_render_release(&d); assert(!fake_live()); fake_assert_clean();
     test_probe_budgets();
+    test_session_launch_feedback();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }

@@ -129,11 +129,15 @@ static void test_autoplay_startup(void)
     assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==77);
     input_tap(&d,DU_KEY_ESC);
     autoplay_test_mount(&d,78);
-    d.clients[0].awaiting_frame=1;
+    /* Launch feedback belongs to a live, recently launched transport. */
+    fake_channel(60); int launch_slot=desk_add_client(&d,60); assert(launch_slot>=0);
+    struct desk_client *launch_client=&d.clients[launch_slot];
+    launch_client->launched_ns=d.now_ns;
+    launch_client->awaiting_frame=1;
     autoplay_test_service(&d); assert(d.sh.autoplay.waiting==(1u<<4) && !d.sh.autoplay.open);
-    d.clients[0].awaiting_frame=0; d.clients[0].launch_frame_pending=1;
+    launch_client->awaiting_frame=0; launch_client->launch_frame_pending=1;
     autoplay_test_service(&d); assert(d.sh.autoplay.waiting==(1u<<4) && !d.sh.autoplay.open);
-    d.clients[0].launch_frame_pending=0; autoplay_drain(&d);
+    desk_drop_client(&d,launch_slot); autoplay_drain(&d);
     assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78);
     /* Eject/replacement during a blocked scan must discard the old result. */
     input_tap(&d,DU_KEY_ESC);

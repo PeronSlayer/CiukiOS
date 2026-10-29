@@ -245,8 +245,15 @@ static int input_owned(const struct desktop *d)
 {
     if (d->focus>=0 || d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
         d->sh.volume_open || d->sh.network_open || d->sh.media_open) return 1;
-    for (int k=0;k<DESK_CLIENTS;k++)
-        if (d->clients[k].awaiting_frame || d->clients[k].launch_frame_pending) return 1;
+    /* Match desk_cursor_update's bounded launch feedback. LOGON's Windows
+     * server can leave a transport awaiting its first window; a hidden
+     * window can retain a pending presentation. Neither owns input forever
+     * merely because that connection is still alive (fx-acc-autoplay). */
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->channel>=0 && (c->awaiting_frame || c->launch_frame_pending) &&
+            d->now_ns>=c->launched_ns && d->now_ns-c->launched_ns<5000000000ull) return 1;
+    }
     return 0;
 }
 static void remember(struct desktop *d)
