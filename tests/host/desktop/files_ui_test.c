@@ -555,6 +555,10 @@ static void band(int x0, int y0, int x1, int y1, int mod)
     motion(x0,y0); press(1); motion((x0+x1)/2,(y0+y1)/2); motion(x1,y1);
     if (mod) event(CIUKI_INPUT_KEY,mod,0,0);
 }
+static int folder_opened, folder_open_error;
+static char folder_open_path[FM_PATH];
+static int open_folder_window(struct files_app *a,const char *path)
+{ (void)a; folder_opened++; strcpy(folder_open_path,path); return folder_open_error; }
 static void file_drag_tests(void)
 {
     fake_image_tree();
@@ -675,13 +679,25 @@ static void file_drag_tests(void)
     }
     LIST()->view=DU_DETAILS; files_update(&app);
     /* The band auto-scrolls past the bottom edge. */
-    for (int k=0;k<30;k++) { char name[32]; snprintf(name,sizeof(name),"/Documents/More%02d.txt",k); fake_file(name,1,1); }
+    for (int k=0;k<90;k++) { char name[64]; snprintf(name,sizeof(name),"/Documents/More%03d-long-name.txt",k); fake_file(name,1,1); }
     assert(!files_navigate(&app,"/Documents"));
     body=du_list_body(LIST()); clock_ns+=600000000ull;
     motion(body.x+body.w-8,body.y+4); press(1); motion(body.x+30,body.y+body.h+20);
     int before=LIST()->scroll; clock_ns+=60000000ull; du_tick(&ui,clock_ns); clock_ns+=60000000ull; du_tick(&ui,clock_ns);
     assert(LIST()->scroll>before && LIST()->band); release(1);
     assert(fm_selected(&app.model,NULL)>(unsigned)(body.h/DU_ROW));
+    LIST()->view=DU_ICONS; LIST()->scroll=0; files_update(&app);
+    body=du_list_body(LIST()); clock_ns+=600000000ull;
+    motion(body.x+body.w-2,body.y+body.h-2); press(1); assert(LIST()->band);
+    before=LIST()->scroll; motion(body.x+20,body.y+body.h+20);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns); assert(LIST()->scroll>before); release(1);
+    LIST()->view=DU_LIST; LIST()->hscroll=0; files_update(&app);
+    body=du_list_body(LIST()); struct du_rect first_label=du_list_label(LIST(),0);
+    clock_ns+=600000000ull; motion(first_label.x+first_label.w+6,first_label.y+2); press(1); assert(LIST()->band);
+    before=LIST()->hscroll; motion(body.x+body.w+20,body.y+body.h-2);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns);
+    assert(LIST()->hscroll>before); release(1);
+    LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
     puts("PASS fx-19 Files rubber band: details/list/icons, plain/Ctrl toggle/Shift add, empty click clears, auto-scroll past the edge, dotted band frames");
 
     /* DragOver repeats scroll each view while the pointer rests at an
@@ -714,6 +730,36 @@ static void file_drag_tests(void)
     event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_SPACE); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
     assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected && !app.model.entries[3].selected);
     puts("PASS fx-19 Files keyboard selection: Ctrl+A, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==3 && !app.model.entries[4].selected);
+    assert(app.model.active==4 && app.model.anchor==4);
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected);
+    /* Ctrl+Shift extends, preserving a disjoint selected item and the anchor. */
+    fm_select(&app.model,8,0); fm_select(&app.model,1,2); files_update(&app);
+    LIST()->scroll=0; du_list_ensure(LIST(),4);
+    struct du_rect range=du_list_label(LIST(),4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+    click(range.x+4,range.y+4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(app.model.anchor==1 && app.model.active==4 && fm_selected(&app.model,NULL)==5 && app.model.entries[8].selected);
+    chord(DU_KEY_LSHIFT,DU_KEY_DOWN);
+    assert(app.model.anchor==1 && app.model.active==5 && fm_selected(&app.model,NULL)==5 && !app.model.entries[8].selected);
+
+    /* FM-38: real Ctrl+double-click, unchanged current folder, launch errors. */
+    assert(!files_navigate(&app,"/Documents")); LIST()->scroll=0; files_update(&app);
+    app.folder_open=open_folder_window; label_point("Target",&x,&y);
+    for (int failure=0;failure<2;failure++) {
+        folder_open_error=failure ? -EACCES : 0;
+        clock_ns+=1000000000ull; ui.last_click_widget=-1;
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); motion(x,y); press(1); release(1); press(1); release(1);
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+        assert(folder_opened==failure+1 && !strcmp(folder_open_path,"/Documents/Target") && !strcmp(app.model.path,"/Documents"));
+        if (failure) { assert(du_dialog_id(&ui)); du_dialog_close(&ui); }
+    }
+    clock_ns+=1000000000ull; ui.last_click_widget=-1;
+    motion(x,y); press(1); release(1); press(1); release(1);
+    assert(!strcmp(app.model.path,"/Documents/Target") && folder_opened==2);
+    puts("PASS fx-select Files: Space, Ctrl+Shift mouse range/anchor, Shift keyboard replacement, Ctrl+double-click new window/error and ordinary navigation");
+
     /* Folder hover navigation works in each list view; moving away resets
      * the deadline and a refused recursive folder never opens. */
     for (unsigned v=0;v<3;v++) {

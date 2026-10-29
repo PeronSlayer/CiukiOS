@@ -1,5 +1,51 @@
 # File operations and launching (G8)
 
+## Selection and folder-window modifiers (fx-shell-gaps1, part A)
+
+The current tree already implements desktop/Files marquee selection, Ctrl
+toggles, Shift ranges, Ctrl+A, selection-wide operations and Files drag
+scrolling. DT-4 and FM-19 inventory descriptions predate that implementation.
+This audit retains those paths and adds Space toggling, modifier-aware desktop
+Home/End, desktop marquee scrolling across overflowing columns and FM-38.
+The desktop wait policy schedules the 50 ms scroll deadline only while an
+active marquee can scroll at an edge; stationary bands elsewhere stay idle.
+
+Primary references checked before implementation:
+
+- The owner's Windows 98 Resource Kit, local `wrkappg_1.htm`, keyboard/mouse
+  tables: Ctrl+A, Ctrl+arrows and Shift+Close (folder plus parents). Its
+  Ctrl+double-click paragraph describes toggling the window-opening behavior;
+  the directive explicitly requires always opening a new window instead.
+- Microsoft's [List-View overview](https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview)
+  separates focus and selection state, and describes the view layouts.
+  [List-view interaction](https://learn.microsoft.com/en-us/windows/win32/uxguide/ctrl-list-views)
+  describes extended selection. Modern platform listings are not evidence of
+  Windows 98 availability.
+- Palle Gronbek, *Get going with Windows 98* (KnowWare, 1999),
+  [publisher's manual](https://knowware.dk/down/get-going-with-windows-98.pdf),
+  printed pp. 42–43: empty-space marquee, Shift range, Ctrl+A and Ctrl-click.
+- Microsoft's [DoDragDrop](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop),
+  [IDropTarget](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nn-oleidl-idroptarget)
+  and [image dragging](https://learn.microsoft.com/en-us/windows/win32/controls/drag-an-image)
+  were checked for the boundary with the existing drag code. Part A retains
+  the existing drag protocol and selection snapshots; part B owns drag changes.
+
+Folder identity is independent of the translated/truncated window caption.
+Files publishes its canonical folder in bounded, ordered v2 path chunks;
+only a desktop-launched Files client may publish or request a new folder window.
+An incomplete publication has no valid identity. Search and Recycle Bin windows
+clear that identity.
+Shift+caption-Close requests ordinary asynchronous closes for the current
+window and strict ancestor-folder windows, including Computer. Siblings,
+descendants, duplicate windows of the current folder and unrelated programs
+remain open. Every window keeps its own cancellation/cleanup contract.
+Ctrl+double-click sends the same bounded path chunks to the ordinary Files
+launcher, preserving the current window and reporting immediate/deferred launch
+errors through the existing Files dialog. This avoids the older single-message
+LAUNCH argument limit without truncating paths. Folder identity and pending
+open requests use separate storage; a partial open cannot change that identity.
+No kernel ABI or new panic path is needed.
+
 ## Files navigation and views (fx-files-nav)
 
 Research checked against the current Files controller before implementation:

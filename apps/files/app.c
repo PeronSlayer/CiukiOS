@@ -2730,7 +2730,7 @@ static void list_select(struct files_app *a, const struct du_event *e)
     if (!e->keyboard && e->key == DU_SELECT_PENDING) { fm_focus(m, i); files_update(a); return; }
     if (e->keyboard) {
         m->find_length = 0;
-        if (e->key == DU_KEY_SPACE && ctrl) fm_select(m, i, 2);
+        if (e->key == DU_KEY_SPACE) fm_select(m, i, 2);
         else if (shift) fm_select(m, i, ctrl ? 3 : 1);
         else if (ctrl) fm_focus(m, i);
         else fm_select(m, i, 0);
@@ -3136,7 +3136,15 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_OPEN:
         /* fx-autorun: double-click/Enter runs a drive's default verb, which
          * is AutoPlay when its AUTORUN.INF names a program (autoplay_drive). */
-        if (e->id == W_LIST && e->index >= 0 && !a->loading && autoplay_drive(a, (unsigned)e->index) >= 0)
+        if (e->id == W_LIST && e->index >= 0 && !a->loading &&
+            (unsigned)e->index < a->model.count && (e->modifiers & DU_CTRL) && !e->keyboard &&
+            a->model.entries[e->index].meta.type == FM_DIR && !a->model.entries[e->index].bin) {
+            char path[FM_PATH];
+            int r=fm_entry_path(&a->model,(unsigned)e->index,path);
+            if (!r) r=a->folder_open ? a->folder_open(a,path) : a->shell_open ? a->shell_open(a,path) : -ENOSYS;
+            if (r<0) files_launch_failed(a,r);
+        }
+        else if (e->id == W_LIST && e->index >= 0 && !a->loading && autoplay_drive(a, (unsigned)e->index) >= 0)
             autoplay_run(a, autoplay_drive(a, (unsigned)e->index));
         else if (e->id == W_LIST && e->index >= 0) open_item(a, (unsigned)e->index, 0);
         else if (e->id == W_TREE) toggle_node(a, e->index);

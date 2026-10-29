@@ -139,6 +139,10 @@ struct desk_client {
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
     int collapsed;                /* retained shade state, independent of maximize */
+    char folder_path[FM_PATH];    /* completed Files identity, never the caption */
+    char folder_pending[FM_PATH]; /* ordered identity/open request assembly */
+    unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
+    int folder_valid;
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
@@ -828,6 +832,7 @@ int desk_help_argument(const char *argument);   /* G15: LAUNCH help from any cli
 /* Launch results: a PID, -errno, or 0 when d->launch_async queued the spawn
  * (fx-8); desk_launch_completed reports the late result to its origin. */
 int desk_task_launch(struct desktop *, const char *name, const char *argument);
+void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);
 void desk_recovery_start(struct desktop *);

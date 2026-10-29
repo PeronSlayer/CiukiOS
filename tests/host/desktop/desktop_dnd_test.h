@@ -74,6 +74,36 @@ static void fx19_desktop_cases(void)
     desk_shell_key(&d,0x1d,1); key(DU_KEY_DOWN); assert(d.sh.icon_selected==named("dnd-c.txt") && !dnd_marked("dnd-c.txt"));
     key(DU_KEY_SPACE); desk_shell_key(&d,0x1d,0); assert(dnd_marked("dnd-c.txt") && dnd_count()==3);
     puts("PASS fx-19 desktop keyboard selection: Ctrl+A, arrows, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    key(DU_KEY_SPACE); assert(!dnd_marked("dnd-c.txt") && dnd_count()==2);
+    key(DU_KEY_SPACE); assert(dnd_marked("dnd-c.txt") && dnd_count()==3);
+    int anchor=d.sh.anchor;
+    d.sh.modifiers=DU_CTRL; key(DU_KEY_END);
+    assert(d.sh.icon_selected==d.sh.icon_count-1 && d.sh.anchor==anchor && dnd_count()==3);
+    d.sh.modifiers=DU_CTRL|DU_SHIFT; key(DU_KEY_HOME);
+    assert(d.sh.icon_selected==0 && d.sh.anchor==anchor && dnd_marked("dnd-c.txt"));
+    d.sh.modifiers=0;
+    dnd_click(bx,by,0,1); d.sh.anchor=-1;
+    dnd_click(cx,cy,DU_SHIFT,1);
+    assert(d.sh.anchor==named("dnd-b.txt") && dnd_marked("dnd-b.txt") && dnd_marked("dnd-c.txt"));
+    dnd_click(bx,by,0,1); dnd_click(cx,cy,DU_CTRL|DU_SHIFT,1);
+    assert(d.sh.anchor==named("dnd-b.txt") && dnd_marked("dnd-c.txt"));
+    puts("PASS fx-select desktop: Space toggles, Ctrl+Home/End focus, Ctrl+Shift ranges preserve the anchor");
+
+    /* An off-screen desktop column becomes reachable during a stationary
+     * marquee at the edge; scrolling back keeps the logical origin. */
+    int k=named("dnd-c.txt"), old_x=d.sh.icons[k].box.x;
+    d.sh.icons[k].box.x=(int)d.width+40;
+    dnd_click(700,500,0,1);
+    d.mouse_x=700; d.mouse_y=450; desk_shell_button(&d,1,1); assert(d.sh.band);
+    dnd_move((int)d.width-1,250);
+    for (int t=0;t<8;t++) { d.now_ns+=60000000ull; desk_shell_tick(&d); }
+    assert(d.sh.icon_scroll>0 && dnd_marked("dnd-c.txt"));
+    int origin=d.sh.band_x0+d.sh.icon_scroll;
+    dnd_move(0,250);
+    for (int t=0;t<8;t++) { d.now_ns+=60000000ull; desk_shell_tick(&d); }
+    assert(!d.sh.icon_scroll && d.sh.band_x0==origin);
+    desk_shell_button(&d,1,0); d.sh.icons[k].box.x=old_x; d.sh.background_valid=0;
+    puts("PASS fx-select desktop marquee: timed edge scrolling and stable logical origin");
 
     /* Delete acts on the whole selection: one Recycle Bin job, one confirmation. */
     dnd_click(ax,ay,0,1); dnd_click(bx,by,DU_CTRL,1); key(DU_KEY_DELETE); desk_folder_service(&d);

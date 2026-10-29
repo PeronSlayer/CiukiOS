@@ -81,6 +81,7 @@ struct files_app {
     int shell_action; char shell_action_path[FM_PATH];
     char **shell_paths; unsigned shell_count;
     int (*shell_open)(struct files_app *, const char *);
+    int (*folder_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);

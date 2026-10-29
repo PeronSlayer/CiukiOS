@@ -7496,7 +7496,20 @@ LEASE_EVENT (desktop to client, 76 bytes): the additive 72-byte v3
   the token and fb-generation (ciuki_gl_present).
 
 ```c
-DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+```
+
+fx-shell-gaps1: Files -> desktop, v2, no descriptors. Header followed
+by u32 offset, total UTF-8 path bytes, folder (0 clear, 1 publish),
+then 0..DESK_ARG_MAX raw bytes. Ordered chunks begin at offset zero;
+only the complete canonical path is usable. Empty folder is Computer.
+A clear has zero offset/total and no bytes.
+FOLDER_OPEN uses the same chunks; the third word is a nonzero launch
+serial. Opens a new Files window on the complete path, preserving the
+sender's identity. Replies through TASK_RESULT (request LAUNCH).
+
+```c
+DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98
 };
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };

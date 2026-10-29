@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Files entry point: desktop channel, native VFS, program launching. */
 #include "app.h"
+#include "folder_window.h"
 #include "cleanup.h"
 #include "../desktop/autoplay.h"
 #include <ciuki/media.h>
@@ -21,7 +22,9 @@
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
-struct files_main { struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1]; };
+struct files_main { struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1];
+    char folder_path[FM_PATH]; int folder_published, folder_kind;
+};
 
 /* CiukNote is a window: only the desktop can give it a channel and the display grants, so Files
  * asks it (protocol v2 LAUNCH with the path as the single argument; the desktop honours this for
@@ -121,12 +124,27 @@ static int portrait(uint32_t *pixels)
 static void close_declined(struct files_app *a)
 { du_window_close_reply(&((struct files_main *)a->user)->window,0); }
 static int close_request(struct du_window *w, void *user) { (void)w; return files_close_request(user); }
+static int folder_queue(void *ctx,const struct ciuki_message *msg)
+{ struct ciuki_message m=*msg; return du_window_queue(ctx,&m) ? -errno : 0; }
+static int open_folder(struct files_app *a,const char *path)
+{
+    struct files_main *m=a->user;
+    if (!++m->launch_serial) ++m->launch_serial;
+    int r=files_folder_send(path,DESK_FOLDER_OPEN,m->launch_serial,folder_queue,&m->window);
+    return r;
+}
 
 static void idle(void *arg)
 {
     struct files_main *m = ((struct files_app *)arg)->user;
     int status;
     while (waitpid(-1, &status, WNOHANG) > 0) { }
+    int folder=!m->app.model.searching && !fm_is_recycle(m->app.model.path);
+    const char *path=folder ? m->app.model.path : "";
+    if ((!m->folder_published || m->folder_kind!=folder || strcmp(m->folder_path,path)) &&
+        !files_folder_publish(path,folder,folder_queue,&m->window)) {
+        strcpy(m->folder_path,path); m->folder_kind=folder; m->folder_published=1;
+    }
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (!files_display_path(&m->app,display, m->app.model.path)) {
         snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? "Find" : "Files", (int)sizeof(title) - 9, display);
@@ -371,7 +389,7 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     fm_registry_exchange=files_registry_exchange;
-    a->shell_open=shell_open; a->shell_record=shell_record;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->portrait = portrait;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;

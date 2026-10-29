@@ -520,7 +520,7 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
     }
     if (!w->count) return 0;
     if (code == DU_KEY_ENTER && !(u->modifiers & DU_ALT)) { du_emit(u, (struct du_event){.type = DU_EV_OPEN, .id = w->id, .index = (int)w->active, .keyboard = 1}); return 1; }
-    if (code == DU_KEY_SPACE && (u->modifiers & DU_CTRL)) { select_event(u, w, (int)w->active, 1, code); return 1; }
+    if (code == DU_KEY_SPACE && ((u->modifiers & DU_CTRL) || w->marquee)) { select_event(u, w, (int)w->active, 1, code); return 1; }
     return 0;
 }
 
