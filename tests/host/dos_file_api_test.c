@@ -32,6 +32,7 @@ static uint64_t callback_token;
 static uint32_t fail_lba;
 static unsigned fixture_generation=48, resident_allocations;
 static bool cancel_request;
+static bool provider_revoked;
 static bool stop_on_read;
 static unsigned io_calls,io_fault,io_stop,flush_fault;
 static bool io_tracking,transport_hold,legacy_volume_claim;
@@ -57,6 +58,7 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
+    if (provider_revoked) { writes++; return -FS_EACCES; }
     CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
@@ -649,7 +651,7 @@ int main(int argc,char **argv) {
     provider_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
-    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); }
+    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     return 0;
 }

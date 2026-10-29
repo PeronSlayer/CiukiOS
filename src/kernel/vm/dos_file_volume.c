@@ -19,9 +19,9 @@ int dos_file_volume_close(struct dos_file_volume *v) {
     if (e) return e;
     vfs_destroy(&v->space); v->mounted=false; return 0;
 }
-int dos_file_volume_discard(struct dos_file_volume *v) {
+static int volume_discard(struct dos_file_volume *v,bool failed) {
     if (!v->mounted) return 0;
-    if (v->table_ready || !v->provider->logical || !v->fat.readonly) return -FS_EBUSY;
+    if (v->table_ready || !v->provider->logical || (failed && !v->fat.readonly)) return -FS_EBUSY;
     struct vfs *space=&v->space; vfs_lock(space,0);
     int e=0;
     if (px_volume_busy && px_volume_busy(space,&v->fat)) e=-FS_EBUSY;
@@ -37,6 +37,7 @@ int dos_file_volume_discard(struct dos_file_volume *v) {
         /* Only this VM's logical cache identity can be forgotten. Its outer
          * physical volumes/cache errors remain owned by native storage. */
         cache_invalidate(v->fat.cache,v->provider,true);
+        fat_census_end(&v->fat);
         vfs_identity_expire(space,&v->fat);
         v->fat.identity_changed=0; v->fat.identity_ctx=0;
         v->fat.io_window=0; v->fat.io_window_ctx=0;
@@ -46,6 +47,13 @@ int dos_file_volume_discard(struct dos_file_volume *v) {
     vfs_unlock(space);
     if (!e) { vfs_destroy(space); v->mounted=false; }
     return e;
+}
+int dos_file_volume_discard(struct dos_file_volume *v) { return volume_discard(v,true); }
+int dos_file_volume_abandon(struct dos_file_volume *v) {
+    if (!v->mounted) return 0;
+    if (!v->provider->logical) return -FS_EBUSY;
+    if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
+    return volume_discard(v,false);
 }
 struct raw_sector { struct blkdev *provider; uint32_t lba; void *sector; bool write; };
 static int raw_sector(void *arg) {

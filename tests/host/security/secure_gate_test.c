@@ -360,6 +360,19 @@ static void session_launch_pair(struct gate *g, struct session *s)
     CHECK(display && input && !display->grant_trusted && display->grant_session == s->id &&
           display->kind == DESKTOP_DISPLAY && input->kind == DESKTOP_INPUT);
     CHECK(desktop_object_is_channel(s->sp->fds[4].object) && !s->sp->fds[4].object->inheritable);
+    /* fx-acc-round1 C: a game started by this desktop needs its stderr.
+     * Only the safe session console follows ordinary same-subject spawn;
+     * readiness, display/input and service endpoints stay sealed. */
+    struct process *app; CHECK(!proc_prepare(s->dp, &app));
+    CHECK(!proc_inherit(app, s->dp, 0, 0));
+    for (unsigned i = 0; i < 3; i++) CHECK(app->fds[i].object == s->dp->fds[0].object);
+    for (unsigned i = 3; i < CIUKI_OPEN_MAX; i++) CHECK(!app->fds[i].object);
+    CHECK(!security_role(app));
+    proc_discard(app);
+    struct process *other; CHECK(!proc_prepare(proc_supervisor(), &other));
+    CHECK(!proc_inherit(other, s->dp, 0, 0));
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) CHECK(!other->fds[i].object);
+    proc_discard(other);
     CHECK(!desktop_fcntl(s->dp, 5, F_SETFL, O_NONBLOCK));
     s->surface = surface_of(s->dp, 0x00ff0000);
     /* Suspended until activation: no frame, no input. */
