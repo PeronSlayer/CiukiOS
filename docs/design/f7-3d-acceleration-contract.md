@@ -137,12 +137,12 @@ blend and alpha test. All unimplemented entries select software. The existing
 | 7 intel2d | Mesa classic `i830` (historical), `i915`, Linux `i915`; 21.3 mainline then Amber for classic i915 | i830–855/865 4 units, 2048 textures, D16/D24S8, B/A | Gen2 implemented, UNQUALIFIED ARGB8888/D16 subset; application texturing stays software; 830M/865G publication refused; gen3 NOT_IMPLEMENTED ([design](f7-family-intel-i830.md)) |
 | 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | Implemented, unqualified RGB565/D16 subset; BIOS-backed GTT heap and bounded LP ring; varying sampling remains software ([design](f7-family-intel-i810.md)) |
 | 9 mach64 | Mesa 7.11.2 `mach64`, historical out-of-tree DRM `mach64`, [Utah-GLX](https://utah-glx.sourceforge.net/) | Rage Pro: Mesa exposes 2 stages, 1024 textures, D16, B/A; one uploaded mip level | MMIO/GUI FIFO/DMA; not implemented; chips without triangle setup stay software |
-| 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | MMIO/AGP command regulator; not implemented |
+| 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | Partial RAM-only packet/layout/verifier helpers; NOT_IMPLEMENTED, no backend or submission, zero hardware caps ([design](f7-family-via-unichrome.md)) |
 | 11 sis | Mesa 7.11.2 `sis`, Linux `sis` | SiS300 2 units, 1024 textures, D16/D24/D32, B/A; 315 is not covered by this driver | MMIO implemented, UNQUALIFIED ARGB8888/D16 subset, two units through 256 qualified texture size; ADD/full H1 stay software, 315/330 SOFTWARE_ONLY ([design](f7-family-sis-300.md)) |
 | 12 nv2d | Mesa classic `nouveau` nv04/nv10/nv20, Linux `nouveau`; 21.3 mainline then Amber | TNT 2 / GeForce1–2 2 / GeForce3–4 4 units; 1024/2048/4096 textures, D16/D24S8, B/A | PFIFO PIO/DMA push buffers; software-only under f7-26, complete PIO 3D/context lifecycle not established ([evidence](f7-family-nvidia-nv04-nv20.md)) |
 | 13 riva128 | [Utah-GLX](https://utah-glx.sourceforge.net/), NVIDIA public NV3 class references; no Mesa classic DRI shipping claim | 1 unit, 1024 textures, D16, B/A restrictions need qualification | PIO FIFO; not implemented |
 | 14 i740 | Utah-GLX i740; no supported Mesa classic DRI/Linux DRM pairing established here | 1 unit, 1024 textures, D16, B/A restrictions need qualification | MMIO/FIFO/AGP; not implemented |
-| 15 s3virge | historical Mesa `s3v` / Utah-GLX; no maintained Linux DRM module; last release not established | 1 unit, 128/256 texture limits depend on revision, D16, restricted B/A | MMIO FIFO; not implemented |
+| 15 s3virge | historical Mesa `s3v` / Utah-GLX; no maintained Linux DRM module; last release not established | Original 5631 only: restricted one-unit/256/D16 candidate; later revisions software-only | Partial MMIO candidate, UNQUALIFIED; native attach/caps closed, H1 entirely software ([design](f7-family-s3-virge.md)) |
 | 16 trident | historical experimental Mesa `trident`; no production DRM pairing or final shipping version established | Blade3D/CyberBlade-specific limits not established; no features advertised | MMIO; not implemented |
 | — cirrus, chipshiqv, neomagic, s3trio64, s3legacy | existing 2D families | software-only for these matched adapters | no 3D backend |
 
@@ -1263,7 +1263,29 @@ existing whole-context fallback hook and its original submission order,
 and TinyGL-only host linkage. Remove the auto-merged duplicate fallback
 block; no public ABI or SDK record changes are needed.
 
-## 18. VMware SVGA3D family integration (f7-31, integration 8)
+## 18. VIA Unichrome family integration (f7-30 partial, f7-unify2)
+
+The [Unichrome source audit](f7-family-via-unichrome.md) remains authoritative.
+CLE266, KM400, K8M800 and PM800/CN400 retain `R3D_NOT_IMPLEMENTED` and no
+backend factory. The incoming pure layout, RAM packet fixtures and restricted
+verifier are preparation only: no MMIO submission, claimed 3D owner, boot
+qualification, positive H1 raster model or application hardware capabilities
+are implemented. No unified GL hardware-family row is fabricated for these
+helpers. The status table retains the explicit NOT_IMPLEMENTED row between
+SiS and VMware in backend-directive order.
+
+Linux v6.1 [`via_dri1.c:1017-1089,1431-1465,3136-3175`](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_dri1.c)
+separates command verification from the PCI MMIO parser and verifies the
+copied command stream before dispatch. Mesa 7.11.2 `via_context.c:556-563`
+selects ten levels normally, eleven with excess_mipmap, while
+`via_tex.c:501-506` truncates the hardware chain to ten. Decision: retain
+RAM-only verifier scope and the documented 512 default potential, without
+turning the descriptor's 1024 potential into an advertised limit. Submission,
+write-only shadow restoration and 2D self-check, measured UMA reservation,
+Q1-Q4/marker/budgeted owner, differential raster model and H1 remain pending.
+No status is promoted and no shared lifecycle or public ABI changes.
+
+## 19. VMware SVGA3D family integration (f7-31, integration 8)
 
 Research and repository comparison: 2026-10-28 (`date` checked). The
 [f7-31 family design](f7-family-vmware-svga3d.md) records the pinned protocol,
@@ -1301,3 +1323,33 @@ Mesa and VirtualBox ranges above before resolving the family merge.
 The shared service and header stay identical to integration 8; each
 family retains its tests, capability gates and refusal policy. Source
 research and host-only results are recorded in the round 3 report.
+
+
+## 20. S3 ViRGE family integration (f7-32 partial, f7-unify2)
+
+The [ViRGE candidate design](f7-family-s3-virge.md) remains authoritative.
+Registration is `R3D_UNQUALIFIED`, with a restricted original-5333:5631 S3d
+candidate; the other matched ViRGE revisions remain software-only. Native
+attachment always refuses and capability queries return zero. The typed
+RGB565 format now exists in the shared API, but a real RGB565 attachment
+owner, disjoint heap, marker/background orchestration, 2D self-check and
+silicon Q1-Q4 evidence are still required. Existing type definitions alone
+do not open the gate.
+
+The integration rechecked S3 databook section 19.4, pp.19-30-32 and Mesa
+6.5.3 `s3v_regs.h:283-291`: destination 001 is ZRGB1555, 010 is RGB888.
+The candidate's guarded RGB888 staging/conversion preserves that distinction.
+Mesa `s3v_macros.h:43-106` uses DMA and is not a transport donor. X.Org
+1.11.1 `s3v_accel.c:976-989` and `regs3v.h:263-271` supply the FIFO and idle
+encodings; the candidate retains bounded observations, with no imported
+unbounded polling or reset. Source URLs and SHA-256 pins are in the design.
+
+`KERNEL_FAMILIES['virge']` selects `GL_KERNEL_FAMILY_VIRGE` through the shared
+`kernel_engine.c` and `quake3.c`. Its independent model receives the original
+two-size, three-frame, complete/multipass H1 workload: all 3000/4600 triangles
+stay on the CPU, with zero GPU draws, fragments, MMIO or memory writes.
+The family test retains ASan/UBSan and default leak detection. Savage's
+lease/presentation assertions and every prior family path remain intact.
+The candidate opts into main's existing whole-context fallback callback;
+the old unconditional duplicate service block and its Savage behavior change
+are not imported. No public ABI record, constant or precision gate changes.

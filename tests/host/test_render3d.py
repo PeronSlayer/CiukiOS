@@ -237,23 +237,24 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/s3savage/savage3d.c'],args=[case])
 
     def test_registry(self):
+        # Backend directive order; registration never implies qualification.
         status = {
-            'tdfx': 'R3D_UNQUALIFIED',
-            'rage128': 'R3D_NOT_IMPLEMENTED',
-            'radeon2d': 'R3D_UNQUALIFIED',
-            'mach64': 'R3D_UNQUALIFIED',
-            'matrox': 'R3D_UNQUALIFIED',
-            'i740': 'R3D_NOT_IMPLEMENTED',
+            's3savage': 'R3D_UNQUALIFIED',
             'i810': 'R3D_UNQUALIFIED',
             'intel2d': 'R3D_UNQUALIFIED',
-            's3savage': 'R3D_UNQUALIFIED',
-            's3virge': 'R3D_NOT_IMPLEMENTED',
+            'rage128': 'R3D_NOT_IMPLEMENTED',
+            'radeon2d': 'R3D_UNQUALIFIED',
+            'matrox': 'R3D_UNQUALIFIED',
+            'mach64': 'R3D_UNQUALIFIED',
+            'tdfx': 'R3D_UNQUALIFIED',
             'sis': 'R3D_UNQUALIFIED',
             'unichrome': 'R3D_NOT_IMPLEMENTED',
+            'vmwaresvga': 'R3D_UNQUALIFIED',
+            's3virge': 'R3D_UNQUALIFIED',
+            'i740': 'R3D_NOT_IMPLEMENTED',
             'riva128': 'R3D_NOT_IMPLEMENTED',
             'nv2d': 'R3D_SOFTWARE_ONLY',
             'trident': 'R3D_NOT_IMPLEMENTED',
-            'vmwaresvga': 'R3D_UNQUALIFIED',
         }
         expected=set(status)
         found=set()

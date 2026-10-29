@@ -331,6 +331,12 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }
+#ifdef GL_KERNEL_FAMILY_VIRGE
+  if (argc>1 && !strcmp(argv[1],"--virge-quake3")) {
+    extern void gl_quake3_savage(int);
+    gl_quake3_savage(0); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && (!strcmp(argv[1], "--hardware-quake3") ||
                    !strcmp(argv[1], "--hardware-quake3-default"))) {
     gl_hardware_enable(); gl_quake3_benchmark(3,!strcmp(argv[1], "--hardware-quake3-default"));

@@ -25,6 +25,8 @@ network path; this limitation must be closed before runtime enablement.
 | Source | SHA-256 (exact file/archive bytes) |
 | --- | --- |
 | [MesaLib-7.11.2.tar.bz2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2) | `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357` |
+| Mesa 7.11.2 `unichrome/via_context.c` | `e27ed0512fa9fc94c8e623fa806a02a8f1077c7dca64be04d70c09d12a16d4d9` |
+| Mesa 7.11.2 `unichrome/via_tex.c` | `aee039b70bd224a6291f76f07a2803ab214a58c208010861c0a56a3f631c2f83` |
 | [Linux v6.1 via_dri1.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_dri1.c) | `a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1` |
 | [Linux v6.1 via_3d_reg.h](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_3d_reg.h) | `3a15988e861069e1052abd4ab4dde428d7ed5efb257da316715ab6db04bf2c64` |
 | [Linux v6.12 accel.c](https://github.com/torvalds/linux/blob/v6.12/drivers/video/fbdev/via/accel.c) | `30b1253f933a8820305db71d02d402e328c32acbf25337656fa75c0d1f4108c1` |
@@ -217,3 +219,24 @@ confirm qualification is repeated, test retained-marker refusal, mode
 revocation and watchdog/fault recovery without touching scanout. Until the
 implementation and restore prerequisite are closed this is a procedure for
 future qualification, **not an instruction to enable the present image**.
+
+
+## f7-unify2 integration audit
+
+Rechecked Linux v6.1 `via_dri1.c:1017-1089,1431-1465,3136-3175` and
+Mesa 7.11.2 `via_context.c:556-563` / `via_tex.c:501-506` against the
+read-only lead copies. The stream is verified before PCI dispatch; the
+hardware chain is truncated to ten mip levels. The integration retains
+NOT_IMPLEMENTED, no backend factory and zero hardware caps, places the
+status row and contract section between SiS and VMware in directive order,
+and keeps both the 2D and pure 3D host tests in the kernel runner. There is
+no raster backend/H1 implementation to nominate in the GL family table.
+No register sequence, public ABI or qualification claim is added.
+
+The lead's D-F2 decision in the [f7-32 amendment](../directives/f7-32-s3-virge.md)
+now permits re-emitting a driver's shadowed baseline when it proves exclusive
+ownership of write-only 3D state, followed by a mandatory 2D self-check on
+every probe path. This supplies the policy route requested in the earlier
+restore-blocker discussion; proving that ownership and implementing the
+baseline, interlock and self-check remain future work. It does not qualify
+the present RAM-only helpers or change NOT_IMPLEMENTED.
