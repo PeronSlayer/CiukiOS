@@ -1557,7 +1557,7 @@ int desk_arrangeable(const struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS) return 0;
     const struct desk_client *c=&d->clients[i];
-    if (!c->window || c->minimized || c->internal || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
+    if (!c->window || c->minimized || (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
     if (c->version==DESK_V3_VERSION && ((c->v3_style&3)!=DESK_V3_OVERLAPPED || (c->v3_style&DESK_V3_TOPMOST))) return 0;
     for (int k=0;k<DESK_CLIENTS;k++)
         if (k!=i && d->clients[k].window && d->clients[k].owner_id==c->window_id) return 0;
@@ -3029,8 +3029,8 @@ void desk_v3_restack(struct desktop *d)
     }
     for (int a=0;a<n;a++) for (int b=0;b+1<n;b++) {
         struct desk_client *lo=&d->clients[list[b]], *hi=&d->clients[list[b+1]];
-        unsigned lp=lo->internal ? 2u : (lo->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
-        unsigned hp=hi->internal ? 2u : (hi->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
+        unsigned lp=lo->internal && lo->internal!=DESK_INTERNAL_CONSOLE ? 2u : (lo->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
+        unsigned hp=hi->internal && hi->internal!=DESK_INTERNAL_CONSOLE ? 2u : (hi->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
         if (lp>hp) {
             int t=list[b]; list[b]=list[b+1]; list[b+1]=t;
         }

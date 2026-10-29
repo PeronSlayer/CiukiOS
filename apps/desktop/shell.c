@@ -111,6 +111,7 @@ static struct du_rect R(struct desk_box b) { return (struct du_rect){b.x, b.y, b
 static void damage(struct desktop *d, struct desk_box b) { desk_damage_add(&d->damage, b, d->width, d->height); }
 static void damage_all(struct desktop *d)
 { damage(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height}); }
+#include "win32_console_impl.h"
 /* Text: y is the top of the capitals (du_text); faces from the theme. */
 static void bold(struct du_canvas *c, int x, int y, const char *s, uint32_t colour)
 { du_text_font(c, desk_theme->font_bold, x, y, s, colour); }
@@ -4069,6 +4070,7 @@ static const char *end_task_text(const struct desktop *d)
 static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32_t *h)
 {
     switch (kind) {
+    case DESK_INTERNAL_CONSOLE: *w=640; *h=448; break;
     case DESK_INTERNAL_END_TASK: {
         int width,height;
         du_message_size(end_task_text(d),DU_DLG_ICON_WARNING,2,420,&width,&height);
@@ -4112,7 +4114,7 @@ int desk_internal_open(struct desktop *d, int kind)
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     uint32_t owner=kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
-    int i = internal_find(d, kind);
+    int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
         if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
         return i;
@@ -4171,6 +4173,7 @@ int desk_internal_open(struct desktop *d, int kind)
 }
 void desk_internal_closed(struct desktop *d, int index)
 {
+    if(d->clients[index].console_view)dc_release(d,index);
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
@@ -4553,6 +4556,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     struct du_canvas c = canvas(d, b);
     du_fill(&c, R(content), SH_FACE);
     switch (cl->internal) {
+    case DESK_INTERNAL_CONSOLE: dc_paint(d,index,&c,content); break;
     case DESK_INTERNAL_SHORTCUT: shortcut_paint(d,index,&c,content); break;
     case DESK_INTERNAL_GAME_DATA: {
         char size[96];
@@ -4766,6 +4770,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     struct desk_client *cl = &d->clients[index];
     struct desk_box content = desk_content(cl);
     switch (cl->internal) {
+    case DESK_INTERNAL_CONSOLE: return dc_click(d,index,x,y);
     case DESK_INTERNAL_SHORTCUT: return shortcut_click(d,index,x,y);
     case DESK_INTERNAL_GAME_DATA:
         for (unsigned b=0;b<(d->sh.save_confirm ? 2u : 3u);b++)
@@ -5510,6 +5515,7 @@ static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
 }
 static int internal_key(struct desktop *d, int index, int code, int value)
 {
+    if(d->clients[index].internal==DESK_INTERNAL_CONSOLE)return dc_key(d,index,code,value);
     struct desk_client *c = &d->clients[index];
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
@@ -5883,17 +5889,20 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (ctrl || shift) {
         unsigned bit = ctrl ? DU_CTRL : DU_SHIFT;
         if (value) d->sh.modifiers |= bit; else d->sh.modifiers &= ~bit;
+        if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
         return 0;
     }
     if (alt) {
         if (value == 1 && !(d->sh.modifiers & DU_ALT)) {
             d->sh.modifiers |= DU_ALT; d->sh.alt_routed = 0; d->sh.alt_used = 0; d->sh.alt_code = code;
+            if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
             return 1;                       /* held back until the next key decides */
         }
         if (value == 2) return d->sh.alt_routed ? 0 : 1;
         if (value == 0) {
             d->sh.modifiers &= ~DU_ALT; d->sh.alt_code = 0;
             if (d->sh.switcher) switcher_finish(d, 1);
+            if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
             if (d->sh.alt_used && !d->sh.alt_routed) return 1;
             if (!d->sh.alt_routed) desk_route_key(d, code, 1);   /* a lone Alt tap reaches the program */
             return 0;
@@ -6137,6 +6146,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->focus >= 0 && d->clients[d->focus].internal) {
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */
         if ((d->sh.modifiers & DU_ALT) && d->sh.alt_code != 0x138 &&
+            d->clients[d->focus].internal!=DESK_INTERNAL_CONSOLE &&
             !(d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && d->sh.run->browser)) return 1;
         return internal_key(d, d->focus, code, value);
     }

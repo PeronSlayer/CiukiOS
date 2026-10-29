@@ -187,6 +187,15 @@ void w32_services_cleanup(struct process *p)
             *at = l->next;
             if (l->accepted && l->server!=p && l->server->w32)
                 l->server->w32->service_pending=true;
+            /* A session-only console control wait must observe server death
+             * even after this retained link is removed. Deliver the existing
+             * latch before w32_changed_wake; native peers use channel HUP. */
+            if (l->server==p && l->service==W32_SERVICE_W32SRV && l->client->personality==PROC_WIN32)
+                for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+                    struct proc_thread *t=proc_thread_slot(i);
+                    if (t && t->process==l->client && t->w32 && !t->stopped)
+                        t->w32->session_pending=true;
+                }
             if (l->client->fds && l->client->fds[l->client_fd].object == l->client_end)
                 desktop_close(l->client, l->client_fd);
             /* A dying client's end is released with its table. An accepted

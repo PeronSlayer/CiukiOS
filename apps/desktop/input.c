@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #include "diag_record.h"
 #include <string.h>
 #include <errno.h>
@@ -547,6 +548,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->mouse_y>=b.y+b.h) d->mouse_y=b.y+b.h-1;
             }
         }
+        if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */
         if (d->shell && d->sh.dnd.active && !d->sh.dnd.menu) break;
@@ -584,6 +586,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 1 || e.code > 3 || (e.value != 0 && e.value != 1)) break;
         uint32_t mask = 1u << (e.code-1);
         if (e.value) d->buttons |= mask; else d->buttons &= ~mask;
+        if (!e.value && desk_console_pointer && desk_console_pointer(d)) break;
         if (!e.value && e.code == CIUKI_BUTTON_LEFT) title_press(d, 0);
         if (!e.value && d->drag >= 0 && !d->keyboard_geometry && e.code == CIUKI_BUTTON_LEFT) {
             desk_geometry_end(d,0); break;
