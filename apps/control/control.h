@@ -28,6 +28,7 @@
 #include "accounts_client.h"   /* sec-user-04 */
 #include "../desktop/session_prefs.h"   /* sec-user-04: per-user lock preferences */
 #include "internet_options.h"
+#include "job.h"
 #include "../systools/systools.h"
 #include <ciuki/system_settings.h>
 #define CP_PACK_INSTALL 1450
@@ -339,6 +340,10 @@ struct cp_app {
     char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
     int mouse_tab; unsigned pointer_role, pointer_count;
+    struct cp_job pointer_job;
+    char pointer_path[CFG_PATH_MAX];
+    unsigned pointer_generation, pointer_submitted, pointer_requested_role;
+    int pointer_valid;
     unsigned pointer_indices[CFG_POINTER_BUILTINS+CFG_POINTER_USERS];
     struct du_item pointer_schemes[CFG_POINTER_BUILTINS+CFG_POINTER_USERS], pointer_roles[CFG_POINTER_ROLES];
     struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 16], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];

@@ -1,5 +1,20 @@
 # Pointer schemes and animated cursors (fx-shell-gaps6 A)
 
+Lead amendment 1 research/decision, 2026-10-29: Appendix H's pointer
+size/colour/animation controls and the Microsoft CUR/ANI APIs cited below
+remain the behaviour contract. The ACON specification's sequence maps steps
+to frames and rates to jiffies: deadlines therefore skip adjacent steps
+referencing the same frame, including across the cycle boundary; a timeline
+referencing only one frame has no visual deadline. Settings role decoding
+moves to a single sleeping worker with immutable requests and generation
+checks at adoption. Browse uses the panel's completion job mechanism and
+rejects results after a pointer-settings or page change. Rendering retains
+the installed scheme until the replacement is ready. Standard, Large and
+Extra Large use the same 32-pixel source scaled to 32/48/64 viewports,
+preserving scheme IDs 0/1/3. Decoded 3D animations receive the same inner
+top-left grey bevel as static artwork. These are implementation decisions,
+not claims that Microsoft specifies Ciuki artwork sizes or bevel pixels.
+
 Research and implementation decision, 2026-10-29 (fx-cursors).
 
 Sources checked before implementation:
@@ -54,8 +69,10 @@ flag bits are ignored, a `seq ` table without `AF_SEQUENCE` is ignored, and a
 zero default rate is valid only when a `rate` table supplies every step. Named user
 schemes have four slots and sixteen roles; Save As can replace a user slot.
 The fourteen supplied variants preserve the old Standard/Large/Inverted
-indices 0/1/2. The extra-large viewport is 64 pixels; the additional large
-inverted/3D variants use 48. Browse changes one role and validates the whole
+indices 0/1/2. The Extra Large viewport is 64 pixels; Large and the large
+inverted/3D variants use 48. Arrow opaque extents are 13x19, 20x28 and
+26x38 in Standard, Large and Extra Large; hotspots use the same source
+coordinates scaled by viewport/32. Browse changes one role and validates the whole
 file before publishing its path. Missing files at a later logon use the base
 scheme. `desktop.cfg` remains in the active user's profile, with a 64 KiB
 text ceiling to fit saved per-role paths and unrelated retained keys. Every
@@ -72,9 +89,9 @@ once; unchanged roles are not read again and do not repaint the pointer.
 Applying a desktop theme (Display > Themes) selects its scheme and clears
 browsed roles, as Windows 98 Desktop Themes replace every pointer; a cancelled
 Display preview restores the roles. The Accessibility Options pointer choice
-(G25) still applies to the supplied 32-pixel rasters (Standard, Large,
-Inverted); a scheme with its own images (3 and above, or a browsed role)
-draws those images instead.
+(G25) still applies to the supplied 32-pixel rasters (Standard and
+Inverted); a scheme with its own images (Large, 3 and above, or a browsed
+role) draws those images instead.
 
 Presenter audit (source inspection of the active registered implementations):
 

@@ -43,3 +43,15 @@ Research the Windows 98 behaviour first, using the Resource Kit under `build/rsk
 - Never commit or stage. Never run QEMU, `systemd-run` or image builds.
 - Run the affected host tests sequentially with `nice -n 19`.
 - Update the inventory rows.
+
+## Lead amendment 1 (2026-10-29 22:03): Codex review of fx-cursors (fc3da171c and merge)
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`, in `/home/peronslayer/Desktop/CiukiOS-wt-fx-cursors`. The branch is merged into integration 12, so the fixes go on top of it. Full review: `build/lead-scratch/fx-cursors-review-2151.md` in the main checkout.
+
+1. **[P2] Off the input thread.** Read and decode changed pointer roles on a worker, not on the desktop event thread. Keep the current cursor until the work completes, and publish only results matching the current settings generation. Validate Browse in Control Panel off its UI thread, or bound it.
+2. **[P2] Decoded-image check first.** Select the decoded-image path before building the legacy raster in `compositor.c`, and compute the cursor rendering state once per frame, not per row.
+3. **[P2] Consistent scaling.** Extra Large must be larger than Large. Use one scaling policy for Standard, Large and Extra Large, keeping the persisted scheme IDs. Test the visible artwork extents and hotspots.
+4. **[P2] A visually static ANI schedules no wake-ups.** A timeline that references one frame returns `next=0`; consecutive identical-frame steps combine. Add a repeated-sequence idle test.
+5. **[P3] 3D Animated Hourglasses** apply the 3D bevel to decoded frames. Add a pixel comparison of both roles.
+
+Rules as in the directive. Append the results to `build/codex/fx-cursors-report.md`.

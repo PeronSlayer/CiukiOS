@@ -12,8 +12,13 @@
 #define W 320
 #define H 240
 static struct desktop d;
-static unsigned cursor_calls;
-void desk_test_profile(const char *name) { if (!strcmp(name,"cursor")) cursor_calls++; }
+static unsigned cursor_calls, cursor_states, legacy_rasters;
+void desk_test_profile(const char *name)
+{
+    if (!strcmp(name,"cursor")) cursor_calls++;
+    if (!strcmp(name,"cursor_state")) cursor_states++;
+    if (!strcmp(name,"cursor_raster")) legacy_rasters++;
+}
 static void redraw(void)
 {
     fake_presents=0;

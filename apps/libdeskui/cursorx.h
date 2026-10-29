@@ -24,7 +24,9 @@ static inline unsigned cursorx_frame(const struct cursorx *a, uint64_t elapsed, 
 {
     *next=0;
     if (!a->steps || !a->frames) return 0;
-    if (a->steps==1) return a->sequence[0];
+    unsigned first=a->sequence[0], distinct=0;
+    for (unsigned k=1;k<a->steps;k++) distinct|=a->sequence[k]!=first;
+    if (!distinct) return first;
     uint64_t total=0;
     for (unsigned k=0;k<a->steps;k++) total+=a->rate[k];
     if (!total) return 0;
@@ -35,9 +37,13 @@ static inline unsigned cursorx_frame(const struct cursorx *a, uint64_t elapsed, 
     for (unsigned k=0;k<a->steps;k++) {
         end+=a->rate[k];
         if (ticks<end) {
+            /* Coalesce a run even when it crosses the loop boundary. */
+            unsigned frame=a->sequence[k];
+            for (unsigned j=(k+1)%a->steps;a->sequence[j]==frame;j=(j+1)%a->steps)
+                end+=a->rate[j];
             uint64_t fraction=elapsed%1000000000ull*60%1000000000ull;
             *next=((end-ticks)*1000000000ull-fraction+59)/60;
-            return a->sequence[k];
+            return frame;
         }
     }
     return 0;
