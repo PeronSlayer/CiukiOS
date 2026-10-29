@@ -392,6 +392,7 @@ static int validate(struct render3d_context *c, const struct render3d_request *q
     *work=(uint32_t)pixels;
     return 0;
 }
+static int sync_owned(struct render3d_service *, struct render3d_context *, struct render3d_resource *);
 int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
     const struct render3d_request *input, size_t bytes, struct render3d_fence *out)
 {
@@ -438,11 +439,26 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         /* A refused AUTO state retires hardware for this entire context.
          * The hardware branch above proves there are no outstanding jobs;
          * completed attachments already have canonical RAM readback. */
+        if (s->backend->download) {
+            /* A backend with download leaves completed attachments resident:
+             * synchronize them first so no hardware-rendered pixel is lost.
+             * A passing presenter conflict retries the whole submission. */
+            s->busy=true;
+            for (unsigned i=0;!e && i<R3D_RESOURCES;i++) if (c->resources[i].live) e=sync_owned(s,c,&c->resources[i]);
+            s->busy=false;
+            if (e) return e==-EBUSY ? -EAGAIN : e;
+        }
         for (unsigned i=0;i<R3D_RESOURCES;i++) if (c->resources[i].live) {
             struct render3d_resource *a=&c->resources[i];
             a->hardware=a->resident=false; a->offset=a->reserved=0;
         }
         c->hardware=false;
+        /* The last hardware context returns the owner's revocable heap, as
+         * collect() does when such a context is destroyed. */
+        bool last=true;
+        for (unsigned i=0;i<R3D_CONTEXTS;i++)
+            if (s->contexts[i].live && s->contexts[i].hardware) last=false;
+        if (last && s->backend->unreserve) s->backend->unreserve(s->device);
     }
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {

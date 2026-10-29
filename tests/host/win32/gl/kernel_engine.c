@@ -16,6 +16,8 @@
 #include "../../sis3d_gl_engine.c"
 #elif defined(GL_KERNEL_FAMILY_VIRGE)
 #include "virge_engine.c"
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+#include "kernel_unichrome.c"
 #else
 /* Real copied wire/validator/BCI emitter to independent fake silicon.
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */

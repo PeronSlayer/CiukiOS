@@ -525,10 +525,17 @@ static void test_unqualified_fallback(void)
 }
 int main(void)
 {
-    CHECK(unichrome_driver.render3d->status==R3D_NOT_IMPLEMENTED);
-    CHECK(!unichrome_driver.render3d->backend);
+    CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
+    CHECK(unichrome_driver.render3d->backend==uc3d_backend);
     test_unqualified_fallback();
     test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }
+
+/* The 2D lifecycle fixture keeps boot probing unarmed. Runtime owner claims
+ * are exercised by the separate 3D owner fixture. */
+int uc3d_owner_stop(struct uc_engine *e) { (void)e; return 0; }
+void uc3d_boot_diagnostic(struct uc_engine *e,const struct fb_device *f,struct vfs *v,uint32_t n)
+{ (void)e; (void)f; (void)v; (void)n; }
+void uc3d_desktop_presented(uint32_t generation) { (void)generation; }

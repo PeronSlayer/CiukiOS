@@ -1,0 +1,34 @@
+{
+  "directive": "f7-30 / Lead amendment 1",
+  "strategy": "Native CPU-fed PCI implementation from pinned primary sources; the only copied runtime donor file is the unmodified register header.",
+  "sources": [
+    {
+      "url": "https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2",
+      "sha256": "57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357",
+      "path": "src/mesa/drivers/dri/unichrome/via_3d_reg.h",
+      "file_sha256": "2259a766a80ec354489d127a9a486e9f8cf54c7963a8833f7d7c720c0680b8e1",
+      "license": "VIA/S3 permissive notice retained verbatim in via_3d_reg.h"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_dri1.c",
+      "sha256": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1",
+      "license": "GPL-2.0-only",
+      "fragment": "Restricted H2 verifier rules and CPU-fed PCI dispatch; no AGP/DMA code imported."
+    },
+    {
+      "url": "https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2",
+      "sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
+      "fragment": "Original-engine idle/interlock rules; no new MMIO-enable or queue setup."
+    }
+  ],
+  "runtime_files": [
+    "unichrome3d.c",
+    "unichrome3d.h",
+    "unichrome3d_state.c",
+    "unichrome3d_backend.c",
+    "unichrome3d_probe.c",
+    "unichrome3d_owner.c",
+    "via_3d_reg.h"
+  ],
+  "full_audit": "docs/design/f7-family-via-unichrome.md"
+}

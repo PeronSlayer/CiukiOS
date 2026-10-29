@@ -337,6 +337,12 @@ int main(int argc, char **argv) {
     gl_quake3_savage(0); test_reset(); return 0;
   }
 #endif
+#ifdef GL_KERNEL_FAMILY_UNICHROME
+  if (argc>1 && !strcmp(argv[1],"--unichrome-quake3")) {
+    extern void gl_quake3_savage(int);
+    gl_quake3_savage(0); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && (!strcmp(argv[1], "--hardware-quake3") ||
                    !strcmp(argv[1], "--hardware-quake3-default"))) {
     gl_hardware_enable(); gl_quake3_benchmark(3,!strcmp(argv[1], "--hardware-quake3-default"));

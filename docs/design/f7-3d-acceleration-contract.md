@@ -137,7 +137,7 @@ blend and alpha test. All unimplemented entries select software. The existing
 | 7 intel2d | Mesa classic `i830` (historical), `i915`, Linux `i915`; 21.3 mainline then Amber for classic i915 | i830–855/865 4 units, 2048 textures, D16/D24S8, B/A | Gen2 implemented, UNQUALIFIED ARGB8888/D16 subset; application texturing stays software; 830M/865G publication refused; gen3 NOT_IMPLEMENTED ([design](f7-family-intel-i830.md)) |
 | 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | Implemented, unqualified RGB565/D16 subset; BIOS-backed GTT heap and bounded LP ring; varying sampling remains software ([design](f7-family-intel-i810.md)) |
 | 9 mach64 | Mesa 7.11.2 `mach64`, historical out-of-tree DRM `mach64`, [Utah-GLX](https://utah-glx.sourceforge.net/) | Rage Pro: Mesa exposes 2 stages, 1024 textures, D16, B/A; one uploaded mip level | MMIO/GUI FIFO/DMA; not implemented; chips without triangle setup stay software |
-| 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | Partial RAM-only packet/layout/verifier helpers; NOT_IMPLEMENTED, no backend or submission, zero hardware caps ([design](f7-family-via-unichrome.md)) |
+| 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | CPU-fed PCI H2 implemented, UNQUALIFIED ARGB8888/D16 subset, two units through 512 (projective 256); background Q1–Q4, GPU-resident attachments, Q2-derived work bound and deadline; stencil/D24/fog stay software ([design](f7-family-via-unichrome.md)) |
 | 11 sis | Mesa 7.11.2 `sis`, Linux `sis` | SiS300 2 units, 1024 textures, D16/D24/D32, B/A; 315 is not covered by this driver | MMIO implemented, UNQUALIFIED ARGB8888/D16 subset, two units through 256 qualified texture size; ADD/full H1 stay software, 315/330 SOFTWARE_ONLY ([design](f7-family-sis-300.md)) |
 | 12 nv2d | Mesa classic `nouveau` nv04/nv10/nv20, Linux `nouveau`; 21.3 mainline then Amber | TNT 2 / GeForce1–2 2 / GeForce3–4 4 units; 1024/2048/4096 textures, D16/D24S8, B/A | PFIFO PIO/DMA push buffers; software-only under f7-26, complete PIO 3D/context lifecycle not established ([evidence](f7-family-nvidia-nv04-nv20.md)) |
 | 13 riva128 | [Utah-GLX](https://utah-glx.sourceforge.net/), NVIDIA public NV3 class references; no Mesa classic DRI shipping claim | 1 unit, 1024 textures, D16, B/A restrictions need qualification | PIO FIFO; not implemented |
@@ -1263,27 +1263,49 @@ existing whole-context fallback hook and its original submission order,
 and TinyGL-only host linkage. Remove the auto-merged duplicate fallback
 block; no public ABI or SDK record changes are needed.
 
-## 18. VIA Unichrome family integration (f7-30 partial, f7-unify2)
+## 18. VIA Unichrome family integration (f7-30, f7-unify2, f7-30-r2)
 
-The [Unichrome source audit](f7-family-via-unichrome.md) remains authoritative.
-CLE266, KM400, K8M800 and PM800/CN400 retain `R3D_NOT_IMPLEMENTED` and no
-backend factory. The incoming pure layout, RAM packet fixtures and restricted
-verifier are preparation only: no MMIO submission, claimed 3D owner, boot
-qualification, positive H1 raster model or application hardware capabilities
-are implemented. No unified GL hardware-family row is fabricated for these
-helpers. The status table retains the explicit NOT_IMPLEMENTED row between
-SiS and VMware in backend-directive order.
+The [Unichrome family design](f7-family-via-unichrome.md), Review round 2,
+is authoritative. CLE266, KM400, K8M800 and PM800/CN400 nominate the
+`R3D_UNQUALIFIED` backend through the existing 2D match table. Ordinary boot
+advertises no hardware features; only the explicit `3d=probe` token
+schedules qualification. CPU-fed PCI H2 submission verifies the whole
+copied stream before any MMIO write; restoration re-emits the shadowed
+non-drawing HC baseline and checks the offscreen 2D path (D-F2).
+
+Qualification is the common background budgeted job (f7-13 model): an
+idle-priority worker after the first desktop frame, 5 s total, per-gate and
+marker bounds, CPU yields between chunks and no presenter ownership across
+CPU work. Q1 (minimum) and Q3 (23 precision scenes) run at 64x64; Q2 runs
+once per device/UMA layout for the current mode and 640x480, 1024x768 and
+800x600 as optional gates. A later mode generation needs a fresh bounded Q1
+and its own cached Q2 for admission (f7-15 model); an unmeasured mode is
+software. Q4 sizes the texture pool to the whole free UMA run after the
+mode's attachments and derives `max_pixel_work` and the engine deadline
+from Q2's measured fill rate. A budget overrun with a restored, idle engine
+refuses cleanly and clears the marker.
+
+Attachments are GPU-resident (f7-15 `download`/`reserve`/`prepare`): the
+owner heap is claimed for the first..last hardware context, and readback
+happens only on demand. The service work measure is shared; work above the
+bound is `-EAGAIN`. Refused states latch the whole context to software
+after the service downloads its device-resident attachments.
+
+`KERNEL_FAMILIES['unichrome']` selects `GL_KERNEL_FAMILY_UNICHROME` through
+`kernel_engine.c` and `quake3.c`. The independent PCI engine model receives
+the complete and multipass H1 streams at 640x480 and 1024x768 (3000/4600
+GPU triangles, zero CPU) after the real probe, and a refusal scope in which
+opengl32 refuses fogged models. This is fake-engine evidence, not real-chip
+qualification.
 
 Linux v6.1 [`via_dri1.c:1017-1089,1431-1465,3136-3175`](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_dri1.c)
 separates command verification from the PCI MMIO parser and verifies the
 copied command stream before dispatch. Mesa 7.11.2 `via_context.c:556-563`
 selects ten levels normally, eleven with excess_mipmap, while
-`via_tex.c:501-506` truncates the hardware chain to ten. Decision: retain
-RAM-only verifier scope and the documented 512 default potential, without
-turning the descriptor's 1024 potential into an advertised limit. Submission,
-write-only shadow restoration and 2D self-check, measured UMA reservation,
-Q1-Q4/marker/budgeted owner, differential raster model and H1 remain pending.
-No status is promoted and no shared lifecycle or public ABI changes.
+`via_tex.c:501-506` truncates the hardware chain to ten. Decision: keep the
+512 limit and the round-1 register programming unchanged; round 2 adds no
+encoding, only owner orchestration, CPU access to the claimed linear heap
+and admission policy. No public ABI or SDK record changes.
 
 ## 19. VMware SVGA3D family integration (f7-31, integration 8)
 

@@ -14,12 +14,12 @@
 #include "../../../fs/vfs.h"
 #include "engine.h"
 #include "regs.h"
+#include "unichrome3d.h"
 
 #include "../render3d.h"
 static const struct render3d_family render_family = {
-    /* f7-30 pure packet/verifier helpers do not establish a restorable 3D
-     * owner or Q1–Q4 qualification. See f7-family-via-unichrome.md. */
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=1024
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=512,
+    .backend=uc3d_backend
 };
 
 static const struct display_match matches[]={
@@ -35,6 +35,8 @@ static gen_t register_gen, scratch_gen;
 static int (*engine_stop)(void *);
 static bool blocked, marker_persisted, marker_retained;
 static const char *decision="pending";
+static struct vfs *render_vfs;
+static uint32_t measured_vram;
 static struct vfs_table marker_table;
 #define MARKER_PATH "C:/system/settings/via2d.cfg"
 #define LEGACY_PATH "C:/system/settings/accel.cfg"
@@ -220,6 +222,8 @@ static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
 static int stop_adapter(void *ctx)
 {
     if (!registers && engine.cpu_safe) return 0;
+    int render_stop=uc3d_owner_stop(&engine);
+    if (render_stop) return render_stop;
     int err=engine_stop(ctx);
     if (!err) {
         release_resources();
@@ -241,6 +245,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     registers=register_window ? vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES) : 0;
     if (!registers) { release_resources(); decision="register_map_failed"; return 0; }
     uint32_t size=uma_size(p), offset=0;
+    measured_vram=size;
     if (fb->size<=UINT32_MAX-4095u) offset=(fb->size+4095u)&~4095u;
     uint64_t scratch_phys=(uint64_t)fb->phys+offset;
     if (offset && size && g_boot.display.vram_bytes &&
@@ -325,6 +330,7 @@ done:
 }
 static int attempt_begin(struct vfs *vfs)
 {
+    render_vfs=vfs;
     marker_persisted=false;
     if (!eligible(fbdev_get())) return -EIO;
     bool previous=false;
@@ -369,6 +375,8 @@ static void record(void)
     klog("[display] driver=unichrome ready=%u cpu_ready=%u quarantined=%u reason=%s operations=%llu timeouts=%llu",
         engine.active,engine.cpu_safe,engine.quarantined,engine.quarantined ? engine.reason : decision,
         engine.operations,engine.timeouts);
+    /* Schedules the background 3D qualification; never runs Q1-Q4 here. */
+    uc3d_boot_diagnostic(&engine,engine.fb,render_vfs,measured_vram);
 }
 static int check_begin(struct vfs *vfs, bool *retained)
 {
@@ -395,9 +403,10 @@ static int selftest(uint64_t deadline, void (*line)(void *,const char *),void *c
 }
 const struct display_driver unichrome_driver={
     .render3d=&render_family,
-    .id="unichrome",.attempt_files={LEGACY_PATH,MARKER_PATH},.name="VIA UniChrome / UniChrome Pro",.matches=matches,
+    .id="unichrome",.attempt_files={LEGACY_PATH,MARKER_PATH,
+        "C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"},.name="VIA UniChrome / UniChrome Pro",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=uc_pci_supported,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
-    .record=record,.check_begin=check_begin,.selftest=selftest
+    .record=record,.desktop_presented=uc3d_desktop_presented,.check_begin=check_begin,.selftest=selftest
 };
