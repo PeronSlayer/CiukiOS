@@ -3,6 +3,12 @@
 #include "../../../apps/accessories/clipbrd_main.c"
 #undef main
 #include <assert.h>
+static int last_message=-1,message_count;
+void du_window_close(struct du_window *w) { (void)w; }
+int du_file_dialog(struct du_ui *u,int id,int save,const char *t,const char *f,const char *n,du_lister l,void *c)
+{ (void)u;(void)id;(void)save;(void)t;(void)f;(void)n;(void)l;(void)c; return 0; }
+void du_message(struct du_ui *u,int id,const char *t,const char *x,int icon,const char *const *b,unsigned n,int d,int c)
+{ (void)u;(void)t;(void)x;(void)icon;(void)b;(void)n;(void)d;(void)c; last_message=id; message_count++; }
 static struct clip_store store;
 static uint32_t client=2;
 static unsigned owner_paints,owner_sizes;
@@ -45,6 +51,31 @@ int main(void)
     v->ui.canvas.width=640; v->ui.canvas.height=440; v->poll=0;
     refresh(v); assert(v->selected==0x80 && owner_paints==1 && owner_sizes==1 && v->image && v->image[0]==0x123456);
     assert(strstr(v->labels[0],"Owner")); free(v->image); v->image=NULL;
+    /* AX-10: format listing, greyed-out formats, metafile summaries, confirmed Delete. */
+    {
+        unsigned char wmf[12+18]={0}, emf[88]={0}; desk_put32(wmf,8); desk_put32(wmf+4,100); desk_put32(wmf+8,50);
+        desk_put32(emf,1); desk_put32(emf+8,1); desk_put32(emf+16,99); desk_put32(emf+20,49); desk_put32(emf+40,0x464d4520u);
+        client=2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(0x200,"x",1) && !du_clip_put(3,wmf,sizeof(wmf))
+            && !du_clip_put(14,emf,sizeof(emf)) && !du_clip_close()); client=1; v->poll=0; v->selected=0;
+        refresh(v);
+        assert(v->formats.count==3 && v->selected==3 && v->text && strstr(v->text,"mapping mode 8") && strstr(v->text,"100 x 50"));
+        for (unsigned i=0;i<3;i++) {
+            if (v->formats.formats[i]==0x200) assert(v->display[i].flags&DU_ITEM_DISABLED);
+            else assert(!(v->display[i].flags&DU_ITEM_DISABLED));
+            assert(!!(v->display[i].flags&DU_ITEM_CHECKED)==(v->formats.formats[i]==v->selected));
+        }
+        struct du_event ev={.type=DU_EV_ACTIVATE};
+        for (unsigned i=0;i<3;i++) if (v->formats.formats[i]==14) { ev.id=FORMAT+(int)i; event(&v->ui,&ev,v); }
+        assert(v->selected==14 && v->text && strstr(v->text,"bounds 1,0 - 99,49"));
+        for (unsigned i=0;i<3;i++) if (v->formats.formats[i]==0x200) { ev.id=FORMAT+(int)i; event(&v->ui,&ev,v); }
+        assert(v->selected==14); /* a greyed-out format cannot be selected */
+        ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=DELETE}; event(&v->ui,&ev,v);
+        assert(last_message==DELETE_DIALOG && message_count==1); v->poll=0; refresh(v); assert(v->formats.count==3); /* asks first */
+        ev=(struct du_event){.type=DU_EV_DIALOG,.id=DELETE_DIALOG,.index=1}; event(&v->ui,&ev,v);
+        v->poll=0; refresh(v); assert(v->formats.count==3); /* No keeps the clipboard */
+        ev.index=0; event(&v->ui,&ev,v); v->poll=0; refresh(v); assert(!v->formats.count && !v->text);
+        puts("PASS AX-10 Clipboard Viewer greyed-out formats, metafile summaries and confirmed Delete");
+    }
     free(v); du_clip_bind(NULL,NULL); clip_destroy(&store);
     puts("PASS G5b native Clipboard Viewer owner-display name, size and paint/DIB preview");
     puts("PASS G5 Clipboard Viewer text/image preview, format sizes, CLP Save As/Open round-trip, external replacement and empty clipboard"); fflush(stdout);

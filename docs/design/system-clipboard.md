@@ -204,6 +204,17 @@ retaining a surface descriptor after a send attempt.
   validate directory bounds, overlap, duplicates, aggregate size and text
   terminators before replacing data. CLP names must fit 78 ASCII bytes;
   other registered names are refused rather than truncated.
+- fx-clipview (AX-10): the Display menu checks the selected format and greys
+  out formats the viewer cannot show (only text, Unicode text, bitmap/DIB,
+  metafile, enhanced metafile, file lists and owner-display are enabled); Edit
+  > Delete asks "Do you want to clear the contents of the Clipboard?" with
+  Yes/No before emptying. Metafile and enhanced-metafile entries are checked
+  (EMR_HEADER signature, METAFILEPICT prefix) and summarised; record playback is
+  not implemented. Sources: Windows 98 Resource Kit chapter 25 (Clipboard
+  Viewer, as cited above; `build/rskt/` is absent in this worktree, so the
+  Display/Delete behaviour follows the cited Microsoft documentation and the
+  ReactOS clipbrd reference listed above), and the `.CLP` layout already
+  recorded in this note.
 
 ## G5b qualification and remaining work
 
