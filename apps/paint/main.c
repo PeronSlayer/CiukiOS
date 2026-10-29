@@ -57,6 +57,12 @@ int main(int argc, char **argv)
     }
     du_help_topic(&m->ui, "paint");   /* G15: F1 opens this program's Help topic */
     if (paint_attach(&m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
+    if (!test) {
+        const char *home=getenv("HOME"); char settings[PAINT_PATH_MAX];
+        int n=snprintf(settings,sizeof(settings),"%s/ciukpaint.cfg",home && *home ? home : "/System/settings");
+        int r=n<0 || (size_t)n>=sizeof(settings) ? -ENAMETOOLONG : paint_settings_load(settings);
+        if (r && r!=-ENOENT) fprintf(stderr,"paint: settings: %s\n",strerror(-r));
+    }
     paint_callbacks(quit,title,m); paint_decline_callback(declined); m->window.close_request=closing;
     paint_print_callback(print_request);m->event=m->ui.event;m->ui.event=print_event;m->ui.user=m;
     paint_wallpaper_callback(wallpaper,m,CFG_WALLPAPER_DIR);
