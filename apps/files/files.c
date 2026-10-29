@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Files entry point: desktop channel, native VFS, program launching. */
 #include "app.h"
+#include "folder_window.h"
 #include "cleanup.h"
 #include "../desktop/autoplay.h"
 #include <ciuki/media.h>
@@ -21,7 +22,9 @@
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
-struct files_main { struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1]; };
+struct files_main { struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1];
+    char folder_path[FM_PATH]; int folder_published, folder_kind;
+};
 
 /* CiukNote is a window: only the desktop can give it a channel and the display grants, so Files
  * asks it (protocol v2 LAUNCH with the path as the single argument; the desktop honours this for
@@ -44,6 +47,14 @@ static int launch_window(struct files_main *m, const char *name, const char *pat
 uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
 static int shell_open(struct files_app *a,const char *path)
 { return launch_window(a->user,"shell-open",path); }
+/* fx-pif: the DOS Box's own sheet of an MS-DOS program, without starting it. */
+static int dos_settings(struct files_app *a,const char *path)
+{
+    char argument[DESK_ARG_MAX+1];
+    int n=snprintf(argument,sizeof(argument),"--settings=%s",path);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    return launch_window(a->user,"dosbox",argument);
+}
 static int shell_record(struct files_app *a,const struct desk_launch_record *record)
 {
     struct files_main *m=a->user;
@@ -121,12 +132,27 @@ static int portrait(uint32_t *pixels)
 static void close_declined(struct files_app *a)
 { du_window_close_reply(&((struct files_main *)a->user)->window,0); }
 static int close_request(struct du_window *w, void *user) { (void)w; return files_close_request(user); }
+static int folder_queue(void *ctx,const struct ciuki_message *msg)
+{ struct ciuki_message m=*msg; return du_window_queue(ctx,&m) ? -errno : 0; }
+static int open_folder(struct files_app *a,const char *path)
+{
+    struct files_main *m=a->user;
+    if (!++m->launch_serial) ++m->launch_serial;
+    int r=files_folder_send(path,DESK_FOLDER_OPEN,m->launch_serial,folder_queue,&m->window);
+    return r;
+}
 
 static void idle(void *arg)
 {
     struct files_main *m = ((struct files_app *)arg)->user;
     int status;
     while (waitpid(-1, &status, WNOHANG) > 0) { }
+    int folder=!m->app.model.searching && !fm_is_recycle(m->app.model.path);
+    const char *path=folder ? m->app.model.path : "";
+    if ((!m->folder_published || m->folder_kind!=folder || strcmp(m->folder_path,path)) &&
+        !files_folder_publish(path,folder,folder_queue,&m->window)) {
+        strcpy(m->folder_path,path); m->folder_kind=folder; m->folder_published=1;
+    }
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (!files_display_path(&m->app,display, m->app.model.path)) {
         snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? "Find" : "Files", (int)sizeof(title) - 9, display);
@@ -316,8 +342,8 @@ static int native_set_dos_usage(const char *path, unsigned usage)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0;
-    const char *shell_path=NULL,*open_document=NULL; char shell_parent[FM_PATH];
+    int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0, cleanup_drive=-1;
+    const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
     char property_parent[FM_PATH];
@@ -327,7 +353,16 @@ int main(int argc, char **argv)
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=files")) test = 1;
+        else if (!strncmp(argv[i],"--cleanup=",10)) {
+            if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
+            cleanup_drive=argv[i][10]-'A';
+        }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strncmp(argv[i],"--select=",9)) {
+            select_target=argv[i]+9;
+            if (select_target[0]!='/' || fm_parent(shell_parent,select_target)) return 2;
+            path=shell_parent;
+        }
         else if (!strncmp(argv[i],"--open=",7)) {
             shell_path=argv[i]+7;if(shell_path[0]!='/' || fm_parent(shell_parent,shell_path))return 2;
             open_document=shell_path;path=shell_parent;
@@ -371,8 +406,9 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     fm_registry_exchange=files_registry_exchange;
-    a->shell_open=shell_open; a->shell_record=shell_record;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
+    a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->portrait = portrait;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
@@ -389,8 +425,10 @@ int main(int argc, char **argv)
     /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
      * up never stalls the window); scripted gate runs extract in line. */
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
+    if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
+    if (select_target) (void)files_select_target(a,select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */
     if (test) du_window_move(&m->window, 4, 36);
     int r = du_run(&m->window, idle, a);

@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
+extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
+extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
+extern int k32_console_handle(HANDLE) __attribute__((weak));
 extern int k32_from_utf8(const char *, char *, DWORD);
 int k32_file(struct ciuki_w32_file_args *a) {
   a->header = K32_HEADER(W32_FILE, *a);
@@ -62,10 +66,12 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return ReadConsoleA(h,p,n,done,0);}
   return io(h, p, n, done, ov, W32_F_READ);
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
+  if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return WriteConsoleA(h,p,n,done,0);}
   return io(h, (void *)p, n, done, ov, W32_F_WRITE);
 }
 BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
@@ -166,6 +172,7 @@ DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   return f.size_low;
 }
 DWORD W32API GetFileType(HANDLE h) {
+  if(k32_console_handle && k32_console_handle(h)){DWORD mode;return GetConsoleMode(h,&mode)?2:0;}
   struct ciuki_w32_file_info f;
   return stat_file(h, 0, &f) ? 1 : 0;
 }

@@ -1,7 +1,7 @@
 """H11 (sec-user-05): application-facing identity on production code.
 
 Kernel token objects behind the ADVAPI32 token/SID/name/privilege facade,
-the Win32 startup environment, console backing and shell folders, the
+the Win32 startup environment, session consoles and shell folders, the
 native getpwnam/getpwuid adapters over the ACCOUNTS wire format, and the
 per-user mixer preference store. Boundaries only are fixtures; sanitizers
 and leak detection stay on.
@@ -53,13 +53,21 @@ class IdentityFacadeTests(unittest.TestCase):
 
     def test_win32_environment_console_and_folders(self):
         program = OUT / 'win32-identity'
-        sources = ['tests/host/security/identity_win32_test.c', 'sdk/win32/services/start.c', 'sdk/win32/kernel32/console.c',
+        sources = ['tests/host/security/identity_win32_test.c', 'sdk/win32/services/start.c',
                    'sdk/win32/shell/folders.c', 'sdk/win32/services/bytes.c']
         self.compile([ROOT / s for s in sources], program,
                      ['-DW32_HOST_MODEL', '-D_GNU_SOURCE', '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')])
         result = run(program)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H11 Win32 facades:', result.stdout)
+
+    def test_win32_session_console_isolation(self):
+        # Replaces H11's file-backed log-console assertions with the real
+        # console client/service oracle, including foreign-access refusals.
+        import sys
+        sys.path.insert(0,str(ROOT))
+        from tests.host.win32.test_console import ConsoleTests
+        ConsoleTests('test_console_contracts').replay('address,undefined')
 
     def test_native_passwd_adapters(self):
         # The native SDK's newlib <pwd.h> layout (pw_comment), not the host's.

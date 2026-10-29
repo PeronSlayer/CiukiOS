@@ -184,9 +184,14 @@ static void lines_poll(void) {
 static DWORD W32API mixer_thread(void *p) {
   (void)p;
   while (!quitting) {
+#ifndef W32_HOST_MODEL
+    extern void wa_media_wait(void);
+    wa_media_wait();
+#endif
     CiukiAudioLock();
     lines_poll();
     wa_input_tick();
+    wa_capture_tick();
     uint32_t r = wa_pump(&engine);
     wa_dispatch(&engine);
     CiukiAudioUnlock();

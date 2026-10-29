@@ -1,21 +1,32 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "../../../apps/desktop/sounds.h"
+#include "../../../apps/desktop/high_contrast.h"
+static DWORD contrast_flags=0x7e;
+static unsigned contrast_scheme;
+static BOOL contrast_live;
 static void appearance_reset_metrics(void);
 static struct appearance appearance;
 static BOOL appearance_set;
-static void appearance_changed(void) {
+static const struct appearance *effective_appearance(void) {
+    static struct appearance effective;
+    if(!(contrast_flags&1)) return &appearance;
+    if(appearance_set) effective=appearance; else ap_default(&effective,0);
+    hc_appearance(&effective,contrast_scheme);
+    return &effective;
+}
+static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
-      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,42,0); InvalidateRect(h,0,1);
+      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,action,0); InvalidateRect(h,0,1);
     }
 }
 void u32_appearance_load(const char *value) {
     struct appearance next;
     if(!*value) {
       BOOL changed=appearance_set; appearance_set=0;
-      if(changed) appearance_changed();
+      if(changed) appearance_notify(42);
       return;
     }
     if(ap_decode(&next,value)) {
@@ -23,17 +34,28 @@ void u32_appearance_load(const char *value) {
       const uint8_t *old=(const uint8_t *)&appearance,*fresh=(const uint8_t *)&next;
       for(unsigned i=0;i<sizeof(next);i++) if(old[i]!=fresh[i]) changed=1;
       appearance=next; appearance_set=1;
-      if(changed) appearance_changed();
+      if(changed) appearance_notify(42);
     }
 }
+/* The desktop snapshot is authoritative, including changes not saved yet.
+ * Once it arrives, an older desktop.cfg read must not undo a hotkey. */
+void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
+    if(flags>0x7f || scheme>=HC_COUNT || (!live && contrast_live)) return;
+    if(live) contrast_live=1;
+    BOOL changed=contrast_flags!=flags || contrast_scheme!=scheme;
+    contrast_flags=flags; contrast_scheme=scheme;
+    if(changed) appearance_notify(67);
+}
 static int appearance_metric(int item,int fallback) {
-    return appearance_set ? ap_scale(&appearance,appearance.item[item].size) : fallback;
+    const struct appearance *a=effective_appearance();
+    return appearance_set || (contrast_flags&1) ? ap_scale(a,a->item[item].size) : fallback;
 }
 static void appearance_font(uint8_t *out,int item) {
-    const struct ap_item *v=&appearance.item[item];
+    const struct appearance *a=effective_appearance();
+    const struct ap_item *v=&a->item[item];
     static const char *const names[]={"Inter","Inter","Inter","Inconsolata","Inconsolata","Inter","Inter"};
     w32_fill(out,0,60);
-    w32_put32(out,(DWORD)-(int)((v->points*appearance.dpi+36)/72));
+    w32_put32(out,(DWORD)-(int)((v->points*a->dpi+36)/72));
     w32_put32(out+16,(v->style&1) ? 700 : 400); out[20]=!!(v->style&2); out[23]=1;
     const char *name=names[v->font]; w32_copy(out+28,name,w32_strlen(name)+1);
 }
@@ -48,6 +70,13 @@ static BOOL appearance_set_ncm(const uint8_t *p) {
     for(unsigned i=0;i<4;i++) {
       unsigned size=appearance_unscale(w32_u32(p+metric_offsets[i]));
       if(size<(unsigned)ap_size_min(metric_items[i]) || size>(unsigned)ap_size_max(metric_items[i])) return u32_fail(87);
+    }
+    static const unsigned dimension_offsets[]={12,16,84,152};
+    for(unsigned i=0;i<AP_DIMENSIONS;i++) {
+      if(w32_u32(p+dimension_offsets[i])>320) return u32_fail(87);
+      unsigned size=appearance_unscale(w32_u32(p+dimension_offsets[i]));
+      if(!size || size>128) return u32_fail(87);
+      next.dimension[i]=(uint8_t)size;
     }
     next.item[AP_ACTIVE_BORDER].size=appearance_unscale(w32_u32(p+4));
     next.item[AP_INACTIVE_BORDER].size=next.item[AP_ACTIVE_BORDER].size;
@@ -84,19 +113,13 @@ static uint8_t setting_written[128];
 DWORD W32API GetSysColor(int n) {
   U32_GUARD;
   u32_settings();
+  if((contrast_flags&1) && n>=0 && n<29) {
+    uint32_t rgb=hc_colour(contrast_scheme,n);
+    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
+  }
   if(n>=0 && n<29 && (color_overrides&(1u<<n))) return colors[n];
   if(appearance_set && n>=0 && n<29) {
-    static const uint8_t items[29]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,
-      AP_WINDOW,AP_WINDOW,AP_MENU,AP_WINDOW,AP_ACTIVE_TITLE,AP_ACTIVE_BORDER,AP_INACTIVE_BORDER,
-      AP_WORKSPACE,AP_SELECTED,AP_SELECTED,AP_3D,AP_3D,AP_DISABLED,AP_3D,AP_INACTIVE_TITLE,
-      AP_3D,AP_3D,AP_3D,AP_TOOLTIP,AP_TOOLTIP,AP_WINDOW,AP_HOT,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE};
-    uint32_t rgb;
-    const struct ap_item *v=&appearance.item[items[n]];
-    if(n==6 || n==7 || n==8 || n==9 || n==14 || n==17 || n==18 || n==19 || n==23 || n==26) rgb=v->text;
-    else if(n==27 || n==28) rgb=v->gradient;
-    else if(n==16 || n==21) rgb=n==21 ? 0 : 0x808080;
-    else if(n==20 || n==22) rgb=n==20 ? 0xffffff : 0xdfdfdf;
-    else rgb=v->colour;
+    uint32_t rgb=ap_colour(&appearance,n);
     return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
   }
   return n >= 0 && n < 29 ? colors[n] : 0;
@@ -119,15 +142,19 @@ BOOL W32API SetSysColors(int n, const int *index, const DWORD *values) {
 int W32API GetSystemMetrics(int n) {
   U32_GUARD;
   u32_settings();
-  if(appearance_set) switch(n) {
-    case 2: case 3: case 9: case 10: case 20: case 21: return appearance_metric(AP_SCROLLBAR,16);
+  const struct appearance *a=effective_appearance();
+  if(appearance_set || (contrast_flags&1)) switch(n) {
+    case 2: case 10: case 21: return appearance_metric(AP_SCROLLBAR,16);
+    case 3: case 9: case 20: return ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]);
     case 4: return appearance_metric(AP_ACTIVE_TITLE,24);
-    case 30: case 31: return ap_scale(&appearance,appearance.item[AP_ACTIVE_TITLE].size-6);
-    case 49: case 50: return ap_scale(&appearance,16);
-    case 51: case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
-    case 54: case 55: return appearance_metric(AP_MENU,18);
+    case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    case 49: case 50: return ap_scale(a,16);
+    case 51: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
+    case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
+    case 54: return ap_scale(a,a->dimension[AP_MENU_WIDTH]);
+    case 55: return appearance_metric(AP_MENU,18);
     case 5: case 6: case 7: case 8: case 32: case 33: return appearance_metric(AP_ACTIVE_BORDER,3);
-    case 11: case 12: return ap_scale(&appearance,(appearance.effects&AP_LARGE_ICONS) ? 48 : appearance.item[AP_ICON].size);
+    case 11: case 12: return ap_scale(a,(a->effects&AP_LARGE_ICONS) ? 48 : a->item[AP_ICON].size);
     case 15: return appearance_metric(AP_MENU,18);
     case 38: return appearance_metric(AP_ICON_X,96);
     case 39: return appearance_metric(AP_ICON_Y,94);
@@ -141,14 +168,20 @@ int W32API GetSystemMetrics(int n) {
     u32_screen_h = d.height;
   }
   switch (n) {
+  /* fx-winpos review, finding 4: SM_CXMAXTRACK/SM_CYMAXTRACK leave room for
+   * the frame, the screen plus 4 and twice SM_CXFRAME/SM_CYFRAME (Wine 10.0
+   * win32u/sysparams.c), so DefWindowProc does not shrink a framed window
+   * whose client area is as wide as the screen. */
+  case 59:
+    return (int)u32_screen_w + 4 + 2 * GetSystemMetrics(32);
+  case 60:
+    return (int)u32_screen_h + 4 + 2 * GetSystemMetrics(33);
   case 0:
   case 16:
-  case 59:
   case 61:
     return u32_screen_w;
   case 1:
   case 17:
-  case 60:
   case 62:
     return n == 17 ? (int)u32_screen_h - 32 : (int)u32_screen_h;
   case 2:
@@ -186,8 +219,12 @@ int W32API GetSystemMetrics(int n) {
   case 33:
     return 3;
   case 34:
-  case 35:
     return 112;
+  case 35:
+    /* fx-winpos: SM_CYMINTRACK is SM_CYMIN (27) as on Windows 98 (Wine
+     * 10.0 win32u/sysparams.c); DefWindowProc's WM_WINDOWPOSCHANGING now
+     * holds sizable windows to it. */
+    return 27;
   case 23:
   case 36:
   case 37:
@@ -200,6 +237,19 @@ int W32API GetSystemMetrics(int n) {
     return 3;
   case 45:
     return 2;
+  /* fx-mdi: minimized child windows (SM_CXMINSPACING, SM_CYMINSPACING,
+   * SM_CXMINIMIZED, SM_CYMINIMIZED) are caption bars of 160 x 24 pixels
+   * (frame + caption + frame), and the menu-bar buttons of a maximized MDI
+   * child (SM_CXMENUSIZE, SM_CYMENUSIZE) are 18 pixels; Windows 98 defaults. */
+  case 47:
+  case 57:
+    return 160;
+  case 48:
+  case 58:
+    return 2 * U32_CHILD_FRAME + U32_CHILD_CAPTION;
+  case 54:
+  case 55:
+    return 18;
   case 49:
   case 50:
     return 16;
@@ -300,27 +350,26 @@ int u32_spi_metric(int n, int fallback) {
   }
 }
 /* G25: the accessibility records of SystemParametersInfo (STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS,
- * SOUNDSENTRY, HIGHCONTRAST, ACCESSTIMEOUT). Like every value above they are process-global and never persisted;
+ * SOUNDSENTRY, ACCESSTIMEOUT). These remain process-global and never persisted.
+ * HIGHCONTRAST uses the desktop snapshot above; its legacy SET remains process-local;
  * the defaults are those of the desktop's settings (apps/desktop/access.h access_defaults): the flag words are the
  * Win32 values, so a bridge to the desktop is a field copy. The latched and locked bits of STICKYKEYS and the
  * button and mode bits of MOUSEKEYS are state, ignored on SET and zero on GET (the desktop owns the keys).
  * SerialKeys (SPI 62, 63) is not provided. docs/design/accessibility.md. */
 static struct {
   DWORD sticky, filter, wait, delay, repeat, bounce, toggle, mouse, mouse_max,
-      mouse_time, mouse_ctrl, sentry, sentry_window, sentry_ms, contrast,
+      mouse_time, mouse_ctrl, sentry, sentry_window, sentry_ms,
       timeout, timeout_ms;
-  char scheme[32];
 } acc = {.sticky = 0x1fe, .filter = 0x7e, .wait = 1000, .delay = 1000,
          .repeat = 500, .toggle = 0x3e, .mouse = 0x7e, .mouse_max = 80,
          .mouse_time = 3000, .mouse_ctrl = 8, .sentry = 2, .sentry_ms = 200,
-         .contrast = 0x7e, .timeout_ms = 300000,
-         .scheme = "High Contrast Black"};
+         .timeout_ms = 300000};
 #define ACC_AVAILABLE 2u
 /* HIGHCONTRASTA: its pointer is as wide as the build's (12 bytes on the 32-bit guest). */
 struct acc_contrast { UINT cb; DWORD flags; char *scheme; };
 static int acc_copy_name(char *to, UINT size, const char *from) {
   UINT n = 0;
-  while (from[n])
+  while (n<size && from[n])
     n++;
   if (n >= size)
     return 0;
@@ -372,13 +421,12 @@ static BOOL acc_get(UINT action, UINT param, void *out) {
     w32_put32(o + 32, acc.sentry_window);
     w32_put32(o + 36, acc.sentry_ms);
     return 1;
-  case 66: { /* SPI_GETHIGHCONTRAST: lpszDefaultScheme receives the name when the caller supplied a buffer */
+  case 66: { /* SPI_GETHIGHCONTRAST fills a system-owned name pointer (no caller buffer size exists). */
     if (!acc_size(out, param, sizeof(struct acc_contrast)))
       return 0;
     struct acc_contrast *hc = out;
-    hc->flags = acc.contrast & 0x7fu;
-    if (hc->scheme)
-      acc_copy_name(hc->scheme, sizeof(acc.scheme), acc.scheme);
+    hc->flags = contrast_flags;
+    hc->scheme = (char *)hc_palettes[contrast_scheme].name;
     return 1;
   }
   case 60: /* SPI_GETACCESSTIMEOUT */
@@ -443,14 +491,15 @@ static BOOL acc_set(UINT action, UINT param, const void *in) {
     if (!acc_size(in, param, sizeof(struct acc_contrast)))
       return 0;
     const struct acc_contrast *hc = in;
-    const char *name = hc->scheme;
-    char scheme[32];
-    if (name) {
-      if (!acc_copy_name(scheme, sizeof(scheme), name) || !scheme[0])
-        return u32_fail(87);
-      acc_copy_name(acc.scheme, sizeof(acc.scheme), scheme);
+    unsigned scheme=contrast_scheme;
+    if(hc->scheme) {
+      char name[64];
+      if(!acc_copy_name(name,sizeof(name),hc->scheme)) return u32_fail(87);
+      int index=hc_index(name);
+      if(index<0) return u32_fail(87);
+      scheme=(unsigned)index;
     }
-    acc.contrast = hc->flags & 0x7fu;
+    u32_contrast_load(hc->flags&0x7fu,scheme,1);
     return 1;
   }
   case 61: /* SPI_SETACCESSTIMEOUT */
@@ -482,7 +531,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
   case 24:
     if (!out)
       return -1;
-    *(int *)out = appearance_set ? appearance_metric(action==13 ? AP_ICON_X : AP_ICON_Y,75) : (int)(action == 13 ? spi.icon_x : spi.icon_y);
+    *(int *)out = (appearance_set || (contrast_flags&1)) ? appearance_metric(action==13 ? AP_ICON_X : AP_ICON_Y,75) : (int)(action == 13 ? spi.icon_x : spi.icon_y);
     return 1;
   case 25: /* SPI_GETICONTITLEWRAP */
     return put_bool(out, spi.title_wrap);
@@ -491,7 +540,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!out)
       return u32_fail(87);
-    if(appearance_set) { appearance_font(out,AP_ICON); return 1; }
+    if(appearance_set || (contrast_flags&1)) { appearance_font(out,AP_ICON); return 1; }
     if (spi.font_set)
       w32_copy(out, spi.icon_font, 60);
     else
@@ -505,15 +554,16 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
       w32_copy(p + 4, spi.ncm + 4, 336);
       return 1;
     }
-    if(appearance_set) {
+    if(appearance_set || (contrast_flags&1)) {
+      const struct appearance *a=effective_appearance();
       w32_fill(p+4,0,336);
       w32_put32(p+4,appearance_metric(AP_ACTIVE_BORDER,3));
-      w32_put32(p+8,appearance_metric(AP_SCROLLBAR,16)); w32_put32(p+12,appearance_metric(AP_SCROLLBAR,16));
-      w32_put32(p+16,ap_scale(&appearance,appearance.item[AP_ACTIVE_TITLE].size-6)); w32_put32(p+20,appearance_metric(AP_ACTIVE_TITLE,24));
+      w32_put32(p+8,appearance_metric(AP_SCROLLBAR,16)); w32_put32(p+12,ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]));
+      w32_put32(p+16,ap_scale(a,a->dimension[AP_CAPTION_WIDTH])); w32_put32(p+20,appearance_metric(AP_ACTIVE_TITLE,24));
       appearance_font(p+24,AP_ACTIVE_TITLE);
-      w32_put32(p+84,appearance_metric(AP_SMALL_TITLE,18)); w32_put32(p+88,appearance_metric(AP_SMALL_TITLE,18));
+      w32_put32(p+84,ap_scale(a,a->dimension[AP_SMALL_WIDTH])); w32_put32(p+88,appearance_metric(AP_SMALL_TITLE,18));
       appearance_font(p+92,AP_SMALL_TITLE);
-      w32_put32(p+152,appearance_metric(AP_MENU,18)); w32_put32(p+156,appearance_metric(AP_MENU,18));
+      w32_put32(p+152,ap_scale(a,a->dimension[AP_MENU_WIDTH])); w32_put32(p+156,appearance_metric(AP_MENU,18));
       appearance_font(p+160,AP_MENU); appearance_font(p+220,AP_TOOLTIP); appearance_font(p+280,AP_MESSAGE);
       return 1;
     }
@@ -553,10 +603,10 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
       w32_copy((uint8_t *)out + 4, spi.icon_metrics + 4, 72);
       return 1;
     }
-    w32_put32((uint8_t *)out + 4, appearance_set ? appearance_metric(AP_ICON_X,75) : spi.icon_x);
-    w32_put32((uint8_t *)out + 8, appearance_set ? appearance_metric(AP_ICON_Y,75) : spi.icon_y);
+    w32_put32((uint8_t *)out + 4, (appearance_set || (contrast_flags&1)) ? appearance_metric(AP_ICON_X,75) : spi.icon_x);
+    w32_put32((uint8_t *)out + 8, (appearance_set || (contrast_flags&1)) ? appearance_metric(AP_ICON_Y,75) : spi.icon_y);
     w32_put32((uint8_t *)out + 12, spi.title_wrap);
-    if(appearance_set) appearance_font((uint8_t *)out+16,AP_ICON);
+    if(appearance_set || (contrast_flags&1)) appearance_font((uint8_t *)out+16,AP_ICON);
     else logfont((uint8_t *)out + 16, 0);
     return 1;
   case 48: /* SPI_GETWORKAREA */

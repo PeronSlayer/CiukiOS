@@ -86,6 +86,12 @@ struct fm_frame {
     char source[FM_PATH], target[FM_PATH]; struct fm_meta meta, existing;
     struct fm_entry *entries; unsigned count, next; int phase, approved, exists;
 };
+/* Private transfer diagnostics, owned by the job until fm_job_destroy. */
+struct fm_kept {
+    struct fm_kept *next;
+    int error;
+    char source[];
+};
 struct fm_job {
     struct fm_vfs fs; enum fm_job_kind kind; enum fm_job_state state;
     char **sources; unsigned count, next, depth, completed, skipped, metadata_warnings;
@@ -107,6 +113,7 @@ struct fm_job {
      * medium, in use, access denied) keeps both copies: the item counts as
      * copied, never as a failed copy. kept_error/kept_source name the first. */
     unsigned kept, kept_folders; int kept_error; char kept_source[FM_PATH];
+    struct fm_kept *kept_items, *kept_tail, *kept_pending;
     /* Destination volume identity (stat of the destination folder), so a
      * cross-volume move falls back to copy+delete whatever error the
      * source volume's rename reports first (EXDEV, EROFS, EACCES). */

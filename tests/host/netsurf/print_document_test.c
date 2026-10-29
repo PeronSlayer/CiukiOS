@@ -18,9 +18,15 @@ static struct nsfb_s screen,*current=&screen;
 static size_t charged;
 static int fail_alloc,fail_draw,draws;
 static int offsets[16];
+bool html_redraw_printing;
+int html_redraw_printing_border,html_redraw_printing_top_cropped;
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw)
 { return bw?(struct hlcache_handle *)1:NULL; }
 const char *browser_window_get_title(struct browser_window *bw) { assert(bw);return "long page"; }
+content_type content_get_type(struct hlcache_handle *c) { assert(c);return CONTENT_IMAGE; }
+struct hlcache_handle *ciuki_print_layout(struct hlcache_handle *c,unsigned w,unsigned h)
+{ (void)c;(void)w;(void)h;abort(); }
+nserror hlcache_handle_release(struct hlcache_handle *c) { (void)c;abort(); }
 int content_get_width(struct hlcache_handle *c) { assert(c);return 400; }
 int content_get_height(struct hlcache_handle *c) { assert(c);return 1400; }
 int ciuki_image_reserve(size_t n) { assert(!charged);if(fail_alloc)return -1;charged=n;return 0; }

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../sdk/libreg/casefold.h"
+#include "console_impl.h"
 
 static uint32_t scalar(const char **p)
 {
@@ -170,6 +171,7 @@ uint32_t wr_client_join(struct wr_server *s,uint32_t pid)
 }
 void wr_destroy(struct wr_server *s)
 {
+    wc_destroy(s);
     free(s->ending); free(s->power); free(s->power_query);
     while (s->handles) { struct wr_handle *h = s->handles; s->handles = h->next; free(h); }
     while (s->keys) { struct wr_key *k = s->keys; s->keys = k->next; free_values(k->values); free(k->name); free(k); }
@@ -206,6 +208,7 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
 static void collect_deleted(struct wr_server *);
 uint32_t wr_exit(struct wr_server *s, uint32_t pid)
 {
+    wc_exit(s,pid);
     if (s->profile_owner==pid) s->profile_owner=0;
     if (s->shell_exit) s->shell_exit(s->shell, pid);
     /* A requester that dies before the desktop consumes its request still
@@ -421,6 +424,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         else s->profile_owner=0;
         goto done;
     }
+    if (a.op == W32C_OP) {r.error=wc_call(s,pid,&a,path,data,&r,bytes,cap-sizeof(r));goto done;}
     if (a.op >= W32R_FONT_GLYPHS && a.op <= W32R_FONT_STATS) {
         r.error = s->font_call ? s->font_call(s->fonts, pid, &a, path, data, &r, bytes, cap - sizeof(r)) : 120;
         goto done;

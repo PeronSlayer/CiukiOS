@@ -113,7 +113,7 @@ class Media(unittest.TestCase):
         for image in images:
             info = census.inspect(image.read_bytes())
             imports = {row['dll'].lower(): set(row['symbols']) for row in info['imports']}
-            self.assertIn('mciSendStringA', imports['winmm.dll'])
+            self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
             self.assertIn('ExitProcess', imports['kernel32.dll'])
             self.assertFalse(info.get('delay_imports'))
         import json
@@ -157,7 +157,7 @@ class Media(unittest.TestCase):
         self.assertIn('PASS MCI file identity conflicts=16 independent=16', stdout)
         self.assertIn('OWNERSHIP alias-conflicts=16 distinct-opens=16 allocations=0', trace)
 
-    def avi_program(self):
+    def avi_program(self, mplayer=False):
         import sys
         sys.path.insert(0, str(ROOT))
         from sdk.freetype import build as freetype
@@ -169,11 +169,13 @@ class Media(unittest.TestCase):
         # macros), and the media code over the CiukiOS ABI headers.
         media = [HERE / 'avi_test.c', *MCI_SOURCES, AUDIO / 'mciavi.c',
                  *[CODECS / n for n in ('avi.c', 'video.c', 'vcm.c', 'drawdib.c', 'mciwnd.c', 'acmenum.c')]]
+        if mplayer:
+            media.append(ROOT / 'apps/mplayer/session.c')
         engine = [HERE / 'avi_gdi.c', ROOT / 'tests/host/win32/no_environment.c',
                   *[ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')],
                   ROOT / 'sdk/win32/gdi32/native_font.c', ROOT / 'sdk/libfont/font.c']
         objects = []
-        for group, extra in ((media, ['-DMCI_TEST_AVI']),
+        for group, extra in ((media, ['-DMCI_TEST_AVI', *(['-DMPLAYER_SESSION_TEST'] if mplayer else [])]),
                              (engine, ['-D_GNU_SOURCE', '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
                                        *freetype.includes()])):
             for source in group:

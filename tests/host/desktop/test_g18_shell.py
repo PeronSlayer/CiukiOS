@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import os
+from . import icon_fixtures as fx
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -24,7 +26,9 @@ class G18ShellTests(unittest.TestCase):
                             "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
                             "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                             *map(str, sources), "-o", str(binary)], check=True)
-            result = subprocess.run([str(binary)], text=True, capture_output=True)
+            fixture = Path(temp) / 'groups.dll'
+            fixture.write_bytes(fx.pe([(i + 1, [fx.Image(32, 32, lambda x, y: (255, 20, 80, 120), bpp=32)]) for i in range(20)]))
+            result = subprocess.run([str(binary)], text=True, capture_output=True, env=dict(os.environ,G18_ICON_FILE=str(fixture)))
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             self.assertIn("PASS G18 shell", result.stdout)

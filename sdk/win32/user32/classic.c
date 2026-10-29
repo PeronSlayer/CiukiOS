@@ -417,7 +417,15 @@ BOOL W32API DrawFrameControl(HDC dc, RECT *r, UINT kind, UINT state) {
         }
       else if (glyph == DFCS_CAPTIONMIN)
         sys_rect(dc, (RECT){cx - 3, cy + 2, cx + 3, cy + 4}, ink);
-      else {
+      else if (glyph == DFCS_CAPTIONRESTORE) {
+        /* fx-mdi: two overlapping windows (the Restore button) */
+        RECT back = {cx - 2, cy - 4, cx + 5, cy + 2}, front = {cx - 4, cy - 1, cx + 3, cy + 5};
+        FrameRect(dc, &back, GetSysColorBrush(ink));
+        sys_rect(dc, (RECT){back.left, back.top + 1, back.right, back.top + 2}, ink);
+        sys_rect(dc, front, COLOR_BTNFACE);
+        FrameRect(dc, &front, GetSysColorBrush(ink));
+        sys_rect(dc, (RECT){front.left, front.top + 1, front.right, front.top + 2}, ink);
+      } else {
         RECT box = {cx - 4, cy - 4, cx + 5, cy + 4};
         FrameRect(dc, &box, GetSysColorBrush(ink));
         sys_rect(dc, (RECT){box.left, box.top + 1, box.right, box.top + 2},
@@ -815,8 +823,25 @@ HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
   RECT bounds = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height};
   if (!IntersectRect(&clip, &clip, &bounds))
     return 0;
+  /* fx-mdi: a band of a WS_CLIPSIBLINGS child (an MDI child's caption) is
+   * also clipped by the siblings stacked above it and above its ancestors. */
+  RECT exclude[U32_WINDOWS];
+  UINT n = 0;
+  for (struct u32_window *a = w; a && a != root; a = u32_window(a->parent)) {
+    if (!(a->style & WS_CLIPSIBLINGS))
+      continue;
+    for (UINT i = 0; i < U32_WINDOWS && n < U32_WINDOWS; i++) {
+      struct u32_window *q = &u32_windows[i];
+      RECT r;
+      if (!q->handle || q == a || q->parent != a->parent || q->z <= a->z ||
+          !IsWindowVisible(q->handle) || !GetWindowRect(q->handle, &r))
+        continue;
+      OffsetRect(&r, -so.x, -so.y);
+      exclude[n++] = r;
+    }
+  }
   HDC dc = u32_gdi->acquire(&root->surface, (POINT){whole.left, whole.top},
-                            &clip, 1, 0, 0);
+                            &clip, 1, exclude, n);
   if (dc)
     root->dcs++;
   return dc;
@@ -868,9 +893,21 @@ void u32_paint_frame(HWND h) {
     frame_metrics(w, &bx, &by);
     if (w->exstyle & WS_EX_DLGMODALFRAME)
       DrawEdge(dc, &r, EDGE_RAISED, BF_RECT | BF_ADJUST);
-    if (w->style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME)) {
+    if (w->style & WS_THICKFRAME) {
+      /* fx-mdi: the sizing border of a child window (MDI child) */
+      DrawEdge(dc, &r, EDGE_RAISED, BF_RECT | BF_ADJUST);
+      for (int k = 2; k < U32_CHILD_FRAME; k++) {
+        FrameRect(dc, &r, GetSysColorBrush(w->nc_active ? COLOR_ACTIVEBORDER
+                                                        : COLOR_INACTIVEBORDER));
+        InflateRect(&r, -1, -1);
+      }
+    } else if (w->style & (WS_BORDER | WS_DLGFRAME)) {
       FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
       InflateRect(&r, -1, -1);
+    }
+    if ((w->style & WS_CAPTION) == WS_CAPTION) {
+      u32_child_caption(w, dc, r);
+      r.top += U32_CHILD_CAPTION;
     }
     if (w->exstyle & WS_EX_CLIENTEDGE)
       DrawEdge(dc, &r, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
@@ -913,6 +950,11 @@ UINT u32_hit_test(HWND h, POINT screen) {
   OffsetRect(&client, o.x, o.y);
   if (PtInRect(&client, screen))
     return HTCLIENT;
+  if (w->style & WS_CHILD) { /* fx-mdi: a child's caption and sizing border */
+    UINT code = u32_child_hit(w, screen);
+    if (code)
+      return code;
+  }
   int top, right, bottom;
   u32_nonclient(w, &top, &right, &bottom);
   if (top && screen.y < client.top && screen.y >= client.top - top)
@@ -991,7 +1033,13 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   *handled = 1;
   switch (m) {
+  case WM_KEYUP:
+    if (wp == VK_APPS) return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    *handled = 0;
+    return 0;
   case WM_KEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
     if (wp == VK_F1 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0) {
       if (GetKeyState(VK_SHIFT) < 0)
         SendMessageA(h, WM_SYSCOMMAND, SC_CONTEXTHELP, 0);
@@ -1015,8 +1063,11 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return u32_hit_test(h, point_of(lp));
   case WM_NCLBUTTONDOWN:
   case WM_NCLBUTTONDBLCLK:
-  case WM_NCRBUTTONUP:
-    return u32_nc_mouse(h, m, wp, lp);
+  case WM_NCRBUTTONUP: {
+    BOOL done = 0;
+    LRESULT r = u32_child_nc_mouse(h, m, wp, lp, &done); /* fx-mdi */
+    return done ? r : u32_nc_mouse(h, m, wp, lp);
+  }
   case WM_RBUTTONUP: {
     POINT p = point_of(lp);
     ClientToScreen(h, &p);
@@ -1031,6 +1082,9 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return 0;
   }
   case WM_SYSKEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_MENU) >= 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSKEYUP:
   case WM_SYSCHAR:
     return u32_menu_key(h, m, wp, lp);
@@ -1042,10 +1096,15 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
       help_begin(h);
       return 0;
     }
-    /* Interactive move/size belongs to the desktop; protocol v3 has no
-     * request for it, so the command is accepted without effect. */
-    if (command == SC_MOVE || command == SC_SIZE)
+    /* Interactive move/size of a top-level window belongs to the desktop;
+     * protocol v3 has no request for it, so the command is accepted without
+     * effect. fx-mdi: USER moves and sizes child windows (MDI children). */
+    if (command == SC_MOVE || command == SC_SIZE) {
+      struct u32_window *w = u32_window(h);
+      if (w && (w->style & WS_CHILD))
+        u32_child_track(h, (UINT)wp, lp);
       return 0;
+    }
     *handled = 0;
     return 0;
   }
@@ -1074,6 +1133,7 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
 }
 void u32_classic_destroy(HWND h) {
+  u32_mdi_destroyed(h); /* fx-mdi */
   u32_control_cleanup(h);
   u32_dialog_destroyed(h);
   u32_menu_destroy_window(h);

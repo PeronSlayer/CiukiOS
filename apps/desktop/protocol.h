@@ -96,7 +96,10 @@ enum desk_v3_opcode {
      * or 0 without a surface to drop the window's icons. The icon the window
      * shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
      * class icon, else its executable's first icon group. */
-    DESK_V3_WINDOW_ICON = 97
+    DESK_V3_WINDOW_ICON = 97,
+    /* Server snapshot, window/generation/request zero, no descriptors.
+     * 8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index. */
+    DESK_V3_CONTRAST = 98
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 11 u32 values, changed key, flags.
@@ -238,8 +241,34 @@ enum desk_opcode {
      *   w/h/pitch/size/format, native w/h/bpp, signed error. The holder
      *   presents through W32_DISPLAY_FRAME or the render3d GPU copy with
      *   the token and fb-generation (ciuki_gl_present). */
-    DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+    DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+    /* fx-shell-gaps1: Files -> desktop, v2, no descriptors. Header followed
+     * by u32 offset, total UTF-8 path bytes, folder (0 clear, 1 publish),
+     * then 0..DESK_ARG_MAX raw bytes. Ordered chunks begin at offset zero;
+     * only the complete canonical path is usable. Empty folder is Computer.
+     * A clear has zero offset/total and no bytes.
+     * FOLDER_OPEN uses the same chunks; the third word is a nonzero launch
+     * serial. Opens a new Files window on the complete path, preserving the
+     * sender's identity. Replies through TASK_RESULT (request LAUNCH). */
+    DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98,
+    /* fx-pif DOS_POLICY (v2, a DOS window to the desktop, 20 bytes, no fds):
+     * the program's Windows 98 PIF settings the desktop applies. u32 flags
+     * (DESK_DOS_SAVER: the screen saver may start while the window has the
+     * focus; DESK_DOS_EXCLUSIVE: Misc mouse "Exclusive mode", the pointer is
+     * captured, clipped and hidden while it has the focus), the Windows
+     * shortcut keys the desktop keeps (CIUKI_DOSVM_KEY_*; a cleared one is
+     * routed to the window), the Program shortcut key (HOTKEYF virtual key |
+     * modifiers << 8, 0 none: it switches to this window), and Run (0 normal,
+     * 1 minimised, 2 maximised): before CREATE_WINDOW the window's first
+     * state unless the launch named one; a later change minimises (1) or
+     * places (2) the window once (the DOS Box states Minimised only after
+     * typing its program's command). Sent before CREATE_WINDOW and after
+     * every change. Only a desktop-launched DOS Box may send it. */
+    DESK_DOS_POLICY = 99
 };
+#define DESK_DOS_SAVER 1u
+#define DESK_DOS_EXCLUSIVE 2u
+#define DESK_DOS_FLAGS 3u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

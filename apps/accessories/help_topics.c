@@ -413,6 +413,23 @@ const struct help_topic help_topics[] = {
 "To change the time, date or time zone, use Control Panel > Date\n"
 "and Time (also reached by double-clicking the clock in the\n"
 "taskbar).\n"},
+{"quickview", "Quick View", "Programs",
+ "Quick View;preview;view a file;text;pictures;programs;Open File for Editing",
+"Quick View\n"
+"\n"
+"Quick View shows a file without opening its program. Right-click\n"
+"a text file, a picture or a program in Files or on the desktop\n"
+"and choose Quick View. You can also drop another file onto the\n"
+"Quick View window.\n"
+"\n"
+"  File > Open File for Editing   Opens the file in its program.\n"
+"  View > Increase Font (+)       Larger text.\n"
+"  View > Decrease Font (-)       Smaller text.\n"
+"  View > Page View               Wraps the text on a page.\n"
+"  Arrow keys, PgUp, PgDn         Scroll the text.\n"
+"\n"
+"Programs are shown as a summary of their header. Very large text\n"
+"files are shown in part, with a notice in the status bar.\n"},
 {"viewer", "Image Viewer", "Programs",
  "Image Viewer;pictures;PNG;JPEG;BMP;GIF;zoom;slideshow;best fit",
 "Image Viewer\n"

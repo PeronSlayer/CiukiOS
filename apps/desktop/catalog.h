@@ -21,6 +21,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"sysmon", "System Monitor", "haiku-system-monitor", 0, ""},
     {"regedit", "Registry Editor", "haiku-registry", 0, ""},
     {"logview", "Log Viewer", "haiku-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */
+    {"quickview", "Quick View", "document-print-preview", 1, ""},   /* FM-32: opened from a file's context menu, no file types */
     {"clipbrd", "Clipboard Viewer", "edit-paste", 1, "clp"},
     {"calc", "Calculator", "accessories-calculator", 0, ""},
     {"charmap", "Character Map", "accessories-character-map", 0, ""},
@@ -28,6 +29,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"help", "CiukiOS Help", "help-browser", 1, ""},
     {"mixer", "Volume Control", "audio-volume-high", 0, ""},
     {"recorder", "Sound Recorder", "audio-input-microphone", 0, ""},
+    {"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"},
     {"music", "Music Player", "audio-x-generic", 1, "wav|mp3|ogg|m3u"},
     {"viewer", "Image Viewer", "image-x-generic", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb"},
     /* G27 card and board games (Programs > Games). */

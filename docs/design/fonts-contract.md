@@ -1,5 +1,10 @@
 # F2-49 scalable fonts
 
+Fonts-folder install/remove and its Windows 98 registry/notification path are
+specified in [font installation](font-installation.md) (fx-shell-gaps3 C).
+The twelve pinned system faces remain protected; extra fonts use the existing
+Win32 install store or a full source-path registration with copying disabled.
+
 Research and implementation contract, 2026-10-13. Host evidence only; the lead
 owns QEMU, LCD readability and Pentium III qualification.
 
@@ -381,6 +386,12 @@ or two READ fragments for user-interface sizes, measured on the host), keeps
 four code-point pages per face, and retries a reply larger than its 4 KiB
 stack buffer once with a 64 KiB heap buffer (large sizes only).
 
+The Fonts-folder no-copy path additionally admits canonical absolute `.ttf`
+paths readable by the session-user `w32srv`, with the same table validation and
+budget. It never opens such a path as SYSTEM; see
+[font installation](font-installation.md). Standard store-only fixtures retain
+the stricter default unless their private `wf_config.external` is enabled.
+
 **Orientation.** `w32_gdi_glyph.top`, the wire `top` and GetGlyphOutline's
 `gmptGlyphOrigin.y` are the distance from the baseline up to the first
 coverage row: Microsoft
@@ -491,6 +502,85 @@ and Sans and 0x0105 for Serif; Regular/Italic weigh 400 and Bold/BoldItalic
 twelve references and both views together, plus absent/partial PANOSE and
 the family-class/weight fallback.
 
-This worktree predates fx-fontinstall: install/remove are absent here. This
-part adds only the views; the lead must combine it with integration 12's
-install/remove UI and preserve the index-map invariant on refresh/delete.
+### Combined installation and views (fx-fontviews-merge)
+
+The merged applet retains the File menu's Install New Font and Delete alongside
+both View commands. The system store includes the shipped fallback faces;
+registered installed faces join the same sorted inventory with their actual
+classification. Install/delete completion rebuilds the view index map using the
+current toggles, selected face and similarity reference. Face identity uses path
+and registration, rather than the old inventory index. A removed reference falls
+back to the first remaining face; a hidden variation previews its family
+representative. Completion on another page adopts data without repainting it.
+
+The Resource Kit and Microsoft sources above were rechecked for this merge;
+[WM_FONTCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-fontchange)
+requires notification of top-level windows after font-pool changes. The existing
+installation service and notification path are retained unchanged. The merge
+adds no new similarity algorithm or persistent view preference.
+## fx-fonts-fallback research and implementation contract
+
+Research checked on 2026-10-29; this section supersedes the earlier absence of
+fallback and refusal of raster resources. No Windows pixel-parity claim.
+
+- [Microsoft font linking and substitution](https://learn.microsoft.com/en-us/globalization/fonts-layout/fonts):
+  SystemLink is an ordered REG_MULTI_SZ of `filename,family` entries; earlier
+  faces retain their glyphs. FontSubstitutes replaces the selected family.
+  Use the NT-named compatibility key for configurable GDI linking; this is
+  distinct from the Windows 98 registry font-installation mechanism.
+- [LOGFONT](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-logfonta),
+  [CreateFontIndirect](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createfontindirecta)
+  and [font mapping in Font Creation and Selection](https://learn.microsoft.com/en-us/windows/win32/gdi/font-creation-and-selection):
+  retain the existing charset, pitch, family, face and style mapper. Real
+  installed bitmap families take precedence over emulated aliases; choose the
+  largest strike no taller than the requested cell/em, otherwise the smallest.
+  Raster drawing stays at that strike, with existing bold/italic simulation.
+- [Microsoft OpenType symbol recommendations](https://learn.microsoft.com/en-us/typography/opentype/otspec170/recom):
+  platform 3/encoding 0 maps symbol byte codes through U+F000. Try the PUA
+  mapping first, then the plain byte for old symbol cmaps. Do not interpret
+  Wingdings bytes as Unicode Greek or reuse Symbol's different encoding.
+- [Microsoft SDK Developer Notes Q65123](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/65/123.HTM)
+  (archived Microsoft documentation) and [font resources](https://learn.microsoft.com/en-us/windows/win32/menurc/resource-file-formats):
+  FNT 2.0/3.0 have 118/148-byte headers, 16/32-bit glyph offsets, and
+  column-major one-bit raster data; NE RT_FONT resources contain whole FNTs.
+  Validate every range, strike, glyph and bounded resource count before use.
+  Accept fixed/proportional one-bit strikes (including DFF_1COLOR); refuse
+  vector, ROM-addressed, ABC-spacing and multi-colour formats. Ship no
+  Microsoft raster files.
+- [Wine win32u font implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/font.c)
+  and [gdi32 wrappers](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/gdi32/text.c)
+  are behavioral references. No Wine C implementation is copied. Use the free
+  Wine Symbol/Wingdings outlines, retaining licences and corresponding SFDs.
+- [GetGlyphIndicesW](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getglyphindicesw)
+  tests coverage of the selected font. It returns 0xffff for a missing glyph
+  with GGI_MARK_NONEXISTING_GLYPHS, even when TextOutW can use a linked face;
+  returning a foreign glyph index would break ETO_GLYPH_INDEX round trips.
+
+The Windows 98 Resource Kit, `wrkc11_3.htm`, “How Windows 98 Loads Fonts”
+and “How Windows 98 Matches Fonts”, confirms resolution-dependent raster
+fonts, registry installation, and charset/pitch/family matching. The code
+currently has only a TrueType parser and virtual raster aliases. Add a
+bounded GDI raster decoder and use the existing coverage cache/synthesis;
+there is no need to expand FreeType's format modules or the native bridge.
+
+Native runs use `System\Fonts\SystemLink` in the native registry: each
+family value is REG_BINARY containing the same UTF-8 `filename,family` MULTI_SZ
+entries used by GDI. Native and Win32 registries have separate namespaces.
+The default is DejaVu Sans; relative files resolve beside the base face, then
+in `/System/fonts`. libreg imports are weak so SDK programs without a registry
+still use the default. Paths are restricted to plain store file names. At most
+16 links are snapshotted on the first missing character, with one linked
+FreeType engine resident at a time; absent files are remembered. Measure and
+paint share this selection, and kerning never crosses faces. GDI reads SystemLink at realization, falls back to DejaVu Sans when
+no value exists, and preserves the base face's advances and text metrics;
+only coverage comes from the linked face. Glyph indices remain face-local.
+The shared GDI 2 MiB resident budget and 256 KiB glyph budget remain binding.
+Image staging uses font_payloads with hashed faces, source and notices.
+The free Wine replacement fonts and their corresponding sources are pinned to
+[Wine 11.20](https://github.com/wine-mirror/wine/tree/wine-11.20/fonts), under
+LGPL-2.1-or-later. The distribution-built TTFs are independently hashed; no
+reproducible FontForge output or complete Wingdings repertoire is claimed.
+Wine Wingdings has 50 glyphs, including the tested bullet; Symbol has 192.
+`GetGlyphIndices` for bitmap faces returns their ANSI character code, matching
+Wine's bitmap path; indexes are not sfnt glyph numbers. Removal and re-addition
+retain all strikes of a referenced NE resource until its last realization ends.

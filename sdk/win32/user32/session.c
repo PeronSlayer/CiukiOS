@@ -23,8 +23,16 @@ void u32_session_pump(void)
     if(!thread)return;
     struct ciuki_w32_service_args wake={.header=K32_HEADER(W32_SERVICE,wake),
         .action=W32_SVC_SESSION,.service=W32_SERVICE_W32SRV};
-    if(!u32_backend.call(&wake,sizeof(wake)) && !wake.error && wake.result)
-        thread->session_deferred=1;
+    if(!u32_backend.call(&wake,sizeof(wake)) && !wake.error) {
+        if(wake.result & CIUKI_SYSTEM_FONT_PENDING) {
+            for(unsigned i=0;i<U32_WINDOWS;i++) {
+                struct u32_window *w=&u32_windows[i];
+                if(w->handle && !w->parent && w->tid==tid)
+                    PostMessageA(w->handle,0x1d,0,0); /* WM_FONTCHANGE */
+            }
+        }
+        if(wake.result & 1)thread->session_deferred=1;
+    }
     /* A modal loop consumes a late duplicate too. Preserve any real next
      * turn until the callback returns, without recursively invoking it. */
     if(thread->session_active || !thread->session_deferred)return;

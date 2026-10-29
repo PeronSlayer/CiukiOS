@@ -35,8 +35,6 @@ static const unsigned ac_speed_steps[] = {20, 40, 80, 120, 160, 200, 240, 300, 3
 static const unsigned ac_time_ms[] = {1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000};
 static const unsigned ac_ctrl_steps[] = {2, 4, 8, 12, 16, 20};
 #define AC_COUNT(x) ((unsigned)(sizeof(x) / sizeof((x)[0])))
-static const char *const ac_scheme_notes[] = {"White text on a black desktop, cyan selection.", "Black text on a white desktop, purple selection.",
-    "Yellow text on a black desktop, blue selection.", "Green text on a black desktop, yellow selection."};
 
 static unsigned ac_nearest(const unsigned *steps, unsigned count, unsigned value)
 {
@@ -71,7 +69,14 @@ static void ac_seconds(struct cp_app *a, int id, unsigned ms)
 static void ac_merge(struct cp_app *a, struct ciuki_settings *now)
 {
     uint32_t *mine = (uint32_t *)&a->cfg.access, *theirs = (uint32_t *)&now->access, *was = (uint32_t *)&a->access_loaded;
-    for (unsigned i = 0; i < sizeof(struct access_settings) / 4; i++) if (mine[i] != was[i]) theirs[i] = mine[i];
+    unsigned name_first=offsetof(struct access_settings,scheme)/4;
+    unsigned name_end=name_first+sizeof(a->cfg.access.scheme)/4;
+    /* A string is one setting: bytes after an old NUL are not independent
+     * DWORD preferences. A parser zeroes those bytes on the next read. */
+    for (unsigned i = 0; i < sizeof(struct access_settings) / 4; i++)
+        if((i<name_first || i>=name_end) && mine[i] != was[i]) theirs[i] = mine[i];
+    if(strcmp(a->cfg.access.scheme,a->access_loaded.scheme))
+        snprintf(now->access.scheme,sizeof(now->access.scheme),"%s",a->cfg.access.scheme);
     a->cfg.access = now->access; a->access_loaded = now->access;
 }
 static void ac_save(struct cp_app *a) { changed(a); }
@@ -245,10 +250,11 @@ static void ac_build_sub(struct cp_app *a)
         ac_hotkey_block(a, 50, s->contrast, "&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)");
         add(a, DU_LABEL, C_AC_NOTE0, 28, 118, 300, 16, "Choose a high contrast scheme:");
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
-            a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], ac_scheme_notes[k]}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
-        w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 138, 500, 90, ""); w->items = a->ac_items; w->count = 4; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){"Scheme", 170, 0}; w->columns[1] = (struct du_column){"Colours", 310, 0};
-        for (unsigned k = 0; k < 4; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
+            a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], hc_palettes[k].description}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
+        w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 138, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
+        w->column_count = 2; w->columns[0] = (struct du_column){"Scheme", 290, 0}; w->columns[1] = (struct du_column){"Colours", 190, 0};
+        for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
+        du_list_ensure(w,w->active);
         ac_note(a, C_AC_NOTE1, 28, 236, 500, "The scheme applies to the desktop, the Control Panel and every program that follows the system theme.");
         break;
     case AC_V_MOUSE: {
@@ -445,9 +451,9 @@ static int ac_event(struct cp_app *a, const struct du_event *e)
         return 1;
     /* High Contrast */
     case C_AC_SCHEMES:
-        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 4) {
+        if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < HC_COUNT) {
             snprintf(s->scheme, sizeof(s->scheme), "%s", acc_high_contrast_names[e->index]); ac_save(a);
-            for (unsigned k = 0; k < 4; k++) a->ac_items[k].selected = k == (unsigned)e->index;
+            for (unsigned k = 0; k < HC_COUNT; k++) a->ac_items[k].selected = k == (unsigned)e->index;
         }
         return 1;
     /* MouseKeys */

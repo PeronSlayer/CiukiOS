@@ -206,6 +206,7 @@ static int job_begin(struct desktop *d)
         if (!f->dialog || !f->dialog_pixels) { free(f->dialog); free(f->dialog_pixels); f->dialog=NULL; f->dialog_pixels=NULL; return -ENOMEM; }
         du_init(f->dialog,f->dialog_pixels,600,400); f->dialog->event=dialog_event; f->dialog->user=d;
     }
+    if (f->job.kept_pending) return -EBUSY;
     int created=!f->transfer;
     int r=fm_transfer_create(&f->transfer,&f->job); if (r) return r;
     if (created) { f->transfer->notify=d->wake; f->transfer->notify_ctx=d->wake_ctx; }
@@ -577,12 +578,24 @@ void desk_folder_service(struct desktop *d)
                 desk_folder_changed(d);
             }
             char title[64], text[320]; int icon=0;
+            fm_job_report_begin(&f->job);
             if (fm_job_report(&f->job,title,sizeof(title),text,sizeof(text),&icon)) desk_shell_message_class(d,title,text,icon);
             else if (v->state==FM_FAILED) error(d,-f->job.error);
             else if (f->result_error) error(d,f->result_error);
         } else if (!f->progress_ns || d->now_ns-f->progress_ns>=100000000ull || (v->state==FM_REPLACE && du_dialog_id(f->dialog)!=F_REPLACE)) {
             dialog_update(d,v); f->progress_ns=d->now_ns;
         }
+    }
+    if (!f->busy && f->job.kept_pending) {
+        int message = 0;
+        for (int i = 0; i < DESK_CLIENTS; i++)
+            if (d->clients[i].window && d->clients[i].internal == DESK_INTERNAL_MESSAGE) message = 1;
+        if (!message) {
+            char title[64], text[320]; int icon;
+            if (fm_job_report_next(&f->job, title, sizeof(title), text, sizeof(text), &icon))
+                desk_shell_message_class(d, title, text, icon);
+        }
+        return;
     }
     int command=f->command, index=f->index, multi=f->multi; unsigned flags=f->command_flags; f->command=DF_NONE; f->multi=0; f->command_flags=0;
     if (f->busy || !command) {

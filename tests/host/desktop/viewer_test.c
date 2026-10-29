@@ -193,10 +193,10 @@ int main(int argc, char **argv)
         at_tap(&ui, 0x13);
         viewer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = V_M_WALL_CENTER}, &app);
         assert(calls == 4 && strstr(ui.dialog.text, "rotation is not saved")); ui.dialog.kind = 0;   /* the view only: said so */
-        assert(!acc_wallpaper_supported("x.gif") && !acc_wallpaper_supported("x.xrgb") && acc_wallpaper_supported("x.JPG") && acc_wallpaper_supported("a.bmp") && acc_wallpaper_supported("a.png") && !acc_wallpaper_supported(NULL));
+        assert(acc_wallpaper_supported("x.gif") && !acc_wallpaper_supported("x.xrgb") && acc_wallpaper_supported("x.JPG") && acc_wallpaper_supported("a.bmp") && acc_wallpaper_supported("a.png") && !acc_wallpaper_supported(NULL));
         write_file(scratch, "g.gif", gif, sizeof(gif)); snprintf(path, sizeof(path), "%s/g.gif", scratch); viewer_open(&app, path);
         viewer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = V_M_WALL_TILE}, &app);
-        assert(calls == 4 && ui.dialog.kind && strstr(ui.dialog.text, "BMP, PNG and JPEG")); ui.dialog.kind = 0;   /* GIF is refused with the reason */
+        assert(calls == 5 && last_mode == 1 && !strcmp(last_path,path)); ui.dialog.kind = 0;   /* GIF uses the first desktop frame */
         app.wallpaper = NULL;
     }
     /* The settings update keeps every other key, and refuses what the desktop cannot use. */
@@ -210,7 +210,7 @@ int main(int argc, char **argv)
         assert(!acc_wallpaper_write(cfg, "/x/y.JPG", ACC_WALL_STRETCH));
         f = fopen(cfg, "rb"); n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f);
         assert(strstr(text, "wallpaper_mode=stretch") && strstr(text, "wallpaper=/x/y.JPG") && !strstr(text, "dog.png"));
-        assert(acc_wallpaper_write(cfg, "relative.png", ACC_WALL_TILE) == -ENAMETOOLONG && acc_wallpaper_write(cfg, "/x/a.gif", ACC_WALL_TILE) == -EINVAL);
+        assert(acc_wallpaper_write(cfg, "relative.png", ACC_WALL_TILE) == -ENAMETOOLONG && !acc_wallpaper_write(cfg, "/x/a.gif", ACC_WALL_TILE));
         assert(acc_wallpaper_write(cfg, "/x/a.png", 99) == -EINVAL);
         char longp[300]; memset(longp, 'a', sizeof(longp)); longp[0] = '/'; strcpy(longp + 270, ".png");   /* longer than CFG_PATH_MAX (G20: 256) */
         assert(acc_wallpaper_write(cfg, longp, ACC_WALL_TILE) == -ENAMETOOLONG);
