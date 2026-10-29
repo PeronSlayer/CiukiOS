@@ -335,6 +335,67 @@ directive workspace's own confinement. On this workstation the same H1
 build passes `sandbox-check` (`H1-SANDBOX enter`, `H1-SANDBOX ready`, exit
 0) and executes the upstream PE.
 
+### fx-filedlg-p2 amendment: current protection
+
+Research rechecked for the amendment on 2026-10-29. This corrects item 1
+below: original section flags alone do not authorize resource-write recovery.
+[ReactOS `BasepCheckForReadOnlyResource`](https://github.com/reactos/reactos/blob/master/dll/win32/kernel32/client/except.c#L160-L211)
+queries the current mapping and requires exactly `PAGE_READONLY` and
+`MEM_IMAGE` before changing the faulting page. [Wine 10.0's
+`check_resource_write`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/debug.c#L657-L709)
+confirms the pre-filter ordering but changes the entire resource directory;
+the amendment retains the single-page policy. Microsoft's
+[`VirtualQuery`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualquery)
+documents current protection and retention of `MEM_IMAGE` after private
+copy-on-write changes. These sources guide the specified compatibility
+behavior; this is not a claim of architectural equivalence between Windows
+9x and NT.
+
+Decision: `UnhandledExceptionFilter` first issues `W32_VM_QUERY`; recovery
+requires a successful query, committed state, image type and protection
+exactly `W32_PAGE_READONLY`. A guard or any other modifier fails that exact
+comparison. The existing loader check then limits recovery to a non-datafile
+image's resource directory and changes one page. Query failure leaves the
+application filter path intact.
+
+The H1 memory handler previously knew only anonymous VM allocations. It now
+identifies image allocations through the PEB loader list and reports their
+live per-page protection, including subsequent `VirtualProtect` calls and
+direct loader protection calls. A bounded 1 MiB host-only shadow table is
+updated only after successful protection calls and cleared on unmap. The
+shadow records Windows protection before H1's Linux adapter adds execute
+permission to readable pages to emulate a machine without NX. Reading
+[`/proc/self/maps`](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html)
+would expose those Linux permissions and lose the Windows distinction
+between `PAGE_READONLY` and `PAGE_EXECUTE_READ` in game mode.
+
+The authored file-dialog program now first changes its resource page to
+`PAGE_NOACCESS` and performs a real store. Its installed program filter must
+receive that write AV with the page still no-access; only the filter restores
+write access. The program restores read-only protection before the original
+resource-write case, preserving the existing ten cases. Native kernel-model
+tests also cover NOACCESS, GUARD, execute protection, NOCACHE, READWRITE,
+read faults, non-resource addresses, failed queries and successful recovery.
+The native H1 endpoint separately tests the live image protection bookkeeping.
+
+`KERNEL ENOSYS op=0x200` is a separate service lookup: `W32_SERVICE`.
+The USER gate at `0x7ffe0100` enters `h1_gate_log`, then
+`h1_game_gate(CIUKI_SYS_W32)` calls the registered `h1_kernel`; it tries
+`h1_game_kernel` and `h1_installer_kernel`. The game handler accepts desktop
+connections (`service=1`), while a w32srv connection (`service=2`) or USER's
+`u32_session_pump` notification poll (`W32_SVC_SESSION`, also `service=2`)
+can fall through to the ENOSYS diagnostic. H1's PE ntdll uses `h1_transport.c` hooks
+at `0x7ffe0200` for copied memory records and server exchanges, so those
+exchanges do not require a w32srv channel connection. No successful service
+connection is synthesized by this amendment. The exact caller of the lead's
+historical diagnostic cannot be established from its operation number alone.
+
+Verification and environment limitations are recorded in
+`build/codex/fx-filedlg-p2-report.md` (also copied to the requested
+`build/codex/fx-filedlg-report.md`). The current confinement kills H1's
+preflight before PE startup; this run cannot re-establish the earlier ten
+runtime passes.
+
 ### Sources (rechecked before the code)
 
 - Microsoft Learn: [OPENFILENAMEW](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamew)
