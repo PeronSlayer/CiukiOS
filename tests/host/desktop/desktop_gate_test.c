@@ -210,7 +210,9 @@ int ciuki_channel_pair(int pair[2]) {
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
     if (!strcmp(path,"/System/printspool")) {
-        assert(!strcmp(argv[0],path) && !argv[1] && env && !strcmp(env[0],"PATH=/Programs") && !env[1]);
+        assert(!strcmp(argv[0],path) && !argv[1] && env && !strcmp(env[0],"PATH=/Programs"));
+        /* 56688e45e: the session's profile home and private temporaries follow PATH. */
+        for (unsigned i=1;env[i];i++) assert(!strncmp(env[i],"HOME=",5) || !strncmp(env[i],"TMPDIR=",7) || !strncmp(env[i],"TEMP=",5) || !strncmp(env[i],"TMP=",4));
         assert(!mapping && !count && !flags);
         errno=ENOENT; return -1; /* Printing is qualified by its own host fixture. */
     }
