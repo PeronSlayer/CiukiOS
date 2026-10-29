@@ -254,6 +254,59 @@ deletion, preventing shared sample edits from racing that check.
 Concurrent component jobs receive EBUSY rather than overwriting each other's
 verification state. Direct writes to the catalogue and companion are sealed.
 
+### Round 4: interrupted jobs and shortcut completion
+
+The lead review requires a recoverable removal, not a delete followed by an
+independent baseline write. Research reread the licensed Windows 98 Resource
+Kit `wrkc27_2.htm` Tables 27.3–27.4 and its uninstall note, `wrkc25_2.htm`
+Removing Applications, and `wrkc03_2.htm` Dependencies/NoChoice. Microsoft
+[KB231793](https://ftp.zx.net.nz/pub/mirror/ftp.microsoft.com/MISC/KB/en-us/231/793.HTM)
+supports the verification update behavior; [KB142181](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/142/181.HTM)
+describes the component workflow, and [KB296532](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/296/532.HTM)
+describes the still-deferred Startup Disk workflow. These sources establish
+the user-visible behavior; the following recovery protocol is CiukiOS's
+implementation, not a claim about undocumented Windows disk transactions.
+
+Before removing a file, SYSTEM writes the full desired verification snapshot,
+catalogue index, component and destination into checksummed `SFC.PNT`, commits
+it, renames it to `SFC.PND`, and flushes the volume. Only then may it delete
+the verified original. It flushes deletion, commits `SFC.CMP`, and finally
+deletes and flushes the pending record. As in the account service's
+`checkpoint.c`/`persist.c`, the exact intent survives an unsuccessful
+publication and is replayed before accepting the next component job, even a
+job for another destination. Replay validates the checksum and immutable
+catalogue before acting, refuses modified files, and can repair a torn CMP
+from the retained full snapshot. An incomplete unpublished PNT cannot authorize
+deletion. No boot hook is needed: recovery is on the next administrator job.
+
+The read-only SFC/app list uses a valid pending snapshot even if CMP is torn.
+For the pending file, SFC reports intentional removal only once the file is
+absent; a pre-delete failure still verifies the installed bytes normally.
+The app list keeps the pending row retryable before and after deletion.
+`SFC.PND`, `SFC.PNT` and `SFC.CPN` are sealed by the existing fixed-name
+policy path, including creation, rename and deletion by administrators.
+This uses no extra policy-table entries or memory-limit changes.
+
+Re-add stages under the fixed SYSTEM-only `SFC.CPN`, away from user-editable
+destination directories. The component-job exclusion proves no live job owns
+an abandoned stage. Complete or partial stages are deleted and the volume
+flushed before a fresh exclusive copy; caller source validation, streamed
+hashing and the final modified-destination check remain. An old adjacent
+`target.cpn` cannot block a retry and is preserved because its ownership
+cannot be established safely.
+
+Shortcut/icon callbacks have their own small, checksummed, catalogue-bound
+intent in the caller profile (`settings path + .components`). The group and
+direction are durably saved before any file job. A failed callback or an
+interrupted job leaves that intent until every callback succeeds. Refresh
+and reopening retain the requested checkbox direction; Apply schedules
+pending rows even when presence agrees with SFC. The next component job
+first resumes callbacks whose file/verification work is complete, including
+another group's cleanup. These callbacks need no Setup CD. Incomplete file
+work uses the normal file-job retry. The record uses temporary-file commit,
+atomic rename and file/parent-directory barriers, without baseline privileges.
+Private UI/store and on-disk records change; no public ABI/SDK record changes.
+
 
 Historical round-2 catalogue coverage (soundfont choice superseded below) is manifest-backed: native games, accessories,
 NetSurf, multimedia, developer tools, soundfonts, Windows application support,

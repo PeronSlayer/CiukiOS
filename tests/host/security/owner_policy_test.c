@@ -269,6 +269,7 @@ static void test_matrix(void)
         {"/Documents/Desktop/Quake III Arena Demo",31,3},
         {"/CIUKILDR",31,1},{"/BOOT.CFG",31,1},
         {"/System/SFC.LST",31,1}, /* sec-sysvc: the SFC restore service's baseline */
+        {"/System/SETUP.LST",31,1},{"/System/SFC.CMP",31,1}, /* component trust inputs */
         {"/System/SysBckup",1,1}  /* sec-sysvc2: Registry Checker's backups, the broker's restore input */
     };
     CHECK(v.count==1+sizeof(expected)/sizeof(*expected));
@@ -305,6 +306,8 @@ static void test_matrix(void)
      * (no trie node): everyone reads, only SYSTEM writes or renames them. */
     static const struct { const char *path; unsigned write; } boot_inputs[]={
         {"/System/HWPROF.CFG",1},{"/System/hwprof.cfg",1},{"/System/Settings/performance.cfg",1},
+        {"/System/SFC.PND",1},{"/System/sfc.pnd",1},{"/System/SFC.PNT",1},{"/System/SFC.CPN",1},
+        {"/System/SFC.CPN.txt",3},{"/System/Settings/SFC.CPN",3},
         {"/System/Settings/hwprofiles.cfg",1},{"/System/Settings/accel.cfg",1},{"/System/Settings/ACCEL-RETRY.CFG",1},
         {"/System/Settings/accel-s3savage-5333-8c2e.cfg",1},{"/System/Settings/accel-i810.cfg",1},
         {"/System/Settings/desktop.cfg",3},{"/System/Settings/accel.txt",3},{"/System/Settings/xaccel.cfg",3},

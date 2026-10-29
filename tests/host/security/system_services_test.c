@@ -13,7 +13,14 @@
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/sysvc.h"
 #include "../../../src/kernel/ndis/package.h"
+static int component_test_rewrite(const char *,const char *,size_t,size_t);
+static int component_test_delete(struct vfs_table *,const char *);
+#define sysvc_system_rewrite component_test_rewrite
+#define vfs_delete component_test_delete
 #include "../../../src/kernel/proc/syscalls_sysvc.c"
+#undef vfs_delete
+#undef sysvc_system_rewrite
+#include "../../../src/kernel/fs/component_journal.h"
 #include <stdarg.h>
 /* The services' kernel log lines ([sysvc] ...) on stdout. */
 void klog(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
@@ -91,6 +98,22 @@ static bool kernel_exists(const char *path)
 {
     struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
     int r=vfs_stat(&t,path,&e); vfs_table_destroy(&t); return !r;
+}
+/* Inject only at the public storage seams, with the real FAT/VFS below them.
+ * A torn verification write intentionally leaves a corrupt CMP for replay. */
+static unsigned component_cut;
+static int component_test_rewrite(const char *path,const char *text,size_t length,size_t keep)
+{
+    if (component_cut==1 && !strcmp(path,"/System/SFC.CMP")) return -ENOMEM;
+    if (component_cut==2 && !strcmp(path,"/System/SFC.CMP")) {
+        kernel_file("C:/System/SFC.CMP","torn",4); return -EIO;
+    }
+    return sysvc_system_rewrite(path,text,length,keep);
+}
+static int component_test_delete(struct vfs_table *t,const char *path)
+{
+    if (component_cut==3 && !strcmp(path,"C:/Programs/mines")) return -FS_EIO;
+    return vfs_delete(t,path);
 }
 
 static struct owner_store *owners;
@@ -474,6 +497,7 @@ static void test_sfc_restore(void)
 
 /* ---- Windows Setup SYSTEM job and SFC verification companion ---- */
 extern void component_sfc_check(const char *, const uint8_t *, bool);
+extern void component_pending_sfc_check(const char *,const struct component_pending *,bool);
 static int32_t component_job(struct actor *a, unsigned action, const char *id, const char *path, const char *source)
 {
     struct ciuki_component_job r={.version=CIUKI_COMPONENT_VERSION,.size=sizeof(r),.action=action};
@@ -481,6 +505,7 @@ static int32_t component_job(struct actor *a, unsigned action, const char *id, c
     snprintf(r.source,sizeof(r.source),"%s",source);
     return service(a,CIUKI_RECOVERY_COMPONENT,&r,sizeof(r));
 }
+static int32_t sys_unlink_as(struct actor *,const char *);
 static void test_components(void)
 {
     CHECK(!make_dir("/Programs"));
@@ -492,6 +517,9 @@ static void test_components(void)
     kernel_file("C:/Program Files/cd/mines",original,4);
     CHECK(sys_open_as(&admin,"/System/SETUP.LST",O_RDWR)==-EACCES);
     CHECK(sys_open_as(&admin,"/System/SFC.CMP",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.PND",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.PNT",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.CPN",O_CREAT|O_WRONLY)==-EACCES);
     CHECK(component_job(&alice,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EPERM);
     CHECK(component_job(&guest,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines")==-EPERM);
     CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
@@ -500,6 +528,59 @@ static void test_components(void)
     CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EBUSY);
     CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
     kernel_file("C:/Programs/mines",original,4);
+    /* P1: cuts before deletion, after deletion/allocation failure, and after
+     * a torn CMP write. Re-enter with an unrelated (invalid) requested path:
+     * recovery must finish the old intent before admitting the new job. */
+    const char *regression=getenv("CIUKI_COMPONENT_REGRESSION");
+    kernel_file("C:/Documents/component-move",original,4);
+    if (!regression || strcmp(regression,"staging")) {
+    for (unsigned cut=1;cut<=3;cut++) {
+        kernel_file("C:/Programs/mines",original,4);
+        component_cut=cut;
+        CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==(cut==1 ? -ENOMEM : -EIO));
+        CHECK(kernel_exists("C:/Programs/mines")== (cut==3));
+        struct component_pending pending;
+        CHECK(!kernel_read("C:/System/SFC.PND",&pending,sizeof(pending),&got) && got==sizeof(pending));
+        CHECK(component_pending_valid(&pending) && pending.index==0 && pending.state[32]==1);
+        CHECK(sys_unlink_as(&admin,"/System/SFC.PND")==-EACCES);
+        as(&admin); const char from[]="/Documents/component-move",to[]="/System/SFC.PND";
+        CHECK(!ua_write(admin.p->memory,USER,from,sizeof(from)));
+        CHECK(!ua_write(admin.p->memory,USER2,to,sizeof(to)));
+        CHECK(call(CIUKI_SYS_RENAME,USER,USER2,0,0,0)==-EACCES);
+        component_pending_sfc_check(catalog,&pending,cut==3);
+        component_cut=0;
+        if (cut==2) {
+            pending.checksum[0]^=1; kernel_file("C:/System/SFC.PND",&pending,sizeof(pending));
+            CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-EILSEQ);
+            CHECK(kernel_exists("C:/System/SFC.PND") && !kernel_exists("C:/Programs/mines"));
+            pending.checksum[0]^=1; kernel_file("C:/System/SFC.PND",&pending,sizeof(pending));
+        }
+        if (cut==3) {
+            kernel_file("C:/Programs/mines","edited",6);
+            CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-EBUSY);
+            CHECK(kernel_exists("C:/Programs/mines") && kernel_exists("C:/System/SFC.PND"));
+            kernel_file("C:/Programs/mines",original,4);
+        }
+        CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-ENOENT);
+        CHECK(!kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.PND"));
+        CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && state[32]==1);
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+    }
+    puts("PASS R4 removal recovery: pending intent before delete, ENOMEM and torn SFC.CMP after delete, SFC consistent before replay, next unrelated job completes exact intent");
+    }
+    /* P2: a complete legacy adjacent stage and both complete/partial private
+     * stages survive interrupted jobs. Preserve unknown adjacent user data. */
+    for (unsigned partial=0;partial<2;partial++) {
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines",""));
+        kernel_file("C:/Programs/mines.cpn",partial ? "user-data" : original,partial ? 9 : 4);
+        kernel_file("C:/System/SFC.CPN",original,partial ? 2 : 4);
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+        CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CPN"));
+        char saved[16];
+        CHECK(!kernel_read("C:/Programs/mines.cpn",saved,sizeof(saved),&got) && got==(partial ? 9u : 4u));
+        CHECK(!memcmp(saved,partial ? "user-data" : original,got));
+    }
+    puts("PASS R4 re-add recovery: complete and partial stale staging do not block retries; adjacent user bytes preserved");
     CHECK(!component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines",""));
     CHECK(!kernel_exists("C:/Programs/mines"));
     CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && state[32]==1);

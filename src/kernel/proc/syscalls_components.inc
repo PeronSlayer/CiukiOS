@@ -1,6 +1,6 @@
 /* Windows Setup file jobs and their SYSTEM-owned SFC verification bits.
  * Included after the shared SFC helpers. SPDX-License-Identifier: GPL-2.0-only */
-#define COMPONENT_STATE_BYTES (32u + 16384u / 8u)
+#include "../fs/component_journal.h"
 static uint32_t component_busy;
 static char *component_tab(char *p) { while (*p && *p!='\t') p++; return *p ? p : 0; }
 static bool component_terminated(const char *p,size_t cap)
@@ -11,6 +11,8 @@ struct component_work {
     char line[1024];
     uint32_t bytes, index;
     bool found;
+    struct component_pending pending;
+    struct ciuki_component_job recovery;
 };
 static int component_line(struct component_work *w, const struct ciuki_component_job *r, uint32_t *index)
 {
@@ -104,6 +106,77 @@ static int component_turn(struct sfc_work *io,uint32_t *turn)
 }
 static void component_turn_drop(struct sfc_work *io,uint32_t turn)
 { vfs_lock(io->t.vfs,0); vfs_turn_drop_locked(io->t.vfs,turn); vfs_unlock(io->t.vfs); }
+static int component_unlink(struct component_work *w,const char *path)
+{
+    int e=sysvc_path(w->io.scratch,w->io.drive,path,0,0);
+    if (!e) e=sysvc_error(vfs_delete(&w->io.t,w->io.scratch));
+    return e==-ENOENT ? 0 : e;
+}
+/* Like accounts/checkpoint.c: retain the exact intent until mutation AND
+ * verification publication cross their barriers. The pending snapshot also
+ * repairs a torn SFC.CMP; never overwrite it with a different request. */
+static int component_remove_finish(struct component_work *w)
+{
+    int e=component_hash(w,w->io.target);
+    if (e==-ENOENT) e=0;
+    else if (!e) e=sysvc_error(vfs_delete(&w->io.t,w->io.target));
+    if (!e) e=sysvc_error(vfs_flush_drive(&w->io.t,w->io.drive));
+    if (!e) e=sysvc_system_rewrite("/System/SFC.CMP",(const char *)w->pending.state,
+                                  COMPONENT_STATE_BYTES,COMPONENT_STATE_BYTES);
+    if (!e) e=component_unlink(w,COMPONENT_PENDING);
+    if (!e) e=sysvc_error(vfs_flush_drive(&w->io.t,w->io.drive));
+    return e;
+}
+static int component_recover(struct component_work *w)
+{
+    struct sfc_work *io=&w->io;
+    int e=sysvc_path(io->scratch,io->drive,COMPONENT_PENDING,0,0);
+    int fd=e ? e : vfs_open(&io->t,io->scratch,VFS_READ,VFS_DENY_WRITE,0);
+    if (fd==-FS_ENOENT) return 0;
+    if (fd<0) return sysvc_error(fd);
+    size_t got=0; uint8_t extra; size_t tail=0;
+    e=sysvc_error(vfs_read(&io->t,fd,&w->pending,sizeof(w->pending),&got));
+    if (!e) e=sysvc_error(vfs_read(&io->t,fd,&extra,1,&tail));
+    int closed=sysvc_error(vfs_close(&io->t,fd)); if (!e) e=closed;
+    if (!e && (got!=sizeof(w->pending) || tail || !component_pending_valid(&w->pending))) e=-EILSEQ;
+    if (!e && !sfc_path_valid(w->pending.path,sizeof(w->pending.path))) e=-EILSEQ;
+    if (!e) {
+        memcpy(w->recovery.component,w->pending.component,sizeof(w->recovery.component));
+        memcpy(w->recovery.path,w->pending.path,sizeof(w->recovery.path));
+        w->found=false; e=component_catalogue(w,&w->recovery);
+    }
+    if (!e && (w->index!=w->pending.index || memcmp(w->catalogue_hash,w->pending.state,32))) e=-EILSEQ;
+    if (!e) e=sysvc_path(io->target,io->drive,w->pending.path,0,0);
+    uint32_t turn=0;
+    if (!e) e=component_turn(io,&turn);
+    if (!e) e=component_remove_finish(w);
+    if (turn) component_turn_drop(io,turn);
+    w->found=false;
+    return e;
+}
+static int component_remove(struct component_work *w,const struct ciuki_component_job *r)
+{
+    struct sfc_work *io=&w->io;
+    uint32_t turn=0; int e=component_turn(io,&turn);
+    if (!e) { e=component_hash(w,io->target); if (e==-ENOENT) e=0; }
+    if (!e) {
+        memcpy(w->pending.state,w->state,sizeof(w->state));
+        w->pending.state[32+w->index/8]|=(uint8_t)(1u<<(w->index%8));
+        memcpy(w->pending.magic,"CICMPND1",8); w->pending.index=w->index;
+        memcpy(w->pending.component,r->component,sizeof(r->component));
+        memcpy(w->pending.path,r->path,sizeof(r->path)); component_pending_seal(&w->pending);
+        /* An abandoned prepare file has no published intent. Rewriting it
+         * cannot affect SFC.CMP or a previously published SFC.PND. */
+        e=sysvc_system_rewrite(COMPONENT_PREPARE,(const char *)&w->pending,sizeof(w->pending),0);
+    }
+    if (!e) e=sysvc_path(io->scratch,io->drive,COMPONENT_PREPARE,0,0);
+    if (!e) e=sysvc_path(io->temp,io->drive,COMPONENT_PENDING,0,0);
+    if (!e) e=sysvc_error(vfs_rename(&io->t,io->scratch,io->temp));
+    if (!e) e=sysvc_error(vfs_flush_drive(&io->t,io->drive));
+    if (!e) e=component_remove_finish(w);
+    if (turn) component_turn_drop(io,turn);
+    return e;
+}
 /* A private caller-bound description, never published into the process fd
  * table. Deny-write retains the source while streaming; loader snapshots have
  * a size ceiling and must not be used for soundfonts or complete DOS disks. */
@@ -131,9 +204,12 @@ static int component_add(struct component_work *w, struct process *p, struct sec
     if (e) return e;
     /* Preserve an installed modified file even when ADD is retried. */
     int h=component_hash(w,io->target); if (h && h!=-ENOENT) e=h;
-    size_t n=strlen(io->target);
-    if (!e && n+5>sizeof(io->temp)) e=-ENAMETOOLONG;
-    if (!e) { memcpy(io->temp,io->target,n); memcpy(io->temp+n,".cpn",5); }
+    /* Staging is SYSTEM-owned, not an untrusted adjacent user filename.
+     * component_busy excludes live copies. A prior boot's complete or partial
+     * stage is disposable; a user's old target.cpn is never overwritten. */
+    if (!e) e=component_unlink(w,COMPONENT_STAGE);
+    if (!e) e=sysvc_error(vfs_flush_drive(&io->t,io->drive));
+    if (!e) e=sysvc_path(io->temp,io->drive,COMPONENT_STAGE,0,0);
     int fd=e ? e : vfs_open(&io->t,io->temp,VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
     if (fd<0 && !e) e=sysvc_error(fd);
     if (fd>=0) {
@@ -163,8 +239,7 @@ static int component_add(struct component_work *w, struct process *p, struct sec
         if (!e) { h=component_hash(w,io->target); if (h && h!=-ENOENT) e=h; }
         if (!e) {
             space=((struct px_node *)p->cwd)->space;
-            size_t len=strlen(r->path); memcpy(io->scratch,r->path,len); memcpy(io->scratch+len,".cpn",5);
-            vfs_lock(space->vfs,0); e=px_rename_locked(space,space->root,io->scratch,r->path); vfs_unlock(space->vfs);
+            vfs_lock(space->vfs,0); e=px_rename_locked(space,space->root,COMPONENT_STAGE,r->path); vfs_unlock(space->vfs);
         }
         if (!e) e=sysvc_error(vfs_flush_drive(&io->t,io->drive));
         if (turn) component_turn_drop(io,turn);
@@ -191,25 +266,16 @@ static int component_call(struct process *p, struct security_subject *s, struct 
     if (!w) e=-ENOMEM;
     if (!e) {
         memset(w,0,sizeof(*w)); e=sysvc_table(&w->io.t,0,&w->io.drive); w->io.table=!e;
+        if (!e) e=component_recover(w);
         if (!e) e=component_catalogue(w,r);
         if (!e) e=component_state(w);
         if (!e) e=sysvc_path(w->io.target,w->io.drive,r->path,0,0);
         if (!e && !sysvc_admin(s)) e=-EPERM;
         if (!e && r->action==CIUKI_COMPONENT_ADD) e=component_add(w,p,s,r);
-        else if (!e) {
-            uint32_t turn=0; e=component_turn(&w->io,&turn);
-            if (!e) {
-                e=component_hash(w,w->io.target);
-                if (e==-ENOENT) e=0;
-                else if (!e) e=sysvc_error(vfs_delete(&w->io.t,w->io.target));
-                if (!e) e=sysvc_error(vfs_flush_drive(&w->io.t,w->io.drive));
-            }
-            if (turn) component_turn_drop(&w->io,turn);
-        }
-        if (!e) {
+        else if (!e) e=component_remove(w,r);
+        if (!e && r->action==CIUKI_COMPONENT_ADD) {
             unsigned byte=32+w->index/8,mask=1u<<(w->index%8);
-            if (r->action==CIUKI_COMPONENT_REMOVE) w->state[byte]|=(uint8_t)mask;
-            else w->state[byte]&=(uint8_t)~mask;
+            w->state[byte]&=(uint8_t)~mask;
             e=sysvc_system_rewrite("/System/SFC.CMP",(const char *)w->state,sizeof(w->state),sizeof(w->state));
         }
         if (w->io.table) vfs_table_destroy(&w->io.t);
