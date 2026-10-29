@@ -28,6 +28,7 @@ import iso_fixtures  # noqa: E402
 import loader_model  # noqa: E402
 import resources as res  # noqa: E402
 import run as runner  # noqa: E402
+import win32_inventory  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 from test_normal_boot import frame as desktop_frame  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
@@ -696,6 +697,33 @@ class DiskAndSummaryTests(unittest.TestCase):
             with self.subTest(change=list(change)):
                 self.assertEqual(acceptance.disk_check(self.SPEC, {**delta, **change})['status'], 'fail')
         self.assertEqual(acceptance.disk_check(self.SPEC, {'error': 'no overlay'})['status'], 'fail')
+
+    def test_personal_installer_shortcuts_are_inventoried(self):
+        path = r'C:\WINDOWS\Profiles\u000003e8\Start Menu\Programs\Quake 3 Arena Demo\quake3.lnk'
+        target = r'C:\Q3Ademo\quake3.exe'
+        label = b'quake3'
+        fields = [label, target.encode(), b'', b'', b'']
+        raw = b'CIUKLNK3' + struct.pack('<8I', 1, 0, *map(len, fields), 0) + b''.join(fields)
+        class Volume:
+            def __init__(self, records):
+                self.records = records
+            def walk(self):
+                return self.records
+            def content(self, record):
+                return raw
+        record = {'path': path, 'directory': False, 'size': len(raw), 'stamp': 1, 'first': 2}
+        delta = win32_inventory.delta(Volume({}), Volume({path.upper(): record}))
+        self.assertEqual(delta['menu_links'], [path])
+        self.assertEqual(delta['links'], [{'path': path, 'target': target}])
+        spec = {'files': [{'path': path, 'size': len(raw)}], 'menu_link_target': 'quake3.exe'}
+        self.assertEqual(acceptance.disk_check(spec, delta)['status'], 'pass')
+        for bad in (r'C:\Games\Start Menu\Programs\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\u000003e8\Downloads\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\u000003e8\..\Start Menu\Programs\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\\Start Menu\Programs\quake3.lnk'):
+            self.assertFalse(win32_inventory.is_menu_link(bad), bad)
+            self.assertFalse(win32_inventory.is_link(bad), bad)
+        self.assertTrue(win32_inventory.is_link(r'C:\WINDOWS\Profiles\u000003e8\Documents\Desktop\game.lnk'))
 
     def rows(self):
         def acc(item, checks, items=None, title='t'):

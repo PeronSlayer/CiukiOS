@@ -619,6 +619,31 @@ static void shell_links(void)
     key(0x1c,1); key(0x1c,0); assert(link_started==2);
     cleanup(); puts("PASS shell link discovery, desktop icon, long launch arguments, stale source re-read");
 }
+static int q3_link_read(struct desktop *p,const char *source,struct desk_launch_record *out)
+{
+    assert(p==&d && !strcmp(source,d.v3_links[0].source));
+    *out=d.v3_links[0].launch;return 0;
+}
+static int q3_link_launch(struct desktop *p,const struct desk_launch_record *record)
+{
+    assert(p==&d && !strcmp(record->target,"c:\\Q3Ademo\\quake3.exe"));
+    link_started++;return 92;
+}
+static void q3_personal_menu(void)
+{
+    setup();d.v3_links=calloc(DESK_LINKS,sizeof(*d.v3_links));assert(d.v3_links);
+    strcpy(d.sh.profile.programs,"/Windows/Profiles/u000003e8/Start Menu/Programs");
+    d.v3_link_count=1;
+    d.v3_links[0]=(struct desk_link_entry){.source="/Windows/Profiles/u000003e8/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk",
+        .launch={.label="quake3",.target="c:\\Q3Ademo\\quake3.exe",.directory="c:\\Q3Ademo",.show=1}};
+    d.v3_link_read=q3_link_read;d.v3_launch=q3_link_launch;
+    unsigned before=link_started;
+    const int keys[]={0x1d,1,0x19,0x10,0x1c,0x10,0x1c};
+    key(keys[0],1);key(keys[1],1);key(keys[1],0);key(keys[0],0);
+    for(unsigned k=2;k<sizeof(keys)/sizeof(*keys);k++){key(keys[k],1);key(keys[k],0);}
+    assert(link_started==before+1);
+    cleanup();puts("PASS fx-acc2-q3 personal Start menu Ctrl+Esc P Q Enter Q Enter targets quake3.exe");
+}
 static void resize_and_cursor(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
@@ -874,6 +899,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

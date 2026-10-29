@@ -31,6 +31,10 @@
 #include <time.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <pthread.h>
+static int startup_capture_thread;
+static char startup_worker_programs[128];
+static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
@@ -84,6 +88,7 @@ static DIR *scan_opendir(const char *path)
 {if(refuse_program_scan && !strcmp(path,"/Programs")){errno=ENOENT;return NULL;}return opendir(path);}
 #define opendir scan_opendir
 #define main desktop_main
+#define pthread_create startup_thread_create
 #ifdef DESK_FOOTPRINT_TEST
 static const char *sequence_settings_path;
 static unsigned sequence_main_reads;
@@ -161,6 +166,35 @@ static int footprint_master_save(const char *directory,unsigned left,unsigned ri
 }
 #endif
 #undef main
+#undef pthread_create
+#ifndef DESK_FOOTPRINT_TEST
+/* The new startup regression stops before the scan thread can touch a VFS. */
+const struct fm_vfs *fm_native_vfs(void) { assert(!"unexpected native VFS access");return NULL; }
+#endif
+static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
+                                 void *(*entry)(void *),void *arg)
+{
+    if(startup_capture_thread && entry==links_thread) {
+        struct links_worker *w=arg;
+        snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
+        return EAGAIN;
+    }
+    return pthread_create(thread,attr,entry,arg);
+}
+static void test_initial_personal_programs(void)
+{
+    struct desktop d;desk_init(&d,&fake_ops,640,480);
+    char *previous=getenv("USERPROFILE");previous=previous ? strdup(previous) : NULL;
+    assert(!setenv("USERPROFILE","/Windows/Profiles/u000003e8",1));
+    startup_capture_thread=1;startup_worker_programs[0]=0;
+    shell_discovery_start(&d,0);
+    startup_capture_thread=0;du_file_icons_stop();
+    assert(!strcmp(startup_worker_programs,"/Windows/Profiles/u000003e8/Start Menu/Programs"));
+    assert(!strcmp(startup_worker_programs,d.sh.profile.programs));
+    if(previous){assert(!setenv("USERPROFILE",previous,1));free(previous);}else assert(!unsetenv("USERPROFILE"));
+    fake_reset();
+    puts("PASS fx-acc2-q3 startup: shortcut worker captures personal Programs after profile initialization");
+}
 #undef close
 #undef open
 #undef fcntl
@@ -1620,6 +1654,7 @@ static void test_failed_settings_snapshot(void)
 }
 int main(int argc,char **argv)
 {
+    test_initial_personal_programs();
     test_failed_settings_snapshot();
     if (argc==2 && !strcmp(argv[1],"--g26c-path")) { test_g26c_path_queue();return 0; }
     if (argc==2 && !strcmp(argv[1],"--slow-media-panel")) { test_slow_media_panel(); return 0; }
