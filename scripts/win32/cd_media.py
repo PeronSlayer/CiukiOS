@@ -7,7 +7,7 @@ from scripts.win32 import gdi32
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build_one(out, source, name):
+def build_one(out, source, name, extra_sources=()):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     obj = out / (name + '.obj')
     subprocess.run(['clang', *gdi32.FLAGS, '-I'+str(ROOT/'sdk/win32/include'),
@@ -19,11 +19,17 @@ def build_one(out, source, name):
                       'void *memset(void *d,int c,size_t n){volatile unsigned char *a=d;for(size_t i=0;i<n;i++)a[i]=(unsigned char)c;return d;}\n')
     helper_obj = helper.with_suffix('.obj')
     subprocess.run(['clang', *gdi32.FLAGS, '-c', str(helper), '-o', str(helper_obj)], check=True)
-    symbols = subprocess.check_output(['llvm-nm', '-u', str(obj)], text=True)
+    extra_objects = []
+    for i, extra in enumerate(extra_sources):
+        extra_obj = out / (name + '-extra-' + str(i) + '.obj')
+        subprocess.run(['clang', *gdi32.FLAGS, '-I'+str(ROOT/'sdk/win32/include'),
+                        '-I'+str(ROOT/'src/kernel/include'), '-c', str(ROOT/extra), '-o', str(extra_obj)], check=True)
+        extra_objects.append(extra_obj)
+    symbols = subprocess.check_output(['llvm-nm', '-u', str(obj), *map(str, extra_objects)], text=True)
     groups = {}
-    kernel = {'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA'}
+    kernel = {'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA'}
     for symbol, arity in re.findall(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', symbols, re.M):
-        dll = 'kernel32' if symbol in kernel else 'winmm' if symbol.startswith('mci') else 'user32'
+        dll = 'kernel32' if symbol in kernel else 'winmm' if symbol.startswith('mci') or symbol == 'CiukiMediaActive' else 'user32'
         groups.setdefault(dll, []).append(f'{symbol}@{arity}')
     libs = []
     for dll, names in groups.items():
@@ -35,10 +41,11 @@ def build_one(out, source, name):
     image = out / (name + '.exe')
     subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no', '/timestamp:0',
                     '/incremental:no', '/base:0x00400000', '/subsystem:windows,4.0', '/osversion:4.0',
-                    '/out:'+str(image), str(obj), str(helper_obj), *libs], check=True)
+                    '/out:'+str(image), str(obj), *map(str, extra_objects), str(helper_obj), *libs], check=True)
     return image
 
 
 def build(out):
-    return [build_one(out, 'apps/desktop/cdplayer.c', 'cdplayer'),
+    return [build_one(out, 'apps/mplayer/broker.c', 'mplayer', ['apps/mplayer/session.c']),
+            build_one(out, 'apps/desktop/cdplayer.c', 'cdplayer'),
             build_one(out, 'src/probes/win32_media/cdaudio.c', 'media-cdaudio')]

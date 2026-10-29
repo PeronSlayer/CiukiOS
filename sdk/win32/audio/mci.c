@@ -294,6 +294,10 @@ void mci_service_pass(void) {
 static DWORD W32API worker_main(void *p) {
   (void)p;
   while (!worker_quit) {
+#ifndef W32_HOST_MODEL
+    extern void wa_media_wait(void);
+    wa_media_wait();
+#endif
     mci_service_pass();
     Sleep(5);
   }

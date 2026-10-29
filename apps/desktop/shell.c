@@ -344,6 +344,7 @@ static const struct program_info programs[] = {
     {"lua", "Lua", "weather-clear-night", "programs", NULL},
     {"printers", "Printers", "printer", "programs", NULL},
     {"control", "Control Panel", "preferences-desktop", "programs", NULL},
+    {"mplayer", "Media Player", "video-x-generic", "entertainment", NULL},
     {"music", "Music Player", "audio-x-generic", "programs", NULL},
     {"viewer", "Image Viewer", "image-x-generic", "programs", NULL},
     {"paint", "CiukPaint", "applications-graphics", "programs", NULL},
@@ -637,6 +638,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (at < 0 && !(programs[k].target && d->v3_launch)) continue;
             if (!strcmp(programs[k].category, "hidden")) continue;
+            if (!strcmp(programs[k].category, "entertainment")) { accessories=1; continue; }
             if (!strcmp(programs[k].category, "system-tools")) { system_tools = 1; continue; }
             if (!strcmp(programs[k].category, "accessories")) { accessories = 1; continue; }
             if (!strcmp(programs[k].category, "games")) { games = 1; continue; }
@@ -661,7 +663,15 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         shortcut_programs_menu(d,m,kind);
         break;
+    case SH_MENU_ENTERTAINMENT:
+        for(size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++){
+            int at=program_index(d,programs[k].name);
+            if(at>=0 && !strcmp(programs[k].category,"entertainment"))
+                item(m,programs[k].label,programs[k].icon,SH_ACT_LAUNCH,at,0);
+        }
+        break;
     case SH_MENU_ACCESSORIES:
+        if(program_index(d,"mplayer")>=0)item(m,"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT,0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
             if (strcmp(programs[k].category, "accessories")) continue;
