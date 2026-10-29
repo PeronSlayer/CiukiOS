@@ -8,12 +8,12 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 531,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -33,9 +33,9 @@
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\BIOMEN\\INSTALL.EXE",
-      "source_line": 540,
+      "screen": "Start INSTALL.EXE from D:\\SYSTEM\\MEDIA\\BIOMEN",
+      "instruction": "The DCL installer only reads its source: run it from the read-only D: media",
+      "source_line": 531,
       "actions": [
         {
           "text": "D:"
@@ -74,15 +74,21 @@
     {
       "name": "original-installer-2",
       "group": "original-installer",
-      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
-      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 544,
-      "actions": [],
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Press Enter",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -90,9 +96,9 @@
     {
       "name": "original-installer-3",
       "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or any key).",
-      "instruction": "- Action / Keys: Press `Enter` (or any key).",
-      "source_line": 552,
+      "screen": "Group selection accepted: destination prompt",
+      "instruction": "[F2] or [Enter] to continue",
+      "source_line": 531,
       "actions": [
         {
           "keys": [
@@ -112,63 +118,9 @@
     {
       "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
-      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 553,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter`.",
-      "instruction": "- Action / Keys: Press `Enter`.",
-      "source_line": 559,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-6",
-      "group": "original-installer",
-      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
-      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
-      "source_line": 560,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-7",
-      "group": "original-installer",
-      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\BIOMEN`, press `Enter`.",
-      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\BIOMEN`, press `Enter`.",
-      "source_line": 563,
+      "screen": "Destination C:\\GAME\\BIOMEN entered: DCL extraction runs",
+      "instruction": "Clear the default path, type the install20 target, Enter",
+      "source_line": 531,
       "actions": [
         {
           "keys": [
@@ -231,51 +183,19 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 15,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
       "verified": false
     },
     {
-      "name": "original-installer-8",
+      "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
-      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 564,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Action: Decompresses `bmsw11.shr` into destination directory via internal Apogee SHR routine.",
-      "instruction": "- Action: Decompresses `bmsw11.shr` into destination directory via internal Apogee SHR routine.",
-      "source_line": 565,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-10",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "source_line": 572,
+      "screen": "Extraction done: web-page popup or last screen",
+      "instruction": "Press Enter",
+      "source_line": 531,
       "actions": [
         {
           "keys": [
@@ -285,7 +205,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 6,
         "timeout": 120,
         "changed": true
       },
@@ -293,27 +213,11 @@
       "verified": false
     },
     {
-      "name": "original-installer-11",
+      "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
-      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 573,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-12",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press any key to exit to DOS.",
-      "instruction": "- Action / Keys: Press any key to exit to DOS.",
-      "source_line": 580,
+      "screen": "Last screen dismissed: DOS prompt",
+      "instruction": "Press any key",
+      "source_line": 531,
       "actions": [
         {
           "keys": [
@@ -323,7 +227,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 6,
         "timeout": 120,
         "changed": true
       },
@@ -333,9 +237,9 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start BMENACE1.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\BIOMEN\\BMENACE1.EXE",
-      "source_line": 582,
+      "screen": "Start BMENACE1.EXE from C:\\GAME\\BIOMEN",
+      "instruction": "Run the game from its directory",
+      "source_line": 531,
       "actions": [
         {
           "text": "C:"
@@ -346,7 +250,7 @@
           ]
         },
         {
-          "text": "CD C:\\GAME\\BIOMEN"
+          "text": "CD \\GAME\\BIOMEN"
         },
         {
           "keys": [
@@ -364,7 +268,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 6,
+        "seconds": 8,
         "timeout": 300,
         "changed": true
       },
@@ -374,9 +278,9 @@
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Main Menu: Navigate down to `CONFIGURE`, press `Enter`.",
-      "instruction": "1. Main Menu: Navigate down to `CONFIGURE`, press `Enter`.",
-      "source_line": 585,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 531,
       "actions": [
         {
           "keys": [
@@ -386,7 +290,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 5,
         "timeout": 120,
         "changed": true
       },
@@ -396,15 +300,21 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Configure Menu:",
-      "instruction": "2. Configure Menu:",
-      "source_line": 586,
-      "actions": [],
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -412,15 +322,21 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Select `SOUND`: choose `ADLIB/SOUNDBLASTER` (or `QUIET ADLIB/SOUNDBLASTER`).",
-      "instruction": "- Select `SOUND`: choose `ADLIB/SOUNDBLASTER` (or `QUIET ADLIB/SOUNDBLASTER`).",
-      "source_line": 587,
-      "actions": [],
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -428,15 +344,21 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Select `MUSIC`: choose `ADLIB/SOUNDBLASTER`.",
-      "instruction": "- Select `MUSIC`: choose `ADLIB/SOUNDBLASTER`.",
-      "source_line": 588,
-      "actions": [],
+      "screen": "Exploration: down",
+      "instruction": "Keys: down",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -444,15 +366,153 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Return to Main Menu (automatically persists changes to disk).",
-      "instruction": "3. Return to Main Menu (automatically persists changes to disk).",
-      "source_line": 589,
-      "actions": [],
+      "screen": "Exploration: down",
+      "instruction": "Keys: down",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Exploration: down",
+      "instruction": "Keys: down",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Exploration: q",
+      "instruction": "Keys: q",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "q"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Exploration: y",
+      "instruction": "Keys: y",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -461,9 +521,25 @@
       "name": "installed-return-1",
       "group": "installed-return",
       "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\BIOMEN from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "instruction": "install20 installed-return goal",
       "source_line": 531,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "DIR /W C:\\GAME\\BIOMEN"
         },
@@ -477,6 +553,31 @@
         "kind": "quiet",
         "seconds": 4,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 531,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,

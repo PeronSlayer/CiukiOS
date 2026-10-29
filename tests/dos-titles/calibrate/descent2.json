@@ -8,12 +8,12 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 665,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -28,14 +28,14 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\DESCENT2\\INSTALL.EXE",
-      "source_line": 684,
+      "screen": "Start INSTALL.EXE from D:\\SYSTEM\\MEDIA\\DESCENT2: drive menu (C highlighted)",
+      "instruction": "Run the original installer from its directory (it reads its SOW volumes there)",
+      "source_line": 665,
       "actions": [
         {
           "text": "D:"
@@ -69,30 +69,14 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
       "group": "original-installer",
-      "screen": "Step 1 \u2014 Drive Selection:",
-      "instruction": "- **Step 1 \u2014 Drive Selection:**",
-      "source_line": 686,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Menu: `Select Drive to Install to`. Select `C:`, press `ret`.",
-      "instruction": "- Menu: `Select Drive to Install to`. Select `C:`, press `ret`.",
-      "source_line": 688,
+      "screen": "Drive C selected: Select installation directory (C:\\ fixed, default GAMES\\...)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -107,30 +91,14 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "original-installer-4",
+      "name": "original-installer-3",
       "group": "original-installer",
-      "screen": "Step 2 \u2014 Installation Directory:",
-      "instruction": "- **Step 2 \u2014 Installation Directory:**",
-      "source_line": 690,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Keys: Enter `C:\\GAME\\DESCENT2`, press `ret`.",
-      "instruction": "- Keys: Enter `C:\\GAME\\DESCENT2`, press `ret`.",
-      "source_line": 692,
+      "screen": "Directory GAME\\DESCENT2 typed after the fixed C:\\: \"Create it?\" Yes/No",
+      "instruction": "The field follows a fixed drive prefix: clear the default and type the path without the drive",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -183,7 +151,7 @@
           "pause": 0.05
         },
         {
-          "text": "C:\\GAME\\DESCENT2"
+          "text": "GAME\\DESCENT2"
         },
         {
           "keys": [
@@ -198,30 +166,14 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "original-installer-6",
+      "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Step 3 \u2014 Install Confirmation:",
-      "instruction": "- **Step 3 \u2014 Install Confirmation:**",
-      "source_line": 694,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-7",
-      "group": "original-installer",
-      "screen": "Menu: `Install Descent 2 Demo` (or `Install Descent 2 Demo over existing files`). Highlight `Install Descent 2 Demo`, press `ret`.",
-      "instruction": "- Menu: `Install Descent 2 Demo` (or `Install Descent 2 Demo over existing files`). Highlight `Install Descent 2 Demo`, press `ret`.",
-      "source_line": 695,
+      "screen": "Create it? Yes: \"Install ... to: C:\\GAME\\DESCENT2\" menu",
+      "instruction": "Keys: ret",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -236,62 +188,14 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "original-installer-8",
+      "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Step 4 \u2014 File Extraction:",
-      "instruction": "- **Step 4 \u2014 File Extraction:**",
-      "source_line": 697,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Step 5 \u2014 Linear Executable Binding:",
-      "instruction": "- **Step 5 \u2014 Linear Executable Binding:**",
-      "source_line": 700,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-10",
-      "group": "original-installer",
-      "screen": "Step 6 \u2014 Setup Launch:",
-      "instruction": "- **Step 6 \u2014 Setup Launch:**",
-      "source_line": 703,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-11",
-      "group": "original-installer",
-      "screen": "Keys: Press `ret` (or any key) -> launches `SETUP.EXE`.",
-      "instruction": "- Keys: Press `ret` (or any key) -> launches `SETUP.EXE`.",
-      "source_line": 705,
+      "screen": "Install selected: extraction, 4GWBIND, \"Installation successful. Press any key to enter setup utility.\"",
+      "instruction": "Keys: ret",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -301,8 +205,30 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 12,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Any key: the setup utility starts (main menu)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
@@ -311,15 +237,21 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "`Main Menu`:",
-      "instruction": "1. `Main Menu`:",
-      "source_line": 714,
-      "actions": [],
+      "screen": "Main menu: highlight moves to Change Digital Sound Card",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -327,9 +259,9 @@
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Highlight `Change Digital Sound Card`, press `ret`.",
-      "instruction": "- Highlight `Change Digital Sound Card`, press `ret`.",
-      "source_line": 715,
+      "screen": "Select Sound Card list",
+      "instruction": "Keys: ret",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -349,15 +281,21 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "`Select Sound Card`:",
-      "instruction": "2. `Select Sound Card`:",
-      "source_line": 716,
-      "actions": [],
+      "screen": "List: one down",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -365,13 +303,13 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Highlight `Sound Blaster 16/AWE32`, press `ret`.",
-      "instruction": "- Highlight `Sound Blaster 16/AWE32`, press `ret`.",
-      "source_line": 717,
+      "screen": "List: back up (Esc next)",
+      "instruction": "Keys: up",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
-            "ret"
+            "up"
           ]
         }
       ],
@@ -387,13 +325,13 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Port: `220`. IRQ: `5`. DMA: `1`. Press `ret`.",
-      "instruction": "- Port: `220`. IRQ: `5`. DMA: `1`. Press `ret`.",
-      "source_line": 718,
+      "screen": "Esc back to the main menu",
+      "instruction": "Keys: esc",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
-            "ret"
+            "esc"
           ]
         }
       ],
@@ -409,15 +347,21 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "`Change Music Card`:",
-      "instruction": "3. `Change Music Card`:",
-      "source_line": 720,
-      "actions": [],
+      "screen": "Main menu: Change Music Card",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -425,9 +369,9 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Highlight `Change Music Card`, press `ret`.",
-      "instruction": "- Highlight `Change Music Card`, press `ret`.",
-      "source_line": 721,
+      "screen": "Select Music Card list",
+      "instruction": "Keys: ret",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -447,69 +391,9 @@
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Highlight `General MIDI`, press `ret`.",
-      "instruction": "- Highlight `General MIDI`, press `ret`.",
-      "source_line": 722,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
-      "group": "sound-setup",
-      "screen": "Port: Select `330` (standard MPU-401 port), press `ret`.",
-      "instruction": "- Port: Select `330` (standard MPU-401 port), press `ret`.",
-      "source_line": 723,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-10",
-      "group": "sound-setup",
-      "screen": "`Save Settings`:",
-      "instruction": "4. `Save Settings`:",
-      "source_line": 725,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-11",
-      "group": "sound-setup",
-      "screen": "Select Return / Exit, press `esc`. Prompt: `Save changes?`",
-      "instruction": "- Select Return / Exit, press `esc`. Prompt: `Save changes?`",
-      "source_line": 726,
+      "screen": "Esc back to the main menu",
+      "instruction": "Keys: esc",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
@@ -527,15 +411,59 @@
       "verified": false
     },
     {
-      "name": "sound-setup-12",
+      "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Select `Yes` (press `y` or `ret`).",
-      "instruction": "- Select `Yes` (press `y` or `ret`).",
-      "source_line": 727,
+      "screen": "Esc from the main menu: Save changes?",
+      "instruction": "Keys: esc",
+      "source_line": 665,
       "actions": [
         {
           "keys": [
-            "y"
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Save changes? answered (Enter on the default)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Back at DOS",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
           ]
         }
       ],
@@ -552,9 +480,25 @@
       "name": "installed-return-1",
       "group": "installed-return",
       "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\DESCENT2 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "instruction": "install20 installed-return goal",
       "source_line": 665,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "DIR /W C:\\GAME\\DESCENT2"
         },
@@ -568,6 +512,31 @@
         "kind": "quiet",
         "seconds": 4,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,

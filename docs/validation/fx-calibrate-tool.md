@@ -104,6 +104,20 @@ bounds every settle. An unmatched settle is recorded and the run continues.
 A failed boot, a forbidden line, an unexpected reset or a QEMU exit stays
 fatal (the acceptance bootstrap); a stopped DOS VM ends the steps.
 
+**Orderly close** (lead, 2026-10-29). The desktop C: journal is sealed when the
+DOS Box closes in order (fx-dosc): `dosvm_disk_close` commits it between the
+VM's `[dosvm] lifecycle stage=stop … reason=` and `stage=cleanup … result=
+data_loss=` records (`src/kernel/vm/dosvm.c`). A step file therefore ends with a
+step whose actions are exactly `{"text": "EXIT"}, {"keys": ["ret"]}`. Only that
+final step may stop the VM, and only after its keys were sent. It ignores its
+quiet settle and waits up to its `timeout` for both records: `matched` when the
+stop reason is 0 (`DOSVM_EXIT`, `src/kernel/include/ciuki/dosvm.h`) and the
+cleanup reports `result=0 data_loss=0`; `unmatched` on any other stop reason, a
+failed or lossy cleanup, or the timeout. The run is then complete,
+`run.json` records `vm_closed` (both lines) with `vm_stopped: null`, and
+`promote` accepts it. A stop at any earlier step, or before the EXIT keys were
+sent, still ends the exploration incomplete (`vm_stopped`, steps `not_run`).
+
 ## Lead procedure for one title (from the main checkout)
 
 1. `python3 -B scripts/test/dos_calibrate.py validate`, then edit

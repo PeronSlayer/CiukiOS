@@ -8,12 +8,12 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 609,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -28,17 +28,92 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: D:\\SYSTEM\\MEDIA\\BLAKE\\INSTALL.EXE",
-      "source_line": 618,
+      "screen": "MD C:\\MEDIA",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "source_line": 609,
       "actions": [
         {
-          "text": "D:"
+          "text": "MD C:\\MEDIA"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "MD C:\\MEDIA\\BLAKE",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "source_line": 609,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA\\BLAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "COPY D:\\SYSTEM\\MEDIA\\BLAKE\\*.* C:\\MEDIA\\BLAKE: \"N file(s) copied\"",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "source_line": 609,
+      "actions": [
+        {
+          "text": "COPY D:\\SYSTEM\\MEDIA\\BLAKE\\*.* C:\\MEDIA\\BLAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 30,
+        "timeout": 900,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE from C:\\MEDIA\\BLAKE",
+      "instruction": "Run the original installer from its (writable) source directory",
+      "source_line": 609,
+      "actions": [
+        {
+          "text": "C:"
         },
         {
           "keys": [
@@ -46,7 +121,7 @@
           ]
         },
         {
-          "text": "CD D:\\SYSTEM\\MEDIA\\BLAKE"
+          "text": "CD \\MEDIA\\BLAKE"
         },
         {
           "keys": [
@@ -72,65 +147,11 @@
       "verified": false
     },
     {
-      "name": "original-installer-2",
-      "group": "original-installer",
-      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
-      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 622,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or any key).",
-      "instruction": "- Action / Keys: Press `Enter` (or any key).",
-      "source_line": 631,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-4",
-      "group": "original-installer",
-      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
-      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 632,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
       "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter`.",
-      "instruction": "- Action / Keys: Press `Enter`.",
-      "source_line": 638,
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Press Enter at the welcome/title screen",
+      "source_line": 609,
       "actions": [
         {
           "keys": [
@@ -150,15 +171,21 @@
     {
       "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
-      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
-      "source_line": 639,
-      "actions": [],
+      "screen": "Group selection accepted (F2/Enter): destination prompt",
+      "instruction": "[F2] or [Enter] to continue",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -166,9 +193,9 @@
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\BLAKE`, press `Enter`.",
-      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\BLAKE`, press `Enter`.",
-      "source_line": 642,
+      "screen": "Destination C:\\GAME\\BLAKE entered: extraction runs",
+      "instruction": "Clear the default path, type the install20 target, Enter",
+      "source_line": 609,
       "actions": [
         {
           "keys": [
@@ -231,8 +258,8 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 20,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
@@ -241,41 +268,9 @@
     {
       "name": "original-installer-8",
       "group": "original-installer",
-      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
-      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 643,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Action: Renames `bssw30.shr` to `bssw30.exe`, self-extracts, renames back.",
-      "instruction": "- Action: Renames `bssw30.shr` to `bssw30.exe`, self-extracts, renames back.",
-      "source_line": 644,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-10",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "source_line": 651,
+      "screen": "Extraction done: web-page popup or last screen",
+      "instruction": "Press Enter",
+      "source_line": 609,
       "actions": [
         {
           "keys": [
@@ -285,7 +280,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 6,
         "timeout": 120,
         "changed": true
       },
@@ -293,27 +288,11 @@
       "verified": false
     },
     {
-      "name": "original-installer-11",
+      "name": "original-installer-9",
       "group": "original-installer",
-      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
-      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 652,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-12",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press any key to exit to DOS.",
-      "instruction": "- Action / Keys: Press any key to exit to DOS.",
-      "source_line": 661,
+      "screen": "Last screen dismissed: DOS prompt (RUNATEXIT rename runs)",
+      "instruction": "Press any key",
+      "source_line": 609,
       "actions": [
         {
           "keys": [
@@ -323,7 +302,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 6,
         "timeout": 120,
         "changed": true
       },
@@ -333,9 +312,9 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start BS_AOG.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\BLAKE\\BS_AOG.EXE",
-      "source_line": 663,
+      "screen": "Start BS_AOG.EXE from C:\\GAME\\BLAKE",
+      "instruction": "Run the setup program from the game directory",
+      "source_line": 609,
       "actions": [
         {
           "text": "C:"
@@ -346,7 +325,7 @@
           ]
         },
         {
-          "text": "CD C:\\GAME\\BLAKE"
+          "text": "CD \\GAME\\BLAKE"
         },
         {
           "keys": [
@@ -364,7 +343,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 6,
+        "seconds": 8,
         "timeout": 300,
         "changed": true
       },
@@ -374,15 +353,21 @@
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Audio hardware detection:",
-      "instruction": "1. Audio hardware detection:",
-      "source_line": 666,
-      "actions": [],
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -390,15 +375,21 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "In-Game Sound Menu (`SOUND SETTINGS`, via `Esc` / `F1`):",
-      "instruction": "2. In-Game Sound Menu (`SOUND SETTINGS`, via `Esc` / `F1`):",
-      "source_line": 669,
-      "actions": [],
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -406,15 +397,65 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Return to Main Menu / Game.",
-      "instruction": "3. Return to Main Menu / Game.",
-      "source_line": 673,
-      "actions": [],
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -423,9 +464,25 @@
       "name": "installed-return-1",
       "group": "installed-return",
       "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\BLAKE from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "instruction": "install20 installed-return goal",
       "source_line": 609,
       "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
         {
           "text": "DIR /W C:\\GAME\\BLAKE"
         },
@@ -439,6 +496,31 @@
         "kind": "quiet",
         "seconds": 4,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 609,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,

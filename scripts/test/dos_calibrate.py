@@ -84,6 +84,13 @@ TEXT_RECORD = re.compile(r'^(?:\[user \d+\] )?\[dos-calibrate\] vm=(\d+) gen=(\d
 # Existing kernel records (src/kernel/vm/dosvm_vga.c, dosvm.c).
 VIDEO_RECORD = re.compile(r'^\[dosvm-window\] video vm=(\d+) gen=(\d+) vbe=([0-9a-f]+) width=(\d+) height=(\d+) text=([01])$')
 LIFECYCLE = re.compile(r'^\[dosvm\] lifecycle stage=(stop|cleanup) vm=(\d+) generation=(\d+) ')
+STOP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=stop vm=(\d+) generation=(\d+) reason=(\d+) ')
+CLEANUP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=cleanup vm=(\d+) generation=(\d+) result=(-?\d+) data_loss=(\d+) ')
+DOSVM_EXIT = 0          # enum dosvm_reason (src/kernel/include/ciuki/dosvm.h): the guest left COMMAND.COM
+# The orderly close (lead 2026-10-29): a final step that types EXIT closes the
+# DOS Box; dosvm_disk_close seals the desktop C: journal between the stop and
+# the cleanup record (src/kernel/vm/dosvm.c), so the step waits for both.
+CLOSE_ACTIONS = ({'text': 'EXIT'}, {'keys': ['ret']})
 # CP437 0x01-0x1F and 0x7F are glyphs on a VGA text screen, not controls.
 CP437_LOW = ' ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼'
 
@@ -188,6 +195,16 @@ def validate(value, plan):
     require({s['group'] for s in steps} == set(groups), 'every install20 phase needs a step: ' + ', '.join(groups))
     require(budget <= CASE_TIMEOUT, 'settle timeouts, input and the %d s boot exceed the %d s session' % (BOOT_BUDGET, CASE_TIMEOUT))
     return value
+
+
+def closes(steps, index):
+    """The final step that types EXIT: an orderly DOS Box close, whose VM stop
+    is expected (any other stop ends the exploration as before)."""
+    if index != len(steps) - 1:
+        return False
+    actions = [{**a, 'keys': [a['keys']] if isinstance(a.get('keys'), str) else a['keys']} if 'keys' in a else a
+               for a in steps[index]['actions']]
+    return actions == list(CLOSE_ACTIONS)
 
 
 def steps_identity(value):
@@ -509,6 +526,7 @@ class Session:
         self.screens = []; self.failed = None; self.done = False; self.abandoned = None
         self.phase = 'boot'; self.index = 0; self.ctx = {}; self.rows = []; self.baseline = set()
         self.frames = TextFrames(); self.video = VideoWatch(); self.vm = None; self.vm_stopped = None; self.scanned = 0
+        self.vm_stop = None; self.vm_cleanup = None; self.closed = None   # the orderly close of the final EXIT step
         self.pid = None; self.focus = None
         self.overlay = None; self.staged = None; self.prepared = False
         self.output = local(self.root, OUTPUT + '/' + self.identity)
@@ -564,10 +582,13 @@ class Session:
             self.failed = str(failure)
             return
         self._observe()
-        if self.vm_stopped and self.phase != 'settle':
-            self.done = True
-            return
         step = self.value['steps'][self.index]
+        closing = closes(self.value['steps'], self.index)
+        if self.vm_stopped and self.phase != 'settle':
+            # Only the final EXIT step may stop the VM, once all its keys were sent.
+            if not (closing and self.phase == 'actions' and not self.ctx['queue']):
+                self.done = True
+                return
         if self.phase == 'start':
             self.boot.state.append({'name': step['name'], 'check': 'calibrate', 'status': 'pending', 'required': False})
             self.boot.index = len(self.boot.state) - 1
@@ -583,16 +604,21 @@ class Session:
             ctx['settle'] = Settle(step, now, self.baseline); ctx['next_sample'] = now
             self.phase = 'settle'
         text = self.frames.latest
-        sample = None
-        if now >= ctx['next_sample']:
-            ctx['next_sample'] = now + SAMPLE_PERIOD
-            sample = ('text', text) if text is not None else self._frame(qmp)
-        status = ctx['settle'].poll(now, text, sample)
-        if status is None and self.vm_stopped:
-            status = 'unmatched'
+        if closing:
+            status = self._close_status(now)
+        else:
+            sample = None
+            if now >= ctx['next_sample']:
+                ctx['next_sample'] = now + SAMPLE_PERIOD
+                sample = ('text', text) if text is not None else self._frame(qmp)
+            status = ctx['settle'].poll(now, text, sample)
+            if status is None and self.vm_stopped:
+                status = 'unmatched'
         if status is None:
             return
         self._capture(step, status, now, qmp)
+        if closing:
+            self.rows[-1]['close'] = {'stop': (self.vm_stop or {}).get('line'), 'cleanup': (self.vm_cleanup or {}).get('line')}
         self.baseline = ctx['settle'].final_states(now)
         self.index += 1; self.phase = 'start'
         if self.index == len(self.value['steps']):
@@ -609,7 +635,29 @@ class Session:
             match = LIFECYCLE.match(row['text'])
             if match and (int(match[2]), int(match[3])) == self.vm and self.vm_stopped is None:
                 self.vm_stopped = row['text'][:200]
+            stop = STOP_RECORD.match(row['text'])
+            if stop and (int(stop[1]), int(stop[2])) == self.vm and self.vm_stop is None:
+                self.vm_stop = {'reason': int(stop[3]), 'line': row['text'][:200]}
+            cleanup = CLEANUP_RECORD.match(row['text'])
+            if cleanup and (int(cleanup[1]), int(cleanup[2])) == self.vm and self.vm_cleanup is None:
+                self.vm_cleanup = {'result': int(cleanup[3]), 'data_loss': int(cleanup[4]), 'line': row['text'][:200]}
         self.scanned = len(lines)
+
+    def _close_status(self, now):
+        """The final EXIT step: matched once the VM stopped by its own exit and
+        its cleanup reports no error and no data loss (the journal sealed);
+        unmatched on another stop reason, a failed cleanup, or the timeout."""
+        stop, cleanup = self.vm_stop, self.vm_cleanup
+        if stop is not None and stop['reason'] != DOSVM_EXIT:
+            return 'unmatched'
+        if cleanup is not None:
+            if stop is not None and cleanup['result'] == 0 and cleanup['data_loss'] == 0:
+                self.closed = {'stop': stop['line'], 'cleanup': cleanup['line']}
+                return 'matched'
+            return 'unmatched'
+        if now - self.ctx['settle'].start >= self.value['steps'][self.index]['settle']['timeout']:
+            return 'unmatched'
+        return None
 
     def _frame(self, qmp):
         state = self.boot._pace_hash(qmp, None)
@@ -650,12 +698,14 @@ class Session:
                              'reason': ('DOS VM stopped: ' + self.vm_stopped) if self.vm_stopped else (self.failed or self.abandoned or result['reason'])}
                             for s in self.value['steps'] if s['name'] not in captured]
         clean = bool(result.get('cleanup', {}).get('clean'))
+        # An orderly close of the final EXIT step is the expected end, not a stop.
+        stopped = None if self.closed else self.vm_stopped
         report = {'schema_version': 1, 'kind': 'dos-installer-exploration', 'title': self.identity, 'profile': PROFILE,
                   'run_id': result['run_id'], 'run_directory': str(self.directory), 'image_sha256': result['image']['sha256'],
                   'steps_identity': steps_identity(self.value), 'text_records': self.spec['text_records'],
-                  'vm': list(self.vm) if self.vm else None, 'vm_stopped': self.vm_stopped,
+                  'vm': list(self.vm) if self.vm else None, 'vm_stopped': stopped, 'vm_closed': self.closed,
                   'text_frames': self.frames.frames, 'text_frames_damaged': self.frames.damaged,
-                  'steps': rows, 'complete': len(self.rows) == len(self.value['steps']) and not self.vm_stopped,
+                  'steps': rows, 'complete': len(self.rows) == len(self.value['steps']) and not stopped,
                   'runner': {'outcome': result['outcome'], 'reason': result['reason'], 'clean': clean},
                   'error': self.failed or self.abandoned,
                   'staged': {k: v for k, v in (self.staged or {}).items() if k != 'files'} or None,
@@ -854,6 +904,7 @@ def review(identity, root=ROOT):
                         if report['text_records'] else 'not captured by this image (PNG only)'),
                        ('Runner', '%s: %s' % (report['runner']['outcome'], report['runner']['reason'])),
                        ('Stopped', report.get('error') or report.get('vm_stopped') or 'no'),
+                       ('Closed', (report.get('vm_closed') or {}).get('cleanup') or 'no orderly close (final EXIT step)'),
                        ('Installed tree', ('%d files, %d written by the guest: %s' % (len(report['installed']), len(extraction['guest_written']),
                                                                                         extraction['destination']))
                         if report['installed'] else 'not copied: ' + str(extraction.get('error'))),
@@ -879,6 +930,8 @@ def review(identity, root=ROOT):
             e(keys_text(row['actions'])), e(row['settle']['kind']), row['settle']['seconds'], row['settle']['timeout'],
             ', after a change' if row['settle']['changed'] else '',
             e(', expecting "%s"' % row['expectation']) if row['expectation'] else '', row['elapsed']))
+        if row.get('close'):
+            parts.append('<p class="muted">DOS Box close: %s; %s</p>' % (e(str(row['close']['stop'])), e(str(row['close']['cleanup']))))
         if row.get('focus') and not row['focus']['dos_box']:
             parts.append('<p class="error">The keyboard focus left the DOS Box: %s</p>' % e(row['focus']['record']))
         if row.get('video'):

@@ -279,9 +279,15 @@ class StepFileTests(Base):
                 self.assertEqual([s['group'] for s in value['steps']][0], 'desktop-dosvm')
                 self.assertEqual(value['steps'][-1]['group'], 'installed-return')
                 tracked = cal.load_steps(identity)
-                # A tracked draft equals the generator's output until the lead edits it.
-                if not any(s['verified'] for s in tracked['steps']) and tracked['source_sha256'] == value['source_sha256']:
+                # A tracked draft equals the generator's output until the lead edits it:
+                # a calibration marks steps verified or restructures them (copy to C:,
+                # one command per step, the orderly EXIT close).
+                edited = (any(s['verified'] for s in tracked['steps'])
+                          or [s['name'] for s in tracked['steps']] != [s['name'] for s in value['steps']])
+                if not edited and tracked['source_sha256'] == value['source_sha256']:
                     self.assertEqual(tracked, value)
+                # Every tracked step file ends with the orderly close (the journal seal).
+                self.assertTrue(cal.closes(tracked['steps'], len(tracked['steps']) - 1), identity)
 
     def test_every_step_cites_its_playbook_line(self):
         for identity, value in cal.generate().items():
@@ -529,6 +535,71 @@ class SessionTests(Base):
         self.assertIn('not_run', [r['result'] for r in report['steps']])
         self.assertEqual(result['outcome'], 'not_run')
         self.assertTrue(report['extraction']['error'].startswith('not attempted'))
+
+    STOP = '[dosvm] lifecycle stage=stop vm=1 generation=7 reason=%d vector=0 eip=00000000'
+    CLEANUP = '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=%d data_loss=%d retained=0'
+    RESULT = {'run_id': 'abcd1234', 'outcome': 'pass', 'reason': 'ok', 'cleanup': {'clean': True}, 'image': {'sha256': 'a' * 64}}
+
+    def closing_steps(self):
+        value = short_steps()
+        value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        return value
+
+    def test_an_orderly_exit_close_completes_the_exploration(self):
+        value = self.closing_steps()
+        # bootstrap Run (ret#1), three steps (ret#2..4), then EXIT's Enter (ret#5)
+        close = [self.STOP % 0, '[user 7] [desktop] window closed pid=12', self.CLEANUP % (0, 0)]
+        session, qmp = self.session(value, on_key={'ret#5': close})
+        self.run_session(session, qmp)
+        self.assertTrue(session.done, session.failed or session.pending())
+        self.assertIsNone(session.failed)
+        self.assertEqual([r['result'] for r in session.rows], ['quiet', 'quiet', 'quiet', 'matched'])
+        self.assertEqual(session.rows[-1]['close'], {'stop': close[0], 'cleanup': close[2]})
+        self.assertTrue((session.output / (session.rows[-1]['base'] + '.png')).is_file())
+        report = session.finish(dict(self.RESULT))
+        self.assertTrue(report['complete'])
+        self.assertIsNone(report['vm_stopped'])
+        self.assertEqual(report['vm_closed'], {'stop': close[0], 'cleanup': close[2]})
+        self.assertNotIn('not_run', [r['result'] for r in report['steps']])
+
+    def test_a_stop_before_the_final_exit_step_still_fails(self):
+        value = self.closing_steps()
+        stop = [self.STOP % 0, self.CLEANUP % (0, 0)]   # an orderly exit, but at step 2 (ret#3)
+        session, qmp = self.session(value, on_key={'ret#3': stop})
+        self.run_session(session, qmp)
+        self.assertTrue(session.done)
+        self.assertLess(len(session.rows), len(value['steps']))
+        report = session.finish(dict(self.RESULT))
+        self.assertFalse(report['complete'])
+        self.assertIn('stage=stop vm=1', report['vm_stopped'])
+        self.assertIsNone(report['vm_closed'])
+        self.assertIn('not_run', [r['result'] for r in report['steps']])
+
+    def test_an_exit_close_without_a_clean_seal_is_unmatched_and_incomplete(self):
+        cases = {'data loss': [self.STOP % 0, self.CLEANUP % (0, 1)],
+                 'cleanup error': [self.STOP % 0, self.CLEANUP % (-5, 0)],
+                 'fault stop': [self.STOP % 2, self.CLEANUP % (0, 0)],
+                 'no cleanup record': [self.STOP % 0]}
+        for label, lines in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(self.catalog / cal.OUTPUT, ignore_errors=True)
+                session, qmp = self.session(self.closing_steps(), on_key={'ret#5': lines})
+                self.run_session(session, qmp)
+                self.assertTrue(session.done)
+                self.assertEqual(session.rows[-1]['result'], 'unmatched')
+                report = session.finish(dict(self.RESULT))
+                self.assertFalse(report['complete'])
+                self.assertIsNone(report['vm_closed'])
+                self.assertIn('stage=stop vm=1', report['vm_stopped'])
+
+    def test_exit_is_a_close_only_as_the_final_step(self):
+        value = self.closing_steps()
+        self.assertTrue(cal.closes(value['steps'], 3))
+        self.assertFalse(cal.closes(value['steps'], 2))
+        value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': 'ret'}]
+        self.assertTrue(cal.closes(value['steps'], 3))
+        value['steps'][-1]['actions'] = [{'text': 'DIR'}, {'keys': ['ret']}]
+        self.assertFalse(cal.closes(value['steps'], 3))
 
     def test_an_unexpected_reset_stays_fatal(self):
         value = short_steps(settle={'kind': 'quiet', 'seconds': 1, 'timeout': 30, 'changed': True})
@@ -803,6 +874,28 @@ class RunnerExplorationTests(Base):
         with self.assertRaisesRegex(ValueError, 'never overwritten'):
             cal.promote('doom', 'Lead', self.root)
         self.assertEqual(path.read_bytes(), once)
+
+    def test_an_orderly_exit_close_is_complete_and_promotable(self):
+        self.value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        write_steps(self.root, self.value)
+        close = ['[dosvm] lifecycle stage=stop vm=1 generation=7 reason=0 vector=0 eip=00000000',
+                 '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        self.scenario['on_key']['ret#5'] = close     # Run (ret#1), three steps, then EXIT's Enter
+        result, _ = self.explore({'/GAME/DOOM/DOOM.EXE': b'MZ installed'})
+        report = result['dos_calibration']
+        self.assertEqual(result['outcome'], 'not_run', (result['reason'], report))
+        self.assertIn('4/4 steps captured, 0 unmatched; installed tree copied', result['reason'])
+        self.assertTrue(report['complete']); self.assertIsNone(report['vm_stopped'])
+        self.assertEqual(report['vm_closed'], {'stop': close[0], 'cleanup': close[1]})
+        self.assertEqual(report['steps'][-1]['result'], 'matched')
+        self.assertIn('DOS Box close', cal.review('doom', self.root).read_text())
+        for step in self.value['steps']:
+            step['verified'] = True
+        write_steps(self.root, self.value)
+        with patch.object(cal, 'utc_now', return_value='2026-10-29T23:30:00Z'):
+            cal.promote('doom', 'Lead', self.root)
+        last = games.installation_plans(self.root)['doom']['steps'][-1]['calibration']['steps'][-1]
+        self.assertEqual((last['actions'], last['result']), (self.value['steps'][-1]['actions'], 'matched'))
 
     def test_a_session_whose_writes_never_reach_the_overlay_keeps_it_for_diagnosis(self):
         result, directory = self.explore({})
