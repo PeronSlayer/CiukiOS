@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "transport.h"
 #include "../private/registry_protocol.h"
+#include "../win32/include/w32/server.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,6 +133,22 @@ int reg_remote_commit(struct reg_remote *r,struct rt *tree,uint64_t generation)
 int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *output,size_t cap,size_t *used)
 {
     if(!input||!output||!used||n>72000)return reg_fail(EINVAL);*used=0;
+    /* fx-acc-accounts: logon enumerates even an empty Run/StartUp batch.
+     * Do not turn a fixed-size reply into four separately authenticated
+     * registry round trips. Variable replies and large requests still use
+     * the streaming protocol below. Never replay a failed direct mutation. */
+    if(n>=sizeof(struct w32r_request)+2&&n<=RB_BODY_MAX&&cap>=sizeof(struct w32r_reply)){
+        struct w32r_request request;memcpy(&request,input,sizeof(request));
+        switch(request.op){
+        case W32R_OPEN:case W32R_CREATE:case W32R_CLOSE:case W32R_SET:
+        case W32R_DELETE_KEY:case W32R_DELETE_VALUE:case W32R_INFO:case W32R_FLUSH:
+            if(reg_registry_rpc(r,RB_WIN32,input,n,output,sizeof(struct w32r_reply),used)){
+                int error=errno;reg_remote_close(r);return reg_fail(error);
+            }
+            return 0;
+        default:break;
+        }
+    }
     uint8_t *body=malloc(RB_BODY_MAX);if(!body)return -1;uint8_t reply[32];size_t bytes=0;int error=0;
     memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
     if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
