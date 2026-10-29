@@ -398,8 +398,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   for (UINT i = 0; i < 18; i++)
     desk_put32(b + i * 4, words[i]);
 }
-static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1};
-static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1};
+static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
+static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {

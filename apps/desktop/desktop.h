@@ -512,7 +512,7 @@ struct desktop {
     struct desk_box band_shown;  /* fx-15b: the rubber band as last composed (zero: none) */
     struct { int x, y; uint64_t until; } pointer_trail[7];
     unsigned pointer_trail_count;
-    unsigned layout_alt, layout_shift, layout_chord, text_dead;
+    unsigned layout_alt, layout_shift, layout_ctrl, layout_right_alt, layout_chord, text_dead;
     unsigned text_scan, text_caps, text_routed;
     uint32_t input_saved[DESK_INPUT_VALUES], input_volatile_mask;
     unsigned input_change_key,input_change_flags;

@@ -128,6 +128,23 @@ struct u32_thread *u32_thread_for(DWORD id) {
   return 0;
 }
 struct u32_thread *u32_thread(void) { return u32_thread_for(u32_tid()); }
+struct u32_thread *u32_existing_thread(DWORD id) {
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id==id) return &threads[i];
+  return 0;
+}
+void u32_keyboard_reset(void) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;
+  }
+}
+void u32_keyboard_prune(UINT mask) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    struct u32_thread *t=&threads[i];
+    if (t->keyboard_layout && !(mask&(1u<<(t->keyboard_layout-1)))) {
+      t->keyboard_layout=0;t->dead_accent=0;t->dead_layout=0;
+    }
+  }
+}
 struct u32_window *u32_window(HWND h) {
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (h && u32_windows[i].handle == h)
@@ -412,7 +429,8 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   return error ? u32_fail(error) : 1;
 }
 /* G12: the desktop owns session settings (keyboard repeat, double-click, wheel) and requested durable writes;
- * G23: the appearance record and the layout still come from the plain configuration file. */
+ * G23: the appearance record still comes from the plain configuration file;
+ * input settings come from the desktop session, including the active user profile. */
 void u32_settings(void) {
   static BOOL read_once, reading;
   if (u32_input_depth || reading)
@@ -451,13 +469,8 @@ void u32_settings(void) {
         end++;
       char finish = *end;
       *end = 0;
-      if (w32_strlen(line) >= 11 && !compare_prefix(line, "keyboard=it", 11))
-        u32_layout = 1;
-      else if (w32_strlen(line) >= 11 &&
-               !compare_prefix(line, "keyboard=us", 11))
-        u32_layout = 0;
-      else if (w32_strlen(line) >= 16 &&
-               !compare_prefix(line, "double_click_ms=", 16)) {
+      if (w32_strlen(line) >= 16 &&
+          !compare_prefix(line, "double_click_ms=", 16)) {
         UINT n = 0;
         for (char *v = line + 16; *v >= '0' && *v <= '9' && n <= 5000; v++)
           n = n * 10 + (*v - '0');

@@ -264,12 +264,56 @@ _Static_assert(CP_INTERNET==19,"G26 appended Internet page");
 _Static_assert(CP_ADDHW==20 && CP_ACCESS==21 && CP_TASKBAR==22 && CP_PAGES==23,
                "G30 Add New Hardware, G25 Accessibility and G20 Taskbar pages appended after Internet");
 
-_Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84 && DESK_INPUT_VALUES==11,"G12 input protocol");
+_Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84 && DESK_INPUT_VALUES==14,"G12 input protocol");
 _Static_assert(DESK_INPUT_LAYOUT==1 && DESK_INPUT_DELAY==2 && DESK_INPUT_SPEED==3 &&
     DESK_INPUT_BLINK==4 && DESK_INPUT_SWAP==5 && DESK_INPUT_TRAILS==6 &&
     DESK_INPUT_WHEEL==7 && DESK_INPUT_SCHEME==8 && DESK_INPUT_MOUSE_SPEED==9 &&
     DESK_INPUT_DOUBLE_CLICK==10 && DESK_INPUT_TOGGLE==11,"G12 setting keys");
-_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==44,"G12 snapshot payload");
+_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==56,"G12 snapshot payload");
+_Static_assert(DESK_INPUT_INSTALLED==12 && DESK_INPUT_DEFAULT_LAYOUT==13 && DESK_INPUT_INDICATOR==14,"fx-layouts setting keys");
+#include "../../apps/desktop/settings.h"
+_Static_assert(CFG_KEYS_US==0,"fx-layouts US ID");
+_Static_assert(CFG_KEYS_IT==1,"fx-layouts IT ID");
+_Static_assert(CFG_KEYS_GB==2,"fx-layouts GB ID");
+_Static_assert(CFG_KEYS_DE==3,"fx-layouts DE ID");
+_Static_assert(CFG_KEYS_FR==4,"fx-layouts FR ID");
+_Static_assert(CFG_KEYS_ES==5,"fx-layouts ES ID");
+_Static_assert(CFG_KEYS_PT==6,"fx-layouts PT ID");
+_Static_assert(CFG_KEYS_CH_DE==7,"fx-layouts CH_DE ID");
+_Static_assert(CFG_KEYS_CH_FR==8,"fx-layouts CH_FR ID");
+_Static_assert(CFG_KEYS_BE==9,"fx-layouts BE ID");
+_Static_assert(CFG_KEYS_NL==10,"fx-layouts NL ID");
+_Static_assert(CFG_KEYS_SE==11,"fx-layouts SE ID");
+_Static_assert(CFG_KEYS_NO==12,"fx-layouts NO ID");
+_Static_assert(CFG_KEYS_DK==13,"fx-layouts DK ID");
+_Static_assert(CFG_KEYS_FI==14,"fx-layouts FI ID");
+_Static_assert(CFG_KEYS_CA_FR==15,"fx-layouts CA_FR ID");
+_Static_assert(CFG_KEYS_LATAM==16,"fx-layouts LATAM ID");
+_Static_assert(CFG_KEYS_BR==17,"fx-layouts BR ID");
+_Static_assert(CFG_KEYS_US_INTL==18,"fx-layouts US_INTL ID");
+#include "../../apps/libdeskui/keymap.h"
+_Static_assert(DU_LAYOUT_US==0,"fx-layouts native US ID");
+_Static_assert(DU_LAYOUT_IT==1,"fx-layouts native IT ID");
+_Static_assert(DU_LAYOUT_GB==2,"fx-layouts native GB ID");
+_Static_assert(DU_LAYOUT_DE==3,"fx-layouts native DE ID");
+_Static_assert(DU_LAYOUT_FR==4,"fx-layouts native FR ID");
+_Static_assert(DU_LAYOUT_ES==5,"fx-layouts native ES ID");
+_Static_assert(DU_LAYOUT_PT==6,"fx-layouts native PT ID");
+_Static_assert(DU_LAYOUT_CH_DE==7,"fx-layouts native CH_DE ID");
+_Static_assert(DU_LAYOUT_CH_FR==8,"fx-layouts native CH_FR ID");
+_Static_assert(DU_LAYOUT_BE==9,"fx-layouts native BE ID");
+_Static_assert(DU_LAYOUT_NL==10,"fx-layouts native NL ID");
+_Static_assert(DU_LAYOUT_SE==11,"fx-layouts native SE ID");
+_Static_assert(DU_LAYOUT_NO==12,"fx-layouts native NO ID");
+_Static_assert(DU_LAYOUT_DK==13,"fx-layouts native DK ID");
+_Static_assert(DU_LAYOUT_FI==14,"fx-layouts native FI ID");
+_Static_assert(DU_LAYOUT_CA_FR==15,"fx-layouts native CA_FR ID");
+_Static_assert(DU_LAYOUT_LATAM==16,"fx-layouts native LATAM ID");
+_Static_assert(DU_LAYOUT_BR==17,"fx-layouts native BR ID");
+_Static_assert(DU_LAYOUT_US_INTL==18,"fx-layouts native US_INTL ID");
+_Static_assert(DU_LAYOUT_COUNT==19,"fx-layouts native count");
+_Static_assert(CFG_KEYS_COUNT==19 && CFG_KEYS_US==0 && CFG_KEYS_IT==1,"fx-layouts append-only layout IDs");
+_Static_assert(CFG_SWITCH_NONE==0 && CFG_SWITCH_ALT_SHIFT==1 && CFG_SWITCH_CTRL_SHIFT==2,"fx-layouts switch choices");
 struct expectation { const char *key; uint32_t native, expected; };
 _Static_assert(CIUKI_COM_UNKNOWN==0 && CIUKI_COM_8250==1 && CIUKI_COM_16450==2 &&
     CIUKI_COM_16550==3 && CIUKI_COM_16550A==4 && CIUKI_COM_16650==5 && CIUKI_COM_16750==6,"COM chip codes");

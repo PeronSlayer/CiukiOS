@@ -3,23 +3,24 @@
 #ifndef CIUKI_INPUT_TEXT_H
 #define CIUKI_INPUT_TEXT_H
 #include "keymap.h"
+#include "layout_tables.h"
 /* Index = scan code 0x00..0x39; 0 = no character. */
-static const unsigned short us_plain[0x3a] = {
+static const unsigned short ciuki_us_plain[0x3a] = {
     0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0, 'a', 's',
     'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
     'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' '};
-static const unsigned short us_shift[0x3a] = {
+static const unsigned short ciuki_us_shift[0x3a] = {
     0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0,
     'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0, 'A', 'S',
     'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
     'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' '};
-static const unsigned short it_plain[0x3a] = {
+static const unsigned short ciuki_it_plain[0x3a] = {
     0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 0x00ec, 0, 0,
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 0x00e8, '+', 0, 0, 'a', 's',
     'd', 'f', 'g', 'h', 'j', 'k', 'l', 0x00f2, 0x00e0, '\\', 0, 0x00f9, 'z', 'x', 'c', 'v',
     'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' '};
-static const unsigned short it_shift[0x3a] = {
+static const unsigned short ciuki_it_shift[0x3a] = {
     0, 0, '!', '"', 0x00a3, '$', '%', '&', '/', '(', ')', '=', '?', '^', 0, 0,
     'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 0x00e9, '*', 0, 0, 'A', 'S',
     'D', 'F', 'G', 'H', 'J', 'K', 'L', 0x00e7, 0x00b0, '|', 0, 0x00a7, 'Z', 'X', 'C', 'V',
@@ -27,6 +28,8 @@ static const unsigned short it_shift[0x3a] = {
 
 static inline unsigned ciuki_input_char(int layout, unsigned code, unsigned mods)
 {
+    if ((unsigned)layout>=CIUKI_LAYOUT_COUNT) return 0;
+    if (layout>=2) return code<0x74 ? ciuki_layout_keys[layout-2][mods&7][code]&0x7fff : 0;
     int shift = (mods & CIUKI_KEYMAP_SHIFT) != 0;
     if (code == 0x56)   /* the ISO key between left Shift and Z */
         return layout == 1 ? (shift ? '>' : '<') : (shift ? '|' : '\\');
@@ -43,7 +46,7 @@ static inline unsigned ciuki_input_char(int layout, unsigned code, unsigned mods
         }
     }
     if (mods & CIUKI_KEYMAP_ALTGR) return 0;
-    unsigned ch = layout == 1 ? (shift ? it_shift[code] : it_plain[code]) : (shift ? us_shift[code] : us_plain[code]);
+    unsigned ch = layout == 1 ? (shift ? ciuki_it_shift[code] : ciuki_it_plain[code]) : (shift ? ciuki_us_shift[code] : ciuki_us_plain[code]);
     if (mods & CIUKI_KEYMAP_CAPS) {
         if (ch >= 'a' && ch <= 'z') ch -= 32;
         else if (ch >= 'A' && ch <= 'Z') ch += 32;
@@ -51,23 +54,39 @@ static inline unsigned ciuki_input_char(int layout, unsigned code, unsigned mods
     return ch;
 }
 
-/* Returns 0 for a pending dead key, 1 for a character, 2 for fallback.
- * Only the caller's context is modified. Existing Italian vowels stay direct. */
-static inline unsigned ciuki_input_compose(unsigned *pending, unsigned ch, int dead, unsigned out[2])
+static inline int ciuki_input_dead(int layout, unsigned code, unsigned mods)
+{
+    if (layout==1) return code==0x0d && (mods&CIUKI_KEYMAP_SHIFT) && !(mods&CIUKI_KEYMAP_ALTGR);
+    return layout>=2 && layout<CIUKI_LAYOUT_COUNT && code<0x74 &&
+        (ciuki_layout_keys[layout-2][mods&7][code]&CIUKI_LAYOUT_DEAD)!=0;
+}
+
+/* A pending accent is local to the caller and the current layout. */
+static inline unsigned ciuki_input_compose_layout(int layout, unsigned *pending,
+    unsigned ch, int dead, unsigned out[2])
 {
     unsigned accent=*pending;
-    if(!ch)return 0;
+    if (!ch) return 0;
     *pending=0;
-    if(accent) {
-        if(ch==' ' || ch==accent) {out[0]=accent;return 1;}
-        static const unsigned plain[]={'a','e','i','o','u','A','E','I','O','U'};
-        static const unsigned circumflex[]={0xe2,0xea,0xee,0xf4,0xfb,0xc2,0xca,0xce,0xd4,0xdb};
-        for(unsigned k=0;k<10;k++)if(ch==plain[k]) {out[0]=circumflex[k];return 1;}
-        out[0]=accent;out[1]=ch;return 2;
+    if (accent) {
+        if (ch==' ' || ch==accent) {out[0]=accent;return 1;}
+        if (layout==1) {
+            static const unsigned base[]={'a','e','i','o','u','A','E','I','O','U'};
+            static const unsigned result[]={0xe2,0xea,0xee,0xf4,0xfb,0xc2,0xca,0xce,0xd4,0xdb};
+            for (unsigned k=0;k<10;k++) if (ch==base[k]) {out[0]=result[k];return 1;}
+        }
+        for (unsigned k=0;k<sizeof(ciuki_layout_compositions)/sizeof(ciuki_layout_compositions[0]);k++) {
+            const struct ciuki_layout_composition *c=&ciuki_layout_compositions[k];
+            if (c->layout==(unsigned)layout && c->accent==accent && c->base==ch) {out[0]=c->result;return 1;}
+        }
+        out[0]=accent;
+        if (dead) {*pending=ch;return 1;}
+        out[1]=ch;return 2;
     }
-    if(dead) {*pending=ch;return 0;}
+    if (dead) {*pending=ch;return 0;}
     out[0]=ch;return 1;
 }
+
 static inline unsigned ciuki_input_utf8(unsigned cp, char out[5])
 {
     if(cp<128){out[0]=(char)cp;out[1]=0;return 1;}

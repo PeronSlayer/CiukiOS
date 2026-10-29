@@ -313,6 +313,8 @@ UINT W32API MapVirtualKeyExA(UINT, UINT, uintptr_t);
 UINT W32API MapVirtualKeyExW(UINT, UINT, uintptr_t);
 int16_t W32API VkKeyScanExA(char, uintptr_t);
 int W32API ToAsciiEx(UINT, UINT, const uint8_t *, uint16_t *, UINT, uintptr_t);
+int W32API ToUnicodeEx(UINT, UINT, const uint8_t *, WCHAR *, int, UINT, uintptr_t);
+int W32API ToUnicode(UINT, UINT, const uint8_t *, WCHAR *, int, UINT);
 DWORD W32API OemKeyScan(uint16_t);
 int W32API GetKeyNameTextA(LONG, char *, int);
 int W32API GetKeyNameTextW(LONG, WCHAR *, int);

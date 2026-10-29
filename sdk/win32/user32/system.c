@@ -1,3 +1,4 @@
+#include "../../../apps/desktop/keymap.h"
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "../../../apps/desktop/sounds.h"
@@ -248,19 +249,27 @@ static struct {
 } spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
-static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1};
+static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
 void u32_input_snapshot(const uint32_t *values)
 {
-  BOOL layout_changed=u32_layout!=values[0];
+  UINT old_layouts[U32_WINDOWS];
+  for(UINT i=0;i<U32_WINDOWS;i++)
+    old_layouts[i]=u32_thread_layout(u32_existing_thread(u32_windows[i].tid));
+  UINT mask=values[DESK_INPUT_INSTALLED-1] ? values[DESK_INPUT_INSTALLED-1] : 3;
+  BOOL layout_changed=input_values[0]!=values[0] || !(mask&(1u<<u32_layout));
   if(layout_changed) {
-    struct u32_thread *t=u32_thread();if(t)t->dead_accent=0;
-  }
+    u32_keyboard_reset();
+  } else u32_keyboard_prune(mask);
   BOOL caret_changed=input_values[3]!=values[3];
   for(UINT k=0;k<DESK_INPUT_VALUES;k++)input_values[k]=values[k];
   if(caret_changed)u32_caret_preferences();
-  u32_layout=values[0];spi.swap=values[4];spi.mouse_speed=values[8];
-  if(layout_changed)for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-    SendNotifyMessageA(u32_windows[i].handle,0x51,0,u32_layout ? 0x04100410u : 0x04090409u);
+  if(layout_changed)u32_layout=values[0];
+  spi.swap=values[4];spi.mouse_speed=values[8];
+  for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent) {
+    UINT layout=u32_thread_layout(u32_existing_thread(u32_windows[i].tid));
+    if(old_layouts[i]!=layout)
+      SendNotifyMessageA(u32_windows[i].handle,0x51,0,ciuki_keymap_info(layout)->hkl);
+  }
 }
 UINT u32_input_value(UINT key) {return key && key<=DESK_INPUT_VALUES ? input_values[key-1] : 0;}
 BOOL u32_input_setting(UINT key, UINT value, UINT flags)

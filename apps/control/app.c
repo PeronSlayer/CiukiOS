@@ -27,6 +27,7 @@ enum {
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST };
+enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
 static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu"};
 static int wallpaper_path(const char *path)
@@ -145,6 +146,8 @@ static void changed(struct cp_app *a)
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
         now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme; }
     else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
+        now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
+        now.language_indicator=a->cfg.language_indicator;
         now.repeat_delay=a->cfg.repeat_delay; now.repeat_speed=a->cfg.repeat_speed;
         now.cursor_blink_ms=a->cfg.cursor_blink_ms; now.layout_switch=a->cfg.layout_switch; }
     else if (a->page==CP_DISPLAY) {
@@ -526,11 +529,28 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_SWAP))) w->value=a->cfg.mouse_swap;
         if ((w=du_get(u,C_TRAILS))) w->value=a->cfg.mouse_trails;
         if ((w=du_get(u,C_WHEEL))) w->value=a->cfg.wheel_lines;
-        if ((w=du_get(u,C_LAYOUT_SWITCH))) w->value=a->cfg.layout_switch;
+        if ((w=du_get(u,C_LAYOUT_SWITCH))) du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
+        if ((w=du_get(u,C_KEY_INDICATOR))) w->value=a->cfg.language_indicator;
         text(a,C_POINTER,a->cfg.pointer_scheme==1 ? "Pointers: Ciuki Large" : a->cfg.pointer_scheme==2 ? "Pointers: Ciuki Inverted" : "Pointers: Ciuki");
     }
-    for (int k = 0; k < CFG_KEYS_COUNT; k++) a->key_items[k].selected = k == a->cfg.keyboard;
-    if ((w = du_get(u, C_KEY))) w->active = (unsigned)a->cfg.keyboard;
+    if (a->page==CP_KEYBOARD) {
+        if (a->key_selected<0 || a->key_selected>=CFG_KEYS_COUNT ||
+            !(a->cfg.keyboard_mask&(1u<<a->key_selected))) a->key_selected=a->cfg.keyboard;
+        a->key_count=0;
+        for (int k=0;k<CFG_KEYS_COUNT;k++) if (a->cfg.keyboard_mask&(1u<<k)) {
+            int row=a->key_count++;a->key_ids[row]=k;
+            snprintf(a->key_labels[row],sizeof(a->key_labels[row]),"%s%s",cfg_keyboard_labels[k],
+                k==a->cfg.keyboard_default ? " (Default)" : "");
+            a->key_items[row].text[0]=a->key_labels[row];a->key_items[row].selected=k==a->key_selected;
+        }
+        if ((w=du_get(u,C_KEY))) {
+            w->count=(unsigned)a->key_count;
+            for (int row=0;row<a->key_count;row++) if (a->key_ids[row]==a->key_selected) w->active=(unsigned)row;
+            du_list_ensure(w,w->active);du_invalidate(u,w->box);
+        }
+        if ((w=du_get(u,C_KEY_CHOICE))) du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
+        if ((w=du_get(u,C_KEY_REMOVE))) w->disabled=a->key_count==1;
+    }
     if ((w = du_get(u, C_VOL))) { w->value = a->volume; w->disabled = !a->mixer_ok; }
     snprintf(s, sizeof(s), "%d%%", a->volume); text(a, C_VOL_V, s);
     toggle_label(a, C_MUTE, "Mute", a->muted);
@@ -1279,7 +1299,23 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
     case C_TRAILS: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_trails=e->index;save=1;} break;
     case C_WHEEL: if(e->type==DU_EV_CHANGE) {a->cfg.wheel_lines=e->index;save=1;} break;
-    case C_LAYOUT_SWITCH: if(e->type==DU_EV_CHANGE) {a->cfg.layout_switch=e->index!=0;save=1;} break;
+    case C_LAYOUT_SWITCH: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<3) {a->cfg.layout_switch=e->index;save=1;} break;
+    case C_KEY_INDICATOR: if(e->type==DU_EV_CHANGE) {a->cfg.language_indicator=e->index!=0;save=1;} break;
+    case C_KEY_CHOICE: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_KEYS_COUNT) a->layout_choice=e->index; break;
+    case C_KEY_ADD: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_add(&a->cfg,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
+        else text(a,C_STATUS,"This layout is already installed.");
+    } break;
+    case C_KEY_REMOVE: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_remove(&a->cfg,a->key_selected)) {a->key_selected=a->cfg.keyboard;save=1;}
+    } break;
+    case C_KEY_PROPERTIES: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_replace(&a->cfg,a->key_selected,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
+        else text(a,C_STATUS,"Choose a layout that is not already installed.");
+    } break;
+    case C_KEY_DEFAULT: if(e->type==DU_EV_ACTIVATE) {
+        a->cfg.keyboard_default=a->cfg.keyboard=a->key_selected;save=1;
+    } break;
     case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->cfg.pointer_scheme=(a->cfg.pointer_scheme+1)%3;save=1;} break;
     case C_DOUBLE_TEST: if(e->type==DU_EV_ACTIVATE) {
         static uint64_t last; uint64_t now=a->ui->now;
@@ -1287,7 +1323,9 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     } break;
     case C_SPEED: if (e->type == DU_EV_CHANGE) { a->cfg.mouse_speed = CFG_MOUSE_MIN + e->index; a->cfg.mouse_spi_speed=a->cfg.mouse_speed*2; save = 1; } break;
     case C_DBL: if (e->type == DU_EV_CHANGE) { a->cfg.double_click_ms = 200 + e->index * 100; save = 1; } break;
-    case C_KEY: if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CFG_KEYS_COUNT) { a->cfg.keyboard = e->index; save = 1; } break;
+    case C_KEY: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<a->key_count) {
+        a->key_selected=a->key_ids[e->index];a->layout_choice=a->key_selected;
+    } break;
     case C_VOL: case C_MUTE:
         if ((e->id == C_VOL && e->type == DU_EV_CHANGE) || (e->id == C_MUTE && e->type == DU_EV_ACTIVATE)) {
             if (e->id == C_VOL) a->volume = e->index; else a->muted = !a->muted;
@@ -2109,21 +2147,24 @@ static void build(struct cp_app *a)
     slider(a,C_WHEEL,200,229,300,101,0);
     add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
     } else if (a->page == CP_KEYBOARD) {
-    /* Keyboard */
-    add(a, DU_LABEL, C_KEY_L, 24, 44, 200, 14, "Keyboard &layout:");
-    for (int k = 0; k < CFG_KEYS_COUNT; k++) { memset(&a->key_items[k], 0, sizeof(a->key_items[k])); a->key_items[k].text[0] = cfg_keyboard_labels[k]; }
-    w = add(a, DU_LISTVIEW, C_KEY, 24, 60, 220, 56, ""); w->items = a->key_items; w->count = CFG_KEYS_COUNT; list_style(w, "Layout");
-    add(a,DU_CHECKBOX,C_LAYOUT_SWITCH,264,62,270,42,"Left Alt+Shift / language indicator");
-    add(a,DU_LABEL,1512,24,134,190,14,"Repeat delay (short to long):");
-    slider(a,C_REPEAT_DELAY,224,128,280,3,1);
-    add(a,DU_LABEL,1513,24,174,190,14,"Repeat rate (slow to fast):");
-    slider(a,C_REPEAT_SPEED,224,168,280,31,0);
-    add(a,DU_LABEL,1514,24,214,190,14,"Cursor blink (0 = steady):");
-    slider(a,C_BLINK,224,206,280,12,1);
-    add(a,DU_LABEL,C_KEY_NOTE1,24,258,480,14,"Italian: Shift+^, then a vowel; Space inserts the accent.");
-    add(a,DU_EDIT,1515,24,284,480,24,"Type here to test repeat and blink");
-    add(a, DU_LABEL, C_KEY_NOTE2, 24, 318, 480, 14, "The Run dialog uses the new layout at once; programs started");
-    add(a, DU_LABEL, 1516, 24, 332, 480, 14, "afterwards receive it in CIUKI_KEYMAP.");
+    add(a,DU_LABEL,C_KEY_L,24,40,280,16,"&Language (installed layouts):");
+    w=add(a,DU_LISTVIEW,C_KEY,24,60,286,80,"");w->items=a->key_items;list_style(w,"Language");
+    add(a,DU_BUTTON,C_KEY_REMOVE,328,60,186,26,"&Remove");
+    add(a,DU_BUTTON,C_KEY_DEFAULT,328,98,186,26,"Set as &Default");
+    add(a,DU_LABEL,C_KEY_NOTE1,24,146,480,14,"Layout choice for Add or Properties:");
+    for(int k=0;k<CFG_KEYS_COUNT;k++) {memset(&a->layout_items[k],0,sizeof(a->layout_items[k]));a->layout_items[k].text[0]=cfg_keyboard_labels[k];}
+    w=add(a,DU_COMBO,C_KEY_CHOICE,24,166,286,24,"");du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
+    add(a,DU_BUTTON,C_KEY_ADD,328,166,80,26,"&Add");
+    add(a,DU_BUTTON,C_KEY_PROPERTIES,418,166,96,26,"&Properties");
+    add(a,DU_LABEL,C_KEY_NOTE2,24,198,200,14,"Switch languages:");
+    static const char *const switches[]={"None","Left Alt+Shift","Ctrl+Shift"};
+    for(int k=0;k<3;k++){memset(&a->switch_items[k],0,sizeof(a->switch_items[k]));a->switch_items[k].text[0]=switches[k];}
+    w=add(a,DU_COMBO,C_LAYOUT_SWITCH,24,218,208,24,"");du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
+    add(a,DU_CHECKBOX,C_KEY_INDICATOR,250,216,264,26,"Show language indicator");
+    add(a,DU_LABEL,1512,24,258,150,14,"Repeat delay:");slider(a,C_REPEAT_DELAY,184,246,320,3,1);
+    add(a,DU_LABEL,1513,24,288,150,14,"Repeat rate:");slider(a,C_REPEAT_SPEED,184,280,320,31,0);
+    add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
+    add(a,DU_EDIT,1515,24,344,480,24,"Type here to test the layout");
     } else if (a->page == CP_MULTIMEDIA) {
         struct ciuki_audio_diagnostics diag={0};
         struct ciuki_audio_capture cap={.version=1,.size=sizeof(cap)};

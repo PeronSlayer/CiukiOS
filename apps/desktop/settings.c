@@ -12,8 +12,12 @@ const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS]={"None","Bri
 
 const char *const cfg_theme_names[CFG_THEMES] = {"Platinum", "Ciuki Blue"};
 const char *const cfg_mode_names[CFG_WALL_MODES] = {"center", "stretch", "tile", "fit", "fill"};
-const char *const cfg_keyboard_names[CFG_KEYS_COUNT] = {"us", "it"};
-const char *const cfg_keyboard_labels[CFG_KEYS_COUNT] = {"English (US)", "Italian"};
+#define KEY_NAME(id, code, name, language, klid, hkl) code,
+const char *const cfg_keyboard_names[CFG_KEYS_COUNT] = {CIUKI_LAYOUTS(KEY_NAME)};
+#undef KEY_NAME
+#define KEY_LABEL(id, code, name, language, klid, hkl) name,
+const char *const cfg_keyboard_labels[CFG_KEYS_COUNT] = {CIUKI_LAYOUTS(KEY_LABEL)};
+#undef KEY_LABEL
 
 /* Preserve the selected pre-existing skin when the first edit is an Effect
  * or DPI change. Background colour's historical sentinel follows the skin. */
@@ -57,6 +61,7 @@ void cfg_defaults(struct ciuki_settings *s)
     s->mouse_speed = CFG_MOUSE_NORMAL;
     s->double_click_ms = 500;
     s->keyboard = CFG_KEYS_US;
+    s->keyboard_mask=3; s->keyboard_default=CFG_KEYS_US; s->language_indicator=1;
     s->repeat_delay = 1; s->repeat_speed = 31;
     s->cursor_blink_ms = 530; s->wheel_lines = 3; s->layout_switch = 1;
     s->saver_seconds=600; s->saver_kind=1;
@@ -294,7 +299,10 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "mouse_trails")) return number(v, 0, 7, &s->mouse_trails);
     if (!strcmp(key, "wheel_lines")) return number(v, 0, 101, &s->wheel_lines);
     if (!strcmp(key, "pointer_scheme")) return number(v, 0, 2, &s->pointer_scheme);
-    if (!strcmp(key, "layout_switch")) return flag(v, &s->layout_switch);
+    if (!strcmp(key, "layout_switch")) return number(v,0,2,&s->layout_switch);
+    if (!strcmp(key, "keyboard_mask")) return number(v,1,CIUKI_LAYOUT_ALL,&s->keyboard_mask);
+    if (!strcmp(key, "keyboard_default")) return number(v,0,CFG_KEYS_COUNT-1,&s->keyboard_default);
+    if (!strcmp(key, "language_indicator")) return flag(v,&s->language_indicator);
     if (!strcmp(key, "mouse_speed")) {int ok=number(v, CFG_MOUSE_MIN, CFG_MOUSE_MAX, &s->mouse_speed);if(ok)s->mouse_spi_speed=s->mouse_speed*2;return ok;}
     if (!strcmp(key, "mouse_spi_speed")) return number(v, 1, 20, &s->mouse_spi_speed);
     if (!strcmp(key, "double_click_ms")) return number(v, 0, 5000, &s->double_click_ms);
@@ -345,7 +353,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
 
 int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
 {
-    int rejected = 0, recent_reset = 0;
+    int rejected = 0, recent_reset = 0, default_seen = 0, keyboard_seen = 0;
     size_t at = 0;
     while (at < length) {
         char line[1600];
@@ -369,12 +377,16 @@ int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
         size_t vl = strlen(v);
         while (vl && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) v[--vl] = 0;
         int r = assign(s, p, v, &recent_reset);
+        if (r>0 && !strcmp(p,"keyboard_default")) default_seen=1;
+        if (r>0 && !strcmp(p,"keyboard")) keyboard_seen=1;
         if (r < 0) {
             char kept[sizeof(line) + 2];
             snprintf(kept, sizeof(kept), "%s=%s", p, v);
             if (printable(kept)) extra_add(s, kept); else rejected++;
         } else if (!r) rejected++;
     }
+    if (keyboard_seen && !default_seen) s->keyboard_default=s->keyboard;
+    cfg_keyboard_sanitize(s);
     reg_sanitize(&s->regional);
     if(!s->appearance_set) appearance_from_skin(s);
     return rejected;
@@ -401,9 +413,10 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     if (n <= 0 || (size_t)n >= size) return 0;
     size_t used = (size_t)n;
     n = snprintf(out + used, size - used,
-        "mouse_spi_speed=%d\nrepeat_delay=%d\nrepeat_speed=%d\ncursor_blink_ms=%d\nmouse_swap=%d\nmouse_trails=%d\nwheel_lines=%d\npointer_scheme=%d\nlayout_switch=%d\n",
+        "mouse_spi_speed=%d\nrepeat_delay=%d\nrepeat_speed=%d\ncursor_blink_ms=%d\nmouse_swap=%d\nmouse_trails=%d\nwheel_lines=%d\npointer_scheme=%d\nlayout_switch=%d\nkeyboard_mask=%d\nkeyboard_default=%d\nlanguage_indicator=%d\n",
         s->mouse_spi_speed, s->repeat_delay, s->repeat_speed, s->cursor_blink_ms, s->mouse_swap,
-        s->mouse_trails, s->wheel_lines, s->pointer_scheme, s->layout_switch);
+        s->mouse_trails, s->wheel_lines, s->pointer_scheme, s->layout_switch,
+        s->keyboard_mask,s->keyboard_default,s->language_indicator);
     if (n <= 0 || (size_t)n >= size - used) return 0;
     used += (size_t)n;
     n = snprintf(out + used, size - used, "regional_locale=%s\n", reg_locale(&s->regional));
@@ -681,15 +694,63 @@ int *cfg_input_field(struct ciuki_settings *s, unsigned key)
     case 1:return &s->keyboard; case 2:return &s->repeat_delay; case 3:return &s->repeat_speed;
     case 4:return &s->cursor_blink_ms; case 5:return &s->mouse_swap; case 6:return &s->mouse_trails;
     case 7:return &s->wheel_lines; case 8:return &s->pointer_scheme; case 9:return &s->mouse_spi_speed;
-    case 10:return &s->double_click_ms; case 11:return &s->layout_switch; default:return NULL;
+    case 10:return &s->double_click_ms; case 11:return &s->layout_switch;
+    case 12:return &s->keyboard_mask; case 13:return &s->keyboard_default;
+    case 14:return &s->language_indicator; default:return NULL;
     }
 }
 int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
 {
-    static const unsigned maximum[]={0,1,3,31,1200,1,7,101,2,20,5000,1};
+    static const unsigned maximum[]={0,CFG_KEYS_COUNT-1,3,31,1200,1,7,101,2,20,5000,2,CIUKI_LAYOUT_ALL,CFG_KEYS_COUNT-1,1};
     int *p=cfg_input_field(s,key);
     if (!p || value>maximum[key] || (key==9 && !value)) return -1;
+    if ((key==1 || key==13) && !(s->keyboard_mask&(1u<<value))) return -1;
+    if (key==12 && (!value || !(value&(1u<<s->keyboard)) || !(value&(1u<<s->keyboard_default)))) return -1;
     *p=(int)value;return 0;
+}
+
+void cfg_keyboard_sanitize(struct ciuki_settings *s)
+{
+    s->keyboard_mask&=CIUKI_LAYOUT_ALL;
+    if (!s->keyboard_mask) s->keyboard_mask=1;
+    /* Older files only recorded the active layout. Retain that selection. */
+    if ((unsigned)s->keyboard>=CFG_KEYS_COUNT) s->keyboard=0;
+    s->keyboard_mask|=1u<<s->keyboard;
+    if ((unsigned)s->keyboard_default>=CFG_KEYS_COUNT ||
+        !(s->keyboard_mask&(1u<<s->keyboard_default))) s->keyboard_default=s->keyboard;
+}
+int cfg_keyboard_next(const struct ciuki_settings *s,int direction)
+{
+    int next=s->keyboard;
+    for (int k=0;k<CFG_KEYS_COUNT;k++) {
+        next=(next+CFG_KEYS_COUNT+(direction<0 ? -1 : 1))%CFG_KEYS_COUNT;
+        if (s->keyboard_mask&(1u<<next)) return next;
+    }
+    return s->keyboard;
+}
+int cfg_keyboard_add(struct ciuki_settings *s,int layout)
+{
+    if ((unsigned)layout>=CFG_KEYS_COUNT || (s->keyboard_mask&(1u<<layout))) return -1;
+    s->keyboard_mask|=1u<<layout;return 0;
+}
+int cfg_keyboard_remove(struct ciuki_settings *s,int layout)
+{
+    if ((unsigned)layout>=CFG_KEYS_COUNT || !(s->keyboard_mask&(1u<<layout)) ||
+        s->keyboard_mask==(int)(1u<<layout)) return -1;
+    s->keyboard_mask&=~(1u<<layout);
+    int next=cfg_keyboard_next(s,1);
+    if (s->keyboard==layout) s->keyboard=next;
+    if (s->keyboard_default==layout) s->keyboard_default=next;
+    return 0;
+}
+int cfg_keyboard_replace(struct ciuki_settings *s,int old,int layout)
+{
+    if ((unsigned)old>=CFG_KEYS_COUNT || !(s->keyboard_mask&(1u<<old)) ||
+        (unsigned)layout>=CFG_KEYS_COUNT || (old!=layout && (s->keyboard_mask&(1u<<layout)))) return -1;
+    s->keyboard_mask=(s->keyboard_mask&~(1u<<old))|(1u<<layout);
+    if (s->keyboard==old) s->keyboard=layout;
+    if (s->keyboard_default==old) s->keyboard_default=layout;
+    return 0;
 }
 
 /* User names never shadow the supplied schemes. Save replaces an existing

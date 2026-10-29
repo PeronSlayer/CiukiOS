@@ -98,7 +98,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   if (e->type != CIUKI_INPUT_MOTION)
     u32_input_notify(root->handle, e, 0);
   if (e->type == CIUKI_INPUT_KEY) {
-    UINT key = u32_scan_vk(u32_layout, e->code);
+    UINT key = u32_scan_vk(u32_thread_layout(t), e->code);
     if (e->code >= 0x47 && e->code <= 0x53 && key >= 0x60 && key <= 0x6e &&
         key != 0x6b && key != 0x6d &&
         (!(lock_keys[144] & 1) != !!(async_keys[16] & 128))) {
@@ -159,10 +159,23 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   } else if (e->type == CIUKI_INPUT_TEXT) {
     BOOL system=(async_keys[18]&128) && !(async_keys[165]&128);
     m=system ? WM_SYSCHAR : WM_CHAR;
-    unsigned chars[2];
-    unsigned count=ciuki_input_compose(&t->dead_accent,(unsigned)e->code,
-        u32_layout==1 && t->key_scan==0x0d && (async_keys[16]&128),chars);
-    if(!count) {chars[0]=(unsigned)e->code;count=1;m=system ? 0x107 : 0x103;}
+    unsigned chars[2],layout=u32_thread_layout(t);
+    unsigned mods=(async_keys[16]&128 ? CIUKI_KEYMAP_SHIFT : 0) |
+        (async_keys[165]&128 || ((async_keys[17]&128) && (async_keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0) |
+        (async_keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0);
+    unsigned ch=(unsigned)e->code;
+    unsigned scan=t->key_scan;
+    BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
+        (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
+        scan==0x39 || scan==0x56 || scan==0x73;
+    if (e->source!=2 && t->key_window && printable) {
+      ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
+      if (!ch) return;
+    }
+    if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
+    unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
+        e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
+    if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
     lp = t->key_lparam ? t->key_lparam : 1;
     HWND target = t->key_window ? t->key_window : h;
     BOOL immediate=!t->key_window || (t->translate_window==target && t->translate_time==t->key_time);

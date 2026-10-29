@@ -443,7 +443,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
             for (unsigned k=0;k<sizeof(modifiers)/sizeof(modifiers[0]);k++) desk_shell_key(d,modifiers[k],0);
             d->sh.logo_down=0; d->sh.logo_keys=0; memset(d->sh.chord,0,sizeof(d->sh.chord));
         }
-        d->layout_alt=d->layout_shift=d->layout_chord=d->text_dead=0;
+        d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=d->text_dead=0;
         d->buttons = (uint32_t)e.value & 7u;
         if(d->shell && d->sh.cfg.mouse_swap)d->buttons=(d->buttons&~3u)|((d->buttons&1)<<1)|((d->buttons&2)>>1);
         route(d, d->focus, DESK_KEY, &e);
@@ -452,14 +452,23 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
         d->text_routed=0;
         if(e.value==1 && e.code==0x3a)d->text_caps^=1;
-        if(d->shell && (e.code==0x38 || e.code==0x2a || e.code==0x36)) {
+        if(d->shell && (e.code==0x38 || e.code==0x138 || e.code==0x1d || e.code==0x11d || e.code==0x2a || e.code==0x36)) {
             if(e.code==0x38)d->layout_alt=e.value!=0;
-            else {unsigned bit=e.code==0x2a ? 1u : 2u;if(e.value)d->layout_shift|=bit;else d->layout_shift&=~bit;}
-            if(!d->layout_alt || !d->layout_shift)d->layout_chord=0;
-            else if(e.value==1 && !d->layout_chord && d->sh.cfg.layout_switch) {
-                d->layout_chord=1;d->sh.cfg.keyboard^=1;d->text_dead=0;
+            else if(e.code==0x138)d->layout_right_alt=e.value!=0;
+            else if(e.code==0x1d || e.code==0x11d) {
+                unsigned bit=e.code==0x1d ? 1u : 2u;
+                if(e.value)d->layout_ctrl|=bit;else d->layout_ctrl&=~bit;
+            } else {
+                unsigned bit=e.code==0x2a ? 1u : 2u;
+                if(e.value)d->layout_shift|=bit;else d->layout_shift&=~bit;
+            }
+            int chord=d->layout_shift && !d->layout_right_alt &&
+                (d->sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT ? d->layout_alt && !d->layout_ctrl :
+                 d->sh.cfg.layout_switch==CFG_SWITCH_CTRL_SHIFT ? d->layout_ctrl && !d->layout_alt : 0);
+            if(!chord)d->layout_chord=0;
+            else if(e.value==1 && !d->layout_chord) {
+                d->layout_chord=1;d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;
                 d->sh.alt_used=1;desk_preferences_changed(d);
-                /* Keep balanced modifier events at the focused client. */
             }
         }
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
@@ -499,7 +508,8 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
             unsigned mods=(d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) |
                 (d->sh.alt_code==0x138 ? CIUKI_KEYMAP_ALTGR : 0) | (d->text_caps ? CIUKI_KEYMAP_CAPS : 0);
             unsigned ch=ciuki_input_char(d->sh.cfg.keyboard,d->text_scan,mods);
-            if(ch)e.code=(int)ch;
+            if(!ch && (d->focus<0 || !d->clients[d->focus].v3_peer))break;
+            e.code=(int)ch; /* USER may have a different thread-local HKL. */
         }
         route(d,d->focus,DESK_KEY,&e);break;
     case CIUKI_INPUT_WHEEL:

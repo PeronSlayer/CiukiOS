@@ -753,7 +753,35 @@ int main(int argc, char **argv)
     }
     render_settled(&u); at_save(renders, "control-mouse", &u);
     cp_detach(&a);
-    attach(CP_KEYBOARD); render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
+    attach(CP_KEYBOARD);
+    {
+        struct du_widget *choice=NULL,*switches=NULL;
+        for(unsigned i=0;i<u.count;i++)if(u.widgets[i].kind==DU_COMBO) {
+            if(u.widgets[i].count==CFG_KEYS_COUNT)choice=&u.widgets[i];
+            if(u.widgets[i].count==3)switches=&u.widgets[i];
+        }
+        assert(choice && switches);
+        struct du_event e={.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_DE};
+        u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Add")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==3 && (a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e.id=find(DU_BUTTON,"Set as &Default")->id;u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_DE && a.cfg.keyboard_default==CFG_KEYS_DE);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_US_INTL};u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Properties")->id};u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_US_INTL && a.cfg.keyboard_default==CFG_KEYS_US_INTL);
+        assert(!(a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_CTRL_SHIFT};u.event(&u,&e,u.user);
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        assert(parsed.layout_switch==CFG_SWITCH_CTRL_SHIFT && parsed.keyboard_default==CFG_KEYS_US_INTL);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_NONE};u.event(&u,&e,u.user);
+        assert(!a.cfg.layout_switch && a.cfg.language_indicator);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Remove")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==2 && a.cfg.keyboard_default!=CFG_KEYS_US_INTL);
+        assert(a.cfg.keyboard_mask==3);
+        puts("PASS fx-layouts Language page: Add, Remove, Properties, Set as Default, switch and persisted preferences");
+    }
+    render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
     attach(CP_TASKBAR);
     {
         unsigned tabs = 0, visible = 0;

@@ -1,5 +1,9 @@
 /* SDK layout facts, checked on both i686 compiler targets. */
 #include <w32/dinput.h>
+typedef int (W32API *to_unicode_signature)(UINT,UINT,const uint8_t *,WCHAR *,int,UINT);
+typedef int (W32API *to_unicode_ex_signature)(UINT,UINT,const uint8_t *,WCHAR *,int,UINT,uintptr_t);
+_Static_assert(__builtin_types_compatible_p(__typeof__(&ToUnicode),to_unicode_signature),"ToUnicode signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&ToUnicodeEx),to_unicode_ex_signature),"ToUnicodeEx signature");
 _Static_assert(sizeof(GUID) == 16, "GUID");
 _Static_assert(sizeof(DIDATAFORMAT) == 24 && sizeof(DIOBJECTDATAFORMAT) == 16,
                "format");

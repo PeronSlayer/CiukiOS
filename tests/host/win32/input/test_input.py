@@ -17,6 +17,8 @@ class InputTests(unittest.TestCase):
         for name,rows,typ in [('pinned_keys',table['keys'],'unsigned'),('pinned_chars',table['characters'],'unsigned'),('raw_session',session['relative'],'int')]:
             vectors.append('static const '+typ+' '+name+'[]['+str(len(rows[0]))+']={'+','.join('{'+','.join(map(str,r))+'}' for r in rows)+'};')
         (out/'input_tables.h').write_text('\n'.join(vectors)+'\n')
+        from tests.host.desktop.test_layouts import vectors as layout_vectors
+        (out/'layout_vectors.h').write_text(layout_vectors()+'\n')
         # Original USER fixture supplies independent scheduler/transport adapters.
         original=json.loads((ROOT/'tests/host/win32/user32/session.json').read_text())
         vectors=[]

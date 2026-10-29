@@ -1544,7 +1544,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (code == DU_KEY_CAPS && e->value == 1) { u->caps = !u->caps; return; }
         if (code == DU_KEY_LSHIFT || code == DU_KEY_RSHIFT || code == DU_KEY_LCTRL || code == DU_KEY_RCTRL) return;
         unsigned ch=du_key_char(u,code);
-        u->input_text_count=ciuki_input_compose(&u->input_dead,ch,u->input_layout==1 && code==0x0d && (u->modifiers&DU_SHIFT),u->input_text);
+        u->input_text_count=ciuki_input_compose_layout((int)u->input_layout,&u->input_dead,ch,ciuki_input_dead((int)u->input_layout,code,(u->modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) | (u->keys[0x138] ? CIUKI_KEYMAP_ALTGR : 0) | (u->caps ? CIUKI_KEYMAP_CAPS : 0)),u->input_text);
         if(ch && !u->input_text_count)return;
         u->input_text_ready=ch!=0;
         u->input_caret_on=1;u->input_caret_deadline=u->now+(uint64_t)u->input_blink_ms*1000000;

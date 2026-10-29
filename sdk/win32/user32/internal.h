@@ -115,7 +115,7 @@ struct u32_thread {
   void *hook_frame;
   UINT event_count;
   MSG text[64];
-  UINT text_count, dead_accent, key_scan;
+  UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
 };
@@ -167,6 +167,12 @@ DWORD u32_pid(void);
 DWORD u32_ticks(void);
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
+struct u32_thread *u32_existing_thread(DWORD);
+void u32_keyboard_reset(void);
+void u32_keyboard_prune(UINT);
+static inline UINT u32_thread_layout(const struct u32_thread *t) {
+  return t && t->keyboard_layout ? t->keyboard_layout-1 : u32_layout;
+}
 struct u32_window *u32_window(HWND);
 struct u32_window *u32_root(struct u32_window *);
 struct u32_class *u32_class(const char *, HINSTANCE);
