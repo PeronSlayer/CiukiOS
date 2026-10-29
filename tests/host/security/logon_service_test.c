@@ -672,6 +672,37 @@ static void scenario_ready_boot_safe(void)
     puts("H10 Safe Mode ready image: no autologon, unset CiukiAdministrator stays hidden and refused PASS");
 }
 
+static void scenario_safe_power(int ready, unsigned notice)
+{
+    boot_flags_value = CIUKI_BOOT_SAFE_MODE; g_boot.flags |= CBI_F_SAFE_MODE;
+    boot(ready);
+    welcome();
+    CHECK(logon.safe && !logon.session.phase && !power_calls);
+    struct lgn_progress p = authenticate(2, 0, ready ? "CiukiUser" : "CiukiAdministrator", ready ? "" : "password");
+    CHECK(p.disposition == LGN_AUTHENTICATED);
+    active();
+    const struct ciuki_credential *c = desktop_credential();
+    CHECK(c->uid == (ready ? 1000u : 500u) && c->group_count == 2 && c->groups[0] == 544 && c->groups[1] == 545);
+    CHECK(c->flags == (CIUKI_CRED_INTERACTIVE | (ready ? 0 : CIUKI_CRED_SAFE_RECOVERY)));
+    uint32_t session = logon.session.id;
+    /* Until the desktop's save/veto phase sends its notice and exits,
+     * neither Safe Mode identity may cause LOGON to call the power provider. */
+    for (unsigned i = 0; i < 100; i++) world();
+    CHECK(logon.session.phase == LGN_ACTIVE && logon.session.id == session && !power_calls);
+    CHECK(desk_event(notice).action == LGN_ACT_NONE);
+    CHECK(logon.session.end == (notice == LGN_NOTICE_RESTART ? LGN_END_RESTART : LGN_END_SHUTDOWN));
+    for (unsigned i = 0; i < 100; i++) world();
+    CHECK(!power_calls && logon.session.id == session);
+    desktop_exit();
+    RUN_UNTIL(power_calls == 1, 4000);
+    CHECK(power_last == (notice == LGN_NOTICE_RESTART ? LGN_EVENT_RESTART : LGN_EVENT_SHUTDOWN));
+    CHECK(logon.mode == LGN_MODE_POWER && !logon.session.phase);
+    for (unsigned i = 0; i < 100; i++) world();
+    CHECK(power_calls == 1);
+    printf("H10 Safe Mode power: uid=%u notice=%u session collected before the single orderly power request PASS\n",
+           ready ? 1000u : 500u, notice);
+}
+
 static void scenario_restart(void)
 {
     boot(1);
@@ -740,6 +771,10 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "setup")) scenario_setup();
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
+    else if (!strcmp(argv[1], "safe-ready-restart")) scenario_safe_power(1, LGN_NOTICE_RESTART);
+    else if (!strcmp(argv[1], "safe-ready-shutdown")) scenario_safe_power(1, LGN_NOTICE_SHUTDOWN);
+    else if (!strcmp(argv[1], "safe-recovery-restart")) scenario_safe_power(0, LGN_NOTICE_RESTART);
+    else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
     else if (h12_scenario(argv[1])) {}   /* sec-user-04 */
     else CHECK(false);

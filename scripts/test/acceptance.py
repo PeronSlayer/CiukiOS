@@ -188,8 +188,8 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
     "Type a user name"), Enter, the typed view, the name, Enter (to the
     password field), the password, Enter. Then LOGON's records: the
     authenticated uid, the session, the kernel's desktop record with its
-    credential (security.c launch_record) and the running session, and the
-    desktop's display record. A refusal or a failed session start ends the
+    credential (security.c launch_record), the desktop's display record and
+    the running session. A refusal or a failed session start ends the
     step. Captures: <prefix>_uid, _session, _desktop, _gid, _groups and the
     display captures. The password never reaches result.json (typed text is
     counted only) or a record."""
@@ -198,6 +198,12 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
     if password:
         typed.append({'text': password})
     typed.append({'keys': 'ret'})
+    display = display_step(p, check, safe, settle)
+    # The desktop records its mode before rendering/sending readiness; only
+    # then does LOGON activate it and record "running". Consume both in that
+    # order and settle after activation, before sending any desktop input.
+    display['wait'] = [display['wait'],
+                       r'^%s session <<%s_session>> running uid=<<%s_uid>> start_ms=\d+$' % (LOGON, p, p)]
     return [
         {'name': p + '-welcome', 'check': check, 'timeout': timeout, 'settle': 1,
          'wait': r'^%s view mode=welcome view=list items=\d+ accounts=[1-9]\d* status=\w+$' % LOGON_UI,
@@ -212,10 +218,9 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
         {'name': p + '-desktop', 'check': check, 'timeout': 300,
          'wait': [r'^%s session (?P<%s_session>\d+) created uid=<<%s_uid>>$' % (LOGON, p, p),
                   r'^\[security\] session <<%s_session>> desktop pid=(?P<%s_desktop>\d+) pgid=\d+ uid=<<%s_uid>> '
-                  r'gid=(?P<%s_gid>\d+) groups=(?P<%s_groups>[0-9,]+)$' % (p, p, p, p, p),
-                  r'^%s session <<%s_session>> running uid=<<%s_uid>> start_ms=\d+$' % (LOGON, p, p)],
+                  r'gid=(?P<%s_gid>\d+) groups=(?P<%s_groups>[0-9,]+)$' % (p, p, p, p, p)],
          'fail': [r'^%s session start failed: ' % LOGON]},
-        display_step(p, check, safe, settle),
+        {**display, 'fail': [r'^%s session start failed: ' % LOGON]},
     ]
 
 
