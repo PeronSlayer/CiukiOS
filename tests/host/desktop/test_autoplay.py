@@ -31,7 +31,12 @@ class AutoPlayTests(unittest.TestCase):
                 objects.append(target)
             binary = work / "autoplay"
             subprocess.run(["clang", "-fsanitize=address,undefined", *map(str, objects), "-o", str(binary)], check=True, env=env)
-            subprocess.run([str(binary), str(registry)], check=True, env=env)
+            result = subprocess.run([str(binary), str(registry)], check=True,
+                                    env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
+            print(result.stdout, end="")
+            self.assertIn("PASS fx-acc-autoplay:", result.stdout)
+            self.assertGreaterEqual(result.stderr.count(
+                "[desktop] autoplay probe drive=D entries=3 run_kind=0 music=0 pictures=0 result=0\n"), 3)
 
 if __name__ == "__main__":
     unittest.main()
