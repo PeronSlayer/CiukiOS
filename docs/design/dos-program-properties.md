@@ -215,6 +215,14 @@ that accepts it, or the window after QEMU's refusal.
 
 ## MS-DOS mode: Restart in MS-DOS mode and per-program MS-DOS mode (fx-dosmode, 2026-10-29)
 
+**Name in CiukiOS (owner decision 2026-10-29):** the feature is labelled
+**CiukiDOS mode** everywhere in the user interface ("Restart in CiukiDOS mode",
+mnemonic C; the Program > Advanced "CiukiDOS mode" choices, confirmations and
+the session title), because CiukiOS runs CiukiDOS, not Microsoft's MS-DOS. The
+Windows 98 name "MS-DOS mode" below refers only to the behaviour reproduced.
+Program-type names ("MS-DOS Application", "MS-DOS Batch File") stay: they
+describe software built for MS-DOS.
+
 Inventory rows DOS-9 and SD-1. The G17 exclusive full-screen usage stays as it
 was; this section adds the two Windows 98 entry points and the per-program
 CONFIG.SYS/AUTOEXEC.BAT for MS-DOS mode.
