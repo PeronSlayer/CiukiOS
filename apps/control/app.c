@@ -1976,7 +1976,7 @@ static void build(struct cp_app *a)
     du_timer_stop(a->ui,CP_T_SAVER);
     struct du_ui *u = a->ui;
     du_release(u); du_dialog_close(u);
-    u->count = 0; u->focus = -1;
+    u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
     if (a->page == CP_HOME) {
         for (int k=0;k<CP_CATEGORIES;k++) {

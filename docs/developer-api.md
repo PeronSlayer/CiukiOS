@@ -3967,6 +3967,32 @@ write fails.
 ```c
 #define CIUKI_RECOVERY_JOB 9u
 #define CIUKI_RECOVERY_SETTING 10u
+```
+
+fx-shell-gaps3 C: administrator font file operations. INSTALL reads a frozen
+TrueType source as the caller and exclusively creates /WINDOWS/FONTS/leaf.
+CHECK validates without copying; REMOVE accepts only an install-store leaf.
+NOTIFY follows a committed registry mutation. No SYSTEM fd is returned.
+
+```c
+#define CIUKI_RECOVERY_FONT 11u
+#define CIUKI_SYSTEM_FONT_VERSION 1u
+#define CIUKI_SYSTEM_FONT_INSTALL 1u
+#define CIUKI_SYSTEM_FONT_CHECK 2u
+#define CIUKI_SYSTEM_FONT_REMOVE 3u
+#define CIUKI_SYSTEM_FONT_NOTIFY 4u
+#define CIUKI_SYSTEM_FONT_AUTHORIZE 5u
+#define CIUKI_SYSTEM_FONT_PATH 260u
+#define CIUKI_SYSTEM_FONT_MAX 16777216u
+#define CIUKI_SYSTEM_FONT_PENDING 2u
+struct ciuki_system_font {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t reserved;
+    char source[CIUKI_SYSTEM_FONT_PATH];
+    char leaf[128];
+};
 #define CIUKI_SYSTEM_JOB_VERSION 1u
 #define CIUKI_SYSTEM_JOB_STARTUP_REPORT 1u
 struct ciuki_system_job {

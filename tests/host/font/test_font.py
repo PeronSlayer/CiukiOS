@@ -437,6 +437,31 @@ class FontTests(unittest.TestCase):
         (ROOT / "build/codex/f2-63-benchmark.json").write_text(json.dumps(data, indent=2) + "\n")
         print("FONT_BENCHMARK", json.dumps(data, sort_keys=True))
 
+    def test_fonts_install_and_remove(self):
+        toolkit = module("install_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
+        icons = module("install_icons", ROOT / "tests/host/desktop/icon_assets.py")
+        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c",
+                   "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c",
+                   "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
+                   "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+                   "apps/desktop/protocol.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
+                   "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT,
+                   *(f"apps/w32srv/{name}.c" for name in ("registry", "storage", "defaults", "directory", "posix_io"))]
+        binary = self.folder / "font-install"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-pthread", *icons.defines(), "-I", str(ROOT / "apps/control"),
+                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(),
+                        *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)],
+                       check=True, env=self.env)
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            result = subprocess.run([binary, FONTS / "LiberationSans-Regular.ttf", work],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS Fonts install/remove", result.stdout)
+            print(result.stdout, end="")
+
     def test_open_reads_face_in_one_request(self):
         """fx-11, T23 trial 423b803a: NetSurf's first layout spent 2,117,000 of
         2,175,000 us in two ciuki_font_open calls (Sans Regular and Bold).

@@ -182,6 +182,49 @@ static void test_boot_config(void)
     puts("H16 boot configuration: sealed BOOT.CFG refuses direct writes (administrator included); the SYSTEM service saves it for administrators/SYSTEM only, validated text, standard user and Guest EPERM PASS");
 }
 
+static unsigned font_notifications;
+void w32_fonts_changed(void) { font_notifications++; }
+static int font_call(struct actor *a,unsigned action,const char *source,const char *leaf)
+{
+    struct ciuki_system_font r={.version=1,.size=sizeof(r),.action=action};
+    if(source)snprintf(r.source,sizeof(r.source),"%s",source);
+    if(leaf)snprintf(r.leaf,sizeof(r.leaf),"%s",leaf);
+    return service(a,CIUKI_RECOVERY_FONT,&r,sizeof(r));
+}
+static void test_fonts(void)
+{
+    /* sfnt directory fixture; parser/rasterizer and registry tested separately. */
+    uint8_t font[152]={0,1,0,0,0,8};
+    static const char tags[][5]={"head","hhea","maxp","hmtx","cmap","glyf","loca","name"};
+    for(unsigned i=0;i<8;i++) { memcpy(font+12+16*i,tags[i],4);font[12+16*i+11]=144+i;font[12+16*i+15]=1; }
+    kernel_file("C:/System/SAMPLE.TTF",font,sizeof(font));
+    for(unsigned action=1;action<=5;action++) {
+        CHECK(font_call(&alice,action,"/System/SAMPLE.TTF","ADDED.TTF")==-EPERM);
+        CHECK(font_call(&guest,action,"/System/SAMPLE.TTF","ADDED.TTF")==-EPERM);
+    }
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_AUTHORIZE,NULL,NULL));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_CHECK,"/System/SAMPLE.TTF",NULL));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/SAMPLE.TTF","ADDED.TTF"));
+    uint8_t got[152];size_t n=0;
+    CHECK(!kernel_read("C:/WINDOWS/FONTS/ADDED.TTF",got,sizeof(got),&n) && n==sizeof(font) && !memcmp(got,font,n));
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/SAMPLE.TTF","ADDED.TTF")==-EEXIST);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"../System/SAMPLE.TTF")==-EINVAL);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"C:/System/SAMPLE.TTF")==-EINVAL);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/BOOT.CFG","BAD.TTF")==-EINVAL);
+    CHECK(!kernel_exists("C:/WINDOWS/FONTS/BAD.TTF"));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_NOTIFY,NULL,NULL) && font_notifications==1);
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"ADDED.TTF"));
+    CHECK(!kernel_exists("C:/WINDOWS/FONTS/ADDED.TTF") && kernel_exists("C:/System/SAMPLE.TTF"));
+    kernel_file("C:/System/Security/PRIVATE.TTF",font,sizeof(font));
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_CHECK,"/System/Security/PRIVATE.TTF",NULL)==-EACCES);
+    struct ciuki_system_font r={.version=1,.size=sizeof(r),.action=CIUKI_SYSTEM_FONT_NOTIFY,.reserved=1};
+    CHECK(service(&admin,CIUKI_RECOVERY_FONT,&r,sizeof(r))==-EINVAL);
+    r.reserved=0;memset(r.source,'x',sizeof(r.source));
+    CHECK(service(&admin,CIUKI_RECOVERY_FONT,&r,sizeof(r))==-EINVAL);
+    CHECK(font_notifications==1);
+    puts("H16 Fonts: admin-only install/check/remove/notify, caller-source policy, exclusive copy, protected system paths and malformed requests PASS");
+}
+
 static void test_machine_logs(void)
 {
     /* SYSTEM-only file: no direct read or enumeration for anyone. */
@@ -1079,6 +1122,7 @@ int main(int argc,char **argv)
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore();
     test_jobs(); test_settings(); /* sec-sysvc2 */
+    test_fonts();
     test_k08_settings(); /* sec-k08 */
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */

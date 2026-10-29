@@ -54,8 +54,11 @@ enum { CP_SAVER_KIND=1980, CP_SAVER_ENABLE, CP_SAVER_WAIT, CP_SAVER_PREVIEW, CP_
 #define CP_LOG_FILE "/system/logs/BOOT.LOG"
 #define CP_FONTS_MAX 32
 #define CP_FONT_LIST 900
+enum { CP_FONT_INSTALL=901, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
 struct cp_font_entry {
     char family[CIUKI_FONT_NAME_MAX], style[CIUKI_FONT_NAME_MAX], file[128];
+    char path[260], registration[160];
+    int installed;
 };
 #define CP_TREE_MAX (1 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX)
 #define CP_BOOT_MAX 128
@@ -213,6 +216,9 @@ struct cp_host {
     int fonts_async;
     void (*job_notify)(void *); /* completion notification; uses host.ctx */
     const char *fonts_path;                                          /* trusted installed store; NULL = /System/fonts */
+    int (*font_catalog)(void *, struct cp_font_entry *, unsigned);
+    int (*font_install)(void *, const char *, int copy);
+    int (*font_remove)(void *, const struct cp_font_entry *);
 };
 struct cp_app {
     struct users_view users;
@@ -374,6 +380,9 @@ struct cp_app {
     struct cp_font_job *font_job;
     struct ciuki_font_face *font_face;
     char font_status[96];
+    struct cp_font_entry font_delete;
+    struct du_menu font_menu;
+    struct du_menu_item font_commands[2];
     /* G1 Date/Time Properties (datetime.inc). */
 #define CP_TZ_MAX 64u
     struct ciuki_time_zone time;

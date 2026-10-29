@@ -59,6 +59,7 @@ struct face {
   char family[LF_FACESIZE], style[32], full[64];
   unsigned upem, weight, num_glyphs, num_hmetrics, id;
   int italic, fixed, symbol, installed, resources, copied, remove_pending;
+  int managed, catalog_seen;
   uint8_t pitch_family, panose[10];
   int hhea_ascent, hhea_descent, hhea_gap, typo_ascent, typo_descent,
       typo_gap, caret_rise, caret_run;
@@ -884,42 +885,69 @@ static void discover_rasters(void) {
   }
   R.find_close(h);
 }
+static int in_use(const struct face *);
+static void finish_remove(struct face *);
 static void store_load(void) {
-  if (S.loaded)
-    return;
-  S.loaded = 1;
-  for (unsigned i = 0; i < sizeof(system_files) / sizeof(*system_files);
-       i++) {
+  if (!S.loaded) {
+    S.loaded = 1;
+    for (unsigned i = 0; i < sizeof(system_files) / sizeof(*system_files); i++) {
     char win32[PATH_MAX_W32], native[PATH_MAX_W32];
     join(win32, S.system_win32, system_files[i], '\\');
     join(native, S.system_native, system_files[i], '/');
     load_face(win32, native, 0);
+    }
   }
-  /* Faces installed in earlier sessions: HKLM\...\Fonts values. */
+  /* Also refresh after an installation in another process. Existing realized
+   * fonts keep their face; an unregistered face no longer participates in
+   * new selections. Never infer removal from a failed registry read. */
+  for(unsigned i=0;i<S.count;i++)S.faces[i]->catalog_seen=0;
   void *key = key_open(FONTS_KEY, 0);
+  int complete=0;
   for (DWORD i = 0; key && R.enumerate && i < 256; i++) {
-    char value[128], data[PATH_MAX_W32];
+    char value[160], data[PATH_MAX_W32];
     DWORD vn = sizeof(value), dn = sizeof(data) - 1, type = 0;
-    if (R.enumerate(key, i, value, &vn, 0, &type, (uint8_t *)data, &dn))
-      break;
+    DWORD status=R.enumerate(key, i, value, &vn, 0, &type, (uint8_t *)data, &dn);
+    if(status) { complete=status==259; break; }
     if (type != 1 || !dn)
       continue;
+    value[sizeof(value)-1]=0;
     data[dn < sizeof(data) ? dn : sizeof(data) - 1] = 0;
     const char *file = base_name(data);
     char win32[PATH_MAX_W32], native[PATH_MAX_W32];
-    join(win32, S.install_win32, file, '\\');
-    join(native, S.install_native, file, '/');
-    int known = 0;
-    for (unsigned k = 0; k < S.count; k++)
-      known |= same(S.faces[k]->win32, win32);
-    struct face *f = known ? 0 : load_face(win32, native, 1);
-    if (f) {
-      f->copied = 1;
-      key_string(ORIGIN_KEY, file, f->origin, sizeof(f->origin));
+    if(file==data) {
+      join(win32, S.install_win32, file, '\\');
+      join(native, S.install_native, file, '/');
+    } else {
+      /* No-copy Fonts-folder registrations contain a full DOS path. */
+      unsigned drive=lower((uint8_t)data[0]);
+      if(drive<'a' || drive>'z' || data[1]!=':' || (data[2]!='\\' && data[2]!='/'))continue;
+      copy(win32,sizeof(win32),data);
+      if(drive=='c')copy(native,sizeof(native),data+2);
+      else { copy(native,sizeof(native),"/mnt/a");native[5]=(char)drive;append(native,sizeof(native),data+2); }
+      for(unsigned k=0;native[k];k++)if(native[k]=='\\')native[k]='/';
     }
+    struct face *f=0;
+    for (unsigned k = 0; k < S.count; k++)if(same(S.faces[k]->win32,win32)) { f=S.faces[k];break; }
+    if(!f) {
+      f=load_face(win32,native,1);
+      if(f) {
+        f->managed=1;
+        /* Preserve the existing AddFontResource ownership/refcount path. */
+        if(key_string(ORIGIN_KEY,file,f->origin,sizeof(f->origin))) { f->managed=0;f->copied=1; }
+      }
+    }
+    if(f) { f->catalog_seen=1;if(f->managed)f->remove_pending=0; }
   }
   key_close(key);
   discover_rasters();
+  if(complete)for(unsigned i=0;i<S.count;) {
+    struct face *f=S.faces[i];
+    if(f->managed && !f->catalog_seen) {
+      f->remove_pending=1;
+      if(!in_use(f)) { finish_remove(f);continue; }
+    }
+    i++;
+  }
 }
 
 /* ---- backend faces and the shared budget --------------------------------- */
@@ -1008,6 +1036,7 @@ static struct face *physical(const char *family, int bold, int italic) {
   int score = -1;
   for (unsigned i = 0; i < S.count; i++) {
     struct face *f = S.faces[i];
+    if(f->remove_pending)continue;
     if (!same(f->family, family))
       continue;
     int s = (f->italic == italic ? 2 : 0) + ((f->weight >= 600) == bold);
@@ -1046,6 +1075,7 @@ static int candidates(int (*fn)(const struct candidate *, void *),
     }
   for (unsigned i = 0; i < S.count; i++) {
     struct face *f = S.faces[i];
+    if(f->remove_pending)continue;
     struct candidate c = {f->family,      0, f, f->italic, (int)f->weight,
                           (uint8_t)face_charset(f), f->pitch_family};
     if (!fn(&c, opaque))
@@ -2475,13 +2505,13 @@ static void finish_remove(struct face *f) {
   char value[96];
   copy(value, sizeof(value), f->full);
   if (!f->raster) append(value, sizeof(value), " (TrueType)");
-  key_delete(FONTS_KEY, value);
+  if (!f->managed) key_delete(FONTS_KEY, value);
   int siblings = 0;
   for (unsigned i = 0; i < S.count; i++) if (S.faces[i] != f && same(S.faces[i]->win32, f->win32)) {
     siblings = 1; S.faces[i]->copied |= f->copied;
     if (!S.faces[i]->origin[0]) copy(S.faces[i]->origin, sizeof(S.faces[i]->origin), f->origin);
   }
-  if (f->copied && !siblings) {
+  if (f->copied && !siblings && !f->managed) {
     key_delete(ORIGIN_KEY, base_name(f->win32));
     DeleteFileA(f->win32);
   }

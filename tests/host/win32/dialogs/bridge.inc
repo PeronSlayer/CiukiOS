@@ -77,7 +77,7 @@ static uint32_t bridge_exchange(const void *input, uint32_t n, void *output,
 static void bridge_attach(uint32_t budget) {
   if (font_service)
     wf_destroy(font_service);
-  struct wf_config c = {fonts_dir, install_dir, budget};
+  struct wf_config c = {fonts_dir, install_dir, budget, 0};
   font_service = wf_create(&c);
   CHECK(font_service);
   server.font_call = wf_call;
@@ -382,6 +382,20 @@ static void bridge_refusals(void) {
   struct w32_gdi_bridge_stats b;
   CHECK(w32_gdi_bridge_statistics(&b));
   CHECK(b.service_refusals >= 8);
+  /* The session-user service can render no-copy registrations outside the
+   * stores; it still rejects traversal and validates sfnt bounds. */
+  char external[1024];snprintf(external,sizeof(external),"%s-external.ttf",install_dir);
+  uint8_t *font_bytes=NULL;size_t font_size=0;
+  FILE *external_in=fopen(sans,"rb");CHECK(external_in);
+  CHECK(!fseek(external_in,0,SEEK_END));long external_size=ftell(external_in);CHECK(external_size>0);
+  font_size=(size_t)external_size;font_bytes=malloc(font_size);CHECK(font_bytes);
+  CHECK(!fseek(external_in,0,SEEK_SET) && fread(font_bytes,1,font_size,external_in)==font_size);fclose(external_in);
+  FILE *external_out=fopen(external,"wb");CHECK(external_out);
+  CHECK(fwrite(font_bytes,1,font_size,external_out)==font_size);fclose(external_out);free(font_bytes);
+  wf_destroy(font_service);
+  struct wf_config external_config={fonts_dir,install_dir,0,1};font_service=wf_create(&external_config);CHECK(font_service);server.fonts=font_service;
+  CHECK(raw(W32R_FONT_CMAP,external,0,0,0,0,0,&r,reply,sizeof(reply))==0);
+  CHECK(!unlink(external));
   printf("BRIDGE refusals service=%u\n", b.service_refusals);
   /* Without the engine (font_call NULL): 120, metric-only text, and the
    * client retries a face only every 256 glyph requests. */

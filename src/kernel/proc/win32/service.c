@@ -28,6 +28,18 @@ struct service_link {
 };
 static struct service_link *links;
 static uint32_t service_pid[2];
+/* A coalesced episode per UI thread, independent of session/end-session RPCs.
+ * All interactive sessions see machine-wide font changes. */
+void w32_fonts_changed(void)
+{
+    uint32_t flags=irq_save();
+    for(unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if(t && t->w32 && !t->w32->ending && t->process->state==PROC_LIVE &&
+           t->process->personality==PROC_WIN32 && security_process_live(t->process))t->w32->font_pending=true;
+    }
+    w32_changed_wake(); irq_restore(flags);
+}
 extern void display_present_process_exit(struct process *) __attribute__((weak));
 #pragma weak secure_service_notify /* sec-k07: w32srv accept notification */
 bool w32_service_desktop_client(struct process *desktop, uint32_t pid)
@@ -205,7 +217,7 @@ void w32_services_cleanup(struct process *p)
  * supplied by the caller. Enrollment and predicate recheck are atomic in kwait. */
 bool w32_service_ready(struct proc_thread *t, bool desktop)
 {
-    if (t->w32->session_pending) return true;
+    if (t->w32->session_pending || t->w32->font_pending) return true;
     if (!desktop) return false;
     struct process *p=t->process;
     for (struct service_link *l=links;l;l=l->next) {
@@ -258,8 +270,9 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             a->error=87; return 0;
         }
         uint32_t f=irq_save();
-        a->result=t->w32->session_pending;
+        a->result=t->w32->session_pending | (t->w32->font_pending ? CIUKI_SYSTEM_FONT_PENDING : 0);
         t->w32->session_pending=false;
+        t->w32->font_pending=false;
         irq_restore(f);
     } else if (a->action == W32_SVC_WAIT || a->action == W32_SVC_NOTIFY) {
         const struct ciuki_credential *credential=security_credential(p);

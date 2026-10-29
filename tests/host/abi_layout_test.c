@@ -7,6 +7,8 @@
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
+_Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
+_Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
 
 /* Only the numeric GDI flag is checked here; permit the oracle's native
  * 64-bit fallback when the sandbox cannot execute its i386 probe. */
@@ -304,6 +306,24 @@ _Static_assert(DESK_SETTINGS_SAVER_PREVIEW==10u,"G10 settings request");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,text_chunk)==72,"DOSVM text tail ABI");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,policy)==72,"DOSVM policy ABI");
 static const struct expectation expectations[] = {
+    {"constant.CIUKI_RECOVERY_FONT", CIUKI_RECOVERY_FONT, 11u},
+    {"constant.CIUKI_SYSTEM_FONT_VERSION", CIUKI_SYSTEM_FONT_VERSION, 1u},
+    {"constant.CIUKI_SYSTEM_FONT_INSTALL", CIUKI_SYSTEM_FONT_INSTALL, 1u},
+    {"constant.CIUKI_SYSTEM_FONT_CHECK", CIUKI_SYSTEM_FONT_CHECK, 2u},
+    {"constant.CIUKI_SYSTEM_FONT_REMOVE", CIUKI_SYSTEM_FONT_REMOVE, 3u},
+    {"constant.CIUKI_SYSTEM_FONT_NOTIFY", CIUKI_SYSTEM_FONT_NOTIFY, 4u},
+    {"constant.CIUKI_SYSTEM_FONT_AUTHORIZE", CIUKI_SYSTEM_FONT_AUTHORIZE, 5u},
+    {"constant.CIUKI_SYSTEM_FONT_PATH", CIUKI_SYSTEM_FONT_PATH, 260u},
+    {"constant.CIUKI_SYSTEM_FONT_MAX", CIUKI_SYSTEM_FONT_MAX, 16777216u},
+    {"constant.CIUKI_SYSTEM_FONT_PENDING", CIUKI_SYSTEM_FONT_PENDING, 2u},
+    {"sizeof.ciuki_system_font", sizeof(struct ciuki_system_font), 404u},
+    {"alignof.ciuki_system_font", _Alignof(struct ciuki_system_font), 4u},
+    {"offsetof.ciuki_system_font.version", __builtin_offsetof(struct ciuki_system_font, version), 0u},
+    {"offsetof.ciuki_system_font.size", __builtin_offsetof(struct ciuki_system_font, size), 4u},
+    {"offsetof.ciuki_system_font.action", __builtin_offsetof(struct ciuki_system_font, action), 8u},
+    {"offsetof.ciuki_system_font.reserved", __builtin_offsetof(struct ciuki_system_font, reserved), 12u},
+    {"offsetof.ciuki_system_font.source", __builtin_offsetof(struct ciuki_system_font, source), 16u},
+    {"offsetof.ciuki_system_font.leaf", __builtin_offsetof(struct ciuki_system_font, leaf), 276u},
     {"constant.CIUKI_R3D_TEXTURED", CIUKI_R3D_TEXTURED, 1u},
     {"constant.CIUKI_R3D_CLEAR_COLOR", CIUKI_R3D_CLEAR_COLOR, 2u},
     {"constant.CIUKI_R3D_CLEAR_DEPTH", CIUKI_R3D_CLEAR_DEPTH, 4u},

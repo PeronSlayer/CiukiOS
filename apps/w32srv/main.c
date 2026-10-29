@@ -105,7 +105,7 @@ int main(int argc,char **argv)
 #ifdef W32SRV_GUEST
     /* f5-10C2 font bridge: system faces read-only, AddFontResource copies
      * under C:\WINDOWS\FONTS. A missing engine refuses font requests (120). */
-    struct wf_config font_config={.system_dir="/System/fonts",.install_dir="/WINDOWS/FONTS"};
+    struct wf_config font_config={.system_dir="/System/fonts",.install_dir="/WINDOWS/FONTS",.external=1};
     struct wf_service *fonts=wf_create(&font_config);
     if(fonts){s.font_call=wf_call;s.fonts=fonts;}
     else fprintf(stderr,"[win32] fonts unavailable\n");
