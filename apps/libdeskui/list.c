@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * List view (Details, Large Icons, List) and tree view. */
+ * List view (Details, Large Icons, Small Icons, List) and tree view. */
 #include "internal.h"
 #include <string.h>
 #include <stdlib.h>
@@ -61,6 +61,19 @@ static struct layout compute(const struct du_widget *w)
             rows=l.rows;
         }
         l.v = (struct du_sb){{l.area.x + l.area.w, l.body.y, SB, l.body.h}, 1, w->scroll, rows, l.visible};
+    } else if (w->view == DU_SMALL) {
+        /* Small Icons: List's cell (16 px icon, label to the right) laid out row by row, scrolled vertically. */
+        l.colw = name_width(w);
+        l.cols = l.area.w / l.colw; if (l.cols < 1) l.cols = 1;
+        l.visible = l.area.h / DU_ROW; if (l.visible < 1) l.visible = 1;
+        int rows = (count + l.cols - 1) / l.cols;
+        if (rows > l.visible) {
+            l.has_v = 1; l.area.w -= SB;
+            l.cols = l.area.w / l.colw; if (l.cols < 1) l.cols = 1;
+            rows = (count + l.cols - 1) / l.cols;
+        }
+        l.rows = rows;
+        l.v = (struct du_sb){{l.area.x + l.area.w, l.body.y, SB, l.body.h}, 1, w->scroll, rows, l.visible};
     } else {
         l.colw = name_width(w);
         l.rows = l.area.h / DU_ROW; if (l.rows < 1) l.rows = 1;
@@ -104,7 +117,7 @@ int du_list_page(const struct du_widget *w)
 {
     struct layout l = compute(w);
     if (w->kind == DU_TREE || w->view == DU_DETAILS) return l.visible;
-    if (w->view == DU_ICONS) return l.visible * l.cols;
+    if (w->view == DU_ICONS || w->view == DU_SMALL) return l.visible * l.cols;
     return l.rows;
 }
 
@@ -116,6 +129,8 @@ static struct du_rect cell(const struct du_widget *w, const struct layout *l, un
         return (struct du_rect){l->area.x+w->icon_positions[i].x,l->area.y+w->icon_positions[i].y-w->scroll*CELL_H,CELL_W,CELL_H};
     if (w->view == DU_ICONS)
         return (struct du_rect){l->area.x + (int)i % l->cols * CELL_W, l->area.y + ((int)i / l->cols - w->scroll) * CELL_H, CELL_W, CELL_H};
+    if (w->view == DU_SMALL)
+        return (struct du_rect){l->area.x + (int)i % l->cols * l->colw, l->area.y + ((int)i / l->cols - w->scroll) * DU_ROW, l->colw, DU_ROW};
     return (struct du_rect){l->area.x + ((int)i / l->rows - w->hscroll) * l->colw, l->area.y + (int)i % l->rows * DU_ROW, l->colw, DU_ROW};
 }
 struct du_rect du_list_row(const struct du_widget *w, unsigned index)
@@ -246,7 +261,7 @@ int du_list_hit(const struct du_widget *w, int x, int y)
             struct du_rect icon = {r.x + (CELL_W - 32) / 2, r.y + 4, 32, 32};
             return du_contains(icon, x, y) || du_contains(label_rect(w, &l, i), x, y) ? (int)i : -1;
         }
-        if (w->view == DU_LIST) { struct du_rect lab = label_rect(w, &l, i); return x < lab.x + lab.w + 4 ? (int)i : -1; }
+        if (w->view == DU_LIST || w->view == DU_SMALL) { struct du_rect lab = label_rect(w, &l, i); return x < lab.x + lab.w + 4 ? (int)i : -1; }
         return (int)i;
     }
     return -1;
@@ -285,8 +300,8 @@ void du_list_ensure(struct du_widget *w, unsigned index)
         if ((int)index < w->scroll) w->scroll = (int)index;
         if ((int)index >= w->scroll + l.visible) w->scroll = (int)index - l.visible + 1;
         w->scroll = du_sb_clamp(w->scroll, (int)w->count, l.visible);
-    } else if (w->view == DU_ICONS) {
-        int row = w->icon_positions ? w->icon_positions[index].y/CELL_H : (int)index / l.cols;
+    } else if (w->view == DU_ICONS || w->view == DU_SMALL) {
+        int row = w->view == DU_ICONS && w->icon_positions ? w->icon_positions[index].y/CELL_H : (int)index / l.cols;
         if (row < w->scroll) w->scroll = row;
         if (row >= w->scroll + l.visible) w->scroll = row - l.visible + 1;
         w->scroll = du_sb_clamp(w->scroll, l.rows, l.visible);
@@ -304,7 +319,7 @@ int du_list_target(const struct du_widget *w, unsigned code)
     struct layout l = compute(w);
     int n = (int)w->active, last = (int)w->count - 1, page = du_list_page(w);
     int step = 0;
-    int icons = w->kind == DU_LISTVIEW && w->view == DU_ICONS, list = w->kind == DU_LISTVIEW && w->view == DU_LIST;
+    int icons = w->kind == DU_LISTVIEW && (w->view == DU_ICONS || w->view == DU_SMALL), list = w->kind == DU_LISTVIEW && w->view == DU_LIST;
     switch (code) {
     case DU_KEY_UP: step = icons ? -l.cols : -1; break;
     case DU_KEY_DOWN: step = icons ? l.cols : 1; break;
@@ -687,7 +702,7 @@ int du_list_autoscroll(struct du_ui *u, struct du_widget *w, int x, int y)
         if (x<l.area.x+zone && w->hscroll>0) w->hscroll--;
         else if (x>=l.area.x+l.area.w-zone) w->hscroll=du_sb_clamp(w->hscroll+1,l.cols,l.visible);
     } else {
-        int total=w->kind!=DU_TREE && w->view==DU_ICONS ? l.rows : (int)w->count;
+        int total=w->kind!=DU_TREE && (w->view==DU_ICONS || w->view==DU_SMALL) ? l.rows : (int)w->count;
         if (y<l.area.y+zone && w->scroll>0) w->scroll--;
         else if (y>=l.area.y+l.area.h-zone) w->scroll=du_sb_clamp(w->scroll+1,total,l.visible);
     }
