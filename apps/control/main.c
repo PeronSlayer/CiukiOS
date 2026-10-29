@@ -523,7 +523,7 @@ static int image_name(const char *name)
     char ext[8]; size_t n = 0;
     for (dot++; *dot && n < sizeof(ext) - 1; dot++) ext[n++] = (char)(*dot >= 'A' && *dot <= 'Z' ? *dot + 32 : *dot);
     ext[n] = 0;
-    return !strcmp(ext, "bmp") || !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg");
+    return !strcmp(ext, "bmp") || !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg") || !strcmp(ext, "jpe") || !strcmp(ext, "gif");
 }
 static int scan_wallpapers(void *ctx, char names[][CFG_PATH_MAX], unsigned capacity)
 {
@@ -1147,7 +1147,10 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
         du_window_destroy(&m->window); if (m->writer_started) cfg_writer_stop(&m->writer); completion_stop(m); free(m->hwid_pci); free(m->hwid_usb); return 1;
     }
     if (game) cp_game_open(&m->app,game);
-    if (set_wallpaper && cp_wallpaper_set(&m->app,set_wallpaper)) fprintf(stderr,"control: wallpaper path is not a supported image\n");
+    if (set_wallpaper) {
+        int error=cp_wallpaper_set(&m->app,set_wallpaper);
+        if (error) fprintf(stderr,"control: wallpaper could not be applied: %s\n",strerror(-error));
+    }
     if (du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr,"control: icon worker unavailable\n");   /* fx-exeicons */
     return 0;
 }

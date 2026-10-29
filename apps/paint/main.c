@@ -4,11 +4,12 @@
 #include "../accessories/acc.h"
 #include "../libprint/dialog.h"
 #include "../accessories/wallpaper.h"
+#include "../desktop/profile.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-struct paint_main { struct du_window window; struct du_ui ui; struct cp_ui printing; void (*event)(struct du_ui *,const struct du_event *,void *); const char *path; };
+struct paint_main { struct du_window window; struct du_ui ui; struct cp_ui printing; void (*event)(struct du_ui *,const struct du_event *,void *); const char *path; char wallpaper_dir[192]; };
 static void print_request(void *arg,int setup)
 {
     struct paint_main *m=arg;
@@ -65,7 +66,11 @@ int main(int argc, char **argv)
     }
     paint_callbacks(quit,title,m); paint_decline_callback(declined); m->window.close_request=closing;
     paint_print_callback(print_request);m->event=m->ui.event;m->ui.event=print_event;m->ui.user=m;
-    paint_wallpaper_callback(wallpaper,m,CFG_WALLPAPER_DIR);
+    const char *wall_dir=profile_data(m->wallpaper_dir,sizeof(m->wallpaper_dir),"CiukiOS/Wallpapers",1);
+    /* Bootstrap sessions keep the installed location. A profile error never
+     * redirects a user's generated picture into machine storage. */
+    if (!wall_dir && !profile_root_path()) wall_dir=CFG_WALLPAPER_DIR;
+    if (wall_dir) paint_wallpaper_callback(wallpaper,m,wall_dir);
     m->path=path;
     du_window_accept_files(&m->window,1);   /* fx-19: DragAcceptFiles */
     if (test) du_window_move(&m->window,24,48);

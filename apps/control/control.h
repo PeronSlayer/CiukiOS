@@ -64,7 +64,7 @@ enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE
 enum { CP_MODE_IDLE, CP_MODE_WAIT, CP_MODE_CONFIRM, CP_MODE_REVERT, CP_MODE_SAVE };
 /* f2-88b: one preview job. image is moved to the worker (NULL: decode path first). */
 struct cp_preview_req {
-    char path[128]; int mode, pattern; uint32_t colour, bar; int font; uint32_t label; int aa;
+    char path[CFG_PATH_MAX]; int mode, pattern; uint32_t colour, bar; int font; uint32_t label; int aa;
     const uint32_t *portrait; struct desk_image image;
 };
 struct cp_preview_done {
@@ -335,8 +335,8 @@ struct cp_app {
     int decode_cancelled;
     unsigned decode_ms, render_ms, decode_done;
     struct cp_preview_req wait_req; /* snapshot of the running job (image field unused) */
-    char decode_path[128], decode_failed[128];
-    char image_path[128];           /* path of the wallpaper decoded into image (preview_build cache) */
+    char decode_path[CFG_PATH_MAX], decode_failed[CFG_PATH_MAX];
+    char image_path[CFG_PATH_MAX];           /* path of the wallpaper decoded into image (preview_build cache) */
     char status[96], clock_line[64], date_line[64];
     struct ciuki_devices_info devices;
     struct ciuki_firmware_page firmware;
