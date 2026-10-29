@@ -62,6 +62,7 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CONTROL 3          /* /Programs/control: may send DESK_SETTINGS */
 #define DESK_APP_TERMINAL 5         /* launcher-authorized terminal requests */
 #define DESK_APP_IDE 4              /* /Programs/ciukide: project LAUNCH only */
+#define DESK_APP_QUICKVIEW 6        /* /Programs/quickview: Open File for Editing only */
 #define DESK_FILES_CHECKPOINT 0xf2310000u
 #define DESK_FILES_CHECKPOINTS 5
 #define DESK_NOTE_CHECKPOINT 0xf2320000u

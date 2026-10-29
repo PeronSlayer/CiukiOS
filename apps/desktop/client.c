@@ -1047,6 +1047,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* G28: CiukNote hands a document above its limit to WordPad (one absolute path argument). */
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
+        /* FM-32: Quick View's Open File for Editing starts the file's registered program
+         * (CiukNote or a file-taking catalog program) with one absolute path, as Files does. */
+        int quickview_edit = p.opcode == DESK_LAUNCH && c->program == DESK_APP_QUICKVIEW && !c->taskman &&
+                             (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
         int ide_run = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&
                       !strcmp(p.title,"ciukide-run");
         int ide_guide = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&
@@ -1078,7 +1082,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !shell_open && !note_wordpad && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !shell_open && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :

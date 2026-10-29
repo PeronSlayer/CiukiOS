@@ -118,8 +118,8 @@ int main(int argc,char **argv)
     desk_init(&d,&fake_ops,1024,768); d.launch=launch; d.icon=du_icon_argb;
     uint8_t elf[84]={0x7f,'E','L','F',1,1,1}; /* register known programs directly, independent of ELF inspection */
     (void)elf;
-    const char *names[]={"files","ciuknote","paint","viewer"};
-    for (unsigned i=0;i<4;i++) { strcpy(d.programs[i].name,names[i]); snprintf(d.programs[i].path,sizeof(d.programs[i].path),"/Programs/%s",names[i]); } d.program_count=4;
+    const char *names[]={"files","ciuknote","paint","viewer","quickview"};
+    for (unsigned i=0;i<5;i++) { strcpy(d.programs[i].name,names[i]); snprintf(d.programs[i].path,sizeof(d.programs[i].path),"/Programs/%s",names[i]); } d.program_count=5;
     d.pixels=calloc(1024*768,4); assert(d.pixels);
     d.portrait=malloc(256*256*4); assert(d.portrait);
     FILE *p=fopen(argv[2],"rb"); assert(p && fread((void *)d.portrait,4,256*256,p)==256*256 && !fclose(p));
@@ -202,6 +202,22 @@ int main(int argc,char **argv)
     assert(paint_item>=0);
     for (int i=0;i<=paint_item;i++) key(DU_KEY_DOWN);
     key(DU_KEY_ENTER); assert(!strcmp(program,"paint") && !strcmp(launched,DESK_FOLDER "/Scene.BMP"));
+    /* FM-32: Quick View on a picture's icon menu starts /Programs/quickview with the file; folders have none,
+     * and a multiple selection disables it (one file is previewed at a time). */
+    for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
+    d.sh.menu_owner=d.sh.icon_selected; desk_menu_open(&d,SH_MENU_ICON,500,200);
+    int quick_item=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"Quick View")) quick_item=i;
+    assert(quick_item>=0 && !(d.sh.menus[0].items[quick_item].flags & SH_ITEM_DISABLED));
+    d.sh.menus[0].hot=quick_item; key(DU_KEY_ENTER);
+    assert(!strcmp(program,"quickview") && !strcmp(launched,DESK_FOLDER "/Scene.BMP"));
+    d.sh.icons[named("readme.txt")].selected=1; d.sh.menu_owner=d.sh.icon_selected; desk_menu_open(&d,SH_MENU_ICON,500,200);
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"Quick View")) assert(d.sh.menus[0].items[i].flags & SH_ITEM_DISABLED);
+    key(DU_KEY_ESC); d.sh.icons[named("readme.txt")].selected=0;
+    d.sh.menu_owner=named("Moved name"); desk_menu_open(&d,SH_MENU_ICON,500,200);
+    for (int i=0;i<d.sh.menus[0].count;i++) assert(strcmp(d.sh.menus[0].items[i].label,"Quick View"));
+    key(DU_KEY_ESC);
+    puts("PASS FM-32 desktop Quick View: pictures and text offer it, folders do not");
     d.sh.icon_selected=named("readme.txt"); key(DU_KEY_ENTER); assert(!strcmp(program,"ciuknote"));
     d.sh.icon_selected=named("Moved name"); key(DU_KEY_DELETE); desk_folder_service(&d);
     assert(!strcmp(d.sh.message_title,"Confirm Folder Delete") && !strcmp(d.sh.message_text,"Are you sure you want to remove the folder 'Moved name' and move all its contents to the Recycle Bin?"));

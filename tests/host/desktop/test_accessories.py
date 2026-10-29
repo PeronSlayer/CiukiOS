@@ -32,6 +32,7 @@ TESTS = {
     "help": [ACC+n for n in ("help_topics.c","help_view.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c")]
             + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
+    "quickview": [ACC + "quickview_model.c", ACC + "quickview_view.c", ACC + "viewer_model.c", ACC + "viewer_stb.c"],
     "mixer": [ACC + "mixer_view.c"],
     "mixer_queue": ["apps/desktop/settings_io.c"],
     "recorder": [ACC + "recorder.c"],
@@ -58,6 +59,10 @@ RENDERS = {
     "help-welcome.xrgb": "PIN-FROM-FIRST-RUN",
     "logview-boot.xrgb": "PIN-FROM-FIRST-RUN",
     "logview-crash.xrgb": "PIN-FROM-FIRST-RUN",
+    "quickview-text.xrgb": "PIN-FROM-FIRST-RUN",
+    "quickview-page.xrgb": "PIN-FROM-FIRST-RUN",
+    "quickview-picture.xrgb": "PIN-FROM-FIRST-RUN",
+    "quickview-program.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-muted.xrgb": "PIN-FROM-FIRST-RUN",
     "recorder-recording.xrgb": "PIN-FROM-FIRST-RUN",
@@ -102,7 +107,7 @@ class AccessoriesTests(unittest.TestCase):
             subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *extra, *(str(ROOT / s) for s in sources), *tail, "-lm", "-o", str(binary)],
                            check=True, env=env)
             args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders)],
-                    "help": [str(scratch), str(renders)], "logview": [str(scratch), str(renders)], "keymap": [],
+                    "help": [str(scratch), str(renders)], "logview": [str(scratch), str(renders)], "quickview": [str(scratch), str(renders)], "keymap": [],
                     "charmap": [str(ROOT / "assets/fonts/liberation"), str(renders)]}.get(name, [str(renders)])
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -126,6 +131,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_viewer(self): self.check_renders(self.run_native("viewer"))
     def test_help(self): self.check_renders(self.run_native("help"))
     def test_logview(self): self.check_renders(self.run_native("logview"))
+    def test_quickview(self): self.check_renders(self.run_native("quickview"))
     def test_mixer(self): self.check_renders(self.run_native("mixer"))
     def test_mixer_queue(self): self.run_native("mixer_queue")
     def test_recorder(self): self.check_renders(self.run_native("recorder"))
@@ -143,7 +149,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "msconfig", "music", "paint", "printers", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)
@@ -164,8 +170,8 @@ class AccessoriesTests(unittest.TestCase):
             else:
                 self.assertRegex(listing, rf"/32x32/[a-z]+/{re.escape(icon)}\.png")
         # File-taking accessories are exactly the ones the desktop passes LAUNCH arguments to.
-        # G14: ScanDisk takes a drive root (Check Now on the drive's Tools tab).
-        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"clipbrd", "help", "music", "paint", "scandisk", "viewer", "wordpad"})
+        # G14: ScanDisk takes a drive root (Check Now on the drive's Tools tab). FM-32: Quick View takes the file it previews.
+        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"clipbrd", "help", "music", "paint", "quickview", "scandisk", "viewer", "wordpad"})
 
     def test_stb_provenance(self):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()

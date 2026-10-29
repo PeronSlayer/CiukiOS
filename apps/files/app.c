@@ -8,6 +8,7 @@
 #include "transfer.h"
 #include "transfer_ui.h"
 #include "../desktop/catalog.h"
+#include "../desktop/quickview.h"
 #include "../desktop/sounds.h"
 #include <errno.h>
 #include <stdio.h>
@@ -30,6 +31,7 @@ enum {
     C_OPTIONS = 310, C_ATTRIBUTES = 311,
     C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318,
     C_ARRANGE = 360, C_AUTO_ARRANGE, C_LINE_UP, D_EXTENSION,
+    C_QUICKVIEW = 370,   /* FM-32: Quick View of the selected file */
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
 };
@@ -2401,6 +2403,11 @@ static void context(struct files_app *a, const struct du_event *e)
                 popup_add(a,"&Format...",C_FORMAT,a->media_format ? 0 : DU_ITEM_DISABLED);
         }
         if (kind != FM_KIND_FOLDER) popup_add(a, "Open &With...", FILES_OPEN_WITH, 0);
+        if (n == 1 && m->path[0] && kind != FM_KIND_FOLDER && !fm_is_recycle(m->path)) {
+            char qv[FM_PATH];
+            if (m->active < m->count && !fm_entry_path(m, m->active, qv) && desk_quickview_kind(qv) != DESK_QV_NONE)
+                popup_add(a, "&Quick View", C_QUICKVIEW, 0);
+        }
         if (n == 1 && m->path[0] && (kind == FM_KIND_FOLDER || kind == FM_KIND_AUDIO))
             popup_add(a, "Play in &Music Player", C_MUSIC, 0);
         if (a->backup_call && n==1) popup_add(a,"&Backup / Restore...",C_BACKUP,0);
@@ -2502,7 +2509,7 @@ static void command(struct files_app *a, int id)
      * navigation clears it; no operation can target the hidden old rows. */
     if (a->loading && id == C_PASTE) { a->pending_command = id; return; }
     if (a->loading && (id == C_OPEN || id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
-        id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC)) return;
+        id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC || id == C_QUICKVIEW)) return;
     if (!m->path[0] && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_DELETE_NOW || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT ||
         id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
@@ -2511,7 +2518,7 @@ static void command(struct files_app *a, int id)
     int in_bin = fm_is_recycle(m->path);
     /* G2: the bin keeps its items as stored; nothing is created, renamed, cut or pasted there. */
     if (in_bin && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE || id == C_PASTE_INTO || id == C_RENAME ||
-                   id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_SAFE_REMOVE)) return;
+                   id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
     switch (id) {
     case C_ARRANGE: arrange_popup(a); break;
@@ -2631,6 +2638,15 @@ static void command(struct files_app *a, int id)
         break;
     }
     case C_OPEN: if (fm_selected(m, NULL)) open_item(a, m->active < m->count && m->entries[m->active].selected ? m->active : 0, 0); break;
+    case C_QUICKVIEW: {
+        char path[FM_PATH];
+        if (m->active < m->count && !fm_entry_path(m, m->active, path) && desk_quickview_kind(path) != DESK_QV_NONE) {
+            char *argv[] = {"quickview", path, NULL};
+            int r = spawn(a, "/Programs/quickview", argv);
+            if (r < 0) error_box(a, "Files", "Cannot start Quick View:", r);
+        }
+        break;
+    }
     case C_MUSIC: {
         char path[FM_PATH];
         if (m->active < m->count && !fm_entry_path(m, m->active, path)) {
