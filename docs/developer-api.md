@@ -1153,6 +1153,27 @@ struct ciuki_devices_info {
 };
 ```
 
+fx-lowres: read-only call 76, exact size; header version/size on input.
+Normal-zone watermarks and reclaim counters come from the memory ledger.
+interactive is true only for the caller owning the visible user console.
+
+```c
+#define CIUKI_RESOURCE_STATUS_VERSION 4u
+struct ciuki_resource_status {
+    uint32_t version;
+    uint32_t size;
+    int64_t commit_available_pages;
+    uint32_t free_pages;
+    uint32_t low_pages;
+    uint32_t high_pages;
+    uint32_t pressure;
+    uint32_t reclaim_episodes;
+    uint32_t reclaim_stalls;
+    uint32_t fullscreen;
+    uint32_t interactive;
+};
+```
+
 f9-07: retained hardware identity, additive call 76 version 3.
 
 ```c

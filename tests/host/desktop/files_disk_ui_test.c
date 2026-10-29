@@ -46,6 +46,22 @@ static void lifetimes(void)
     a->media_format=slow_format; a->media.type[4]=CIUKI_MEDIA_USB; a->media.generation[4]=17;
     struct fm_vfs slow=fake_vfs; slow.list=slow_list; a->cleanup_fs=&slow;
     assert(!files_setup(a,u,&fake_vfs,"/Documents")); disk_test_settle();
+    /* Native Files delegates warning ownership across its windows, but the
+     * same queued entry route still starts Cleanup after initial navigation. */
+    a->global_resource_warnings=1; a->media_space=disk_test_space;
+    disk_test_full=disk_test_counting=0;
+    fake_file("/broker-source.txt",12,31);
+    assert(!files_navigate(a,"/")); disk_test_settle();
+    assert(fm_select_name(&a->model,"broker-source.txt",0)>=0);
+    files_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=5},a);
+    assert(!files_navigate(a,"/Documents")); disk_test_settle();
+    files_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=6},a); disk_test_settle();
+    assert(!du_dialog_id(u) && !a->disk_pending && !files_disk_busy(a));
+    assert(fake_lookup("/Documents/broker-source.txt")>=0);
+    entered=0; released=1;
+    a->disk_drive=2; a->disk_pending=1; disk_test_settle();
+    assert(du_dialog_id(u)==213); disk_test_press(DU_KEY_ESC);
+    a->global_resource_warnings=0; a->media_space=NULL;
     entered=released=0; a->media_read=delayed_media;
     files_event(u,&(struct du_event){.type=DU_EV_TICK,.id=2},a); wait_entered();
     assert(a->reading && !a->loading);

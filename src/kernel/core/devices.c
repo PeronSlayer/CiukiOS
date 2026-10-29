@@ -28,6 +28,14 @@
 #pragma weak thinkpad_ec_smbios_snapshot
 #include <ciuki/bootlog.h>
 #include <ciuki/selftest.h>
+#include <ciuki/ledger.h>
+#include <ciuki/mm.h>
+#include <ciuki/display.h>
+#pragma weak ledger_snapshot
+#pragma weak ledger_commit_headroom
+#pragma weak display_fullscreen_active
+#pragma weak display_present_active
+#pragma weak grants_console_snapshot
 #pragma weak bootlog_report_snapshot
 #pragma weak firmware_inventory_page
 #include "../drivers/floppy.h"
@@ -635,6 +643,33 @@ static void hardware_snapshot(struct ciuki_hardware_info *out)
 }
 int devices_query(uint32_t address, uint32_t bytes)
 {
+    if (bytes == sizeof(struct ciuki_resource_status)) {
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[2];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_RESOURCE_STATUS_VERSION || header[1] != bytes) return -EINVAL;
+        if (!ledger_snapshot || !ledger_commit_headroom || !grants_console_snapshot) return -ENOSYS;
+        struct mm_ledger memory;
+        struct grants_console_state console;
+        uint32_t flags=irq_save();
+        ledger_snapshot(&memory);
+        grants_console_snapshot(&console);
+        struct ciuki_resource_status out = {
+            .version=CIUKI_RESOURCE_STATUS_VERSION, .size=sizeof(out),
+            .commit_available_pages=ledger_commit_headroom(),
+            .free_pages=memory.zone[ZONE_NORMAL].free, .low_pages=memory.low, .high_pages=memory.high,
+            .pressure=memory.pressure, .reclaim_episodes=memory.reclaim_episodes,
+            .reclaim_stalls=memory.reclaim_stalls,
+            .fullscreen=(display_fullscreen_active && display_fullscreen_active()) ||
+                        (display_present_active && display_present_active()),
+            .interactive=console.user_owner==p->pid && console.active_session==console.user_session &&
+                         !console.trusted && !console.neutral_pending && !console.draining
+        };
+        irq_restore(flags);
+        return copy_to_user(address, &out, sizeof(out));
+    }
     if (bytes == sizeof(hardware_buffer)) {
         struct process *p = proc_current();
         if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;

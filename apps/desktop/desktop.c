@@ -1517,6 +1517,8 @@ static struct {
     struct ciuki_media_state state;
     struct ciuki_media_volume volumes[26];
     struct ciuki_media_cd_state cd_states[4];
+    struct lr_disk_sample lowres_spaces[26];
+    int lowres_request, lowres_ready;
     unsigned requested, completed;
     int started, failed, pending, busy, ready, stopping, observed, ok;
     int blocking; /* completion wake installed: the UI takes the short mailbox lock, else trylock */
@@ -1582,6 +1584,8 @@ static void media_sound(struct desktop *d,int connected)
 }
 /* One bounded snapshot mailbox. The worker owns its descriptor and never
  * touches desktop/shell state. Device queries are outside the mailbox lock. */
+static int lowres_media_query(void *ctx,unsigned request,void *out,unsigned bytes)
+{ return ciuki_devctl(*(int *)ctx,request,out,bytes); }
 static void *media_run(void *arg)
 {
     desk_worker_role("media");
@@ -1592,11 +1596,14 @@ static void *media_run(void *arg)
             pthread_cond_wait(&media_worker.changed,&media_worker.lock);
         if (media_worker.stopping) { pthread_mutex_unlock(&media_worker.lock); break; }
         unsigned serial=media_worker.requested;
+        int lowres=media_worker.lowres_request;
+        media_worker.lowres_request=0;
         media_worker.pending=0; media_worker.busy=1;
         pthread_mutex_unlock(&media_worker.lock);
         struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
         struct ciuki_media_volume volumes[26]={0};
         struct ciuki_media_cd_state cd_states[4]={0};
+        struct lr_disk_sample spaces[26]={0};
         observer_open(&fd,"/dev/media");
         __atomic_store_n(&media_worker.fd,fd,__ATOMIC_RELEASE);
         int observed=fd>=0 && !ciuki_devctl(fd,MEDIA_GET_STATE,&state,sizeof(state));
@@ -1609,12 +1616,18 @@ static void *media_run(void *arg)
             cd_states[i]=(struct ciuki_media_cd_state){.version=1,.size=sizeof(cd_states[i]),.slot=i};
             if (ciuki_devctl(fd,MEDIA_CD_STATE,&cd_states[i],sizeof(cd_states[i]))) ok=0;
         }
+        /* ER-6: cached free counts only, outside the UI/mailbox lock. */
+        if (lowres && observed) for (unsigned i=2;i<26;i++)
+            lr_read_space(&spaces[i],i,&state,lowres_media_query,&fd);
         if (!ok) { __atomic_store_n(&media_worker.fd,-1,__ATOMIC_RELEASE); observer_close(&fd); }
         pthread_mutex_lock(&media_worker.lock);
         media_worker.state=state; memcpy(media_worker.volumes,volumes,sizeof(volumes));
         memcpy(media_worker.cd_states,cd_states,sizeof(cd_states));
         media_worker.observed=observed; media_worker.ok=ok;
         media_worker.completed=serial; media_worker.ready=1; media_worker.busy=0;
+        if (lowres && observed) {
+            memcpy(media_worker.lowres_spaces,spaces,sizeof(spaces)); media_worker.lowres_ready=1;
+        }
         desk_wake(d);
         pthread_mutex_unlock(&media_worker.lock);
     }
@@ -2332,8 +2345,10 @@ static void input_settings_apply(struct desktop *d)
 }
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "customize_runtime.inc"
+#include "low_resources_runtime.inc"
 static void shell_service(struct desktop *d)
 {
+    lowres_service(d);
     struct desk_shell *sh=&d->sh;
     if (!d->shell) return;
     if (d->now_ns >= sh->power_poll_ns) {
