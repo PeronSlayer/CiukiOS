@@ -37,6 +37,9 @@
 #include "apps/libprint/dialog.h"
 #include "printing.h"
 #include "apps/desktop/browser_launch.h"
+#include "apps/desktop/profile.h"
+#include "apps/desktop/wallpaper.h"
+#include "apps/desktop/settings.h"
 #include "surface.h"
 void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "profile.h"
@@ -46,7 +49,7 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "logline.h"
 #include "pointer.h"
 
-enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD };
+enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD,PICTURE_WALLPAPER };
 static const int buttons[]={BACK,FORWARD,RELOAD,STOP,HOME,BOOKMARK,NEW_WINDOW,WALLPAPER};
 static struct du_ui ui;
 static struct cp_ui printing;
@@ -67,6 +70,27 @@ static void download_release(struct gui_download_window *);
 static unsigned content_cursor=DESK_CURSOR_ARROW;
 static struct form_control *file_gadget;
 static struct gui_window *file_window;
+static struct hlcache_handle *wallpaper_picture;
+static uint32_t *wallpaper_underlay;
+static struct du_rect wallpaper_box;
+static void wallpaper_restore(void)
+{
+    if(!wallpaper_underlay)return;
+    for(int y=0;y<wallpaper_box.h;y++)
+        memcpy(ui.canvas.pixels+(wallpaper_box.y+y)*ui.canvas.width+wallpaper_box.x,
+            wallpaper_underlay+y*wallpaper_box.w,(size_t)wallpaper_box.w*4);
+    ciuki_browser_damage(surface,(nsfb_bbox_t){wallpaper_box.x,wallpaper_box.y,
+        wallpaper_box.x+wallpaper_box.w,wallpaper_box.y+wallpaper_box.h});
+}
+static void wallpaper_menu_end(void)
+{
+    wallpaper_restore();free(wallpaper_underlay);wallpaper_underlay=NULL;
+}
+static void wallpaper_release(void)
+{
+    if(wallpaper_picture)hlcache_handle_release(wallpaper_picture);
+    wallpaper_picture=NULL;
+}
 const char *ciuki_resource_path="/system/netsurf";
 const char *ciuki_capture_path;
 /* f6-22: NETSURF.LOG keeps one line per browser exit. Host runs write it only
@@ -186,6 +210,95 @@ static bool open_download(int with)
     launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
     ciuki_chrome_status(launch_request?"Opening the saved file in Files...":"Unable to request Files.");return launch_request!=0;
 }
+/* Snapshot loaded picture bytes, never refetch a remote URL. Two slots per
+ * format avoid overwriting the active file and bound retained browser images.
+ * The existing Control Panel command owns settings persistence and reload. */
+static bool wallpaper_publish(struct hlcache_handle *picture)
+{
+    size_t length=0;
+    if(!profile_ready || !picture || content_get_type(picture)!=CONTENT_IMAGE ||
+       content_get_status(picture)!=CONTENT_STATUS_DONE) {
+        ciuki_chrome_status("Choose a fully loaded BMP, PNG, JPEG or GIF picture.");return false;
+    }
+    const uint8_t *bytes=content_get_source_data(picture,&length);
+    const char *ext=NULL;
+    if(bytes && length>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8))ext="png";
+    else if(bytes && length>=3 && bytes[0]==255 && bytes[1]==216 && bytes[2]==255)ext="jpg";
+    else if(bytes && length>=6 && (!memcmp(bytes,"GIF87a",6) || !memcmp(bytes,"GIF89a",6)))ext="gif";
+    else if(bytes && length>=2 && bytes[0]=='B' && bytes[1]=='M')ext="bmp";
+    if(!ext || length>DESK_IMAGE_FILE_MAX) {
+        ciuki_chrome_status("This picture cannot be used as wallpaper (format or size).");return false;
+    }
+    struct internet_profile_lock lock;
+    if(internet_profile_lock(profile_path,&lock)) {
+        ciuki_chrome_status("The picture folder is busy. Try again.");return false;
+    }
+    char path[CFG_PATH_MAX],temp[CFG_PATH_MAX+8],arg[DESK_ARG_MAX+1];
+    bool success=false;int slot=0;
+    int n=snprintf(path,sizeof(path),"%s/Wallpaper-0.%s",profile_path,ext);
+    if(n<0 || (size_t)n>=sizeof(path))goto done;
+    FILE *cfg=fopen(profile_settings(),"rb");
+    if(cfg) {
+        char line[CFG_PATH_MAX+16];
+        while(fgets(line,sizeof(line),cfg)) {
+            line[strcspn(line,"\r\n")]=0;
+            if(!strncmp(line,"wallpaper=",10) && !strcmp(line+10,path))slot=1;
+        }
+        int bad=ferror(cfg);if(fclose(cfg))bad=1;if(bad)goto done;
+    } else if(errno!=ENOENT)goto done;
+    snprintf(path,sizeof(path),"%s/Wallpaper-%d.%s",profile_path,slot,ext);
+    n=snprintf(arg,sizeof(arg),"--set-wallpaper=%s",path);
+    /* v3 launch has two lengths and the seven-byte program name. */
+    if(n<0 || (size_t)n>=sizeof(arg))goto done;
+    snprintf(temp,sizeof(temp),"%s.tmp",path);
+    FILE *f=fopen(temp,"wb");if(!f)goto done;
+    int failed=fwrite(bytes,1,length,f)!=length;
+    if(fflush(f))failed=1;
+    if(!failed && fsync(fileno(f)))failed=1;
+    if(fclose(f))failed=1;
+    if(!failed && rename(temp,path))failed=1;
+    if(failed) { unlink(temp);goto done; }
+    uint8_t payload[240];
+    desk_put32(payload,7);memcpy(payload+4,"control",7);
+    desk_put32(payload+11,(unsigned)n);memcpy(payload+15,arg,(unsigned)n);
+    launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,
+        surface->generation,payload,15+(unsigned)n,-1);
+    success=launch_request!=0;
+done:
+    internet_profile_unlock(&lock);
+    ciuki_chrome_status(success ? "Wallpaper sent to Display Properties." : "The wallpaper could not be saved or sent.");
+    return success;
+}
+/* Called by the framebuffer click handler with scrolled coordinates. The
+ * core applies zoom and resolves frames and embedded image objects. Retain
+ * the object while the menu is open, even if the page navigates meanwhile. */
+bool ciuki_chrome_context(struct gui_window *window,int x,int y)
+{
+    struct browser_window_features features;
+    if(!active || !window || browser_window_get_features(window->bw,x,y,&features)!=NSERROR_OK)return false;
+    struct hlcache_handle *picture=features.object ? features.object : features.main;
+    if(!picture || content_get_type(picture)!=CONTENT_IMAGE)return false;
+    wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();
+    if(hlcache_handle_clone(picture,&wallpaper_picture)!=NSERROR_OK)return false;
+    static const struct du_menu_item menu[]={ {"Set as &Wallpaper",PICTURE_WALLPAPER,0,0,0} };
+    du_popup(&ui,menu,1,ui.mouse_x,ui.mouse_y,-1);
+    ui.menu_opened=0; /* browser chrome has no toolkit animation timer */
+    struct du_rect box=du_menu_box(&ui,menu,1,ui.mouse_x,ui.mouse_y);
+    box.x-=3;box.y-=2;box.w+=8;box.h+=8;
+    wallpaper_box=du_intersection(box,(struct du_rect){0,0,ui.canvas.width,ui.canvas.height});
+    if(wallpaper_box.w<=0 || wallpaper_box.h<=0 ||
+       !(wallpaper_underlay=malloc((size_t)wallpaper_box.w*wallpaper_box.h*4))) {
+        du_menu_close(&ui);wallpaper_release();return false;
+    }
+    for(int row=0;row<wallpaper_box.h;row++)
+        memcpy(wallpaper_underlay+row*wallpaper_box.w,
+            ui.canvas.pixels+(wallpaper_box.y+row)*ui.canvas.width+wallpaper_box.x,(size_t)wallpaper_box.w*4);
+    fbtk_request_redraw(fbtk);return true;
+}
+static void wallpaper_activate(void)
+{
+    wallpaper_publish(wallpaper_picture);wallpaper_release();
+}
 static void action(int id)
 {
     struct browser_window *bw=browser();if(!bw)return;
@@ -212,35 +325,9 @@ static void action(int id)
         internet_profile_unlock(&lock);
         ciuki_chrome_status(error?"Unable to save bookmarks; the previous file was kept.":"Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History.");
         break;
-    case WALLPAPER: {
-        nsurl *current=browser_window_access_url(bw);
-        const char *url=current?nsurl_access(current):NULL;
-        if(!url || strncmp(url,"file:///",8)) { ciuki_chrome_status("Open a local PNG, JPEG or BMP image first.");break; }
-        char path[512];size_t at=0;
-        for(const char *p=url+7;*p && *p!='?' && *p!='#';p++) {
-            unsigned ch=(unsigned char)*p;
-            if(ch=='%') {
-                int hi=p[1]>='0'&&p[1]<='9'?p[1]-'0':p[1]>='a'&&p[1]<='f'?p[1]-'a'+10:p[1]>='A'&&p[1]<='F'?p[1]-'A'+10:-1;
-                int lo=p[2]>='0'&&p[2]<='9'?p[2]-'0':p[2]>='a'&&p[2]<='f'?p[2]-'a'+10:p[2]>='A'&&p[2]<='F'?p[2]-'A'+10:-1;
-                if(hi<0||lo<0){ciuki_chrome_status("The local image path is invalid.");return;}ch=(unsigned)(hi*16+lo);p+=2;
-            }
-            if(ch<32||ch==127||at+1>=sizeof(path)){ciuki_chrome_status("The local image path is too long or invalid.");return;}
-            path[at++]=(char)ch;
-        }
-        path[at]=0;const char *dot=strrchr(path,'.');
-        if(!dot || (strcasecmp(dot,".png")&&strcasecmp(dot,".jpg")&&strcasecmp(dot,".jpeg")&&strcasecmp(dot,".bmp"))) {
-            ciuki_chrome_status("The current local page is not a supported wallpaper image.");break;
-        }
-        char arg[160];int n=snprintf(arg,sizeof(arg),"--set-wallpaper=%s",path);
-        if(n<=0||(size_t)n>=sizeof(arg)){ciuki_chrome_status("The wallpaper path is too long.");break;}
-        unsigned name_n=7,arg_n=(unsigned)n;uint8_t payload[240];
-        desk_put32(payload,name_n);memcpy(payload+4,"control",name_n);
-        desk_put32(payload+4+name_n,arg_n);memcpy(payload+8+name_n,arg,arg_n);
-        ciuki_chrome_status(du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,
-            surface->generation,payload,8+name_n+arg_n,-1) ?
-            "Control Panel opened to apply this image." : "The wallpaper request could not be sent.");
+    case WALLPAPER:
+        wallpaper_publish(browser_window_get_content(bw));
         break;
-    }
     }
     }
 }
@@ -250,6 +337,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
     if(cp_ui_event(&printing,u,e)) { fbtk_request_redraw(fbtk);return; }
     if(e->type==DU_EV_ACTIVATE || e->type==DU_EV_COMMIT) {
         if(e->id==URL) { u->focus=-1;toolbar_keys=false;navigate(du_get(u,URL)->text); }
+        else if(e->id==PICTURE_WALLPAPER)wallpaper_activate();
         else action(e->id);
     } else if(e->type==DU_EV_DIALOG && e->id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;progress_download=NULL;
@@ -317,6 +405,9 @@ void ciuki_chrome_init(struct ciuki_browser_surface *s)
 }
 void ciuki_chrome_resize(void)
 {
+    /* The surface may already have unmapped the old canvas. Its popup
+     * underlay must be discarded rather than restored into that canvas. */
+    free(wallpaper_underlay);wallpaper_underlay=NULL;du_menu_close(&ui);wallpaper_release();
     if(!active)return;
     du_resize(&ui,surface->current.back,surface->current.info.width,surface->current.info.height);layout();
     status_dirty=true;
@@ -324,7 +415,7 @@ void ciuki_chrome_resize(void)
 static void chrome_cursor(void)
 {
     if(!active)return;
-    int chrome=ui.dialog.kind || ui.capture>=0 || ui.mouse_y<CIUKI_BROWSER_TOP ||
+    int chrome=ui.dialog.kind || ui.popup || ui.capture>=0 || ui.mouse_y<CIUKI_BROWSER_TOP ||
         ui.mouse_y>=(int)surface->current.info.height-CIUKI_BROWSER_STATUS;
     unsigned shape=chrome ? du_cursor_at(&ui) : content_cursor;
     if(!chrome && loading && shape==DESK_CURSOR_ARROW)shape=DESK_CURSOR_ARROW_BUSY;
@@ -342,6 +433,11 @@ void ciuki_chrome_render(void)
     du_get(&ui,BACK)->disabled=!bw || !browser_window_back_available(bw);
     du_get(&ui,FORWARD)->disabled=!bw || !browser_window_forward_available(bw);
     du_get(&ui,RELOAD)->disabled=!bw || loading;du_get(&ui,STOP)->disabled=!bw || !loading;
+    if(ui.popup) {
+        wallpaper_restore();ui.canvas.clip=(struct du_rect){0,0,ui.canvas.width,ui.canvas.height};
+        du_draw_menus(&ui);ui.dirty=0;ui.update_count=0;return;
+    }
+    ui.update_count=0; /* strip rendering owns its exact invalid rectangles */
     if(ui.dialog.kind) {
         du_render(&ui);ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});status_dirty=false;return;
     }
@@ -420,7 +516,7 @@ void ciuki_chrome_title(struct gui_window *window,const char *title)
 }
 void ciuki_chrome_release(void)
 { if(active)du_release(&ui); }
-bool ciuki_chrome_modal(void) { return active && ui.dialog.kind; }
+bool ciuki_chrome_modal(void) { return active && (ui.dialog.kind || ui.popup); }
 static void open_profile_page(const char *name)
 {
     const char *path=ciuki_profile_path(name);nsurl *url=NULL;
@@ -446,7 +542,12 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
     if(!active)return false;
     struct ciuki_input_event e=*input;
-    if(e.type==CIUKI_INPUT_RESYNC) { ciuki_chrome_release();return false; }
+    if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
+    if(ui.popup) {
+        du_input(&ui,&e);
+        if(!ui.popup) { wallpaper_menu_end();wallpaper_release();fbtk_request_redraw(fbtk); }
+        chrome_cursor();return true;
+    }
     if(e.type==CIUKI_INPUT_KEY && e.code>=0 && e.code<=0x200) {
         /* Keep toolkit modifiers current even while content owns keyboard. */
         if(e.code==DU_KEY_LCTRL || e.code==DU_KEY_RCTRL || e.code==DU_KEY_LSHIFT || e.code==DU_KEY_RSHIFT || e.code==DU_KEY_LALT || e.code==DU_KEY_RALT) {
@@ -713,6 +814,7 @@ int ciuki_chrome_start(void)
 }
 void ciuki_chrome_finish(void)
 {
+    wallpaper_menu_end();wallpaper_release();
     cp_ui_destroy(&printing);
     downloads_finish();
     if(profile_ready) {

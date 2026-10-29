@@ -43,12 +43,15 @@ static int netsurf_wallpaper_request(const struct desk_client *c, const struct d
     path=p->argument+sizeof(prefix)-1;
     size_t length=strlen(path);
     if (path[0]!='/' || strstr(path,"/../") || strstr(path,"/./") || !path[1] ||
-        (length>=3 && !strcmp(path+length-3,"/..")) || (length>=2 && !strcmp(path+length-2,"/.")) || length>=128) return 0;
+        (length>=3 && !strcmp(path+length-3,"/..")) || (length>=2 && !strcmp(path+length-2,"/.")) || length>DESK_ARG_MAX-(sizeof(prefix)-1)) return 0;
+    for (const unsigned char *q=(const unsigned char *)path;*q;q++) if (*q<32 || *q==127) return 0;
     n=length;
     return (n>=4 && !strcasecmp(path+n-4,".png")) ||
            (n>=4 && !strcasecmp(path+n-4,".bmp")) ||
            (n>=4 && !strcasecmp(path+n-4,".jpg")) ||
-           (n>=5 && !strcasecmp(path+n-5,".jpeg"));
+           (n>=5 && !strcasecmp(path+n-5,".jpeg")) ||
+           (n>=4 && !strcasecmp(path+n-4,".jpe")) ||
+           (n>=4 && !strcasecmp(path+n-4,".gif"));
 }
 int desk_ignore_sigpipe(void)
 { return signal(SIGPIPE,SIG_IGN)==SIG_ERR ? -1 : 0; }
