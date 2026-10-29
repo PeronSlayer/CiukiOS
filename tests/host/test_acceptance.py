@@ -697,15 +697,19 @@ class DiskAndSummaryTests(unittest.TestCase):
 
 
 class SelftestAcceptanceTests(Base):
+    # Serial line 448 quoted in integration-11 run 29674d44/result.json.
+    ADMISSION = (b'CIUKI_TEST v=1 run=8defb872 seq=000030 probe=vm-window event=DATA group=admission '
+                 b'free=450666496 reserved=0 resident=0 outstanding=0 request=50331648 headroom=33554432 admitted=1')
+
     @staticmethod
     def definition():
         return copy.deepcopy(next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
                                   if c['id'] == 'acc-selftest'))
 
     @staticmethod
-    def fixtures(changes=None):
+    def fixtures(changes=None, dos_records=False):
         folder = ROOT / 'tests/host/fixtures/selftest'
-        log = (folder / 't23.log').read_text()
+        log = (folder / 't23.txt').read_text()
         serial = (folder / 't23.serial').read_text()
         # Change paired fixture observations and their totals, preserving the
         # recorded continuations and details. Only use short first records.
@@ -723,7 +727,24 @@ class SelftestAcceptanceTests(Base):
         log = re.sub(r'^Self-test complete: .*$', 'Self-test complete: %d passed, %d failed, %d skipped' % (
             c['passed'], c['failed'], c['skipped']), log, flags=re.M)
         serial = re.sub(r'event=END .*', 'event=END status=%s %s' % ('FAIL' if c['failed'] else 'PASS', totals), serial)
-        return log, serial.encode('ascii')
+        serial = serial.encode('ascii')
+        if dos_records:
+            rows = []
+            for row in serial.splitlines():
+                if b'check=dos.window status=' in row:
+                    rows.append(SelftestAcceptanceTests.ADMISSION.replace(b'run=8defb872', b'run=0badf00d'))
+                if b'check=dos.return status=' in row:
+                    # The ordinary VM's guest, verbose and lifecycle records
+                    # share the controller's run and sequence in output.c.
+                    for fields in (b'group=guest vm=1 generation=1 part=1 parts=1 data=465354455354',
+                                   b'group=vm_perf_disk vm=1 gen=1 n=1 reads=1 bytes=512 max=1 hits=0',
+                                   b'group=vm_stop vm=1 generation=1 reason=0 vector=0 eip=00000000 address=00000000 error=0 code=0000000000000000',
+                                   b'group=vm_cleanup vm=1 generation=1 data_loss=0 error=0'):
+                        rows.append(b'CIUKI_TEST v=1 run=0badf00d seq=000000 probe=vm-window event=DATA ' + fields)
+                rows.append(row)
+            serial = b'\n'.join(re.sub(rb' seq=\d+ ', b' seq=%06d ' % i, row)
+                                for i, row in enumerate(rows, 1)) + b'\n'
+        return log, serial
 
     def test_case_definition_census_and_budget(self):
         c = self.definition()
@@ -819,10 +840,47 @@ class SelftestAcceptanceTests(Base):
         special.feed(line.replace(b'probe=selftest', b'probe=other'))
         self.assertIsNotNone(special.failure)
 
+    def test_dos_runtime_data_is_allowed_only_in_selftest(self):
+        normal = acceptance.Timeline('host')
+        normal.feed(self.ADMISSION)
+        self.assertIsNotNone(normal.failure)
+        special = acceptance.Session(self.definition(), 'host', self.dir).parser
+        special.feed(self.ADMISSION)
+        self.assertIsNone(special.failure)
+        log, serial = self.fixtures(dos_records=True)
+        for row in serial.splitlines():
+            special.feed(row)
+        self.assertIsNone(special.failure)
+        self.assertEqual(st.evaluate(log, serial, self.definition()['selftest'])['status'], 'pass')
+        log, serial = self.fixtures({'dos.return': ('fail', 'exit_forced')}, dos_records=True)
+        failed = st.evaluate(log, serial, self.definition()['selftest'])
+        self.assertEqual((failed['status'], failed['first_failure']), ('fail', 'dos.return'))
+
+    def test_dos_runtime_exception_keeps_probe_and_failure_guards(self):
+        denied = [self.ADMISSION.replace(b'probe=vm-window', b'probe=' + name)
+                  for name in (b'vm-boot', b'vm-fullscreen', b'vm-game', b'other')]
+        denied += [self.ADMISSION.replace(b'event=DATA', b'event=' + event)
+                   for event in (b'BEGIN', b'END', b'ARM', b'ERROR')]
+        denied += [self.ADMISSION.replace(b'v=1', b'v=2'),
+                   self.ADMISSION.replace(b'run=8defb872', b'run=invalid'),
+                   self.ADMISSION.replace(b'seq=000030', b'seq=invalid'),
+                   self.ADMISSION.replace(b'group=admission ', b'group=admission! '),
+                   self.ADMISSION.replace(b'group=admission ', b''),
+                   b'Ciuki VMM panic: failure', b'Ciuki VMM double fault',
+                   b'L:SELECT_SOURCE=bootcfg']
+        for row in denied:
+            with self.subTest(row=row):
+                special = acceptance.Session(self.definition(), 'host', self.dir).parser
+                special.feed(row)
+                self.assertIsNotNone(special.failure)
+        explicit = acceptance.Timeline('host', selftest=True, forbid=(r'^CIUKI_TEST .* group=admission ',))
+        explicit.feed(self.ADMISSION)
+        self.assertIsNotNone(explicit.failure)
+
     def test_loader_t_and_wait_for_final_write(self):
         c = self.definition()
         s, qmp = self.session(c)
-        log, serial = self.fixtures()
+        log, serial = self.fixtures(dos_records=True)
         for line in ['L:CPU signature=00000673', 'SELECT_READY']:
             s.parser.feed(line.encode())
         s.tick(0, qmp)
@@ -1684,7 +1742,7 @@ class RunnerIntegrationTests(unittest.TestCase):
     def test_selftest_offline_evidence_through_runner(self):
         from contextlib import contextmanager
         self.dir = self.root
-        log, serial = SelftestAcceptanceTests.fixtures()
+        log, serial = SelftestAcceptanceTests.fixtures(dos_records=True)
         volume, self.image = SelftestAcceptanceTests.fat_fixture(self, log.encode('ascii'))
         c = SelftestAcceptanceTests.definition()
         c['timeout'] = 30  # scripted host boundary; never wait the TCG ceiling
