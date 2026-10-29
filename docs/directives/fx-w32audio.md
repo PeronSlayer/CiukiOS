@@ -41,3 +41,35 @@ Windows 98's DirectSound and waveOut mixing is driven by the device's buffer pos
   - `tests.host.win32.media`;
   - the kernel latency and producer replays (`discover -s tests/host -p test_kernel_latency.py`).
 - Write the report to `build/codex/fx-w32audio-report.md`.
+
+## Amendment 1 (2026-10-29 23:21, lead): from the Codex review of `f1f1f83fc`
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`, in the same worktree. The review is `build/lead-scratch/fx-w32audio-review-2315.md` on the lead's tree. It is quoted here.
+
+The event-driven wake and the one-lock pass conform, and no lost wake was found. Three findings remain.
+
+1. **P1: the producer can never recover.**
+   - **Where:** `sdk/win32/audio/runtime.c:205` and `:293` cap the queue at 512 engine frames. `src/kernel/audio/mixer.c:118` holds the f1-101 thresholds: behind at 1,536 output frames, recovered at 1,792. The largest reachable output lead is 512–1,114 frames, depending on the source rate (11,025, 22,050, 44,100 and 48,000 Hz).
+   - **Effect:** a stream stays "behind", spends the shared 20 ms per 100 ms producer budget on every pass, and then runs at level 9, equal to the game. The stressed replay goes from 0 gaps (old worker) to 112 gaps in 43 s.
+   - **Required:**
+     - **thresholds the producer can reach.** Each producer declares its target lead in output frames, after rate conversion, when it registers. Behind and recovered derive from that target with hysteresis. Keep the existing producers' (DOS SB16 and native) figures unchanged.
+     - **priority.** Wine 10.0 runs its dsound mixer and winmm timer threads time-critical, and Windows 98 DirectSound mixing is time-critical too. Now that the worker no longer polls, evaluate time-critical priority (15) for the event-driven worker, with a measured per-pass CPU bound. Compare it with "2 plus boost" in the replays. Choose the design that meets both criteria:
+       - zero gaps in the stressed busy-game replay;
+       - the Quake III-class game thread share at least as good as the amended 12–13 % worker share implies.
+
+       Record the figures and the choice in the contract.
+2. **P2: multimedia timers and capture have no scheduling urgency without output.** Timer-only and capture-only clients get no producer registration and no boost (`runtime.c:293`, `timers.c:40`).
+   - **Required:** due timers and the capture service run with bounded urgency independently of the output producer. Either the worker's priority rule above covers it, or a separate timer service does.
+   - **Tests:** short timers and capture beside a continuously runnable game thread, including input boosts.
+3. **P2: the runtime underrun tests do not model the real clock.** The mock consumes 256 source frames per period, while production consumes output frames after resampling. There is no 11,025 Hz case.
+   - **Required:** model the output clock and resampling. Advance consumption during processing and preemption. Sweep device phase and dispatch delay at all four source rates. Add assertions for a buffer started during sleep and for completion notifications.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run sequentially with `nice -n 19`:
+  - the Win32 audio and winmm tests;
+  - `tests.host.win32.media`;
+  - `discover -s tests/host -p test_kernel_latency.py`;
+  - the kernel audio mixer tests;
+  - `tests/host/t23_audio_producer_test.c` through its runner.
+- Append to `build/codex/fx-w32audio-report.md`.
