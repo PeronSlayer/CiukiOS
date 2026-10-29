@@ -134,6 +134,8 @@ struct sh_dnd {
     uint64_t hover_ns, repeat_ns,start_hover_ns;
     int opened_start;
     int hover_task, drop_index;
+    uint64_t folder_hover_ns;
+    int folder_opened;
     int resolved_icon, resolved_kind;
     char resolved_destination[FM_PATH];
     int icons[SH_DRAG_IMAGE_ITEMS]; unsigned icon_count;   /* desktop source: dragged icons drawn */

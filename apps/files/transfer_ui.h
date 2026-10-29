@@ -86,7 +86,7 @@ static inline int fm_job_report(const struct fm_job *j, char *title, size_t titl
             fm_report_text(text, size, "Cannot %s '%.60s':\n%s%s", verb, fm_basename(source), fm_error_reason(-j->error), done);
         *icon = DU_DLG_ICON_ERROR; return 1;
     }
-    if (j->state == FM_DONE && j->kind == FM_MOVE && (j->kept || j->kept_folders)) {
+    if ((j->state == FM_DONE || j->state == FM_CANCELLED) && j->kind == FM_MOVE && (j->kept || j->kept_folders)) {
         char where[FM_PATH], drive[8];
         fm_display_path(where, j->destination);
         fm_report_text(drive, sizeof(drive), "%c:", fm_drive_letter(j->kept_source) ? fm_drive_letter(j->kept_source) : 'C');
@@ -95,8 +95,8 @@ static inline int fm_job_report(const struct fm_job *j, char *title, size_t titl
             fm_report_text(text, size, "'%.60s' was copied to %.80s, but the original on %s could not be deleted:\n%s\n\nBoth copies are kept.",
                      fm_basename(j->kept_source), where, drive, fm_error_reason(j->kept_error));
         else
-            fm_report_text(text, size, "The items were copied to %.80s, but %u original file(s) and %u folder(s) on %s could not be deleted:\n%s\n\nBoth copies are kept.",
-                     where, j->kept, j->kept_folders, drive, fm_error_reason(j->kept_error));
+            fm_report_text(text, size, "'%.60s' and other items were copied to %.60s, but %u original file(s) and %u folder(s) on %s could not be deleted:\n%s\n\nBoth copies are kept.",
+                     fm_basename(j->kept_source), where, j->kept, j->kept_folders, drive, fm_error_reason(j->kept_error));
         *icon = DU_DLG_ICON_WARNING; return 1;
     }
     /* G2: items the Recycle Bin would not take, or that cannot be restored, were left where they are. */
@@ -147,4 +147,25 @@ static inline void fm_replace_dialog(struct du_ui *ui, int id, const struct tran
     du_message(ui, id, v->prompt_dir ? "Confirm Folder Replace" : "Confirm File Replace", text,
                DU_DLG_ICON_QUESTION, buttons, 4, 0, 3);
 }
+/* A bounded summary cannot name every retained descendant. Both front ends
+ * follow it with one warning per original, on acknowledgement, not on a
+ * timer that could replace a warning before it has been read. */
+static inline void fm_job_report_begin(struct fm_job *j)
+{
+    j->kept_pending = (j->state == FM_FAILED || j->kept + j->kept_folders > 1) ? j->kept_items : NULL;
+}
+static inline int fm_job_report_next(struct fm_job *j, char *title, size_t title_size,
+                                     char *text, size_t size, int *icon)
+{
+    struct fm_kept *item = j->kept_pending;
+    if (!item) return 0;
+    char where[FM_PATH]; fm_display_path(where, j->destination);
+    fm_report_text(title, title_size, "Moving Files");
+    fm_report_text(text, size, "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept.",
+        fm_basename(item->source), where, fm_drive_letter(item->source), fm_error_reason(item->error));
+    *icon = DU_DLG_ICON_WARNING;
+    j->kept_pending = item->next;
+    return 1;
+}
+
 #endif

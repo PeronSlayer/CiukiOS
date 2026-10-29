@@ -356,6 +356,21 @@ int main(int argc,char **argv)
     assert(!fm_clipboard_load(stick) && stick->cut && stick->clipboard_count==1);
     close_message(); fake_readonly[0]=0; fm_destroy(stick); free(stick);
     puts("PASS fx-17 desktop move from a read-only stick: both copies kept, warning names the file and the drive, cut retained");
+    fake_file("/mnt/e/keep-one.txt",9,1); fake_file("/mnt/e/keep-two.txt",11,2);
+    char *retained[]={"/mnt/e/keep-one.txt","/mnt/e/keep-two.txt"};
+    snprintf(fake_readonly,sizeof(fake_readonly),"/mnt/e");
+    assert(!desk_folder_transfer(&d,retained,2,DESK_FOLDER,FM_EFFECT_MOVE,0,1,700,320)); settle();
+    assert(d.sh.folder->job.state==FM_DONE && d.sh.folder->job.kept==2 && strstr(d.sh.message_text,"Both copies are kept"));
+    for (unsigned k=0;k<2;k++) {
+        close_message(); desk_folder_service(&d);
+        assert(strstr(d.sh.message_text,k ? "keep-two.txt" : "keep-one.txt") && d.sh.message_kind==DU_DLG_ICON_WARNING);
+    }
+    assert(!d.sh.folder->job.kept_pending);
+    assert(fake_lookup(retained[0])>=0 && fake_lookup(retained[1])>=0 &&
+           fake_lookup(DESK_FOLDER "/keep-one.txt")>=0 && fake_lookup(DESK_FOLDER "/keep-two.txt")>=0);
+    close_message(); fake_readonly[0]=0;
+    puts("PASS fx-dnd2 DD-7 desktop drop: both copies kept; acknowledgement names each retained original");
+
     /* G8 uses the same persistent inverse as Files, through the folder worker. */
     fake_file(DESK_FOLDER "/g8.txt",2,1); command(DF_REFRESH,-1);
     int g8=named("g8.txt"); assert(g8>=3);

@@ -235,3 +235,46 @@ there is no destination directory. Registered type descriptions are populated
 before sorting search results. The combined `files_search_test.c` exercises
 these boundaries, including duplicate basenames, without changing public ABI.
 G7 retains its shell action number and G8's Files action follows it.
+
+
+## Drag and drop audit (fx-shell-gaps1 part B, 2026-10-29)
+
+Primary references checked before implementation:
+
+- The local Windows 98 Resource Kit `wrkappg_1.htm`, “Shortcuts for Objects,
+  Folders, and Windows Explorer”, specifies Ctrl for copy and Ctrl+Shift for
+  a shortcut while dragging. The private extraction is read only and is not
+  redistributed.
+- Palle Gronbek, *Get going with Windows 98* (KnowWare, 1999),
+  [publisher's manual](https://knowware.dk/down/get-going-with-windows-98.pdf),
+  printed pp. 26, 40 and 51: right dragging offers Copy Here and Create
+  Shortcut(s) Here; moving within a drive is the ordinary left-drag default.
+- Microsoft [DoDragDrop](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)
+  and [IDropTarget::DragEnter](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-dragenter)
+  specify source-allowed effects, target negotiation, feedback and cancellation.
+- Microsoft [List-View Controls](https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview)
+  and [How to Drag an Image](https://learn.microsoft.com/en-us/windows/win32/controls/drag-an-image)
+  describe drag notifications, target feedback, scrolling and drag images.
+- Microsoft [Handling Shell Data Transfer Scenarios](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios)
+  describes conventional moves as copy followed by source deletion, including
+  the special Recycle Bin target. Modern API support tables are not evidence
+  of Windows 98 availability.
+
+The current implementation already has the fx-19 right-drag menu, ghosted
+Tango images, copy/link/forbidden cursors, target highlights, timed Files
+edge scrolling, tree expansion and Esc cancellation. DD-3/DD-4/DD-7 inventory
+entries were stale. Extend these paths rather than introduce another drag
+loop or change Win32 DoDragDrop. Right drags negotiate the unmodified effect
+through the actual target, including Files on another volume and the Recycle
+Bin; the desktop must not infer the destination volume from its own root.
+
+After one second over an accepted folder, Files navigates into a list/Places
+folder and expands a tree folder; hovering a desktop folder opens Files once
+per hover. A refused target never opens. Hover identity includes the widget
+and destination path, so refreshed row numbers cannot open another folder.
+
+A published move copy is retained if source deletion fails. Preserve the
+existing transfer semantics and clipboard/Undo safeguards. Record each kept
+original and show a separate named warning when the previous warning is
+acknowledged, so bounded dialogs do not silently omit later names. Allocation
+failure preserves both copies and the existing first-item/count warning.
