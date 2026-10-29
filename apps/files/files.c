@@ -317,7 +317,7 @@ int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
     int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0;
-    const char *shell_path=NULL,*open_document=NULL; char shell_parent[FM_PATH];
+    const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
     char property_parent[FM_PATH];
@@ -328,6 +328,11 @@ int main(int argc, char **argv)
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=files")) test = 1;
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strncmp(argv[i],"--select=",9)) {
+            select_target=argv[i]+9;
+            if (select_target[0]!='/' || fm_parent(shell_parent,select_target)) return 2;
+            path=shell_parent;
+        }
         else if (!strncmp(argv[i],"--open=",7)) {
             shell_path=argv[i]+7;if(shell_path[0]!='/' || fm_parent(shell_parent,shell_path))return 2;
             open_document=shell_path;path=shell_parent;
@@ -391,6 +396,7 @@ int main(int argc, char **argv)
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
+    if (select_target) (void)files_select_target(a,select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */
     if (test) du_window_move(&m->window, 4, 36);
     int r = du_run(&m->window, idle, a);

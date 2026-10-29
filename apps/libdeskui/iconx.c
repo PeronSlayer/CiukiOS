@@ -14,7 +14,7 @@ static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 void iconx_init(struct iconx *x, iconx_read_fn read, void *ctx, uint32_t size)
 {
-    x->read = read; x->ctx = ctx; x->size = size; x->base = 0; x->limit = size;
+    x->read = read; x->ctx = ctx; x->png = 0; x->size = size; x->base = 0; x->limit = size;
     x->budget = ICONX_READ_BUDGET; x->loaded = x->calls = 0; x->clock = 0;
     for (unsigned k = 0; k < ICONX_CACHE; k++) { x->cache[k].at = 0; x->cache[k].len = 0; x->cache[k].age = 0; }
     x->kind = -1; x->group_id = 0;
@@ -63,6 +63,9 @@ static int get16(struct iconx *x, uint32_t off, uint32_t *v)
 static int get32(struct iconx *x, uint32_t off, uint32_t *v)
 { uint8_t b[4]; if (get(x, off, b, 4)) return -1; *v = le32(b); return 0; }
 
+int iconx_read(struct iconx *x, uint32_t off, void *out, uint32_t bytes)
+{ return get(x, off, out, bytes); }
+
 int iconx_kind(struct iconx *x)
 {
     if (x->kind >= 0) return x->kind;
@@ -99,7 +102,7 @@ struct dib {
 static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint32_t bits_at, struct dib *d)
 {
     if (at > x->limit) return ICONX_EFORMAT;
-    if (bytes > x->limit - at) bytes = x->limit - at;
+    if (bytes > x->limit - at) return ICONX_EFORMAT;
     uint8_t h[40];
     if (bytes < 12 || get(x, at, h, 12)) return ICONX_EFORMAT;
     if (h[0] == 0x89 && h[1] == 'P' && h[2] == 'N' && h[3] == 'G') return ICONX_EFORMAT;   /* Vista PNG image */
@@ -221,6 +224,10 @@ static int dib_scale(struct iconx *x, const struct dib *d, unsigned size, uint32
 
 static int decode_at(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint32_t bits_at, unsigned size, uint32_t *out)
 {
+    uint8_t signature[8];
+    if (icon && bytes >= 8 && !get(x, at, signature, 8) &&
+        le32(signature) == 0x474e5089u && le32(signature + 4) == 0x0a1a0a0du)
+        return x->png ? x->png(x, at, bytes, size, out) : ICONX_EFORMAT;
     struct dib d;
     int e = dib_open(x, at, bytes, icon, bits_at, &d);
     if (e) return e;
@@ -338,6 +345,10 @@ static int pe_open(struct iconx *x, struct pe *p)
     p->sections = optional + optsize;
     if (p->sections > x->limit) return ICONX_EFORMAT;
     if (pe_map(x, p, rva, &p->root, &p->span)) return ICONX_EFORMAT;
+    /* Directory offsets are bounded by the resource directory's declared
+     * size as well as by its section, like Files' RT_VERSION reader. */
+    if (size > p->span) return ICONX_EFORMAT;
+    p->span = size;
     return ICONX_OK;
 }
 /* Directory at rel: first entry offset and counts. */

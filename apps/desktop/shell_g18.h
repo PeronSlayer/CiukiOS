@@ -50,6 +50,7 @@ void desk_shortcut_properties(struct desktop *d,unsigned link,int repair)
     snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"%s",repair ?
         "The target could not be started. Enter its new location, then Repair Target." : "");
     d->sh.shortcut_index=(int)link; d->sh.shortcut_field=0; d->sh.shortcut_repair=(unsigned)repair;
+    d->sh.shortcut_picker=0;
     desk_menu_close(d);
     int i=desk_internal_open(d,DESK_INTERNAL_SHORTCUT);
     if (i>=0) {
@@ -82,8 +83,110 @@ static void shortcut_hotkey_text(uint32_t key,char *out,size_t cap)
     else snprintf(name,sizeof(name),"VK %02X",vk);
     snprintf(out,cap,"%s%s%s%s",mods&2 ? "Ctrl+" : "",mods&4 ? "Alt+" : "",mods&1 ? "Shift+" : "",name);
 }
+/* A page holds eighteen group previews; file I/O and group enumeration use
+ * libdeskui's existing worker. The sheet retains only paths and indices. */
+#define SHORTCUT_ICON_PAGE 18u
+static int shortcut_icon_count(struct desktop *d)
+{
+    if (!d->sh.shortcut_icon_loaded[0]) return 0;
+    char key[DU_FILE_ICON_KEY];
+    snprintf(key,sizeof(key),"%s|0",d->sh.shortcut_icon_loaded);
+    return du_file_icon_groups(key);
+}
+static struct desk_box shortcut_icon_cell(struct desk_box c,unsigned cell)
+{ return (struct desk_box){c.x+12+(int)(cell%6)*(c.w-24)/6,c.y+112+(int)(cell/6)*64,(c.w-24)/6,60}; }
+static struct desk_box shortcut_icon_button(struct desk_box c,unsigned part)
+{
+    if (part==1) return (struct desk_box){c.x+c.w-92,c.y+78,80,26};
+    if (part==3 || part==4) return (struct desk_box){c.x+12+(int)(part-3)*90,c.y+310,84,26};
+    return button_box(c,part==5 ? 0 : 1,2);
+}
+static void shortcut_icon_load(struct desktop *d)
+{
+    d->sh.shortcut_icon_page=d->sh.shortcut_icon_selected=0;
+    d->sh.shortcut_icon_loaded[0]=0;
+    if (du_file_icon_native(d->sh.shortcut_icon_file,NULL,d->sh.shortcut_icon_loaded,sizeof(d->sh.shortcut_icon_loaded)))
+        d->sh.shortcut_icon_loaded[0]=0;
+    (void)shortcut_icon_count(d);
+}
+static void shortcut_icon_action(struct desktop *d,unsigned action)
+{
+    int count=shortcut_icon_count(d);
+    if (action==1) shortcut_icon_load(d);
+    else if (action==3 && d->sh.shortcut_icon_page) {
+        d->sh.shortcut_icon_page--; d->sh.shortcut_icon_selected=d->sh.shortcut_icon_page*SHORTCUT_ICON_PAGE;
+    } else if (action==4 && count>0 && (d->sh.shortcut_icon_page+1)*SHORTCUT_ICON_PAGE<(unsigned)count) {
+        d->sh.shortcut_icon_page++; d->sh.shortcut_icon_selected=d->sh.shortcut_icon_page*SHORTCUT_ICON_PAGE;
+    } else if (action==5 && count>0 && d->sh.shortcut_icon_selected<(unsigned)count) {
+        /* Do not accept a damaged image that only has a valid directory. */
+        char key[DU_FILE_ICON_KEY];
+        snprintf(key,sizeof(key),"%s|%u",d->sh.shortcut_icon_loaded,d->sh.shortcut_icon_selected);
+        if (!du_file_icon_flags(key,0,32,0)) return;
+        snprintf(d->sh.shortcut_record.icon,sizeof(d->sh.shortcut_record.icon),"%s",d->sh.shortcut_icon_loaded);
+        snprintf(d->sh.shortcut_number,sizeof(d->sh.shortcut_number),"%u",d->sh.shortcut_icon_selected);
+        d->sh.shortcut_picker=0;
+    } else if (action==6) d->sh.shortcut_picker=0;
+}
+static void shortcut_icon_paint(struct desktop *d,struct du_canvas *c,struct desk_box content)
+{
+    bold(c,content.x+12,content.y+14,"Change Icon",SH_INK);
+    du_text(c,content.x+12,content.y+35,"Look for icons in this file (.exe, .dll, .ico, .icl):",SH_INK);
+    struct desk_box edit={content.x+12,content.y+48,content.w-24,24};
+    du_well(c,R(edit),SH_WINDOW);
+    du_text_fit(c,edit.x+5,edit.y+5,edit.w-10,d->sh.shortcut_icon_file,SH_INK);
+    if (!d->sh.shortcut_icon_focus) du_focus_ring(c,R(edit));
+    int count=shortcut_icon_count(d); char text[96];
+    if (count<0) snprintf(text,sizeof(text),"Loading icons...");
+    else if (!count) snprintf(text,sizeof(text),"No readable icons in this file.");
+    else snprintf(text,sizeof(text),"%d icon(s), page %u of %u",count,d->sh.shortcut_icon_page+1,((unsigned)count+17)/18);
+    du_text(c,content.x+12,content.y+84,text,SH_INK);
+    for (unsigned k=0;k<SHORTCUT_ICON_PAGE;k++) {
+        unsigned n=d->sh.shortcut_icon_page*SHORTCUT_ICON_PAGE+k;
+        if (count<=0 || n>=(unsigned)count) break;
+        struct desk_box cell=shortcut_icon_cell(content,k); char key[DU_FILE_ICON_KEY],label[16];
+        int selected=n==d->sh.shortcut_icon_selected;
+        du_fill(c,R(cell),selected ? DU_SELECT : SH_WINDOW);
+        snprintf(key,sizeof(key),"%s|%u",d->sh.shortcut_icon_loaded,n);
+        const uint32_t *px=du_file_icon_flags(key,0,32,0);
+        du_icon_blit(c,cell.x+(cell.w-32)/2,cell.y+3,px ? px : desk_shell_icon("application-x-executable",32),32,DU_ICON_NORMAL);
+        snprintf(label,sizeof(label),"%u",n);
+        du_text(c,cell.x+8,cell.y+40,label,selected ? DU_SELECT_INK : SH_INK);
+        if (selected && d->sh.shortcut_icon_focus==2) du_focus_ring(c,R(cell));
+    }
+    const unsigned actions[]={1,3,4,5,6};
+    const char *labels[]={"Load","Previous","Next","OK","Cancel"};
+    for (unsigned k=0;k<5;k++) push_button(c,shortcut_icon_button(content,actions[k]),labels[k],d->sh.shortcut_icon_focus==actions[k]);
+}
+static void shortcut_icon_key(struct desktop *d,int code)
+{
+    unsigned focus=d->sh.shortcut_icon_focus;
+    int count=shortcut_icon_count(d);
+    if (code==DU_KEY_ESC) shortcut_icon_action(d,6);
+    else if (code==DU_KEY_TAB) d->sh.shortcut_icon_focus=(focus+(d->sh.modifiers&DU_SHIFT ? 6u : 1u))%7u;
+    else if (code==DU_KEY_ENTER) shortcut_icon_action(d,focus==0 ? 1 : focus==2 ? 5 : focus);
+    else if (focus==2 && count>0) {
+        int n=(int)d->sh.shortcut_icon_selected;
+        if (code==DU_KEY_LEFT) n--; else if (code==DU_KEY_RIGHT) n++;
+        else if (code==DU_KEY_UP) n-=6; else if (code==DU_KEY_DOWN) n+=6;
+        else if (code==DU_KEY_HOME) n=0; else if (code==DU_KEY_END) n=count-1;
+        if (n<0) n=0;
+        if (n>=count) n=count-1;
+        d->sh.shortcut_icon_selected=(unsigned)n; d->sh.shortcut_icon_page=(unsigned)n/SHORTCUT_ICON_PAGE;
+    } else if (focus && code==DU_KEY_SPACE) shortcut_icon_action(d,focus);
+    else if (!focus) {
+        char *text=d->sh.shortcut_icon_file; size_t n=strlen(text);
+        if ((d->sh.modifiers&DU_CTRL) && code==0x1e) text[0]=0;
+        else if (code==DU_KEY_BACKSPACE && n) { do { n--; } while (n && ((unsigned char)text[n]&0xc0u)==0x80u); text[n]=0; }
+        else if (!(d->sh.modifiers&(DU_CTRL|DU_ALT))) {
+            unsigned ch=ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0);
+            char encoded[5]; size_t bytes=ciuki_utf8_encode(ch,encoded);
+            if (ch>=32 && ch!=127 && bytes && n+bytes<sizeof(d->sh.shortcut_icon_file)) { memcpy(text+n,encoded,bytes); text[n+bytes]=0; }
+        }
+    }
+}
 static void shortcut_paint(struct desktop *d,int index,struct du_canvas *c,struct desk_box content)
 {
+    if (d->sh.shortcut_picker) { shortcut_icon_paint(d,c,content); return; }
     static const char *const labels[]={"Target:","Arguments:","Start in:","Shortcut key:","Run:","Icon path:","Icon index:"};
     const uint32_t *icon=d->v3_link_icon ? d->v3_link_icon(d,d->sh.shortcut_source,32) : NULL;
     du_icon_blit(c,content.x+12,content.y+8,icon ? icon : desk_shell_icon("application-x-executable",32),32,DU_ICON_NORMAL);
@@ -127,20 +230,17 @@ static int shortcut_save(struct desktop *d,int index,int close)
 static void shortcut_action(struct desktop *d,int index,unsigned action)
 {
     if (action==7) {
-        char path[260]; const char *target=d->sh.shortcut_record.target;
-        if ((target[0]=='C' || target[0]=='c') && target[1]==':' && (target[2]=='/' || target[2]=='\\')) target+=2;
-        if (*target!='/' && (target==d->sh.shortcut_record.target || *target!='\\')) {
-            snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"Find Target supports the system C: drive and native absolute paths.");
+        char path[FM_PATH],argument[FM_PATH+10];
+        if (fm_posix_path(path,d->sh.shortcut_record.target) || path[0]!='/') {
+            snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"Enter an absolute file or folder target.");
             damage(d,desk_outer(&d->clients[index])); return;
         }
-        snprintf(path,sizeof(path),"%s",target);
-        for (char *p=path;*p;p++) if (*p=='\\') *p='/';
-        char *last=strrchr(path,'/');
-        if (last) { if (last==path) last[1]=0; else *last=0; }
-        launch_named(d,"files",path);
+        snprintf(argument,sizeof(argument),"--select=%s",path);
+        launch_named(d,"files",argument);
     } else if (action==8) {
-        d->sh.shortcut_field=5;
-        snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"Enter an .ico path and its icon index, then Apply.");
+        d->sh.shortcut_picker=1; d->sh.shortcut_icon_focus=0;
+        snprintf(d->sh.shortcut_icon_file,sizeof(d->sh.shortcut_icon_file),"%s",d->sh.shortcut_record.icon[0] ? d->sh.shortcut_record.icon : d->sh.shortcut_record.target);
+        shortcut_icon_load(d);
     } else if (action==9 || action==12) (void)shortcut_save(d,index,0);
     else if (action==10) (void)shortcut_save(d,index,1);
     else if (action==11) desk_request_close(d,index);
@@ -149,6 +249,20 @@ static void shortcut_action(struct desktop *d,int index,unsigned action)
 static int shortcut_click(struct desktop *d,int index,int32_t x,int32_t y)
 {
     struct desk_box content=desk_content(&d->clients[index]);
+    if (d->sh.shortcut_picker) {
+        struct desk_box edit={content.x+12,content.y+48,content.w-24,24};
+        if (desk_contains(edit,x,y)) d->sh.shortcut_icon_focus=0;
+        int count=shortcut_icon_count(d);
+        for (unsigned k=0;k<SHORTCUT_ICON_PAGE;k++) if (desk_contains(shortcut_icon_cell(content,k),x,y) &&
+            count>0 && d->sh.shortcut_icon_page*SHORTCUT_ICON_PAGE+k<(unsigned)count) {
+            d->sh.shortcut_icon_selected=d->sh.shortcut_icon_page*SHORTCUT_ICON_PAGE+k; d->sh.shortcut_icon_focus=2;
+        }
+        const unsigned actions[]={1,3,4,5,6};
+        for (unsigned k=0;k<5;k++) if (desk_contains(shortcut_icon_button(content,actions[k]),x,y)) {
+            d->sh.shortcut_icon_focus=actions[k]; shortcut_icon_action(d,actions[k]);
+        }
+        damage(d,desk_outer(&d->clients[index])); return 1;
+    }
     for (unsigned k=0;k<7;k++) if (desk_contains(shortcut_field_box(content,k),x,y)) {
         d->sh.shortcut_field=k;
         if (k==4) d->sh.shortcut_record.show=d->sh.shortcut_record.show==1 ? 7 : d->sh.shortcut_record.show==7 ? 3 : 1;
@@ -163,6 +277,7 @@ static int shortcut_click(struct desktop *d,int index,int32_t x,int32_t y)
 static int shortcut_key(struct desktop *d,int index,int code,int value)
 {
     if (!value) return 1;
+    if (d->sh.shortcut_picker) { shortcut_icon_key(d,code); damage(d,desk_outer(&d->clients[index])); return 1; }
     unsigned field=d->sh.shortcut_field;
     if (code==DU_KEY_ESC) desk_request_close(d,index);
     else if (code==DU_KEY_TAB) d->sh.shortcut_field=(field+(d->sh.modifiers&DU_SHIFT ? 12u : 1u))%13u;

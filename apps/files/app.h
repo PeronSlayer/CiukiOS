@@ -146,6 +146,8 @@ struct files_app {
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
+    char select_request[FM_PATH];
+    unsigned select_revision;
     char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
     char insert_path[1040]; int insert_drive;
     char removal_label[96];
@@ -162,6 +164,7 @@ struct files_app {
 
 void files_shell_action(struct files_app *, int action, const char *path);
 void files_open_document(struct files_app *,const char *);
+int files_select_target(struct files_app *,const char *);
 
 void files_properties_path(struct files_app *, const char *);
 /* G29: asynchronous disk dialogs; drive is zero-based (C: = 2). */
