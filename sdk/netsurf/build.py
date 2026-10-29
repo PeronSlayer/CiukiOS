@@ -574,7 +574,10 @@ def build(host=False, clean=False, directory=None):
         elf=checker.inspect(stage / "Programs/netsurf")
         elf["size_output"]=elf["size_output"].replace(str(stage / "Programs/netsurf"),"/Programs/netsurf")
         symbols=subprocess.check_output(["llvm-nm","-u",stage / "Programs/netsurf"],text=True)
-        if symbols.strip():raise ValueError("unresolved NetSurf target import")
+        # libfont's optional registry references (SystemLink) stay weak without libreg:
+        # NetSurf keeps the default DejaVu Sans glyph fallback (check_sdk.OPTIONAL_WEAK).
+        unresolved=[l for l in symbols.split("\n") if l.strip() and not (l.split()[0]=="w" and l.split()[-1] in checker.OPTIONAL_WEAK)]
+        if unresolved:raise ValueError("unresolved NetSurf target import: "+" ".join(l.split()[-1] for l in unresolved))
         table=subprocess.check_output(["llvm-readelf","-s",stage / "Programs/netsurf"],text=True)
         if "ciuki_register_surface" not in table:raise ValueError("libnsfb constructor discarded")
     (notices / "netsurf-inventory.json").write_text(json.dumps({"sources":expected["pins"],"libraries":LIBRARIES,
