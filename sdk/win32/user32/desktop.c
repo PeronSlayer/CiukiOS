@@ -307,7 +307,15 @@ BOOL u32_order_wire(struct u32_window *w, HWND after, HWND owner, UINT flags) {
   }
   return u32_wire(w, DESK_V3_WINDOW_ORDER, b, sizeof(b), -1);
 }
-void u32_event(const struct desk_packet *p) {
+static struct u32_window *event_window(const struct desk_packet *p)
+{
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
+        u32_windows[i].generation == p->generation)
+      return &u32_windows[i];
+  return 0;
+}
+static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
@@ -332,13 +340,7 @@ void u32_event(const struct desk_packet *p) {
       }
     return;
   }
-  struct u32_window *w = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
-        u32_windows[i].generation == p->generation) {
-      w = &u32_windows[i];
-      break;
-    }
+  struct u32_window *w = event_window(p);
   if (!w) {
     u32_event_release(p);
     return;
@@ -354,9 +356,8 @@ void u32_event(const struct desk_packet *p) {
     u32_event_release(p);
     return;
   }
-  if (w->tid != u32_tid() || w->creating) {
-    if (w->tid == u32_tid()) u32_self_deferred = 1;   /* this thread's own event: not ready yet (creating) */
-    struct u32_thread *t = u32_thread_for(w->tid);
+  struct u32_thread *t = u32_thread_for(w->tid);
+  if (w->tid != u32_tid() || w->creating || (!deferred && t && t->events)) {
     if (!t || t->event_count >= 256) {
       u32_event_release(p);
       u32_fail(1816);
@@ -456,28 +457,27 @@ void u32_event(const struct desk_packet *p) {
     break;
   }
 }
+void u32_event(const struct desk_packet *p) { event_dispatch(p, 0); }
 void u32_event_release(const struct desk_packet *p)
 {
   if (p->opcode==DESK_DROP_FILES && p->attachment_fd>=0)
     u32_backend.gate(CIUKI_SYS_CLOSE,(DWORD)p->attachment_fd,0,0);
 }
-BOOL u32_self_deferred;
-/* This thread's deferred events, oldest first, until the list is empty or an
- * event deferred itself again (its window is still being created): that
- * bound keeps a creating window's events from spinning the pump. */
+/* Leave an unready head in place. Popping and appending it again rotated
+ * creation-time typeahead on every nested pump and let newer events pass
+ * it. Request RESULT packets bypass this queue so creation can finish. */
 static void deferred_drain(struct u32_thread *t) {
   while (t && t->events) {
     struct u32_pending_event *e = t->events;
+    struct u32_window *w = event_window(&e->packet);
+    if (w && w->creating) break;
     t->events = e->next;
     if (!t->events)
       t->events_tail = 0;
     t->event_count--;
     struct desk_packet packet = e->packet;
     u32_free(e);
-    u32_self_deferred = 0;
-    u32_event(&packet);
-    if (u32_self_deferred)
-      break;
+    event_dispatch(&packet, 1);
   }
 }
 void u32_pump(void) {

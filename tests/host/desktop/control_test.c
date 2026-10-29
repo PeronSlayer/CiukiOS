@@ -82,6 +82,22 @@ static void attach(int page)
     u.focused_window = 1;
     assert(!cp_attach(&a, &u, page));
 }
+static void creation_keyboard(void)
+{
+    attach(CP_DISPLAY);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
+    du_input(&u,&e);
+    for (unsigned k=0;k<2;k++) {
+        at_tap(&u,DU_KEY_TAB);
+        assert(a.display_tab==(int)k+1);
+        assert(u.keys[DU_KEY_LCTRL] && (u.modifiers&DU_CTRL));
+    }
+    e.value=0; du_input(&u,&e);
+    assert(!u.modifiers && !u.keys[DU_KEY_LCTRL]);
+    du_window_focus(&u,0); assert(!u.modifiers);
+    cp_detach(&a);
+    puts("PASS fx-inputlat Control Panel: held Ctrl survives consecutive page rebuilds, focus loss releases");
+}
 static struct du_widget *find(enum du_kind kind, const char *text)
 {
     struct du_widget *found = NULL;
@@ -711,6 +727,7 @@ int main(int argc, char **argv)
     failed_snapshot_reads();
     const char *renders = argc == 4 ? argv[3] : NULL;
 
+    creation_keyboard();
     list_focus();
     joystick_page();
     programs_page();

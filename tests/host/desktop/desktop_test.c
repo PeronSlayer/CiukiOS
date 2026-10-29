@@ -34,6 +34,86 @@ static void setup(unsigned w, unsigned h)
 { fake_reset(); assert(!desk_ignore_sigpipe()); desk_init(&d,&fake_ops,w,h); }
 static void cleanup(void)
 { for (int i=0; i<DESK_CLIENTS; i++) desk_drop_client(&d,i); desk_render_release(&d); assert(!fake_live()); }
+static void test_creation_typeahead(void)
+{
+    for (unsigned version=1;version<=2;version++) {
+        setup(640,480);
+        int old=client(10,11,100,80,0);
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x2d,.value=1,.monotonic_ns=1};
+        desk_input(&d,&e); e.value=0; desk_input(&d,&e);
+        d.now_ns=1000000000ull;
+        fake_channel(12); int next=desk_add_client(&d,12); assert(next>=0);
+        d.clients[next].awaiting_frame=1; /* the launcher has handed off this slot */
+        struct ciuki_message create;
+        request(&create,DESK_HELLO,4); create.data[0]=(uint8_t)version;
+        create.data[2]=version==2 ? DESK_RESIZE_MINOR : 0;
+        desk_receive(&d,next,&create);
+        fake_surface(13,100,80,0); create_message(&create,13,100,80);
+        create.data[0]=(uint8_t)version; create.data[2]=version==2 ? DESK_RESIZE_MINOR : 0;
+        if (version==2) create.length+=28; /* fixed-size v2.1 CREATE extension */
+        desk_receive(&d,next,&create);
+        assert(d.focus==next);
+        fake_block=1;
+        struct ciuki_message ping; desk_message(&ping,DESK_PING,8);
+        while (d.clients[next].tx_count<DESK_TX_MAX) desk_queue(&d,next,&ping);
+        const unsigned ms[]={0,50,200};
+        for (unsigned k=0;k<3;k++) {
+            d.now_ns=e.monotonic_ns=1000000000ull+(uint64_t)ms[k]*1000000;
+            e.code=0x1e +(int)k; e.value=1; desk_input(&d,&e);
+            e.value=0; desk_input(&d,&e);
+        }
+        assert(d.clients[next].awaiting_frame); /* no first DAMAGE */
+        /* Focus changes before delivery must not retarget queued keys. */
+        desk_focus(&d,old);
+        fake_block=0;
+        for (unsigned k=0;k<4;k++) for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+        unsigned seen=0,previous=0;
+        for (unsigned k=0;k<fake_sent;k++) {
+            struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+            if (p.opcode==DESK_FOCUS && p.focused)
+                assert(!!(fake_send_flags[k]&CIUKI_CHANNEL_FOCUS)==(fake_destinations[k]==10));
+            if (p.opcode==DESK_FOCUS) assert(!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS));
+            if (p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_KEY) continue;
+            if (fake_destinations[k]==10) { assert(p.event.code==0x2d); previous++; continue; }
+            assert(fake_destinations[k]==12 && seen<6);
+            assert(p.event.code==0x1e +(int)(seen/2) && p.event.value==(seen%2==0));
+            assert(p.event.monotonic_ns==1000000000ull+(uint64_t)ms[seen/2]*1000000);
+            seen++;
+        }
+        assert(previous==2 && seen==6 && !d.clients[next].resync_pending);
+        unsigned sent=fake_sent; desk_focus(&d,-1);
+        for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+        unsigned unfocused=0;
+        for (unsigned k=sent;k<fake_sent;k++) unfocused+=!!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS);
+        assert(unfocused==1); /* returning to the shell still withdraws the client's boost */
+        /* Preserve the established recovery if both bounded queues fill:
+         * input RESYNC must not strand CONFIGURE, focus or close replies. */
+        struct desk_client *c=&d.clients[next];
+        while (c->tx_count<DESK_TX_MAX) desk_queue(&d,next,&ping);
+        struct ciuki_message m; desk_event_message(&m,DESK_KEY,&e);
+        while (c->v3_over_count<DESK_V3_OVER_MAX) desk_queue(&d,next,&m);
+        desk_message(&m,DESK_CONFIGURE,version==2 ? 20 : 12);
+        desk_put32(m.data+4,100); desk_put32(m.data+8,80);
+        if (version==2) desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED);
+        desk_queue(&d,next,&m);
+        desk_message(&m,DESK_FOCUS,8); desk_queue(&d,next,&m);
+        desk_message(&m,version==2 ? DESK_CLOSE_REQUEST : DESK_CLOSED,4); desk_queue(&d,next,&m);
+        assert(c->resync_pending && c->focus_pending && c->close_pending);
+        assert(version==2 ? c->commit_pending : c->configure_pending);
+        sent=fake_sent;
+        for (unsigned k=0;k<4;k++) desk_flush(&d,next);
+        unsigned configured=0,closed=0,resynced=0;
+        for (unsigned k=sent;k<fake_sent;k++) {
+            struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+            configured+=p.opcode==DESK_CONFIGURE;
+            closed+=p.opcode==DESK_CLOSE_REQUEST || p.opcode==DESK_CLOSED;
+            resynced+=p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_RESYNC;
+        }
+        assert(configured==1 && closed==1 && resynced==1 && c->window);
+        cleanup();
+    }
+    puts("PASS fx-inputlat native/v2: focus-bound typeahead at 0/50/200 ms, first-frame/backpressure FIFO");
+}
 static unsigned joystick_requests;
 static int joystick_service(struct desktop *desktop, struct ciuki_joystick_control *c)
 {
@@ -1544,6 +1624,7 @@ static void test_folder_windows(void)
 
 int main(void)
 {
+    test_creation_typeahead();
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle();

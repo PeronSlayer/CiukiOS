@@ -146,6 +146,46 @@ static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
+static void creation_typeahead(void)
+{
+    setup(); int root=peer(10,42);
+    int old=create(root,11,1,1,DESK_V3_OVERLAPPED,0);
+    key(0x2d,1); key(0x2d,0);
+    d.now_ns=1000000000ull;
+    int next=create(root,12,2,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1);
+    assert(d.focus==next);
+    fake_block=1;
+    struct ciuki_message ping; desk_message(&ping,DESK_PING,8);
+    while (d.clients[root].tx_count<DESK_TX_MAX) desk_queue(&d,next,&ping);
+    const unsigned ms[]={0,50,200};
+    for (unsigned k=0;k<3;k++) {
+        d.now_ns=1000000000ull+(uint64_t)ms[k]*1000000;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1e +(int)k,
+            .value=1,.monotonic_ns=d.now_ns};
+        desk_input(&d,&e); e.value=0; desk_input(&d,&e);
+    }
+    desk_focus(&d,old); assert(d.focus==next); /* the modal owns its parent's focus */
+    fake_block=0; for (unsigned k=0;k<4;k++) flush();
+    unsigned seen=0,previous=0;
+    for (unsigned k=0;k<fake_sent;k++) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_V3_ACTIVATE && p.focused)
+            assert(!!(fake_send_flags[k]&CIUKI_CHANNEL_FOCUS)==(p.window_id==2));
+        if (p.opcode==DESK_V3_ACTIVATE) assert(!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS));
+        if (p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_KEY) continue;
+        if (p.window_id==1) { assert(p.event.code==0x2d); previous++; continue; }
+        assert(p.window_id==2 && p.generation==1 && seen<6);
+        assert(p.event.code==0x1e +(int)(seen/2) && p.event.value==(seen%2==0));
+        assert(p.event.monotonic_ns==1000000000ull+(uint64_t)ms[seen/2]*1000000);
+        seen++;
+    }
+    assert(previous==2 && seen==6 && !d.clients[root].v3_over_lost);
+    unsigned sent=fake_sent; desk_focus(&d,-1); flush();
+    unsigned unfocused=0;
+    for (unsigned k=sent;k<fake_sent;k++) unfocused+=!!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS);
+    assert(unfocused==1);
+    cleanup(); puts("PASS fx-inputlat v3: modal focus, typeahead at 0/50/200 ms before first frame, backpressure FIFO");
+}
 static void high_contrast_snapshot(void)
 {
     setup(); int root=peer(10,42);
@@ -890,6 +930,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
+    creation_typeahead(); protocol(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

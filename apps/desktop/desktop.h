@@ -123,7 +123,8 @@ struct desk_client {
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
     unsigned channel_invalid;   /* poll said POLLNVAL: the number is not ours to close */
-    /* f2-91 (transport roots): ordered overflow behind the full tx ring, busy marks, silence clock. */
+    /* Transport roots: ordered overflow behind tx, busy marks and silence
+     * clock. fx-inputlat also retains native key/focus typeahead here. */
     struct ciuki_message *v3_over; unsigned v3_over_head, v3_over_count, v3_over_lost;
     int v3_busy, v3_busy_mark;
     uint64_t v3_progress_ns;

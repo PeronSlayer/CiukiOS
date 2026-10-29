@@ -253,7 +253,7 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
     p->v3_busy=busy;
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
-        if (w->channel<0 || w->v3_peer!=(unsigned)pi+1 || !w->window) continue;
+        if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window) continue;
         if (busy && !w->unresponsive) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(w,1,"busy"); }
         else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(w,0,"drained"); }
         else continue;
@@ -285,10 +285,12 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
         p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
-        v3_check_silent(d,pi); return;
+        if (p->version!=DESK_V3_VERSION) p->resync_pending=1;
+        if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
+        return;
     }
     p->v3_over[(p->v3_over_head+p->v3_over_count++)%DESK_V3_OVER_MAX]=*wire;
-    v3_check_silent(d,pi);
+    if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
 }
 static void v3_refill(struct desktop *d, int pi)
 {
@@ -318,6 +320,36 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count) { v3_hold(d,pi,&wire); return; }
         if (!peer->tx_count) peer->v3_progress_ns=d->now_ns;
         peer->tx[(peer->tx_head+peer->tx_count++)%DESK_TX_MAX]=wire;
+        return;
+    }
+    /* fx-inputlat: a slow first paint must not turn typeahead into RESYNC.
+     * Reuse the transport overflow for key edges and focus boundaries. Once
+     * it contains anything, every newer packet follows it (even if a tx slot
+     * opens); otherwise a key up or a new focus could overtake a held key.
+     * Normalise here because refill copies directly into the transmit ring. */
+    if (c->v3_over_count || (c->tx_count==DESK_TX_MAX &&
+        (m->data[1]==DESK_KEY || m->data[1]==DESK_FOCUS))) {
+        struct ciuki_message wire=*m;
+        wire.data[0]=(uint8_t)c->version; wire.data[2]=(uint8_t)c->minor;
+        unsigned held=c->v3_over_count;
+        v3_hold(d,i,&wire);
+        if (c->v3_over_count>held) {
+            if (m->data[1]==DESK_CONFIGURE) {
+                if (c->minor && desk_get32(m->data+16)) c->commit_pending=0;
+                else c->configure_pending=0;
+            }
+            if (m->data[1]==DESK_FOCUS) c->focus_pending=0;
+            if (m->data[1]==DESK_CLOSE_REQUEST || m->data[1]==DESK_CLOSED) c->close_pending=0;
+        } else {
+            /* Exhaustion keeps the native protocol's existing recovery:
+             * retry state/close replies as well as releasing held input. */
+            if (m->data[1]==DESK_CONFIGURE) {
+                if (c->minor && desk_get32(m->data+16)) c->commit_pending=1;
+                else c->configure_pending=1;
+            }
+            if (m->data[1]==DESK_FOCUS) c->focus_pending=1;
+            if (m->data[1]==DESK_CLOSE_REQUEST || m->data[1]==DESK_CLOSED) c->close_pending=1;
+        }
         return;
     }
     /* Coalesce unsent size proposals; committed acknowledgements stay in
@@ -356,6 +388,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         if (m->data[1]==DESK_CLOSE_REQUEST || m->data[1]==DESK_CLOSED) c->close_pending=1;
         return;
     }
+    if (!c->tx_count) c->v3_progress_ns=d->now_ns;
     unsigned slot = (c->tx_head + c->tx_count++) % DESK_TX_MAX;
     if (m->data[1] == DESK_CONFIGURE) {
         if (c->minor && desk_get32(m->data + 16)) c->commit_pending = 0;
@@ -385,19 +418,36 @@ void desk_flush(struct desktop *d, int i)
     if (c->v3_peer) return;
     if (c->v3_failed) { desk_drop_client(d,i); return; }
     unsigned budget = DESK_TX_MAX;
-    if (c->version==DESK_V3_VERSION) v3_refill(d,i);
+    v3_refill(d,i);
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
-        if (message->data[1] == DESK_FOCUS && message->length == 8)
-            flags |= desk_get32(message->data+4) ? CIUKI_CHANNEL_FOCUS : CIUKI_CHANNEL_UNFOCUS;
+        /* Queued activation still reaches its client in order, but cannot
+         * reclaim kernel focus after the desktop has focused another window.
+         * Only return kernel focus to the shell when it owns focus now;
+         * two windows can share the receiving thread, so a late UNFOCUS
+         * could otherwise withdraw that thread's newer FOCUS. */
+        int external_focus=d->focus>=0 && d->clients[d->focus].channel>=0;
+        if (message->data[1] == DESK_FOCUS && message->length == 8) {
+            if (!desk_get32(message->data+4)) {
+                if (!external_focus) flags |= CIUKI_CHANNEL_UNFOCUS;
+            }
+            else if (i==d->focus) flags |= CIUKI_CHANNEL_FOCUS;
+        }
         if (i == d->focus && message->length == 44 &&
             (message->data[1] == DESK_KEY || message->data[1] == DESK_BUTTON || message->data[1] == DESK_MOTION) &&
             desk_get32(message->data+16) != CIUKI_INPUT_RESYNC)
             flags |= CIUKI_CHANNEL_INPUT;
         if (message->data[0]==DESK_V3_VERSION) {
-            if (message->data[1]==DESK_V3_ACTIVATE)
-                flags|=desk_get32(message->data+16) ? CIUKI_CHANNEL_FOCUS : CIUKI_CHANNEL_UNFOCUS;
+            if (message->data[1]==DESK_V3_ACTIVATE) {
+                if (!desk_get32(message->data+16)) {
+                    if (!external_focus) flags|=CIUKI_CHANNEL_UNFOCUS;
+                }
+                else if (d->focus>=0 && d->clients[d->focus].channel==c->channel &&
+                    d->clients[d->focus].v3_id==desk_get32(message->data+8) &&
+                    d->clients[d->focus].v3_generation==desk_get32(message->data+12))
+                    flags|=CIUKI_CHANNEL_FOCUS;
+            }
             if (message->data[1]==DESK_KEY || message->data[1]==DESK_BUTTON || message->data[1]==DESK_MOTION ||
                 message->data[1]==DESK_V3_RELATIVE_EVENT) {
                 unsigned id=desk_get32(message->data+8), generation=desk_get32(message->data+12);
@@ -431,7 +481,7 @@ void desk_flush(struct desktop *d, int i)
         queued_attachments_close(d,message);
         c->tx_head = (c->tx_head + 1) % DESK_TX_MAX; c->tx_count--;
         c->v3_progress_ns = d->now_ns;
-        if (c->version==DESK_V3_VERSION) v3_refill(d,i);
+        v3_refill(d,i);
     }
     if (c->channel>=0 && c->gfx_reply_pending && c->tx_count<DESK_TX_MAX)
         desk_gfx_complete(d,i,c->gfx_result,c->gfx_completed_ns,c->gfx_next_ns);
