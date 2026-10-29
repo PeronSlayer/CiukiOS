@@ -204,6 +204,58 @@ static void test_session_launch_feedback(void)
     registry_dir=base;
     puts("PASS fx-acc-autoplay: expired remote/native launch flags, five-second boundary, Run retains input, logoff/new logon, per-user choices, CD probe entries=3");
 }
+/* e8ea717e: the first disc's Files window survives a late CD Player dialog.
+ * A successful mount/eject/reinsert must still reach the real probe mailbox
+ * and prompt, even though ordinary application focus never returns to -1. */
+static void test_second_cd_autoplay(void)
+{
+    fake_reset(); fake_tree_reset(); memset(volumes,0,sizeof(volumes));
+    desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d); d.presents=1;
+    d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference; d.launch=launch;
+    assert(!desk_autoplay_prepare(&d));
+    strcpy(d.programs[0].name,"files"); strcpy(d.programs[0].path,"/Programs/files"); d.program_count=1;
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    mounted(3,3,"iso-acc2-std","CIUKI_STD",CIUKI_MEDIA_OPTICAL);
+    assert(d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+    unsigned before=launches;
+    key(DU_KEY_ENTER); autoplay_drain(&d);
+    assert(launches==before+1 && !strcmp(argument,"/mnt/d"));
+    fake_channel(60); int files=desk_add_client(&d,60); assert(files>=0);
+    struct desk_client *c=&d.clients[files];
+    c->window=1; c->window_id=++d.next_window_id; c->pid=11; c->program=1;
+    strcpy(c->application,"files"); c->frame=desk_frame(320,200,10,50);
+    c->launched_ns=1000000000ull; d.now_ns=10000000000ull;
+    desk_focus(&d,files);
+    eject(3);
+    assert(d.focus==files && !d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
+    for (unsigned generation=5;generation<=7;generation+=2) {
+        /* Both native and Win32 windows have ordinary focus. Retained launch
+         * feedback older than five seconds must not extend that ownership. */
+        c->launch_feedback_remote=generation==7; c->launch_frame_pending=1;
+        mounted(3,generation,"iso-acc2-vs0","CIUKI_VS0",CIUKI_MEDIA_OPTICAL);
+        assert(d.sh.autoplay.open && !d.sh.autoplay.waiting);
+        assert(d.sh.autoplay.active.generation==generation && d.sh.autoplay.content.entries==3);
+        assert(d.focus==window() && c->channel==60 && c->window);
+        desk_autoplay_update(&d,volumes); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==generation);
+        if (generation==5) key(DU_KEY_ESC);
+        else {
+            key(DU_KEY_ENTER); desk_autoplay_service(&d);
+            assert(d.sh.autoplay.phase==AP_LAUNCH_PENDING && d.focus==files);
+            autoplay_drain(&d);
+            assert(launches==before+2 && !strcmp(argument,"/mnt/d"));
+        }
+        assert(!d.sh.autoplay.open && d.focus==files);
+        eject(3);
+        assert(!d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
+    }
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_autoplay_stop(&d); desk_render_release(&d);
+    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-acc2-cd: Files focus survives eject/reinsert, native/Win32 focus permits three-entry probes and prompts, selected action runs after focus returns to Files");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -398,6 +450,7 @@ int main(int argc,char **argv)
     free(d.pixels); d.pixels=NULL; desk_render_release(&d); assert(!fake_live()); fake_assert_clean();
     test_probe_budgets();
     test_session_launch_feedback();
+    test_second_cd_autoplay();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }
