@@ -238,7 +238,7 @@ class RenderTests(unittest.TestCase):
 
     def test_registry(self):
         status = {
-            'tdfx': 'R3D_NOT_IMPLEMENTED',
+            'tdfx': 'R3D_UNQUALIFIED',
             'rage128': 'R3D_NOT_IMPLEMENTED',
             'radeon2d': 'R3D_UNQUALIFIED',
             'mach64': 'R3D_UNQUALIFIED',

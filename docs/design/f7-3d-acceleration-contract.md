@@ -130,7 +130,7 @@ blend and alpha test. All unimplemented entries select software. The existing
 | --- | --- | --- | --- |
 | 1 s3savage | Mesa 7.7 / 7.11.2 `savage`; Linux `savage`; final DRI1 release 7.11.2 | Savage4+: 2 units, 2048 textures, D16/D24S8, B/A; earlier Savage: 1 unit | CPU BCI, optional DMA excluded; first backend, boot-probe gated |
 | 2 vmwaresvga | [Gallium svga](https://docs.mesa3d.org/drivers/svga.html), Linux `vmwgfx`; maintained Gallium, no final release | SVGA3D host caps determine units/size/depth/B/A | shared FIFO/fences; not implemented, requires SVGA3D capability |
-| 3 tdfx | Mesa 7.11 `tdfx`, Linux `tdfx`; [Glide3 upstream](https://github.com/sezero/glide) | Banshee 1 / Voodoo3–5 2 units, 256 / VSA-100 2048 textures, D16 (VSA-100 D24S8), B/A | MMIO/FIFO; not implemented |
+| 3 tdfx | Mesa 7.11 `tdfx`, Linux `tdfx`; [Glide3 upstream](https://github.com/sezero/glide) | Banshee 1 / Voodoo3–5 2 units, 256 / VSA-100 2048 textures, D16 (VSA-100 D24S8), B/A | Direct MMIO implemented, UNQUALIFIED reduced Voodoo3/single-chip VSA-100 subset; constant nearest sampling, <=256 textures and D16; full H1 stays software ([design](f7-family-3dfx-voodoo.md)) |
 | 4 rage128 | Mesa 7.11 `r128`, Linux `r128` | 2 units, 1024 textures, D16/D24, B/A | Software-only under D-F4; descriptor NOT_IMPLEMENTED, PIO lifecycle unproven; DMA helper host-only ([design](f7-family-ati-rage128.md)) |
 | 5 radeon2d | Mesa classic `radeon`/`r200`, Linux `radeon`; 21.3 mainline then Amber | R100 3 / R200 6 units, 2048 textures, D16/D24S8, B/A | CP command ring; not implemented; R300/R4xx need separate descriptors |
 | 6 matrox | Mesa 7.11 `mga`, Linux `mga` | G200 1 / G400–450 2 units, 2048 textures, D16/D24/D32, B/A | MMIO/DMA; not implemented |
@@ -1180,7 +1180,46 @@ chapter 30 `wrkc30_3.htm:426–436`, distinguishes local VRAM from AGP/GART
 heaps; this integration keeps the family's local-only allocation policy.
 No register programming or public ABI changes are introduced by the harness.
 
-## 16. VMware SVGA3D family integration (f7-31, integration 8)
+## 16. 3dfx Voodoo family integration (f7-28, f7-unify2)
+
+The [3dfx family design](f7-family-3dfx-voodoo.md), Review round 2, remains
+authoritative. Only 121a:0005 Voodoo3 and 121a:0009 single-chip VSA-100 are
+matched; Banshee and multi-chip/SLI/AA boards remain excluded. The descriptor
+is `R3D_UNQUALIFIED`. Direct MMIO, mirrored TMU heap reservations, bounded
+waits, the shadow baseline and the independent 2D self-check retain their
+existing gates. Current-mode Q1-Q3 plus durable marker clear by the owner
+are required for Q4. Ordinary boot cannot nominate qualified hardware.
+
+Voodoo3 uses typed RGB565/D16; VSA-100 uses ARGB8888/D16. Both retain the
+reduced square 4..256 texture envelope and exact constant nearest sampling.
+General perspective, bilinear/mip filtering, destination-alpha-dependent
+states, D24/stencil and the potential 2048 limit are not admitted. Stored
+consecutive mip chains do not qualify derivative-selected mip filtering.
+Main's D24/stencil ABI, RGB565 conversions, scanout and whole-context
+fallback implementation are preserved without another service latch.
+
+`KERNEL_FAMILIES['tdfx']` selects `GL_KERNEL_FAMILY_TDFX` through the shared
+`kernel_engine.c` and `quake3.c` selectors. Its independent register decoder
+receives the unchanged complete and multipass H1 streams at 640x480 and
+1024x768 for both chips. The branch's zero-GPU full-H1 fallback and separate
+VSA-100 nearest-texture positive witness remain distinct. Savage/T23 lease
+and scanout assertions stay on their existing family path. The family test
+entry delegates to the same GL test class, with linked-symbol audits.
+
+The integration rechecked pinned Glide H3 `fxcmd.h:160-168,1129-1157` for
+direct writes and room accounting, `fifo.c:850-1017` for the alternative
+ring, and `gsst.c:871-891` for the texture upload flush. Mesa 7.11.2
+`tdfx_context.c:267-289` and `tdfx_context.h:187-203` corroborate the
+potential limits and PCI identities. X.Org 1.5.0 `tdfx_accel.c:124-159,451-458`
+does not establish a cross-format conversion blit. Exact primary URLs and
+hashes are recorded in the family design's integration audit. No register
+sequence, precision tolerance or public ABI is changed by this integration.
+
+The branch's synchronous probe and forced-stop marker cleanup remain lead
+follow-ups for the common background owner. Host evidence cannot replace
+real-chip Q1-Q4 qualification or establish Quake III acceleration.
+
+## 17. VMware SVGA3D family integration (f7-31, integration 8)
 
 Research and repository comparison: 2026-10-28 (`date` checked). The
 [f7-31 family design](f7-family-vmware-svga3d.md) records the pinned protocol,

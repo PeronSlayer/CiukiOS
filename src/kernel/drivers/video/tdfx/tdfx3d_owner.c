@@ -1,0 +1,328 @@
+/* Existing 2D owner remains the sole PCI owner. Original CiukiOS glue.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/kernel.h>
+#include <ciuki/mm.h>
+#include <ciuki/cpu.h>
+#include <ciuki/task.h>
+#include "tdfx3d.h"
+#include "registers.h"
+static struct tdfx3d_experiment device;
+static struct tdfx_engine *engine;
+static volatile uint8_t *linear,*extra;
+static void *linear_window,*extra_window;
+static uint32_t capacity,claim_first,claim_bytes,check_offset;
+static int claims[2]={-1,-1};
+static gen_t generations[2];
+static bool reported,stopping,runtime_marker;
+static struct vfs *marker_store;
+static uint16_t marker_device;
+static uint32_t read_reg(void *ctx,uint32_t r)
+{
+    (void)ctx;
+    #ifdef TDFX3D_OWNER_HOST
+    return engine->io.read(engine->io.ctx,r);
+#else
+    return r>=TDFX_MMIO_BYTES ? *(volatile uint32_t *)(extra+r-TDFX_MMIO_BYTES) : engine->io.read(engine->io.ctx,r);
+#endif
+}
+static void write_reg(void *ctx,uint32_t r,uint32_t v)
+{
+    (void)ctx; engine->cpu_safe=false;
+    #ifdef TDFX3D_OWNER_HOST
+    engine->io.write(engine->io.ctx,r,v);
+#else
+    if (r>=TDFX_MMIO_BYTES) *(volatile uint32_t *)(extra+r-TDFX_MMIO_BYTES)=v;
+    else engine->io.write(engine->io.ctx,r,v);
+#endif
+}
+static uint64_t now(void *ctx) { (void)ctx; return engine->io.now(engine->io.ctx); }
+static int delay(void *ctx,uint32_t us) { (void)ctx; return engine->io.delay(engine->io.ctx,us); }
+static void drain(void *ctx) { (void)ctx; engine->io.drain(engine->io.ctx); }
+static uint32_t memory_read(void *ctx,uint32_t at,unsigned b)
+{
+    (void)ctx; volatile uint8_t *p=linear+at-claim_first;
+    if (b==2) return *(volatile uint16_t *)p;
+    return *(volatile uint32_t *)p;
+}
+static void memory_write(void *ctx,uint32_t at,uint32_t v,unsigned b)
+{
+    (void)ctx; volatile uint8_t *p=linear+at-claim_first;
+    if (b==2) *(volatile uint16_t *)p=(uint16_t)v;
+    else *(volatile uint32_t *)p=v;
+}
+static int enter(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_enter(generation); }
+static void leave(void *ctx)
+{ (void)ctx; if (device.cpu_idle && !device.lost) engine->cpu_safe=true; fbdev_render3d_leave(); }
+static void yield_cpu(void *ctx) { (void)ctx; kpreempt_point(); }
+static void quarantine(void *ctx)
+{
+    (void)ctx; tdfx_engine_quarantine(engine,"3d_fault");
+    for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
+}
+static int put(uint32_t r,uint32_t v)
+{
+    struct tdfx3d_wait_result wait;
+    int e=tdfx3d_wait(&device.io,1,false,&wait);
+    if (!e) write_reg(0,r,v);
+    return e;
+}
+static int fence(void)
+{ struct tdfx3d_wait_result wait; int e=tdfx3d_fence(&device.io,&wait); device.cpu_idle=!e; return e; }
+static int check2d(void *ctx)
+{
+    (void)ctx;
+    /* Save only documented readable 2D state; never replay a command.
+     * The 8x8 destination is a private guarded page, never scanout. */
+    static const uint32_t regs[]={DST_BASE_ADDR,DST_FORMAT,CLIP0_MIN,CLIP0_MAX,COLOR_FORE,DST_SIZE,DST_XY};
+    uint32_t saved[ARRAY_SIZE(regs)];
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) {
+        saved[i]=read_reg(0,regs[i]); if (saved[i]==UINT32_MAX) return -EIO;
+    }
+    int e=fence(); if (e) return e;
+    for (unsigned off=0;off<3*4096;off+=4) memory_write(0,check_offset-4096+off,0x12345678,4);
+    e=put(DST_BASE_ADDR,check_offset);
+    if (!e) e=put(DST_FORMAT,(engine->fb.bpp==16 ? 3u : 5u)<<16|32u);
+    if (!e) e=put(CLIP0_MIN,0);
+    if (!e) e=put(CLIP0_MAX,8u|(8u<<16));
+    if (!e) e=put(COLOR_FORE,0x4589abcd);
+    if (!e) e=put(DST_SIZE,8u|(8u<<16));
+    if (!e) e=put(DST_XY,0);
+    if (!e) e=put(CMD_2D,5u|256u|(0xccu<<24));
+    int restore=0;
+    for (unsigned i=0;!restore && i<ARRAY_SIZE(regs);i++) restore=put(regs[i],saved[i]);
+    if (!restore) restore=fence();
+    if (!e) e=restore;
+    if (e) return e;
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (read_reg(0,regs[i])!=saved[i]) return -EIO;
+    unsigned b=engine->fb.bpp/8;
+    for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8;x++)
+        if (memory_read(0,check_offset+y*32+x*b,b)!=(b==2 ? 0xabcd : 0x4589abcd)) return -EIO;
+    for (unsigned off=0;off<3*4096;off+=4) {
+        uint32_t at=check_offset-4096+off;
+        if (at>=check_offset && at<check_offset+256) {
+            unsigned x=(at-check_offset)%32,y=(at-check_offset)/32;
+            if (y<8 && x<8*b) continue;
+        }
+        if (memory_read(0,at,4)!=0x12345678) return -EIO;
+    }
+    engine->cpu_safe=true;
+    return 0;
+}
+static bool safe(uint32_t first,uint32_t bytes)
+{
+    if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
+    if (first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start) return false;
+    for (unsigned i=0;i<g_boot.e820_count;i++) {
+        const struct ciuki_e820 *m=&g_boot.e820[i];
+        if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
+    }
+    return true;
+}
+static bool release_proof(int h,gen_t g)
+{
+    if (!engine || !engine->cpu_safe || device.lost) return false;
+    if (h==claims[1] && g==generations[1] && extra) { vmm_revoke_mmio((void *)extra,4096); extra=0; }
+    if (h==claims[0] && g==generations[0] && linear) { vmm_revoke_mmio((void *)linear,claim_bytes); linear=0; }
+    return true;
+}
+static int release(void)
+{
+    int error=0;
+    for (int i=1;i>=0;i--) if (claims[i]>=0) {
+        const struct resource *r=registry_get(claims[i]);
+        int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claims[i],generations[i],release_proof);
+        if (!e) e=registry_release(claims[i],generations[i]);
+        if (e) { registry_quarantine(claims[i],generations[i]); error=e; }
+        else claims[i]=-1;
+    }
+    return error;
+}
+int tdfx3d_owner_stop(struct tdfx_engine *e)
+{
+    if (e!=engine) return 0;
+    if (claims[0]<0 && claims[1]<0 && !device.consumer) {
+        device.qualified=false;
+        return e->cpu_safe ? 0 : -EIO;
+    }
+    if (e->fb.generation!=device.generation) return -EIO;
+    device.qualified=false; stopping=true;
+    if (device.consumer) {
+        int error=render3d_close(device.consumer); if (error) { stopping=false; return error; }
+        device.consumer=0;
+    }
+    stopping=false;
+    if (device.lost || !e->cpu_safe) return -EIO;
+    int error=release();
+    if (!error) device.lost=true;
+    return error;
+}
+static void detached(void *ctx)
+{
+    (void)ctx;
+    /* Forced mode revocation runs under presenter: retain the marker rather
+     * than doing filesystem I/O there. Ordinary worker close clears it. */
+    if (!runtime_marker || stopping || device.lost || !engine->cpu_safe) return;
+    int error=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,true,0,0);
+    if (!error) runtime_marker=false;
+    else device.qualified=false;
+}
+int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
+{
+    if (!tdfx3d_backend()->qualified(&device,generation)) return -ENODEV;
+    if (device.consumer) return -EBUSY;
+    if (runtime_marker || !marker_store) return -EACCES;
+    bool previous=false;
+    int error=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,false,&previous,0);
+    if (error || previous) { device.qualified=false; return error ? error : -EACCES; }
+    runtime_marker=true;
+    render3d_init(s,host,generation,tdfx3d_backend(),&device,device.heap);
+    device.consumer=s; return 0;
+}
+static bool owner_ready(void *ctx)
+{
+    (void)ctx;
+    return engine && engine->active && !engine->quarantined && engine->fb.generation==device.generation &&
+        engine->fb.width==device.mode_width && engine->fb.height==device.mode_height &&
+        tdfx3d_framebuffer_format(device.chip,&engine->fb);
+}
+static void *alloc(void *ctx,size_t n) { (void)ctx; return kmalloc(n); }
+static void free_mem(void *ctx,void *p) { (void)ctx; kfree(p); }
+static bool token(void)
+{
+    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+        unsigned begin=i;
+        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
+            g_boot.options[i]!='\n' && g_boot.options[i]!='\r' && g_boot.options[i]!='\t') i++;
+        if (i-begin==8 && !memcmp(g_boot.options+begin,"3d=probe",8)) return true;
+        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+    }
+    return false;
+}
+static void refused(const struct pci_func *pci,const char *reason,int error)
+{
+    klog("[3d] probe driver=tdfx result=refused reason=%s error=%d pci=%04x:%04x",reason,error,
+        pci ? pci->vendor : 0,pci ? pci->device : 0);
+}
+static void record_phase(void *ctx,unsigned phase,int error,uint64_t elapsed)
+{
+    (void)ctx;
+    klog("[3d] probe driver=tdfx phase=Q%u error=%d elapsed_us=%llu samples=%u expected=%08x actual=%08x guard=%u restored=%u",
+        phase,error,elapsed,device.samples,device.expected,device.actual,device.guard_offset,device.restored);
+}
+void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
+{
+    if (reported || !token() || !e || !vfs || !e->active) return;
+    reported=true;
+    const struct pci_func *pci=display_driver_owner();
+    if (!e || !pci || !vfs || !e->active || e->quarantined || !e->cpu_safe ||
+        pci->vendor!=0x121a || (pci->device!=5 && pci->device!=9) ||
+        !tdfx3d_framebuffer_format(pci->device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100,&e->fb)) { refused(pci,"identity_mode_store",-ENODEV); return; }
+    /* Never overwrite an inherited command ring or AGP producer. Direct
+     * PCI submission requires both command FIFOs disabled and empty.
+     * H3 h3regs.h:117-145, h3defs.h:1152-1155,1274; H5:190-218,1802,2093. */
+    for (unsigned unit=0;unit<2;unit++) {
+        uint32_t base=0x80020u+unit*0x30u;
+        uint32_t size=e->io.read(e->io.ctx,base+4),depth=e->io.read(e->io.ctx,base+0x24);
+        if (size==UINT32_MAX || depth==UINT32_MAX || (size&(1u<<8)) || depth) { refused(pci,"inherited_fifo",-EOPNOTSUPP); return; }
+    }
+    engine=e;
+    uint64_t started=now(0);
+    enum tdfx3d_chip chip=pci->device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100;
+    if (e->fb.size>UINT32_MAX-16383u) { refused(pci,"extent_overflow",-EINVAL); return; }
+    uint32_t first=(e->fb.size+16383u)&~8191u;
+    uint32_t end=e->cursor_offset ? e->cursor_offset : g_boot.display.vram_bytes;
+    if (end>0x1000000) end=0x1000000; /* common proven texture address range */
+    end&=~8191u;
+    if (first>=end || end-first<65536) { refused(pci,"mode_heap",-ENOMEM); return; }
+    static struct registry_inventory_copy inv; registry_inventory(&inv);
+    if (inv.truncated) { refused(pci,"inventory_truncated",-ENODEV); return; }
+    static struct render3d_extent excluded[TDFX3D_EXCLUSIONS]; unsigned count=0;
+    for (unsigned i=0;i<inv.resource_count;i++) {
+        const struct resource *r=&inv.resources[i];
+        uint64_t a=r->start,b=r->end,fb=e->fb.phys;
+        if (r->type!=RES_MMIO || r->state==RS_RELEASED || a>=fb+end || b<=fb+first) continue;
+        if (a<fb+first) a=fb+first;
+        if (b>fb+end) b=fb+end;
+        excluded[count++]=(struct render3d_extent){(uint32_t)(a-fb),(uint32_t)(b-a)};
+    }
+    struct tdfx3d_plan plan;
+    int error=tdfx3d_plan_vram(chip,(struct render3d_extent){first,end-first},excluded,count,e->fb.width,e->fb.height,&plan);
+    if (error) { refused(pci,"heap_plan",error); return; }
+    /* Largest interval's first two pages belong solely to the 2D self-check. */
+    claim_first=plan.heap.first; claim_bytes=plan.heap.bytes;
+    if (claim_first&8191u) { claim_first+=4096; claim_bytes-=4096; }
+    claim_bytes&=~8191u;
+    check_offset=claim_first+4096;
+    struct render3d_extent heap={claim_first+16384,claim_bytes-16384};
+    if (tdfx3d_plan_vram(chip,heap,0,0,e->fb.width,e->fb.height,&plan)) { refused(pci,"guarded_heap",-ENOMEM); return; }
+    uint32_t surface=plan.linear.reserved.first+plan.linear.reserved.bytes;
+    uint32_t texture_first=(surface+8191u)&~8191u;
+    uint32_t texture_bytes=(heap.first+heap.bytes-texture_first)&~8191u;
+    if (texture_bytes<2*(TDFX3D_TMU_MIN+8192)) { refused(pci,"texture_pool",-ENOMEM); return; }
+    if (e->fb.phys>UINT32_MAX-claim_first || (pci->bar[0]&~15u)>UINT32_MAX-TDFX_MMIO_BYTES-4096) { refused(pci,"physical_extent",-EINVAL); return; }
+    marker_store=vfs; marker_device=pci->device;
+    uint32_t bases[]={e->fb.phys+claim_first,(pci->bar[0]&~15u)+TDFX_MMIO_BYTES};
+    uint32_t sizes[]={claim_bytes,4096};
+    if (!safe(bases[0],sizes[0]) || !safe(bases[1],sizes[1])) { refused(pci,"ram_overlap",-ENODEV); return; }
+    bool pinned=false; const char *reason="presenter_pin";
+    error=fbdev_render3d_prepare(e->fb.generation); pinned=!error;
+    if (!error) {
+        device=(struct tdfx3d_experiment){.chip=chip,.generation=e->fb.generation,.heap=heap,
+            .texture_first=texture_first,.texture_bytes=texture_bytes,
+            .mode_width=e->fb.width,.mode_height=e->fb.height,.shadow_valid=true,.restored=true,
+            .io={0,read_reg,write_reg,now,delay,drain},
+            .memory={0,memory_read,memory_write,enter,leave,check2d,quarantine},.detach_notify=detached,.yield=yield_cpu,.owner_ready=owner_ready,.record_phase=record_phase};
+        device.baseline_count=tdfx3d_shadow_registers(chip,device.baseline);
+        device.sgram=!(e->io.read(e->io.ctx,DRAM_INIT1)&MCTL_TYPE_SDRAM);
+        for (unsigned i=0;!error && i<2;i++) {
+            reason="claim";
+            claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"tdfx-3d",false);
+            if (claims[i]<0) { error=claims[i]; break; }
+            generations[i]=registry_get(claims[i])->generation;
+            reason="claim_activate"; error=registry_activate(claims[i],generations[i]);
+        }
+    }
+    if (!error) {
+        reason="mapping";
+        if (!linear_window) { capacity=claim_bytes; linear_window=vmm_reserve_mmio(capacity); }
+        if (!extra_window) extra_window=vmm_reserve_mmio(4096);
+        linear=linear_window ? vmm_replace_mmio(linear_window,capacity,bases[0],claim_bytes) : 0;
+        extra=extra_window ? vmm_replace_mmio(extra_window,4096,bases[1],4096) : 0;
+        if (!linear || !extra) error=-ENOMEM;
+        else device.claimed=true;
+    }
+    if (!error) {
+        bool previous=false; reason="marker_begin";
+        error=display_attempt_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,false,&previous,0);
+        if (previous) { error=-EACCES; reason="retained_marker"; }
+        device.marker_fresh=!error;
+    }
+    if (!error) {
+        klog("[3d] probe driver=tdfx phase=armed pci=%04x:%04x revision=%u generation=%u bpp=%u vram=%u scanout=%u cursor=%u heap_first=%u heap_bytes=%u texture_first=%u texture_bytes=%u mmio_extra=4096 marker=durable",
+            pci->vendor,pci->device,pci->revision,device.generation,e->fb.bpp,g_boot.display.vram_bytes,
+            e->fb.size,e->cursor_offset,device.heap.first,device.heap.bytes,device.texture_first,device.texture_bytes);
+        const struct render3d_host host={0,alloc,free_mem,now,yield_cpu};
+        reason="qualification"; error=tdfx3d_qualify(&device,&host);
+    }
+    if (device.marker_fresh && !device.lost) {
+        int clear=display_attempt_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,true,0,0);
+        if (clear) { error=clear; reason="marker_clear"; }
+        else device.marker_fresh=false;
+    }
+    if (!error && device.phase_pass[0] && device.phase_pass[1] && device.phase_pass[2]) {
+        device.phase_pass[3]=true; device.qualified=true;
+    }
+    if (error && !device.lost) {
+        int released=release();
+        if (released) { device.lost=true; quarantine(0); }
+    }
+    if (pinned) fbdev_render3d_prepared();
+    uint64_t ended=now(0);
+    klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s",
+        device.qualified ? "qualified" : device.lost ? "failed" : "refused",device.qualified ? "Q1_Q4" : reason,
+        ended>=started ? ended-started : 0,error,pci->vendor,pci->device,
+        device.generation,device.mode_width,device.mode_height,device.phase_pass[0],device.phase_pass[1],
+        device.phase_pass[2],device.phase_pass[3],device.qualification_phase,device.samples,device.expected,
+        device.actual,device.guard_offset,device.triangles,device.cpu_copies,device.uploads,
+        device.marker_fresh ? "retained" : "clear");
+}

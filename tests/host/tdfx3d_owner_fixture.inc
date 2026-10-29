@@ -1,0 +1,131 @@
+/* Real production owner, stubbed OS services, same independent GPU model.
+ * Each scenario is a fresh process: qualification never persists a pass. */
+#include <stdarg.h>
+#include <ciuki/mm.h>
+#include "../../src/kernel/fs/vfs.h"
+struct ciuki_boot_info g_boot;
+static struct pci_func owner_pci;
+static struct resource owner_claims[4];
+static unsigned claim_count,revokes,pins,prepared,marker_starts,marker_clears,live_allocs;
+static bool previous_marker,fail_marker,fail_clear,fail_map,fail_activation,deny_pin,truncate_inventory;
+static uint8_t extra_page[4096];
+static struct tdfx_engine owner_engine;
+static bool owner_marker;
+void *(kmalloc)(size_t n) { void *p=calloc(1,n); if (p) live_allocs++; return p; }
+void kfree(void *p) { if (p) { assert(live_allocs); live_allocs--; free(p); } }
+const struct pci_func *display_driver_owner(void) { return &owner_pci; }
+void registry_inventory(struct registry_inventory_copy *out)
+{
+    memset(out,0,sizeof(*out)); out->truncated=truncate_inventory;
+    out->resource_count=2;
+    out->resources[0]=(struct resource){.type=RES_MMIO,.start=owner_engine.fb.phys,
+        .end=owner_engine.fb.phys+owner_engine.fb.size,.state=RS_ACTIVE};
+    out->resources[1]=(struct resource){.type=RES_MMIO,.start=owner_pci.bar[0],
+        .end=owner_pci.bar[0]+0x201000,.state=RS_ACTIVE};
+}
+int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *o,bool share)
+{
+    assert(t==RES_MMIO && !share && a<b && claim_count<4 && !m.locks);
+    if (claim_count==0) assert(a>=owner_engine.fb.phys+owner_engine.fb.size && b<=owner_engine.fb.phys+FIRST+BYTES);
+    else assert(a==owner_pci.bar[0]+0x201000 && b==a+4096);
+    unsigned i=claim_count++;
+    owner_claims[i]=(struct resource){.type=t,.start=a,.end=b,.state=RS_CLAIMED,.owner=o,.generation=100+i};
+    return i;
+}
+const struct resource *registry_get(unsigned i) { assert(i<claim_count); return &owner_claims[i]; }
+int registry_activate(int h,gen_t g)
+{ assert(h>=0 && (unsigned)h<claim_count && owner_claims[h].generation==g); if (fail_activation) return -EIO; owner_claims[h].state=RS_ACTIVE; return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ assert(owner_claims[h].generation==g); if (!proof(h,g)) return -EIO; owner_claims[h].state=RS_QUIESCING; return 0; }
+int registry_release(int h,gen_t g)
+{ assert(owner_claims[h].generation==g && owner_claims[h].state==RS_QUIESCING); owner_claims[h].state=RS_RELEASED; return 0; }
+int registry_quarantine(int h,gen_t g)
+{ assert(owner_claims[h].generation==g); owner_claims[h].state=RS_QUARANTINED; return 0; }
+void *vmm_reserve_mmio(uint32_t cap)
+{ return cap==4096 ? extra_page : m.ram; }
+void *vmm_replace_mmio(void *v,uint32_t cap,uint32_t phys,uint32_t bytes)
+{
+    assert(bytes<=cap && !m.locks);
+    if (bytes==4096) assert(phys==owner_pci.bar[0]+0x201000);
+    else assert(phys==owner_engine.fb.phys+FIRST && bytes==BYTES);
+    return fail_map ? 0 : v;
+}
+void vmm_revoke_mmio(void *v,uint32_t b) { assert(v && (b==4096 || b==BYTES)); revokes++; }
+int fbdev_render3d_prepare(uint32_t g) { assert(g==42 && !pins); if (deny_pin) return -EBUSY; pins++; return 0; }
+void fbdev_render3d_prepared(void) { assert(pins==1); pins--; prepared++; }
+int fbdev_render3d_enter(uint32_t g) { assert(pins || owner_marker==false); return enter(0,g); }
+void fbdev_render3d_leave(void) { leave(0); }
+int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t dev,const char *legacy,bool clear,bool *old,const char *reason)
+{
+    (void)v;(void)reason; assert(!strcmp(id,"3d-tdfx") && vendor==0x121a && dev==owner_pci.device && !legacy && m.locks==m.unlocks);
+    if (clear) { marker_clears++; if (fail_clear) return -EIO; owner_marker=false; return 0; }
+    marker_starts++; if (old) *old=previous_marker;
+    if (fail_marker) return -EIO;
+    owner_marker=true; return 0;
+}
+void tdfx_engine_quarantine(struct tdfx_engine *e,const char *why)
+{ assert(e==&owner_engine && why); e->active=e->cpu_safe=false; e->quarantined=true; m.quarantines++; }
+void kpreempt_point(void) { assert(m.locks==m.unlocks); }
+void klog(const char *fmt,...) { assert(m.locks==m.unlocks); (void)fmt; }
+int main(int argc,char **argv)
+{
+    assert(argc==2); const char *scenario=argv[1];
+    bool h3=strstr(scenario,"h3")!=0;
+    setup(h3 ? 0 : 1);
+    owner_engine=(struct tdfx_engine){.active=true,.cpu_safe=true,.io=device.io,
+        .fb={.phys=0xe0000000,.size=FIRST-8192,.width=96,.height=80,.bpp=h3 ? 16 : 32,.generation=42,
+             .red_pos=h3 ? 11 : 16,.red_size=h3 ? 5 : 8,.green_pos=h3 ? 5 : 8,.green_size=h3 ? 6 : 8,.blue_size=h3 ? 5 : 8}};
+    owner_pci=(struct pci_func){.vendor=0x121a,.device=h3 ? 5 : 9,.bar={0xf0000000,0xe0000000}};
+    g_boot.display.vram_bytes=FIRST+BYTES;
+    memcpy(g_boot.options,"3d=probe",9);
+    if (strstr(scenario,"retained")) previous_marker=true;
+    if (strstr(scenario,"marker")) fail_marker=true;
+    if (strstr(scenario,"clear")) fail_clear=true;
+    if (strstr(scenario,"map")) fail_map=true;
+    if (strstr(scenario,"activate")) fail_activation=true;
+    if (strstr(scenario,"pin")) deny_pin=true;
+    if (strstr(scenario,"inventory")) truncate_inventory=true;
+    if (strstr(scenario,"fault")) m.after_launch=true;
+    if (strstr(scenario,"format")) owner_engine.fb.red_pos=0;
+    if (strstr(scenario,"fifo")) m.inherited_fifo=256;
+    if (strstr(scenario,"noopt")) g_boot.options[0]=0;
+    struct vfs vfs={0};
+    if (strstr(scenario,"delayed")) {
+        owner_engine.active=false;
+        tdfx3d_boot_diagnostic(&owner_engine,&vfs);
+        assert(!claim_count && !m.writes);
+        owner_engine.active=true;
+    }
+    tdfx3d_boot_diagnostic(&owner_engine,&vfs);
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    const struct render3d_host host={0,allocate,free_memory,software_clock,0};
+    int result=tdfx3d_owner_attach(s,&host,42);
+    bool good=!strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
+    if (good) {
+        assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);
+        struct ciuki_r3d_caps caps; render3d_backend_caps(s,&caps); assert(caps.features);
+        assert(tdfx3d_owner_attach(s,&host,41)==-ENODEV);
+        if (strstr(scenario,"2dloss")) {
+            owner_engine.active=false; owner_engine.quarantined=true;
+            render3d_backend_caps(s,&caps); assert(!caps.features);
+            /* Test model confirms the asynchronous 2D loss immediately
+             * revokes the snapshot. Restore the fake idle owner for teardown. */
+            owner_engine.active=true; owner_engine.quarantined=false;
+        }
+        assert(!render3d_close(s) && !owner_marker && marker_clears==2);
+        assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==2);
+        assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==2);
+        owner_engine.fb.generation++;
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==2); /* new 2D owner */
+    } else {
+        assert(result==-ENODEV);
+        if (previous_marker || fail_marker || fail_map || fail_activation || deny_pin || truncate_inventory ||
+            strstr(scenario,"format") || strstr(scenario,"noopt") || strstr(scenario,"fifo")) assert(!m.draws && !m.writes);
+        if (m.after_launch) { assert(owner_marker && owner_engine.quarantined && !revokes); }
+        if (fail_clear) assert(owner_marker && !m.quarantines);
+    }
+    assert(!live_allocs && !pins && m.locks==m.unlocks);
+    free(s); printf("PASS real owner %s claims=%u marker_starts=%u marker_clears=%u draws=%u 2d_checks=%u revokes=%u\n",scenario,claim_count,marker_starts,marker_clears,m.draws,m.checks2d,revokes);
+    return 0;
+}

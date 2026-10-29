@@ -1,4 +1,6 @@
-#if defined(GL_KERNEL_FAMILY_I810)
+#if defined(GL_KERNEL_FAMILY_TDFX)
+#include "kernel_engine_tdfx.c"
+#elif defined(GL_KERNEL_FAMILY_I810)
 #include "i810_engine.c"
 #elif defined(GL_KERNEL_FAMILY_I830)
 #include "intel_h1.c"
