@@ -268,7 +268,7 @@ class RecordFormats(unittest.TestCase):
                    line('[logon] authenticated uid=', ['u'], u=1001))
         self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[3]['wait'][0],
                    line('[logon] session %u created uid=', ['s', 'u'], s=2, u=1001), bob_uid='1001')
-        self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[3]['wait'][2],
+        self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[4]['wait'][1],
                    line('[logon] session %u running uid=', ['s', 'u', 'ms'], s=2, u=1001, ms=812), bob_session='2', bob_uid='1001')
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'autologon-requested')['pattern'],
                    line('[logon] automatic logon requested'))
@@ -449,8 +449,8 @@ class Replay(unittest.TestCase):
                   '[user 5] [logon] session 1 created uid=1000',
                   '[security] session 1 w32srv pid=7 pgid=7 uid=1000 gid=545 groups=544,545',
                   '[security] session 1 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
-                  '[user 5] [logon] session 1 running uid=1000 start_ms=900',
-                  '[user 9] [desktop] display start mode=280 1024x768x32 saved=0 safe=0']
+                  '[user 9] [desktop] display start mode=280 1024x768x32 saved=0 safe=0',
+                  '[user 5] [logon] session 1 running uid=1000 start_ms=900']
 
     def test_autologon_boot_template(self):
         c = ta.case(steps=[{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 0.1}],
@@ -469,8 +469,8 @@ class Replay(unittest.TestCase):
         auth = ['[user 5] [logon] authenticated uid=1001; starting session', '[user 5] [logon] session 2 created uid=1001',
                 '[security] session 2 w32srv pid=21 pgid=21 uid=1001 gid=545 groups=545',
                 '[security] session 2 desktop pid=22 pgid=22 uid=1001 gid=545 groups=545',
-                '[user 5] [logon] session 2 running uid=1001 start_ms=1300',
-                '[user 23] [desktop] display start mode=280 1024x768x32 saved=0 safe=0']
+                '[user 23] [desktop] display start mode=280 1024x768x32 saved=0 safe=0',
+                '[user 5] [logon] session 2 running uid=1001 start_ms=1300']
         c = ta.case(steps=[{'template': 'logon', 'prefix': 'bob', 'check': 'logon', 'user': 'Bob', 'password': 'Bob-pass-2026',
                             'settle': 0.1}])
         s, qmp = self.session(c, on_key={'ret#1': [typed], 'ret#3': auth})
@@ -495,7 +495,8 @@ class Replay(unittest.TestCase):
                                                       's1-desktop', 's1-display'])
         self.assertEqual(steps[0]['actions'], [{'keys': 'f5'}])
         self.assertEqual(steps[3]['actions'], [{'text': 'CiukiUser'}, {'keys': 'ret', 'pause': 0.5}, {'keys': 'ret'}])
-        self.assertTrue(steps[-1]['wait'].endswith('safe=1$'))
+        self.assertTrue(steps[-1]['wait'][0].endswith('safe=1$'))
+        self.assertIn('session <<s1_session>> running uid=<<s1_uid>>', steps[-1]['wait'][1])
         recovery = acceptance.expand_steps([{'template': 'boot-safe-logon', 'prefix': 's1', 'check': 'safe',
                                              'user': 'CiukiAdministrator', 'password': 'Admin-pass-2026'}])
         self.assertEqual(recovery[3]['actions'][2], {'text': 'Admin-pass-2026'})
