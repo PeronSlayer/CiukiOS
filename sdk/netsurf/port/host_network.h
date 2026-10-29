@@ -7,6 +7,7 @@
 #undef SOCK_STREAM
 #undef SOCK_DGRAM
 #undef SOCK_RAW
+#undef SOCK_SEQPACKET
 #undef SOCK_NONBLOCK
 #undef SOCK_CLOEXEC
 #undef IPPROTO_IP
