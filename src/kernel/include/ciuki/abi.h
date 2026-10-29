@@ -3778,6 +3778,11 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_PROJECTIVE_BILINEAR 1u
 /* Earlier exact affine subset remains available after precision refusal. */
 #define CIUKI_R3D_AFFINE_EXACT 2u
+/* Constant nearest sampling is restricted to exact texel centers. */
+#define CIUKI_R3D_NEAREST_CENTERS 4u
+/* Alpha reference low two bits must be zero (no implicit rounding);
+ * tested vertex alpha must be constant within each triangle. */
+#define CIUKI_R3D_ALPHA_REF_6BIT 8u
 /* Qualified sample-space policy, not a silicon precision specification. */
 #define CIUKI_R3D_SAMPLE_DELTA_Q16 4096u
 #define CIUKI_R3D_FILTER_FRACTION_BITS 8u

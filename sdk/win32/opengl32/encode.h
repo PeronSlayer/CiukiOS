@@ -245,6 +245,10 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
   if (s->alpha_test) {
     int f=gl_r3d_compare(s->alpha_func);
     if (f<0 || s->alpha_ref<0 || s->alpha_ref>255 || !(caps->alpha_functions & (1u<<f))) return -1;
+    if (caps->sampling_features&CIUKI_R3D_ALPHA_REF_6BIT) {
+      if (s->alpha_ref&3) return -1;
+      for (unsigned i=0;i<g->count;i++) if (g->vertices[i].color[3]!=g->vertices[i-i%3].color[3]) return -1;
+    }
     out->state.alpha_test=1; out->state.alpha_func=(unsigned)f; out->state.alpha_ref=s->alpha_ref;
   }
   if (s->blend) {
@@ -331,6 +335,9 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
         u-=gl_hw_uv_base(g,i-i%3,unit,0); t-=gl_hw_uv_base(g,i-i%3,unit,1);
       }
       if (u < -16*65536 || u > 16*65536 || t < -16*65536 || t > 16*65536) return -1;
+      if ((caps->sampling_features&CIUKI_R3D_NEAREST_CENTERS) &&
+          (((uint64_t)(u*s->unit[unit].texture->image[0].w)&65535u)!=32768u ||
+           ((uint64_t)(t*s->unit[unit].texture->image[0].h)&65535u)!=32768u)) return -1;
       if (unit) { out->uv1[i][0]=(int32_t)u; out->uv1[i][1]=(int32_t)t; }
       else { r->u=(int32_t)u; r->v=(int32_t)t; }
       unsigned rw=((unsigned)v->qw[unit]+(precise ? 8 : 0))/16;

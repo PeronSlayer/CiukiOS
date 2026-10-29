@@ -19,6 +19,9 @@ HERE=Path(__file__).resolve().parent
 KERNEL_FAMILIES = {
  'savage': dict(name='savage', define=None, engine='kernel_engine.c',
                 sources=('s3savage/savage3d.c',), replaces=()),
+ 'i810': dict(name='i810', define='GL_KERNEL_FAMILY_I810', engine='kernel_engine.c',
+                sources=('i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c'),
+                replaces=('s3savage/savage3d.c',)),
  'radeon': dict(name='radeon', define='GL_KERNEL_FAMILY_RADEON', engine='kernel_engine.c',
                 sources=('radeon2d/radeon3d.c','radeon2d/engine.c','radeon2d/cursor.c','swdib.c'),
                 replaces=('s3savage/savage3d.c','render3d_native.c')),
@@ -220,6 +223,38 @@ class GLTests(unittest.TestCase):
     seen.add(name);body=bodies[name]
     self.assertNotRegex(body,r'\b(?:sdiv|udiv|srem|urem) i64\b',name)
     pending += [n for n in re.findall(r'\bcall\b[^\n]*@([\w.]+)\(',body) if n in bodies]
+
+class I810GLTests(unittest.TestCase):
+ # Select the same production build path as every family, with independent
+ # fake silicon and no Savage/T23 lease or scanout claims.
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='i810')
+ def test_i810_quake3_refusal(self):
+  p=subprocess.run([str(self.binary),'--i810-quake3'],capture_output=True,text=True,timeout=180)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_H1 width=(\d+) height=(\d+) frame=(\d+) passes=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for w,h,frame,passes,gpu,gpu_fragments,cpu,cpu_fragments,writes,checksum,reference in rows:
+   self.assertIn((w,h),(('640','480'),('1024','768')))
+   self.assertEqual((gpu,gpu_fragments,writes),('0','0','0'))
+   self.assertEqual(int(cpu),4600 if passes=='2' else 3000)
+   self.assertGreater(int(cpu_fragments),0)
+   self.assertEqual(checksum,reference)
+ def test_i810_positive(self):
+  p=subprocess.run([str(self.binary),'--i810-positive'],capture_output=True,text=True,timeout=120)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('RGB565 production GL positive PASS',p.stdout)
+ def test_i810_rgb565_replay(self):
+  p=subprocess.run([str(self.binary),'--i810-rgb565-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_RGB565_H1 .*gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+).*checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for gpu,frags,cpu,cpufrags,checksum,reference in rows:
+   self.assertEqual((gpu,frags),('0','0'))
+   self.assertIn(int(cpu),(3000,4600));self.assertGreater(int(cpufrags),0)
+   self.assertEqual(checksum,reference)
 
 def check_lease_flow(output,depth):
  # f7-15 review: context in the desktop generation, the first SwapBuffers'

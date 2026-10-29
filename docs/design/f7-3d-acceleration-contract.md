@@ -135,7 +135,7 @@ blend and alpha test. All unimplemented entries select software. The existing
 | 5 radeon2d | Mesa classic `radeon`/`r200`, Linux `radeon`; 21.3 mainline then Amber | R100 3 / R200 6 units, 2048 textures, D16/D24S8, B/A | CP command ring; not implemented; R300/R4xx need separate descriptors |
 | 6 matrox | Mesa 7.11 `mga`, Linux `mga` | G200 1 / G400–450 2 units, 2048 textures, D16/D24/D32, B/A | MMIO/DMA; not implemented |
 | 7 intel2d | Mesa classic `i830` (historical), `i915`, Linux `i915`; 21.3 mainline then Amber for classic i915 | i830–855/865 4 units, 2048 textures, D16/D24S8, B/A | batch/ring/GTT; not implemented |
-| 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | DMA ring/GTT; not implemented |
+| 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | Implemented, unqualified RGB565/D16 subset; BIOS-backed GTT heap and bounded LP ring; varying sampling remains software ([design](f7-family-intel-i810.md)) |
 | 9 mach64 | Mesa 7.11.2 `mach64`, historical out-of-tree DRM `mach64`, [Utah-GLX](https://utah-glx.sourceforge.net/) | Rage Pro: Mesa exposes 2 stages, 1024 textures, D16, B/A; one uploaded mip level | MMIO/GUI FIFO/DMA; not implemented; chips without triangle setup stay software |
 | 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | MMIO/AGP command regulator; not implemented |
 | 11 sis | Mesa 7.11.2 `sis`, Linux `sis` | SiS300 2 units, 1024 textures, D16/D24/D32, B/A; 315 is not covered by this driver | MMIO/AGP queue; neither generation implemented |
@@ -1003,7 +1003,34 @@ available. Lead cross-review/integration, production implementation, canonical
 builds, QEMU and physical T23 performance evidence remain subsequent work.
 
 
-## 10. ATI Radeon R100/R200 family (f7-24)
+## 10. Intel 810/815 family integration (f7-21, f7-unify2)
+
+The [i810 family design](f7-family-intel-i810.md) records the source hashes,
+packet protocol, positive BIOS-backed reservation, restoration and boot
+qualification gates. The descriptor remains `R3D_UNQUALIFIED`: only the
+current-mode physical probe may expose the RGB565/D16 subset. No new GTT
+mapping, destination alpha, stencil or wider sampling capability is implied.
+
+The primary-source recheck confirms Mesa 7.11.2 `i810state.c:48-77` masks
+the alpha reference and `i810_3d_reg.h:596-604` has no ARGB8888 target;
+Linux v6.1 `i810_drv.h:175-214` defines the existing bounded ring protocol;
+X.Org 2.21.15 `i810_memory.c:245-270` and `i810_dri.c:477-505` retain fence
+alignment and AGP-managed backing. Sources and individual hashes are linked
+in the family design. The Resource Kit's `wrkc24_3.htm:202-212` and
+`wrkc26_5.htm:12-27` support incremental acceleration and DIB fallback,
+not register programming.
+
+The unified `KERNEL_FAMILIES` row and `GL_KERNEL_FAMILY_I810` select only
+this family's independent packet engine. Main's D24/S8, scanout, provider
+and Savage/T23 lease code is preserved. Generic sampling capability flags
+and lossless texture conversion in the shared provider retain the branch's
+admission rules for GDI and native GL. The H1 stream remains whole-context
+software at both sizes, with GPU/CPU counts and separate complete-frame
+oracles for unqualified ARGB8888 and qualified RGB565. A positive RGB565
+scene separately exercises two GPU triangles and lossless textured REPLACE.
+These host results establish model behavior, never silicon qualification.
+
+## 11. ATI Radeon R100/R200 family (f7-24)
 
 The `radeon2d` descriptor nominates the R100/R200 backend as
 `R3D_UNQUALIFIED`: hardware admission requires the boot minimum, full-size and
@@ -1019,7 +1046,7 @@ Savage format/scanout qualification for this family. Integration 8's Savage
 implementation, precision checkpoints, RGB565/D24 tests and T23 lease fixture
 remain authoritative and unchanged in the default host build.
 
-## 11. Matrox G family integration (f7-25, integration 8)
+## 12. Matrox G family integration (f7-25, integration 8)
 
 The Matrox descriptor is `R3D_UNQUALIFIED` until its per-boot qualification
 succeeds. The family implementation and its independent MMIO model are
@@ -1056,7 +1083,7 @@ were also checked online. No register sequence, precision envelope or
 qualification predicate changes. Matrox format diagnostics use their own
 family name; T23 scanout and lease-flow assertions compile only for Savage.
 
-## 12. ATI Mach64 family integration (f7-27, integration 8)
+## 13. ATI Mach64 family integration (f7-27, integration 8)
 
 The [Mach64 family design](f7-family-ati-mach64.md) records the existing
 Rage Pro/Mobility backend, register sources, Q1–Q4 probes and containment
@@ -1095,7 +1122,7 @@ chapter 30 `wrkc30_3.htm:426–436`, distinguishes local VRAM from AGP/GART
 heaps; this integration keeps the family's local-only allocation policy.
 No register programming or public ABI changes are introduced by the harness.
 
-## 13. VMware SVGA3D family integration (f7-31, integration 8)
+## 14. VMware SVGA3D family integration (f7-31, integration 8)
 
 Research and repository comparison: 2026-10-28 (`date` checked). The
 [f7-31 family design](f7-family-vmware-svga3d.md) records the pinned protocol,

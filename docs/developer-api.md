@@ -6348,6 +6348,19 @@ Earlier exact affine subset remains available after precision refusal.
 #define CIUKI_R3D_AFFINE_EXACT 2u
 ```
 
+Constant nearest sampling is restricted to exact texel centers.
+
+```c
+#define CIUKI_R3D_NEAREST_CENTERS 4u
+```
+
+Alpha reference low two bits must be zero (no implicit rounding);
+tested vertex alpha must be constant within each triangle.
+
+```c
+#define CIUKI_R3D_ALPHA_REF_6BIT 8u
+```
+
 Qualified sample-space policy, not a silicon precision specification.
 
 ```c

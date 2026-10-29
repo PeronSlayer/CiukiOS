@@ -307,6 +307,17 @@ int main(int argc, char **argv) {
   }
   extern void gl_kernel_replay(void);
   if (argc > 1 && !strcmp(argv[1], "--kernel-transport")) { gl_kernel_replay(); test_reset(); return 0; }
+#ifdef GL_KERNEL_FAMILY_I810
+  if (argc > 1 && !strcmp(argv[1], "--i810-rgb565-quake3")) {
+    extern void gl_quake3_i810_rgb565(void); gl_quake3_i810_rgb565(); test_reset(); return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "--i810-positive")) {
+    extern void gl_i810_positive(void); gl_i810_positive(); test_reset(); return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "--i810-quake3")) {
+    extern void gl_quake3_i810(void); gl_quake3_i810(); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }

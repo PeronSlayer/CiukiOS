@@ -1,4 +1,6 @@
-#if defined(GL_KERNEL_FAMILY_MATROX)
+#if defined(GL_KERNEL_FAMILY_I810)
+#include "i810_engine.c"
+#elif defined(GL_KERNEL_FAMILY_MATROX)
 #include "matrox_kernel_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MACH64)
 #include "../../mach64_3d_gl_engine.c"
