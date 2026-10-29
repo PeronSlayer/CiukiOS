@@ -347,7 +347,7 @@ def desktop_payloads():
                "/Programs/mines": DESKTOP / "mines", "/Programs/solitaire": DESKTOP / "solitaire", "/Programs/freecell": DESKTOP / "freecell", "/Programs/hearts": DESKTOP / "hearts", "/Programs/serial": DESKTOP / "serial",
                "/Programs/terminal": DESKTOP / "terminal",
                "/Programs/scandisk": DESKTOP / "scandisk", "/Programs/msconfig": DESKTOP / "msconfig",
-               "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music",
+               "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music", "/Programs/mplayer": DESKTOP / "mplayer",
                "/system/assets/ciuki-portrait.xrgb": DESKTOP / "ciuki-portrait.xrgb"}
     sources.update(desktop_license_payloads())
     sources.update(firmware_payloads())
@@ -875,6 +875,8 @@ def win32_payloads(folder=None):
         require(Path(name).name == name, "fixture path")
         require(sha256(folder / "fixtures" / name) == digest, "fixture hash")
         sources["/System/Win32/Fixtures/" + name]=folder / "fixtures" / name
+        if name == "mplayer.exe":
+            sources["/System/Win32/mplayer.exe"]=folder / "fixtures" / name
         if name == "cdplayer.exe":
             sources["/WINDOWS/CDPLAYER.EXE"]=folder / "fixtures" / name
     # Same pinned source bytes as the native store, visible to file pickers,

@@ -28,6 +28,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"help", "CiukiOS Help", "help-browser", 1, ""},
     {"mixer", "Volume Control", "audio-volume-high", 0, ""},
     {"recorder", "Sound Recorder", "audio-input-microphone", 0, ""},
+    {"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"},
     {"music", "Music Player", "audio-x-generic", 1, "wav|mp3|ogg|m3u"},
     {"viewer", "Image Viewer", "image-x-generic", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb"},
     /* G27 card and board games (Programs > Games). */
