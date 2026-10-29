@@ -32,7 +32,7 @@ TESTS = {
     "help": [ACC+n for n in ("help_topics.c","help_view.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c")]
             + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
-    "quickview": [ACC + "quickview_model.c", ACC + "quickview_view.c", ACC + "viewer_model.c", ACC + "viewer_stb.c"],
+    "quickview": [ACC + "quickview_model.c", ACC + "quickview_view.c", ACC + "quickview_version.c", ACC + "viewer_model.c", ACC + "viewer_stb.c"],
     "mixer": [ACC + "mixer_view.c"],
     "mixer_queue": ["apps/desktop/settings_io.c"],
     "recorder": [ACC + "recorder.c"],

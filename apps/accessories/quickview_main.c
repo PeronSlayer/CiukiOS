@@ -46,7 +46,7 @@ int main(int argc, char **argv)
     }
     du_help_topic(&m->ui, "quickview");
     if (qv_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
-    m->app.quit = quit; m->app.host = m; m->app.edit = edit;
+    m->app.quit = quit; m->app.host = m; m->app.edit = edit; m->app.version = fm_native_version;
     m->path = path;
     du_window_accept_files(&m->window, 1);   /* drop another file onto the window */
     if (test) du_window_move(&m->window, 24, 48);

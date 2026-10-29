@@ -18,7 +18,7 @@ Quick View previews a file without opening its program, as the Windows 95/98/NT 
 - **Viewers.**
   - Text is read up to 256 KiB. A larger file shows its first part with a notice in the status bar. CR LF and CR become line breaks, NUL a space, and tabs advance to multiples of 8. Page view wraps at 80 columns on a white page.
   - Pictures use the Image Viewer's decoder (`viewer_decode`).
-  - Executables show their MZ/NE/LE/PE header summary: type, machine, subsystem, versions, sections, entry point, image size.
+  - Executables show their MZ/NE/LE/PE header summary (type, machine, subsystem, versions, sections, entry point, image size) and the PE32 version resource, read by the RT_VERSION reader Files uses (`apps/files/peversion.inc`).
   - Unreadable or unsupported files keep the window open with the reason.
 - **Open File for Editing.** It sends a `DESK_LAUNCH` request through the window's channel, as Files does.
   - The desktop admits it from the Quick View client (`DESK_APP_QUICKVIEW`) only for CiukNote or a file-taking catalog program, with one absolute path.
@@ -27,7 +27,6 @@ Quick View previews a file without opening its program, as the Windows 95/98/NT 
 
 ## Remaining
 
-- The executable summary does not yet include the version resource. Files has a reader (`fm_native_version` in `apps/files/vfs.c`), but it is not separable from the Files VFS today. Moving it to a shared helper is a follow-up.
 - Windows 98 Quick View also had "Replace Window" (reuse the open viewer). Each Quick View command opens its own window here.
 
 ## Tests

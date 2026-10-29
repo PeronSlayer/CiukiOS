@@ -20,6 +20,36 @@ static const char *put(const char *name, const void *data, size_t length)
 static void le16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void le32(uint8_t *p, uint32_t v) { le16(p, v & 0xffff); le16(p + 2, v >> 16); }
 
+/* A PE32 with an RT_VERSION resource: FileVersion 1.2.3.4, ProductVersion 5.6.7.8,
+ * CompanyName "Caf\u00e9" (the fixture of files_version_test.c). */
+static unsigned char pe_file[1536];
+static void pe16(unsigned at,unsigned n) { pe_file[at]=(unsigned char)n; pe_file[at+1]=(unsigned char)(n>>8); }
+static void pe32(unsigned at,uint32_t n) { pe16(at,n); pe16(at+2,n>>16); }
+static unsigned pe_align4(unsigned at) { return (at+3)&~3u; }
+static unsigned pe_key(unsigned at,const char *name)
+{
+    for (unsigned i=0;;i++) { pe16(at+i*2,(unsigned char)name[i]); if (!name[i]) return at+(i+1)*2; }
+}
+static void pe_fixture(void)
+{
+    memset(pe_file,0,sizeof(pe_file)); pe_file[0]='M'; pe_file[1]='Z'; pe32(60,64);
+    pe32(64,0x4550); pe16(68,0x14c); pe16(70,1); pe16(84,224); pe16(88,0x10b);
+    pe32(64+116,16); pe32(64+136,0x1000); pe32(64+140,512);
+    pe32(312+12,0x1000); pe32(312+16,512); pe32(312+20,512);
+    pe16(512+14,1); pe32(512+16,16); pe32(512+20,0x80000018);
+    pe16(512+24+14,1); pe32(512+40,1); pe32(512+44,0x80000030);
+    pe16(512+48+14,1); pe32(512+64,1033); pe32(512+68,80);
+    pe32(512+80,0x1100);
+    unsigned root=768; pe16(root+2,52); unsigned fixed=pe_align4(pe_key(root+6,"VS_VERSION_INFO"));
+    assert(fixed==root+40); pe32(fixed,0xfeef04bd); pe32(fixed+4,0x10000);
+    pe32(fixed+8,0x10002); pe32(fixed+12,0x30004); pe32(fixed+16,0x50006); pe32(fixed+20,0x70008);
+    unsigned strings=fixed+52; pe16(strings+4,1); unsigned table=pe_align4(pe_key(strings+6,"StringFileInfo"));
+    pe16(table+4,1); unsigned company=pe_align4(pe_key(table+6,"040904B0"));
+    pe16(company+4,1); pe16(company+2,5); unsigned value=pe_align4(pe_key(company+6,"CompanyName"));
+    pe16(value,'C'); pe16(value+2,'a'); pe16(value+4,'f'); pe16(value+6,0xe9); pe16(value+8,0);
+    unsigned end=value+10; pe16(company,end-company); pe16(table,end-table); pe16(strings,end-strings); pe16(root,end-root);
+    pe32(512+84,end-root);
+}
 static char edited_program[32], edited_path[768]; static int edits;
 static int edit(void *host, const char *program, const char *path)
 {
@@ -137,6 +167,11 @@ int main(int argc, char **argv)
     edits = 0; qv_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = QV_M_EDIT}, &app); assert(!edits);
     du_render(&ui); at_save(folder, "quickview-program", &ui);
 
+    /* A program with a version resource: the summary adds it (the PE32 reader shared with Files). */
+    app.version = fm_native_version; pe_fixture();
+    const char *versioned = put("VERSIONED.EXE", pe_file, sizeof(pe_file));
+    assert(!qv_open(&app, versioned) && app.content == QV_SUMMARY_TEXT);
+    assert(strstr(app.text.text, "Version information:") && strstr(app.text.text, "1.2.3.4") && strstr(app.text.text, "Caf\xc3\xa9"));
     /* Errors stay in the window, never crash it. */
     assert(qv_open(&app, song) == -ENOEXEC && app.content == QV_EMPTY && strstr(app.error, "no viewer for this type"));
     assert(qv_open(&app, missing) == -ENOENT && app.content == QV_EMPTY && strstr(app.error, "not found"));

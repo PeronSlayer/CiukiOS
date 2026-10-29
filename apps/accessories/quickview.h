@@ -55,6 +55,8 @@ const char *qv_subsystem_name(unsigned subsystem);
 void qv_exe_format(const struct qv_exe *, const char *name, uint64_t file_size, const char *version, char *out, size_t cap);
 /* Reads the headers of a file and writes its summary text; version (may be NULL) returns the version resource text. */
 int qv_exe_summary(const char *path, int (*version)(const char *, char *, size_t), char *out, size_t cap);
+/* The PE32 version resource as "Name:\tvalue" lines (apps/files/peversion.inc, shared with Files): 0 or -errno. */
+int fm_native_version(const char *path, char *out, size_t cap);
 
 /* ---- view ---- */
 enum qv_content { QV_EMPTY, QV_TEXT, QV_IMAGE, QV_SUMMARY_TEXT };
