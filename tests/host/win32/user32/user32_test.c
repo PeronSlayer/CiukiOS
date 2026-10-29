@@ -38,6 +38,7 @@ int32_t ui_kernel_call(void *, uint32_t);
 uint32_t ui_kernel_child_handle(uint32_t);
 void ui_kernel_close_handle(uint32_t), ui_kernel_child_wait(uint32_t, uint32_t);
 void ui_kernel_session_notify(uint32_t,uint32_t);
+void ui_kernel_fonts_changed(void);
 void ui_kernel_idle_begin(uint32_t);
 unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
@@ -3318,6 +3319,35 @@ static void test_window_icons(void) {
   CHECK(DestroyWindow(bare) && DestroyWindow(h));
   discard();
 }
+static unsigned font_changes[3];
+static LRESULT W32API font_change_proc(HWND h,UINT m,WPARAM wp,LPARAM lp)
+{
+    if(m==0x1d) { CHECK(!wp && !lp);font_changes[ui_kernel_current()]++;return 0; }
+    return DefWindowProcA(h,m,wp,lp);
+}
+static void test_machine_font_change(void)
+{
+    WNDCLASSA c={.lpfnWndProc=font_change_proc,.lpszClassName="MachineFonts"};
+    CHECK(RegisterClassA(&c));
+    HWND top[3];
+    for(unsigned i=0;i<3;i++) {
+        ui_kernel_switch(i);
+        top[i]=CreateWindowExA(0,"MachineFonts","Fonts",WS_CAPTION,0,0,60,60,0,0,0,0);CHECK(top[i]);
+    }
+    ui_kernel_switch(0);
+    HWND child=CreateWindowExA(0,"MachineFonts","child",WS_CHILD,0,0,20,20,top[0],0,0,0);CHECK(child);
+    ui_kernel_fonts_changed();ui_kernel_fonts_changed(); /* coalesced, no session RPC */
+    for(unsigned i=0;i<3;i++) {
+        ui_kernel_switch(i);u32_session_pump();MSG m;
+        while(PeekMessageA(&m,0,0x1d,0x1d,PM_REMOVE))DispatchMessageA(&m);
+        CHECK(font_changes[i]==1);
+        u32_session_pump();CHECK(font_changes[i]==1);
+    }
+    ui_kernel_switch(0);DestroyWindow(child);
+    for(unsigned i=0;i<3;i++) { ui_kernel_switch(i);DestroyWindow(top[i]); }
+    ui_kernel_switch(0);CHECK(UnregisterClassA("MachineFonts",0));
+    puts("TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced");
+}
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -3400,6 +3430,7 @@ static void run(void) {
   test_gl_failure();
 #endif
   test_g23_appearance();
+  test_machine_font_change();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

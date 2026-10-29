@@ -113,6 +113,7 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        self.assertIn('TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced',output)
         for line in ('idle requests=0 elapsed_ms=1000 wait_enrollments=1',
                      'timer=10 latency_ms=0', 'timer=55 latency_ms=0',
                      'timer=1000 latency_ms=0', 'PostMessage latency_ms=0',

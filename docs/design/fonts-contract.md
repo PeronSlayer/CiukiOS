@@ -1,5 +1,10 @@
 # F2-49 scalable fonts
 
+Fonts-folder install/remove and its Windows 98 registry/notification path are
+specified in [font installation](font-installation.md) (fx-shell-gaps3 C).
+The twelve pinned system faces remain protected; extra fonts use the existing
+Win32 install store or a full source-path registration with copying disabled.
+
 Research and implementation contract, 2026-10-13. Host evidence only; the lead
 owns QEMU, LCD readability and Pentium III qualification.
 
@@ -380,6 +385,12 @@ directly inside the system store (`/System/fonts`) or the install store
 or two READ fragments for user-interface sizes, measured on the host), keeps
 four code-point pages per face, and retries a reply larger than its 4 KiB
 stack buffer once with a 64 KiB heap buffer (large sizes only).
+
+The Fonts-folder no-copy path additionally admits canonical absolute `.ttf`
+paths readable by the session-user `w32srv`, with the same table validation and
+budget. It never opens such a path as SYSTEM; see
+[font installation](font-installation.md). Standard store-only fixtures retain
+the stricter default unless their private `wf_config.external` is enabled.
 
 **Orientation.** `w32_gdi_glyph.top`, the wire `top` and GetGlyphOutline's
 `gmptGlyphOrigin.y` are the distance from the baseline up to the first
