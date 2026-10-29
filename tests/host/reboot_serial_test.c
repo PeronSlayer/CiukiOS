@@ -1,0 +1,50 @@
+/* Production reset entry points and the clocked UART, without port/CPU I/O. */
+#define _POSIX_C_SOURCE 200809L
+#include <setjmp.h>
+#include <ciuki/abi.h>
+#define main serial_fixture_main
+#include "serial_audio_test.c"
+#undef main
+static jmp_buf reset_return;
+static bool hard_available;
+static const char reset_record[] = "[power] stage=reset fallback=8042-triple-fault\n";
+static const char reset_wire[] = "[power] stage=reset fallback=8042-triple-fault\r\n";
+static void drained(void)
+{
+    CHECK(!(flags & 0x200) && !uart_panic_mode);
+    CHECK(!uart_used && !uart_record_count && !shifting && !holding_used && !overflows);
+    CHECK(emitted_count == sizeof(reset_wire)-1 && !memcmp(emitted, reset_wire, sizeof(reset_wire)-1));
+}
+static void disable(void *ctx) { (void)ctx; drained(); }
+static uint8_t status(void *ctx) { (void)ctx; drained(); return 0; }
+static void pulse(void *ctx) { (void)ctx; drained(); longjmp(reset_return, 1); }
+static void delay(void *ctx) { (void)ctx; drained(); }
+static void triple(void *ctx) { (void)ctx; CHECK(false); }
+static bool hard(void *ctx) { (void)ctx; drained(); return hard_available; }
+#define REBOOT_HOST
+#define REBOOT_HOST_RUNTIME
+#include "../../src/kernel/core/reboot.c"
+int main(void)
+{
+    for (unsigned fifo_kind = 0; fifo_kind < 2; fifo_kind++) {
+        for (unsigned mode = 0; mode < 3; mode++) {
+            reset_uart(fifo_kind); timed = poll_clock = true;
+            serial_write(reset_record, sizeof(reset_record)-1);
+            CHECK(uart_used && !tx_writes); /* old TEMT-only path lost it */
+            flushing = true;
+            if (!mode) {
+                if (!setjmp(reset_return)) kernel_reboot();
+                drained();
+                irq_restore(0x200); /* fake CPU reset returned to this host */
+            } else {
+                hard_available = mode == 1;
+                CHECK(kernel_reboot_pci_only() == (hard_available ? -EIO : -ENOTSUP));
+                CHECK(flags == 0x200);
+            }
+            flushing = false;
+            CHECK(!uart_panic_mode && !uart_used);
+        }
+    }
+    puts("PASS reset entry points: complete software queue and CRLF on wire before ordinary/PCI-only reset, IF preserved on return, no panic");
+    return 0;
+}

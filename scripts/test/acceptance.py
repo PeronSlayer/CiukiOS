@@ -737,6 +737,7 @@ class Session:
         self.index = 0; self.phase = 'start'; self.cursor = 0; self.vars = {}; self.ctx = {}
         self.media = {}; self.events_seen = 0; self.resets = 0; self.reset_armed = False; self.reset_base = None
         self.shutdown_armed = False; self.shutdown = False; self.power_cut = False; self.cut_stamp = None
+        self.restart_from = 0; self.firmware_reset = None
         self.done = not self.steps; self.failed = None; self.observations = []; self.launched = None
         self.screens = []
 
@@ -800,7 +801,7 @@ class Session:
         return compiled
 
     def events(self, events):
-        """QMP guest events: a RESET or SHUTDOWN is legal only once a step armed it."""
+        """Require an armed power transition; retain bounded firmware follow-ups."""
         for event in events[self.events_seen:]:
             self.events_seen += 1
             name, data = event.get('event'), event.get('data', {})
@@ -817,12 +818,31 @@ class Session:
                 host_cut = self.power_cut and reason.startswith('host')
                 if not reason.startswith('guest') and not host_cut:
                     raise StepFailure('unexpected reset (%s)' % reason)
+                if reason == 'guest-reset' and self.firmware_reset is not None:
+                    first, start = self.firmware_reset
+                    # SeaBIOS promotes a soft reboot to a hard reboot
+                    # (src/resume.c:handle_resume32). One follow-up only,
+                    # before the next loader, backed by this request's
+                    # shutdown records. Never substitute for case predicates.
+                    row, _ = self.parser.find(r'^\[power\] reboot requested by pid \d+ ', start)
+                    if row:
+                        row, _ = self.parser.find(r'^\[storage\] completion drive=C kind=durable result=0 incomplete=0 ', row['i'] + 1)
+                    if row:
+                        row, _ = self.parser.find(r'^\[power\] stage=reset fallback=8042-triple-fault$', row['i'] + 1)
+                    if row and row['boot'] == self.parser.boot and 0 <= stamp - first <= 3:
+                        self.firmware_reset = None
+                        self.observations.append({'event': 'RESET', 'reason': reason, 'line': len(self.parser.lines),
+                                                  'firmware_followup': True})
+                        continue
+                self.firmware_reset = None
                 self.power_cut = False
                 if host_cut:
                     self.cut_stamp = stamp
                 if not self.reset_armed or self.resets >= self.case.get('resets', 0):
                     raise StepFailure('unexpected guest reset (%s)' % reason)
                 self.resets += 1; self.reset_armed = False
+                if not host_cut and reason == 'guest-reset' and stamp > 0:
+                    self.firmware_reset = (stamp, self.restart_from)
                 self.observations.append({'event': 'RESET', 'reason': reason, 'line': len(self.parser.lines)})
             elif name == 'SHUTDOWN':
                 if reason == 'guest-shutdown' and self.shutdown_armed:
@@ -886,6 +906,7 @@ class Session:
             self._record(started=self._rel(now), first_line=start)
             if step.get('arm') == 'reset':
                 self.reset_armed = True; self.reset_base = self.resets
+                self.restart_from = len(self.parser.lines); self.firmware_reset = None
             elif step.get('arm') == 'shutdown':
                 self.shutdown_armed = True
             self.phase = 'wait'
