@@ -126,6 +126,7 @@ struct files_app {
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);
     const struct fm_vfs *cleanup_fs;
+    int global_resource_warnings; /* native desktop owns ER-6 session episodes */
     int disk_pending, disk_drive;
     uint32_t disk_low_seen;
     int (*file_info)(const char *, struct ciuki_file_info *);

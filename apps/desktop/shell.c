@@ -2384,7 +2384,7 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
     tooltip_hide(d);
     damage(d,notification_outer(d));
     damage(d,notification_icon_box(d));
-    if (n->balloon) desk_sound(d,du_message_sound(icon));
+    if (n->balloon && action!=SH_NOTIFY_LOWRES) desk_sound(d,du_message_sound(icon));
 }
 void desk_shell_notify_error(struct desktop *d,const char *title,int error)
 {
@@ -4182,7 +4182,7 @@ void desk_internal_closed(struct desktop *d, int index)
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->sh.confirm) {   /* closing the question answers No */
         int action=d->sh.confirm; d->sh.confirm=0;
         if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
-        else desk_folder_cancelled(d);
+        else if (action!=SH_CONFIRM_CLEANUP) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
@@ -4219,7 +4219,15 @@ void desk_shell_bin_state(struct desktop *d, int full)
 static void confirm_answer(struct desktop *d, int index, int yes)
 {
     int action = d->sh.confirm; d->sh.confirm = 0;
-    if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
+    if (action == SH_CONFIRM_CLEANUP) {
+        desk_request_close(d,index);
+        if (yes) {
+            char argument[16]; snprintf(argument,sizeof(argument),"--cleanup=%c",'A'+d->sh.lowres.notice_drive);
+            launch_named(d,"files",argument);
+        }
+        return;
+    }
+    else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
 }
@@ -4233,6 +4241,52 @@ void desk_shell_message_class(struct desktop *d, const char *title, const char *
     shell_notice_record("message",error,title,text);
     desk_internal_open(d, DESK_INTERNAL_MESSAGE);
 }
+void desk_shell_lowres_present(struct desktop *d)
+{
+    struct lr_state *s=&d->sh.lowres;
+    unsigned drive=0;
+    int kind=lr_next(s,d->shell && !d->sh.gate && !d->sh.user_gate && s->memory.interactive,
+        s->memory.fullscreen || d->v3_lease_state,
+        d->power.state || desk_session_busy(d) || d->saver_active || d->saver_external_running ||
+        d->saver_display_inhibited || d->sh.notification.active || d->sh.levels ||
+        d->sh.switcher || d->sh.confirm || !desk_slot_available(d,DESK_SLOT_PROGRAM) ||
+        internal_find(d,DESK_INTERNAL_MESSAGE)>=0,&drive);
+    if (!kind) return;
+    char text[320]; const char *title;
+    if (kind==LR_MEMORY) {
+        title="Out of memory"; s->notice_drive=-1;
+        snprintf(text,sizeof(text),"There is not enough memory available. Save your work and close programs you are not using.");
+        size_t n=strlen(text);
+        for (unsigned i=0;i<s->largest_count && n<sizeof(text);i++) {
+            int used=snprintf(text+n,sizeof(text)-n,"\n%.31s: %llu KiB resident",s->largest[i].name,
+                              (unsigned long long)s->largest[i].resident_pages*4);
+            if (used<0 || (size_t)used>=sizeof(text)-n) break;
+            n+=(size_t)used;
+        }
+        desk_shell_message_class(d,title,text,DU_DLG_ICON_WARNING);
+    } else {
+        title=kind==LR_FULL_DISK ? "Out of disk space" : "Low disk space";
+        snprintf(text,sizeof(text),"Drive %c: %s\nTo free space by deleting old or unnecessary files, click Disk Cleanup.",
+                 'A'+drive,kind==LR_FULL_DISK ? "has no free disk space." : "is running low on disk space.");
+        s->notice_drive=(int)drive;
+        desk_shell_confirm(d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    }
+    /* A full client table must not acknowledge a notice that never opened. */
+    if (internal_find(d,DESK_INTERNAL_MESSAGE)<0) return;
+    desk_shell_notify(d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    if (kind==LR_MEMORY) s->memory_pending=0;
+    else { s->disks[drive].pending=0; s->disks[drive].low_shown=1; }
+}
+static void lowres_notice(struct desktop *d)
+{
+    int index=internal_find(d,DESK_INTERNAL_MESSAGE);
+    if (index>=0) {
+        if (d->clients[index].minimized) desk_minimize(d,index); else desk_focus(d,index);
+    } else if (d->sh.lowres.notice_drive>=2) {
+        desk_shell_confirm(d,d->sh.notification.title,d->sh.notification.text,
+                           DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    } else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,DU_DLG_ICON_WARNING);
+}
 static struct desk_box button_box(struct desk_box content, int index, int count)
 {
     /* Right-aligned 75x23 buttons along the bottom edge. */
@@ -4242,8 +4296,8 @@ static struct desk_box button_box(struct desk_box content, int index, int count)
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2 ? 2 : 1;
-    if (!d->v3_dialog_kind) return button_box(content,index,count);
+    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
 }
@@ -4647,7 +4701,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c, content.x + 14, content.y + 14, desk_shell_icon(du_message_icon_name(d->sh.message_kind), 32), 32, DU_ICON_NORMAL);
         du_text_wrap(&c,(struct du_rect){content.x+60,content.y+16,content.w-76,content.h-67},d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,SH_INK);
         if (d->sh.confirm) {   /* G2: Yes is the default button */
-            push_button(&c, button_box(content,0,2), "&Yes", 1); push_button(&c, button_box(content,1,2), "&No", 0);
+            if (d->sh.confirm==SH_CONFIRM_CLEANUP) {
+                push_button(&c,message_button_box(d,content,0),"Disk &Cleanup",1);
+                push_button(&c,message_button_box(d,content,1),"Cancel",0);
+            } else { push_button(&c, button_box(content,0,2), "&Yes", 1); push_button(&c, button_box(content,1,2), "&No", 0); }
             break;
         }
         push_button(&c, message_button_box(d,content,0),
@@ -4787,8 +4844,10 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     }
     default:
         if (d->sh.confirm) {
-            if (desk_contains(button_box(content,0,2),x,y)) confirm_answer(d,index,1);
-            else if (desk_contains(button_box(content,1,2),x,y)) confirm_answer(d,index,0);
+            struct desk_box yes=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,0) : button_box(content,0,2);
+            struct desk_box no=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,1) : button_box(content,1,2);
+            if (desk_contains(yes,x,y)) confirm_answer(d,index,1);
+            else if (desk_contains(no,x,y)) confirm_answer(d,index,0);
             return 1;
         }
         if (desk_contains(message_button_box(d,content,0),x,y)) {
@@ -5024,6 +5083,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             }
             else if (n->action==SH_NOTIFY_VOLUME) { d->sh.volume_open=1; damage(d,outer(volume_popup(d))); }
             else if (n->action==SH_NOTIFY_MEDIA && (d->sh.media.removable_mask & ~7u)) { d->sh.media_open=1; damage(d,outer(media_popup(d))); }
+            else if (n->action==SH_NOTIFY_LOWRES) lowres_notice(d);
             else desk_shell_message_class(d,n->title,n->text,n->icon);
         }
         return 1;
@@ -5066,8 +5126,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
         }
         if (desk_contains(notification_icon_box(d),x,y) && button==CIUKI_BUTTON_LEFT) {
             /* The current slot remains available through its top-bar anchor. */
-            if (d->sh.notification.title[0])
-                desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,d->sh.notification.icon);
+            if (d->sh.notification.title[0]) {
+                if (d->sh.notification.action==SH_NOTIFY_LOWRES) lowres_notice(d);
+                else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,d->sh.notification.icon);
+            }
         }
         /* WM-12: the empty part of the bar opens the taskbar menu. */
         if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_TASKBAR, x, DESK_BAR); }
@@ -5574,7 +5636,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     }
     default:
         if (d->sh.confirm) {
-            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || code==0x15) confirm_answer(d,index,1);   /* Enter, Space, Y */
+            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? code==0x2e : code==0x15)) confirm_answer(d,index,1);   /* Enter, Space, Y */
             else if (code==DU_KEY_ESC || code==0x31) confirm_answer(d,index,0);                      /* Esc, N */
             return 1;
         }

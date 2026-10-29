@@ -334,7 +334,7 @@ static int native_set_dos_usage(const char *path, unsigned usage)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, shell_action=0, folder_options=0, cleanup_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
@@ -345,6 +345,10 @@ int main(int argc, char **argv)
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=files")) test = 1;
+        else if (!strncmp(argv[i],"--cleanup=",10)) {
+            if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
+            cleanup_drive=argv[i][10]-'A';
+        }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
         else if (!strncmp(argv[i],"--select=",9)) {
             select_target=argv[i]+9;
@@ -396,6 +400,7 @@ int main(int argc, char **argv)
     fm_registry_exchange=files_registry_exchange;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
+    a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->portrait = portrait;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
@@ -412,6 +417,7 @@ int main(int argc, char **argv)
     /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
      * up never stalls the window); scripted gate runs extract in line. */
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
+    if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
     if (select_target) (void)files_select_target(a,select_target);
