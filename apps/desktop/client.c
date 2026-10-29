@@ -3779,8 +3779,14 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(p.opcode==DESK_V3_PRESENT && visible){c->gl_present_request=p.request;return 0;}
         break;
     }
-    case DESK_V3_SOUND:
-        desk_sound(d,p.flags); return 0;      /* G16 MessageBeep: no reply (the event is checked by the sound runtime) */
+    case DESK_V3_SOUND: {
+        if (d->sound_event) d->sound_event(d,p.flags);
+        struct ciuki_sound_event e={.version=1,.size=sizeof(e),.pid=c->pid,
+            .window=c->window_id,.kind=CIUKI_SOUND_BEEP};
+        if ((!desk_sound_report || desk_sound_report(d,&e)) && desk_access_program_sound)
+            desk_access_program_sound(d,&e);
+        return 0;
+    }
     case DESK_V3_WIN32_HWND:
         if(c->v3_win32_hwnd && c->v3_win32_hwnd!=p.flags)error=-EINVAL;
         else c->v3_win32_hwnd=p.flags;

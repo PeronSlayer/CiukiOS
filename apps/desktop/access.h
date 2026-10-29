@@ -79,6 +79,7 @@ struct access_settings {
     uint32_t sticky, filter, toggle, mouse, sentry, contrast, timeout;   /* flag words */
     uint32_t filter_wait, filter_delay, filter_repeat, filter_bounce;    /* ms */
     uint32_t mouse_max, mouse_time, mouse_ctrl;
+    uint32_t sentry_dos;          /* 0 none, 2 text border, 3 display */
     uint32_t sentry_effect;       /* ACC_SS_* for windows and DOS windows */
     uint32_t timeout_ms;
     uint32_t show_sounds;
@@ -105,6 +106,7 @@ static inline void access_defaults(struct access_settings *s)
      * High Contrast 126; MouseKeys 126 adds the Ctrl and Shift modifiers) with the hot keys enabled. */
     s->sticky = 0x1feu; s->filter = 0x7eu; s->toggle = 0x3eu; s->mouse = 0x7eu; s->contrast = 0x7eu;
     s->sentry = ACC_AVAILABLE;
+    s->sentry_dos = 2;
     s->filter_wait = 1000; s->filter_delay = 1000; s->filter_repeat = 500; s->filter_bounce = 0;
     s->mouse_max = 80; s->mouse_time = 3000; s->mouse_ctrl = 8;
     s->timeout_ms = 300000; s->status = 1;

@@ -1910,6 +1910,42 @@ struct ciuki_mixer_line {
     uint32_t available;
     uint32_t reserved;
 };
+/* fx-shell-gaps5: bounded SoundSentry observation, not audio completion.
+ * AUDIO_NOTIFY_SOUND uses pid=0 (kernel fills it), optional window and HWND
+ * flag. MIXER_REPORT_SOUND is a desktop-only authenticated window relay.
+ * MIXER_GET_SOUND returns kind=0 when empty. All records use version=1;
+ * reserved must be zero. Only the desktop may read events or set DOS policy. */
+#define AUDIO_NOTIFY_SOUND 0x4111u
+#define MIXER_GET_SOUND 0x4207u
+#define MIXER_REPORT_SOUND 0x4208u
+#define MIXER_SET_SENTRY 0x4209u
+#define CIUKI_SOUND_NATIVE 1u
+#define CIUKI_SOUND_PLAYSOUND 2u
+#define CIUKI_SOUND_WAVEOUT 4u
+#define CIUKI_SOUND_DSOUND 8u
+#define CIUKI_SOUND_BEEP 16u
+#define CIUKI_SOUND_DOS 32u
+#define CIUKI_SOUND_HWND 1u
+#define CIUKI_SOUND_FULLSCREEN 2u
+#define CIUKI_SENTRY_NONE 0u
+#define CIUKI_SENTRY_BORDER 2u
+#define CIUKI_SENTRY_DISPLAY 3u
+struct ciuki_sound_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t window;
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t reserved;
+};
+struct ciuki_sentry_policy {
+    uint32_t version;
+    uint32_t size;
+    uint32_t effect;
+    uint32_t reserved;
+};
 #define CIUKI_AUDIO_DIAG_READY 1u
 #define CIUKI_AUDIO_DIAG_RUNNING 2u
 #define CIUKI_AUDIO_DIAG_QUARANTINE 4u

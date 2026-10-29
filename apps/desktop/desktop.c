@@ -1847,6 +1847,29 @@ static int mixer_watch_fd(const struct desktop *d)
     if (!d->shell || d->sh.gate || d->power.state || !mixer_events) return -1;
     return d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
 }
+int desk_sound_report(struct desktop *d,const struct ciuki_sound_event *event)
+{
+    int fd=d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+    struct ciuki_sound_event e=*event;
+    return fd<0 ? -1 : ciuki_devctl(fd,MIXER_REPORT_SOUND,&e,sizeof(e));
+}
+static void sound_notifications(struct desktop *d)
+{
+    int fd=d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+    if (fd<0 || !d->shell || d->sh.gate) return;
+    static unsigned last_effect=UINT32_MAX;
+    unsigned effect=(d->sh.cfg.access.sentry&ACC_ON) ? d->sh.cfg.access.sentry_dos : 0;
+    if (effect!=last_effect) {
+        struct ciuki_sentry_policy p={.version=1,.size=sizeof(p),.effect=effect};
+        if (!ciuki_devctl(fd,MIXER_SET_SENTRY,&p,sizeof(p))) last_effect=effect;
+    }
+    for (unsigned i=0;i<16;i++) {
+        struct ciuki_sound_event e={.version=1,.size=sizeof(e)};
+        if (ciuki_devctl(fd,MIXER_GET_SOUND,&e,sizeof(e)) || !e.kind) break;
+        /* Desktop alerts already carry their meaningful G25 caption. */
+        if (e.pid!=d->self_pid && desk_access_program_sound) desk_access_program_sound(d,&e);
+    }
+}
 static void mixer_poll(struct desktop *d,uint64_t now,uint64_t *next)
 {
     if (!d->shell || d->sh.gate || d->power.state) return;
@@ -3402,6 +3425,7 @@ int main(int argc, char **argv)
         /* Test pacing suppresses unsolicited heartbeat PINGs only. */
         if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
         desktop_wait("heartbeat"); desk_heartbeat(d,now);
+        sound_notifications(d);
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;

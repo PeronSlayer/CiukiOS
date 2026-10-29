@@ -37,6 +37,11 @@ void wa_free(void *p) {
 uint32_t wa_private_bytes(void) { return allocated + sizeof(engine); }
 void W32API CiukiAudioLock(void) {}
 void W32API CiukiAudioUnlock(void) {}
+static unsigned sound_notices;
+static uintptr_t sound_hwnd;
+void W32API CiukiAudioNotify(uint32_t kind,uintptr_t hwnd) {
+  assert(kind==CIUKI_SOUND_DSOUND); sound_notices++; sound_hwnd=hwnd;
+}
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t r, uint32_t *error) {
   *error = wa_open(&engine, r);
   return *error ? 0 : &engine;
@@ -274,7 +279,9 @@ static void com_buffers(void) {
   assert(!set_volume(b, -600));
   assert(!set_pan(b, 10000));
   assert(!set_frequency(b, 11025));
+  assert(!cooperative(d,(void *)0x1234,1));
   assert(!play(b, 0, 0, 1));
+  assert(sound_notices==1 && sound_hwnd==0x1234);
   wa_pump(&engine);
   assert(!stop(b));
   assert(!restore(b));

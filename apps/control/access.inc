@@ -20,7 +20,7 @@ enum {
     C_AC_SCHEMES,
     C_AC_M_NUM0, C_AC_M_NUM1, C_AC_M_MOD, C_AC_M_SPEED, C_AC_M_SPEED_V, C_AC_M_TIME, C_AC_M_TIME_V, C_AC_M_CTRL, C_AC_M_CTRL_V,
     C_AC_G_LEVEL, C_AC_G_LEVEL_V, C_AC_G_MOUSE, C_AC_G_FOCUS, C_AC_G_TEXT, C_AC_G_INVERT, C_AC_G_TOP, C_AC_G_BOTTOM,
-    C_AC_G_SIZE, C_AC_G_SIZE_V, C_AC_G_ON
+    C_AC_G_SIZE, C_AC_G_SIZE_V, C_AC_G_ON, C_AC_DOS0, C_AC_DOS2, C_AC_DOS3
 };
 enum { AC_KEYBOARD, AC_SOUND, AC_DISPLAY, AC_MOUSE, AC_GENERAL, AC_TABS };
 enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER };
@@ -238,12 +238,18 @@ static void ac_build_sub(struct cp_app *a)
         break;
     case AC_V_SENTRY: {
         add(a, DU_LABEL, C_AC_NOTE0, 28, 50, 500, 16, "Choose the warning for sounds from programs and windowed DOS programs:");
-        static const char *const effects[4] = {"&None", "Flash active &caption bar", "Flash active &window", "Flash &desktop"};
+        static const char *const effects[4] = {"&None", "Flash source &caption bar", "Flash source &window", "Flash &desktop"};
         for (unsigned k = 0; k < 4; k++) {
             w = add(a, DU_RADIO, C_AC_SS0 + (int)k, 40, 76 + (int)k * 28, 400, 22, effects[k]);
             w->total = 2; w->value = s->sentry_effect == k;
         }
-        ac_note(a, C_AC_NOTE1, 28, 200, 490, "Full-screen DOS programs are not covered: the desktop does not see their sounds.");
+        add(a, DU_LABEL, C_AC_NOTE1, 28, 200, 490, 16, "Full-screen DOS (graphics uses a display flash):");
+        static const char *const dos_effects[]={"None", "Flash screen border", "Flash display"};
+        static const unsigned dos_values[]={0,2,3};
+        for (unsigned k=0;k<3;k++) {
+            w=add(a,DU_RADIO,C_AC_DOS0+(int)k,40,226+(int)k*28,400,22,dos_effects[k]);
+            w->total=3; w->value=s->sentry_dos==dos_values[k];
+        }
         break;
     }
     case AC_V_CONTRAST:
@@ -448,6 +454,12 @@ static int ac_event(struct cp_app *a, const struct du_event *e)
     /* SoundSentry */
     case C_AC_SS0: case C_AC_SS1: case C_AC_SS2: case C_AC_SS3:
         if (e->type == DU_EV_CHANGE && e->index) { s->sentry_effect = (uint32_t)(e->id - C_AC_SS0); ac_save(a); }
+        return 1;
+    case C_AC_DOS0: case C_AC_DOS2: case C_AC_DOS3:
+        if (e->type==DU_EV_CHANGE && e->index) {
+            static const unsigned effects[]={0,2,3};
+            s->sentry_dos=effects[e->id-C_AC_DOS0]; ac_save(a);
+        }
         return 1;
     /* High Contrast */
     case C_AC_SCHEMES:

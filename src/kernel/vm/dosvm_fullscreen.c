@@ -10,6 +10,8 @@
 #include <ciuki/vga_ports.h>
 #include "dosvm_internal.h"
 #include "vga_hardware.h"
+#include "vga_sentry.h"
+#include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
 static bool fullscreen_busy, fullscreen_return;
 /* The guest's mode-change continuation can overlap a sleeping display
@@ -78,6 +80,44 @@ static void fs_out(void *arg, uint16_t p, uint8_t v) { (void)arg; if (fs_access(
 static uint8_t fs_read(void *arg, unsigned a) { return fs_access() ? ((volatile uint8_t *)arg)[a] : 0xFF; }
 static void fs_write(void *arg, unsigned a, uint8_t v) { if (fs_access()) ((volatile uint8_t *)arg)[a]=v; }
 static struct vga_hardware_bus hardware;
+static struct vga_sentry sentry;
+static struct dosvm_key sentry_pending;
+static uint64_t sentry_next;
+/* Audio worker only posts identity; display worker alone accesses registers. */
+void dosvm_sound_played(struct dosvm_key key)
+{
+    uint32_t irq=irq_save();
+    struct dosvm *v=dosvm_lookup(key);
+    if (v && v->owner_pid) {
+        bool full=fullscreen_owner==v && v->fullscreen;
+        if (audio_sound_played) audio_sound_played(v->owner_pid,0,CIUKI_SOUND_DOS,
+            full ? CIUKI_SOUND_FULLSCREEN : 0);
+        if (full && g_ticks>=sentry_next && audio_sentry_effect && audio_sentry_effect()) {
+            sentry_pending=key; sentry_next=g_ticks+500;
+        }
+    }
+    irq_restore(irq);
+}
+static void sentry_clear(void)
+{
+    uint32_t irq=irq_save();
+    vga_sentry_restore(&sentry,&hardware);
+    sentry_pending=(struct dosvm_key){0};
+    irq_restore(irq);
+}
+static void sentry_poll(struct dosvm *v)
+{
+    uint32_t irq=irq_save();
+    unsigned effect=audio_sentry_effect ? audio_sentry_effect() : 0;
+    if (sentry.effect && (g_ticks>=sentry.until || !effect)) vga_sentry_restore(&sentry,&hardware);
+    if (sentry_pending.id==v->info.key.id && sentry_pending.generation==v->info.key.generation) {
+        struct cvga_geometry g;
+        bool graphics=v->vbe_mode || (cvga_get_geometry(&v->vga,&g) && !g.text);
+        vga_sentry_begin(&sentry,&hardware,effect,graphics,g_ticks);
+        sentry_pending=(struct dosvm_key){0};
+    }
+    irq_restore(irq);
+}
 int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     uint32_t result=0;
@@ -119,6 +159,7 @@ static uint16_t dirty_planes(uint32_t pages)
 void dosvm_fullscreen_model_begin(struct dosvm *v)
 {
     if (!v->fullscreen) return;
+    sentry_clear();
     transfer_vm=v;
     /* fx-22: the adapter differs from the model only where the guest wrote. */
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
@@ -265,6 +306,8 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
 {
     uint32_t flags=irq_save();
     if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags); return; }
+    /* Keep transient SoundSentry registers out of the mode transition. */
+    sentry_clear();
     /* Copy-back can yield. Pin the global owner and aperture snapshot until
      * this VM's mode-change continuation has queued the ordered return. */
     fullscreen_mode_vm=v;
@@ -448,6 +491,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
         return -EBUSY;
     }
     arch_vga_io(false);
+    sentry_clear();
     uint32_t dirty=collect_dirty(v,false);
     v->fullscreen=false;
     int e=map_aperture(v,false);
@@ -527,9 +571,10 @@ void dosvm_fullscreen_poll(void)
         irq_restore(flags); return;
     }
     struct dosvm *v=fullscreen_owner;
-    if (v) fullscreen_busy=true; /* checkpoint waits must pin the owner */
+    if (v) { fullscreen_busy=true; fullscreen_service_task=g_current; } /* pin the owner */
     irq_restore(flags);
     if (v) {
+        sentry_poll(v);
         if (fullscreen_linear && !fullscreen_return) {
             /* The entry loaded the palette and the whole buffer; an
              * effective guest palette change since then is a visible guest

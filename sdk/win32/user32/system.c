@@ -867,9 +867,11 @@ BOOL W32API MessageBeep(UINT type) {
   UINT event = type == 0x10 || type == 0x30 ? SOUND_ERROR
                : type == 0x20               ? SOUND_QUESTION
                                             : SOUND_INFORMATION;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *w = &u32_windows[i];
-    if (!w->handle || !w->wire)
+  struct u32_thread *t=u32_thread();
+  struct u32_window *active=t ? u32_window(t->active) : 0;
+  for (UINT i = 0; i <= U32_WINDOWS; i++) {
+    struct u32_window *w = i ? &u32_windows[i-1] : active;
+    if (!w || !w->handle || !w->wire)
       continue;
     uint8_t data[4];
     desk_put32(data, event);
