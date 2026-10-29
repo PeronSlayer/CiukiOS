@@ -76,7 +76,7 @@ static int fs_hotkey,fs_error;
 static uint64_t fs_first_call,fs_entered_at[4],fs_return_at;
 static unsigned settings_phase, close_declined, f12_forwarded;
 static unsigned session_registered, session_queries, session_answers, session_ends; /* G3 scenario 22 */
-static unsigned save_full_notice;
+static unsigned save_full_notice, drive_full_notice; /* fx-dosc: 6 is a desktop window (no title) */
 static unsigned bar_damage[256], bar_updates, full_damage, settings_damage, notice_seen, loading_seen, back_seen;
 static uint64_t last_bar_at;
 /* fx-4b: scenario 20 waits for the background check of the DOS system
@@ -308,7 +308,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         if (fs_active) c->changed|=CIUKI_DOSVM_FULL_SCREEN;
         else if (scenario==8 && fs_command) { c->changed|=CIUKI_DOSVM_FULLSCREEN_REFUSED; c->reason=EIO; }
         if (clock_ms>=(scenario==17 ? 700u : 300u) && !entered) c->changed|=CIUKI_DOSVM_SHELL_READY;
-        if ((scenario==18 || scenario==19) && presents) c->changed|=CIUKI_DOSVM_SAVE_FULL;
+        if ((scenario==18 || scenario==19 || scenario==6) && presents) c->changed|=CIUKI_DOSVM_SAVE_FULL;
         if ((scenario==23 || scenario==24) && entered && clock_ms>enter_ms+20)
             c->changed=CIUKI_DOSVM_PROGRAM_RETURNED|CIUKI_DOSVM_SHELL_READY;
         /* 31: a game shown for 12 s returns (Close on exit closes the window);
@@ -363,6 +363,7 @@ void du_text_fit(struct du_canvas *c, int x, int y, int w, const char *s, uint32
     if (!strcmp(s,"Full screen unavailable")) notice_seen++;
     if (!strcmp(s,"Back in the window")) back_seen++;   /* f3-61: the kernel ended full screen itself */
     if (!strcmp(s,"Game data is full")) save_full_notice++;
+    if (!strcmp(s,"Drive C: is full")) drive_full_notice++;
     if (!strncmp(s,"Loading ",8)) loading_seen++;
     if (!strncmp(s,"Checking the DOS system files: ",31)) { assert(scenario==20 || scenario==27 || scenario==28); checking_seen++; }
     if (!strcmp(s,"The DOS system files are damaged (checksum mismatch).")) damaged_seen++;
@@ -537,7 +538,9 @@ int main(int argc, char **argv)
         (void)rmdir(DOSBOX_SETTINGS_DIR);
     }
     if (scenario>=33) printf("PASS fx-dosfull scenario=%d full-screen requests=%u (33 auto entry, Alt+Enter back remembered; 34 remembered Window, Alt+Enter remembered; 35 refusal: one request, window, nothing stored; 36 mode change re-enters, watchdog does not; 37 busy retried)\n",scenario,fs_calls);
-    if (scenario==18 || scenario==19) assert(save_full_notice==1 && presents && !error_seen);
+    if (scenario==18 || scenario==19) assert(save_full_notice==1 && !drive_full_notice && presents && !error_seen);
+    /* fx-dosc: a window without a Games title is told its own C: is full. */
+    if (scenario==6) assert(drive_full_notice==1 && !save_full_notice && presents && !error_seen);
     if (scenario==19) assert(fs_command);
     if (error_seen) { assert(error_seen==1 && error_idle_waits==1);
         puts("PASS DOS error window: one infinite wait for 10 s modeled idle, close in one turn"); }

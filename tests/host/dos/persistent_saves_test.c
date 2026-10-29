@@ -446,4 +446,96 @@ static void profile_store_tests(void)
     vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     puts("PASS sec-k05 profile stores: two users, own Settings\\DOS COW and C:\\WORK/C:\\TEMP, persistence, own export/reset/query, machine namespace untouched");
 }
-int main(void) { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); assert(!fs_host_contig_live); fflush(stdout); return 0; }
+/* fx-dosc: a user's desktop DOS Box C: is namespace 0 of the same journal in
+ * PROFILE(uid)\Settings\DOS: an install larger than the former 512 KiB
+ * transient overlay persists across close and reboot; one writer at a time
+ * (the second open is a share conflict, the journal untouched); titles,
+ * transient VM<gen>.COW files and other users are separate; a pre-fx-dosc
+ * transient G0K..V..COW and a changed base are archived, never attached. */
+static void desktop_store_tests(void)
+{
+    format(system_disk,SYSTEM_SECTORS); format(base_disk,DISK_SECTORS);
+    base_device.ctx=base_disk; physical_stopped=false; physical_cut_at=0;
+    OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
+    vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+    static const char *const dirs[]={"C:\\SYSTEM","C:\\SYSTEM\\DOS","C:\\Windows","C:\\Windows\\Profiles",
+        "C:\\Windows\\Profiles\\u00000003","C:\\Windows\\Profiles\\u000003e9"};
+    for (unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) OK(vfs_mkdir(&table,dirs[i],0));
+    struct dos_identity alice={.credential={.uid=1007,.session_id=3},.profile="/Windows/Profiles/u00000003"};
+    struct dos_identity bob={.credential={.uid=1001,.session_id=4},.profile="/Windows/Profiles/u000003e9"};
+    char root[DOS_IDENTITY_PATH],path[DOS_SAVE_PATH],name[DOS_SAVE_PATH]; unsigned archived;
+    struct dos_save_identity desk=identity(DOS_SAVE_DESKTOP,'a'),title=identity(1,'a'); uint8_t digest[32];
+    sha256(base_disk,sizeof(base_disk),digest); sha256_hex(digest,desk.base); memcpy(title.base,desk.base,65);
+    OK(dos_identity_root(&alice,DOS_ROOT_STORE,root,sizeof(root))); OK(dos_identity_prepare(&alice,&table,DOS_ROOT_STORE));
+    /* Neighbours in the same directory: a title store, a transient overlay
+     * of a concurrent window, and a stale pre-fx-dosc transient name. */
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&title,root,path,&archived)); namespace_close(true);
+    snprintf(name,sizeof(name),"%s\\VM00000007.COW",root); write_file(&table,name,"transient window");
+    snprintf(name,sizeof(name),"%s\\G0K2%sV00000003.COW",root,desk.base); write_file(&table,name,"stale overlay");
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&desk,root,path,&archived));
+    char expected[DOS_SAVE_PATH]; snprintf(expected,sizeof(expected),"%s\\G0K2%s.COW",root,desk.base);
+    assert(archived==1 && !strcmp(path,expected) && save.quota==DOS_SAVE_DESKTOP_QUOTA && !save.rows);
+    struct fat_entry entry; assert(vfs_stat(&table,name,&entry)==-FS_ENOENT);
+    snprintf(name,sizeof(name),"%s\\VM00000007.COW",root); read_file(&table,name,"transient window");
+    struct vfs_find find; snprintf(name,sizeof(name),"%s\\G0-*.BAK",root); OK(vfs_find_first(&table,name,0,&find,&entry));
+    /* An installer writes 1 MiB plus its configuration through the FAT view:
+     * 2048 data sectors, more than the 1024 rows of a transient overlay. */
+    struct dos_file_volume *guest=calloc(1,sizeof(*guest)); assert(guest);
+    OK(dos_file_volume_open(guest,&cache,&merged_device,true));
+    OK(vfs_mkdir(&guest->table,"C:\\GAME",0)); OK(vfs_mkdir(&guest->table,"C:\\GAME\\TEST",0));
+    static uint8_t payload[1024*1024]; for (unsigned i=0;i<sizeof(payload);i++) payload[i]=(uint8_t)(i*131u+i/4096u);
+    int fd=vfs_open(&guest->table,"C:\\GAME\\TEST\\INSTALL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(fd>=0);
+    for (unsigned at=0;at<sizeof(payload);at+=16384) {
+        size_t done=0; OK(vfs_write(&guest->table,fd,payload+at,16384,&done)); assert(done==16384);
+    }
+    OK(vfs_close(&guest->table,fd)); write_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=7");
+    OK(dos_file_volume_close(guest)); assert(save.rows>2048 && save.end<save.quota);
+    /* A second window of the same user: share conflict, nothing written. */
+    struct dos_save other_save={0}; struct dos_save_file other_file={.table=&table};
+    uint32_t end=save.end; char other_path[DOS_SAVE_PATH]; unsigned other_archived;
+    assert(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived)==-FS_EACCES);
+    assert(other_file.fd<0 && !other_archived && !other_save.index_pages && save.end==end);
+    namespace_close(true);
+    /* Reboot: the tree is still there, sealed, from the profile's file. */
+    vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
+    OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
+    vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&desk,root,path,&archived)); assert(!archived && save.sealed && save.rows>2048);
+    OK(dos_file_volume_open(guest,&cache,&merged_device,true));
+    fd=vfs_open(&guest->table,"C:\\GAME\\TEST\\INSTALL.BIN",VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0);
+    static uint8_t back[1024*1024]; size_t got=0; OK(vfs_read(&guest->table,fd,back,sizeof(back),&got));
+    assert(got==sizeof(back) && !memcmp(back,payload,sizeof(back))); OK(vfs_close(&guest->table,fd));
+    read_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=7");
+    OK(dos_file_volume_close(guest)); namespace_close(true);
+    /* The title's store and Bob's desktop C: never see Alice's install. */
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&title,root,path,&archived)); assert(!archived && !save.rows); namespace_close(true);
+    OK(dos_identity_root(&bob,DOS_ROOT_STORE,root,sizeof(root))); OK(dos_identity_prepare(&bob,&table,DOS_ROOT_STORE));
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&desk,root,path,&archived)); assert(!archived && !save.rows);
+    OK(dos_file_volume_open(guest,&cache,&merged_device,true));
+    assert(vfs_stat(&guest->table,"C:\\GAME\\TEST\\INSTALL.BIN",&entry)==-FS_ENOENT);
+    OK(dos_file_volume_close(guest)); namespace_close(true);
+    /* A changed base (system update, title removal) preserves Alice's C:
+     * under a dated archive and starts an empty one: sectors never move
+     * between FAT images. */
+    OK(dos_identity_root(&alice,DOS_ROOT_STORE,root,sizeof(root)));
+    struct dos_save_identity changed=identity(DOS_SAVE_DESKTOP,'b');
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived)); assert(archived==1 && !save.rows); namespace_close(true);
+    uint32_t backups=0; snprintf(name,sizeof(name),"%s\\G0-*.BAK",root);
+    for (int e=vfs_find_first(&table,name,0,&find,&entry);!e;e=vfs_find_next(&table,&find,&entry)) if (entry.size>2048u*1024u) backups++;
+    assert(backups==1);
+    /* Quota bounds: titles keep 64 MiB, the desktop C: allows 256 MiB. */
+    struct cut_file *f=calloc(1,sizeof(*f)); assert(f); struct dos_save_io io=cut_ops(f); struct dos_save s={.quota=DOS_SAVE_DESKTOP_QUOTA};
+    assert(dos_save_open(&s,&io,&title,0)==-FS_EINVAL); s=(struct dos_save){.quota=DOS_SAVE_DESKTOP_QUOTA+512u};
+    assert(dos_save_open(&s,&io,&desk,0)==-FS_EINVAL); s=(struct dos_save){0};
+    OK(dos_save_open(&s,&io,&desk,0)); assert(s.quota==DOS_SAVE_DESKTOP_QUOTA); dos_save_release(&s); free(f);
+    free(guest);
+    vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
+    puts("PASS fx-dosc desktop C:: namespace 0 in PROFILE\\Settings\\DOS, 1 MiB install (>1024 sectors) persists across close and reboot, one writer, titles/transient files/other users separate, stale transient and changed base archived, 64/256 MiB bounds");
+}
+int main(void) { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); assert(!fs_host_contig_live); fflush(stdout); return 0; }

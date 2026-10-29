@@ -364,7 +364,7 @@ static void run_worker(struct dosvm *v)
 
 /* File-backed fake VFS transport. Production overlay indexing remains real. */
 static struct storage store = {.ready=true};
-static struct { struct vfs_table *table; FILE *cow; bool base_open, cow_open, identity_open, unified_identity, floppy_open, floppy_writable; uint64_t floppy_pos, pos[2], base_bytes; char path[80]; void (*base_sector)(uint32_t, void *); } files[DOSVM_LIMIT];
+static struct { struct vfs_table *table; FILE *cow; bool base_open, cow_open, identity_open, unified_identity, floppy_open, floppy_writable, store; uint64_t floppy_pos, pos[2], base_bytes; char path[80]; void (*base_sector)(uint32_t, void *); } files[DOSVM_LIMIT];
 static struct vfs_table *floppy_image_owner;
 static uint8_t *floppy_image_bytes;
 static uint32_t floppy_image_size=1440u*1024;
@@ -386,8 +386,18 @@ int vfs_table_init(struct vfs *vfs, struct vfs_table *table, unsigned drive)
     for (unsigned i=0;i<DOSVM_LIMIT;i++) if (!files[i].table) { memset(&files[i],0,sizeof(files[i])); files[i].table=table; tables++; return 0; }
     return -ENOSPC;
 }
+/* fx-dosc: a closed desktop C: journal stays on the volume; the transport
+ * records its size and forgets its backing file with the table. */
+static unsigned desktop_kept; static long desktop_kept_bytes;
 void vfs_table_destroy(struct vfs_table *table)
-{ unsigned i=file_slot(table); CHECK(!files[i].cow && !files[i].base_open && !files[i].cow_open && !files[i].identity_open); files[i].table=0; tables--; }
+{
+    unsigned i=file_slot(table);
+    if (files[i].store && files[i].cow && !files[i].cow_open) {
+        CHECK(fseek(files[i].cow,0,SEEK_END)==0); desktop_kept_bytes=ftell(files[i].cow); desktop_kept++;
+        CHECK(fclose(files[i].cow)==0 && unlink(files[i].path)==0); files[i].cow=0; files[i].store=false; scratch--;
+    }
+    CHECK(!files[i].cow && !files[i].base_open && !files[i].cow_open && !files[i].identity_open); files[i].table=0; tables--;
+}
 /* f3-06: the canonical payload or a further workload base image. The fake
  * workload disk is drive D: and exists only while workload_disk is set; the
  * bundled games disk (owner decision 2026-10-12) is C:\\GAMES\\CIUKIGAM.IMG,
@@ -612,12 +622,49 @@ static void creation_cost_store(cvga_state *v, uint32_t at, uint8_t byte)
  * storage has a production FAT/VFS harness in dos/persistent_saves_test.c;
  * here exercise the supported read-only system-volume launch path. */
 void fs_service(void) { }
+/* fx-dosc: a user window's desktop C: (namespace 0) in its own profile. The
+ * transport chooses the answer: held by another window (the default, so every
+ * older window case keeps its transient overlay), absent on a read-only
+ * system volume, or a fresh production journal on the fake .COW file, with
+ * desktop_spread rows replayed one per index page (a long-used C:). */
+enum { DESKTOP_IN_USE, DESKTOP_READ_ONLY, DESKTOP_FRESH };
+static unsigned desktop_store=DESKTOP_IN_USE, desktop_opens, desktop_spread;
+static char desktop_path[DOS_SAVE_PATH];
+static int desktop_read(void *arg,uint32_t at,void *out,unsigned n)
+{
+    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
+    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos); if (!e) e=vfs_read(f->table,f->fd,out,n,&done);
+    return e ? e : done==n ? 0 : -FS_EIO;
+}
+static int desktop_write(void *arg,uint32_t at,const void *in,unsigned n)
+{
+    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
+    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos); if (!e) e=vfs_write(f->table,f->fd,in,n,&done);
+    return e ? e : done==n ? 0 : -FS_EIO;
+}
+static int desktop_flush(void *arg) { struct dos_save_file *f=arg; return vfs_commit(f->table,f->fd); }
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {
-    (void)s; *archived=0; f->fd=-1; f->absent=true;
-    CHECK(!strcmp(root,DOS_SAVE_ROOT)); /* internal/bootstrap identities: machine namespace */
+    *archived=0; f->fd=-1; f->absent=true;
     snprintf(path,DOS_SAVE_PATH,"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
+    if (id->game==DOS_SAVE_DESKTOP) {
+        CHECK(id->kernel==2 && (!strncmp(root,"C:\\Windows\\Profiles\\",20) || !strcmp(root,DOS_SAVE_ROOT)));
+        desktop_opens++; snprintf(desktop_path,sizeof(desktop_path),"%s",path);
+        if (desktop_store==DESKTOP_IN_USE) return -FS_EACCES;  /* vfs_open share conflict */
+        if (desktop_store==DESKTOP_READ_ONLY) return -FS_EROFS;
+        f->fd=vfs_open(f->table,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+        if (f->fd<0) return f->fd;
+        files[file_slot(f->table)].store=true; f->writable=true;
+        struct dos_save_io io={desktop_read,desktop_write,desktop_flush,0,f};
+        int e=dos_save_open(s,&io,id,0);
+        uint8_t sector[512]; memset(sector,0x6b,sizeof(sector));
+        for (unsigned i=0;!e && i<desktop_spread;i++) e=dos_save_write(s,i*1024u,sector);
+        if (!e && desktop_spread) e=dos_save_commit(s,true);
+        if (e) { dos_save_release(s); (void)vfs_close(f->table,f->fd); f->fd=-1; }
+        return e;
+    }
+    (void)s; CHECK(!strcmp(root,DOS_SAVE_ROOT)); /* internal/bootstrap identities: machine namespace */
     return -FS_EROFS;
 }
 /* sec-k05: the scratch and title directories exist in this transport; the
@@ -1053,6 +1100,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_wait_present_test.inc"
 #include "dosvm_floppy_test.inc"
 #include "dosvm_identity_test.inc" /* sec-k05: VM identity, INT 13h private provider */
+#include "dosvm_desktop_c_test.inc" /* fx-dosc: the desktop DOS Box C: persists */
 #include "dosvm_uart_test.inc"
 #include "dosvm_fx4_test.inc"
 #include "dosvm_fx16_test.inc"     /* fx-16: T23 trial e831e685 replays */
@@ -1124,7 +1172,7 @@ int main(void)
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_PROGRAMS")){test_client_boundary();fflush(stdout);free(ram);return 0;}
-    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_desktop_c(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_KERNEL_CHOICE")){
         test_kernel_choice();test_client_boundary();
         printf("H55-04 native selector/overlay tests: PASS (%u checks)\n",checks);
@@ -1136,7 +1184,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
     test_video();
     test_programmatic_clipboard();
     test_wait_present();
