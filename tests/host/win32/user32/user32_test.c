@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #include "../../../../sdk/win32/user32/internal.h"
 #include <w32/controls.h>
+#include "../../../../sdk/win32/user32/unicode.h"
+#include "../../../../apps/desktop/high_contrast.h"
 #include "../../../../apps/desktop/help_request.h"
 #include "../../../../apps/desktop/sounds.h"
 #include <assert.h>
@@ -2713,6 +2715,80 @@ static void test_lifecycle(void) {
          "dependent WM_DESTROY, timers hooks clipboard released, thread detach "
          "destruction, service identity teardown\n");
 }
+static void contrast_notices(BOOL expected)
+{
+  MSG msg;
+  for(unsigned thread=0;thread<3;thread++) {
+    ui_kernel_switch(thread);
+    unsigned colour=0,setting=0;
+    for(unsigned n=0;n<128 && PeekMessageA(&msg,0,0,0,1);n++) {
+      if(msg.message==21) { CHECK(msg.hwnd==windows[thread] && !msg.wParam && !msg.lParam); colour++; }
+      if(msg.message==0x1a && msg.wParam==67) { CHECK(msg.hwnd==windows[thread] && !msg.lParam); setting++; }
+      DispatchMessageA(&msg);
+    }
+    CHECK(colour==(unsigned)expected && setting==(unsigned)expected);
+  }
+  ui_kernel_switch(0);
+}
+static void test_high_contrast_file(void)
+{
+#ifndef U32_TEST_EXTERNAL_MODULES
+  /* Initial state comes from the real settings reader before a desktop
+   * snapshot has established authority. The last valid line wins. */
+  g23_files_enabled=1;
+  strcpy(g23_config,"access_contrast=7f,High Contrast White\naccess_contrast=garbage\n");
+  ui_kernel_pause(1000);
+  struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
+  CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f && !strcmp(hc.scheme,"High Contrast White"));
+  CHECK(GetSysColor(5)==0xffffff && !GetSysColor(8));
+  strcpy(g23_config,"access_contrast=7e,High Contrast White\n"); ui_kernel_pause(1000);
+  CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+  g23_files_enabled=0;
+  /* Reset the scheme for the existing default-value assertions. */
+  u32_contrast_load(0x7e,0,0);
+  for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
+  ui_kernel_switch(0);
+#endif
+}
+static void test_high_contrast(void)
+{
+  /* This server snapshot also wakes a program blocked on its desktop
+   * channel; it does not depend on input or a file-polling timer. */
+  for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
+  ui_kernel_switch(0);
+  struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
+  struct { UINT cb; DWORD flags; WCHAR *scheme; } wide={sizeof(wide),0,0};
+  static const uint32_t expected[4][29]={
+    {0,0,0x1aebff,0,0,0,0xffffff,0xffffff,0xffffff,0,0xffffff,0x3ff23f,0,0x1aebff,0,0,0xffffff,0x3ff23f,0xffffff,0x3ff23f,0xffffff,0xffffff,0xffffff,0xffffff,0,0,0xffff00,0x1aebff,0},
+    {0xffffff,0xffffff,0x37006e,0xffffff,0xffffff,0xffffff,0,0,0,0xffffff,0,0x600000,0xffffff,0x37006e,0xffffff,0xffffff,0,0x600000,0,0x600000,0,0,0,0,0xffffff,0xffffff,0x00009f,0x37006e,0xffffff},
+    {0,0,0x0000ff,0,0,0,0xffff00,0xffff00,0xffff00,0xffffff,0xffff00,0x00ff00,0,0x0000ff,0xffffff,0,0xffff00,0x00ff00,0xffff00,0x00ff00,0xffff00,0xffff00,0xffff00,0xffff00,0,0,0xffffff,0x0000ff,0},
+    {0,0,0xffff00,0,0,0,0x00ff00,0x00ff00,0x00ff00,0,0x00ff00,0xc0c0c0,0,0xffff00,0,0,0x00ff00,0xc0c0c0,0x00ff00,0xc0c0c0,0x00ff00,0x00ff00,0x00ff00,0x00ff00,0,0,0x00ffff,0xffff00,0}
+  };
+  for(unsigned scheme=0;scheme<4;scheme++) {
+    struct ciuki_message wire; struct desk_packet packet;
+    desk_v3_message(&wire,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(wire.data+16,0x7f); desk_put32(wire.data+20,scheme);
+    CHECK(desk_parse(&wire,0,0,&packet)); u32_event(&packet);
+    contrast_notices(1);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f && !strcmp(hc.scheme,hc_palettes[scheme].name));
+    CHECK(SystemParametersInfoW(66,sizeof(wide),&wide,0) && wide.flags==0x7f && wide.scheme);
+    for(unsigned j=0;j<=strlen(hc.scheme);j++) CHECK(wide.scheme[j]==(unsigned char)hc.scheme[j]);
+    for(int c=0;c<29;c++) {
+      uint32_t rgb=expected[scheme][c];
+      CHECK(GetSysColor(c)==(((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)));
+    }
+    CHECK(!GetSysColor(-1) && !GetSysColor(29));
+    CHECK(SystemParametersInfoW(67,sizeof(wide),&wide,0));
+    struct { UINT cb; DWORD flags; char *scheme; } bad={sizeof(bad),0x7f,"Missing scheme"};
+    CHECK(!SystemParametersInfoA(67,sizeof(bad),&bad,0) && GetLastError()==87);
+    /* An unchanged snapshot and stale file cannot toggle it or notify twice. */
+    u32_event(&packet); u32_contrast_load(0x7e,0,0); contrast_notices(0);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f);
+    packet.flags=0x7e; u32_event(&packet); contrast_notices(1);
+    CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+  }
+  puts("TRACE fx-hicontrast: 4 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
+}
 static void test_g23_appearance(void) {
   struct appearance value; ap_default(&value,0); value.dpi=144;
   value.item[AP_SELECTED].colour=0x112233;
@@ -2919,11 +2995,12 @@ static void test_spi(void) {
   char scheme[64] = "";
   struct { UINT cb; DWORD flags; char *scheme; } hc = {sizeof(hc), 0, scheme};   /* HIGHCONTRASTA */
   CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7e &&
-        !strcmp(scheme, "High Contrast Black"));
-  strcpy(scheme, "High Contrast White"); hc.flags = 0x7f;
+        !strcmp(hc.scheme, "High Contrast Black"));
+  strcpy(scheme, "High Contrast White"); hc.scheme=scheme; hc.flags = 0x7f;
   CHECK(SystemParametersInfoA(67, sizeof(hc), &hc, 0));
   scheme[0] = 0; hc.flags = 0;
-  CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7f && !strcmp(scheme, "High Contrast White"));
+  CHECK(SystemParametersInfoA(66, sizeof(hc), &hc, 0) && hc.flags == 0x7f && !strcmp(hc.scheme, "High Contrast White"));
+  hc.flags=0x7e; CHECK(SystemParametersInfoA(67,sizeof(hc),&hc,0));
   w32_fill(rec, 0, sizeof(rec)); w32_put32(rec, 12);
   CHECK(SystemParametersInfoA(60, 12, rec, 0) && w32_u32(rec + 4) == 0 && w32_u32(rec + 8) == 300000);
   w32_put32(rec + 4, 3); w32_put32(rec + 8, 600000);
@@ -3436,6 +3513,7 @@ static void run(void) {
   #ifndef U32_TEST_EXTERNAL_MODULES
   test_help_requests();
   #endif
+  test_high_contrast_file();
   test_spi();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
@@ -3451,6 +3529,7 @@ static void run(void) {
 #ifdef U32_TEST_GL
   test_gl_failure();
 #endif
+  test_high_contrast();
   test_g23_appearance();
   test_mdi();
   test_winpos();

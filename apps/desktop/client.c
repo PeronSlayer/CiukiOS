@@ -71,8 +71,26 @@ void desk_init(struct desktop *d, const struct desk_ops *ops, uint32_t w, uint32
         d->clients[i].channel = d->clients[i].surface = -1;
     desk_damage_add(&d->damage, (struct desk_box){0, 0, (int32_t)w, (int32_t)h}, w, h);
 }
+static void contrast_state(struct desktop *d,int i)
+{
+    int scheme=hc_index(d->sh.cfg.access.scheme);
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(m.data+16,d->sh.cfg.access.contrast&0x7f);
+    desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
+    desk_queue(d,i,&m);
+}
 void desk_theme_changed(struct desktop *d)
-{ desk_render_release(d); d->sh.background_valid=0; desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height); }
+{
+    desk_render_release(d); d->sh.background_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
+    /* Only connection anchors: one snapshot per v3 program, including idle
+     * clients. The state is carried directly; saving desktop.cfg is deferred. */
+    if(d->shell) for(int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) contrast_state(d,i);
+    }
+}
 int desk_free_slots(const struct desktop *d)
 {
     int n=0;
@@ -3485,7 +3503,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         close_attachments(d,m,-1); desk_drop_client(d,peer); return -EINVAL;
     }
     if (p.opcode==DESK_HELLO) {
-        anchor->pid=m->sender_pid; anchor->hello=1; anchor->version=DESK_V3_VERSION; return 0;
+        anchor->pid=m->sender_pid; anchor->hello=1; anchor->version=DESK_V3_VERSION;
+        contrast_state(d,peer); return 0;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,&p);

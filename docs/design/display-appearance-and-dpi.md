@@ -143,3 +143,18 @@ Every new ABI field and constant has a literal layout-oracle row. Public SDK
 display headers stay identical, and `gen_api_reference.py` regenerates the API
 reference. Host verification and environment limitations are recorded in
 `build/codex/g23-report.md`; this work does not provide QEMU or hardware evidence.
+
+## fx-hicontrast precedence and catalogue limit
+
+With the accessibility High Contrast flag on, a saved Appearance value still
+supplies G23 fonts, sizes, DPI and Effects, but its normal colours cannot
+replace the accessibility palette. Control Panel Apply, Cancel and startup
+select the effective accessibility theme. Turning the feature off restores
+the saved appearance. USER follows the same palette through its desktop
+snapshot; see [accessibility.md](accessibility.md) for API sources and tests.
+
+The six G23 built-ins are not claimed as Windows 98's complete historical
+catalogue. The Resource Kit names the counts (12 high-contrast selections,
+27 custom schemes) without listing their RGB/name records. Those tables and
+the eight missing size selections remain a source-data gap. G23's 120 DPI
+and custom 48–240 DPI machinery already exist; no new DPI engine is needed.

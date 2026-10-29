@@ -1,21 +1,25 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "../../../apps/desktop/sounds.h"
+#include "../../../apps/desktop/high_contrast.h"
+static DWORD contrast_flags=0x7e;
+static unsigned contrast_scheme;
+static BOOL contrast_live;
 static void appearance_reset_metrics(void);
 static struct appearance appearance;
 static BOOL appearance_set;
-static void appearance_changed(void) {
+static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
-      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,42,0); InvalidateRect(h,0,1);
+      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,action,0); InvalidateRect(h,0,1);
     }
 }
 void u32_appearance_load(const char *value) {
     struct appearance next;
     if(!*value) {
       BOOL changed=appearance_set; appearance_set=0;
-      if(changed) appearance_changed();
+      if(changed) appearance_notify(42);
       return;
     }
     if(ap_decode(&next,value)) {
@@ -23,8 +27,17 @@ void u32_appearance_load(const char *value) {
       const uint8_t *old=(const uint8_t *)&appearance,*fresh=(const uint8_t *)&next;
       for(unsigned i=0;i<sizeof(next);i++) if(old[i]!=fresh[i]) changed=1;
       appearance=next; appearance_set=1;
-      if(changed) appearance_changed();
+      if(changed) appearance_notify(42);
     }
+}
+/* The desktop snapshot is authoritative, including changes not saved yet.
+ * Once it arrives, an older desktop.cfg read must not undo a hotkey. */
+void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
+    if(flags>0x7f || scheme>=HC_COUNT || (!live && contrast_live)) return;
+    if(live) contrast_live=1;
+    BOOL changed=contrast_flags!=flags || contrast_scheme!=scheme;
+    contrast_flags=flags; contrast_scheme=scheme;
+    if(changed) appearance_notify(67);
 }
 static int appearance_metric(int item,int fallback) {
     return appearance_set ? ap_scale(&appearance,appearance.item[item].size) : fallback;
@@ -84,6 +97,10 @@ static uint8_t setting_written[128];
 DWORD W32API GetSysColor(int n) {
   U32_GUARD;
   u32_settings();
+  if((contrast_flags&1) && n>=0 && n<29) {
+    uint32_t rgb=hc_colour(contrast_scheme,n);
+    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
+  }
   if(n>=0 && n<29 && (color_overrides&(1u<<n))) return colors[n];
   if(appearance_set && n>=0 && n<29) {
     static const uint8_t items[29]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,
@@ -323,27 +340,26 @@ int u32_spi_metric(int n, int fallback) {
   }
 }
 /* G25: the accessibility records of SystemParametersInfo (STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS,
- * SOUNDSENTRY, HIGHCONTRAST, ACCESSTIMEOUT). Like every value above they are process-global and never persisted;
+ * SOUNDSENTRY, ACCESSTIMEOUT). These remain process-global and never persisted.
+ * HIGHCONTRAST uses the desktop snapshot above; its legacy SET remains process-local;
  * the defaults are those of the desktop's settings (apps/desktop/access.h access_defaults): the flag words are the
  * Win32 values, so a bridge to the desktop is a field copy. The latched and locked bits of STICKYKEYS and the
  * button and mode bits of MOUSEKEYS are state, ignored on SET and zero on GET (the desktop owns the keys).
  * SerialKeys (SPI 62, 63) is not provided. docs/design/accessibility.md. */
 static struct {
   DWORD sticky, filter, wait, delay, repeat, bounce, toggle, mouse, mouse_max,
-      mouse_time, mouse_ctrl, sentry, sentry_window, sentry_ms, contrast,
+      mouse_time, mouse_ctrl, sentry, sentry_window, sentry_ms,
       timeout, timeout_ms;
-  char scheme[32];
 } acc = {.sticky = 0x1fe, .filter = 0x7e, .wait = 1000, .delay = 1000,
          .repeat = 500, .toggle = 0x3e, .mouse = 0x7e, .mouse_max = 80,
          .mouse_time = 3000, .mouse_ctrl = 8, .sentry = 2, .sentry_ms = 200,
-         .contrast = 0x7e, .timeout_ms = 300000,
-         .scheme = "High Contrast Black"};
+         .timeout_ms = 300000};
 #define ACC_AVAILABLE 2u
 /* HIGHCONTRASTA: its pointer is as wide as the build's (12 bytes on the 32-bit guest). */
 struct acc_contrast { UINT cb; DWORD flags; char *scheme; };
 static int acc_copy_name(char *to, UINT size, const char *from) {
   UINT n = 0;
-  while (from[n])
+  while (n<size && from[n])
     n++;
   if (n >= size)
     return 0;
@@ -395,13 +411,12 @@ static BOOL acc_get(UINT action, UINT param, void *out) {
     w32_put32(o + 32, acc.sentry_window);
     w32_put32(o + 36, acc.sentry_ms);
     return 1;
-  case 66: { /* SPI_GETHIGHCONTRAST: lpszDefaultScheme receives the name when the caller supplied a buffer */
+  case 66: { /* SPI_GETHIGHCONTRAST fills a system-owned name pointer (no caller buffer size exists). */
     if (!acc_size(out, param, sizeof(struct acc_contrast)))
       return 0;
     struct acc_contrast *hc = out;
-    hc->flags = acc.contrast & 0x7fu;
-    if (hc->scheme)
-      acc_copy_name(hc->scheme, sizeof(acc.scheme), acc.scheme);
+    hc->flags = contrast_flags;
+    hc->scheme = (char *)hc_palettes[contrast_scheme].name;
     return 1;
   }
   case 60: /* SPI_GETACCESSTIMEOUT */
@@ -466,14 +481,15 @@ static BOOL acc_set(UINT action, UINT param, const void *in) {
     if (!acc_size(in, param, sizeof(struct acc_contrast)))
       return 0;
     const struct acc_contrast *hc = in;
-    const char *name = hc->scheme;
-    char scheme[32];
-    if (name) {
-      if (!acc_copy_name(scheme, sizeof(scheme), name) || !scheme[0])
-        return u32_fail(87);
-      acc_copy_name(acc.scheme, sizeof(acc.scheme), scheme);
+    unsigned scheme=contrast_scheme;
+    if(hc->scheme) {
+      char name[64];
+      if(!acc_copy_name(name,sizeof(name),hc->scheme)) return u32_fail(87);
+      int index=hc_index(name);
+      if(index<0) return u32_fail(87);
+      scheme=(unsigned)index;
     }
-    acc.contrast = hc->flags & 0x7fu;
+    u32_contrast_load(hc->flags&0x7fu,scheme,1);
     return 1;
   }
   case 61: /* SPI_SETACCESSTIMEOUT */

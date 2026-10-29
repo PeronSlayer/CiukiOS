@@ -226,7 +226,7 @@ int cp_display_store(struct cp_app *a)
         text(a, C_STATUS, "Display settings could not be saved."); return -1;
     }
     if(a->display_sounds_dirty && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
-    du_theme_use(a->ui,a->cfg.theme);
+    du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
     a->cfg_loaded=1;
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
@@ -270,7 +270,7 @@ int cp_display_leave(struct cp_app *a)
     if (a->mode_state) return 0;
     a->sounds=a->display_original_sounds; a->display_sounds_dirty=0;
     display_copy(&a->cfg, &a->display_original);
-    du_theme_use(a->ui, a->cfg.theme);
+    du_theme_use(a->ui, cfg_effective_theme(&a->cfg));
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_session = a->display_leaving = a->display_dirty = 0;
     return 1;
@@ -2399,7 +2399,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     a->ui = u;
     a->page=CP_HOME;
     if (!a->cfg_loaded) cfg_defaults(&a->cfg); /* UI fallback; saves still require load() */
-    load(a, &a->cfg); du_theme_use(u, a->cfg.theme);
+    load(a, &a->cfg); du_theme_use(u, cfg_effective_theme(&a->cfg));
     refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
     hw_load_state(a);
     sound_defaults(&a->sounds);

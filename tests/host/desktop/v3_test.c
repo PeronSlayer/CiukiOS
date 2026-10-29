@@ -32,6 +32,13 @@ static void protocol(void)
 {
     struct ciuki_surface_info s={24,32,32,128,1,4096}; struct ciuki_message m;
     desk_v3_message(&m,DESK_HELLO,0,0,0,0); check_packet(&m,1,&s);
+    desk_v3_message(&m,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(m.data+16,0x7f); desk_put32(m.data+20,3); check_packet(&m,0,NULL);
+    struct desk_packet state;
+    desk_put32(m.data+20,4); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+20,0); desk_put32(m.data+16,0x80); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+16,0x7f); desk_put32(m.data+4,1); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+4,0); desk_put32(m.data+8,1); desk_put32(m.data+12,1); assert(!desk_parse(&m,0,NULL,&state));
     const unsigned ops[]={DESK_CREATE_WINDOW,DESK_DAMAGE,DESK_V3_RESIZE,DESK_V3_PLACE,DESK_SET_TITLE,
         DESK_SET_CURSOR,DESK_V3_CURSOR_BITMAP,DESK_V3_POINTER,DESK_V3_WARP,DESK_V3_LEASE,
         DESK_V3_CRASH,DESK_V3_RESTART,DESK_CLOSE,DESK_CLOSED,DESK_CLOSE_REQUEST,DESK_PING,DESK_PONG,
@@ -138,6 +145,28 @@ static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
+static void high_contrast_snapshot(void)
+{
+    setup(); int root=peer(10,42);
+    struct desk_client *c=&d.clients[root];
+    /* The initial snapshot and theme transitions use the same real desktop
+     * transport, with neither a file save nor a client key event needed. */
+    assert(c->tx_count==1);
+    struct desk_packet state;
+    assert(desk_parse(&c->tx[c->tx_head],0,NULL,&state));
+    assert(state.opcode==DESK_V3_CONTRAST && state.flags==0x7e && !state.index);
+    c->tx_head=c->tx_count=0;
+    d.sh.cfg.access.contrast&=~ACC_CONFIRM;
+    for(unsigned on=1;on<3;on++) {
+        d.sh.cfg.access.contrast^=ACC_ON; d.sh.want_save=1; desk_theme_changed(&d);
+        assert(c->tx_count==1);
+        assert(desk_parse(&c->tx[c->tx_head],0,NULL,&state));
+        assert(state.opcode==DESK_V3_CONTRAST && !!(state.flags&ACC_ON)==(on==1));
+        assert(state.flags==d.sh.cfg.access.contrast && d.sh.want_save);
+        c->tx_head=c->tx_count=0;
+    }
+    cleanup(); puts("PASS fx-hicontrast initial snapshot and theme notifications before persistence");
+}
 static unsigned leases, revokes, restart_count, terminated;
 static int lease_error;
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
@@ -839,6 +868,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
+    protocol(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

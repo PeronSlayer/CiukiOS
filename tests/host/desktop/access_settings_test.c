@@ -82,6 +82,44 @@ static void rejected_values(void)
     cfg_defaults(&s); assert(!cfg_parse(&s, text, strlen(text)) && s.access.sticky == 0x1ff);
 }
 
+static void shared_palette_tables(void)
+{
+    /* Independent colour fixtures: body, ink, disabled, selection, selection
+     * ink, accent. Pin the pre-existing G25 palette, without calling it Win98. */
+    static const uint32_t expected[4][6]={
+        {0,0xffffff,0x3ff23f,0x1aebff,0,0xffff00},
+        {0xffffff,0,0x600000,0x37006e,0xffffff,0x00009f},
+        {0,0xffff00,0x00ff00,0x0000ff,0xffffff,0xffffff},
+        {0,0x00ff00,0xc0c0c0,0xffff00,0,0x00ffff}
+    };
+    assert(HC_COUNT==4);
+    for(unsigned k=0;k<HC_COUNT;k++) {
+        const struct desk_theme *t=desk_theme_named(acc_high_contrast_names[k]);
+        const uint32_t *e=expected[k];
+        assert(t->window==e[0] && t->ink==e[1] && t->gray==e[2]);
+        assert(t->select==e[3] && t->select_ink==e[4] && t->accent==e[5]);
+        for(int c=0;c<29;c++) assert(hc_colour(k,c)<=0xffffff);
+        struct appearance appearance; ap_default(&appearance,0); appearance.dpi=120;
+        struct appearance original=appearance;
+        assert(!desk_theme_use(t->name)); desk_appearance_apply(&appearance);
+        assert(!memcmp(&original,&appearance,sizeof(original)));
+        assert(desk_metric(AP_SCROLLBAR,0)==20 && desk_appearance.dpi==120);
+        assert(desk_theme->window==e[0] && desk_theme->ink==e[1] && desk_theme->gray==e[2]);
+        assert(desk_appearance.item[AP_MENU].colour==e[0] && desk_appearance.item[AP_MENU].text==e[1]);
+        assert(desk_appearance.item[AP_SELECTED].colour==e[3] && desk_appearance.item[AP_SELECTED].text==e[4]);
+        struct desk_theme storage; const struct desk_theme *old=desk_theme_role(&storage,AP_MESSAGE);
+        assert(desk_theme->ink==e[1] && desk_theme->window==e[0]); desk_theme=old;
+        /* Re-applying a mutable theme must not lose the canonical palette. */
+        desk_appearance_apply(&appearance); assert(desk_theme->select==e[3]);
+    }
+    assert(!desk_theme_use(DESK_THEME_DEFAULT));
+    uint32_t flags=0; unsigned scheme=0;
+    const char *file=" access_contrast \t= 7F,High Contrast White \r\naccess_contrast=7f,Bogus\naccess_contrast=1z,High Contrast Black\n";
+    assert(hc_settings(file,(unsigned)strlen(file),&flags,&scheme) && flags==0x7f && scheme==1);
+    char name[64];
+    assert(!desk_settings_theme(file,strlen(file),name,sizeof(name)) && !strcmp(name,"High Contrast White"));
+}
+
 static void themes(void)
 {
     assert(desk_theme_count() == 2 && CFG_THEMES == 2);   /* the schemes are not selectable themes */
@@ -128,6 +166,7 @@ int main(void)
 {
     defaults_and_round_trip();
     rejected_values();
+    shared_palette_tables();
     themes();
     puts("PASS g25 settings: access_* keys round trip, rejections, Win32 state bits, high-contrast schemes and their contrast");
     return 0;
