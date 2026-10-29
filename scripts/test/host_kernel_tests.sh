@@ -90,6 +90,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthrea
 python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
 python3 -B "$root/tests/host/test_general_speed.py"
 "$out/serial_audio_test"
+# fx-acc2-safe: production reset entry points must drain the software queue
+# before inspecting TEMT or touching the reset hardware.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
+    -I "$root/src/kernel/include" "$root/tests/host/reboot_serial_test.c" \
+    "$root/src/kernel/lib/fmt.c" -o "$out/reboot_serial_test"
+"$out/reboot_serial_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" "$root/tests/host/serial_record_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_record_test"

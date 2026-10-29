@@ -76,27 +76,24 @@ static bool hard(void *ctx)
     outb(0xcf9, 0x02); delay(0); outb(0xcf9, 0x06);
     return true;
 }
+#endif
+#if !defined(REBOOT_HOST) || defined(REBOOT_HOST_RUNTIME)
 __attribute__((noreturn)) void kernel_reboot(void)
 {
     static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard };
-    /* serial_write waits for THRE, not the shift register. Drain TEMT so the
-     * last cut/completion record's CRLF survives the reset (PC16550D LSR.6).
-     * No port access if the loader/kernel disabled the sink; finite polls. */
-    if (serial_present()) for (unsigned n = 0; n < 10000; n++) {
-        if (inb((uint16_t)g_boot.uart_base + 5) & 0x40) break;
-        delay(0);
-    }
+    /* The IRQ-owned software queue must precede the final hardware TEMT.
+     * Keep IF clear from the drain through reset: no producer can refill it.
+     * See docs/validation/fx-acc2-safe.md. */
+    (void)irq_save();
+    serial_flush();
     reboot_sequence(&ops, 0);
     for (;;) __asm__ volatile("cli; hlt");
 }
 int kernel_reboot_pci_only(void)
 {
     static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard };
-    if (serial_present()) for (unsigned n = 0; n < 10000; n++) {
-        if (inb((uint16_t)g_boot.uart_base + 5) & 0x40) break;
-        delay(0);
-    }
     uint32_t f = irq_save();
+    serial_flush();
     bool written = reboot_pci_reset(&ops, 0);
     irq_restore(f);
     return written ? -EIO : -ENOTSUP;

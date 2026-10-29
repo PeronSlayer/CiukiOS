@@ -75,6 +75,9 @@ struct serial_stats {
 };
 void serial_snapshot(struct serial_stats *);
 void serial_panic(void);                  /* IF clear: drain, then synchronous records */
+/* Reset boundary only: exclude IRQ TX, drain the software queue and TEMT
+ * with finite polls, preserve IF; no panic mode or FIFO reset. */
+void serial_flush(void);
 void serial_tick(void);                   /* IRQ0 idle rearm; UART IRQ alone drains */
 void console_init_text(void);
 bool console_init_lfb(void);

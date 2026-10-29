@@ -398,6 +398,62 @@ class SessionTests(Base):
         drive(s, qmp)
         self.assertIn('unexpected guest reset', s.failed)
 
+    def test_orderly_restart_firmware_reset_is_bounded(self):
+        # Run 5e363ccb: an orderly Restart followed by SeaBIOS's hard reset
+        # 35.795 ms later. Keep the real case's power predicates unchanged.
+        scenario = next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                        if c['id'] == 'acc-safe-restart-shutdown')
+        power = copy.deepcopy(next(s for s in scenario['steps'] if s.get('name') == 's1-power'))
+        steps = [{'name': 'restart', 'arm': 'reset'}, power,
+                 {'name': 'reset', 'wait_event': 'RESET'}, {'name': 'boot', 'wait': '^SELECT_READY$'}]
+        records = ['[power] reboot requested by pid 5 attempt=1 progress=0 storage=pending',
+                   '[storage] completion drive=C kind=durable result=0 incomplete=0 generation=0',
+                   '[power] stage=reset fallback=8042-triple-fault']
+        def event(microseconds):
+            return {'event': 'RESET', 'data': {'guest': True, 'reason': 'guest-reset'},
+                    'timestamp': {'seconds': 1793277774, 'microseconds': microseconds}}
+        first, follow = event(244371), event(280166)
+        for fault in (None, 'batched', 'missing-stage', 'stale-stage', 'missing-flush', 'late',
+                      'backwards', 'no-timestamp', 'third', 'new-boot', 'host'):
+            with self.subTest(fault=fault):
+                s, qmp = self.session(case(resets=1, steps=steps))
+                if fault == 'stale-stage':
+                    s.parser.feed((records[-1] + '\n').encode())
+                s.tick(0, qmp)  # arms the actual request
+                for record in records:
+                    if fault in ('missing-stage', 'stale-stage') and record == records[-1]:
+                        continue
+                    if fault == 'missing-flush' and record == records[1]:
+                        continue
+                    s.parser.feed((record + '\n').encode())
+                a, b = copy.deepcopy(first), copy.deepcopy(follow)
+                if fault == 'late':
+                    b['timestamp']['seconds'] += 4
+                if fault == 'backwards':
+                    b['timestamp']['seconds'] -= 1
+                if fault == 'no-timestamp':
+                    a.pop('timestamp'); b.pop('timestamp')
+                if fault == 'host':
+                    b['data']['reason'] = 'host-qmp-system-reset'
+                qmp.events.append(a)
+                if fault == 'batched':
+                    qmp.events.append(b)
+                s.tick(0.1, qmp)
+                if fault == 'new-boot':
+                    s.parser.feed(b'L:CPU signature=1\n')
+                if fault != 'batched':
+                    qmp.events.append(b)
+                s.tick(0.2, qmp)
+                if fault == 'third':
+                    qmp.events.append(event(300000)); s.tick(0.3, qmp)
+                if fault not in (None, 'batched'):
+                    self.assertIn('unexpected', s.failed)
+                else:
+                    s.parser.feed(b'SELECT_READY\n'); s.tick(0.3, qmp)
+                    self.assertTrue(s.done, s.state)
+                    self.assertEqual(s.resets, 1)
+                    self.assertEqual(s.observations[-1]['firmware_followup'], True)
+
     def test_forbidden_lines_and_abandon(self):
         s, qmp = self.session(case(steps=[{'name': 'a', 'wait': '^never$', 'timeout': 50}], forbid='^\\[desktop\\] bad'))
         for line in ('ok', 'Ciuki VMM panic: halting.', '[desktop] bad'):
