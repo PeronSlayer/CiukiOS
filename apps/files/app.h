@@ -93,7 +93,9 @@ struct files_app {
     int (*drag_begin)(struct files_app *, int button, unsigned count);
     void (*drag_status)(struct files_app *, uint32_t serial, unsigned effect, unsigned allowed);
     uint32_t drag_serial; char **drag_paths; char *drag_types; unsigned drag_count;
-    int drag_widget, drag_index, drag_hover_node; uint64_t drag_hover_ns, drag_refresh_until;
+    int drag_widget, drag_index; uint64_t drag_hover_ns, drag_refresh_until;
+    int drag_hover_widget, drag_hover_opened;
+    char drag_hover_path[FM_PATH];
     unsigned drag_effect, drag_allowed;
     uint8_t *band_original, *band_hits; unsigned band_capacity, band_modifiers;
     struct ciuki_media_state media;

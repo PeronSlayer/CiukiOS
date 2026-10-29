@@ -3116,7 +3116,9 @@ static void band_end(struct desktop *d)
 static uint32_t dnd_counter;
 static unsigned dnd_keys(const struct desktop *d)
 {
-    unsigned m = d->sh.modifiers;
+    /* The right-drag menu offers explicit choices. Negotiate its default
+     * with the real target, which alone knows the destination volume. */
+    unsigned m = d->sh.dnd.button == CIUKI_BUTTON_RIGHT ? 0 : d->sh.modifiers;
     return (m & DU_SHIFT ? FM_KEY_SHIFT : 0) | (m & DU_CTRL ? FM_KEY_CTRL : 0) | (m & DU_ALT ? FM_KEY_ALT : 0);
 }
 static int volume_optical(const struct desktop *d, int volume)
@@ -3318,6 +3320,8 @@ static void dnd_evaluate(struct desktop *d)
         if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
     }
     if (kind != g->kind || target != g->target) {
+        g->folder_hover_ns = d->now_ns;
+        g->folder_opened = 0;
         if (g->kind == SH_DROP_FILES) dnd_over(d, 1);
         g->status_target = -1;
         if (kind == SH_DROP_FILES) effect = FM_EFFECT_NONE, allowed = 0;   /* until the target answers */
@@ -3537,10 +3541,9 @@ int desk_shell_drag_button(struct desktop *d, int button, int down)
     if ((unsigned)button != g->button) return 1;
     if (g->button == CIUKI_BUTTON_RIGHT && g->kind != SH_DROP_NONE && g->kind != SH_DROP_TASK && g->allowed) {
         /* The menu's default is the effect without modifier keys. */
-        unsigned keys = d->sh.modifiers; d->sh.modifiers &= ~(unsigned)(DU_CTRL | DU_SHIFT | DU_ALT);
         if (g->kind != SH_DROP_FILES) dnd_evaluate(d);
-        else g->effect = fm_drop_effect(g->source_volume, fm_volume(g->destination[0] ? g->destination : "/"), 0, g->allowed);
-        d->sh.modifiers = keys;
+        /* Files already answered the unmodified DragOver. Do not replace
+         * that answer with a guess based on the desktop's volume. */
         if (g->image.w) damage(d, g->image);
         g->image = (struct desk_box){0, 0, 0, 0};
         g->menu = 1; g->menu_x = d->mouse_x; g->menu_y = d->mouse_y;
@@ -3564,6 +3567,11 @@ static void dnd_tick(struct desktop *d)
     if (!g->active || g->menu) return;
     if (g->start_hover_ns && d->now_ns-g->start_hover_ns>=500000000ull && !d->menu_open) {
         g->opened_start=1;desk_menu_open(d,SH_MENU_START,0,0);dnd_evaluate(d);
+    }
+    if (g->kind == SH_DROP_ICON && g->effect && !g->folder_opened &&
+        d->now_ns - g->folder_hover_ns >= 1000000000ull) {
+        g->folder_opened = 1;
+        icon_open(d, g->target);
     }
     /* OLE repeats DragOver while the pointer rests (auto-scroll, hover). */
     if (g->kind == SH_DROP_FILES && d->now_ns - g->repeat_ns >= 100000000ull) dnd_over(d, 0);
@@ -5735,9 +5743,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->sh.address_focus && address_key(d,code,value)) return 1;
     if (value && d->sh.tooltip) { tooltip_hide(d); d->sh.hover_since=0; }
     int alt = code == 0x38 || code == 0x138, ctrl = code == 0x1d || code == 0x11d, shift = code == 0x2a || code == 0x36;
+    if (d->sh.dnd.active && code == DU_KEY_ESC) {
+        /* Escape also cancels a right-drag menu with Ctrl still held; it
+         * must be handled before Ctrl+Esc can open the Start menu. */
+        if (value) {
+            if (d->sh.dnd.menu) desk_menu_close(d); else desk_shell_drag_cancel(d);
+        }
+        return 1;
+    }
     if (d->sh.dnd.active && !d->sh.dnd.menu) {
-        /* QueryContinueDrag: Esc cancels; modifier changes update the effect. */
-        if (code == DU_KEY_ESC) { if (value) desk_shell_drag_cancel(d); return 1; }
+        /* QueryContinueDrag: modifier changes update the effect. */
         if (ctrl || shift) {
             unsigned bit = ctrl ? DU_CTRL : DU_SHIFT;
             if (value) d->sh.modifiers |= bit; else d->sh.modifiers &= ~bit;

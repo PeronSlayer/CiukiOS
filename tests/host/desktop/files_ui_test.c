@@ -542,7 +542,11 @@ static void drag_data(unsigned count, const char *first)
 }
 /* A drag over (x, y) answered with keys; returns the effect reported. */
 static unsigned over(uint32_t serial, int x, int y, unsigned keys)
-{ int before=statuses; files_drag_over(&app,serial,0,x,y,keys); assert(statuses==before+1 && status_serial==serial); return status_effect; }
+{
+    int before=statuses; files_drag_over(&app,serial,0,x,y,keys);
+    if (clock_ns<ui.now) clock_ns=ui.now;
+    assert(statuses==before+1 && status_serial==serial); return status_effect;
+}
 static void save_drag(const char *path, char type)
 { char *paths[]={(char *)path}; assert(!fm_drag_save(&fake_vfs,paths,&type,1)); }
 static void band(int x0, int y0, int x1, int y1, int mod)
@@ -680,6 +684,27 @@ static void file_drag_tests(void)
     assert(fm_selected(&app.model,NULL)>(unsigned)(body.h/DU_ROW));
     puts("PASS fx-19 Files rubber band: details/list/icons, plain/Ctrl toggle/Shift add, empty click clears, auto-scroll past the edge, dotted band frames");
 
+    /* DragOver repeats scroll each view while the pointer rests at an
+     * edge, including list view's horizontal columns; the reverse edge
+     * scrolls back. Leave clears the highlighted target. */
+    struct du_rect saved_box=LIST()->box;
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        LIST()->view=modes[v]; LIST()->box.w=220; LIST()->box.h=150;
+        LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+        save_drag("/mnt/e/Other.txt",'F'); body=du_list_body(LIST());
+        int ex=modes[v]==DU_LIST ? body.x+body.w-2 : body.x+body.w/2;
+        int ey=modes[v]==DU_LIST ? body.y+body.h/2 : body.y+body.h-2;
+        for (unsigned k=0;k<3;k++) { ui.now+=100000000ull; over(80+v,ex,ey,0); }
+        int offset=modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll; assert(offset>=3);
+        ex=modes[v]==DU_LIST ? body.x+2 : ex; ey=modes[v]==DU_LIST ? ey : body.y+2;
+        over(80+v,ex,ey,0);
+        assert((modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll)<offset);
+        files_drag_over(&app,80+v,1,0,0,0); assert(!LIST()->drop_hot);
+    }
+    LIST()->box=saved_box; LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files edge scrolling: stationary repeated DragOver scrolls icons/details vertically and list horizontally, reverse edge and leave");
+
     /* Keyboard selection: Ctrl+A, Shift+arrows extend from the anchor, Ctrl+arrows move the focus, Ctrl+Space toggles. */
     du_focus(&ui,107); clock_ns+=600000000ull;
     chord(DU_KEY_LCTRL,0x1e); assert(fm_selected(&app.model,NULL)==app.model.count);
@@ -689,6 +714,58 @@ static void file_drag_tests(void)
     event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_SPACE); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
     assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected && !app.model.entries[3].selected);
     puts("PASS fx-19 Files keyboard selection: Ctrl+A, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    /* Folder hover navigation works in each list view; moving away resets
+     * the deadline and a refused recursive folder never opens. */
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        assert(!files_navigate(&app,"/Documents")); LIST()->view=modes[v]; files_update(&app);
+        save_drag("/Documents/Desktop/Third.txt",'F'); label_point("Target",&tx,&ty);
+        unsigned serial=40+v;
+        assert(over(serial,tx,ty,0)==FM_EFFECT_MOVE);
+        ui.now+=900000000ull; over(serial,tx,ty,0); assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial,1,0,0,0);
+        ui.now+=200000000ull; over(serial,tx,ty,0); assert(!app.loading);
+        ui.now+=1100000000ull; over(serial,tx,ty,0); files_test_wait(&app);
+        assert(!strcmp(app.model.path,"/Documents/Target") && app.drag_count==1);
+        files_drag_over(&app,serial,1,0,0,0);
+        assert(!files_navigate(&app,"/Documents")); label_point("Target",&tx,&ty);
+        save_drag("/Documents/Target",'D'); assert(over(serial+10,tx,ty,0)==FM_EFFECT_NONE);
+        ui.now+=2000000000ull; over(serial+10,tx,ty,0);
+        assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial+10,1,0,0,0);
+    }
+    LIST()->view=DU_DETAILS; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files folder hover: icons/list/details navigate after one second, leave resets delay, recursive target refused, drag data retained");
+
+    /* Places folder targets share the hover path without selecting a row. */
+    assert(!files_navigate(&app,"/Documents/Target"));
+    save_drag("/mnt/e/Other.txt",'F');
+    int place=-1;
+    for (unsigned i=0;i<app.place_count;i++) if (!strcmp(app.places[i].path,"/Documents")) place=(int)i;
+    assert(place>=0);
+    struct du_widget *places=du_get(&ui,103);
+    struct du_rect place_label=du_list_label(places,(unsigned)place);
+    assert(over(95,place_label.x+4,place_label.y+place_label.h/2,0)==FM_EFFECT_COPY && places->drop_hot==place+1);
+    ui.now+=1100000000ull; over(95,place_label.x+4,place_label.y+place_label.h/2,0); files_test_wait(&app);
+    assert(!strcmp(app.model.path,"/Documents")); files_drag_over(&app,95,1,0,0,0);
+    puts("PASS fx-dnd2 DD-4 Places: folder target highlight and timed navigation");
+
+    /* A failed delete after a move's copy keeps both copies. Acknowledging
+     * the summary exposes every retained name through the real dialog path. */
+    fake_file("/mnt/e/KeepOne.txt",12,1); fake_file("/mnt/e/KeepTwo.txt",18,2);
+    char *kept_paths[]={"/mnt/e/KeepOne.txt","/mnt/e/KeepTwo.txt"}; char kept_types[]={'F','F'};
+    assert(!fm_drag_save(&fake_vfs,kept_paths,kept_types,2));
+    assert(!files_navigate(&app,"/Documents/Target"));
+    snprintf(fake_readonly,sizeof(fake_readonly),"/mnt/e"); body=du_list_body(LIST());
+    files_drag_drop(&app,97,body.x+body.w-30,body.y+body.h-30,FM_EFFECT_MOVE); tick(); files_test_wait(&app);
+    assert(!app.job_active && app.job.state==FM_DONE && app.job.kept==2);
+    assert(fake_lookup(kept_paths[0])>=0 && fake_lookup(kept_paths[1])>=0 &&
+           fake_lookup("/Documents/Target/KeepOne.txt")>=0 && fake_lookup("/Documents/Target/KeepTwo.txt")>=0);
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"Both copies are kept"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepOne.txt"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepTwo.txt"));
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui)); fake_readonly[0]=0;
+    puts("PASS fx-dnd2 DD-7 Files drop: both copies retained, summary followed by each named warning on acknowledgement");
     files_destroy(&app); fake_assert_clean();
 }
 

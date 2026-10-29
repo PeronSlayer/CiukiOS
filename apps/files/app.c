@@ -1588,7 +1588,7 @@ static void properties_dialog(struct files_app *);
 static int property_prepare(void *);
 static int job_begin(struct files_app *a)
 {
-    if (a->job_active || a->loading) return -EBUSY;
+    if (a->job_active || a->loading || a->job.kept_pending) return -EBUSY;
     int r=transfer_start(a);
     if (r) { error_box(a,"Files","Cannot start the file worker:",r); return r; }
     a->transfer->prepare=NULL; a->transfer->ctx=NULL;
@@ -1991,6 +1991,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
      * copies the text; on the stack it pushed job_tick over the 4 KiB frame limit. */
     static char report[DU_DIALOG_TEXT];
     char report_title[64]; int report_icon = 0;
+    fm_job_report_begin(j);
     if (a->transfer->prepare==operations_undo_prepare && j->state==FM_FAILED)
         error_box(a,"Undo","Cannot undo the last file operation:",-j->error);
     else if (kind != FM_PROPERTIES && fm_job_report(j, report_title, sizeof(report_title), report, sizeof(report), &report_icon))
@@ -2658,6 +2659,12 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     switch (e->id) {
+    case D_ERROR: {
+        static char text[DU_DIALOG_TEXT]; char title[64]; int icon;
+        if (fm_job_report_next(&a->job, title, sizeof(title), text, sizeof(text), &icon))
+            du_message(a->ui, D_ERROR, title, text, icon, NULL, 0, 0, 0);
+        break;
+    }
     case D_EXTENSION:
         if (e->index==0) {
             du_set_text(W(a,W_RENAME),a->rename_pending); a->rename_confirmed=1; rename_commit(a);
@@ -2844,7 +2851,8 @@ static int drag_data(struct files_app *a, uint32_t serial)
     if (serial == a->drag_serial && a->drag_count) return 0;
     fm_drag_free(a->drag_paths, a->drag_types, a->drag_count);
     a->drag_paths = NULL; a->drag_types = NULL; a->drag_count = 0; a->drag_serial = serial;
-    a->drag_hover_node = -1; a->drag_hover_ns = 0;
+    a->drag_hover_ns = 0;
+    a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
     return fm_drag_load(&a->model.fs, &a->drag_paths, &a->drag_types, &a->drag_count);
 }
 static int read_only_volume(const struct files_app *a, int volume)
@@ -2898,8 +2906,7 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
         drag_highlight(a, 0, -1);
         return effect;
     }
-    /* Copy and move only: CiukiOS has no native file shortcuts (link). A CD
-     * source cannot be moved; a CD target accepts nothing. */
+    /* A CD source permits copy and shortcuts; a CD target accepts nothing. */
     *allowed = read_only_volume(a, target) ? 0 : read_only_volume(a, source) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
     unsigned effect = fm_drop_effect(source, target, keys, *allowed);
@@ -2945,7 +2952,8 @@ static void drop_delete(struct files_app *a)
 void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int y, unsigned keys)
 {
     if (phase == 1) {
-        drag_highlight(a, 0, -1); a->drag_hover_node = -1;
+        drag_highlight(a, 0, -1);
+        a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
         if (a->drag_status) a->drag_status(a, serial, FM_EFFECT_NONE, 0);
         return;
     }
@@ -2957,14 +2965,30 @@ void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int
         if (du_contains(list->box, x, y)) du_list_autoscroll(a->ui, list, x, y);
         else if (du_contains(tree->box, x, y)) du_list_autoscroll(a->ui, tree, x, y);
         effect = drag_evaluate(a, x, y, keys, destination, &allowed);
-        if (a->drag_widget == W_TREE && a->drag_index >= 0) {
-            if (a->drag_hover_node != a->drag_index) { a->drag_hover_node = a->drag_index; a->drag_hover_ns = a->ui->now; }
-            else if (a->ui->now - a->drag_hover_ns >= 1000000000ull && (unsigned)a->drag_index < a->tree_count &&
-                     !a->tree[a->drag_index].expanded && a->tree[a->drag_index].children) {
-                toggle_node(a, a->drag_index); a->drag_hover_ns = a->ui->now;
+        int folder = effect && a->drag_index >= 0 && !fm_is_recycle(destination);
+        if (!folder) {
+            a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
+        } else if (a->drag_hover_widget != a->drag_widget || strcmp(a->drag_hover_path, destination)) {
+            a->drag_hover_widget = a->drag_widget;
+            snprintf(a->drag_hover_path, sizeof(a->drag_hover_path), "%s", destination);
+            a->drag_hover_ns = a->ui->now; a->drag_hover_opened = 0;
+        } else if (!a->drag_hover_opened && a->ui->now - a->drag_hover_ns >= 1000000000ull) {
+            a->drag_hover_opened = 1;
+            if (a->drag_widget == W_TREE) {
+                int node = a->drag_index;
+                if ((unsigned)node < a->tree_count && !a->tree[node].expanded && a->tree[node].children) toggle_node(a, node);
+            } else {
+                /* Keep the immutable drag data across asynchronous navigation. */
+                char path[FM_PATH]; snprintf(path, sizeof(path), "%s", destination);
+                drag_highlight(a, 0, -1);
+                files_navigate(a, path);
+                effect = FM_EFFECT_NONE; allowed = 0; /* until the new view answers */
             }
-        } else a->drag_hover_node = -1;
-    } else drag_highlight(a, 0, -1);
+        }
+    } else {
+        drag_highlight(a, 0, -1);
+        a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
+    }
     a->drag_effect = effect; a->drag_allowed = allowed;
     if (a->drag_status) a->drag_status(a, serial, effect, allowed);
 }
