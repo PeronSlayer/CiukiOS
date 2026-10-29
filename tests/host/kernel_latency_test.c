@@ -509,8 +509,35 @@ static void present_turn_test(void)
            "(round-2 rule: presenter %u, latency %u, other %u) PASS\n",
            presenter, latency, other, old_presenter, old_latency, old_other);
 }
+/* acc-quake3 freeze (integration 11b, 2026-10-29): schedule() keeps the task
+ * rq_pop chose T_READY but unlinked until it runs, and cpu_switch's charge can
+ * flip the producer budget in between. The withdrawal must not link the chosen
+ * producer, or its preemption links it twice: a ready-list cycle that rq_pop
+ * walked forever with IF clear. */
+static void producer_dispatch_relink_test(void)
+{
+    static int source;
+    reset();
+    normal.state=T_READY; rq_push(&normal);
+    sched_audio_producer(&source,&normal,0);
+    sched_audio_lead(&source,true);
+    CHECK(normal.effective_priority==SCHED_AUDIO_PRODUCER && rq_linked(&normal));
+    struct task *chosen=rq_pop();
+    CHECK(chosen==&normal && normal.state==T_READY && !rq_linked(&normal));
+    producer_over=true; producer_refresh_all();        /* the flip inside cpu_switch */
+    CHECK(normal.effective_priority!=SCHED_AUDIO_PRODUCER && !rq_linked(&normal));
+    normal.state=T_RUNNING; g_current=&normal;          /* dispatched, then preempted */
+    normal.state=T_READY; rq_push(&normal);
+    unsigned linked=0;
+    for (unsigned p=0;p<SCHED_LEVELS;p++)
+        for (struct task *t=rq_head[p];t && linked<4;t=t->next) linked++;
+    CHECK(linked==1 && !normal.next && rq_tail[normal.effective_priority]==&normal);
+    g_current=&idle;
+    puts("producer budget flip during dispatch: the chosen producer stays off the ready list, one link after preemption PASS");
+}
 int main(void)
 {
+    producer_dispatch_relink_test();
     attribution_test();
     irqoff_phase_test();
     wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();vm_creation_test();maximum_tasks_test();
