@@ -1,0 +1,674 @@
+{
+  "schema_version": 1,
+  "title": "duke3d",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-A.md",
+  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 349,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\DUKE3D\\INSTALL.EXE",
+      "source_line": 361,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\DUKE3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Step 1 \u2014 Component Confirmation:",
+      "instruction": "- **Step 1 \u2014 Component Confirmation:**",
+      "source_line": 364,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret`.",
+      "instruction": "- Keys: Press `ret`.",
+      "source_line": 367,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Step 2 \u2014 Destination Directory:",
+      "instruction": "- **Step 2 \u2014 Destination Directory:**",
+      "source_line": 369,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Keys: Edit string to `C:\\GAME\\DUKE3D`, press `ret`.",
+      "instruction": "- Keys: Edit string to `C:\\GAME\\DUKE3D`, press `ret`.",
+      "source_line": 371,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\DUKE3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Step 3 \u2014 Extraction:",
+      "instruction": "- **Step 3 \u2014 Extraction:**",
+      "source_line": 373,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Step 4 \u2014 Completion Screen:",
+      "instruction": "- **Step 4 \u2014 Completion Screen:**",
+      "source_line": 376,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret` to exit to DOS prompt.",
+      "instruction": "- Keys: Press `ret` to exit to DOS prompt.",
+      "source_line": 379,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\DUKE3D\\SETUP.EXE",
+      "source_line": 382,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\DUKE3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "`Main Menu`:",
+      "instruction": "1. `Main Menu`:",
+      "source_line": 386,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Highlight `Sound Setup` (\"Setup sound and music for Duke Nukem 3D\"), press `ret`.",
+      "instruction": "- Highlight `Sound Setup` (\"Setup sound and music for Duke Nukem 3D\"), press `ret`.",
+      "source_line": 387,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "`Sound Setup Menu`:",
+      "instruction": "2. `Sound Setup Menu`:",
+      "source_line": 388,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Select `Choose Sound FX Card`, press `ret`.",
+      "instruction": "- Select `Choose Sound FX Card`, press `ret`.",
+      "source_line": 389,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Highlight `Sound Blaster` (\"You have a Sound Blaster, SB Pro, SB 16 or SB Compatible\"), press `ret`.",
+      "instruction": "- Highlight `Sound Blaster` (\"You have a Sound Blaster, SB Pro, SB 16 or SB Compatible\"), press `ret`.",
+      "source_line": 391,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster Configuration`:",
+      "instruction": "3. `Sound Blaster Configuration`:",
+      "source_line": 392,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster Address`: Select `Set Sound Blaster Port Address to 0x220`, press `ret`.",
+      "instruction": "- `Sound Blaster Address`: Select `Set Sound Blaster Port Address to 0x220`, press `ret`.",
+      "source_line": 393,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster Type`: Select `Sound Blaster 16 or AWE32`, press `ret`.",
+      "instruction": "- `Sound Blaster Type`: Select `Sound Blaster 16 or AWE32`, press `ret`.",
+      "source_line": 394,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster Interrupt`: Select `IRQ 5`, press `ret`.",
+      "instruction": "- `Sound Blaster Interrupt`: Select `IRQ 5`, press `ret`.",
+      "source_line": 395,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster 8-bit DMA`: Select `DMA channel 1`, press `ret`.",
+      "instruction": "- `Sound Blaster 8-bit DMA`: Select `DMA channel 1`, press `ret`.",
+      "source_line": 396,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "`Sound Blaster 16-bit DMA`: Select `DMA channel 5`, press `ret`.",
+      "instruction": "- `Sound Blaster 16-bit DMA`: Select `DMA channel 5`, press `ret`.",
+      "source_line": 397,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Select `Use the settings above and continue with sound setup`, press `ret`.",
+      "instruction": "- Select `Use the settings above and continue with sound setup`, press `ret`.",
+      "source_line": 398,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "`Choose Music Card`:",
+      "instruction": "4. `Choose Music Card`:",
+      "source_line": 399,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Select `Choose Music Card`, press `ret`.",
+      "instruction": "- Select `Choose Music Card`, press `ret`.",
+      "source_line": 400,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Select `Sound Blaster` (for OPL FM synthesis) or `General Midi` (Midi Port 0x330). Press `ret`.",
+      "instruction": "- Select `Sound Blaster` (for OPL FM synthesis) or `General Midi` (Midi Port 0x330). Press `ret`.",
+      "source_line": 402,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "`Save Settings`:",
+      "instruction": "5. `Save Settings`:",
+      "source_line": 403,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Press `esc` to return to `Main Menu`.",
+      "instruction": "- Press `esc` to return to `Main Menu`.",
+      "source_line": 404,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-19",
+      "group": "sound-setup",
+      "screen": "Highlight `Save Settings` (\"Save current setup and exit setup program\"), press `ret`.",
+      "instruction": "- Highlight `Save Settings` (\"Save current setup and exit setup program\"), press `ret`.",
+      "source_line": 405,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 349,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\DUKE3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

@@ -94,6 +94,11 @@ they do not prove the twenty games play or exchange multiplayer traffic.
    `scripts/test/acceptance.sh --case acc-ipx-ID` on the canonical image.
    `scripts/test/acceptance.sh --list` needs no image or QEMU.
 
+fx-calibrate-tool: steps 3–5 of the installation run as one unattended
+exploration per title, `scripts/test/dos_calibrate.py explore`, then `review`
+and `promote` (`docs/validation/fx-calibrate-tool.md`, which also records why
+a plain desktop DOS Box cannot yet keep an installed tree).
+
 The runner stages the pinned installed tree into the existing DOS FAT16
 volume inside the **outer run overlay**, then updates that overlay's DOS
 sidecar and temporary Games link. The canonical DOS kernel and image are not

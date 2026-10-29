@@ -1,0 +1,450 @@
+{
+  "schema_version": 1,
+  "title": "cosmo",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 196,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\COSMO\\INSTALL.EXE",
+      "source_line": 205,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\COSMO"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
+      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 209,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or any key).",
+      "instruction": "- Action / Keys: Press `Enter` (or any key).",
+      "source_line": 217,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
+      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 218,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter`.",
+      "instruction": "- Action / Keys: Press `Enter`.",
+      "source_line": 224,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
+      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
+      "source_line": 225,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\COSMO`, press `Enter`.",
+      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\COSMO`, press `Enter`.",
+      "source_line": 228,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\COSMO"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
+      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 229,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Action: Decompresses `cossw12.shr` into destination directory via internal Apogee SHR routine.",
+      "instruction": "- Action: Decompresses `cossw12.shr` into destination directory via internal Apogee SHR routine.",
+      "source_line": 230,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-10",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "source_line": 237,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-11",
+      "group": "original-installer",
+      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
+      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 238,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-12",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press any key to exit to DOS.",
+      "instruction": "- Action / Keys: Press any key to exit to DOS.",
+      "source_line": 245,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start COSMO1.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\COSMO\\COSMO1.EXE",
+      "source_line": 247,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\COSMO"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "COSMO1.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Press `S` to toggle sound effects (\"Sound Toggle: The sound is now ON! / The sound is now OFF!\").",
+      "instruction": "- Press `S` to toggle sound effects (\"Sound Toggle: The sound is now ON! / The sound is now OFF!\").",
+      "source_line": 252,
+      "actions": [
+        {
+          "keys": [
+            "s"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Press `M` to toggle background music (\"Music Toggle: The music is now ON! / The music is now OFF!\").",
+      "instruction": "- Press `M` to toggle background music (\"Music Toggle: The music is now ON! / The music is now OFF!\").",
+      "source_line": 253,
+      "actions": [
+        {
+          "keys": [
+            "m"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Sound testing: option `T)est sound`, enter sound number, press `Enter` to hear sound.",
+      "instruction": "- Sound testing: option `T)est sound`, enter sound number, press `Enter` to hear sound.",
+      "source_line": 261,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\COSMO from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 196,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\COSMO"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

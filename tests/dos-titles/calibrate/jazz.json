@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "title": "jazz",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "direct-zip-1",
+      "group": "direct-zip",
+      "screen": "DOS prompt with original direct ZIP files in C:\\GAME\\JAZZ",
+      "instruction": "install20 direct-zip goal: This package has no installer. Copy all original direct ZIP members to C:\\GAME\\JAZZ; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install.",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\JAZZ\\SETUP.EXE",
+      "source_line": 802,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Main Setup Menu (\"Jazz Jackrabbit Setup\"):",
+      "instruction": "1. Main Setup Menu (\"Jazz Jackrabbit Setup\"):",
+      "source_line": 805,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Action: Select `Select Sound Card`, press `Enter`.",
+      "instruction": "- Action: Select `Select Sound Card`, press `Enter`.",
+      "source_line": 808,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "BLASTER Auto-Detection Screen:",
+      "instruction": "2. BLASTER Auto-Detection Screen:",
+      "source_line": 809,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Action / Keys: Select `Yes` (or select `No` to customize).",
+      "instruction": "- Action / Keys: Select `Yes` (or select `No` to customize).",
+      "source_line": 811,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Manual Sound Card Selection (if selecting manually):",
+      "instruction": "3. Manual Sound Card Selection (if selecting manually):",
+      "source_line": 812,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Select Port Address: `0220h`.",
+      "instruction": "- Select Port Address: `0220h`.",
+      "source_line": 814,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Select Main IRQ: `IRQ 5`.",
+      "instruction": "- Select Main IRQ: `IRQ 5`.",
+      "source_line": 815,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Select DMA Channel Out: `DMA 1`.",
+      "instruction": "- Select DMA Channel Out: `DMA 1`.",
+      "source_line": 816,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Select DMA Channel In: `DMA 5` (or 1).",
+      "instruction": "- Select DMA Channel In: `DMA 5` (or 1).",
+      "source_line": 817,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Select Playback Quality: choose `High Quality (486-33)` (20,100 Hz) or `Very High Quality (486-50)` (32,100 Hz) or `Ultra high quality (Pentium)` (44,100 Hz).",
+      "instruction": "- Select Playback Quality: choose `High Quality (486-33)` (20,100 Hz) or `Very High Quality (486-50)` (32,100 Hz) or `Ultra high quality (Pentium)` (44,100 Hz).",
+      "source_line": 818,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Select `Exit to Main Menu`.",
+      "instruction": "- Select `Exit to Main Menu`.",
+      "source_line": 819,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Exit & Save:",
+      "instruction": "4. Exit & Save:",
+      "source_line": 820,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Select `Exit and Save` (persists settings and terminates).",
+      "instruction": "- Select `Exit and Save` (persists settings and terminates).",
+      "source_line": 821,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\JAZZ from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}
