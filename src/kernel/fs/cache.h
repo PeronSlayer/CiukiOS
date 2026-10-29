@@ -67,7 +67,7 @@ struct cache_device {
     uint64_t frontier; /* numbered publication boundary, passed to f1-83 requests */
     uint64_t accepted, durable, buffered_completions, durable_completions;
     uint32_t generation;
-    bool barrier_active, durability_lost;
+    bool barrier_active, durability_lost, barrier_pending;
     bool requested;
 };
 /* Stack-owned transport reservation; owner waits for joined readers before

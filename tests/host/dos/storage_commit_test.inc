@@ -90,7 +90,8 @@ static void slow_commit_tests(void) {
     assert(durability_clock-start==2500000 && durability_slow_flushes==flushes+1);
     assert(!(k.flags&1) && !c.raise && !commit_ifs.file[0].used);
     assert(!s->failed && !s->readonly && !s->pending && !s->sealed);
-    assert(commit_ifs.request.deadline==start+2500000+DOS_FILE_BUDGET_US);
+    /* fx-wgate: a close is a mutation with the 30 s budget; storage time is suspended. */
+    assert(commit_ifs.request.deadline==start+2500000+DOS_FILE_WRITE_BUDGET_US);
     assert(!fs_request_current()); commit_abandon(); commit_reopen();
     char payload[513]; memset(payload,0x5a,512); payload[512]=0;
     /* read_file's small buffer is deliberately not used for this payload. */

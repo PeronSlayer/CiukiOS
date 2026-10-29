@@ -370,6 +370,11 @@ enum fs_error {
      * floppy) with no medium mounted: Win32 ERROR_NOT_READY, DOS 15h. */
     FS_ENXIO=6
 };
+/* Wait/admission/resource errors say nothing about device health. */
+static inline bool fs_error_device(int e) {
+    return e==-FS_EIO || e==-FS_EQUARANTINED || e==-FS_EROFS ||
+        e==-FS_ENXIO || e==-FS_EUCLEAN;
+}
 static inline uint16_t fs_rd16(const void *v) {
     const uint8_t *p=v; return (uint16_t)(p[0] | (uint16_t)p[1]<<8);
 }

@@ -78,7 +78,8 @@ class DesktopC(OuterVolume, unittest.TestCase):
         subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-Wall', '-Wextra', '-Werror',
                         '-O1', '-g', '-fsanitize=address,undefined', '-pthread',
                         '-I', ROOT / 'src/kernel/include', '-I', ROOT / 'src/kernel/fs',
-                        ROOT / 'src/kernel/fs/fs_port.c', ROOT / 'src/kernel/lib/sha256.c',
+                            ROOT / 'src/kernel/fs/fs_port.c', ROOT / 'src/kernel/fs/blkreq.c',
+                            ROOT / 'src/kernel/lib/sha256.c',
                         ROOT / 'src/kernel/vm/dos_save.c', ROOT / 'tests/host/dos/journal_writer.c',
                         '-o', cls.writer], check=True, env=dict(os.environ, TMPDIR=str(d)))
         # The private disk: MBR, one 0Eh FAT16 partition at LBA 63 (the

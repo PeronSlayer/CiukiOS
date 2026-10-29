@@ -1,0 +1,90 @@
+# fx-wgate: a slow flush never makes a volume read-only
+
+- **Written:** 2026-10-29 23:12 by the lead. Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Priority: critical path of the 1.0 Beta** (the DOS installer calibrations). It also affects every user.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-wgate`, branch `wt/fx-wgate` from `wt/integ11b` (`b402612cf`).
+
+## Evidence
+
+The calibrations ran on QEMU: integration 11b image, 5 parallel TCG guests, qcow2 overlays with `cache=writeback`. Larger DOS writes to C: fail inside the guest.
+
+**duke2, run `9c3ba2f3`.**
+- `COPY D:\SYSTEM\MEDIA\DUKE2\*.* C:\MEDIA\DUKE2` (1 MB) shows FreeCOM's "Unable to write to file … disc full?", then "write-protection violation attempted (A)bort, (R)etry, (F)ail?".
+- The serial log shows, in order:
+  1. `[storage] readonly reason=transaction_durability file=G0K2…COW cluster=0`;
+  2. the same for `tango.cis`. The desktop then shows "Storage is read-only: C: read-only volume transaction_durability";
+  3. `readonly reason=write_error file=DN2SW10.SHR`.
+
+**Other titles.**
+- **hexen, run `0b55387c`:** the same sequence on the installer's second file (21 KB).
+- **descent, descent2 and blakestone:** `readonly reason=write_error` on the DOS volume, and the installers fail.
+
+## Mechanism (code reading by the lead)
+
+1. **The DOS request budget.** `src/kernel/vm/dos_unified_ifs.c:528` gives every INT 21h file request a deadline of `DOS_FILE_BUDGET_US` (2 s, `dos_file.h:14`). Lock and event waits under that request return `-VFS_ETIMEOUT` or `-VFS_ECANCELLED`.
+2. **The cache barrier.** `src/kernel/fs/cache.c:1516` `barrier()` breaks out of its write-back loop on a wait error. At line 1540 it sets `s->durability_lost=true` for any error, so the request's own deadline counts as a device failure.
+3. **The transaction.** `src/kernel/fs/fat.c:2335` `transaction_durable()` treats every barrier error other than `-FS_EROFS` as a write error. It sets `FAT_RO_WRITE_ERROR` and calls `fat_revoke_write("transaction_durability")`.
+4. **Outside a transaction.** `write_error()` (`fat.c:338`) also revokes on `-VFS_ETIMEOUT` and `-VFS_ECANCELLED`.
+
+One barrier slower than the caller's deadline therefore makes the system volume and the DOS C: read-only for the rest of the session. The barrier can be slow because the guest ATA FLUSH became a host `fdatasync` under load. On real hardware the same happens when an older IDE disk flushes several MiB.
+
+Windows 98 behaves differently. A slow or retried I/O request is not a media failure:
+- IOS and VCACHE keep the volume writable;
+- a real device error reaches the DOS program as an INT 24h critical error (Abort, Retry, Fail), and the user can retry.
+
+Research it in the Resource Kit (`build/rskt/`: file system, IOS and VCACHE chapters) and in the Windows 98 DDK documentation of IOS request completion and timeouts. Record the sources.
+
+## Scope
+
+1. **Separate the caller's deadline from the device's state.**
+   - A request timeout or cancellation while waiting for, or inside, a barrier is the caller's result only:
+     - it never sets `durability_lost`;
+     - it never sets `FAT_RO_WRITE_ERROR` or revokes the write gate;
+     - it never quarantines the device.
+   - The barrier's write-back still completes, or is resumed by the lazy writer, with its own durable accounting.
+   - Only a device error (`-FS_EIO`, a quarantined device, `-FS_EROFS`, media loss) changes durability or the gate.
+   - Keep the C2 and transaction crash-consistency rules: a later barrier or mount recovery must still see a consistent dependency chain. A cancelled durable wait leaves the transaction undurable and retriable, not failed.
+2. **Audit the class.** Find every site in `src/kernel/fs/` and `src/kernel/vm/` (13 or more in `fs/` alone) where a request-scoped error (`VFS_ETIMEOUT`, `VFS_ECANCELLED`, `FS_EAGAIN`) flows into:
+   - `fat_revoke_write`;
+   - `ro_reasons`;
+   - `durability_lost`;
+   - quarantine;
+   - `cache` `remember()`, or any other sticky state.
+
+   List each site in the report with its decision.
+3. **The DOS side.**
+   - A request that runs out of its 2 s budget on a write or commit returns the existing retry or critical-error path (`dos_error`, the `retry` state at `dos_unified_ifs.c:530`). It never returns a write-protection violation.
+   - Check whether a write or commit of a reasonable size (1–8 MiB copy, file close commit) should wait for the barrier longer than 2 s, the way a DOS program waits for a slow floppy or disk. Decide, and document the decision in `docs/design/unified-dos-contract.md`.
+4. **Host tests:**
+   - a barrier whose device flush takes longer than the request deadline: the request reports timeout or retry; the volume stays writable; the next barrier makes the data durable; the remount is clean;
+   - a cancellation in the middle of a transaction barrier: the same assertions, plus the transaction replay or recovery invariants;
+   - a real device error during the barrier still revokes the gate, as today;
+   - the DOS IFS path, using `run_persistent_saves.sh` and the dosvm suite: a large COPY to C: with a slow flush completes, and no `readonly` record appears.
+5. Update `docs/design/win98-class-resource-management.md` (the f0-42 contract; the cache and durability section) and write `docs/validation/fx-wgate.md`.
+
+## Rules
+
+- Never commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run sequentially, with `nice -n 19`:
+  - the FAT, cache and VFS host suites (`scripts/test/host_kernel_tests.sh`, sections fs, cache, fat and vfs);
+  - `tests/host/dos/run_persistent_saves.sh`;
+  - `discover -s tests/host -p test_dos_desktop_c.py`;
+  - the dosvm section of `scripts/test/host_kernel_tests.sh`.
+- Append to `build/codex/fx-wgate-report.md`.
+
+## Amendment 1 (2026-10-29 23:12, lead)
+
+**The failure does not depend on load.** duke2 ran alone, with no other QEMU guest on the host (image `89c2f278…`, started 23:08). The 1 MB `COPY` failed with the same sequence: `transaction_durability` on `G0K2…COW`, then `tango.cis`, then `write_error` on `DN2SW10.SHR`. One file copy to the desktop C: is therefore enough to cross the 2 s request deadline on an otherwise idle guest. Two consequences:
+
+1. **Find out why.** Find out why one ordinary DOS write burst needs a barrier slower than 2 s.
+   - Candidates: a barrier per DOS write, through the C: journal file on the outer FAT32; the write-back of the whole outer cache inside the DOS request; or the journal's own flush (`dos_save_commit`) running inside the DOS request scope.
+   - Measure it in the host models: barriers per MiB copied, and bytes flushed per barrier.
+   - Fix it so that a COPY of several MiB costs a bounded number of barriers. Coordinate with fx-dosc-commit (`wt/fx-dosc`), which adds lazy and close commits: the journal commit must run outside the DOS request's deadline, or with its own deadline, never under the INT 21h 2 s budget.
+2. **The journal fails permanently on one timeout.** `src/kernel/vm/dos_save.c`:
+   - `save_io()` (line 17) calls `save_failed()` on any write error;
+   - `dos_save_commit()` calls it on a flush error.
+
+   So one `VFS_ETIMEOUT` or `VFS_ECANCELLED` inside the DOS request scope fails the journal for the whole session: `s->failed` is set, and every later commit returns EIO. This is independent of the FAT write gate. Apply the same rule as scope 1: a request-scoped timeout leaves the journal retriable, and only a device error fails it.
+
+   Host tests:
+   - a timed-out journal write or commit is retried and later commits succeed;
+   - a device error still fails the journal.

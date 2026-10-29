@@ -1464,11 +1464,11 @@ int storage_writeback(struct storage *s, uint32_t now)
         int error = cache_error(&s->cache, &v->io);
         /* Healthy volume reservations may be held by a throttled writer
          * waiting for this service. Reserve only to publish an actual error. */
-        if (!error) { vfs_unlock(&s->vfs); continue; }
+        if (!fs_error_device(error)) { vfs_unlock(&s->vfs); continue; }
         vfs_reserve_locked(&s->vfs,vfs_drive_mask(d));
         if (!v->present || !v->fat.mounted) { vfs_unlock(&s->vfs); continue; }
         error=cache_error(&s->cache,&v->io);
-        if (error) {
+        if (fs_error_device(error)) {
             if (!(v->fat.ro_reasons & FAT_RO_WRITE_ERROR))
                 klog("[storage] failure stage=writeback drive=%c disk=%u result=%d scope=volume fallback=readonly",
                      'A'+d,v->disk,error);

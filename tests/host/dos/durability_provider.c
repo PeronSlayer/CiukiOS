@@ -15,7 +15,8 @@ bool kwait_wait_until(struct kwait *wait,bool (*ready)(void *),void *arg,uint64_
 { (void)wait; (void)until; while (!ready(arg)) { struct timespec t={0,1000000}; nanosleep(&t,0); } return true; }
 uint64_t deadline_after_ms(uint32_t ms) { return (uint64_t)fs_now_ms()+ms; }
 void task_sleep_ms(uint32_t ms) { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; nanosleep(&t,0); }
-void klog(const char *fmt,...) { (void)fmt; }
+/* Weak: the saves test supplies a klog that counts readonly records. */
+__attribute__((weak)) void klog(const char *fmt,...) { (void)fmt; }
 /* No optional VM read cache is configured by this fixture. */
 uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; assert(0); return 0; }
 void pmm_free(uint32_t phys) { (void)phys; assert(0); }

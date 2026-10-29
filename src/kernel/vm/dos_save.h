@@ -7,6 +7,9 @@
 #define DOS_SAVE_QUOTA (64u * 1024u * 1024u)
 #define DOS_SAVE_SECTORS 262144u
 #define DOS_SAVE_MISMATCH 1
+/* Durability is not charged to the INT 21h lock/admission budget. Device
+ * transports still retain their own timeout and quarantine policy. */
+#define DOS_SAVE_IO_BUDGET_US 30000000u
 /* fx-dosc: namespace 0 is a user's desktop DOS Box C: (a window started
  * without a Programs > Games title), persistent like the disk of a Windows 98
  * MS-DOS Prompt. Titles are 1..CIUKI_DOSVM_GAME_COUNT. Its journal may hold

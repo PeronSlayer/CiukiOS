@@ -4,13 +4,14 @@
 #include "../../../src/kernel/vm/dos_save_store.h"
 #include "../../../src/kernel/vm/dos_file_volume.h"
 #include "../../../src/kernel/vm/dos_identity.h"
+#include "../../../src/kernel/vm/dos_unified_ifs.h"
 #include <ciuki/storage.h>
 #include <ciuki/blkpart.h>
 #include <assert.h>
 #include <stdio.h>
 static uint64_t durability_clock=1000;
 static unsigned durability_slow_flush_us,durability_slow_flushes;
-#define OK(x) assert((x)==0)
+#define OK(x) do { int result_=(x); if (result_) fprintf(stderr,"line %u: %s = %d\n",__LINE__,#x,result_); assert(!result_); } while (0)
 #define SMALL (4u*1024u*1024u)
 struct cut_file {
     uint8_t live[SMALL],stable[SMALL];
@@ -121,11 +122,52 @@ static void crash_tests(void)
     free(f); free(baseline);
     puts("PASS journal: every record/marker write and both flush cuts, lost/reordered/torn tails, atomic two-sector recovery, quota, identity");
 }
+static void interrupted_journal_tests(void)
+{
+    struct cut_file *f=calloc(1,sizeof(*f)); assert(f);
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_EIO};
+    struct dos_save_identity id=identity(1,'a');
+    uint8_t next[512],got[512]; memset(next,0x92,sizeof(next));
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned cut=1;cut<=5;cut++) {
+        memset(f,0,sizeof(*f)); struct dos_save s={0}; struct dos_save_io io=cut_ops(f);
+        OK(dos_save_open(&s,&io,&id,0)); uint32_t frontier=s.committed;
+        f->events=0; f->cut=cut; f->error=errors[i]; f->mode=2;
+        int e=dos_save_write(&s,7,next); if (!e) e=dos_save_commit(&s,false);
+        assert(e==errors[i] && s.committed==frontier);
+        assert(s.failed==(errors[i]==-FS_EIO) && s.readonly==s.failed);
+        f->stopped=false; f->cut=0; f->error=0;
+        if (!s.failed) {
+            OK(dos_save_write(&s,7,next)); OK(dos_save_commit(&s,true));
+            dos_save_release(&s); s=(struct dos_save){0};
+            OK(dos_save_open(&s,&io,&id,f->size));
+            OK(dos_save_read(&s,7,got)); assert(!memcmp(got,next,512));
+        } else assert(dos_save_commit(&s,false)==-FS_EIO);
+        dos_save_release(&s);
+    }
+    free(f);
+    puts("PASS journal interruption: header/data/marker writes and both flushes retry timeout/cancel/EAGAIN; EIO stays failed; replay validates");
+}
 #define DISK_SECTORS 8192u
 #define SYSTEM_SECTORS 32768u
 static uint8_t system_disk[SYSTEM_SECTORS*512u],base_disk[DISK_SECTORS*512u];
 static unsigned physical_writes,physical_cut_at,physical_torn;
 static bool physical_stopped;
+static uint64_t physical_bytes, barrier_bytes, barrier_max_bytes;
+static unsigned physical_flushes;
+static unsigned readonly_records,slow_flushes;
+static uint64_t slow_time;
+static bool slow_flush;
+void klog(const char *format_,...) {
+    if (strstr(format_,"[storage] readonly")) readonly_records++;
+}
+static uint64_t slow_now(void *arg) { (void)arg; return slow_time; }
+static void slow_pause(void *arg) { (void)arg; slow_time+=1000; }
+static uint8_t ifs_memory[65536];
+static bool ifs_check(void *arg,uint32_t at,size_t n,bool write) {
+    (void)arg; (void)write; return at<=sizeof(ifs_memory) && n<=sizeof(ifs_memory)-at;
+}
+static void ifs_read(void *arg,uint32_t at,void *data,size_t n) { (void)arg; memcpy(data,ifs_memory+at,n); }
+static void ifs_write(void *arg,uint32_t at,const void *data,size_t n) { (void)arg; memcpy(ifs_memory+at,data,n); }
 static int memory_read(struct blkdev *d,uint64_t lba,uint32_t count,void *buf)
 { int e=blkdev_range(d,lba,count); if (!e) memcpy(buf,(uint8_t *)d->ctx+lba*512u,(size_t)count*512u); return e; }
 static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *buf)
@@ -138,11 +180,19 @@ static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void 
             physical_stopped=true; return -FS_EIO;
         }
         memcpy((uint8_t *)d->ctx+(lba+i)*512u,(const uint8_t *)buf+i*512u,512);
+        physical_bytes+=512;
     }
     return 0;
 }
 static int memory_flush(struct blkdev *d) {
-    (void)d;
+    (void)d; physical_flushes++;
+    uint64_t bytes=physical_bytes-barrier_bytes; barrier_bytes=physical_bytes;
+    if (bytes>barrier_max_bytes) barrier_max_bytes=bytes;
+    if (slow_flush) {
+        slow_flush=false; slow_flushes++; slow_time+=3000000;
+        const struct vfs_request *r=fs_request_current();
+        assert(r && r->deadline>slow_time); /* independent journal deadline */
+    }
     if (durability_slow_flush_us) {
         const struct vfs_request *r=fs_request_current();
         assert(r && !strcmp(r->operation,"dos_commit"));
@@ -274,7 +324,8 @@ static void store_tests(void)
     OK(dos_file_volume_abandon(guest));
     assert(save.committed==frontier && save.pending && physical_writes==publications);
     namespace_close(false);
-    namespace_open(&id,path,&archived); assert(save.recovered_bytes==tail_bytes);
+    namespace_open(&id,path,&archived);
+    assert(save.recovered_bytes>=tail_bytes && save.recovered_bytes<tail_bytes+65536u);
     assert(dos_save_read(&save,7000,pending)==-FS_ENOENT);
     OK(dos_file_volume_open(guest,&cache,&merged_device,true));
     read_file(&guest->table,"C:\\GAME\\SAVE.DAT","saved level 7");
@@ -300,7 +351,8 @@ static void store_tests(void)
     write_file(&guest->table,"C:\\OTHER.SAV","title two"); OK(dos_file_volume_close(guest)); namespace_close(true);
     id=identity(1,'b'); namespace_open(&id,path,&archived); assert(archived==1 && !save.rows); namespace_close(true);
     struct vfs_find find; OK(vfs_find_first(&table,DOS_SAVE_ROOT "\\G1-*.BAK",0,&find,&entry));
-    assert(entry.size>1024); uint32_t bytes=0; OK(dos_save_store_query(&table,DOS_SAVE_ROOT,1,&bytes)); assert(bytes==1024);
+    assert(entry.size>1024); uint32_t bytes=0; OK(dos_save_store_query(&table,DOS_SAVE_ROOT,1,&bytes));
+    assert(bytes==65536); /* initialized journal capacity, 1024 committed bytes */
     id.kernel=1; namespace_open(&id,path,&archived); assert(archived==1 && !save.rows); namespace_close(true);
     /* Same namespace, incompatible filesystem identity with a valid header
      * checksum: preserve it as well, without attaching any old sectors. */
@@ -501,6 +553,10 @@ static void profile_store_tests(void)
  * transient G0K..V..COW and a changed base are archived, never attached. */
 static void desktop_store_tests(void)
 {
+    /* Match the production provider and ATA write-back disk. Write-through
+     * fixtures silently skip the journal commits at logical C2 barriers. */
+    system_device.write_cache_state=BLKDEV_CACHE_ENABLED;
+    merged_device.write_cache_state=BLKDEV_CACHE_ENABLED;
     format(system_disk,SYSTEM_SECTORS); format(base_disk,DISK_SECTORS);
     base_device.ctx=base_disk; physical_stopped=false; physical_cut_at=0;
     OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
@@ -524,6 +580,13 @@ static void desktop_store_tests(void)
     OK(dos_save_store_open(&save_file,&save,&desk,root,path,&archived));
     char expected[DOS_SAVE_PATH]; snprintf(expected,sizeof(expected),"%s\\G0K2%s.COW",root,desk.base);
     assert(archived==1 && !strcmp(path,expected) && save.quota==DOS_SAVE_DESKTOP_QUOTA && !save.rows);
+    uint8_t probe[512]={0x79}; OK(dos_save_write(&save,7001,probe));
+    struct vfs_request short_request={.deadline=slow_time+2000000,.now=slow_now,.pause=slow_pause};
+    struct fs_request_scope short_scope;
+    slow_flush=true; fs_request_enter(&short_scope,&short_request);
+    OK(dos_save_commit(&save,false));
+    fs_request_leave(&short_scope);
+    assert(slow_time>short_request.deadline && !save.failed && !native.readonly);
     struct fat_entry entry; assert(vfs_stat(&table,name,&entry)==-FS_ENOENT);
     snprintf(name,sizeof(name),"%s\\VM00000007.COW",root); read_file(&table,name,"transient window");
     struct vfs_find find; snprintf(name,sizeof(name),"%s\\G0-*.BAK",root); OK(vfs_find_first(&table,name,0,&find,&entry));
@@ -534,10 +597,43 @@ static void desktop_store_tests(void)
     OK(vfs_mkdir(&guest->table,"C:\\GAME",0)); OK(vfs_mkdir(&guest->table,"C:\\GAME\\TEST",0));
     static uint8_t payload[1024*1024]; for (unsigned i=0;i<sizeof(payload);i++) payload[i]=(uint8_t)(i*131u+i/4096u);
     int fd=vfs_open(&guest->table,"C:\\GAME\\TEST\\INSTALL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(fd>=0);
+    unsigned before_flushes=physical_flushes;
+    uint64_t before_bytes=physical_bytes;
+    barrier_bytes=physical_bytes; barrier_max_bytes=0;
+    unsigned before_readonly=readonly_records,before_slow=slow_flushes;
+    slow_flush=true;
+    /* Enter the production unified IFS request dispatcher with a valid SFT
+     * and SDA/DTA. Memory transport is the only guest-side fake. */
+    static struct dos_unified unified;
+    static struct dfv2_ifs ifs;
+    memset(&unified,0,sizeof(unified)); memset(ifs_memory,0,sizeof(ifs_memory));
+    unified.layout.sft_count=1; unified.layout.slot[0]=(struct dos_file_far){0,0x100};
+    unified.layout.sda=(struct dos_file_far){0,0x200};
+    struct dos_file_ops ops={.check=ifs_check,.read=ifs_read,.write=ifs_write,.wall=slow_now,.pause=slow_pause};
+    dfv2_ifs_init(&ifs,&unified,&ops,0,1,1);
+    OK(dfv2_ifs_map(&ifs,2,&guest->table,2,false)); ifs.active=true; ifs.owned=1u<<2;
+    ifs.file[0]=(struct dfv2_ifs_file){.used=true,.guest=2,.handle=fd,.nonce=7,
+        .generation=guest->table.vfs->generation[2],.table=&guest->table};
+    fs_wr16(ifs_memory+0x1000,1); fs_wr16(ifs_memory+0x1005,0x8002); fs_wr32(ifs_memory+0x101b,7);
+    fs_wr16(ifs_memory+0x2000+DFV2_SDA_DTA+2,0x300);
+    struct dfv2_backend backend; dfv2_ifs_backend(&ifs,&backend);
     for (unsigned at=0;at<sizeof(payload);at+=16384) {
-        size_t done=0; OK(vfs_write(&guest->table,fd,payload+at,16384,&done)); assert(done==16384);
+        memcpy(ifs_memory+0x3000,payload+at,16384);
+        struct dfv2_call call={.ax=0x1109,.es=0x100,.cx=16384}; struct dfv2_critical critical={0};
+        assert(backend.request(backend.arg,DFV2_ROLE_LOCAL,&call,&critical)==DOS_FILE_DONE);
+        assert(!(call.flags&1) && call.cx==16384 && !critical.raise);
     }
+    struct dfv2_call commit={.ax=0x1107,.es=0x100}; struct dfv2_critical critical={0};
+    assert(backend.request(backend.arg,DFV2_ROLE_LOCAL,&commit,&critical)==DOS_FILE_DONE);
+    assert(!(commit.flags&1) && !critical.raise && !ifs.stats.failed);
+    guest->table.request=0; /* the fixture owns the handle's final close */
+    assert(slow_flushes==before_slow+1 && readonly_records==before_readonly && !native.readonly && !guest->fat.readonly && !save.failed);
+    assert(physical_flushes-before_flushes<4096);
+    puts("PASS slow-flush IFS COPY: 1 MiB, 3 s device flush, explicit commit, zero readonly records; journal outlives original 2 s caller");
     OK(vfs_close(&guest->table,fd)); write_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=7");
+    printf("MEASURE desktop COPY bytes=%zu barriers=%u flushed_bytes=%llu max_bytes_per_barrier=%llu\n",
+        sizeof(payload),physical_flushes-before_flushes,(unsigned long long)(physical_bytes-before_bytes),
+        (unsigned long long)barrier_max_bytes);
     OK(dos_file_volume_close(guest)); assert(save.rows>2048 && save.end<save.quota);
     /* A second window of the same user: share conflict, nothing written. */
     struct dos_save other_save={0}; struct dos_save_file other_file={.table=&table};
@@ -546,6 +642,7 @@ static void desktop_store_tests(void)
     assert(other_file.fd<0 && !other_archived && !other_save.index_pages && save.end==end);
     /* First writer appends, commits and closes in the second opener's
      * stat/open gap. The successor must replay that append, never truncate it. */
+    OK(vfs_pagefile_trim(&table,save_file.fd,save.end)); /* cross the old physical EOF */
     handover_path=path;
     OK(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived));
     assert(handovers==1 && !handover_path && !other_archived && other_save.committed==handover_frontier);
@@ -600,6 +697,9 @@ static void desktop_store_tests(void)
     uint32_t frontier=save.committed; assert(frontier==1024);
     uint8_t sector[512]; memset(sector,0x3e,sizeof(sector));
     OK(dos_save_write(&save,7001,sector)); assert(save.end==2048);
+    /* Remove only the zero capacity tail, so the next marker really needs
+     * a new cluster even with the journal's chunked growth policy. */
+    OK(vfs_pagefile_trim(&table,save_file.fd,save.end));
     int filler=vfs_open(&table,"C:\\FILL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(filler>=0);
     uint64_t free_bytes; uint32_t cluster_bytes;
     for (;;) {
@@ -631,6 +731,6 @@ static void desktop_store_tests(void)
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
     if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); }
-    else { crash_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); }
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

@@ -57,7 +57,7 @@ struct fat_transaction {
     bool read_overflow;
     /* LOG_WRITE: DATA into owned reserved clusters only (see transaction
      * run). Independent of every other publication's metadata. */
-    bool data_only;
+    bool data_only, buffered;
     uint64_t read_sectors[FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS];
     /* f1-89 Amendment 1 item 1: a C2 group larger than the 16-sector step
      * is published in chunks that share one cache group (open_group) and
@@ -336,8 +336,7 @@ static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
     return e ? (e==-FS_EQUARANTINED ? -FS_EIO : e) : 0;
 }
 static int write_error(struct fat_volume *v, int e) {
-    if (v->transaction && (e==-FS_EAGAIN || e==-FS_ENOSPC || e==-VFS_ECANCELLED || e==-VFS_ETIMEOUT)) return e;
-    if (e) {
+    if (fs_error_device(e)) {
         v->ro_reasons|=FAT_RO_WRITE_ERROR;
         if (e==-FS_EROFS) v->ro_reasons|=FAT_RO_WRITE_PROTECTED;
         fat_revoke_write(v,e==-FS_EROFS ? "write_protected" : "write_error",0);
@@ -1389,9 +1388,9 @@ int fat_write_reserved_cursor(struct fat_volume *v, const struct fat_entry *file
             c=next; index++; off=0;
         }
     }
-    /* Only data durability here. FAT, FSInfo and directory sectors are not
-     * dirtied. All storage waits occur with IF enabled. */
-    e=barrier(v);
+    /* An exclusive append-only journal owns its own data-before-marker
+     * barriers. Ordinary reserved log writes retain synchronous durability. */
+    e=v->transaction && v->transaction->buffered ? transaction_publish(v,false) : barrier(v);
     if (!e) cursor_set(cursor,file,index,c);
     else if (cursor) *cursor=(struct fat_cursor){0};
     return e;
@@ -2338,9 +2337,7 @@ static int transaction_durable(struct fat_volume *v) {
     if (!e) {
         t->dependency=t->last_published; t->durable_group=v->publication_group;
         t->undurable=false; t->open_group=0;
-    } else {
-        /* Cancellation after publication can have uncertain durable
-         * metadata. Retain the old write gate until mount recovery. */
+    } else if (fs_error_device(e)) {
         if (e==-FS_EROFS) (void)write_error(v,e);
         else {
             v->ro_reasons|=FAT_RO_WRITE_ERROR;
@@ -2658,6 +2655,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     t->suspendable=a->op==FAT_TX_WRITE || a->op==FAT_TX_EXTEND || a->op==FAT_TX_RESERVE ||
         a->op==FAT_TX_TRUNCATE || a->op==FAT_TX_PUBLISH || a->op==FAT_TX_SET_METADATA;
     t->data_only=data_only;
+    t->buffered=data_only && a->flag;
     if (a->entry && a->op!=FAT_TX_CREATE && a->op!=FAT_TX_LOOKUP && a->op!=FAT_TX_NEXT) t->entry=*a->entry;
     t->target=a->entry; if (t->meta) t->meta->original=t->entry;
     t->target_initialized=a->op!=FAT_TX_CREATE && a->op!=FAT_TX_LOOKUP && a->op!=FAT_TX_NEXT;
@@ -2693,7 +2691,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
         break;
     default: e=-FS_EINVAL; break;
     }
-    if (!e) e=transaction_publish(v,true);
+    if (!e) e=transaction_publish(v,!t->buffered);
     /* Retirement cannot be cancelled: keep the list/node pins until a
      * namespace turn is available, but retain no cache pins while waiting. */
     guard->retire(guard->ctx);

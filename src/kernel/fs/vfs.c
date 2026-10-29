@@ -2474,6 +2474,41 @@ int vfs_log_write(struct vfs_table *t, int h, const void *buf, size_t n, uint32_
     }
     vfs_unlock(t->vfs); return e;
 }
+int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size_t n,size_t *done) {
+    if (!done) return -FS_EINVAL;
+    *done=0;
+    if (!buf || !n || (at&511) || (n&511) || n>UINT32_MAX-at) return -FS_EINVAL;
+    int live=table_live(t); if (live) return live;
+    uint32_t turn;
+    int admission=handle_lock_writer(t,h,&turn); if (admission) return admission;
+    operation_tag(t->vfs,"journal_write");
+    struct vfs_description *d=get(t,h);
+    int e=!d ? -FS_EBADF : d->node->ro ? -FS_EROFS :
+        d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+        d->node->log_capacity || d->node->volume->dev->logical ? -FS_EACCES : 0;
+    if (!e && (d->node->generation!=t->vfs->generation[d->node->drive] ||
+        !vfs_identity_live(t->vfs,d->node->identity))) e=-FS_EIO;
+    if (!e && t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    if (!e) e=table_range_check(t,d->node,d,at,n,true);
+    if (!e) {
+        cache_stream_cancel(&d->stream);
+        struct fat_entry before=d->node->entry;
+        uint32_t end=at+(uint32_t)n;
+        if (end>d->node->entry.size) {
+            uint32_t capacity=end<=UINT32_MAX-65535u ? (end+65535u)&~65535u : end;
+            e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                .op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=capacity});
+            /* A nearly full disk can still have room for the actual record. */
+            if (e==-FS_ENOSPC && capacity!=end) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,
+                (struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=end});
+        }
+        if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+            .op=FAT_TX_LOG_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,
+            .capacity=d->node->entry.size,.position=at,.data=buf,.size=n,.done=done,.flag=true});
+        if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,*done!=0);
+    }
+    writer_unlock(t->vfs,turn); return e;
+}
 int vfs_log_publish(struct vfs_table *t, int h, bool finish) {
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"commit");
@@ -2521,9 +2556,11 @@ int vfs_pagefile_extend(struct vfs_table *t, int h, uint32_t size) {
     writer_unlock(t->vfs,turn); return e;
 }
 int vfs_pagefile_trim(struct vfs_table *t, int h, uint32_t size) {
+    int live=table_live(t); if (live) return live;
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
+    if (!e && t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
     if (!e && size>d->node->entry.size) e=-FS_EINVAL;
     if (!e && size<d->node->entry.size) {
         /* Shorter length first, then the trailing link and chain release:
