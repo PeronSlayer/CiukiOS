@@ -63,26 +63,22 @@ class PacketTests(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=180)
 
     def test_h1_gl_replay(self):
+        # The unified family harness (KERNEL_FAMILIES['unichrome']): the same
+        # build, linked-symbol audit and H1 check as the GL suite's family
+        # class. ASan+UBSan and default leak checking are kept; a sandbox
+        # LeakSanitizer refusal remains a failed run for the lead to repeat.
         sys.path.insert(0, str(ROOT))
-        from tests.host.win32.gl.test_gl import GLTests
+        from tests.host.win32.gl.test_gl import GLTests, check_unichrome_h1
         class ViaGL(GLTests):
             pass
-        # Keep the GL suite's ASan+UBSan and default leak checking. A sandbox
-        # LeakSanitizer refusal remains a failed run for the lead to repeat.
-        ViaGL.build(sanitize=True, kernel_fixture='kernel_unichrome.c')
-        result = subprocess.run([str(ViaGL.binary), '--kernel-h1'], text=True,
+        ViaGL.build(sanitize=True, kernel_family='unichrome')
+        result = subprocess.run([str(ViaGL.binary), '--unichrome-quake3'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout)
-        rows = re.findall(r'^GL_UNICHROME_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+)', result.stdout, re.M)
-        self.assertEqual(len(rows), 12)
-        for scope, width, height, frame, gpu, fragments, cpu in rows:
-            self.assertIn((width, height), [('640', '480'), ('1024', '768')])
-            self.assertIn(int(frame), range(3))
-            self.assertEqual(int(gpu), 4600 if scope=='complete-multipass' else 3000)
-            self.assertGreater(int(fragments), 0)
-            self.assertEqual(int(cpu), 0)
-
+        check_unichrome_h1(result.stdout)
+        rows = re.findall(r'^GL_UNICHROME_H1 scope=(\S+) ', result.stdout, re.M)
+        self.assertEqual(len(rows), 18)
 
 if __name__ == '__main__':
     unittest.main()

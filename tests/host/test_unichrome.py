@@ -61,7 +61,10 @@ class UniChromeTests(unittest.TestCase):
                                           'uc3d_target_packet', 'uc3d_texture_packet', 'uc3d_triangle_packet',
                                           'uc3d_state_packet','uc3d_state_word','uc3d_sampler_word',
                                           'uc3d_backend','uc3d_dispatch','uc3d_selfcheck','uc3d_probe',
-                                          'uc3d_boot_diagnostic','uc3d_owner_stop','uc3d_owner_attach'})
+                                          'uc3d_download_rows','uc3d_request_work','uc3d_budgets',
+                                          'uc3d_probe_minimum','uc3d_probe_precision','uc3d_probe_fullsize',
+                                          'uc3d_boot_diagnostic','uc3d_desktop_presented','uc3d_owner_stop',
+                                          'uc3d_owner_prepare','uc3d_owner_attach'})
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
         for name in ('unichrome/engine.c', 'unichrome/driver.c', 'unichrome/unichrome3d.c'):
             self.assertIn('"' + name + '"', builder)

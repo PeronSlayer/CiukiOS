@@ -13,7 +13,7 @@ from scripts.win32 import stubs
 from scripts import build_kernel
 
 SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
-           'draw.c', 'render3d.c', 'printing.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
+           'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
            'uniscribe.c', 'bridge.c', 'pixelformat.c', 'compiler.c', 'compiler.S')
 C_EXPORTS = ('w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode',
              'w32_dib_put','w32_gdi_rop3','w32_dib_blt')
@@ -60,7 +60,7 @@ def build(out, base=0x72000000, flags=None):
                               ('kernel32', ' MapViewOfFile@20\n UnmapViewOfFile@4\n CreateFileA@28\n ReadFile@20\n GetFileSize@8\n'
                                            ' SetFilePointer@16\n CloseHandle@4\n FlushFileBuffers@4\n CopyFileA@12\n DeleteFileA@4\n'
                                            ' CreateDirectoryA@8\n RemoveDirectoryA@4\n MoveFileA@8\n GetLastError@0\n GetCurrentProcessId@0\n GetFullPathNameA@16\n GetModuleHandleA@4\n LoadLibraryA@4\n GetProcAddress@8\n SetLastError@4\n WriteFile@20\n'
-                                           ' GetTickCount@0\n')]:   # G31's file/path imports plus G23's GetTickCount
+                                           ' GetTickCount@0\n GetEnvironmentVariableA@12\n')]:   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
         definition = out/f'gdi32-{dll}.def'
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
         subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)

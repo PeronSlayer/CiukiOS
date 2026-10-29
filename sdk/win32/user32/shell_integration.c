@@ -2,18 +2,35 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/ntdll.h>
+#include <w32/controls.h>
 #ifdef W32_HOST_MODEL
 __attribute__((weak)) _Thread_local struct w32_teb *w32_model_teb;
 #endif
 static BOOL startup_used;
 void u32_startup_reset(void) { startup_used=0; }
-int u32_startup_show(int command) {
+/* STARTUPINFO's wShowWindow (STARTF_USESHOWWINDOW) replaces the show
+ * command of the program's main window once. SW_SHOWDEFAULT always asks for
+ * it (Microsoft, STARTUPINFO: "In subsequent calls to ShowWindow, the
+ * wShowWindow member is used if the nCmdShow parameter of ShowWindow is set
+ * to SW_SHOWDEFAULT"). Any other first show takes it only for a window the
+ * window manager can take for the main window: top-level, unowned, with a
+ * caption, not system-modal, shown with SW_SHOW or SW_SHOWNORMAL (Raymond
+ * Chen, "When does STARTF_USESHOWWINDOW override the parameter passed to
+ * ShowWindow()?", The Old New Thing 2010-03-01, rules zero to two; ReactOS
+ * win32ss/user/ntuser/winpos.c co_WinPosShowWindow). Until such a window
+ * takes it, the override stays unused. fx-hlis5: every top-level window
+ * took it before; Half-Life's AUTORUN.EXE starts the setup with SW_HIDE and
+ * the IS5 bootstrap's error box (a system-modal message box) was hidden. */
+int u32_startup_show(const struct u32_window *w, int command) {
   struct w32_teb *teb=NtCurrentTeb();
   struct w32_process_parameters *p=teb && teb->ProcessEnvironmentBlock ? teb->ProcessEnvironmentBlock->ProcessParameters : 0;
-  if (p && (p->WindowFlags&1u) && (!startup_used || command==10)) command=(int)p->ShowWindowFlags;
-  else if (command==10) command=1;
+  BOOL supplied=p && (p->WindowFlags&1u);
+  if (command==10) { startup_used=1; return supplied ? (int)p->ShowWindowFlags : 1; }
+  if (!supplied || startup_used || !w || w->parent || (w->style&WS_CHILD) || (w->style&WS_CAPTION)!=WS_CAPTION ||
+      w->owner || (w->dialog && (w->style&DS_SYSMODAL)) || (command!=1 && command!=5))
+    return command;
   startup_used=1;
-  return command;
+  return (int)p->ShowWindowFlags;
 }
 extern HANDLE W32API GlobalAlloc(DWORD,DWORD);
 extern HANDLE W32API GlobalFree(HANDLE);
@@ -79,6 +96,27 @@ BOOL W32API CiukiShellNotify(DWORD action,void *data,BOOL wide) {
   if (surface.fd>=0) u32_backend.drop_surface(&surface);
   if (ok && (flags&16u)) ok=u32_wire(w,DESK_V3_TRAY_BALLOON,balloon,16+(UINT)title+(UINT)text,-1);
   return ok;
+}
+/* fx-q3vise: ShellExecute(Ex) of a folder (sdk/win32/shell/execute.c).
+ * Windows 98 shows the folder in an Explorer window; CiukiOS shows it in
+ * Files. The shell passes its folder window (a top-level window of this
+ * thread, which carries the Win32 identity on the desktop wire) and the
+ * folder as an absolute POSIX path; the desktop starts Files there
+ * (DESK_V3_LAUNCH "files", which it accepts from a Win32 window for an
+ * absolute folder path only: apps/desktop/client.c). The ANSI path is sent
+ * as UTF-8 and is never truncated. */
+BOOL W32API CiukiShellOpenFolder(HWND h,const char *path) {
+  U32_GUARD;
+  struct u32_window *w=u32_window(h);
+  if (!w || w->parent || !w->wire || w->tid!=u32_tid()) return u32_fail(1400);
+  if (!path || path[0]!='/' || !path[1]) return u32_fail(87);
+  uint8_t b[13+DESK_ARG_MAX+4];
+  /* u32_utf8 stops before a scalar that would not fit: a result this close
+   * to the capacity may have lost the end of the path. */
+  UINT n=u32_utf8((char *)b+13,DESK_ARG_MAX+4,path);
+  if (n>DESK_ARG_MAX) return u32_fail(206);
+  desk_put32(b,5); w32_copy(b+4,"files",5); desk_put32(b+9,n);
+  return u32_wire(w,DESK_V3_LAUNCH,b,13+n,-1);
 }
 BOOL W32API FlashWindow(HWND h,BOOL invert) {
   U32_GUARD;

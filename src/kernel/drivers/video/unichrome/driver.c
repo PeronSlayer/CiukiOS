@@ -375,6 +375,7 @@ static void record(void)
     klog("[display] driver=unichrome ready=%u cpu_ready=%u quarantined=%u reason=%s operations=%llu timeouts=%llu",
         engine.active,engine.cpu_safe,engine.quarantined,engine.quarantined ? engine.reason : decision,
         engine.operations,engine.timeouts);
+    /* Schedules the background 3D qualification; never runs Q1-Q4 here. */
     uc3d_boot_diagnostic(&engine,engine.fb,render_vfs,measured_vram);
 }
 static int check_begin(struct vfs *vfs, bool *retained)
@@ -407,5 +408,5 @@ const struct display_driver unichrome_driver={
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=uc_pci_supported,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
-    .record=record,.check_begin=check_begin,.selftest=selftest
+    .record=record,.desktop_presented=uc3d_desktop_presented,.check_begin=check_begin,.selftest=selftest
 };

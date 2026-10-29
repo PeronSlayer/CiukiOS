@@ -52,6 +52,26 @@ void ui_kernel_switch(unsigned i) {
   g_current->state = T_RUNNING;
 }
 unsigned ui_kernel_current(void) { return current_thread; }
+uint32_t ui_kernel_child_handle(uint32_t gui) {
+  struct w32_process *s = ui_processes[1]->w32;
+  s->gui = gui;
+  s->input_idle = false;
+  uint32_t h;
+  CHECK(!w32_handle_install(ui_processes[0], s->identity, 0, false, &h));
+  return h;
+}
+void ui_kernel_close_handle(uint32_t h) { CHECK(!w32_handle_close(ui_processes[0], h)); }
+void ui_kernel_child_wait(uint32_t pending, uint32_t timeout) {
+  unsigned previous = current_thread;
+  ui_kernel_switch(2);
+  struct proc_thread *t = ui_threads[2];
+  struct ciuki_w32_message_args m = {.action = W32_MSG_MARK,
+    .bits = pending ? W32_QS_POSTMESSAGE : 0, .message.wparam = W32_QS_ALL};
+  CHECK(!w32_message_call(t, &m) && !m.error);
+  struct ciuki_w32_wait_args a = {.wake_mask = W32_QS_ALL, .timeout = timeout};
+  CHECK(!w32_wait_call(t, &a) && !a.error);
+  ui_kernel_switch(previous);
+}
 uint32_t ui_kernel_tid(void) { return ui_threads[current_thread]->tid; }
 uint32_t ui_kernel_pid(void) {
   return ui_threads[current_thread]->process->pid;
@@ -114,18 +134,47 @@ int32_t ui_kernel_call(void *record, uint32_t bytes) {
     *r = a;
     return 0;
   }
+  if (header->operation == W32_SYSTEM) {
+    CHECK(bytes == sizeof(struct ciuki_w32_system_args));
+    return (int32_t)w32_system_call(thread, record);
+  }
   if(header->operation==W32_REPORT){
     CHECK(bytes==sizeof(struct ciuki_w32_report_args));
     return (int32_t)w32_report_call(thread,record);
   }
   if (header->operation == W32_SERVICE) {
     struct ciuki_w32_service_args *r = record;
+    if (r->action==W32_SVC_SESSION) return (int32_t)w32_service_call(thread,r);
     r->endpoint = 7;
     r->result = 1;
     return 0;
   }
   CHECK(false);
   return -1;
+}
+static uint64_t idle_event_tick;
+static unsigned idle_wait_calls;
+static uint64_t idle_first_deadline;
+static void idle_wait(uint64_t deadline) {
+  if (!idle_wait_calls++) idle_first_deadline=deadline;
+  uint64_t wake=deadline<idle_event_tick ? deadline : idle_event_tick;
+  CHECK(wake>g_ticks && wake!=UINT64_MAX);
+  if(wake==idle_event_tick)idle_event_tick=UINT64_MAX;
+  g_ticks=wake-1; /* schedule's one tick is the next event or timer deadline */
+}
+void ui_kernel_idle_begin(uint32_t event_ms) {
+  idle_event_tick=event_ms==UINT32_MAX ? UINT64_MAX : g_ticks+event_ms;
+  idle_wait_calls=0;idle_first_deadline=0;on_kwait=idle_wait;
+}
+unsigned ui_kernel_idle_end(uint64_t *deadline) {
+  on_kwait=0;*deadline=idle_first_deadline;return idle_wait_calls;
+}
+void ui_kernel_session_notify(uint32_t pid,uint32_t tid) {
+  for (unsigned i=0;i<3;i++)
+    if (ui_threads[i]->tid==tid && ui_threads[i]->process->pid==pid) {
+      ui_threads[i]->w32->session_pending=true;
+      w32_changed_wake();
+    }
 }
 void ui_kernel_finish(void) {
   dispatch = 0;

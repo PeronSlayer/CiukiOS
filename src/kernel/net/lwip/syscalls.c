@@ -2,6 +2,7 @@
  * and never published to the socket/core workers.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/security_device.h>
 #include <ciuki/net_stack.h>
 #include <ciuki/net_control.h>
 #include <ciuki/files.h>
@@ -180,7 +181,7 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
         if (e) return e;
         if (r.size != sizeof(r) || r.version != 1 || r.operation > 1 || r.reserved[0] || r.reserved[1]) return -EINVAL;
         e = net_socket_capture(p, r.fd, &o->socket); if (e) return e;
-        unsigned length = r.length; uint8_t value[16] = {0};
+        unsigned length = r.length; uint8_t value[32] = {0};
         if (r.operation) {
             if (length > sizeof(value)) return -EINVAL;
             e = copy_from_user(value, r.value, length);
@@ -189,6 +190,14 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
             if (!e && length > 65535) e = -EINVAL;
             if (!e) e = pin(o, r.length, 4);
             unsigned actual = r.level == SOL_SOCKET && (r.name == SO_RCVTIMEO || r.name == SO_SNDTIMEO) ? 16 : 4;
+            if(r.level==NSPROTO_IPX || r.level==NSPROTO_SPX) {
+                actual=r.name==IPX_ADDRESS ? sizeof(struct ciuki_ipx_address_data) :
+                    (r.name==IPX_GETNETINFO || r.name==IPX_GETNETINFO_NORIP) ? sizeof(struct ciuki_ipx_netnum_data) : 4;
+                if(length<actual)e=-EINVAL;
+                if(!e && (r.name==IPX_ADDRESS || r.name==IPX_GETNETINFO || r.name==IPX_GETNETINFO_NORIP))
+                    e=copy_from_user(value,r.value,actual);
+            }
+            if(r.level==SOL_SOCKET && r.name==SO_LINGER)actual=sizeof(struct ciuki_socket_linger);
             if (!e) e = pin(o, r.value, length < actual ? length : actual);
         }
         unsigned capacity = length;
@@ -226,20 +235,23 @@ int32_t net_socket_call(struct trap_frame *tf)
 {
     if (tf->eax == CIUKI_SYS_NETCTL) {
         struct process *p = proc_current();
-        if (!p || (!p->network_capability && !(p->dhcp_capability &&
-            (tf->ebx==CIUKI_NETCTL_RELEASE || tf->ebx==CIUKI_NETCTL_RENEW)))) return -EPERM;
+        if (!security_process_live(p)) return -EPERM;
+        if (tf->ebx > CIUKI_NETCTL_RELEASE) return -EINVAL;
+        if (tf->ebx != CIUKI_NETCTL_GET && !security_device_admin(p)) return -EPERM;
         if (tf->esi || tf->edi || tf->ebp || tf->edx != sizeof(struct ciuki_net_control)) return -EINVAL;
         struct ciuki_net_control record;
         int e = copy_from_user(&record, tf->ecx, sizeof(record));
         if (e) return e;
         if (record.version != CIUKI_NETCTL_VERSION) return -EOPNOTSUPP;
         if (record.size != sizeof(record) || record.reserved0[0] || record.reserved0[1] ||
-            record.reserved[0] || record.reserved[1] || record.reserved[2]) return -EINVAL;
+            record.reserved[0] || record.reserved[1]) return -EINVAL;
         /* Validate writable output before any configuration side effect. */
         struct user_operation output = {.process = p};
         struct proc_thread *t = proc_thread_for(g_current);
         if (t) { t->cleanup = user_free; t->operation = &output; }
         e = pin(&output, tf->ecx, sizeof(record));
+        if (!e && (!security_process_live(p) ||
+            (tf->ebx!=CIUKI_NETCTL_GET && !security_device_admin(p)))) e=-EPERM;
         struct ciuki_net_config config = record.config; unsigned index = record.index, generation = record.generation;
         memset(&record, 0, sizeof(record)); record.version = CIUKI_NETCTL_VERSION;
         record.size = sizeof(record); record.index = index; record.config = config; record.generation = generation;
@@ -249,6 +261,7 @@ int32_t net_socket_call(struct trap_frame *tf)
         user_free(&output); return e;
     }
     struct process *p = proc_current(); if (!p) return -ENOSYS;
+    if (!security_process_live(p)) return -EACCES;
     struct user_operation local = { .process = p };
     bool data = tf->eax == CIUKI_SYS_SENDTO || tf->eax == CIUKI_SYS_RECVFROM || tf->eax == CIUKI_SYS_POLL || tf->eax==CIUKI_SYS_NET_INFO;
     struct user_operation *o = data ? user_new(p) : &local;

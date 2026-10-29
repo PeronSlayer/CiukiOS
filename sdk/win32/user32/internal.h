@@ -65,12 +65,15 @@ struct u32_window {
   struct u32_surface surface;
   struct u32_region update, damage;
   struct u32_prop *props;
-  BOOL destroying, creating, redraw, erase, internal_paint;
+  BOOL destroying, creating, redraw, internal_paint;
+  UINT erase; /* fx-hlrun: U32_ERASE_PENDING or U32_ERASE_DELAYED */
   UINT dcs;
   int pixel_format;
   struct dd_lease lease;
+  HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  BOOL lease_failed; /* permanent driver failure: GL uses composition */
   BOOL destroy_request; /* U32_DESTROY is honoured only when USER sent it */
   BOOL closing;         /* q3exec3: DESK_CLOSE sent; nothing else names the window */
   BOOL desktop_close;   /* G3: a desktop CLOSE_REQUEST posted WM_SYSCOMMAND SC_CLOSE (T23 c42f556e; it
@@ -83,6 +86,7 @@ struct u32_window {
   HANDLE menu, system_menu;
   BOOL unicode; /* f5-20B: the window procedure takes Unicode messages */
   HANDLE rgn;   /* f5-20B: SetWindowRgn region, owned by USER (window coordinates) */
+  HICON icon_big, icon_small; /* fx-exeicons: WM_SETICON */
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -99,13 +103,9 @@ struct u32_pending_event {
   struct u32_pending_event *next;
   struct desk_packet packet;
 };
-/* One synchronous w32srv end-session poll per UI thread per interval: a
- * PeekMessage loop must not pay a service round trip on every pass. */
-#define U32_SESSION_POLL_MS 250u
-#define U32_SESSION_FAST_MS 20u
 struct u32_thread {
-  DWORD session_poll, session_fast_until;
-  BOOL session_active, session_poll_set, session_fast;
+  BOOL session_active;
+  BOOL session_deferred;
   DWORD id;
   HWND focus, active;
   MSG last;
@@ -178,8 +178,10 @@ BOOL u32_directory_window(HWND, struct w32r_window *, char *);
 BOOL u32_sync_window(struct u32_window *);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);
+BOOL u32_hook_set(int kind); /* fx-hlrun */
 BOOL u32_queue(DWORD, HWND, UINT, WPARAM, LPARAM, UINT, DWORD, POINT);
 BOOL u32_message(struct ciuki_w32_message_args *);
+BOOL u32_sent(void);
 void u32_pump(void);
 void u32_flush(void);
 BOOL u32_connect(void);
@@ -189,6 +191,7 @@ BOOL u32_input_setting(UINT, UINT, UINT);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
 BOOL u32_wire(struct u32_window *, UINT, const void *, UINT, int);
+BOOL u32_window_icon(struct u32_window *); /* fx-exeicons: DESK_V3_WINDOW_ICON */
 BOOL u32_create_wire(struct u32_window *);
 BOOL u32_place(struct u32_window *);
 BOOL u32_order_wire(struct u32_window *, HWND, HWND, UINT);
@@ -212,7 +215,7 @@ void u32_clipboard_cleanup(DWORD);
 void u32_icons_cleanup(void);
 BOOL u32_tray_pixels(HICON,struct u32_surface *);
 void u32_drop_files(struct u32_window *,int,int,int);
-int u32_startup_show(int);
+int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);
 void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
@@ -273,6 +276,11 @@ void u32_paint_frame(HWND);
 void u32_caret_paint(HWND, HDC);
 UINT u32_hit_test(HWND, POINT);
 void u32_invalidate_children(struct u32_window *, RECT, BOOL);
+/* fx-hlrun: background erase states and the erase-now path (paint.c). */
+#define U32_ERASE_PENDING 1u
+#define U32_ERASE_DELAYED 2u
+void u32_erase_window(HWND);
+void u32_erase_now(HWND, UINT rdw_flags);
 HANDLE W32API LoadMenuA(HINSTANCE, const char *);
 /* f5-20B Unicode layer (unicode.c), Microsoft Layer for Unicode model: the
  * ANSI core stays authoritative and Unicode callers are converted through

@@ -538,3 +538,4 @@ int main(void)
 int uc3d_owner_stop(struct uc_engine *e) { (void)e; return 0; }
 void uc3d_boot_diagnostic(struct uc_engine *e,const struct fb_device *f,struct vfs *v,uint32_t n)
 { (void)e; (void)f; (void)v; (void)n; }
+void uc3d_desktop_presented(uint32_t generation) { (void)generation; }

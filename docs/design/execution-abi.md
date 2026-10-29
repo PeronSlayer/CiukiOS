@@ -723,6 +723,21 @@ remain with the lead.
   threads and their priority.
 - `f0-acceptance.md`: probe names and `probe_report` record format.
 
+## User-security precedence (sec-contract)
+
+The reconciled [kernel security contract](user-security-kernel.md) reserves
+SYS_SECURITY=101 after NET_INFO=100, leaving F6's 92–95 gap untouched. Its
+credentials/authorization supersede the old per-binary security grants when
+implemented; existing native record prefixes and Win32 call 96 stay frozen.
+The [account contract](user-security-contract.md) specifies provisioning and
+session lifecycle. [Lead amendments 1–2 interface delta](user-security-contract.md#delta-for-sec-k01-and-sec-user-01)
+extends the family to fourteen operations with explicit role-bound session launch,
+secure-console handoff and service connections. Round 2 names formerly reserved
+launch/console epoch fields without changing sizes; the credential/profile/args/link
+layouts stay fixed. Cancellation is best effort before server admission; durable
+mutation status and authorized profile information use account-service codecs.
+This is a design reservation, not a header/runtime change.
+
 ## F2 extension: native ABI version 1
 
 Author: Codex. Directive: f2-00. Revised after cross-review 2026-10-10;
@@ -2038,6 +2053,19 @@ provider. B=`CIUKI_POWER_STATUS` (4), C=record, D=756 copies the cached
 `ciuki_power_status` record without firmware calls; `provider` names ACPI (1),
 APM (2) or none (0). Details: [`acpi-events-power.md`](acpi-events-power.md).
 
+**Amendment (fx-acpioff, 2026-10-26).** A third soft-off path exists behind
+the same call: the ACPI S5 register fallback (`core/power_acpi_s5.c`,
+[`acpi-events-power.md`](acpi-events-power.md) "ACPI S5 register
+fallback"). OFF and FORCE_OFF consult it only when no active provider is
+qualified for Off, or after the active provider's Off returned; it writes
+SLP_TYPx|SLP_EN from a bounded read-only parse of the FADT and the `\_S5`
+package (DSDT, SSDTs, or the inventory's evaluated value) after the same
+latch, with the SCI_EN handshake when needed and no AML. `CIUKI_POWER_CAN_OFF`
+is set when either the provider or the fallback is qualified. `ENOTSUP`
+from OFF after STOPPED now means "no soft-off method on this computer" and
+the desktop shows the safe-to-turn-off screen without an error code;
+`EIO` (a method left the machine on) still names its error.
+
 **Amendment (f9 Setup authority, staging merge 2026-10-23).** In Setup mode
 (`setup=1`, `core/setup_mode.c`) the process holding the supervisor's
 non-inherited Setup capability may also call 73, besides the live desktop;
@@ -2162,6 +2190,19 @@ resynchronizes desktop input; Alt+Tab additionally supplies a balanced desktop
 switch chord. Re-focusing or requesting full screen resumes a paused session.
 The dated F3-20 amendment in `device-firmware-ownership.md` defines the precise
 VGA/firmware authority and the hardware state readback limits.
+### fx-dosfull amendment — graphics and Alt+Enter in STATUS (2026-10-27)
+
+STATUS.changed gains two output bits; the 136-byte command is unchanged.
+`CIUKI_DOSVM_GRAPHICS` (256): the guest display is in a graphics mode (an
+active VBE mode, a BIOS graphics mode in BDA 0049h other than 0-3 and 7, or a
+windowed VGA model in a graphics layout); computed in the STATUS call only.
+`CIUKI_DOSVM_FULLSCREEN_HOTKEY` (512): the last full-screen entry or return was
+the user's Alt+Enter through the kernel input filter; an entry by operation 9,
+a mode-change, Alt+Tab, watchdog or stop return clears it, and a refused entry
+leaves it unchanged. The DOS Box uses them to enter full screen at a program's
+first graphics mode and to remember the user's choice per program
+(`docs/design/dos-program-properties.md`, fx-dosfull).
+
 ## f5-03a — Win32 kernel transport freeze (2026-10-14)
 
 The additive Win32 family is global call **96**, `CIUKI_SYS_W32`; native
@@ -2312,7 +2353,7 @@ The `w32-objects-qemu-t23` case is registered and deliberately unrun.
 
 ## F5-08 delegated presentation amendment (2026-10-19)
 
-Call 101 adds copied operation `W32_DISPLAY=0x201`, the 80-byte record in
+Call 96 carries copied operation `W32_DISPLAY=0x201`, the 80-byte record in
 `ciuki/present_abi.h`. The desktop's accepted F5-04 endpoint authenticates its
 Win32 client. Only the authorized desktop can grant/revoke an exact
 PID/token/framebuffer-generation lease; the holder can present a pinned RAM
@@ -2859,3 +2900,26 @@ for the next start. Behaviour: [startup-recovery.md](startup-recovery.md).
 The SDK wrappers are in `ciuki/recovery.h` (`ciuki_recovery_status`,
 `ciuki_recovery_configure`, `ciuki_recovery_enable`, `ciuki_scandisk`,
 `ciuki_scandisk_report`).
+
+### fx-w32idle additive operation census
+
+CIUKI_SYS_W32 (96) and all record sizes remain unchanged. The private
+`ciuki/w32_transport.h` adds these operations/constants, covered by literal
+assertions in `tests/host/abi_layout_test.c`:
+
+| Value | Operation | Inputs and result |
+| --- | --- | --- |
+| 7 | W32_SVC_WAIT | Registered native service only. `service` selects its own registration, `pid` is the timeout in ms (INFINITE allowed), `endpoint=0`. Blocks until a new connection or accepted channel input/closure; `result=1` means work, 0 timeout, error 995 interruption. |
+| 8 | W32_SVC_NOTIFY | Registered native w32srv only. `pid` and `endpoint` select a live same-credential client PID/TID with an accepted retained service link. Sets its coalesced session latch; error 5 denies untrusted targets/callers. |
+| 9 | W32_SVC_SESSION | Win32 calling thread only, service 2, zero pid/endpoint. Atomically consumes its session latch into `result`. No service RPC. |
+| 2 | W32_WAIT_SERVICES | `wait.reserved` flag. Include desktop channel input/closure and the calling thread's session latch in the wait. Composes with W32_WAIT_NEW_INPUT=1. |
+| 4 | W32_WAIT_SESSION | `wait.reserved` flag. Include only the session latch after USER has observed desktop disconnection, avoiding repeated hangup wakes while retaining session delivery. |
+| 0x104 | W32_WAIT_SERVICE | Internal wait result. USER drains its transport and retries the original application wait with its remaining timeout; never returned as an application handle index. |
+
+The native service's wait predicate retains endpoint identities through its
+service links, and rechecks them at enrollment. Channel enqueue/close and
+connection publication wake this wait domain. No channel wire opcode, native
+syscall, public Win32 export or record field is introduced. GUI timers still
+synthesize WM_TIMER only after higher-priority messages; the timeout is the
+nearest requested timer deadline instead of a fixed polling slice. Kernel
+waitable timers also bound kernel sleep by their next actual deadline.

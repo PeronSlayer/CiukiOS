@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "unichrome3d_fake.h"
+#include "../../src/kernel/drivers/video/render3d_transport.h"
 static const struct render3d_host host={&uc_fake,uc_alloc,uc_free,uc_clock,0};
 static struct render3d_service service;
 static struct render3d_request draw;
@@ -43,33 +44,64 @@ static struct render3d_resource *lookup(uint32_t handle)
         return &service.contexts[0].resources[i];
     return 0;
 }
-static void differential(void)
+/* Independent expectation: canonical (synchronized) shadows of the job's
+ * references, advanced by the scalar oracle; textures are never stale. */
+struct oracle {
+    uint32_t refs[R3D_REFS];
+    struct render3d_resource expected[R3D_REFS],*refs_cpu[R3D_REFS];
+};
+static void oracle_begin(struct oracle *o)
 {
     uint32_t refs[]={draw.target,draw.depth,draw.texture,draw.copy_target,draw.texture1};
-    struct render3d_resource expected[R3D_REFS],*oracle[R3D_REFS]={0};
-    for (unsigned i=0;i<R3D_REFS;i++) if (refs[i]) {
-        expected[i]=*lookup(refs[i]); expected[i].shadow=malloc(expected[i].bytes); assert(expected[i].shadow);
-        memcpy(expected[i].shadow,lookup(refs[i])->shadow,expected[i].bytes); oracle[i]=&expected[i];
+    memcpy(o->refs,refs,sizeof(refs));
+    for (unsigned i=0;i<R3D_REFS;i++) {
+        o->refs_cpu[i]=0;
+        if (!refs[i]) continue;
+        const struct render3d_resource *r=lookup(refs[i]);
+        assert(r && !r->stale);
+        o->expected[i]=*r; o->expected[i].shadow=malloc(r->bytes); assert(o->expected[i].shadow);
+        memcpy(o->expected[i].shadow,r->shadow,r->bytes); o->refs_cpu[i]=&o->expected[i];
     }
-    struct render3d_job job={0}; while (!render3d_scalar_slice(&draw,oracle,&job,0)) {}
+}
+static void oracle_draw(struct oracle *o)
+{ struct render3d_job job={0}; while (!render3d_scalar_slice(&draw,o->refs_cpu,&job,0)) {} }
+/* Every attachment through render3d_readback: a stale one is downloaded
+ * on demand, a fresh one is returned from its shadow without device reads. */
+static void oracle_check(struct oracle *o,const char *what)
+{
+    for (unsigned i=0;i<R3D_REFS;i++) if (o->refs_cpu[i]) {
+        if (i!=2 && i!=4) {
+            uint8_t *actual=malloc(o->expected[i].bytes); assert(actual);
+            assert(!render3d_readback(&service,7,context,o->refs[i],actual,o->expected[i].bytes) && !lookup(o->refs[i])->stale);
+            for (unsigned at=0;at<o->expected[i].bytes;at+=i==1 ? 2 : 4) {
+                uint32_t a=0,b=0; unsigned bytes=i==1 ? 2 : 4;
+                memcpy(&a,actual+at,bytes); memcpy(&b,(uint8_t *)o->expected[i].shadow+at,bytes);
+                for (unsigned shift=0;shift<bytes*8;shift+=i==1 ? 16 : 8) {
+                    int delta=(int)((a>>shift)&(i==1 ? 65535 : 255))-(int)((b>>shift)&(i==1 ? 65535 : 255));
+                    if (abs(delta)>(i==1 ? 1 : 2)) fprintf(stderr,"%s case=%u attachment=%u pixel=%u got=%08x expected=%08x\n",what,differential_cases,i,at/bytes,a,b);
+                    assert(abs(delta)<=(i==1 ? 1 : 2));
+                }
+            }
+            free(actual);
+        }
+        free(o->expected[i].shadow);
+    }
+}
+static int run_job(struct render3d_fence *fence)
+{
+    int e=render3d_submit(&service,7,context,&draw,sizeof(draw),fence);
+    if (e) return e;
+    while (service.queued) { int step=render3d_step(&service); if (step<0) break; }
+    return render3d_wait(&service,7,context,*fence,100);
+}
+static void differential(void)
+{
+    struct oracle o; oracle_begin(&o); oracle_draw(&o);
     struct render3d_fence fence;
     unsigned before=uc_fake.draws;
-    assert(!render3d_submit(&service,7,context,&draw,sizeof(draw),&fence));
-    while (service.queued) assert(render3d_step(&service)>=0);
-    assert(!render3d_wait(&service,7,context,fence,100));
+    assert(!run_job(&fence));
     assert(service.contexts[0].hardware && uc_fake.draws==before+draw.count/3);
-    for (unsigned i=0;i<R3D_REFS;i++) if (oracle[i]) {
-        if (i!=2 && i!=4) for (unsigned at=0;at<expected[i].bytes;at+=i==1 ? 2 : 4) {
-            uint32_t a=0,b=0; unsigned bytes=i==1 ? 2 : 4;
-            memcpy(&a,(uint8_t *)lookup(refs[i])->shadow+at,bytes); memcpy(&b,(uint8_t *)expected[i].shadow+at,bytes);
-            for (unsigned shift=0;shift<bytes*8;shift+=i==1 ? 16 : 8) {
-                int delta=(int)((a>>shift)&(i==1 ? 65535 : 255))-(int)((b>>shift)&(i==1 ? 65535 : 255));
-                if (abs(delta)>(i==1 ? 1 : 2)) fprintf(stderr,"differential case=%u attachment=%u pixel=%u got=%08x expected=%08x\n",differential_cases,i,at/bytes,a,b);
-                assert(abs(delta)<=(i==1 ? 1 : 2));
-            }
-        }
-        free(expected[i].shadow);
-    }
+    oracle_check(&o,"differential");
     differential_cases++;
 }
 static void states(void)
@@ -91,7 +123,7 @@ static void states(void)
     }
     for (unsigned units=1;units<=2;units++) for (unsigned filter=0;filter<5;filter++)
     for (unsigned combine=0;combine<4;combine++) for (unsigned repeat=0;repeat<4;repeat++) {
-        request(R3D_ALL_FEATURES & (units==1 ? ~R3D_TEXTURE1 : UINT32_MAX));
+        request(UC3D_FEATURES & (units==1 ? ~R3D_TEXTURE1 : UINT32_MAX));
         draw.state.sampler[0]=(struct render3d_sampler){.filter=filter,.combine=combine,.repeat_u=repeat&1,.repeat_v=repeat>>1};
         draw.state.sampler[1]=draw.state.sampler[0];
         for (unsigned i=0;i<3;i++) {
@@ -104,7 +136,7 @@ static void states(void)
         differential();
     }
     request(R3D_CLEAR_COLOR|R3D_COPY);draw.state.flat=1;draw.flat_color[0]=0x9a123456;differential();
-    request(R3D_ALL_FEATURES);
+    request(UC3D_FEATURES);
     struct render3d_resource *probe_refs[R3D_REFS];
     for (unsigned i=0;i<R3D_REFS;i++) probe_refs[i]=lookup(handles[i]);
     int32_t delta[2][3]={{0}};uint32_t pixel,z;
@@ -156,21 +188,189 @@ static void fallback(void)
     assert(!uc_fake.writes && !uc_fake.memory_writes && !render3d_wait(&service,7,context,receipt,100));
     assert(!render3d_close(&service)); uc_finish();
     uc_prepare(64,64); assert(!uc3d_probe(&uc_device,&host)); setup_service();
-    request(R3D_CLEAR_COLOR|R3D_COPY); differential();
-    request(R3D_ALL_FEATURES);
-    /* Documented numeric refusal, after a real hardware draw: current
-     * shadows must survive, and later easy jobs must stay in software. */
+    /* A real hardware draw whose attachments stay device-resident (stale
+     * shadows): the oracle advances independently, nothing is read back. */
+    request(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY);
+    struct oracle o; oracle_begin(&o); oracle_draw(&o);
+    unsigned draws=uc_fake.draws;
+    assert(!run_job(&receipt) && service.contexts[0].hardware && uc_fake.draws==draws+1);
+    assert(lookup(handles[0])->stale && lookup(handles[1])->stale && lookup(handles[3])->stale);
+    /* Documented numeric refusal: the service latches the whole context to
+     * software, first downloading the hardware-rendered attachments. The
+     * second draw has no clear, so every pixel of the first one is visible
+     * outside its triangle and below it through the depth test. */
+    request(R3D_TEXTURED|R3D_DEPTH_TEST|R3D_COPY);
     draw.vertices[0].rhw=256; draw.vertices[1].rhw=16777216;
+    draw.vertices[0].z=draw.vertices[1].z=draw.vertices[2].z=8000;
     unsigned before=uc_fake.writes;
+    uint64_t downloads=uc_device.downloads,reads=uc_fake.cpu_reads;
     assert(!render3d_submit(&service,7,context,&draw,sizeof(draw),&receipt));
     assert(!service.contexts[0].hardware && uc_fake.writes==before);
+    assert(uc_device.downloads==downloads+3 && uc_fake.cpu_reads>=reads+3*32*32);
+    for (unsigned i=0;i<R3D_REFS;i++) assert(!lookup(handles[i])->stale && !lookup(handles[i])->hardware);
+    o.refs[2]=draw.texture; o.refs_cpu[2]=&o.expected[2];
+    o.expected[2]=*lookup(handles[2]); o.expected[2].shadow=malloc(o.expected[2].bytes); assert(o.expected[2].shadow);
+    memcpy(o.expected[2].shadow,lookup(handles[2])->shadow,o.expected[2].bytes);
+    oracle_draw(&o);
     while (service.queued) assert(render3d_step(&service)>=0);
     assert(!render3d_wait(&service,7,context,receipt,100));
+    assert(uc_fake.writes==before && uc_fake.draws==draws+1);
+    oracle_check(&o,"latch");
     request(R3D_CLEAR_COLOR); draw.count=0; memset(draw.vertices,0,sizeof(draw.vertices));memset(draw.uv1,0,sizeof(draw.uv1));
     assert(!render3d_submit(&service,7,context,&draw,sizeof(draw),&receipt));
     while (service.queued) assert(render3d_step(&service)>=0);
     assert(uc_fake.writes==before && !render3d_close(&service)); uc_finish();
-    puts("PASS unqualified AUTO/required policy, qualified numeric refusal before emission, whole-context software latch after a completed hardware job");
+    puts("PASS unqualified AUTO/required policy, qualified numeric refusal before emission, whole-context software latch after a completed hardware job; hardware pixels downloaded before the latch survive");
+}
+/* Finding 4: the backend measures work exactly as the service does. A
+ * fractional batch packed to max_pixel_work stays hardware; one more pixel
+ * is a split request (-EAGAIN) that never latches the context. */
+static void triangle_at(unsigned at,int32_t x0,int32_t y0,int32_t x1,int32_t y1)
+{
+    draw.vertices[at]=(struct render3d_vertex){x0,y0,24000,65536,0xff808080,0,0};
+    draw.vertices[at+1]=(struct render3d_vertex){x1,y0,24000,65536,0xff808080,0,0};
+    draw.vertices[at+2]=(struct render3d_vertex){x0,y1,24000,65536,0xff808080,0,0};
+}
+static uint64_t service_work(void)
+{
+    uint64_t work=0;
+    for (unsigned i=0;i<draw.count;i+=3) {
+        int32_t minx=draw.vertices[i].x,maxx=minx,miny=draw.vertices[i].y,maxy=miny;
+        for (unsigned j=i+1;j<i+3;j++) {
+            if (draw.vertices[j].x<minx) minx=draw.vertices[j].x;
+            if (draw.vertices[j].x>maxx) maxx=draw.vertices[j].x;
+            if (draw.vertices[j].y<miny) miny=draw.vertices[j].y;
+            if (draw.vertices[j].y>maxy) maxy=draw.vertices[j].y;
+        }
+        work+=(uint64_t)((maxx-minx+65535)>>16)*((maxy-miny+65535)>>16);
+    }
+    return work;
+}
+static void work_bound(void)
+{
+    uc_prepare(64,64); assert(!uc3d_probe(&uc_device,&host)); setup_service();
+    struct ciuki_r3d_caps caps; render3d_backend_caps(&service,&caps);
+    assert(caps.max_pixel_work==uc_device.job_work && caps.max_pixel_work==4*64*64);
+    /* 16 boxes x0.5..31.5 (31x31 by the service, 32x32 by ceil(max)-
+     * floor(min)), one 32x31 and one 16x1: exactly 16384. */
+    request(R3D_CLEAR_COLOR|R3D_COPY); draw.count=54;
+    for (unsigned i=0;i<16;i++) triangle_at(3*i,32768,32768,31*65536+32768,31*65536+32768);
+    triangle_at(48,0,0,32*65536,31*65536);
+    triangle_at(51,0,0,16*65536,65536);
+    for (unsigned i=0;i<draw.count;i++) { draw.uv1[i][0]=draw.uv1[i][1]=0; }
+    assert(service_work()==caps.max_pixel_work && uc3d_request_work(&draw)==caps.max_pixel_work);
+    uint64_t legacy=0;
+    for (unsigned i=0;i<draw.count;i+=3) {
+        int32_t minx=draw.vertices[i].x,maxx=draw.vertices[i+1].x,miny=draw.vertices[i].y,maxy=draw.vertices[i+2].y;
+        legacy+=(uint64_t)((maxx+65535)/65536-minx/65536)*((maxy+65535)/65536-miny/65536);
+    }
+    assert(legacy>caps.max_pixel_work); /* the round-1 measure would have latched */
+    differential();
+    assert(service.contexts[0].hardware);
+    triangle_at(51,0,0,17*65536,65536);
+    assert(service_work()==caps.max_pixel_work+1 && uc3d_request_work(&draw)==caps.max_pixel_work+1);
+    struct render3d_fence fence; unsigned writes=uc_fake.writes;
+    assert(render3d_submit(&service,7,context,&draw,sizeof(draw),&fence)==-EAGAIN);
+    assert(service.contexts[0].hardware && uc_fake.writes==writes);
+    /* The backend's own predicate refuses with -EAGAIN as well. */
+    struct render3d_resource *refs[R3D_REFS]={lookup(handles[0]),0,0,lookup(handles[3]),0};
+    assert(uc3d_backend()->validate(&uc_device,&draw,refs)==-EAGAIN);
+    /* Random fractional triangles: one formula on both sides. */
+    uint32_t seed=0x1234567u;
+    for (unsigned trial=0;trial<20000;trial++) {
+        draw.count=3*(1+trial%8);
+        for (unsigned i=0;i<draw.count;i++) {
+            seed=seed*1103515245u+12345u; draw.vertices[i].x=(int32_t)((seed>>8)%(32*16+1))*4096;
+            seed=seed*1103515245u+12345u; draw.vertices[i].y=(int32_t)((seed>>8)%(32*16+1))*4096;
+        }
+        assert(uc3d_request_work(&draw)==service_work());
+    }
+    assert(!render3d_close(&service)); uc_finish();
+    puts("PASS service work measure: fractional batch packed to max_pixel_work stays hardware, +1 pixel is -EAGAIN without a latch, 20000 random batches agree");
+}
+/* Finding 2: GPU-resident attachments, read back only on demand. */
+static void resident(void)
+{
+    uc_prepare(64,64); assert(!uc3d_probe(&uc_device,&host)); setup_service();
+    request(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY);
+    struct render3d_fence fence;
+    uint64_t skips=uc_device.upload_skips,uploads=uc_device.uploads,downloads=uc_device.downloads;
+    assert(!run_job(&fence));
+    /* Full clears and the copy initialize all three attachments: no upload. */
+    assert(uc_device.upload_skips==skips+3 && uc_device.uploads==uploads && uc_device.downloads==downloads);
+    for (unsigned frame=0;frame<3;frame++) {
+        uint64_t reads=uc_fake.cpu_reads,writes=uc_fake.cpu_writes;
+        assert(!run_job(&fence));
+        /* Sampled guards and the one-word 2D self-check only. */
+        assert(uc_fake.cpu_reads-reads<512 && uc_fake.cpu_writes-writes<16);
+        assert(uc_device.downloads==downloads && lookup(handles[0])->stale);
+    }
+    uint32_t *pixels=malloc(32*32*4); assert(pixels);
+    uint64_t reads=uc_fake.cpu_reads;
+    assert(!render3d_readback(&service,7,context,handles[3],pixels,32*32*4));
+    assert(uc_device.downloads==downloads+1 && uc_fake.cpu_reads-reads>=32*32 && !lookup(handles[3])->stale);
+    assert(lookup(handles[0])->stale && lookup(handles[1])->stale);
+    reads=uc_fake.cpu_reads;
+    assert(!render3d_readback(&service,7,context,handles[3],pixels,32*32*4));
+    assert(uc_device.downloads==downloads+1 && uc_fake.cpu_reads==reads);
+    /* A CPU upload replaces the device copy; the next job uploads it. */
+    for (unsigned i=0;i<32*32;i++) pixels[i]=0xff102030u;
+    assert(!render3d_upload(&service,7,context,handles[0],pixels,32*32*4) && !lookup(handles[0])->resident);
+    request(R3D_COPY); draw.count=0; memset(draw.vertices,0,sizeof(draw.vertices)); memset(draw.uv1,0,sizeof(draw.uv1));
+    uploads=uc_device.uploads;
+    assert(!run_job(&fence) && uc_device.uploads==uploads+1);
+    memset(pixels,0,32*32*4);
+    assert(!render3d_readback(&service,7,context,handles[3],pixels,32*32*4));
+    for (unsigned i=0;i<32*32;i++) assert(pixels[i]==0xff102030u);
+    free(pixels);
+    assert(!render3d_close(&service)); uc_finish();
+    puts("PASS GPU-resident attachments: cleared frames upload nothing, jobs read sampled guards only, READ downloads one attachment once, CPU upload reaches the next job");
+}
+/* Finding 6: Q2's measured fill rate drives max_pixel_work and the engine
+ * deadline; a job past that deadline that later proves idle is a clean
+ * context failure, never a quarantine. */
+static void budgets(void)
+{
+    uc_prepare(64,64); uc_fake.pixel_ns=2000;
+    assert(!uc3d_probe(&uc_device,&host));
+    assert(uc_device.fill_ns>=2000 && uc_device.fill_ns<2100);
+    uint64_t frame=64*64,work=(uint64_t)UC3D_JOB_US*1000/uc_device.fill_ns;
+    uint64_t wait=(uint64_t)uc_device.fill_ns*(work+3*frame)*UC3D_MARGIN/1000+1000;
+    assert(work<4*frame && uc_device.job_work==work && uc_device.wait_us==wait && wait>UC_WAIT_US);
+    setup_service();
+    struct ciuki_r3d_caps caps; render3d_backend_caps(&service,&caps);
+    assert(caps.max_pixel_work==uc_device.job_work);
+    /* Exactly the derived bound: hardware. One more pixel: split request. */
+    request(R3D_CLEAR_COLOR|R3D_COPY); draw.count=0;
+    uint64_t left=work;
+    while (left>=32*32) { triangle_at(draw.count,0,0,32*65536,32*65536); draw.count+=3; left-=32*32; }
+    if (left>=32) { triangle_at(draw.count,0,0,32*65536,(int32_t)(left/32)*65536); draw.count+=3; left%=32; }
+    if (left) { triangle_at(draw.count,0,0,(int32_t)left*65536,65536); draw.count+=3; }
+    assert(service_work()==work);
+    differential();
+    triangle_at(draw.count,0,0,65536,65536); draw.count+=3;
+    struct render3d_fence fence; unsigned writes=uc_fake.writes;
+    assert(render3d_submit(&service,7,context,&draw,sizeof(draw),&fence)==-EAGAIN && uc_fake.writes==writes);
+    assert(service.contexts[0].hardware);
+    /* The next engine command stays busy past the derived deadline but
+     * finishes before a second bounded wait: restored, idle, no quarantine. */
+    request(R3D_CLEAR_COLOR|R3D_COPY);
+    uc_fake.slow_us=wait+wait/2;
+    assert(render3d_submit(&service,7,context,&draw,sizeof(draw),&fence)==0);
+    while (service.queued) (void)render3d_step(&service);
+    assert(render3d_wait(&service,7,context,fence,100)==-ETIMEDOUT);
+    assert(!uc_device.lost && !service.quarantined && !uc_engine.quarantined && uc_engine.cpu_safe);
+    assert(!(uc_fake.state[0]&(UC3D_TEXTURE|UC3D_ZWRITE|2|0x800)));
+    assert(!render3d_close(&service)); uc_finish();
+    unsigned measured=uc_device.fill_ns;
+    /* A chip too slow for UC3D_WORK_MIN pixels under the deadline cap
+     * refuses Q4 cleanly after a restored probe. */
+    uc_prepare(64,64);
+    uc_device.fill_ns=UC3D_WAIT_MAX_US*1000/UC3D_MARGIN/(3*64*64);
+    assert(uc3d_budgets(&uc_device)==-ETIMEDOUT);
+    uc_finish();
+    printf("PASS Q2-derived budgets: fill=%u ns/pixel, max_pixel_work=%u (ceiling %u), deadline=%u us; exact bound admitted, +1 split, late job a clean context failure\n",
+        measured,(unsigned)work,(unsigned)(4*frame),(unsigned)wait);
 }
 static void failures(void)
 {
@@ -224,6 +424,6 @@ int main(void)
 {
     qualification();
     states();
-    fallback(); failures();
+    fallback(); work_bound(); resident(); budgets(); failures();
     return 0;
 }

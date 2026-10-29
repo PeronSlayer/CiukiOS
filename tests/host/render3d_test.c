@@ -8,11 +8,12 @@
 #include <ciuki/abi.h>
 #include <ciuki/display_driver.h>
 #include "../../src/kernel/drivers/video/render3d.h"
+#include "../../src/kernel/drivers/video/render3d_transport.h"
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 static struct render3d_service service;
 static uint64_t now;
 static unsigned allocations,outstanding,fail_allocation,hardware_writes,entered,left,quarantines;
-static bool qualify,invalid_layout,invalid_command,stuck;
+static bool qualify,invalid_layout,invalid_command,unsupported_command,stuck;
 struct ciuki_boot_info g_boot;
 static struct pci_func probe_pci={.vendor=0x5333,.device=0x8c2e,.revision=1};
 const struct pci_func *display_driver_owner(void) { return &probe_pci; }
@@ -43,7 +44,7 @@ static bool qualified(void *ctx,uint32_t gen) { (void)ctx; return qualify && gen
 static int layout(void *ctx,struct render3d_resource *r)
 { (void)ctx; if (r->width>64) return -EOPNOTSUPP; r->reserved=invalid_layout ? UINT32_MAX : (r->bytes+4095)&~4095u; return 0; }
 static int validate_packet(void *ctx,const struct render3d_request *r,struct render3d_resource *const resources[R3D_REFS])
-{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : 0; }
+{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : unsupported_command ? -EOPNOTSUPP : 0; }
 static int enter(void *ctx) { (void)ctx; entered++; return 0; }
 static void leave(void *ctx) { (void)ctx; left++; }
 static int execute(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -64,7 +65,7 @@ static void init(const struct render3d_backend *b)
 {
     assert(!outstanding);
     allocations=fail_allocation=hardware_writes=entered=left=quarantines=0; now=0;
-    qualify=invalid_layout=invalid_command=stuck=false;
+    qualify=invalid_layout=invalid_command=unsupported_command=stuck=false;
     if (b==&fake_family) render3d_init_family(&service,&host,17,&fake_descriptor,NULL,(struct render3d_extent){0x300000,0xc00000});
     else render3d_init(&service,&host,17,b,NULL,(struct render3d_extent){0x300000,0xc00000});
 }
@@ -228,6 +229,21 @@ static void hardware(void)
     assert(!service.contexts[0].hardware && !service.contexts[0].resources[0].hardware);
     q=clear(t,0xabcdef); submit(1,c,&q); drain(); assert(!hardware_writes);
     assert(!render3d_close(&service));
+    /* Refusal after a completed GPU draw permanently selects the canonical
+     * scalar path; a later supported state cannot switch this context back. */
+    struct render3d_backend latch_family=fake_family;
+    latch_family.whole_context_fallback=true;
+    init(&latch_family); qualify=true; c=create(1,R3D_AUTO);
+    t=image(1,c,R3D_COLOR,16,16,NULL); q=clear(t,0xff112233);
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    unsupported_command=true; q.clear_color=0xff445566;
+    submit(1,c,&q); drain();
+    assert(!service.contexts[0].hardware && hardware_writes==1);
+    assert(!service.contexts[0].resources[0].offset && !service.contexts[0].resources[0].hardware);
+    unsupported_command=false; q.clear_color=0xff778899;
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xff778899);
+    assert(!render3d_close(&service));
     /* Quarantine retains every possibly referenced allocation, no retry. */
     init(&fake_family); qualify=true; c=create(1,R3D_AUTO); t=image(1,c,R3D_COLOR,16,16,NULL);
     q=clear(t,1); f=submit(1,c,&q); stuck=true;
@@ -307,9 +323,25 @@ static void diagnostic(void)
     struct render3d_extent heap; uint32_t required;
     assert(!savage3d_mode_heap(&engine,&fb,16*1024*1024,&heap,&required));
     assert(heap.first==8*1024*1024 && heap.bytes==8*1024*1024-4096 && required==8183808);
+    engine.cursor_offset=15532032-4096;
+    assert(savage3d_mode_heap(&engine,&fb,15532032,&heap,&required)==-ENOMEM);
+    assert(heap.first==8388608 && heap.bytes==7139328 && required==8183808);
+    engine.cursor_offset=16*1024*1024-4096;
     assert(savage3d_mode_heap(&engine,&fb,8*1024*1024,&heap,&required)==-EOPNOTSUPP);
     engine.cursor_offset=heap.first+4096;
     assert(savage3d_mode_heap(&engine,&fb,16*1024*1024,&heap,&required)==-ENOMEM);
+    /* T23 census: 1280 cached rows after the 768-row desktop. Borrowing
+     * them is explicit; the checked layout never silently overlaps 2D. */
+    static const unsigned widths[]={1024,1024,640,640},heights[]={768,768,480,480},bpps[]={32,16,32,16};
+    for (unsigned i=0;i<4;i++) {
+        fb.width=widths[i]; fb.height=heights[i]; fb.bpp=bpps[i];
+        fb.pitch=fb.width*(fb.bpp/8); fb.size=fb.pitch*fb.height;
+        engine.height=fb.height; engine.rows=fb.height; engine.cursor_offset=15532032-4096;
+        assert(!savage3d_mode_heap(&engine,&fb,15532032,&heap,&required));
+        assert(heap.first==fb.size && heap.first+heap.bytes==engine.cursor_offset && heap.bytes>=required);
+        printf("T23 plan %ux%ux%u scanout=%u heap_first=%u heap_bytes=%u D16_required=%u PASS\n",
+            fb.width,fb.height,fb.bpp,fb.size,heap.first,heap.bytes,required);
+    }
     puts("unchanged 2D lease, guarded full-mode buffer + minimum texture admission PASS");
 }
 static void queued_close(void)
@@ -387,8 +419,23 @@ static void scalar_numeric_bounds(void)
     assert(!render3d_close(&service) && !outstanding);
     puts("scalar tiny-area derivatives, maximum texture/UV/reciprocal-W products and signed wrap PASS");
 }
+static void canonical_rgb565(void)
+{
+    init(NULL); uint32_t c=create(1,R3D_SOFTWARE),h,pixel;
+    const unsigned kinds[]={R3D_COLOR565,R3D_LINEAR565};
+    for (unsigned k=0;k<2;k++) {
+        assert(!render3d_create_resource(&service,1,c,kinds[k],1,1,NULL,0,&h));
+        assert(!render3d_readback(&service,1,c,h,&pixel,4) && pixel==0xff000000u);
+        pixel=0x00123456;
+        assert(!render3d_upload(&service,1,c,h,&pixel,4));
+        assert(!render3d_readback(&service,1,c,h,&pixel,4) && pixel==0xff103452u);
+    }
+    assert(!render3d_close(&service));
+    puts("RGB565 canonical shadows: creation, immediate upload/read quantization and absent alpha PASS");
+}
 int main(int argc,char **argv)
 {
+    canonical_rgb565();
     if (argc==2 && !strcmp(argv[1],"queued-close")) queued_close();
     else if (argc==2 && !strcmp(argv[1],"completed-receipts")) completed_receipts();
     else { security(); software(); queues(); hardware(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }

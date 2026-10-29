@@ -89,6 +89,7 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
                     : request.error == -12                      ? 8
                     : request.error == -16                      ? 170
                     : request.error == -2                       ? 1400
+                    : request.error == -5                      ? 31
                                                                 : 87);
   return 1;
 }
@@ -176,6 +177,7 @@ BOOL u32_create_wire(struct u32_window *w) {
     desk_put32(identity,1);
     if (!u32_wire(w,DESK_ACCEPT_FILES,identity,4,-1)) return 0;
   }
+  (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
   if (!(w->style & WS_VISIBLE) || IsIconic(w->handle))
     return u32_place(w);
   return 1;
@@ -457,9 +459,16 @@ void u32_event(const struct desk_packet *p) {
         old.bottom - old.top != w->rect.bottom - w->rect.top)
       SendMessageA(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
                    IsIconic(h) ? 0 : ((uint16_t)p->width | (p->height << 16)));
+    BOOL resized = old.right - old.left != w->rect.right - w->rect.left ||
+                   old.bottom - old.top != w->rect.bottom - w->rect.top;
     if (shown != IsWindowVisible(h))
       SendMessageA(h, WM_SHOWWINDOW, IsWindowVisible(h), 0);
-    if (!IsIconic(h))
+    /* fx-hlrun: the window repaints when it was resized, restored or became
+     * visible; a placement that only confirms, moves or keeps it hidden
+     * keeps its pixels (the surface is the client's), as SetWindowPos
+     * without a size or state change does not repaint on Windows.
+     * Half-Life's menu re-places its window several times a second. */
+    if (!IsIconic(h) && (resized || minimized || (!shown && IsWindowVisible(h))))
       InvalidateRect(h, 0, 1);
     break;
   }

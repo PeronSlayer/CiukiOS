@@ -22,11 +22,24 @@ struct uc_fake {
     bool texture_dirty;
     unsigned cache_flushes;
     unsigned busy_reads;
+    /* Timing model: engine ns per bounding-box/blit pixel, and one bounded
+     * busy period (us) after the next engine command (a slow job). */
+    uint64_t pixel_ns,slow_us,busy_until;
+    /* CPU accesses through the owner mapping only (the engine model's own
+     * reads/writes are not counted here). */
+    uint64_t cpu_reads,cpu_writes;
 };
 static struct uc_fake uc_fake;
 static struct uc_engine uc_engine;
 static struct uc3d_device uc_device;
 static struct fb_device uc_framebuffer;
+/* Device whose texture pool marks CPU writes as needing an invalidation. */
+static const struct uc3d_device *uc_active=&uc_device;
+static void uc_engine_time(struct uc_fake *f,uint64_t pixels)
+{
+    f->clock+=pixels*f->pixel_ns/1000;
+    if (f->slow_us) { f->busy_until=f->clock+f->slow_us; f->slow_us=0; }
+}
 static uint32_t uc_memread(void *ctx,uint32_t off,unsigned bytes)
 {
     struct uc_fake *f=ctx; uint32_t value=0;
@@ -38,8 +51,12 @@ static void uc_memwrite(void *ctx,uint32_t off,uint32_t value,unsigned bytes)
     struct uc_fake *f=ctx;
     assert((bytes==2 || bytes==4) && off>=f->heap.first && (uint64_t)off+bytes<=(uint64_t)f->heap.first+f->heap.bytes);
     memcpy(f->ram+off-f->heap.first,&value,bytes); f->memory_writes++;
-    if (off>=f->heap.first+f->heap.bytes-2u*1024*1024) f->texture_dirty=true;
+    if (uc_active && off>=uc_active->heap.first+uc_active->heap.bytes-uc_active->texture_bytes) f->texture_dirty=true;
 }
+static uint32_t uc_cpu_read(void *ctx,uint32_t off,unsigned bytes)
+{ ((struct uc_fake *)ctx)->cpu_reads++; return uc_memread(ctx,off,bytes); }
+static void uc_cpu_write(void *ctx,uint32_t off,uint32_t value,unsigned bytes)
+{ ((struct uc_fake *)ctx)->cpu_writes++; uc_memwrite(ctx,off,value,bytes); }
 static double uc_float(uint32_t word) { float v; memcpy(&v,&word,4); return v; }
 static unsigned uc_byte(uint32_t color,unsigned shift) { return (color>>shift)&255; }
 static unsigned uc_address(int x,unsigned n,bool repeat)
@@ -169,6 +186,7 @@ static void uc_raster(struct uc_fake *f)
     int minx=(int)floor(fmin(p[0].x,fmin(p[1].x,p[2].x))),maxx=(int)ceil(fmax(p[0].x,fmax(p[1].x,p[2].x)));
     int miny=(int)floor(fmin(p[0].y,fmin(p[1].y,p[2].y))),maxy=(int)ceil(fmax(p[0].y,fmax(p[1].y,p[2].y)));
     assert(minx>=0 && miny>=0 && maxx<=(int)width && maxy<=(int)height);
+    uc_engine_time(f,(uint64_t)(maxx-minx)*(uint64_t)(maxy-miny));
     for (int y=miny;y<maxy;y++) for (int x=minx;x<maxx;x++) {
         double weights[3]; uc_weights(p,x+.5,y+.5,area,weights);
         bool covered=true;
@@ -216,7 +234,7 @@ static uint32_t uc_read(void *ctx,unsigned reg)
     struct uc_fake *f=ctx;
     if (reg==UC_STATUS) {
         if (f->dead) return UINT32_MAX;
-        if (f->busy || f->busy_reads) { if (f->busy_reads) f->busy_reads--; return UC_BUSY; }
+        if (f->busy || f->busy_reads || f->clock<f->busy_until) { if (f->busy_reads) f->busy_reads--; return UC_BUSY; }
         return UC_QUEUE_EMPTY;
     }
     assert(reg<sizeof(f->regs)); return f->regs[reg/4];
@@ -249,6 +267,7 @@ static void uc_write(void *ctx,unsigned reg,uint32_t value)
         assert(value==UC_FILL || value==UC_COPY);
         if (value==UC_COPY) f->copies++;
         if (value==UC_FILL && f->regs[UC_FG/4]==0x5ac38127) f->selfchecks++;
+        uc_engine_time(f,(uint64_t)w*h);
         if (!f->break_2d) for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
             uc_memwrite(f,dst+y*dp+x*bytes,value==UC_COPY ? uc_memread(f,src+y*sp+x*bytes,bytes) : f->regs[UC_FG/4],bytes);
     }
@@ -256,14 +275,15 @@ static void uc_write(void *ctx,unsigned reg,uint32_t value)
 static uint64_t uc_clock(void *ctx)
 {
     struct uc_fake *f=ctx;
-    if (f->budget_jump && f->memory_writes) { f->clock+=UC_WAIT_US; f->budget_jump=false; }
-    if (!f->stopped_clock) f->clock+=f->busy ? 1000 : 1;
+    /* One jump past the probe's CPU-transfer bound inside the first upload. */
+    if (f->budget_jump && f->memory_writes) { f->clock+=UC3D_PROBE_PHASE_US+1000; f->budget_jump=false; }
+    if (!f->stopped_clock) f->clock+=f->busy || f->clock<f->busy_until ? 1000 : 1;
     return f->clock;
 }
 static void uc_drain(void *ctx) { (void)ctx; }
 static bool uc_valid(void *ctx) { return !((struct uc_fake *)ctx)->invalid; }
 static int uc_lock(void *ctx,uint32_t generation)
-{ struct uc_fake *f=ctx; assert(generation==42 && f->locks==f->unlocks); f->locks++;return 0; }
+{ struct uc_fake *f=ctx; assert(generation==uc_framebuffer.generation && f->locks==f->unlocks); f->locks++;return 0; }
 static void uc_unlock(void *ctx) { struct uc_fake *f=ctx; assert(f->locks==f->unlocks+1); f->unlocks++; }
 static unsigned uc_allocations;
 static void *uc_alloc(void *ctx,size_t n) { (void)ctx; void *p=malloc(n); if (p) uc_allocations++; return p; }
@@ -271,7 +291,7 @@ static void uc_free(void *ctx,void *p) { (void)ctx; assert(p && uc_allocations);
 static void uc_prepare(unsigned w,unsigned h)
 {
     assert(!uc_fake.ram && !uc_allocations);
-    uc_fake=(struct uc_fake){.heap={0x100000,15u*1024*1024}};
+    uc_fake=(struct uc_fake){.heap={0x100000,15u*1024*1024}}; uc_active=&uc_device;
     uc_fake.ram=malloc(uc_fake.heap.bytes); assert(uc_fake.ram); memset(uc_fake.ram,0x7a,uc_fake.heap.bytes);
     uc_fake.regs[UC_MODE/4]=0x12340000;
     uc_framebuffer=(struct fb_device){.width=w,.height=h,.bpp=32,.pitch=w*4,.size=w*h*4,.generation=42,.present=true,
@@ -279,7 +299,7 @@ static void uc_prepare(unsigned w,unsigned h)
     uc_engine=(struct uc_engine){.active=true,.cpu_safe=true,.fb=&uc_framebuffer,.generation=42,
         .io={.ctx=&uc_fake,.read=uc_read,.write=uc_write,.now=uc_clock,.drain=uc_drain,.valid=uc_valid}};
     uc_device=(struct uc3d_device){.engine=&uc_engine,.heap=uc_fake.heap,.generation=42,.mode_width=w,.mode_height=h,
-        .texture_bytes=2u*1024*1024,.memory={&uc_fake,uc_memread,uc_memwrite,uc_lock,uc_unlock,uc_valid}};
+        .texture_bytes=2u*1024*1024,.memory={&uc_fake,uc_cpu_read,uc_cpu_write,uc_lock,uc_unlock,uc_valid}};
 }
 static void uc_finish(void)
 { assert(!uc_allocations && uc_fake.locks==uc_fake.unlocks); free(uc_fake.ram); uc_fake.ram=0; }

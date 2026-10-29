@@ -206,24 +206,132 @@ static bool precision_pixel(struct uc3d_device *d,struct probe *p,unsigned x,uns
     }
     return false; /* conservative refusal, never a relaxed colour bound */
 }
-static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_host *host,uint64_t started,bool precise)
+/* Background pacing between bounded chunks, always outside engine
+ * ownership: the owner's checkpoint yields the CPU and enforces the total and
+ * per-phase budgets; a host without one keeps the five-second total. */
+static int pace(struct uc3d_device *d,const struct render3d_host *host,uint64_t started)
 {
-    unsigned width=p->hardware[0].width,pixels=width*p->hardware[0].height;
-    for (unsigned i=0;i<pixels;i++) {
-        uint32_t actual=((uint32_t *)p->hardware[0].shadow)[i];
-        uint32_t az=((uint16_t *)p->hardware[1].shadow)[i];
-        uint32_t expected=((uint32_t *)p->reference[0].shadow)[i];
-        uint32_t ez=((uint16_t *)p->reference[1].shadow)[i];
-        if (actual!=((uint32_t *)p->hardware[3].shadow)[i] ||
-            !(precise ? precision_pixel(d,p,i%width,i/width,actual,az) : pixel_match(d,actual,az,expected,ez))) {
-            d->expected=expected;d->actual=actual;return -EIO;
+    if (d->probe_checkpoint) return d->probe_checkpoint(d->memory.ctx);
+    if (host->now_us(host->ctx)-started>=UC3D_PROBE_TOTAL_US) return -ETIMEDOUT;
+    if (host->yield) host->yield(host->ctx);
+    return 0;
+}
+/* Q2 compares every 16th row and the last row, exactly the rows the shared
+ * sampled reference renders; Q1/Q3 compare every pixel. */
+static bool sampled_row(unsigned y,unsigned height,unsigned step) { return !(y%step) || y+1==height; }
+static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_host *host,uint64_t started,
+                   bool precise,unsigned step)
+{
+    unsigned width=p->hardware[0].width,height=p->hardware[0].height;
+    for (unsigned y=0;y<height;y++) {
+        if (!sampled_row(y,height,step)) continue;
+        for (unsigned x=0;x<width;x++) {
+            unsigned i=y*width+x;
+            uint32_t actual=((uint32_t *)p->hardware[0].shadow)[i];
+            uint32_t az=((uint16_t *)p->hardware[1].shadow)[i];
+            uint32_t expected=((uint32_t *)p->reference[0].shadow)[i];
+            uint32_t ez=((uint16_t *)p->reference[1].shadow)[i];
+            if (actual!=((uint32_t *)p->hardware[3].shadow)[i] ||
+                !(precise ? precision_pixel(d,p,x,y,actual,az) : pixel_match(d,actual,az,expected,ez))) {
+                d->expected=expected;d->actual=actual;return -EIO;
+            }
+            d->samples++;
+            if (!(i&127)) { int err=pace(d,host,started); if (err) return err; }
         }
-        d->samples++;
-        if (!(i&127) && host->now_us(host->ctx)-started>=5000000) return -ETIMEDOUT;
     }
     return 0;
 }
-
+/* One gate: scenes at w x h through the production validate/execute path,
+ * then the attachments are read back inside the same engine ownership.
+ * stage: 1 minimum, 2 full-size (sampled rows, fill/transfer measured),
+ * 3 precision. Allocation and reference rendering stay outside the lock. */
+static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned w,unsigned h,
+                const uint8_t *phases,unsigned count,unsigned stage)
+{
+    if (!d || !host || !host->alloc || !host->free || !host->now_us || !d->engine ||
+        !uc3d_framebuffer_format(d->engine->fb) || !w || !h || w>1024 || h>1024 ||
+        w>d->mode_width || h>d->mode_height || d->lost || d->locked) return -EINVAL;
+    uint64_t started=host->now_us(host->ctx);
+    unsigned step=stage==2 ? 16 : 1;
+    struct probe *p=host->alloc(host->ctx,sizeof(*p));
+    if (!p) return -ENOMEM;
+    memset(p,0,sizeof(*p));
+    bool probing=d->probing;
+    d->probing=true;
+    int err=resources(p,d,host,w,h);
+    for (unsigned n=0;n<count && !err;n++) {
+        unsigned phase=phases[n];
+        uint64_t phase_started=host->now_us(host->ctx);
+        d->precision_phase=phase;
+        scene(p,w,h,phase);
+        struct render3d_job job={0};
+        while (!err && !(step>1 ? render3d_scalar_sample_slice(&p->request,p->cpu,&job,host) :
+                         render3d_scalar_slice(&p->request,p->cpu,&job,host))) err=pace(d,host,started);
+        if (!err) err=uc3d_backend()->validate(d,&p->request,p->gpu);
+        if (!err) err=uc3d_backend()->enter(d);
+        uint64_t reads=0,read_us=0;
+        if (!err) {
+            err=uc3d_backend()->execute(d,&p->request,p->gpu);
+            /* Colour, depth and copy stay resident after execute (f7-15):
+             * download them now, under the same ownership, guards included. */
+            uint64_t before=host->now_us(host->ctx);
+            for (unsigned i=0;!err && i<R3D_REFS;i++) if (i!=2 && i!=4 && p->gpu[i]) {
+                err=uc3d_download_rows(d,p->gpu[i],step);
+                unsigned rows=0;
+                for (unsigned y=0;y<p->gpu[i]->height;y++) rows+=sampled_row(y,p->gpu[i]->height,step);
+                reads+=(uint64_t)rows*p->gpu[i]->width+2048;
+            }
+            read_us=host->now_us(host->ctx)-before;
+            uc3d_backend()->leave(d);
+        }
+        if (!err && stage==2) {
+            /* Q2 measurements behind the Q4 budgets: the slowest engine
+             * ns/pixel of the mode-sized scenes and CPU ns per VRAM access. */
+            uint64_t fill=d->engine_pixels ? (d->engine_us*1000+d->engine_pixels-1)/d->engine_pixels : 0;
+            uint64_t access=reads ? (read_us*1000+reads-1)/reads : 0;
+            if (!fill) fill=1;
+            if (!access) access=1;
+            if (fill>UINT32_MAX) fill=UINT32_MAX;
+            if (access>UINT32_MAX) access=UINT32_MAX;
+            if (fill>d->fill_ns) d->fill_ns=(uint32_t)fill;
+            if (access>d->transfer_ns) d->transfer_ns=(uint32_t)access;
+        }
+        if (!err) err=compare(d,p,host,started,phase>=2,step);
+        if (!err && stage==3 && phase==8) {
+            bool seen[2][256]={{false}};
+            for (unsigned i=0;i<w*h;i++) {
+                uint32_t color=((uint32_t *)p->hardware[0].shadow)[i];
+                if ((color&0xff0000ff)!=0xff0000ff) continue;
+                seen[0][(color>>16)&255]=seen[1][(color>>8)&255]=true;
+            }
+            for (unsigned unit=0;unit<2;unit++) {
+                d->filter_levels[unit]=0;
+                for (unsigned value=0;value<256;value++) d->filter_levels[unit]+=seen[unit][value];
+                if (d->filter_levels[unit]<32) err=-EIO;
+            }
+        }
+        if (!err) err=pace(d,host,started);
+        if (d->probe_record) d->probe_record(d->memory.ctx,stage,phase,w,h,host->now_us(host->ctx)-phase_started,err);
+    }
+    d->probing=probing;
+    dispose(p,host);
+    return err;
+}
+int uc3d_probe_minimum(struct uc3d_device *d,const struct render3d_host *host)
+{
+    static const uint8_t phases[]={0,1};
+    return gate(d,host,64,64,phases,ARRAY_SIZE(phases),1);
+}
+int uc3d_probe_precision(struct uc3d_device *d,const struct render3d_host *host)
+{
+    static const uint8_t phases[]={2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
+    return gate(d,host,64,64,phases,ARRAY_SIZE(phases),3);
+}
+int uc3d_probe_fullsize(struct uc3d_device *d,const struct render3d_host *host,unsigned w,unsigned h)
+{
+    static const uint8_t phases[]={0,1,7};
+    return gate(d,host,w,h,phases,ARRAY_SIZE(phases),2);
+}
 int uc3d_probe(struct uc3d_device *d,const struct render3d_host *host)
 {
     if (!d || !host || !host->alloc || !host->free || !host->now_us || !d->engine ||
@@ -231,53 +339,13 @@ int uc3d_probe(struct uc3d_device *d,const struct render3d_host *host)
         d->mode_width>1024 || d->mode_height>1024 || d->lost || d->locked) return -EINVAL;
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->filter_levels[0]=d->filter_levels[1]=d->samples=d->channel_error=d->depth_error=0;
+    d->fill_ns=d->transfer_ns=d->job_work=d->wait_us=0;
     uint64_t started=host->now_us(host->ctx);
-    int err=0;
-    d->probing=true;
-    for (unsigned size=0;size<2 && !err;size++) {
-        unsigned w=size ? d->mode_width : 64,h=size ? d->mode_height : 64;
-        struct probe *p=host->alloc(host->ctx,sizeof(*p));
-        if (!p) { err=-ENOMEM; break; }
-        memset(p,0,sizeof(*p));
-        err=resources(p,d,host,w,h);
-        unsigned phases=size ? 3 : 25;
-        for (unsigned phase=0;phase<phases && !err;phase++) {
-            uint64_t phase_started=host->now_us(host->ctx);
-            d->precision_phase=phase;
-            scene(p,w,h,size && phase==2 ? 7 : phase);
-            struct render3d_job job={0};
-            while (!render3d_scalar_slice(&p->request,p->cpu,&job,host)) {
-                if (host->now_us(host->ctx)-started>=5000000) { err=-ETIMEDOUT; break; }
-                if (host->yield) host->yield(host->ctx);
-            }
-            if (!err) err=uc3d_backend()->validate(d,&p->request,p->gpu);
-            if (!err) err=uc3d_backend()->enter(d);
-            if (!err) {
-                err=uc3d_backend()->execute(d,&p->request,p->gpu);
-                uc3d_backend()->leave(d);
-            }
-            if (!err) err=compare(d,p,host,started,phase>=2);
-            if (!err && !size && phase==8) {
-                bool seen[2][256]={{false}};
-                for (unsigned i=0;i<w*h;i++) {
-                    uint32_t color=((uint32_t *)p->hardware[0].shadow)[i];
-                    if ((color&0xff0000ff)!=0xff0000ff) continue;
-                    seen[0][(color>>16)&255]=seen[1][(color>>8)&255]=true;
-                }
-                for (unsigned stage=0;stage<2;stage++) {
-                    for (unsigned value=0;value<256;value++) d->filter_levels[stage]+=seen[stage][value];
-                    if (d->filter_levels[stage]<32) err=-EIO;
-                }
-            }
-            if (!err && host->now_us(host->ctx)-started>=5000000) err=-ETIMEDOUT;
-            if (d->probe_record) d->probe_record(d->memory.ctx,size ? 2 : phase<2 ? 1 : 3,
-                phase,w,h,host->now_us(host->ctx)-phase_started,err);
-            if (host->yield) host->yield(host->ctx);
-        }
-        dispose(p,host);
-    }
-    d->probing=false;
-    if (!err && host->now_us(host->ctx)-started>=5000000) err=-ETIMEDOUT;
+    int err=uc3d_probe_minimum(d,host);
+    if (!err) err=uc3d_probe_precision(d,host);
+    if (!err) err=uc3d_probe_fullsize(d,host,d->mode_width,d->mode_height);
+    if (!err && host->now_us(host->ctx)-started>=UC3D_PROBE_TOTAL_US) err=-ETIMEDOUT;
+    if (!err) err=uc3d_budgets(d);
     if (!err && !d->lost) d->qualified=d->fullsize_qualified=d->perspective_qualified=true;
     if (d->probe_record) d->probe_record(d->memory.ctx,4,0,d->mode_width,d->mode_height,
         host->now_us(host->ctx)-started,err);

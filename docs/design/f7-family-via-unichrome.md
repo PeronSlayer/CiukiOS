@@ -10,6 +10,15 @@ and restoration by a shadowed HC baseline. The family now nominates
 successful Q1–Q4 probe in the current boot and mode. Fake-engine evidence
 below is not physical qualification.
 
+**Review round 2 (2026-10-29):** the family is on integration 10's unified
+family harness, qualification runs on the f7-13 background budgeted worker,
+attachments stay GPU-resident (f7-15 `download`/`reserve`/`prepare`), the
+texture pool and the runtime budgets are derived per mode, and raster
+evidence survives mode generations. See
+[Review round 2](#review-round-2--background-qualification-resident-attachments-and-budgets);
+it supersedes the round-1 statements on the record hook, the two-MiB pool,
+the fixed work bound and per-job readback below.
+
 ## Sources and reproducibility
 
 The following source files were read, not inferred from the family name.
@@ -25,6 +34,8 @@ register depends solely on that unaudited archive.
 | Source | SHA-256 (exact file/archive bytes) |
 | --- | --- |
 | [MesaLib-7.11.2.tar.bz2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2) | `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357` |
+| Mesa 7.11.2 `unichrome/via_context.c` | `e27ed0512fa9fc94c8e623fa806a02a8f1077c7dca64be04d70c09d12a16d4d9` |
+| Mesa 7.11.2 `unichrome/via_tex.c` | `aee039b70bd224a6291f76f07a2803ab214a58c208010861c0a56a3f631c2f83` |
 | [Linux v6.1 via_dri1.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_dri1.c) | `a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1` |
 | [Linux v6.1 via_3d_reg.h](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/via/via_3d_reg.h) | `3a15988e861069e1052abd4ab4dde428d7ed5efb257da316715ab6db04bf2c64` |
 | [Linux v6.12 accel.c](https://github.com/torvalds/linux/blob/v6.12/drivers/video/fbdev/via/accel.c) | `30b1253f933a8820305db71d02d402e328c32acbf25337656fa75c0d1f4108c1` |
@@ -176,8 +187,8 @@ marker and refuses admission without quarantining healthy 2D.
 
 ## Qualification, precision and admission
 
-The checked-out base uses the existing `record` hook; f7-13 is not merged.
-Only the exact `3d=probe` token arms qualification. Prerequisites are a matched
+(Round 1 text; the record hook now only schedules the background worker,
+see Review round 2.) Only the exact `3d=probe` token arms qualification. Prerequisites are a matched
 existing PCI owner, active healthy 2D, exact 32-bit framebuffer, measured UMA,
 registry-derived disjoint heap, mapping and fresh durable `3d-unichrome` plus
 vendor/device marker. A retained marker refuses before engine or VRAM writes.
@@ -387,3 +398,171 @@ projective checkerboards, and alpha tests with independently visible depth
 outcomes. Negative engines that replace filtering with nearest, force level
 zero or ignore reciprocal W must refuse qualification while retaining
 healthy 2D after a proven restore.
+
+## f7-unify2 integration audit
+
+*Historical: this audit describes the partial branch (58b959903) that
+integration 10 merged. Review round 2 below supersedes its status.*
+
+Rechecked Linux v6.1 `via_dri1.c:1017-1089,1431-1465,3136-3175` and
+Mesa 7.11.2 `via_context.c:556-563` / `via_tex.c:501-506` against the
+read-only lead copies. The stream is verified before PCI dispatch; the
+hardware chain is truncated to ten mip levels. The integration retains
+NOT_IMPLEMENTED, no backend factory and zero hardware caps, places the
+status row and contract section between SiS and VMware in directive order,
+and keeps both the 2D and pure 3D host tests in the kernel runner. There is
+no raster backend/H1 implementation to nominate in the GL family table.
+No register sequence, public ABI or qualification claim is added.
+
+The lead's D-F2 decision in the [f7-32 amendment](../directives/f7-32-s3-virge.md)
+now permits re-emitting a driver's shadowed baseline when it proves exclusive
+ownership of write-only 3D state, followed by a mandatory 2D self-check on
+every probe path. This supplies the policy route requested in the earlier
+restore-blocker discussion; proving that ownership and implementing the
+baseline, interlock and self-check remain future work. It does not qualify
+the present RAM-only helpers or change NOT_IMPLEMENTED.
+
+## Review round 2 — background qualification, resident attachments and budgets
+
+Date: 2026-10-29 (`date -Iseconds` before writing). Directive:
+[f7-30-r2](../directives/f7-30-r2.md). Base: round 1 (`4da262988`) merged
+with integration 10 (f7-unify2, the Intel/Rage 128/Voodoo/SiS/ViRGE
+families, f7-13, f7-15 and f7-27 from main). No register encoding is added
+or changed: every engine access is still the round-1 audited Mesa 7.11.2 /
+Linux v6.1 / OpenChrome 0.6.0 programming. The new code is CPU access to
+the already claimed linear UMA heap, owner orchestration and policy.
+
+### Base and family harness (finding 1)
+
+Integration 10's shared code is kept: the f7-27 whole-context fallback in
+`render3d.c`, the `render3d.h` fields and `DISPLAY_ATTEMPT_FILES` 3. Two
+additions are generic and inert for every other family:
+
+* before a whole-context latch retires a context whose backend has
+  `download`, the service synchronizes each stale device-resident
+  attachment (`sync_owned`); a passing presenter conflict returns `-EAGAIN`
+  for the whole submission. Without this the latch would discard pixels
+  that only the device holds. The last hardware context retired by the
+  latch also calls `unreserve`, as `collect()` does on destruction;
+* `render3d_scalar_probe_pixel` (read-only qualification oracle) now
+  refuses RGB565, D24/S8 and stencil requests; it models ARGB8888/D16
+  only and keeps its round-1 arithmetic on the refactored helpers.
+
+VIA registers on the harness exactly like the other integration-10
+families: `KERNEL_FAMILIES['unichrome']` (`GL_KERNEL_FAMILY_UNICHROME`)
+selects `kernel_unichrome.c` through `kernel_engine.c` and the shared
+`quake3.c` H1 replay; the status table lists VIA as `R3D_UNQUALIFIED`;
+the implemented feature mask is `UC3D_FEATURES` (no stencil, so the later
+shared stencil flags select software).
+
+The Q1–Q4 probe no longer runs in `record()`. The record hook only
+schedules (contract B.1, f7-13 model, as `savage3d_owner.c` does): an
+idle-priority `unichrome-3d-probe` task waits for the first desktop frame of
+the generation (`desktop_presented`), then runs the gates with a 5 s total,
+1.5 s per gate and 1 s per marker operation. `probe_checkpoint` yields the
+CPU between reference slices, comparisons and scenes, and enforces the
+budgets with a frozen-clock work bound. Engine ownership is taken per scene;
+allocation, scalar reference rendering and comparison stay outside it, and
+qualification scratch is page-backed and charged to the render3d RAM
+ceiling (the small kernel heap refuses requests above 2040 bytes). The
+`3d=probe` token, durable `3d-unichrome` marker and retained-marker refusal
+are unchanged. A budget overrun with a restored, idle engine is a clean
+refusal: the marker is cleared (its CLEAR has its own bound) and 2D keeps
+running; only an uncertain writer, guard damage or a failed restore
+retains the marker and quarantines.
+
+### GPU-resident attachments (finding 2)
+
+`execute` no longer reads colour, depth or the copy target back. The
+service marks them stale and the `download` hook copies one attachment only
+when the CPU needs it (READ, the latch above, a CPU presentation). Uploads
+are skipped when the job's first engine operation overwrites the whole
+attachment (full colour/depth clear, the copy into the linear target), so a
+frame that starts with a clear is GPU-only. Runtime transfers run in
+128-access windows: each proves the owner mapping, checks one absolute
+transfer deadline and yields only the presenter mutex
+(`fbdev_render3d_yield`, the f2-92 slice rule); the drawing claim stays
+held. Runtime jobs sample each guard page every 256 bytes; uploads,
+downloads and every qualification scene check the complete guard pages.
+`reserve`/`unreserve`: the heap is claimed and mapped for qualification and
+then for the first..last hardware context only, at the same addresses
+(`-EAGAIN` otherwise); `prepare` runs the cached revalidation at lease
+publication. H1 evidence: a complete or multipass frame performs at most
+two on-demand downloads (colour and depth, opengl32's frame-end sync)
+instead of three attachment readbacks after every job.
+
+### Texture pool (finding 3)
+
+The pool is the whole free UMA run left after the mode's attachments:
+`texture_bytes = heap - (2 x (colour + 8 KiB) + depth + 8 KiB + 24 KiB)`,
+page aligned, with a 256 KiB minimum; the 24 KiB is one extra 64-square
+target (native minimum/self-test). During qualification the pool is the
+two-MiB probe area holding both probe mip chains. `uc3d_heap_candidate`
+already returns the whole largest free run, so this matches
+`savage3d_owner.c`.
+
+### Work bound (finding 4)
+
+`validate` measures work exactly as `render3d.c` and opengl32's admission
+do: the sum of `ceil(span X) x ceil(span Y)` (`uc3d_request_work`). Work
+above the bound returns `-EAGAIN` (split request), never `-EOPNOTSUPP`, so a
+batch packed exactly to `max_pixel_work` stays hardware and an oversized
+one cannot latch the context.
+
+### Mode independence (finding 5)
+
+Aligned with the f7-15 Savage model. Raster evidence is keyed by PCI
+vendor/device/revision, framebuffer base, measured UMA and boot VRAM. Q1
+(minimum) and Q3 (23 precision scenes) run at 64x64 and Q3 is mode
+independent. Q2 runs once per layout for the current mode, then 640x480,
+1024x768 and 800x600 (each an optional gate; a size whose attachments and
+the probe pool do not fit the heap is refused without a write). After a
+mode switch the record hook or the lease's `prepare` nominates a bounded
+revalidation: a fresh Q1 within 250 ms in the new generation, then Q4 for
+that mode from its cached Q2. A mode without a qualified Q2 size runs in
+software, and 3D returns when a measured mode is selected again; it is not
+off for the rest of the boot. The contract's "current mode only" for Q2
+admission still holds per mode: no admission uses another size's
+measurement.
+
+### Budgets (finding 6)
+
+Q2 measures the engine time of each mode-sized scene (clears, draw and
+copy, in the service pixel measure) and the CPU time per VRAM access of its
+readback. The slowest rate per size is kept. Q4 derives for the selected
+mode: `max_pixel_work = min(4 x frame, 16 ms / fill_ns)`, then capped so
+`fill_ns x (work + 3 x frame) x 4 <= 250 ms`; a chip that cannot admit 4096
+pixels under that cap refuses Q4 cleanly. The engine deadline (drain waits
+and the whole dispatch) is `fill_ns x (work + 3 x frame) x 4 + 1 ms`, never
+below the original 20 ms window. A CPU transfer deadline is
+`transfer_ns x accesses x 4 + 20 ms` (presenter-yield slack), at most 2 s;
+before Q2 has measured it, the probe's 1.5 s gate bound applies. Every wait
+also keeps the 65536-read cap. A job past its deadline whose engine then
+proves idle restores the baseline and the 2D self-check and fails only its
+context (`-ETIMEDOUT`), without quarantine.
+
+### Tests (finding 7)
+
+* The latch test draws on hardware, leaves colour/depth/copy device-resident,
+  submits a refused state and checks that the latch downloads all three,
+  then compares the software result with an independent oracle built on
+  the hardware-rendered pixels.
+* The VIA H1 family run adds a `refusal` scope: opengl32 refuses fogged
+  models (`refused_fog=600`), replays its unsubmitted journal in software
+  and keeps the context software (`context_software` 798, then 2400).
+* New runtime tests: work bound (fractional batch packed to the bound, +1
+  pixel, 20000 random batches against the service formula), resident
+  attachments (upload skips, sampled guards, one download per READ) and
+  Q2-derived budgets with a slow fake engine and a late job that fails its
+  context cleanly. The owner test drives the background worker, the
+  revocable heap, the mode-sized pool and cached evidence across
+  64x64, 640x480, an unmeasured 720x400 (software) and 1024x768.
+
+### Remaining risks
+
+Q3 re-uploads both probe mip chains per scene (round-1 design); on slow UMA
+the 1.5 s gate bound can refuse a working chip, which is a clean refusal
+recorded with its phase times. No scanout hook is implemented: a GL frame
+is presented by a CPU read of the linear copy. Physical qualification on
+VIA silicon is still required; host fake-engine results do not qualify a
+chip.

@@ -15,7 +15,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ['drivers/video/s3legacy/engine.c', 'drivers/video/s3legacy/driver.c',
            'drivers/video/s3legacy/platform.c', 'drivers/video/s3trio64/engine.c',
-           'drivers/video/s3virge/engine.c']
+           'drivers/video/s3virge/engine.c', 'drivers/video/s3virge/virge3d.c',
+           'drivers/video/s3virge/virge3d_probe.c']
 
 
 class S3Tests(unittest.TestCase):
@@ -51,6 +52,8 @@ class S3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='s3legacy-', dir=folder) as tmp:
             binary = Path(tmp) / 'test'
             sources = ['tests/host/s3legacy_test.c', 'src/kernel/lib/fmt.c',
+                       'src/kernel/drivers/video/render3d.c',
+                       'src/kernel/drivers/video/render3d_scalar.c',
                        'src/kernel/drivers/video/registry.c',
                        'src/kernel/drivers/video/swdib.c']
             sources += ['src/kernel/' + s for s in SOURCES if not s.endswith('/platform.c')]

@@ -9,25 +9,34 @@ static const uint8_t compare_code[]={1,0,7,2,3,4,5,6};
 static uint32_t base(const struct render3d_resource *r) { return r->offset+4096; }
 static bool overlap(uint32_t a,uint32_t n,uint32_t b,uint32_t m)
 { return (uint64_t)a+n>b && (uint64_t)b+m>a; }
-static bool valid(const struct uc3d_device *d)
+/* Admission predicate: the owner may hold the heap claim only while a
+ * hardware context exists (f7-15 reserve/unreserve), so this excludes it. */
+static bool live(const struct uc3d_device *d)
 {
     const struct uc_engine *e=d ? d->engine : 0;
     return e && !d->lost && e->active && !e->quarantined && e->fb &&
-        d->generation==e->generation && e->fb->generation==d->generation &&
-        e->io.valid(e->io.ctx) && (!d->memory.valid || d->memory.valid(d->memory.ctx));
+        d->generation==e->generation && e->fb->generation==d->generation && e->io.valid(e->io.ctx);
 }
+/* Execution additionally requires the claimed, mapped owner heap. */
+static bool valid(const struct uc3d_device *d)
+{ return live(d) && (!d->memory.valid || d->memory.valid(d->memory.ctx)); }
 static uint64_t now(struct uc3d_device *d) { return d->engine->io.now(d->engine->io.ctx); }
+/* Q4 derives the engine bound from Q2's measured fill rate; probing and an
+ * unmeasured device keep the existing 20 ms window. */
+static uint32_t wait_bound(const struct uc3d_device *d)
+{ return d->wait_us && !d->probing ? d->wait_us : UC_WAIT_US; }
 static int drain(struct uc3d_device *d)
 {
     struct uc_engine *e=d->engine;
     uint64_t start=now(d);
+    uint32_t bound=wait_bound(d);
     for (unsigned n=0;n<UC_POLL_LIMIT;n++) {
         if (!valid(d)) { e->cpu_safe=false; return -EIO; }
         e->status=e->io.read(e->io.ctx,UC_STATUS);
         if (e->status==UINT32_MAX) { e->cpu_safe=false; return -EIO; }
         if ((e->status&UC_QUEUE_EMPTY) && !(e->status&UC_BUSY)) { e->cpu_safe=true; return 0; }
         e->cpu_safe=false;
-        if (now(d)-start>=UC_WAIT_US) break;
+        if (now(d)-start>=bound) break;
     }
     e->timeouts++; return -ETIMEDOUT;
 }
@@ -51,7 +60,7 @@ int uc3d_dispatch(struct uc3d_device *d,const uint32_t *p,unsigned count,const s
     struct uc_io *io=&d->engine->io;
     unsigned at=0;
     while (at<count) {
-        if (now(d)-d->started>=UC_WAIT_US) return -ETIMEDOUT;
+        if (now(d)-d->started>=wait_bound(d)) return -ETIMEDOUT;
         at++; /* Verified H2, never written to the transmission aperture. */
         uint32_t selector=p[at++];
         io->write(io->ctx,UC_TRANSET,selector);
@@ -192,6 +201,28 @@ static bool mip_gradient(const struct render3d_request *q,unsigned first,unsigne
     int64_t ratio=(hi+lo-1)/lo;
     return (int64_t)size*(33+2*magnitude)*(512*ratio*perimeter+area)<=262144*area;
 }
+uint64_t uc3d_request_work(const struct render3d_request *q)
+{
+    uint64_t work=0;
+    for (unsigned first=0;q && first+2<q->count && first+2<R3D_VERTICES;first+=3) {
+        const struct render3d_vertex *v=q->vertices+first;
+        int32_t minx=v[0].x,maxx=v[0].x,miny=v[0].y,maxy=v[0].y;
+        for (unsigned i=1;i<3;i++) {
+            if (v[i].x<minx) minx=v[i].x;
+            if (v[i].x>maxx) maxx=v[i].x;
+            if (v[i].y<miny) miny=v[i].y;
+            if (v[i].y>maxy) maxy=v[i].y;
+        }
+        work+=(uint64_t)(((int64_t)maxx-minx+65535)>>16)*(uint64_t)(((int64_t)maxy-miny+65535)>>16);
+    }
+    return work;
+}
+/* Q4 publishes the Q2-derived bound; probing keeps the mode-sized ceiling. */
+static uint64_t job_work(const struct uc3d_device *d)
+{
+    uint64_t frame=4ull*d->mode_width*d->mode_height;
+    return d->job_work && !d->probing && d->job_work<frame ? d->job_work : frame;
+}
 static int validate(void *owner,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct uc3d_device *d=owner;
@@ -200,9 +231,9 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
         (d->texture_bytes&4095u) || d->texture_bytes>=d->heap.bytes || !q || !r ||
         !q->flags || (q->flags&~R3D_ALL_FEATURES) || q->count>R3D_VERTICES || q->count%3 ||
         q->clear_depth>65535 || render3d_validate_state(q) || !resource_valid(d,r[0]) || r[0]->kind!=R3D_COLOR) return -EINVAL;
+    if (q->flags&~UC3D_FEATURES) return -EOPNOTSUPP; /* stencil: no D24/S8 here */
     unsigned needed[]={1,!!(q->flags&(R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE)),
         !!(q->flags&R3D_TEXTURED),!!(q->flags&R3D_COPY),!!(q->flags&R3D_TEXTURE1)};
-    uint64_t work=0;
     for (unsigned i=0;i<R3D_REFS;i++) {
         if (!!r[i]!=!!needed[i]) return -EINVAL;
         if (!r[i]) continue;
@@ -221,20 +252,14 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
     }
     if ((q->flags&R3D_TEXTURE1) && !(q->flags&R3D_TEXTURED)) return -EINVAL;
     for (unsigned first=0;first<q->count;first+=3) {
-        int32_t minx=INT32_MAX,miny=INT32_MAX,maxx=0,maxy=0;
         uint32_t lo=UINT32_MAX,hi=0;
         for (unsigned i=first;i<first+3;i++) {
             const struct render3d_vertex *v=&q->vertices[i];
             if (v->x<0 || v->y<0 || v->x>(int32_t)(r[0]->width<<16) || v->y>(int32_t)(r[0]->height<<16) || v->z>65535) return -EINVAL;
             if ((v->x&4095) || (v->y&4095)) return -EOPNOTSUPP;
-            if (v->x<minx) minx=v->x;
-            if (v->y<miny) miny=v->y;
-            if (v->x>maxx) maxx=v->x;
-            if (v->y>maxy) maxy=v->y;
             if (v->rhw<lo) lo=v->rhw;
             if (v->rhw>hi) hi=v->rhw;
         }
-        work+=(uint64_t)((maxx+65535)/65536-minx/65536)*((maxy+65535)/65536-miny/65536);
         if ((q->flags&R3D_TEXTURED) && !d->probing) {
             if (lo!=hi && (!d->perspective_qualified || lo<32768 || hi>4*lo)) return -EOPNOTSUPP;
             if (lo!=hi) for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
@@ -243,7 +268,10 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
                 q->state.sampler[stage].filter>=R3D_NEAREST_MIP && !mip_gradient(q,first,stage,r[stage ? 4 : 2])) return -EOPNOTSUPP;
         }
     }
-    if (work>4ull*d->mode_width*d->mode_height) return -EOPNOTSUPP;
+    /* The service's own measure: a batch packed exactly to max_pixel_work is
+     * admitted. More work is a split request (-EAGAIN), never a refused
+     * state, so it cannot latch the whole context to software. */
+    if (uc3d_request_work(q)>job_work(d)) return -EAGAIN;
     struct uc3d_bindings b;
     int err=bindings(d,r,&b); if (err) return err;
     /* Side-effect-free validation uses the device's bounded staging, owned
@@ -267,47 +295,113 @@ static int guards(struct uc3d_device *d,struct render3d_resource *r,bool initial
     }
     return 0;
 }
-static int transfer(struct uc3d_device *d,struct render3d_resource *r,bool upload)
+/* Runtime frames sample each guard page every 256 bytes: an engine overrun
+ * of a whole span is still caught at the job, without 2048 uncached UMA
+ * reads per attachment per job. Uploads, downloads and every qualification
+ * scene check the complete guard pages (f7-15 Savage rule). */
+static int guards_sample(struct uc3d_device *d,const struct render3d_resource *r)
 {
-    if (upload && r->resident) return guards(d,r,false);
-    if (!upload && r->kind==R3D_TEXTURE) return guards(d,r,false);
-    if (upload) {
-        int err=guards(d,r,true); if (err) return err;
-        /* Zero every padding byte, not only client rows. */
-        uint64_t chunk=now(d);
-        for (unsigned off=0;off<r->reserved-8192;off+=4) {
-            d->memory.write(d->memory.ctx,base(r)+off,0,4);
-            if ((off&511u)==508u) {
-                if (!valid(d) || now(d)-chunk>=1000) return -ETIMEDOUT;
-                chunk=now(d);
-            }
-        }
+    for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=256) {
+        uint32_t offset=r->offset+(side ? r->reserved-4096 : 0)+i;
+        uint32_t actual=d->memory.read(d->memory.ctx,offset,4);
+        if (actual!=GUARD) { d->guard_offset=offset; d->expected=GUARD; d->actual=actual; return -EIO; }
+    }
+    return 0;
+}
+/* One absolute deadline per CPU transfer, from Q2's measured access time
+ * (x4 plus presenter-yield slack). Before Q2 has measured it, the probe's
+ * own phase budget bounds the transfer. */
+static uint64_t transfer_budget(const struct uc3d_device *d,uint64_t accesses)
+{
+    if (!d->transfer_ns) return UC3D_PROBE_PHASE_US;
+    uint64_t us=(uint64_t)d->transfer_ns*accesses*UC3D_MARGIN/1000+UC3D_TRANSFER_SLACK_US;
+    return us>UC3D_TRANSFER_MAX_US ? UC3D_TRANSFER_MAX_US : us;
+}
+/* Every 128 accesses: prove the owner/mapping, check the deadline and yield
+ * only the presenter mutex (the drawing claim stays held, f2-92 rule). */
+static int transfer_window(struct uc3d_device *d,unsigned *count)
+{
+    if (++*count%128) return 0;
+    if (!valid(d)) return -EIO;
+    if (d->transfer_until && now(d)>=d->transfer_until) return -ETIMEDOUT;
+    if (d->locked && d->job_yield) d->job_yield(d->memory.ctx);
+    return 0;
+}
+/* A job whose first engine operation overwrites the whole attachment (a
+ * full clear, or the copy into the linear target) never uploads its old
+ * contents: a frame that starts with a full clear stays GPU-only. */
+static bool initialized_by(const struct render3d_request *q,const struct render3d_resource *r)
+{
+    switch (r->kind) {
+    case R3D_COLOR: return q->flags&R3D_CLEAR_COLOR;
+    case R3D_D16: return q->flags&R3D_CLEAR_DEPTH;
+    case R3D_LINEAR_COLOR: return q->flags&R3D_COPY;
+    default: return false;
+    }
+}
+static int upload(struct uc3d_device *d,struct render3d_resource *r,const struct render3d_request *q)
+{
+    /* Resident attachments and textures are already in VRAM; the job's
+     * guard check follows execution. */
+    if (r->resident) return 0;
+    int err=guards(d,r,true); if (err) return err;
+    if (r->kind!=R3D_TEXTURE && initialized_by(q,r)) { r->resident=true; d->upload_skips++; return 0; }
+    unsigned window=0;
+    /* Zero every padding byte, not only client rows. */
+    for (unsigned off=0;off<r->reserved-8192;off+=4) {
+        err=transfer_window(d,&window); if (err) return err;
+        d->memory.write(d->memory.ctx,base(r)+off,0,4);
     }
     unsigned levels=r->kind==R3D_TEXTURE ? r->levels : 1;
     struct uc3d_texture t;
     if (r->kind==R3D_TEXTURE && uc3d_texture_layout(base(r),r->width,r->height,r->levels,&t)) return -EINVAL;
     unsigned bytes=r->kind==R3D_D16 ? 2 : 4;
+    uint64_t pixels=0;
     for (unsigned level=0;level<levels;level++) {
         unsigned w=r->width>>level,h=r->height>>level;
         if (!w) w=1;
         if (!h) h=1;
         unsigned pitch=(w*bytes+31)&~31u,first=base(r),shadow=0;
         if (r->kind==R3D_TEXTURE) { pitch=t.level[level].pitch; first=t.level[level].first; shadow=r->level_offset[level]; }
-        for (unsigned y=0;y<h;y++) {
-            if (!valid(d)) return -EIO;
-            uint64_t chunk=now(d);
-            for (unsigned x=0;x<w;x++) {
-                void *p=(uint8_t *)r->shadow+shadow+(y*w+x)*bytes;
-                uint32_t value=0;
-                if (upload) { memcpy(&value,p,bytes); d->memory.write(d->memory.ctx,first+y*pitch+x*bytes,value,bytes); }
-                else { value=d->memory.read(d->memory.ctx,first+y*pitch+x*bytes,bytes); memcpy(p,&value,bytes); }
-            }
-            if (now(d)-chunk>=1000) return -ETIMEDOUT;
+        for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+            err=transfer_window(d,&window); if (err) return err;
+            uint32_t value=0;
+            memcpy(&value,(uint8_t *)r->shadow+shadow+(y*w+x)*bytes,bytes);
+            d->memory.write(d->memory.ctx,first+y*pitch+x*bytes,value,bytes);
         }
+        pixels+=(uint64_t)w*h;
     }
     d->engine->io.drain(d->engine->io.ctx);
-    if (upload) r->resident=true;
+    d->uploads++; d->upload_pixels+=pixels;
+    r->resident=true;
     return guards(d,r,false);
+}
+int uc3d_download_rows(struct uc3d_device *d,struct render3d_resource *r,unsigned step)
+{
+    if (!d || !d->locked || d->lost || !r || !step || !r->hardware || !r->resident ||
+        (r->kind!=R3D_COLOR && r->kind!=R3D_D16 && r->kind!=R3D_LINEAR_COLOR) ||
+        !resource_valid(d,r) || !valid(d)) return -EINVAL;
+    /* The engine is idle before any CPU read of its output. */
+    int err=drain(d); if (err) return err;
+    unsigned bytes=r->kind==R3D_D16 ? 2 : 4,pitch=(r->width*bytes+31)&~31u,window=0,rows=0;
+    for (unsigned y=0;y<r->height;y++) rows+=!(y%step) || y+1==r->height;
+    d->failed_phase=5;
+    d->transfer_until=now(d)+transfer_budget(d,(uint64_t)rows*r->width+2048);
+    for (unsigned y=0;!err && y<r->height;y++) {
+        if (y%step && y+1!=r->height) continue;
+        for (unsigned x=0;!err && x<r->width;x++) {
+            err=transfer_window(d,&window); if (err) break;
+            uint32_t value=d->memory.read(d->memory.ctx,base(r)+y*pitch+x*bytes,bytes);
+            memcpy((uint8_t *)r->shadow+(y*r->width+x)*bytes,&value,bytes);
+        }
+    }
+    if (!err) err=guards(d,r,false);
+    d->transfer_until=0;
+    if (!err) {
+        d->failed_phase=0;
+        if (step==1) { d->downloads++; d->download_pixels+=(uint64_t)r->width*r->height; }
+    }
+    return err;
 }
 /* Original-engine 2D bank. Save every touched register, command-last, no
  * host source and no quick-start. Values match the existing 2D owner. */
@@ -366,8 +460,13 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     d->started=now(d); d->failed_phase=1;
     err=drain(d);
     if (err) { quarantine(d); return err; }
-    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) err=transfer(d,r[i],true);
-    d->started=now(d); /* CPU transfers have their own bounded chunks. */
+    uint64_t accesses=0;
+    for (unsigned i=0;i<R3D_REFS;i++) if (r[i] && !r[i]->resident)
+        accesses+=(uint64_t)(r[i]->reserved-8192)/2+4096;
+    d->transfer_until=now(d)+transfer_budget(d,accesses);
+    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) err=upload(d,r[i],q);
+    d->transfer_until=0;
+    d->started=now(d); /* CPU transfers have their own absolute deadline. */
     d->failed_phase=2;
     if (!err && (q->flags&R3D_CLEAR_COLOR)) err=blit(d,&b.color,0,q->clear_color,false);
     if (!err && (q->flags&R3D_CLEAR_DEPTH)) err=blit(d,&b.depth,0,q->clear_depth,true);
@@ -382,14 +481,25 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     }
     d->failed_phase=4;
     if (!err) err=drain(d);
-    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) err=transfer(d,r[i],false);
+    if (!err) {
+        /* Q2's fill measurement: engine time for this job's clears, draws
+         * and copy, in the service's pixel measure. */
+        uint64_t frame=(uint64_t)r[0]->width*r[0]->height;
+        d->engine_us=now(d)-d->started;
+        d->engine_pixels=uc3d_request_work(q)+frame*(!!(q->flags&R3D_CLEAR_COLOR)+
+            !!(q->flags&R3D_CLEAR_DEPTH)+!!(q->flags&R3D_COPY));
+    }
+    /* No readback here (f7-15): colour, depth and the copy target stay
+     * resident; render3d marks their shadows stale and the download hook
+     * reads one back only when the CPU needs its pixels. */
     /* D-F2: restore known HC baseline on every path with a fresh idle
      * proof, even a pre-command budget refusal. Never trust HC readback. */
     if (!d->lost && !drain(d)) {
         d->started=now(d);
         int restored=uc3d_dispatch(d,d->baseline,d->baseline_words,&d->baseline_bindings);
         if (!restored) restored=uc3d_selfcheck(d);
-        for (unsigned i=0;!restored && i<R3D_REFS;i++) if (r[i] && r[i]->resident) restored=guards(d,r[i],false);
+        for (unsigned i=0;!restored && i<R3D_REFS;i++) if (r[i] && r[i]->resident)
+            restored=d->probing ? guards(d,r[i],false) : guards_sample(d,r[i]);
         if (restored) { quarantine(d); return restored; }
     } else { quarantine(d); return err ? err : -EIO; }
     if (!err) d->failed_phase=0;
@@ -398,7 +508,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
 static bool qualified(void *owner,uint32_t generation)
 {
     struct uc3d_device *d=owner;
-    return valid(d) && d->qualified && d->fullsize_qualified && d->perspective_qualified && d->generation==generation &&
+    return live(d) && d->qualified && d->fullsize_qualified && d->perspective_qualified && d->generation==generation &&
         uc3d_framebuffer_format(d->engine->fb) && d->engine->fb->width==d->mode_width && d->engine->fb->height==d->mode_height;
 }
 static int enter(void *owner)
@@ -415,27 +525,55 @@ static int idle(void *owner) { return drain(owner); }
 static uint32_t pool(void *owner) { return owner ? ((struct uc3d_device *)owner)->texture_bytes : UC3D_TEXTURE_MIN; }
 static void detach(struct render3d_service *s,void *owner)
 { struct uc3d_device *d=owner; if (d && d->consumer==s) d->consumer=0; }
+/* Inside enter/leave, on demand (render3d sync): the whole attachment. */
+static int download(void *owner,struct render3d_resource *r) { return uc3d_download_rows(owner,r,1); }
+/* The owner claims/maps its heap for the first hardware context and returns
+ * it after the last one, outside execution (f7-15 lead decision). */
+static int reserve_context(void *owner)
+{ struct uc3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *owner)
+{ struct uc3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
+int uc3d_budgets(struct uc3d_device *d)
+{
+    if (!d || !d->fill_ns || !d->mode_width || !d->mode_height) return -EINVAL;
+    uint64_t frame=(uint64_t)d->mode_width*d->mode_height,ceiling=4*frame;
+    uint64_t work=(uint64_t)UC3D_JOB_US*1000/d->fill_ns;
+    if (work>ceiling) work=ceiling;
+    /* The whole job: draws plus both full clears and the copy, x4 margin. */
+    uint64_t limit=(uint64_t)UC3D_WAIT_MAX_US*1000/UC3D_MARGIN/d->fill_ns;
+    if (limit<=3*frame) return -ETIMEDOUT;
+    if (work>limit-3*frame) work=limit-3*frame;
+    if (work<UC3D_WORK_MIN) return -ETIMEDOUT; /* clean Q4 refusal: too slow */
+    uint64_t wait=(uint64_t)d->fill_ns*(work+3*frame)*UC3D_MARGIN/1000+1000;
+    if (wait<UC_WAIT_US) wait=UC_WAIT_US;
+    if (wait>UC3D_WAIT_MAX_US) wait=UC3D_WAIT_MAX_US;
+    d->job_work=(uint32_t)work; d->wait_us=(uint32_t)wait;
+    return 0;
+}
 static void caps(void *owner,struct ciuki_r3d_caps *out)
 {
     struct uc3d_device *d=owner;
     *out=(struct ciuki_r3d_caps){0};
     if (!d || !qualified(d,d->generation)) return;
-    *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.features=R3D_ALL_FEATURES,
+    *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.features=UC3D_FEATURES,
         .max_size=d->mode_width>d->mode_height ? d->mode_width : d->mode_height,
         .max_width=d->mode_width,.max_height=d->mode_height,.max_vertices=R3D_VERTICES,
         .texture_units=2,.max_texture_size=512,.depth_formats=CIUKI_R3D_D16,
         .color_formats=CIUKI_R3D_ARGB8888,.texture_formats=15,.depth_functions=255,
         .alpha_functions=255,.blend_factors=1023,.combine_modes=15,.filters=31,
         .sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR,
-        .max_pixel_work=4*d->mode_width*d->mode_height};
+        .max_pixel_work=(uint32_t)job_work(d)};
 }
 extern int uc3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
+extern int uc3d_owner_prepare(uint32_t) __attribute__((weak));
 const struct render3d_backend *uc3d_backend(void)
 {
-    static const struct render3d_backend backend={.features=R3D_ALL_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.features=UC3D_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=uc3d_owner_attach,.max_size=1024,
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
-        .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,.whole_context_fallback=true};
+        .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,.whole_context_fallback=true,
+        .prepare=uc3d_owner_prepare,.reserve=reserve_context,.unreserve=unreserve_context,
+        .download=download};
     return &backend;
 }

@@ -4,6 +4,7 @@
 #include "../gdi32/support.h"
 #include "aliases.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,6 +146,9 @@ static void texture(unsigned name, unsigned size) {
     glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP);
   }
 }
+#if defined(GL_KERNEL_FAMILY_UNICHROME)
+static int h1_fog_models; /* VIA refusal scope: opengl32 refuses fogged models */
+#endif
 static void frame(int multipass) {
   glDepthMask(GL_TRUE);
   glDepthFunc(GL_LEQUAL);
@@ -182,8 +186,14 @@ static void frame(int multipass) {
   glActiveTextureARB((GL_TEXTURE0_ARB + 1));
   glDisable(GL_TEXTURE_2D);
   glActiveTextureARB(GL_TEXTURE0_ARB);
+#if defined(GL_KERNEL_FAMILY_UNICHROME)
+  if (h1_fog_models) glEnable(GL_FOG);
+#endif
   mesh(300, 30, 0.25f, 1, 1);
   draw(300); /* models: 600 */
+#if defined(GL_KERNEL_FAMILY_UNICHROME)
+  if (h1_fog_models) glDisable(GL_FOG);
+#endif
   if (multipass<0) return; /* Qualified H1 prefix, reported separately. */
   glEnable(GL_ALPHA_TEST);
   glAlphaFunc(GL_GEQUAL, 128.0f / 255);
@@ -584,18 +594,123 @@ void gl_quake3_benchmark(unsigned iterations, int default_format) {
   }
 }
 
-/* Complete H1 frames through production GL/GDI/wire and fake Savage packets.
- * No game assets; both one-pass and two-pass lightmapped worlds. */
-void gl_quake3_savage(void) {
-  extern void gl_hardware_native(int),gl_kernel_setup(int),gl_kernel_teardown(void);
-  extern void gl_kernel_mode(unsigned,unsigned),gl_savage_begin(void);
-  extern unsigned gl_kernel_draws(void);
+#if defined(GL_KERNEL_FAMILY_I810)
+static void quake3_kernel_replay(int unqualified) {
+  assert(unqualified==1 || unqualified==2);
+  extern void gl_hardware_native(int),gl_kernel_teardown(void);
+  extern void gl_kernel_setup_i810(void),gl_kernel_i810_refusal_check(void),gl_kernel_setup_i810_qualified(void);
+  extern void gl_kernel_mode(unsigned,unsigned);
+  extern unsigned gl_kernel_draws(void),gl_kernel_writes(void);
   extern uint64_t gl_kernel_fragments(void);
-  extern void gl_savage_end(unsigned,unsigned,unsigned,unsigned,uint64_t,uint64_t,uint64_t);
   gl_hardware_native(1); savage_frames=1;
   for (unsigned size=0;size<2;size++) {
     unsigned w=size ? 1024 : 640,h=size ? 768 : 480;
-    gl_kernel_mode(w,h); gl_kernel_setup(2);
+    unsigned reference[2]={0};
+    for (unsigned attempt=0;attempt<2u;attempt++) {
+    gl_hardware_native(attempt);
+    gl_kernel_mode(w,h);
+    if (unqualified==2) gl_kernel_setup_i810_qualified();
+    else gl_kernel_setup_i810();
+    for (unsigned scenario=0;scenario<2;scenario++) {
+      unsigned *pixels=calloc(w*h,4); assert(pixels);
+      struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
+      HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
+      PIXELFORMATDESCRIPTOR p={.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+        .cColorBits=unqualified==2 ? 16 : 32,.cDepthBits=16};
+      assert(SetPixelFormat(dc,ChoosePixelFormat(dc,&p),&p));
+      HGLRC rc=wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+      glViewport(0,0,w,h); glEnable(GL_SCISSOR_TEST); glScissor(0,0,w,h);
+      glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+      for (unsigned u=0;u<2;u++) {
+        glActiveTextureARB(GL_TEXTURE0_ARB+u); texture(1024+u,256>>u);
+        glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+      }
+      glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
+      for (unsigned f=0;f<(!attempt ? 1u : 3u);f++) {
+        unsigned before=gl_kernel_draws(),before_writes=gl_kernel_writes(); uint64_t fragments=gl_kernel_fragments();
+#ifdef SW_PROFILE
+        memset(work,0,sizeof(work));
+#endif
+        frame(scenario); glFinish();
+        {
+          unsigned hash=checksum(w,h);
+          if (!attempt) reference[scenario]=hash;
+          else {
+            assert(hash==reference[scenario] && gl_kernel_draws()==before && gl_kernel_fragments()==fragments);
+            if (unqualified==1) gl_kernel_i810_refusal_check();
+#ifdef SW_PROFILE
+            assert(work[SW_TRIANGLE]==(scenario ? 4600u : 3000u) && work[SW_FRAGMENT]);
+            printf("%s width=%u height=%u frame=%u passes=%u gpu_draws=0 gpu_fragments=0 cpu_draws=%llu cpu_fragments=%llu writes=%u checksum=%u reference=%u\n",
+              unqualified==2 ? "GL_I810_RGB565_H1" : "GL_I810_H1",w,h,f,scenario+1,(unsigned long long)work[SW_TRIANGLE],(unsigned long long)work[SW_FRAGMENT],gl_kernel_writes()-before_writes,hash,reference[scenario]);
+#endif
+          }
+        }
+        assert(glGetError()==GL_NO_ERROR);
+      }
+      assert(wglMakeCurrent(0,0) && wglDeleteContext(rc)); assert(DeleteDC(dc)); free(pixels);
+    }
+    gl_kernel_teardown();
+    }
+  }
+  gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
+}
+void gl_quake3_savage(int default_format) { assert(!default_format); quake3_kernel_replay(2); }
+/* The same asset-free H1 stream, through the real unqualified backend and
+ * production capability snapshot. This is fallback evidence, not a GPU pass. */
+void gl_quake3_i810(void) { quake3_kernel_replay(1); }
+
+void gl_quake3_i810_rgb565(void) { quake3_kernel_replay(2); }
+void gl_i810_positive(void) {
+  extern void gl_hardware_native(int),gl_kernel_setup_i810_qualified(void),gl_kernel_teardown(void);
+  extern void gl_kernel_mode(unsigned,unsigned);
+  extern unsigned gl_kernel_draws(void);
+  unsigned reference[16*16]={0};
+  for (unsigned attempt=0;attempt<2;attempt++) {
+    gl_hardware_native(attempt); gl_kernel_mode(64,64); gl_kernel_setup_i810_qualified();
+    unsigned pixels[16*16]={0}; struct w32_dib dib=test_dib(pixels,16,16,32,0,1);
+    HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
+    PIXELFORMATDESCRIPTOR p={.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,.cColorBits=16,.cDepthBits=16};
+    assert(SetPixelFormat(dc,ChoosePixelFormat(dc,&p),&p));
+    HGLRC rc=wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+    glViewport(0,0,16,16); glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    glColor3f(1,0,0); glBegin(GL_TRIANGLES); glVertex2f(-1,-1); glVertex2f(1,-1); glVertex2f(-1,1); glEnd();
+    unsigned char green[16]={0,255,0,255,0,255,0,255,0,255,0,255,0,255,0,255};
+    glBindTexture(GL_TEXTURE_2D,987); glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,green);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glEnable(GL_TEXTURE_2D); glColor4f(1,1,1,.5f); glTexCoord2f(.25f,.25f);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER,128.0f/255.0f);
+    glBegin(GL_TRIANGLES); glVertex2f(-1,-1); glVertex2f(1,-1); glVertex2f(-1,1); glEnd();
+    glFinish(); unsigned char rgba[16*16*4]; glReadPixels(0,0,16,16,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    assert(glGetError()==GL_NO_ERROR);
+    for (unsigned i=0;i<16*16;i++) {
+      unsigned pixel=((unsigned)rgba[i*4]<<16)|((unsigned)rgba[i*4+1]<<8)|rgba[i*4+2];
+      if (!attempt) reference[i]=pixel; else assert(pixel==reference[i]);
+    }
+    if (attempt) assert(gl_kernel_draws()==2);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && DeleteDC(dc)); gl_kernel_teardown();
+  }
+  gl_hardware_native(0); gl_kernel_mode(640,480);
+  puts("RGB565 production GL positive PASS: native qualification, typed resources, two GPU triangles/lossless texture upload, scalar frame equality");
+}
+
+#elif defined(GL_KERNEL_FAMILY_RAGE128)
+
+/* Same complete H1 frames, with the source-gated Rage 128 family. This is
+ * software-fallback evidence; no positive PIO/fake-engine claim is made. */
+void gl_quake3_rage128(void) {
+  extern void gl_hardware_native(int),gl_rage128_setup(int),gl_kernel_teardown(void);
+  extern void gl_kernel_mode(unsigned,unsigned);
+  extern unsigned gl_kernel_draws(void),gl_kernel_writes(void);
+  extern uint64_t gl_kernel_fragments(void);
+  unsigned golden[2][2]={{0}};
+  gl_hardware_native(1); savage_frames=1;
+  for (unsigned promoted=0;promoted<2;promoted++) for (unsigned size=0;size<2;size++) {
+    unsigned w=size ? 1024 : 640,h=size ? 768 : 480;
+    gl_kernel_mode(w,h); gl_rage128_setup(promoted);
     for (unsigned scenario=0;scenario<2;scenario++) {
       unsigned *pixels=calloc(w*h,4); assert(pixels);
       struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
@@ -612,12 +727,141 @@ void gl_quake3_savage(void) {
       }
       glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
       for (unsigned f=0;f<3;f++) {
+#ifdef SW_PROFILE
+        memset(work,0,sizeof(work));
+#endif
+        frame(scenario); glFinish();
+        unsigned hash=checksum(w,h);
+        if (!promoted && !f) golden[size][scenario]=hash;
+        assert(hash==golden[size][scenario]);
+        assert(!gl_kernel_draws() && !gl_kernel_fragments() && !gl_kernel_writes());
+#ifdef SW_PROFILE
+        assert(work[SW_TRIANGLE]==(scenario ? 4600u : 3000u));
+        assert(work[SW_FRAGMENT]);
+        printf("GL_R128_H1 status=%s width=%u height=%u scope=%s frame=%u "
+          "gpu_draws=0 gpu_fragments=0 cpu_draws=%llu cpu_fragments=%llu writes=0 checksum=%u\n",
+          promoted ? "unqualified" : "not-implemented",w,h,scenario ? "complete-multipass" : "complete",f,
+          (unsigned long long)work[SW_TRIANGLE],(unsigned long long)work[SW_FRAGMENT],hash);
+#endif
+        assert(glGetError()==GL_NO_ERROR);
+      }
+      assert(wglMakeCurrent(0,0) && wglDeleteContext(rc)); assert(DeleteDC(dc)); free(pixels);
+    }
+    gl_kernel_teardown();
+  }
+  gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
+  puts("PASS Rage 128 complete H1 software fallback: 24 frames, zero GPU work/writes, stable checksums");
+}
+
+void gl_quake3_savage(int default_format) { assert(!default_format); gl_quake3_rage128(); }
+
+#else
+/* Complete H1 frames through production GL/GDI/wire and fake Savage packets.
+ * No game assets; both one-pass and two-pass lightmapped worlds. */
+void gl_quake3_savage(int default_format) {
+  extern void gl_hardware_native(int),gl_kernel_setup(int),gl_kernel_teardown(void);
+  extern void gl_kernel_mode(unsigned,unsigned),gl_savage_begin(void);
+  extern unsigned gl_kernel_draws(void);
+  extern uint64_t gl_kernel_fragments(void);
+  extern void gl_savage_end(unsigned,unsigned,unsigned,unsigned,uint64_t,uint64_t,uint64_t);
+  gl_hardware_native(1); savage_frames=1;
+  for (unsigned size=0;size<2;size++) {
+    unsigned w=size ? 1024 : 640,h=size ? 768 : 480;
+    gl_kernel_mode(w,h);
+#ifdef GL_KERNEL_FAMILY_RADEON
+    assert(!default_format); gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_MATROX)
+    gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_MACH64)
+    gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_VMWARE)
+    gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_I830)
+    assert(!default_format); gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_TDFX)
+    assert(!default_format); gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+    assert(!default_format); gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_VIRGE)
+    assert(!default_format); gl_kernel_setup(0);
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+    assert(!default_format); gl_kernel_setup(2);
+#else
+    extern void gl_kernel_fullscreen_setup(unsigned,unsigned); gl_kernel_fullscreen_setup(w,h);
+#endif
+#if defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300) || defined(GL_KERNEL_FAMILY_UNICHROME)
+    extern unsigned gl_kernel_h1_scenarios(void);
+    unsigned scenarios=gl_kernel_h1_scenarios();
+    for (unsigned scenario=0;scenario<scenarios;scenario++) {
+#else
+    for (unsigned scenario=0;scenario<2;scenario++) {
+#endif
+      unsigned *pixels=calloc(w*h,4); assert(pixels);
+      struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
+      HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
+      PIXELFORMATDESCRIPTOR p={.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+        .cColorBits=32,.cDepthBits=default_format ? 24 : 16,.cStencilBits=default_format ? 8 : 0};
+      int chosen=ChoosePixelFormat(dc,&p);
+      if (default_format) {
+        extern int gl_quake3_enumerate_format(HDC,unsigned);
+        int strict=gl_quake3_enumerate_format(dc,8);
+        if (!strict) strict=gl_quake3_enumerate_format(dc,0);
+        assert(strict==chosen);
+      }
+      PIXELFORMATDESCRIPTOR actual; assert(DescribePixelFormat(dc,chosen,40,&actual));
+#if !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_VIRGE)
+      assert(!(actual.dwFlags&PFD_GENERIC_FORMAT));
+#endif
+      printf(
+#ifdef GL_KERNEL_FAMILY_RADEON
+          "GL_RADEON_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_MATROX)
+          "GL_MATROX_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_MACH64)
+          "GL_MACH64_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_VMWARE)
+          "GL_VMWARESVGA_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_I830)
+          "GL_INTEL_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_TDFX)
+          "GL_TDFX_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+          "GL_SIS300_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_VIRGE)
+          "GL_VIRGE_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+          "GL_UNICHROME_FORMAT width="
+#else
+          "GL_SAVAGE_FORMAT width="
+#endif
+          "%u height=%u request=%u/%u selected=%d depth=%u stencil=%u flags=%08x\n",
+          w,h,p.cDepthBits,p.cStencilBits,chosen,actual.cDepthBits,actual.cStencilBits,actual.dwFlags);
+      assert(SetPixelFormat(dc,chosen,&p));
+      HGLRC rc=wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+      glViewport(0,0,w,h); glEnable(GL_SCISSOR_TEST); glScissor(0,0,w,h);
+      glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+      for (unsigned u=0;u<2;u++) {
+        glActiveTextureARB(GL_TEXTURE0_ARB+u); texture(1024+u,256>>u);
+        glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+      }
+      glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
+      for (unsigned f=0;f<3;f++) {
         unsigned before=gl_kernel_draws(); uint64_t fragments=gl_kernel_fragments();
 #ifdef SW_PROFILE
         memset(work,0,sizeof(work));
 #endif
         extern void gl_savage_scope(unsigned);
+#if defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300)
+        gl_savage_scope(scenario); gl_savage_begin(); frame(scenario==2 ? -1 : (int)scenario); glFinish();
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+        gl_savage_scope(scenario); gl_savage_begin();
+        h1_fog_models=scenario==2; frame(scenario==2 ? 0 : (int)scenario); h1_fog_models=0; glFinish();
+#else
         gl_savage_scope(scenario); gl_savage_begin(); frame(scenario); glFinish();
+#endif
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VIRGE) && !defined(GL_KERNEL_FAMILY_UNICHROME)
+        extern void gl_kernel_present_lease(const uint32_t *,unsigned,unsigned); gl_kernel_present_lease(pixels,w,h);
+#endif
 #ifdef SW_PROFILE
         gl_savage_end(w,h,f,gl_kernel_draws()-before,gl_kernel_fragments()-fragments,work[SW_TRIANGLE],work[SW_FRAGMENT]);
 #else
@@ -629,5 +873,91 @@ void gl_quake3_savage(void) {
     }
     gl_kernel_teardown();
   }
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VIRGE) && !defined(GL_KERNEL_FAMILY_UNICHROME)
+  extern void gl_quake3_lease_flow(int); gl_quake3_lease_flow(default_format);
+#endif
   gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
 }
+/* f7-15 review P1 (real Quake III order): wglCreateContext and the first
+ * frame run in the 1024x768 desktop generation; the first SwapBuffers takes
+ * the full-screen lease, whose 640x480 mode switch revokes that generation.
+ * The context must regain hardware without a failure mark, and later frames
+ * must stay GPU-resident: no READ, no UPLOAD, direct native scanout. */
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VIRGE) && !defined(GL_KERNEL_FAMILY_UNICHROME)
+void gl_quake3_lease_flow(int default_format) {
+  extern void gl_kernel_desktop_setup(unsigned,unsigned),gl_kernel_teardown(void),gl_kernel_mode(unsigned,unsigned);
+  extern void gl_kernel_counters(unsigned *); extern unsigned gl_kernel_draws(void);
+  extern const uint8_t *gl_kernel_scanout(void); extern unsigned gl_kernel_scanout_pitch(void);
+  extern HDC gl_test_dc; extern unsigned gl_test_width,gl_test_height,gl_test_popup,gl_test_generation,gl_test_token;
+  extern pthread_t gl_test_owner;
+  const unsigned w=640,h=480;
+  gl_kernel_mode(w,h); gl_kernel_desktop_setup(w,h);
+  unsigned *pixels=calloc(w*h,4); assert(pixels);
+  struct w32_dib dib=test_dib(pixels,w,h,32,0,1);
+  HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
+  gl_test_dc=dc; gl_test_owner=pthread_self(); gl_test_width=w; gl_test_height=h; gl_test_popup=1;
+  PIXELFORMATDESCRIPTOR p={.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL|PFD_DRAW_TO_WINDOW,
+    .cColorBits=32,.cDepthBits=default_format ? 24 : 16,.cStencilBits=default_format ? 8 : 0};
+  int chosen=ChoosePixelFormat(dc,&p); assert(chosen && SetPixelFormat(dc,chosen,&p));
+  HGLRC rc=wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+  glViewport(0,0,w,h); glEnable(GL_SCISSOR_TEST); glScissor(0,0,w,h);
+  glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+  for (unsigned u=0;u<2;u++) {
+    glActiveTextureARB(GL_TEXTURE0_ARB+u); texture(1024+u,256>>u);
+    glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+  }
+  glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
+  for (unsigned f=0;f<4;f++) {
+    unsigned before[5],after[5],draws=gl_kernel_draws();
+    gl_kernel_counters(before);
+    glDrawBuffer(GL_BACK); /* Quake III's per-frame RB_DrawBuffer: no sync */
+    frame(0);
+    assert(SwapBuffers(dc) && glGetError()==GL_NO_ERROR);
+    gl_kernel_counters(after);
+    unsigned gpu=gl_kernel_draws()-draws,reads=after[0]-before[0],uploads=after[1]-before[1];
+    unsigned direct=after[2]-before[2],vram_accesses=after[3]-before[3];
+    printf("GL_T23_SWAP depth=%u frame=%u generation=%u gpu_draws=%u reads=%u uploads=%u direct=%u vram_accesses=%u\n",
+      p.cDepthBits,f,after[4],gpu,reads,uploads,direct,vram_accesses);
+    /* Frame 0 also counts the 3-triangle minimum recheck that the grant's
+     * mode switch runs on the fake engine. */
+    assert(gpu==(f ? 3000u : 3003u));
+    if (!f) {
+      /* The first clear loads RAM unless it clears every attachment (D16);
+       * one coherent readback (colour + depth) before the grant that
+       * switches the mode, then a CPU present of that frame. */
+      assert(after[4]==43 && gl_test_generation==43 && reads==2 && uploads==(default_format ? 2u : 0u) && !direct);
+    } else {
+      assert(after[4]==43 && !reads && direct==1);
+      /* D16: the full clear needs no upload; D24/S8 (stencil not cleared by
+       * this frame) uploads its RAM copy once, after the mode switch. */
+      assert(uploads==(f==1 && default_format ? 2u : 0u));
+      if (f>1) assert(vram_accesses<4096); /* CPU VRAM accesses: sampled + scanout guards only */
+    }
+  }
+  const char *renderer=(const char *)glGetString(GL_RENDERER);
+  assert(renderer && strstr(renderer,"render3d"));
+  /* The front buffer of a GPU swap is the presented copy, read on demand. */
+  unsigned before[5],after[5]; gl_kernel_counters(before);
+  glReadBuffer(GL_FRONT);
+  uint8_t *front=malloc(w*h*4); assert(front);
+  glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,front);
+  gl_kernel_counters(after);
+  assert(glGetError()==GL_NO_ERROR && after[0]-before[0]>=1);
+  const uint8_t *scanout=gl_kernel_scanout(); unsigned pitch=gl_kernel_scanout_pitch(),mismatches=0;
+  for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+    const uint8_t *q=front+((h-1-y)*w+x)*4;
+    uint32_t a=(uint32_t)q[0]<<16|(uint32_t)q[1]<<8|q[2],b; memcpy(&b,scanout+y*pitch+x*4,4);
+    if (a!=(b&0xffffffu)) mismatches++;
+  }
+  assert(!mismatches);
+  free(front);
+  assert(wglMakeCurrent(0,0) && wglDeleteContext(rc)); assert(DeleteDC(dc)); free(pixels);
+  gl_test_dc=0; gl_test_popup=0; gl_test_generation=12; gl_test_token=11;
+  gl_kernel_teardown();
+  printf("GL_T23_LEASE_FLOW depth=%u context_before_lease=1 regained_hardware=1 gpu_resident_frames=3 front_on_demand=1 PASS\n",
+    p.cDepthBits);
+}
+
+#endif /* Savage-only T23 lease evidence */
+
+#endif /* family H1 replay */

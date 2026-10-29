@@ -1,5 +1,34 @@
 # Users, logon and passwords (G32)
 
+Security-model supersession: the owner's real-user decision is specified in
+[user-security-contract.md](user-security-contract.md) and its
+[kernel enforcement/ABI half](user-security-kernel.md), reconciled under
+[sec-contract](../directives/sec-contract.md) and the binding
+[lead answers](../directives/sec-lead-decisions.md). Implementation and runtime
+evidence remain pending; the single [implementation plan](user-security-contract.md#implementation-plan)
+covers both halves. The profile-only model, optional logon and Cancel-to-default
+below describe historical G32 behavior, not acceptance criteria for the new
+kernel-enforced model. Earlier host evidence remains evidence for G32 only.
+The replacement uses SYSTEM uid/gid 0, administrator/Standard/Guest credentials,
+explicit G32 enrollment into new uids, mapped numeric private profiles and
+shared /Documents. It removes anonymous cancellation, provides a trusted lock
+and session teardown, and distinguishes passworded Safe Mode uid 500 from an
+unset ready-image recovery account. Standard users may create creator-owned
+root files/folders; Guest remains read-only on shared/removable media. Password
+recovery without a usable administrator uses explicit Setup CD repair, never
+an automatic empty-password account.
+Round-1 amendment: blank CiukiUser is allowed only as the sole enabled interactive
+account; round 2 requires a password first before enabling another account or
+blank rename/demotion (no atomic replacement), and retired autologon never returns on reboot. The contracts now
+freeze explicit role-bound launch/secure-console/service operations, batch owner
+publication and seed recovery, while retaining DOS C: private FAT16/D: read-only
+system/E: removable. See the [interface delta](user-security-contract.md#delta-for-sec-k01-and-sec-user-01)
+for the implementation directives already in progress. Round 2 also freezes
+correlated authentication, own-session desktop lock, monotonic secure-console
+epochs, best-effort cancellation with durable caller STATUS, OWNER-resolved
+staging/checkpoint windows, and authorized queries for mapped profile roots.
+These remain future acceptance requirements, not new G32 test evidence.
+
 Written 2026-10-23, after reading the G32 inventory and the batch headers.
 
 ## Reference behaviour and implementation decision
@@ -185,4 +214,7 @@ and report bind failure at mount. No public ABI extension is needed. Profile
 publication acknowledgement and cache update share a mutex with restart's
 snapshot and spawn. Rebind inherited shell folder defaults only when a profile
 hive is first created; persisted redirections and deletions remain authoritative.
-No kernel user-security contract or future SYSTEM-service policy is implemented.
+The kernel user-security contract and the SYSTEM services now supersede the profile-only rules
+above (sec-k01..sec-k07, sec-user-01..sec-user-05 on the security integration branch); this
+section keeps G32's recorded history. Runtime cases: `tests/suites/sec-users.json` and acc-t23
+items 10-18 (sec-user-06).

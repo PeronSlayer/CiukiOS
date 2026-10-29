@@ -130,7 +130,7 @@ static uint32_t pte(void *ctx, unsigned i)
 { struct fake *m=ctx; CHECK(i<ENTRIES); return m->ptes[i]; }
 static void set_pte(void *ctx, unsigned i, uint32_t p)
 {
-    struct fake *m=ctx; CHECK(i>=m->engine.first && i<ENTRIES);
+    struct fake *m=ctx; CHECK(i>=m->engine.first-m->engine.heap_pages && i<ENTRIES);
     if (!(p&1u)) CHECK(!(m->regs[0x203c/4]&1u) && (gen2() ?
         (m->regs[0x2090/4]&0x01ffffc0u)==0x01ffffc0u : (m->regs[0x209c/4]&(1u<<9))!=0));
     m->pte_writes++; if (!m->bad_gtt) m->ptes[i]=p;
@@ -469,12 +469,67 @@ static void unqualified_chips(void)
         checks++;
     }
 }
+static void selfcheck_cases(void)
+{
+    for (unsigned bpp=16;bpp<=32;bpp+=16) {
+        setup(bpp); seed(); unsigned fills=f.fills,copies=f.copies;
+        uint64_t operations=f.engine.operations;
+        CHECK(!intel_engine_selfcheck(&f.engine,f.now+INTEL_WAIT_US));
+        CHECK(f.fills==fills+1 && f.copies==copies+2 && f.engine.operations==operations);
+        CHECK(f.engine.cpu_safe && !f.engine.quarantined); golden(); restored();
+    }
+    setup(32); seed(); unsigned tails=f.tails;
+    CHECK(intel_engine_selfcheck(&f.engine,f.now)==-ETIMEDOUT);
+    CHECK(f.tails==tails && !f.engine.quarantined); golden(); restored();
+    setup(32); seed(); f.row_fail=f.tails+2; /* FILL retires, COPY cannot stop */
+    CHECK(intel_engine_selfcheck(&f.engine,f.now+INTEL_WAIT_US)==-ETIMEDOUT);
+    CHECK(f.engine.quarantined && !f.engine.cpu_safe && f.engine.mapped);
+    /* The completed FILL was not overwritten by unsafe CPU restoration. */
+    CHECK(memcmp(f.pixels,f.golden,sizeof(f.pixels)));
+    f.hung=false; f.row_fail=0; execute(&f); restored();
+    setup(32); seed(); f.fail_publish=f.publishes+3; /* restored CPU bytes cannot publish */
+    CHECK(intel_engine_selfcheck(&f.engine,f.now+INTEL_WAIT_US)==-ETIMEDOUT);
+    CHECK(f.engine.quarantined && !f.engine.cpu_safe && f.engine.mapped); golden();
+    f.fail_publish=0; restored();
+    checks++;
+}
+static void heap_cases(void)
+{
+    if (!gen2()) return;
+    setup(32); restored();
+    struct fb_device d=f.engine.fb; struct intel_io io=f.engine.io;
+    CHECK(!intel_reserve(&f.engine,&d,&io,f.memory,0x01000000,ENTRIES,fixture_device));
+    uint32_t saved[4]; unsigned first=f.engine.first-4;
+    for (unsigned i=0;i<4;i++) f.ptes[first+i]=0xdead0000u;
+    unsigned writes=f.writes,ptes=f.pte_writes;
+    f.ptes[0]=0x00ffc001u;
+    CHECK(intel_engine_heap(&f.engine,0x00ffc000,4,saved)==-EBUSY);
+    CHECK(f.writes==writes && f.pte_writes==ptes && !f.engine.heap_pages);
+    f.ptes[0]=0x08000001;
+    f.ptes[first]=0x07000001;
+    CHECK(intel_engine_heap(&f.engine,0x00ffc000,4,saved)==-ENOSPC);
+    f.ptes[first]=0xdead0000;
+    CHECK(!intel_engine_heap(&f.engine,0x00ffc000,4,saved));
+    CHECK(f.engine.heap_gpu==first*4096 && f.writes==writes && f.pte_writes==ptes);
+    f.consumed=0;
+    CHECK(!intel_engine_start(&f.engine));
+    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0x00ffc001u+i*4096u);
+    uint32_t words[129]={0}; unsigned tails=f.tails;
+    CHECK(!intel_engine_submit3d(&f.engine,words,1,f.now+INTEL_WAIT_US));
+    CHECK(!intel_engine_submit3d(&f.engine,words,128,f.now+INTEL_WAIT_US));
+    CHECK(f.tails==tails+2 && f.engine.cpu_safe);
+    CHECK(intel_engine_submit3d(&f.engine,words,129,f.now+INTEL_WAIT_US)==-EINVAL);
+    CHECK(!intel_engine_stop(&f.engine));
+    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0xdead0000);
+    CHECK(f.engine.cpu_safe && !f.engine.mapped);
+    checks+=8;
+}
 int main(void)
 {
     const uint16_t enabled[]={0x2582,0x2562,0x3582};
     for (unsigned i=0;i<ARRAY_SIZE(enabled);i++) {
         fixture_device=enabled[i];
-        drawing(); timeouts(); ring_cases(); refusal();
+        drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); heap_cases();
         if (gen2()) gen2_protocol();
     }
     gate_table();

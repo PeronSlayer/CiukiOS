@@ -13,35 +13,92 @@ from unittest.mock import patch
 from scripts.win32 import gdi32
 ROOT=Path(__file__).resolve().parents[4]
 HERE=Path(__file__).resolve().parent
+# Each family owns its backend sources and fixture; shared units stay here.
+# The selector compiles through kernel_engine.c so family conditionals cannot
+# accidentally run Savage's T23-only lease checks for another adapter.
+KERNEL_FAMILIES = {
+ 'savage': dict(name='savage', define=None, engine='kernel_engine.c',
+                sources=('s3savage/savage3d.c',), replaces=()),
+ 'tdfx': dict(name='tdfx', define='GL_KERNEL_FAMILY_TDFX', engine='kernel_engine.c',
+                sources=('tdfx/tdfx3d.c','tdfx/tdfx3d_experiment.c','tdfx/tdfx3d_backend.c','tdfx/tdfx3d_probe.c'),
+                support_sources=('tests/host/win32/gl/tdfx_nearest.c',),
+                replaces=('s3savage/savage3d.c','render3d_native.c')),
+ 'i810': dict(name='i810', define='GL_KERNEL_FAMILY_I810', engine='kernel_engine.c',
+                sources=('i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c'),
+                replaces=('s3savage/savage3d.c',)),
+ 'i830': dict(name='i830', define='GL_KERNEL_FAMILY_I830', engine='kernel_engine.c',
+                sources=('intel2d/intel3d.c','intel2d/intel3d_probe.c'),
+                replaces=('s3savage/savage3d.c','render3d_native.c')),
+ 'rage128': dict(name='rage128', define='GL_KERNEL_FAMILY_RAGE128', engine='kernel_engine.c',
+                sources=('rage128/rage3d.c',),
+                replaces=('s3savage/savage3d.c','render3d_native.c')),
+ 'radeon': dict(name='radeon', define='GL_KERNEL_FAMILY_RADEON', engine='kernel_engine.c',
+                sources=('radeon2d/radeon3d.c','radeon2d/engine.c','radeon2d/cursor.c','swdib.c'),
+                replaces=('s3savage/savage3d.c','render3d_native.c')),
+ 'matrox': dict(name='matrox', define='GL_KERNEL_FAMILY_MATROX', engine='kernel_engine.c',
+                sources=('matrox/matrox3d.c','matrox/engine.c'),
+                replaces=('s3savage/savage3d.c',)),
+ 'mach64': dict(name='mach64', define='GL_KERNEL_FAMILY_MACH64', engine='kernel_engine.c',
+                sources=('mach64/mach64_3d.c','mach64/engine.c'),
+                support_sources=('tests/host/mach64_3d_model.c',),
+                replaces=('s3savage/savage3d.c',)),
+ 'sis300': dict(name='sis300', define='GL_KERNEL_FAMILY_SIS300', engine='kernel_engine.c',
+                sources=('sis/sis3d.c','sis/engine.c','sis/cursor.c'),
+                support_sources=('tests/host/sis3d_model.c',),
+                replaces=('s3savage/savage3d.c',)),
+ 'vmwaresvga': dict(name='vmwaresvga', define='GL_KERNEL_FAMILY_VMWARE', engine='kernel_engine.c',
+                sources=('vmwaresvga/vmwaresvga3d.c','vmwaresvga/engine.c'),
+                support_sources=('tests/host/vmwaresvga3d_model.c',),
+                extra_defines=('SVGA_H1_HOST=SVGA_HOST_VMWARE',),
+                replaces=('s3savage/savage3d.c',)),
+ 'vmwaresvga-vbox': dict(name='vmwaresvga-vbox', define='GL_KERNEL_FAMILY_VMWARE', engine='kernel_engine.c',
+                sources=('vmwaresvga/vmwaresvga3d.c','vmwaresvga/engine.c'),
+                support_sources=('tests/host/vmwaresvga3d_model.c',),
+                extra_defines=('SVGA_H1_HOST=SVGA_HOST_VBOX_GL',),
+                replaces=('s3savage/savage3d.c',)),
+ 'virge': dict(name='virge', define='GL_KERNEL_FAMILY_VIRGE', engine='kernel_engine.c',
+                sources=('s3virge/virge3d.c',),
+                replaces=('s3savage/savage3d.c','render3d_native.c')),
+ 'unichrome': dict(name='unichrome', define='GL_KERNEL_FAMILY_UNICHROME', engine='kernel_engine.c',
+                sources=('unichrome/engine.c','unichrome/unichrome3d.c','unichrome/unichrome3d_state.c',
+                         'unichrome/unichrome3d_backend.c','unichrome/unichrome3d_probe.c','swdib.c'),
+                replaces=('s3savage/savage3d.c',)),
+}
+
 class GLTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
   cls.build(sanitize=True)
  @classmethod
- def build(cls,sanitize,profile=True,gamma_hooks=True,kernel_fixture='kernel_engine.c'):
+ def build(cls,sanitize,profile=True,gamma_hooks=True,kernel_family="savage",ubsan=False):
+  family=KERNEL_FAMILIES[kernel_family]
   out=ROOT/'build/host/win32/gl';out.mkdir(parents=True,exist_ok=True);cls.out=out
   spec=importlib.util.spec_from_file_location('glbuild',ROOT/'sdk/libgl/build.py');gl=importlib.util.module_from_spec(spec);spec.loader.exec_module(gl)
-  lib=gl.host(sanitize=sanitize)
+  lib=gl.host_tinygl(sanitize=sanitize)
   units=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
-  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c']
+  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c']
   units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))+[ROOT/'sdk/libgl/software/renderer.c']
   fixture_source=(ROOT/'tests/host/savage3d_backend_test.c').read_text()
   (out/'savage3d_backend_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int frozen_3d_main(int argc,char **argv)'))
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
-  units += [HERE/'hardware.c',HERE/kernel_fixture,HERE/'kernel_replay.c']
-  units += [ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c')]
-  if kernel_fixture == 'kernel_unichrome.c':
-   units += [ROOT/'src/kernel/drivers/video/unichrome'/f'{n}.c' for n in ('engine','unichrome3d','unichrome3d_state','unichrome3d_backend','unichrome3d_probe')]
-   units += [ROOT/'src/kernel/drivers/video/swdib.c']
-  else:
-   units += [ROOT/'src/kernel/drivers/video/s3savage/savage3d.c']
+  if kernel_family=='i830':
+   fixture_source=(ROOT/'tests/host/intel3d_test.c').read_text()
+   (out/'intel3d_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int intel3d_fixture_main(int argc,char **argv)'))
+  units += [HERE/'hardware.c',HERE/family['engine'],HERE/'kernel_replay.c']
+  video_units=('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
+               *KERNEL_FAMILIES['savage']['sources'])
+  video_units=[n for n in video_units if n not in family['replaces']]
+  video_units += [n for n in family['sources'] if n not in video_units]
+  units += [ROOT/'src/kernel/drivers/video'/n for n in video_units]
+  units += [ROOT/n for n in family.get('support_sources',())]
   units += [ROOT/'src/kernel/lib/fmt.c']
-  cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma'))
-  if kernel_fixture != 'kernel_engine.c': cls.binary=cls.binary.with_name(cls.binary.name+'-'+Path(kernel_fixture).stem)
+  cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma')+('' if kernel_family=='savage' else '-'+family['name']))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
   flags+=['-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'tests/host'),'-I'+str(out)]
-  if sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
+  if family['define']:flags+=['-D'+family['define']]
+  flags+=['-D'+define for define in family.get('extra_defines',())]
+  if sanitize or ubsan:flags+=['-fsanitize='+('address,undefined' if sanitize else 'undefined'),'-fno-sanitize-recover=all']
   if profile:flags+=['-DSW_PROFILE']
   if not gamma_hooks:flags+=['-DGL_TEST_NO_GAMMA']
   fixture=out/('fixture-sanitize.o' if sanitize else 'fixture.o')
@@ -55,6 +112,9 @@ class GLTests(unittest.TestCase):
   nm=subprocess.check_output(['nm','--defined-only',str(cls.binary)],text=True)
   external=[m[1] for m in re.finditer(r'^[0-9a-fA-F]+ [A-Z] (\S+)$',nm,re.M)]
   assert len(external)==len(set(external)), 'duplicate external GL symbol'
+  if kernel_family in ('i830','rage128','tdfx','sis300','virge','unichrome'):
+   assert not any(n.startswith('savage3d_') for n in external), 'unexpected Savage backend'
+   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend','virge':'virge3d_backend','unichrome':'uc3d_backend'}[kernel_family] in external
   cls.present=out/('present' if sanitize else 'present-benchmark')
   subprocess.run(['clang',*flags,'-include',str(ROOT/'tests/host/desktop/replay_base.h'),str(HERE/'present_test.c'),str(ROOT/'apps/desktop/gl_present.c'),str(ROOT/'apps/desktop/protocol.c'),str(ROOT/'apps/libdeskui/v3.c'),'-o',str(cls.present)],check=True)
  def test_export_surface_and_probe_registration(self):
@@ -98,7 +158,7 @@ class GLTests(unittest.TestCase):
  def build_compositor(cls,sanitize=True):
   from tests.host.desktop.test_desktop import SHELL_SOURCES
   sources=[ROOT/'apps/desktop'/n for n in ('protocol.c','client.c','input.c','compositor.c','theme.c','gl_present.c')]
-  sources+=SHELL_SOURCES+[ROOT/'apps/libdeskui'/n for n in ('icons.c','icon_map.c','v3.c')]
+  sources+=SHELL_SOURCES+[ROOT/'apps/libdeskui'/n for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','v3.c')]
   sources+=[ROOT/'tests/host/desktop'/n for n in ('fake.c','v3_test.c')]
   binary=cls.out/('compositor' if sanitize else 'compositor-benchmark')
   subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
@@ -147,21 +207,21 @@ class GLTests(unittest.TestCase):
   self.assertIsNotNone(row);self.assertGreater(int(row[2]),10000)
   self.assertLess(int(row[1])*3,int(row[2]))
   self.assertEqual(len(re.findall(r'^GL_HW_REPLAY .* frames=4 ',p.stdout,re.M)),4)
-  rows=re.findall(r'^GL_SAVAGE_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) eligible_world=(\d+)/(\d+) eligible_entities=(\d+)/(\d+).* switches=(\d+) ',p.stdout,re.M)
-  self.assertEqual(len(rows),12)
-  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,world,total_world,entities,total_entities,switches in rows:
-   self.assertIn((w,h),(('640','480'),('1024','768')))
-   self.assertGreaterEqual(int(world)*100,int(total_world)*95)
-   self.assertGreaterEqual(int(entities)*100,int(total_entities)*95)
-   self.assertEqual(int(switches),0)
-   self.assertIn(scope,('complete','complete-multipass'))
-   self.assertEqual(int(gpu),4600 if scope=='complete-multipass' else 3000)
-   self.assertEqual(int(cpu),0)
-   self.assertGreater(int(fragments),0)
+  check_savage_h1(p.stdout)
+  self.assertEqual(len(re.findall(r'^GL_T23_LEASE .* retained_targets=1 minimum_recheck=1 PASS$',p.stdout,re.M)),2)
+  check_lease_flow(p.stdout,16)
  def test_hardware_quake3_default_format_replay(self):
-  p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=120)
+  p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=900)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   check_quake3(p.stdout,sanitize=True,default_format=True)
+  check_savage_h1(p.stdout)
+  self.assertEqual(len(re.findall(r'^GL_T23_LEASE .* retained_targets=1 minimum_recheck=1 PASS$',p.stdout,re.M)),2)
+  check_lease_flow(p.stdout,24)
+  formats=re.findall(r'^GL_SAVAGE_FORMAT width=(\d+) height=(\d+) request=24/8 selected=(\d+) depth=(\d+) stencil=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(formats),4)
+  self.assertEqual(sorted(w for w,h,selected,depth,stencil in formats),['1024','1024','640','640'])
+  for w,h,selected,depth,stencil in formats:
+   self.assertEqual((selected,depth,stencil),('9','24','8'))
  def test_quake3_default_format_replay(self):
   p=subprocess.run([str(self.binary),'--quake3-default'],capture_output=True,text=True,timeout=120)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
@@ -191,10 +251,231 @@ class GLTests(unittest.TestCase):
     self.assertNotRegex(body,r'\b(?:sdiv|udiv|srem|urem) i64\b',name)
     pending += [n for n in re.findall(r'\bcall\b[^\n]*@([\w.]+)\(',body) if n in bodies]
 
+class TdfxGLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='tdfx')
+ def test_h1(self):
+  for chip in ('5','9'):
+   with self.subTest(chip=chip):
+    p=subprocess.run([str(self.binary),'--hardware-quake3'],
+      env={**os.environ,'CIUKI_TDFX_CHIP':chip},capture_output=True,text=True,timeout=900)
+    print(p.stdout,end='',flush=True)
+    rows=re.findall(r'^GL_TDFX_H1 chip=(\S+) scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+)',p.stdout,re.M)
+    self.assertEqual(len(rows),12,p.stdout+p.stderr)
+    self.assertEqual({(r[1],r[2],r[3],r[4]) for r in rows},
+      {(scope,w,h,str(f)) for scope in ('complete','complete-multipass')
+       for w,h in (('640','480'),('1024','768')) for f in range(3)})
+    for model,scope,w,h,frame,gpu,fragments,cpu,cpu_fragments in rows:
+     self.assertEqual(model,'Voodoo3' if chip=='5' else 'VSA100')
+     self.assertEqual((gpu,fragments),('0','0'))
+     self.assertEqual(int(cpu),3000 if scope=='complete' else 4600)
+     self.assertGreater(int(cpu_fragments),0)
+    smoke=re.findall(r'^GL_TDFX_NEAREST .*gpu_draws=(\d+) cpu_draws=(\d+)',p.stdout,re.M)
+    self.assertEqual(smoke,[('0','1') if chip=='5' else ('1','0')]*2)
+    # Audit authored C inclusions as well as linked libraries.
+    nm=subprocess.check_output(['nm','--defined-only','--extern-only',str(self.binary)],text=True)
+    names=[line.split()[-1] for line in nm.splitlines()]
+    self.assertEqual(len(names),len(set(names)))
+    self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+
+class Sis300GLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=bool(os.environ.get('CIUKI_DISPLAY_ASAN')),
+            ubsan=True,kernel_family='sis300')
+ def test_h1(self):
+  p=subprocess.run([str(self.binary),'--hardware-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_SIS300_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),18)
+  self.assertEqual({(r[0],r[1],r[2],r[3]) for r in rows},
+    {(scope,w,h,str(f)) for scope in ('prefix','complete','complete-multipass')
+     for w,h in (('640','480'),('1024','768')) for f in range(3)})
+  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments in rows:
+   # ADD is outside the source-audited capability set; complete frames
+   # retire hardware for the whole context, including buffered draws.
+   if scope=='prefix':
+    self.assertEqual(int(gpu),2202);self.assertGreater(int(fragments),0)
+    self.assertEqual((int(cpu),int(cpu_fragments)),(0,0))
+   else:
+    self.assertEqual((int(gpu),int(fragments)),(0,0))
+    self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+    self.assertGreater(int(cpu_fragments),0)
+
+class VirgeGLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='virge')
+ def test_virge_h1_fallback(self):
+  p=subprocess.run([str(self.binary),'--virge-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_VIRGE_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) qualified=0$',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  self.assertEqual({r[:4] for r in rows},
+    {(scope,w,h,str(f)) for scope in ('complete','complete-multipass')
+     for w,h in (('640','480'),('1024','768')) for f in range(3)})
+  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,writes in rows:
+   self.assertEqual((gpu,fragments,writes),('0','0','0'))
+   self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+   self.assertGreater(int(cpu_fragments),0)
+
+class UnichromeGLTests(unittest.TestCase):
+ # Production GL/GDI/copied wire to the independent VIA PCI engine model,
+ # after the real Q1-Q4 probe on that model (f7-30). ASan+UBSan and default
+ # leak checking, as for the other families.
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='unichrome')
+ def test_unichrome_h1(self):
+  p=subprocess.run([str(self.binary),'--unichrome-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  check_unichrome_h1(p.stdout)
+
+def check_unichrome_h1(output):
+ rows=re.findall(r'^GL_UNICHROME_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) .* queued_gpu=(\d+) .* refused_fog=(\d+) .* context_software=(\d+) downloads=(\d+)$',output,re.M)
+ assert len(rows)==18,rows
+ assert {r[:4] for r in rows}=={(scope,w,h,str(f)) for scope in ('complete','complete-multipass','refusal')
+  for w,h in (('640','480'),('1024','768')) for f in range(3)}
+ for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,queued,fog,software,downloads in rows:
+  if scope=='refusal':
+   # opengl32 refuses the fogged models: its unsubmitted journal (1602
+   # eligible triangles in frame 0) is replayed in software and the
+   # context stays software; refused_fog and context_software are nonzero.
+   assert gpu==fragments==downloads=='0' and int(cpu)==3000 and int(cpu_fragments)>0 and int(fog)==600
+   assert (int(queued),int(software))==((1602,798) if frame=='0' else (0,2400))
+  else:
+   assert int(gpu)==(4600 if scope=='complete-multipass' else 3000) and int(fragments)>0
+   assert cpu==cpu_fragments==fog==software=='0'
+   # GPU-resident attachments: one on-demand colour+depth read per frame
+   # (opengl32's frame-end sync), not a readback after every job.
+   assert int(downloads)<=2
+
+class I810GLTests(unittest.TestCase):
+ # Select the same production build path as every family, with independent
+ # fake silicon and no Savage/T23 lease or scanout claims.
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='i810')
+ def test_i810_quake3_refusal(self):
+  p=subprocess.run([str(self.binary),'--i810-quake3'],capture_output=True,text=True,timeout=180)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_H1 width=(\d+) height=(\d+) frame=(\d+) passes=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for w,h,frame,passes,gpu,gpu_fragments,cpu,cpu_fragments,writes,checksum,reference in rows:
+   self.assertIn((w,h),(('640','480'),('1024','768')))
+   self.assertEqual((gpu,gpu_fragments,writes),('0','0','0'))
+   self.assertEqual(int(cpu),4600 if passes=='2' else 3000)
+   self.assertGreater(int(cpu_fragments),0)
+   self.assertEqual(checksum,reference)
+ def test_i810_positive(self):
+  p=subprocess.run([str(self.binary),'--i810-positive'],capture_output=True,text=True,timeout=120)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('RGB565 production GL positive PASS',p.stdout)
+ def test_i810_rgb565_replay(self):
+  p=subprocess.run([str(self.binary),'--i810-rgb565-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_I810_RGB565_H1 .*gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+).*checksum=(\d+) reference=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),12)
+  for gpu,frags,cpu,cpufrags,checksum,reference in rows:
+   self.assertEqual((gpu,frags),('0','0'))
+   self.assertIn(int(cpu),(3000,4600));self.assertGreater(int(cpufrags),0)
+   self.assertEqual(checksum,reference)
+
+class I830GLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='i830')
+ def run_h1(self,synthetic):
+  p=subprocess.run([str(self.binary),'--i830-synthetic' if synthetic else '--i830-unqualified'],capture_output=True,text=True,timeout=600)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  check_i830_h1(p.stdout,synthetic)
+ def test_i830_unqualified(self):
+  self.run_h1(False)
+ def test_i830_synthetic(self):
+  self.run_h1(True)
+
+def check_i830_h1(output,synthetic):
+ rows=re.findall(r'^GL_INTEL_H1 owner=(\S+) scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) queued_gpu=(\d+) direct_cpu=(\d+) world_gpu=(\d+)/(\d+) entities_gpu=(\d+)/(\d+) switches=(\d+)$',output,re.M)
+ assert len(rows)==12,rows
+ assert {(r[1],r[2],r[3],r[4]) for r in rows}=={(scope,w,h,str(f)) for scope in ('single-pass','multipass') for w,h in (('640','480'),('1024','768')) for f in range(3)}
+ for owner,scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,queued,direct,wgpu,world,egpu,entities,switches in rows:
+  count=4600 if scope=='multipass' else 3000
+  assert owner==('synthetic' if synthetic else 'unqualified')
+  assert int(world)>0 and int(entities)>0 and switches=='0'
+  if synthetic:
+   assert int(gpu)==int(queued)==count and int(fragments)>0
+   assert cpu==cpu_fragments==direct=='0' and wgpu==world and egpu==entities
+  else:
+   assert gpu==fragments==queued==wgpu==egpu=='0'
+   assert int(cpu)==int(direct)==count and int(cpu_fragments)>0
+ if synthetic:
+  assert 'PASS Intel GL context: engine draw, unsupported fog migration, software remains pinned after fog is disabled' in output
+ assert 'PASS Intel H1 production GL/GDI/wire' in output
+
+class Rage128GLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=True,kernel_family='rage128')
+ def test_rage128_software_fallback_replay(self):
+  p=subprocess.run([str(self.binary),'--rage128-fallback'],capture_output=True,text=True,timeout=300)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  check_rage128_h1(p.stdout)
+
+def check_rage128_h1(output):
+ rows=re.findall(r'^GL_R128_H1 status=(\S+) width=(\d+) height=(\d+) scope=(\S+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) checksum=(\d+)',output,re.M)
+ assert len(rows)==24,rows
+ assert {(r[0],r[1],r[2],r[3],r[4]) for r in rows}=={(status,w,h,scope,str(f)) for status in ('not-implemented','unqualified') for w,h in (('640','480'),('1024','768')) for scope in ('complete','complete-multipass') for f in range(3)}
+ checksums={}
+ for status,w,h,scope,frame,gpu,fragments,cpu,cpu_fragments,writes,checksum in rows:
+  assert gpu==fragments==writes=='0'
+  assert int(cpu)==(4600 if scope=='complete-multipass' else 3000)
+  assert int(cpu_fragments)>0 and int(checksum)>0
+  key=(w,h,scope)
+  assert checksums.setdefault(key,checksum)==checksum
+
+def check_lease_flow(output,depth):
+ # f7-15 review: context in the desktop generation, the first SwapBuffers'
+ # lease switches mode; hardware is regained and frames stay GPU-resident.
+ assert len(re.findall(r'^GL_T23_SWITCH desktop=1024x768 lease=640x480 generation=42->43 .* PASS$',output,re.M))==1
+ rows=re.findall(r'^GL_T23_SWAP depth=(\d+) frame=(\d+) generation=(\d+) gpu_draws=(\d+) reads=(\d+) uploads=(\d+) direct=(\d+) vram_accesses=(\d+)$',output,re.M)
+ assert [int(r[1]) for r in rows]==[0,1,2,3],rows
+ for d,frame,generation,gpu,reads,uploads,direct,vram in rows:
+  assert int(d)==depth and generation=='43' and gpu==('3003' if frame=='0' else '3000')
+  if frame=='0': assert (reads,uploads,direct)==('2','2' if depth==24 else '0','0')
+  else:
+   assert reads=='0' and direct=='1'
+   assert uploads==('2' if frame=='1' and depth==24 else '0')
+   if int(frame)>1: assert int(vram)<4096
+ assert len(re.findall(r'^GL_T23_LEASE_FLOW depth=%d .* PASS$'%depth,output,re.M))==1
+
+def check_savage_h1(output):
+ rows=re.findall(r'^GL_SAVAGE_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) eligible_world=(\d+)/(\d+) eligible_entities=(\d+)/(\d+).* switches=(\d+) ',output,re.M)
+ assert len(rows)==12,rows
+ assert {(r[0],r[1],r[2],r[3]) for r in rows} == {
+  (scope,w,h,str(frame)) for scope in ('complete','complete-multipass')
+  for w,h in (('640','480'),('1024','768')) for frame in range(3)}
+ for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,world,total_world,entities,total_entities,switches in rows:
+  assert (w,h) in (('640','480'),('1024','768'))
+  assert int(total_world)>0 and int(total_entities)>0
+  assert int(world)*100>=int(total_world)*95 and int(entities)*100>=int(total_entities)*95
+  assert scope in ('complete','complete-multipass')
+  assert int(gpu)==(4600 if scope=='complete-multipass' else 3000)
+  assert int(cpu)==0 and int(cpu_fragments)==0 and int(switches)==0 and int(fragments)>0
+
 def check_quake3(output,sanitize=False,default_format=False):
  expected=json.loads((HERE/'quake3-goldens.json').read_text())
  rows=re.findall(r'GL_Q3 width=(\d+) height=(\d+) passes=(\d+) triangles=(\d+) frames=(\d+) checksum=(\d+) ns_frame=(\d+) ns_pixel=([\d.]+)',output)
  assert len(rows)==4,output
+ assert {(r[0],r[1],r[2]) for r in rows} == {
+  (w,h,str(passes)) for w,h in (('320','240'),('640','480')) for passes in (1,2)}
  attachments=re.findall(r'GL_Q3 .* depth=(\d+) stencil=(\d+)',output)
  assert attachments==([('24','8')]*4 if default_format else [('16','0')]*4),attachments
  for w,h,passes,triangles,frames,checksum,ns_frame,ns_pixel in rows:

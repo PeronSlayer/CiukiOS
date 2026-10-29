@@ -13,7 +13,10 @@
 #include "lwip/mem.h"
 #include <ciuki/net_stack.h>
 #include <ciuki/net_control.h>
+#include <ciuki/ipx_config.h>
+#include <ciuki/ipx_wire.h>
 #include <ciuki/files.h>
+#include "../security/subject_fixture.h"
 #include <ciuki/desktop.h>
 #include <ciuki/signal.h>
 #include <stdio.h>
@@ -327,7 +330,16 @@ static void refusal_tests(void)
     CHECK(net_socket_create(&client,10,SOCK_STREAM,0)==-EAFNOSUPPORT);
     CHECK(net_socket_create(&client,AF_INET,4,0)==-ESOCKTNOSUPPORT);
     CHECK(net_socket_create(&client,AF_INET,SOCK_STREAM,17)==-EPROTONOSUPPORT);
-    CHECK(call(CIUKI_SYS_NETCTL,0,0,0,0)==-EPERM);
+    /* sec-k04: GET is a public query whose bounds are still checked;
+     * SET/RENEW/RELEASE need a live administrator, refused before any copy. */
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_NETCTL_GET,0,0,0)==-EINVAL);
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_NETCTL_RELEASE+1,0,0,0)==-EINVAL);
+    for (unsigned uid=1001;uid;uid=uid==1001?501:0) {
+        security_fixture_identity(&client,uid,1,false,0);
+        for (unsigned op=CIUKI_NETCTL_SET;op<=CIUKI_NETCTL_RELEASE;op++) CHECK(call(CIUKI_SYS_NETCTL,op,0,0,0)==-EPERM);
+    }
+    security_fixture_identity(&client,1000,1,true,0);
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_NETCTL_SET,0,0,0)==-EINVAL); /* administrator reaches the bounds */
     struct ciuki_pollfd entries[3]={{-1,POLLIN,7},{127,POLLIN,7},{127,POLLOUT,7}};
     CHECK(net_poll(&client,entries,3,0,NULL)==2 && !entries[0].revents && entries[1].revents==POLLNVAL);
     entries[0].events=0x200;CHECK(net_poll(&client,entries,1,0,NULL)==-EINVAL);
@@ -341,7 +353,8 @@ static void refusal_tests(void)
 static void limits_tests(void)
 {
     struct process owners[4];struct proc_fd tables[4][CIUKI_OPEN_MAX]={0};int all[3][16];
-    for(unsigned i=0;i<4;i++)owners[i]=(struct process){.pid=i+10,.state=PROC_LIVE,.fds=tables[i]};
+    /* sec-k04: sockets need a live subject; these are programs of the client's session. */
+    for(unsigned i=0;i<4;i++){owners[i]=(struct process){.pid=i+10,.state=PROC_LIVE,.fds=tables[i]};security_fixture_identity(&owners[i],1000,1,true,0);}
     for(unsigned i=0;i<3;i++)for(unsigned j=0;j<16;j++){
         all[i][j]=net_socket_create(&owners[i],AF_INET,i==2 ? SOCK_DGRAM : SOCK_STREAM,0);CHECK(all[i][j]>=0);
     }
@@ -617,24 +630,29 @@ static void cycles(void)
 #include "raw.inc"
 #include "amendment.inc"
 #include "dos_bridge.inc"
+#include "ipx_sockets.inc"
 #include "netctl.inc"
 #include "f624.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};arch_tests();
+    client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
+    security_fixture_identity(&client,1000,1,true,0);arch_tests();
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
     CHECK(entropy_before_transport);
     if(argc==2 && !strcmp(argv[1],"--f6-24")){
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--f6-25")) {
+        ipx_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc>1) {
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;
     }
     raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
     preparation_races();queue_races();connect_error_race();shutdown_close_tests();
-    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();CHECK(!live_pins);
+    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);
     printf("MEASURE host pbuf=%zu tcp_pcb=%zu udp_pcb=%zu netconn=%zu socket=%u mbox=%u arch=%u socket_metadata=%u request=%u\n",
         sizeof(struct pbuf),sizeof(struct tcp_pcb),sizeof(struct udp_pcb),sizeof(struct netconn),cu_socket_object_bytes(),cu_mbox_bytes(),cu_arch_bytes(),cu_socket_bytes(),cu_request_bytes());

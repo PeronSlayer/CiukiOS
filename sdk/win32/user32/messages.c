@@ -99,7 +99,7 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   u32_hooks(4, 0, 0, (LPARAM)&call);
   return u32_call_proc(proc, w->unicode, 0, h, m, wp, lp);
 }
-static BOOL sent(void) {
+BOOL u32_sent(void) {
   u32_session_pump();
   struct u32_thread *t = u32_thread();
   if (!t)
@@ -238,7 +238,7 @@ static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
   DWORD start = u32_ticks();
   while (a.token) {
     if (!(flags & 1))
-      while (sent()) {
+      while (u32_sent()) {
       }
     a.action = W32_MSG_POLL_REPLY;
     if (!u32_message(&a)) {
@@ -319,6 +319,20 @@ void u32_mark(void) {
       .bits = bits,
       .message = {.wparam = QS_PAINT | QS_TIMER}};
   u32_message(&a);
+  /* A different GUI thread can invalidate our windows while we are blocked.
+   * Publish its paint readiness now; the owner still synthesizes WM_PAINT. */
+  DWORD marked[U32_WINDOWS];UINT count=0;
+  for (UINT i=0;i<U32_WINDOWS;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->tid==tid || !w->redraw ||
+        (!w->update.n && !w->internal_paint) || IsIconic(w->handle) || !u32_paintable(w)) continue;
+    UINT j=0;while(j<count && marked[j]!=w->tid)j++;
+    if(j<count)continue;
+    marked[count++]=w->tid;
+    struct ciuki_w32_message_args paint={.action=W32_MSG_MARK,.tid=w->tid,
+        .bits=QS_PAINT,.message={.wparam=QS_PAINT}};
+    u32_message(&paint);
+  }
 }
 static void msg_from(MSG *m, const struct ciuki_w32_message *n) {
   *m = (MSG){(HWND)(uintptr_t)n->window, n->message, n->wparam,
@@ -335,7 +349,7 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
   if (!mask)
     mask = QS_ALLINPUT;
   if (mask & QS_SENDMESSAGE)
-    while (sent()) {
+    while (u32_sent()) {
     }
   u32_pump();
   u32_mark();
@@ -361,7 +375,7 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
     }
   }
   if (mask & QS_SENDMESSAGE)
-    while (sent()) {
+    while (u32_sent()) {
     }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
@@ -396,6 +410,10 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
       goto found;
     }
   }
+  if (!(flags & 2u /* PM_NOYIELD */)) {
+    struct ciuki_w32_message_args idle = {.action = W32_MSG_INPUT_IDLE, .tid = t->id};
+    u32_message(&idle);
+  }
   return 0;
 found:
   t->last = *out;
@@ -419,6 +437,9 @@ BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
     u32_fail(1400);
     return -1;
   }
+  struct ciuki_w32_system_args idle = {.action = W32_S_LAUNCH_IDLE};
+  idle.header = (struct ciuki_w32_header){1, sizeof(idle), W32_SYSTEM, 0};
+  u32_backend.call(&idle, sizeof(idle));
   while (!PeekMessageA(out, h, lo, hi, 1)) {
     DWORD r = MsgWaitForMultipleObjectsEx(0, 0, W32_INFINITE, QS_ALLINPUT,
                                           MWMO_INPUTAVAILABLE);
@@ -496,27 +517,37 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
   for (UINT i = 0; i < n; i++)
     values[i] = U32_PTR(handles[i]);
   DWORD start = u32_ticks();
+  BOOL check_only = 0;
   for (;;) {
     u32_pump();
+    DWORD mark_time = u32_ticks();
     u32_mark();
-    DWORD slice = ms;
-    if (slice > 10)
-      slice = 10;
+    DWORD now = u32_ticks(), elapsed = now - start;
+    DWORD slice = ms == W32_INFINITE ? W32_INFINITE : elapsed >= ms ? 0 : ms - elapsed;
+    BOOL timer_due = 0;
     for (UINT i = 0; i < U32_TIMERS; i++)
-      if (u32_timers[i].tid == u32_tid()) {
-        int32_t left = (int32_t)(u32_timers[i].due - u32_ticks());
-        if (left > 0 && (DWORD)left < slice)
+      if ((mask & QS_TIMER) && u32_timers[i].tid == u32_tid()) {
+        int32_t left = (int32_t)(u32_timers[i].due - now);
+        if (left <= 0 && (int32_t)(u32_timers[i].due - mark_time) > 0) {
+          slice = 0;
+          timer_due = 1;
+        } else if (left > 0 && (DWORD)left < slice)
           slice = left;
       }
+    /* Publication can precede the deadline while the clock read above has
+     * already reached it. Publish the due timer and never sleep in that gap. */
+    if (timer_due)
+      u32_mark();
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),
         .handles = U32_PTR(values),
         .count = n,
         .all = !!(flags & MWMO_WAITALL),
         .alertable = !!(flags & MWMO_ALERTABLE),
-        .timeout = slice,
+        .timeout = check_only ? 0 : slice,
         .wake_mask = mask,
-        .reserved = flags & MWMO_INPUTAVAILABLE ? 0 : W32_WAIT_NEW_INPUT};
+        .reserved = (flags & MWMO_INPUTAVAILABLE ? 0 : W32_WAIT_NEW_INPUT) |
+                    (check_only ? 0 : u32_desktop.disconnected ? W32_WAIT_SESSION : W32_WAIT_SERVICES)};
     UINT saved = u32_suspend();
     int32_t status = u32_backend.call(&a, sizeof(a));
     u32_resume(saved);
@@ -524,10 +555,17 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
       u32_fail(a.error ? a.error : 87);
       return W32_WAIT_FAILED;
     }
+    if (a.result == W32_WAIT_SERVICE) {
+      /* Drain on the next pump, then query application readiness without
+       * services. A repeated internal wake cannot hide input or the timeout. */
+      check_only = 1;
+      continue;
+    }
     if (a.result != W32_WAIT_TIMEOUT)
       return a.result;
     if (ms != W32_INFINITE && (DWORD)(u32_ticks() - start) >= ms)
       return W32_WAIT_TIMEOUT;
+    check_only = 0;
   }
 }
 DWORD W32API MsgWaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all,

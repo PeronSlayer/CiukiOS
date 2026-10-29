@@ -198,6 +198,8 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/s3savage/supersavage_mode.c',
             'drivers/video/s3trio64/engine.c',
             'drivers/video/s3virge/engine.c',
+            'drivers/video/s3virge/virge3d.c',
+            'drivers/video/s3virge/virge3d_probe.c',
             'drivers/video/sis/cursor.c',
             'drivers/video/sis/engine.c',
             'drivers/video/sis/register.c',

@@ -237,6 +237,9 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertIn('/System/Win32/ntdll.dll',sources)
             self.assertIn('/System/Win32',directories)
             self.assertIn('/System/Win32/BUILTIN.BIN',sources)
+            self.assertEqual(sources['/System/Win32/is5boot.exe'],folder/'is5boot.exe')
+            self.assertIn('/system/licenses/IS5-blast.txt',sources)
+            self.assertEqual((folder/'is5boot.exe').read_bytes()[:2],b'MZ')
             self.assertFalse(any(p.startswith('/WINDOWS/SYSTEM/') for p in sources))
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
@@ -248,7 +251,7 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),46)
+            self.assertEqual(len(core),49)  # fx-hlutils: three WinINet optional providers
             self.assertEqual(len(meta['builtins']),len(core)-len(replaced)+len(staged))
             self.assertIn('/System/Win32/ws2_32.dll',sources)
             self.assertIn('/System/Win32/hhctrl.ocx',sources)

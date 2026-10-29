@@ -1,5 +1,7 @@
-/* Production GL/GDI/wire to the independent VIA PCI engine model.
- * The H1 workload is shared with the existing GL regression harness.
+/* Production GL/GDI/wire to the independent VIA PCI engine model, selected
+ * by KERNEL_FAMILIES['unichrome'] (GL_KERNEL_FAMILY_UNICHROME) through the
+ * shared kernel_engine.c/quake3.c family harness. Scenarios: complete,
+ * complete-multipass and an opengl32 refusal (fogged models).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "../../unichrome3d_fake.h"
@@ -109,6 +111,8 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 
 /* H1 measurements run after the real per-boot fake-silicon qualification. */
 static unsigned admission_live,admission_class,admission_scope;
+static uint64_t admission_downloads;
+unsigned gl_kernel_h1_scenarios(void) { return 3; }
 void gl_savage_scope(unsigned s) { admission_scope=s; }
 static uint64_t admission_gpu,admission_cpu,admission_world,admission_entities;
 static uint64_t admission_world_ok,admission_entities_ok,admission_refused[6];
@@ -118,6 +122,7 @@ void gl_savage_begin(void) {
     admission_live=1; admission_gpu=admission_cpu=admission_world=admission_entities=0;
     admission_world_ok=admission_entities_ok=admission_switches=admission_previous=0;
     memset(admission_refused,0,sizeof(admission_refused));
+    admission_downloads=uc_device.downloads;
 }
 void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardware) {
     if (!admission_live) return;
@@ -141,17 +146,30 @@ void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardwar
 void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint64_t gpu_fragments,
                    uint64_t cpu_draws,uint64_t cpu_fragments) {
     admission_live=0;
+    static const char *const scopes[]={"complete","complete-multipass","refusal"};
+    uint64_t downloads=uc_device.downloads-admission_downloads;
     printf("GL_UNICHROME_H1 scope=%s width=%u height=%u frame=%u gpu_draws=%u gpu_fragments=%llu cpu_draws=%llu cpu_fragments=%llu "
         "eligible_world=%llu/%llu eligible_entities=%llu/%llu queued_gpu=%llu direct_cpu=%llu switches=%u queued_switches=%u "
-        "refused_alpha=%llu refused_blend=%llu refused_fog=%llu refused_offset=%llu refused_numeric=%llu context_software=%llu\n",
-        admission_scope ? "complete-multipass" : "complete",w,h,frame,gpu_draws,(unsigned long long)gpu_fragments,(unsigned long long)cpu_draws,(unsigned long long)cpu_fragments,
+        "refused_alpha=%llu refused_blend=%llu refused_fog=%llu refused_offset=%llu refused_numeric=%llu context_software=%llu downloads=%llu\n",
+        scopes[admission_scope],w,h,frame,gpu_draws,(unsigned long long)gpu_fragments,(unsigned long long)cpu_draws,(unsigned long long)cpu_fragments,
         (unsigned long long)admission_world_ok,(unsigned long long)admission_world,
         (unsigned long long)admission_entities_ok,(unsigned long long)admission_entities,
         (unsigned long long)admission_gpu,(unsigned long long)admission_cpu,gpu_draws ? admission_switches : 0,admission_switches,
         (unsigned long long)admission_refused[0],(unsigned long long)admission_refused[1],
         (unsigned long long)admission_refused[2],(unsigned long long)admission_refused[3],
-        (unsigned long long)admission_refused[4],(unsigned long long)admission_refused[5]);
+        (unsigned long long)admission_refused[4],(unsigned long long)admission_refused[5],(unsigned long long)downloads);
     CHECK(admission_world && admission_entities);
+    if (admission_scope==2) {
+        /* opengl32 refuses the fogged models after 1602 hardware-eligible
+         * triangles were journaled: the unsubmitted journal is replayed on
+         * the RAM checkpoint and the context stays software for the rest of
+         * its life; nothing else is refused and no kernel job ran. */
+        CHECK(!gpu_draws && !gpu_fragments && cpu_draws==3000 && admission_refused[2]==600 && !downloads);
+        CHECK(!admission_refused[0] && !admission_refused[1] && !admission_refused[3] && !admission_refused[4]);
+        if (!frame) CHECK(admission_gpu==1602 && admission_refused[5]==798 && admission_switches==1);
+        else CHECK(!admission_gpu && admission_refused[5]==2400 && !admission_switches);
+        return;
+    }
     CHECK(admission_world_ok*100>=95*admission_world && admission_entities_ok*100>=95*admission_entities);
     CHECK(admission_switches<=1);
     CHECK(gpu_draws==(admission_scope ? 4600u : 3000u) && gpu_fragments && !cpu_draws && !admission_switches);

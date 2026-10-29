@@ -28,6 +28,51 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_firmware_delivery_and_sfc(self):
+        sources, directories, record = image.firmware_payloads()
+        self.assertIn("/System/firmware", directories)
+        firmware = sources["/System/firmware/r128_cce.bin"].read_bytes()
+        self.assertEqual(len(firmware), 256 * 8)
+        self.assertEqual(hashlib.sha256(firmware).hexdigest(),
+                         "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63")
+        self.assertEqual(firmware[:8], b"\0\0\0\0\x10\x80\x38\0")
+        whence = sources["/System/firmware/r128-WHENCE.txt"].read_text()
+        self.assertIn("File: r128/r128_cce.bin", whence)
+        self.assertIn("Licence: MIT", whence)
+        self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
+        self.assertEqual(len(record["files"]), 3)
+        image.stage_sfc(self.work / "sfc", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+
+    def test_firmware_delivery_refuses_corruption(self):
+        folder = self.work / "firmware"
+        shutil.copytree(ROOT / "assets/firmware", folder)
+        path = folder / "r128/r128_cce.bin"
+        original = path.read_bytes()
+        for bad in (original[:-1], bytes([original[0] ^ 1]) + original[1:]):
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "firmware identity"):
+                image.firmware_payloads(folder)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "firmware missing"):
+            image.firmware_payloads(folder)
+        path.write_bytes(original)
+        manifest = folder / "manifest.json"
+        record = json.loads(manifest.read_text())
+        for key, bad in (("source", "../outside"), ("path", "/System/other.bin")):
+            changed = json.loads(json.dumps(record))
+            changed["files"][0][key] = bad
+            manifest.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "firmware .* path"):
+                image.firmware_payloads(folder)
+        record["files"].append(dict(record["files"][0], path="/System/firmware/R128_CCE.BIN"))
+        manifest.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "duplicate firmware destination"):
+            image.firmware_payloads(folder)
+
     def test_cmipci_notices_are_in_the_payload(self):
         sources = image.desktop_license_payloads()
         for name in ("linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):

@@ -6,15 +6,21 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/desktop.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
 #include "intel2d.h"
 
-#include "../render3d.h"
+#include "intel3d.h"
+extern void intel3d_bind_vfs(struct vfs *) __attribute__((weak));
+extern void intel3d_boot_diagnostic(void) __attribute__((weak));
+extern int intel3d_owner_stop(void) __attribute__((weak));
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=4, .potential_texture_size=2048
+    .status=R3D_UNQUALIFIED, .potential_units=4, .potential_texture_size=2048,
+    .backend=intel3d_backend
 };
+static const struct render3d_family gen3_family = {.status=R3D_NOT_IMPLEMENTED};
 
 #define MMIO_BYTES 0x80000u
 #define GTT_BYTES 0x40000u
@@ -26,6 +32,9 @@ static const struct intel_chip *chip;
 static struct fb_device display;
 static struct mm_pin dma_pin;
 static uint32_t dma_phys, aperture, stolen_start, stolen_end;
+static unsigned dma_pages=INTEL_DMA_PAGES;
+static uint32_t *heap_ptes;
+static uint32_t heap_pte_bytes;
 static uint32_t original_pgtbl, plane_control, original_bsm, original_ggc, original_msac, original_ifp;
 static uint32_t original_drb, original_tseg;
 static unsigned gtt_bytes;
@@ -199,6 +208,11 @@ static bool release_proof(int h, gen_t generation)
     }
     return false;
 }
+static void release_heap_ptes(void)
+{
+    if (heap_ptes) desktop_buffer_free(heap_ptes,heap_pte_bytes,MM_IO_REQUEST);
+    heap_ptes=0; heap_pte_bytes=0;
+}
 static int release_all(void)
 {
     if (engine.mapped || engine.touched || !engine.cpu_safe) return -EIO;
@@ -213,12 +227,14 @@ static int release_all(void)
     if (dma_pin.ticket && mm_unpin && mm_unpin(&dma_pin,dma_pin.generation)) {
         blocked=true; reason="unpin_failed"; return -EIO;
     }
-    if (dma_phys) for (unsigned i=0;i<INTEL_DMA_PAGES;i++) mm_free(dma_phys+i*4096u,MM_DMA);
-    dma_phys=0; return 0;
+    if (dma_phys) for (unsigned i=0;i<dma_pages;i++) mm_free(dma_phys+i*4096u,MM_DMA);
+    dma_phys=0; dma_pages=INTEL_DMA_PAGES;
+    release_heap_ptes(); return 0;
 }
 static int runtime_stop(void *ctx)
 {
-    int e=intel_engine_stop(ctx);
+    int e=intel3d_owner_stop ? intel3d_owner_stop() : 0;
+    if (!e) e=intel_engine_stop(ctx);
     if (!e) e=release_all();
     return e;
 }
@@ -296,26 +312,12 @@ static int activation(void *ctx)
     struct intel_engine *s=ctx;
     int e=intel_engine_start(s);
     if (e) goto failed;
-    /* Disjoint saved blocks: exercise genuine FILL and COPY before binding.
-     * Every LFB read/restore is after breadcrumb + idle. */
-    uint8_t saved[32], expected[32];
-    unsigned bytes=display.bpp/8, count=8u*bytes;
-    uint8_t *pixels=display.mapped+(display.height-1)*display.pitch;
-    memcpy(saved,pixels,count); memcpy(expected,saved,count);
-    uint32_t color=0;
-    memcpy(&color,saved,bytes);
-    color^=display.bpp==16 ? 0x5aa5u : 0x005aa53cu;
-    struct fb_rect r={0,(int32_t)display.height-1,4,1};
-    e=s->ops.fill_rect(s,&r,color);
-    if (!e) e=s->ops.copy_rect(s,&r,4,r.y);
-    for (unsigned x=0;x<8;x++) for (unsigned j=0;j<bytes;j++)
-        expected[x*bytes+j]=(uint8_t)(color>>(j*8));
-    if (!e && memcmp(pixels,expected,count)) e=-EIO;
+    /* Shared by activation and the D-F2 post-3D callback. */
+    e=intel_engine_selfcheck(s,now(0)+INTEL_WAIT_US);
     if (e) {
         intel_engine_quarantine(s,"pixel_probe_failed");
         if (intel_engine_stop(s)) goto failed;
     }
-    if (s->cpu_safe) { memcpy(pixels,saved,count); framebuffer_write_drain(); }
     if (!e) { s->operations=0; return 0; } /* qualification is not a user draw */
 failed:
     reason=s->reason ? s->reason : "activation_failed";
@@ -324,7 +326,7 @@ failed:
 }
 static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
 {
-    (void)vfs;
+    if (intel3d_bind_vfs) intel3d_bind_vfs(vfs);
     if (!marker_written || !eligible(d) || dma_phys || d->width<8) return 0;
     display=*d;
     original_ggc=config(bridge,0x50);
@@ -352,17 +354,46 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
     if (!(original_pgtbl&1u) || !nonram(original_pgtbl&~4095u,gtt_bytes) || !scanout_valid()) {
         e=-ENODEV; reason="scanout_unqualified"; goto refused;
     }
-    dma_phys=pmm_alloc_contig(INTEL_DMA_PAGES);
+    unsigned heap_bytes=0;
+    /* Explicit probe only, matching the existing family qualification hook.
+     * Linux v6.1 intel-gtt.c:733-742,844-880 proves this DMA32 GTT recipe.
+     * No BIOS-stolen page is reallocated or foreign PTE overwritten. */
+    for (unsigned i=0;chip->gen2 && i<sizeof(g_boot.options) && g_boot.options[i];) {
+        unsigned first=i;
+        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
+               g_boot.options[i]!='\t' && g_boot.options[i]!='\r' && g_boot.options[i]!='\n') i++;
+        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) heap_bytes=intel3d_heap_bytes(d->width,d->height);
+        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+    }
+    if (heap_bytes && (heap_bytes>aperture-INTEL_DMA_BYTES ||
+        aperture-INTEL_DMA_BYTES-heap_bytes<stolen_end-stolen_start)) heap_bytes=0;
+    if (heap_bytes) {
+        klog("[3d] heap required=%u host_free_pages=%u host_reserved_pages=%u",
+             heap_bytes,pmm_free_count(),pmm_total_usable()-pmm_free_count());
+        /* The full-mode PTE snapshot exceeds the small class heap. Its
+         * lifetime still follows the pinned renderer backing and claim. */
+        heap_pte_bytes=heap_bytes/1024u;
+        heap_ptes=desktop_buffer_alloc(heap_pte_bytes,MM_IO_REQUEST);
+        if (!heap_ptes) { heap_bytes=0; heap_pte_bytes=0; }
+    }
+    dma_pages=INTEL_DMA_PAGES+heap_bytes/4096u;
+    dma_phys=pmm_alloc_contig(dma_pages);
+    if (!dma_phys && heap_bytes) {
+        release_heap_ptes(); heap_bytes=0; dma_pages=INTEL_DMA_PAGES;
+        dma_phys=pmm_alloc_contig(dma_pages);
+    }
     if (!dma_phys) { e=-ENOMEM; goto refused; }
-    mm_claim(dma_phys,INTEL_DMA_PAGES,MM_DMA);
+    mm_claim(dma_phys,dma_pages,MM_DMA);
     dma_pin=(struct mm_pin){.generation=display.generation,.first_pfn=dma_phys/4096u,
-        .pages=INTEL_DMA_PAGES,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_BIDIRECTIONAL};
+        .pages=dma_pages,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_BIDIRECTIONAL};
     if (!mm_pin || !mm_unpin || (e=mm_pin(&dma_pin))) { e=-ENOMEM; goto refused; }
-    uint32_t private_gpu=aperture-INTEL_DMA_BYTES;
-    e=acquire(3,d->phys+private_gpu,INTEL_DMA_BYTES);
+    if (heap_bytes) memset(P2V(dma_phys),0,heap_bytes);
+    uint32_t private_gpu=aperture-dma_pages*4096u;
+    e=acquire(3,d->phys+private_gpu,dma_pages*4096u);
     if (e) goto refused;
     struct intel_io io={0,read_reg,write_reg,read_pte,write_pte,publish,status,now,relax,live};
-    e=intel_reserve(&engine,d,&io,P2V(dma_phys),dma_phys,aperture/4096u,gpu->device);
+    e=intel_reserve(&engine,d,&io,P2V(dma_phys+heap_bytes),dma_phys+heap_bytes,aperture/4096u,gpu->device);
+    if (!e && heap_bytes) e=intel_engine_heap(&engine,dma_phys,heap_bytes/4096u,heap_ptes);
     if (e) goto refused;
     engine.ops.stop=runtime_stop;
     e=fbdev_accel_probe(d,activation,&engine);
@@ -377,6 +408,41 @@ static const struct accel_ops *fallback(void)
 {
     if (engine.mapped) (void)runtime_stop(&engine);
     return !engine.cpu_safe ? &engine.ops : 0;
+}
+
+int intel2d_3d_link(struct intel_engine **out,void **memory,struct render3d_extent *heap,uint32_t *generation)
+{
+    if (!out || !memory || !heap || !generation || !chip || !chip->gen2 || !engine.active ||
+        engine.quarantined || !engine.heap_pages || !engine.mapped || !dma_pin.ticket || !live(0)) return -ENODEV;
+    *out=&engine; *memory=P2V(dma_phys);
+    *heap=(struct render3d_extent){engine.heap_gpu,engine.heap_pages*4096u};
+    *generation=display.generation; return 0;
+}
+bool intel2d_3d_live(uint32_t generation,struct render3d_extent heap)
+{
+    if (!engine.active || engine.quarantined || !engine.mapped || !engine.heap_pages ||
+        !dma_pin.ticket || generation!=display.generation || heap.first<engine.heap_gpu || !heap.bytes ||
+        (uint64_t)heap.first+heap.bytes>(uint64_t)engine.heap_gpu+engine.heap_pages*4096u) return false;
+    for (unsigned i=0;i<4;i++) if (!registry_valid(leases[i].handle,leases[i].generation)) return false;
+    return true;
+}
+int intel2d_3d_memory(bool write,uint32_t at,void *bytes,unsigned n)
+{
+    struct render3d_extent all={engine.heap_gpu,engine.heap_pages*4096u};
+    if (!bytes || !n || at<all.first || n>all.bytes || at-all.first>all.bytes-n ||
+        !intel2d_3d_live(display.generation,all) || !engine.cpu_safe) return -EIO;
+    void *p=(uint8_t *)P2V(dma_phys)+at-all.first;
+    /* Linux v6.1 i915_gem_domain.c:464-493: wait for GPU, then invalidate
+     * the CPU domain. submit's WBINVD/HIC publishes all preceding CPU writes. */
+    if (!write) clean(p,n);
+    if (write) memcpy(p,bytes,n); else memcpy(bytes,p,n);
+    return 0;
+}
+int intel2d_3d_submit(const uint32_t *words,unsigned n,uint64_t deadline)
+{
+    /* gen2 publish includes WBINVD + HIC, including renderer WB backing.
+     * No uncached alias of direct-mapped ordinary RAM is introduced. */
+    return intel_engine_submit3d(&engine,words,n,deadline);
 }
 
 /* Each PCI owner has its own durable marker; file I/O is worker-only. */
@@ -439,6 +505,7 @@ static void snapshot(struct ciuki_accel_info *out)
 }
 static void record(void)
 {
+    if (intel3d_boot_diagnostic) intel3d_boot_diagnostic();
     if (engine.reason) reason=engine.reason;
     klog("[accel] driver=intel2d ready=%u native_used=%u quarantined=%u cpu_ready=%u reason=%s",
         engine.active,engine.operations!=0,engine.quarantined,engine.cpu_safe,reason);
@@ -448,11 +515,11 @@ static const struct display_match gen2_matches[]={
     {0x8086,0x3582,3,255},{0x8086,0x2572,3,255}
 };
 static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
-#define ADAPTER(table,bar) \
-    .render3d=&render_family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
-    .attempt_files={"C:/system/settings/intel2d-%04x.cfg"}, \
+#define ADAPTER(table,bar,family) \
+    .render3d=&family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
+    .attempt_files={"C:/system/settings/intel2d-%04x.cfg","C:/system/settings/accel-intel3d-8086-%04x.cfg"}, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot
-const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0)};
-const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2)};
+const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
+const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

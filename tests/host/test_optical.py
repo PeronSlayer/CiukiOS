@@ -174,10 +174,13 @@ class OpticalHarness(unittest.TestCase):
     @classmethod
     def tearDownClass(cls): cls.temp.cleanup()
 
-    def check_image(self,manifest,refused=False,sector_size=BLOCK,sectors=None):
+    def check_image(self,manifest,refused=False,sector_size=BLOCK,sectors=None,cache_bytes=None):
         before=iso_fixtures.sha(manifest['path'])
         args=[str(self.binary),manifest['path'],str(manifest.get('session',0)),str(sector_size)]
+        if cache_bytes is not None and sectors is None:
+            sectors=Path(manifest['path']).stat().st_size//sector_size-manifest.get('session',0)
         if sectors is not None: args.append(str(sectors))
+        if cache_bytes is not None: args.append(str(cache_bytes))
         result=subprocess.run(args,capture_output=True,text=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1'})
         self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
         self.assertEqual(before,iso_fixtures.sha(manifest['path']))
@@ -198,6 +201,16 @@ class OpticalHarness(unittest.TestCase):
 
 
 class RootRecords(OpticalHarness):
+    def test_reserved_directory_flags_are_diagnostic(self):
+        for joliet in (False,True):
+            a=root_record_fixture(self.directory,(),joliet)
+            p=Path(a['path']); data=bytearray(p.read_bytes())
+            for descriptor in descriptors(data):
+                if data[descriptor] in (1,2):
+                    for record in directory_records(data,descriptor): data[record+25]|=0x60
+            p.write_bytes(data)
+            self.assertIn('field=flags_interleave result=0',self.check_image(a))
+
     def test_python_directory_mastering_mounts_both_hierarchies(self):
         source=self.directory/'python-source'
         source.mkdir()
@@ -214,6 +227,35 @@ class RootRecords(OpticalHarness):
                 b=iso_fixtures.generate_directory(source,self.directory/f'python-{joliet}-repeat.iso',joliet)
                 self.assertEqual(a['sha256'],b['sha256'])
                 self.check_image(a)
+
+    def test_file_data_read_in_runs(self):
+        """fx-hlis5: file data comes from multi-block READs (cache_read_ahead
+        through iso9660.c block_run), not one device read per 2048-byte block;
+        the bytes are the same (manifest hashes). The harness cache (128 KiB,
+        six 2048-byte slots) bounds each run to three blocks."""
+        source=self.directory/'runs-source'
+        source.mkdir()
+        (source/'BIG.BIN').write_bytes(bytes((i*7+i//2048)&255 for i in range(400*1024)))
+        a=iso_fixtures.generate_directory(source,self.directory/'runs.iso',False)
+        output=self.check_image(a)
+        counters=next(line for line in output.splitlines() if line.startswith('COUNTERS'))
+        reads=int(counters.split('reads=')[1].split()[0])
+        # 200 data blocks plus descriptors and directories: one device read
+        # per block was 206 reads; runs of three need about a third.
+        self.assertLess(reads,100,counters)
+
+    def test_file_data_read_in_64k_runs(self):
+        """Round 2: a cache with enough optical slots reaches the full
+        32-sector limit through ISO/VFS, preserving every manifest hash."""
+        source=self.directory/'runs-64k-source'
+        source.mkdir()
+        (source/'BIG.BIN').write_bytes(bytes((i*7+i//2048)&255 for i in range(400*1024)))
+        a=iso_fixtures.generate_directory(source,self.directory/'runs-64k.iso',False)
+        output=self.check_image(a,cache_bytes=2*1024*1024)
+        counters=next(line for line in output.splitlines() if line.startswith('COUNTERS'))
+        fields=dict(field.split('=') for field in counters.split('\t')[1:])
+        self.assertEqual(int(fields['max_read_sectors']),32,counters)
+        self.assertLess(int(fields['reads']),20,counters)
 
     def test_python_root_quirks_and_nested_records(self):
         for joliet in (False,True):
@@ -235,7 +277,7 @@ class RootRecords(OpticalHarness):
     def test_impossible_le_values_and_raw_diagnostics(self):
         for joliet in (False,True):
             for offset,width,value,field in ((10,4,0,'data_length'),(10,4,0xffffffff,'data_length'),
-                                             (2,4,49,'extent'),(28,2,0,'volume_sequence_number')):
+                                             (2,4,49,'extent')):
                 with self.subTest(joliet=joliet,field=field,value=value):
                     a=root_record_fixture(self.directory,(),joliet)
                     p=Path(a['path']); data=bytearray(p.read_bytes())
@@ -247,6 +289,14 @@ class RootRecords(OpticalHarness):
                     self.assertIn(f'le={value} be={be}',line)
                     for operand in ('min=','max=','align=','available='): self.assertIn(operand,line)
                     self.assertEqual(output.count(f'field={field} result=-5'),1)
+
+    def test_directory_volume_sequence_zero_mounts(self):
+        for joliet in (False,True):
+            with self.subTest(joliet=joliet):
+                a=root_record_fixture(self.directory,(),joliet)
+                p=Path(a['path']); data=bytearray(p.read_bytes())
+                both(data,(17 if joliet else 16)*BLOCK+156+28,0,2); p.write_bytes(data)
+                self.assertIn('field=volume_sequence_number result=0 le=0',self.check_image(a))
 
     def test_sub_block_directory_and_readable_end(self):
         a=root_record_fixture(self.directory)
@@ -313,8 +363,6 @@ class Optical(OpticalHarness):
         a=iso_fixtures.generate({'joliet':True},self.directory,301)
         p=Path(a['path']); original=p.read_bytes()
         cases=[(16,80,4,0,'pvd','volume_space_size'),
-               (16,120,2,2,'pvd','volume_set_size'),
-               (16,124,2,2,'pvd','volume_sequence_number'),
                (16,128,2,512,'pvd','logical_block_size'),
                (17,128,2,512,'svd','logical_block_size'),
                (17,80,4,0,'svd','volume_space_size')]
@@ -322,13 +370,18 @@ class Optical(OpticalHarness):
             with self.subTest(field=field,descriptor=descriptor):
                 data=bytearray(original); both(data,lba*BLOCK+offset,value,width); p.write_bytes(data)
                 self.assertIn(f'descriptor={descriptor} field={field} result=-5',self.check_image(a,True))
+        # Volume set fields are informative, as in Linux isofs: any value mounts.
+        for offset,value,field in ((120,2,'volume_set_size'),(124,0,'volume_sequence_number'),(124,2,'volume_sequence_number')):
+            with self.subTest(field=field,value=value):
+                data=bytearray(original); both(data,16*BLOCK+offset,value,2); p.write_bytes(data)
+                self.assertIn(f'descriptor=pvd field={field} result=0 le={value}',self.check_image(a))
         for lba,offset,field in ((16,881,'file_structure_version'),(16,6,'descriptor_version'),
                                  (17,7,'volume_flags'),(18,6,'descriptor_version')):
             with self.subTest(lba=lba,field=field):
                 data=bytearray(original); data[lba*BLOCK+offset]=1 if offset==7 else 0; p.write_bytes(data)
-                self.assertIn(f'field={field} result=-5',self.check_image(a,True))
+                self.assertIn(f'field={field} result=0',self.check_image(a))
         data=bytearray(original); data[18*BLOCK]=0; p.write_bytes(data)
-        self.assertIn('descriptor=set field=terminator result=-5',self.check_image(a,True))
+        self.assertIn('descriptor=set field=terminator result=0',self.check_image(a))
         data=bytearray(original); data[16*BLOCK+156]=0; p.write_bytes(data)
         self.assertIn('descriptor=pvd field=root_directory_record result=-5',self.check_image(a,True))
 
@@ -342,7 +395,8 @@ class Optical(OpticalHarness):
                         data=bytearray(original)
                         at=lba*BLOCK+offset+(width if broken=='big' else 0)
                         data[at:at+width]=b'\0'*width
-                        p.write_bytes(data); self.check_image(a,broken=='little')
+                        # Volume set fields (120, 124) are informative and never refuse.
+                        p.write_bytes(data); self.check_image(a,broken=='little' and offset not in (120,124))
             # Exercise root AND ordinary records in both hierarchies, including
             # bounds checks and the empty file's valid zero length.
             for offset,width in ((2,4),(10,4),(28,2)):
@@ -352,7 +406,7 @@ class Optical(OpticalHarness):
                     for record in records:
                         at=record+offset+(width if broken=='big' else 0)
                         data[at:at+width]=(0 if width==2 else (1<<(width*8))-1).to_bytes(width,'little')
-                    p.write_bytes(data); self.check_image(a,broken=='little')
+                    p.write_bytes(data); self.check_image(a,broken=='little' and offset!=28)
         # Both values plausible: Linux's little-endian preference is stable.
         data=bytearray(original); data[16*BLOCK+84]^=1; data[17*BLOCK+84]^=1
         p.write_bytes(data); self.check_image(a)
@@ -423,7 +477,7 @@ class Optical(OpticalHarness):
                   ([headers[1],headers[2],headers[255],headers[255],bytes(BLOCK)],False),
                   ([headers[2],headers[255]],True),
                   ([headers[255],headers[1],headers[2]],True),
-                  ([headers[1],headers[2],boot],True)]
+                  ([headers[1],headers[2],boot],False)]
         for index,(records,refused) in enumerate(variants):
             with self.subTest(index=index):
                 data=bytearray(original); session=len(data)//BLOCK
@@ -455,6 +509,8 @@ class Optical(OpticalHarness):
         both(target+10,2048); data[target+25]|=128
         both(target+length+2,extent+1); both(target+length+10,4099-2048)
         p.write_bytes(data); self.check_image(a)
+        data[target+25]|=0x20; data[target+length+25]|=0x40
+        p.write_bytes(data); self.check_image(a)  # reserved bits can differ per section
         both(target+length+2,len(data)//2048+20); p.write_bytes(data); self.check_image(a,True)
 
     def test_runner_slots_actions_and_manifest_refusal(self):

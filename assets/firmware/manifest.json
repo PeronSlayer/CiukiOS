@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "source": "r128/r128_cce.bin",
+      "path": "/System/firmware/r128_cce.bin",
+      "size": 2048,
+      "sha256": "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63"
+    },
+    {
+      "source": "r128/WHENCE",
+      "path": "/System/firmware/r128-WHENCE.txt",
+      "size": 183,
+      "sha256": "ef33c0365b4c95cd22d6700bad9ef42566bac2098ea7cdc51bdd3ccb0569ab3b"
+    },
+    {
+      "source": "r128/LICENSE",
+      "path": "/System/firmware/r128-LICENSE.txt",
+      "size": 1458,
+      "sha256": "0709e9e2ea6342de69163cc8a4ca1cd72fd62d74f0accaf2e662e87c054998a5"
+    }
+  ],
+  "provenance": {
+    "r128": {
+      "firmware_url": "https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/r128/r128_cce.bin",
+      "firmware_sha256": "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63",
+      "whence_url": "https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/WHENCE",
+      "whence_source_sha256": "ee6fcbd18f7b69d331ade28de5a7b0b9ba68220e86f26d445679a3f939906353",
+      "whence_lines": [
+        1880,
+        1889
+      ],
+      "firmware_equivalent_source": "https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/r128_cce.c",
+      "firmware_equivalent_source_sha256": "08dc55b9ebb94dee9fa3ac9100ae51e091395c267a5f804c0b9dbb7ca77cfa16",
+      "firmware_equivalent_source_lines": [
+        39,
+        90
+      ],
+      "license": "MIT",
+      "upstream_revision": "not supplied; exact bytes pinned by SHA-256"
+    }
+  }
+}

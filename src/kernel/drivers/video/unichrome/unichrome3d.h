@@ -18,6 +18,28 @@
 #define UC3D_ZWRITE 0x1000u
 #define UC3D_ALPHAWRITE 0x400u
 #define UC3D_TEXTURE 0xe0u /* texture mapping, cache and perspective */
+/* Implemented subset: no stencil or D24/S8 (the later shared flags). */
+#define UC3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
+/* Background qualification budgets (contract B.1, f7-13 model). */
+#define UC3D_PROBE_TOTAL_US 5000000u
+#define UC3D_PROBE_PHASE_US 1500000u
+#define UC3D_PROBE_MARKER_US 1000000u
+/* Cached-evidence Q1 recheck in a later mode generation (f7-15 model). */
+#define UC3D_REVALIDATE_US 250000u
+#define UC3D_MODE_READY_US 2000000u
+/* Q2 lease/desktop target sizes evaluated once per layout, current first. */
+#define UC3D_TARGETS 4u
+/* Runtime budgets derived from Q2's measured fill and transfer rates:
+ * one admitted job spends at most UC3D_JOB_US of engine time on draws at
+ * the slowest measured Q2 rate; deadlines add a x4 margin and the clears
+ * and copy, within [UC_WAIT_US, UC3D_WAIT_MAX_US]. A chip too slow for
+ * UC3D_WORK_MIN pixels inside that cap refuses Q4 cleanly. */
+#define UC3D_JOB_US 16000u
+#define UC3D_MARGIN 4u
+#define UC3D_WORK_MIN 4096u
+#define UC3D_WAIT_MAX_US 250000u
+#define UC3D_TRANSFER_SLACK_US 20000u
+#define UC3D_TRANSFER_MAX_US 2000000u
 enum uc3d_chip { UC3D_UNKNOWN, UC3D_CLE266, UC3D_KM400, UC3D_K8M800, UC3D_PM800 };
 struct uc3d_surface {
     uint32_t first, bytes, width, height, pitch;
@@ -80,10 +102,26 @@ struct uc3d_device {
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     void (*probe_record)(void *, unsigned, unsigned, unsigned, unsigned, uint64_t, int);
+    /* Optional, between bounded windows of an entered transfer (memory.ctx):
+     * releases only the presenter mutex; the drawing claim is kept. */
+    void (*job_yield)(void *);
+    /* Optional background pacing, called only outside engine ownership.
+     * Nonzero ends qualification (budget); it yields the CPU otherwise. */
+    int (*probe_checkpoint)(void *);
+    /* Optional owner heap for the first/last hardware context (f7-15). */
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     uint32_t commands[UC3D_COMMAND_WORDS], baseline[160];
     unsigned baseline_words;
     struct uc3d_bindings baseline_bindings;
     uint64_t packets, triangles, copies, fragments, started;
+    /* Engine wait bound: UC_WAIT_US until Q4 derives it from Q2. */
+    uint32_t wait_us, job_work;
+    /* Q2 measurements: slowest engine ns/pixel, CPU ns per VRAM access. */
+    uint32_t fill_ns, transfer_ns;
+    uint64_t engine_us, engine_pixels, transfer_until;
+    /* Runtime evidence: on-demand downloads, uploads, skipped uploads. */
+    uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;
     uint32_t failed_phase, expected, actual, guard_offset, precision_phase, samples;
     uint32_t channel_error, depth_error;
     uint32_t filter_levels[2];
@@ -92,8 +130,24 @@ const struct render3d_backend *uc3d_backend(void);
 int uc3d_dispatch(struct uc3d_device *, const uint32_t *, unsigned, const struct uc3d_bindings *);
 /* Offscreen self-check, never the scanout activation test. */
 int uc3d_selfcheck(struct uc3d_device *);
+/* Inside enter/leave: copy every step'th row (and the last row) of one
+ * resident colour/depth attachment to its shadow, complete guards checked. */
+int uc3d_download_rows(struct uc3d_device *, struct render3d_resource *, unsigned step);
+/* Service work of one request: sum ceil(span X) * ceil(span Y), exactly
+ * render3d.c validate() and the opengl32 admission measure. */
+uint64_t uc3d_request_work(const struct render3d_request *);
+/* Q4 budgets from fill_ns/transfer_ns for mode_width x mode_height. */
+int uc3d_budgets(struct uc3d_device *);
+/* Separate gates for the owner's background orchestration. Q1 minimum and
+ * Q3 precision run at 64x64; Q2 measures the given full target size. */
+int uc3d_probe_minimum(struct uc3d_device *, const struct render3d_host *);
+int uc3d_probe_precision(struct uc3d_device *, const struct render3d_host *);
+int uc3d_probe_fullsize(struct uc3d_device *, const struct render3d_host *, unsigned, unsigned);
+/* All gates for the current mode, then Q4 budgets (single-mode callers). */
 int uc3d_probe(struct uc3d_device *, const struct render3d_host *);
 void uc3d_boot_diagnostic(struct uc_engine *, const struct fb_device *, struct vfs *, uint32_t);
+void uc3d_desktop_presented(uint32_t);
 int uc3d_owner_stop(struct uc_engine *);
+int uc3d_owner_prepare(uint32_t);
 int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 #endif

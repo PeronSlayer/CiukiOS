@@ -62,6 +62,15 @@ static int values(struct fs_ro_volume *v, uint64_t lba, const char *source,
                 category == 0 ? "invalid" : category == 1 ? "endian_mismatch" : "directory_rounding");
     return e;
 }
+/* Volume set fields only catalogue a disc; Linux isofs_read_inode accepts
+ * any value and period mastering tools wrote 0. Diagnose, never refuse. */
+static void informative(struct fs_ro_volume *v, uint64_t lba, const char *source,
+                        enum iso_field field, const uint8_t *p, uint64_t available)
+{
+    uint32_t le = fs_rd16(p), be = be16(p + 2);
+    if (le != 1) values(v, lba, source, field, 0, 0, le, be, 1, 1, 1, available);
+    else if (le != be) values(v, lba, source, field, 0, 1, le, be, 1, 1, 1, available);
+}
 /* Match Linux isofs: a valid BE half never rescues an impossible LE value. */
 static int number(struct fs_ro_volume *v, uint64_t lba, const char *source,
                   enum iso_field field, const uint8_t *p, unsigned width, uint32_t *out,
@@ -83,6 +92,27 @@ static int section_failure(struct fs_ro_volume *v, uint64_t id, const struct iso
                 n, ISO_SECTIONS, r->bytes, ISO_BLOCK, r->flags, first->flags, r->unit, first->unit,
                 r->gap, first->gap, r->name_length, first->name_length);
     return -FS_EIO;
+}
+/* fx-hlis5: RUN > 1 is the number of blocks of the same extent from LBA on
+ * that the caller will read next. A cache miss then reads them with one
+ * READ(10), bounded by the media and BLKDEV_READ_BYTES (cache_read_ahead,
+ * cache_read_limit), instead of one packet command per 2048-byte block.
+ * Windows 98's CDFS reads ahead of the application into its supplemental
+ * cache (Windows 98 Resource Kit, chapter 10 "VCACHE and CDFS Supplemental
+ * Cache"; chapter 26, the CD-ROM access pattern). On QEMU (image c02b6731)
+ * the Half-Life menu's 1.3 MB took about 45 s. */
+static int block_run(struct fs_ro_volume *v, uint64_t lba, uint32_t run, uint8_t *buf)
+{
+    struct iso_state *s = v->state;
+    uint64_t end = s->blocks ? s->blocks : v->start + v->sectors;
+    if (end > v->start + v->sectors) end = v->start + v->sectors;
+    if (lba < end && run > end - lba) run = (uint32_t)(end - lba);
+    if (run > BLKDEV_READ_BYTES / ISO_BLOCK) run = BLKDEV_READ_BYTES / ISO_BLOCK;
+    int e = lba >= end ? -FS_EIO : run > 1 ? cache_read_ahead(v->cache, v->dev, lba, run, buf) :
+            cache_read(v->cache, v->dev, lba, buf);
+    if (e) return values(v, lba, "set", ISO_READ, e, 0, lba, 0, 0,
+                         s->blocks ? s->blocks - 1 : v->start + v->sectors - 1, 1, v->start + v->sectors);
+    return 0;
 }
 static int block(struct fs_ro_volume *v, uint64_t lba, uint8_t *buf)
 {
@@ -109,15 +139,19 @@ static __attribute__((noinline)) int record_named(struct fs_ro_volume *v, uint64
     r->length = (uint8_t)length; r->extended = p[1]; r->flags = p[25];
     r->unit = p[26]; r->gap = p[27]; r->name_length = p[32];
     memcpy(r->identifier, p + 33, r->name_length);
-    if ((r->flags & 0x60) || (!r->unit && r->gap) || ((r->flags & 2) && (r->unit || r->gap || (r->flags & 0x80)))) {
+    /* Reserved metadata bits do not alter the directory/extent layout.
+     * Linux isofs ignores them; keep unsupported interleave combinations
+     * separate because they change where file bytes are read. */
+    if ((!r->unit && r->gap) || ((r->flags & 2) && (r->unit || r->gap || (r->flags & 0x80)))) {
         if (log_once(v, ISO_FLAGS, 0))
             iso_log("[optical] iso session=%llu lba=%llu descriptor=%s field=flags_interleave result=%d flags=%u reserved_mask=96 directory_mask=2 multi_extent_mask=128 unit=%u gap=%u",
                     (unsigned long long)v->start, (unsigned long long)lba, source, -FS_EIO, r->flags, r->unit, r->gap);
         return -FS_EIO;
     }
+    if (r->flags & 0x60)
+        values(v,lba,source,ISO_FLAGS,0,0,r->flags,0,0,0x9f,1,r->length);
     struct iso_state *s = v->state;
-    uint32_t sequence;
-    e = number(v, lba, source, ISO_SEQUENCE, p + 28, 2, &sequence, 1, 1, s->blocks); if (e) return e;
+    informative(v, lba, source, ISO_SEQUENCE, p + 28, s->blocks);
     if (r->extended > s->blocks)
         return values(v, lba, source, ISO_EXTENT, -FS_EIO, 0, fs_rd32(p + 2), be32(p + 6),
                       0, s->blocks, 1, r->extended);
@@ -178,7 +212,7 @@ static int following(struct fs_ro_volume *v, uint64_t *id, struct iso_record *r)
 static bool same_section(const struct iso_record *a, const struct iso_record *b)
 {
     return a->name_length == b->name_length && !memcmp(a->identifier, b->identifier, a->name_length) &&
-        (a->flags & ~0x80u) == (b->flags & ~0x80u) && a->unit == b->unit && a->gap == b->gap;
+        (a->flags & ~0xe0u) == (b->flags & ~0xe0u) && a->unit == b->unit && a->gap == b->gap;
 }
 static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
 {
@@ -241,9 +275,9 @@ static int lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct
     while (!(e = readdir(v, dir, &c, out))) if (path_equal(name, out->name)) return 0;
     return e;
 }
-static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, unsigned off, void *out, size_t n)
+static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run, unsigned off, void *out, size_t n)
 {
-    uint8_t data[ISO_BLOCK]; int e=block(v,lba,data); if (!e) memcpy(out,data+off,n); return e;
+    uint8_t data[ISO_BLOCK]; int e=block_run(v,lba,run,data); if (!e) memcpy(out,data+off,n); return e;
 }
 static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done)
 {
@@ -269,7 +303,10 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
         size_t n = ISO_BLOCK - off;
         if (n > bytes) n = bytes;
         if (n > r.bytes - position) n = (size_t)(r.bytes - position);
-        e=copy_data(v,lba,off,(uint8_t *)buf+*done,n); if (e) return e;
+        /* Contiguous blocks left in this section; interleaved ones one by one. */
+        uint64_t left = ((uint64_t)off + (r.bytes - position) + ISO_BLOCK - 1) / ISO_BLOCK;
+        uint32_t run = r.unit ? 1 : left > UINT32_MAX ? UINT32_MAX : (uint32_t)left;
+        e=copy_data(v,lba,run,off,(uint8_t *)buf+*done,n); if (e) return e;
         *done += n; position += n; bytes -= n;
         fs_service();
     }
@@ -301,9 +338,9 @@ static int descriptor(struct fs_ro_volume *v, uint64_t lba, const uint8_t *b, ui
     if (e) return e;
     uint32_t value;
     e = number(v, lba, name, ISO_BLOCK_SIZE, b + 128, 2, &value, ISO_BLOCK, ISO_BLOCK, v->sectors); if (e) return e;
-    e = number(v, lba, name, ISO_SET_SIZE, b + 120, 2, &value, 1, 1, v->sectors); if (e) return e;
-    e = number(v, lba, name, ISO_SEQUENCE, b + 124, 2, &value, 1, 1, v->sectors); if (e) return e;
-    if (b[881] != 1) return values(v, lba, name, ISO_STRUCTURE_VERSION, -FS_EIO, 0, b[881], 0, 1, 1, 1, v->sectors);
+    informative(v, lba, name, ISO_SET_SIZE, b + 120, v->sectors);
+    informative(v, lba, name, ISO_SEQUENCE, b + 124, v->sectors);
+    if (b[881] != 1) values(v, lba, name, ISO_STRUCTURE_VERSION, 0, 0, b[881], 0, 1, 1, 1, v->sectors);
     /* We traverse directory records, never path tables. Like isofs, don't
      * refuse readable files because an unused table copy is broken. */
     struct iso_state *s = v->state;
@@ -345,11 +382,11 @@ static int mount_iso(struct fs_ro_volume *v)
         iso_log("[optical] iso session=%llu lba=%llu descriptor=%s type=%u field=header result=0",
                 (unsigned long long)v->start, (unsigned long long)lba, name, b[0]);
         if (b[0] == 255) {
-            if (b[6] != 1) return values(v, lba, name, ISO_DESCRIPTOR_VERSION, -FS_EIO, 0, b[6], b[0], 1, 1, 1, v->sectors);
+            if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);
             terminated = true; break;
         }
         if (b[0] == 1 && !primary) {
-            if (b[6] != 1) return values(v, lba, name, ISO_DESCRIPTOR_VERSION, -FS_EIO, 0, b[6], b[0], 1, 1, 1, v->sectors);
+            if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);
             e = descriptor(v, lba, b, 0, &primary); if (e) return e;
             blocks = s->blocks;
             memcpy(v->volume_label,b+40,32); v->volume_label[32]=0;
@@ -365,14 +402,14 @@ static int mount_iso(struct fs_ro_volume *v)
         } else if (b[0] == 2 && b[6] == 1 && b[88] == '%' && b[89] == '/') {
             uint8_t level = b[90] == '@' ? 1 : b[90] == 'C' ? 2 : b[90] == 'E' ? 3 : 0;
             if (!level) continue; /* an unimplemented character set */
-            if (b[7]) { v->diagnostic = "malformed_joliet"; return values(v, lba, name, ISO_VOLUME_FLAGS, -FS_EIO, 0, b[7], 0, 0, 0, 1, v->sectors); }
+            if (b[7]) values(v, lba, name, ISO_VOLUME_FLAGS, 0, 0, b[7], 0, 0, 0, 1, v->sectors);
             uint64_t root; e = descriptor(v, lba, b, level, &root);
             if (e) { v->diagnostic = "malformed_joliet"; return e; }
             if (level > preferred) { preferred = level; supplementary = root; supplementary_blocks = s->blocks; }
         } /* Boot, partition, repeated PVD and unknown descriptors are ignored. */
     }
     if (!primary) return values(v, v->start + 16, "set", ISO_PRIMARY, -FS_EIO, 0, primary, supplementary, 1, ISO_DESCRIPTORS, 1, v->sectors);
-    if (!terminated) return values(v, v->start + 16, "set", ISO_TERMINATOR, -FS_EIO, 0, terminated, primary / ISO_BLOCK, 1, ISO_DESCRIPTORS, 1, v->sectors);
+    if (!terminated) values(v, v->start + 16, "set", ISO_TERMINATOR, 0, 0, terminated, primary / ISO_BLOCK, 1, ISO_DESCRIPTORS, 1, v->sectors);
     s->blocks = supplementary ? supplementary_blocks : blocks;
     s->joliet = preferred; s->root = supplementary ? supplementary : primary;
     v->diagnostic = preferred ? "joliet" : "iso9660";

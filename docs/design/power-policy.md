@@ -8,6 +8,13 @@
   mechanism (`screen-saver.md` in its branch); this document owns the timers
   that decide *when* the monitor, the disks and the system power down.
 
+> **Superseded in part by user security** (sec-user-06 reconciliation, 2026-10-28). Password on resume is armed before Stand by
+> through LOGON (U4-3); machine-wide power settings are written through the SYSTEM service (U4-6,
+> sec-k08); Shut Down and Restart stay available at the logon screen (K-Q8)
+> ([lock, saver and resume](user-security-contract.md#43-lock-saver-and-resume), [Log Off and shutdown](user-security-contract.md#44-log-off-switch-user-and-shutdown)).
+> Runtime: acc-accounts item 18, su-14-shutdown; su-10-resume stays not run without a qualified
+> virtual standby provider; self-test `security.lock_latency`.
+
 ## Sources
 
 - Windows 98 Resource Kit, chapter 30, "Overview of Power Management"
@@ -333,7 +340,7 @@ At G11 allocation the highest call-73 action on `main` was STATUS (4). G11 adds:
 | Action | Value | Arguments | Result |
 | --- | --- | --- | --- |
 | `CIUKI_POWER_STANDBY` | 5 | none | 0 on resume; ENOTSUP while not qualified; desktop only |
-| `CIUKI_POWER_POLICY` | 6 | C = `struct ciuki_power_policy`, D = its size | 0, EINVAL, EFAULT, ENODEV (no ATA disk); desktop only |
+| `CIUKI_POWER_POLICY` | 6 | C = `struct ciuki_power_policy`, D = its size | 0, EPERM, EINVAL, EFAULT, ENODEV (no ATA disk); administrator or live session desktop, including Standard/Guest (sec-k08b K8-7); machine button/lid settings keep call-99 SETTING POWER administrator checks |
 | `CIUKI_POWER_EVENTS` | 7 | C = `struct ciuki_power_events`, D = its size | 0; any native client, cached, no firmware call |
 | `CIUKI_POWER_CANCEL_STANDBY` (G11B) | 8 | none | 0 if no pending BIOS request; rejects it otherwise; desktop only; EBUSY during sleep/shutdown |
 | `CIUKI_POWER_FORCE_REBOOT` (T23 c42f556e) | 9 | none | the forced end of a shutdown that cannot finish, after the user's Force: a 3 s best-effort flush, UNCERTAIN, reset; allowed beside a blocked REBOOT/OFF; desktop only; does not return |
