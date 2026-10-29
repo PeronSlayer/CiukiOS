@@ -429,18 +429,22 @@ static uint32_t decode(const unsigned char **p, size_t *left)
 static void fallback_config(struct ciuki_font_face *f)
 {
     if (f->fallback_tried) return;
+    /* The SystemLink list is read once per face; the target's 4 KiB frame
+     * limit keeps it off the stack. Without memory, retry on the next miss. */
+    enum { LIST_BYTES = 4096 };
+    char *list = malloc(LIST_BYTES); size_t bytes = LIST_BYTES - 2;
+    if (!list) return;
     f->fallback_tried = 1;
-    char list[4096]; size_t bytes = sizeof(list) - 2;
     int configured = 0;
     if (reg_open_root && reg_get_binary && reg_close_root) {
         struct reg_root *root = reg_open_root("System");
         if (root) {
-            configured = !reg_get_binary(root, "System\\Fonts\\SystemLink", f->metrics.family, list, &bytes) && bytes <= sizeof(list) - 2;
+            configured = !reg_get_binary(root, "System\\Fonts\\SystemLink", f->metrics.family, list, &bytes) && bytes <= LIST_BYTES - 2;
             reg_close_root(root);
         }
     }
     if (!configured) {
-        if (!strcmp(f->metrics.family, "DejaVu Sans")) return;
+        if (!strcmp(f->metrics.family, "DejaVu Sans")) { free(list); return; }
         memcpy(list, "DejaVuSans.ttf", 15); bytes = 15;
     }
     list[bytes] = list[bytes + 1] = 0;
@@ -460,8 +464,10 @@ static void fallback_config(struct ciuki_font_face *f)
         }
         at = end + 1;
     }
+    free(list);
 }
-static struct ciuki_font_face *fallback(struct ciuki_font_face *f, uint32_t cp, unsigned *glyph)
+/* Cold path with a 512-byte path buffer: kept out of run()'s 4 KiB target frame. */
+__attribute__((noinline)) static struct ciuki_font_face *fallback(struct ciuki_font_face *f, uint32_t cp, unsigned *glyph)
 {
     fallback_config(f);
     int saved = errno;
