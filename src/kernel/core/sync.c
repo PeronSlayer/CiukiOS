@@ -32,6 +32,18 @@ static bool propagating;
 /* f1-98: tasks with a reservation dependency (task.depends_on), unordered. */
 static struct task *dependents;
 
+/* A cyclic waiter can wake/recheck without changing the dependency graph.
+ * Keep its first warning and grammar, with at most one warning per second
+ * across both kwait paths. The cycle is still refused on every attempt. */
+static uint64_t cycle_record_tick;
+static bool cycle_recorded;
+static void donation_cycle_record(const struct task *waiter, const struct task *owner)
+{
+    if (cycle_recorded && g_ticks-cycle_record_tick<1000) return;
+    cycle_recorded=true; cycle_record_tick=g_ticks;
+    klog("[sched] donation_cycle waiter=%u owner=%u",waiter->id,owner->id);
+}
+
 /* Every live outgoing dependency is a wait on an owned lock/request queue,
  * or (f1-98) a polling waiter's reservation dependency. Device waits have
  * owner==NULL. Suppress the edge that would close a cycle. */
@@ -166,7 +178,7 @@ void kwait_set_owner(struct kwait *q, struct task *owner)
     q->owner = owner;
     for (struct kwaiter *w = q->head; w; w = w->next) {
         bool cycle = owner && w->task->state == T_BLOCKED && donation_cycle(w->task, owner);
-        if (cycle) klog("[sched] donation_cycle waiter=%u owner=%u", w->task->id, owner->id);
+        if (cycle) donation_cycle_record(w->task,owner);
         w->donating = owner && w->task->state == T_BLOCKED && !cycle;
         w->task->waiting_on = w->donating ? q : 0;
     }
@@ -461,7 +473,7 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
     while (!(ready = cond(arg)) && (d == UINT64_MAX || !deadline_passed(d))) {
         if (q->owner) {
             w.donating = !donation_cycle(w.task, q->owner);
-            if (!w.donating) klog("[sched] donation_cycle waiter=%u owner=%u", w.task->id, q->owner->id);
+            if (!w.donating) donation_cycle_record(w.task,q->owner);
             w.task->waiting_on = w.donating ? q : 0;
             donation_update(q->owner);
         }

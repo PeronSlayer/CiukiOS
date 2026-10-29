@@ -39,7 +39,7 @@ static struct producer_event producer_events[8];
 static unsigned producer_used, producer_lost;
 static struct sched_share_stats share_base;
 static bool forced, threshold, resched_pending;
-static uint64_t automatic_window; /* normal-boot diagnostic dumps: at most one/minute */
+static uint64_t automatic_window; /* last dump; ordinary boots admit at most one/minute */
 static bool diagnostic_active;
 bool cpu_diagnostic_active(void) { return diagnostic_active; }
 static struct sched_stats sched_base;
@@ -421,6 +421,12 @@ void cpu_stall_record(const char *s, size_t n)
     for (size_t i = 0; i + sizeof(prefix) - 1 <= n; i++)
         if (!memcmp(s + i, prefix, sizeof(prefix) - 1)) {
             uint32_t f = irq_save();
+            /* A repeating desktop watchdog is a request for a diagnostic,
+             * not a licence to dump every task every 500 ms. Do not wake
+             * cpustat again while a request is pending or its budget closed. */
+            bool logged=!!(g_boot.flags & (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE | CBI_F_TEST_REQUEST));
+            if (forced || (!logged && automatic_window &&
+                stamp()-automatic_window<60000*per_ms())) { irq_restore(f); break; }
             forced = true;
             if (stat_task && stat_task->state == T_BLOCKED) {
                 stat_task->wake_tick = 0;
@@ -447,9 +453,9 @@ static void cpu_emit(void)
     struct irqoff_long long_section=irqoff_window;
     irqoff_window.cycles=0;
     bool logged=!!(g_boot.flags & (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE | CBI_F_TEST_REQUEST));
-    bool automatic=threshold && (!automatic_window || now-automatic_window>=60000*per_ms());
-    bool emit = forced || automatic || logged;
-    if (automatic && !logged) automatic_window=now;
+    bool automatic=(threshold || forced) && (!automatic_window || now-automatic_window>=60000*per_ms());
+    bool emit = automatic || logged;
+    if (emit) automatic_window=now;
     if (g_current) {
         charge(g_current, now);
     }
@@ -557,9 +563,9 @@ static void cpu_emit(void)
     }
     if (smi_window_emit) smi_window_emit(total, emit);
     if (thinkpad_ec_window_emit) thinkpad_ec_window_emit();
-    /* f2-96: firmware time left out of the scheduler budgets this window
-     * (every window that had some, like the EC traffic record). */
-    if (firmware_n)
+    /* f2-96: firmware time left out of the scheduler budgets this window.
+     * Publish with the other admitted scheduler statistics. */
+    if (emit && firmware_n)
         klog_periodic("[sched] firmware_credit count=%u us=%llu max_us=%llu", firmware_n,
             (unsigned long long)firmware_us, (unsigned long long)firmware_max_us);
     /* fx-5 follow-up: continued lock-order reports (sync.h), in every window

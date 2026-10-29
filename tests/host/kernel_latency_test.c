@@ -71,7 +71,7 @@ static const struct task *present_task;                 /* fx-doswin3 round 3 */
 const struct task *dosvm_task_present(void) { return present_task; }
 uint32_t dosvm_task_quantum(const struct task *t,uint32_t quantum)
 { return t==audio_focus && quantum>2 ? 2 : quantum; }
-static char records[4096];
+static char records[16384];
 static unsigned record_bytes;
 void klog_periodic(const char *fmt,...)
 {
@@ -297,10 +297,14 @@ static void accounting_test(void)
     CHECK(strstr(records,"[kernel] irqoff_section=serial_tx_byte site=c011e445 irqoff_max_us=2120 violations=1 work_us=0 firmware_us=0 unclassified=0 owner=none\n"));
     CHECK(strstr(records,"[kernel] long_paths") && strstr(records,"timer_gaps=0/0"));
     record_bytes=0;records[0]=0;g_boot.flags=0;cycles+=2000000;cpu_emit();CHECK(!record_bytes);
-    /* A desktop stall wakes the reporter immediately, even in a quiet boot. */
+    /* A quiet boot shares the previous dump's budget. The first stall once
+     * it reopens wakes the reporter immediately; repeated stalls do not. */
     reporter=(struct task){.prio=P_DEVICE,.state=T_BLOCKED,.wake_tick=9999};stat_task=&reporter;
+    cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(!forced && reporter.state==T_BLOCKED);
+    cycles+=60000*per_ms();cpu_emit(); /* reset the collection window */
     cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(forced && reporter.state==T_READY && !reporter.wake_tick);
     cycles+=1000;cpu_emit();CHECK(strstr(records,"[cpu] window_ms=1"));
+    g_boot.flags=CBI_F_VERBOSE; /* detailed attribution in an explicit logged boot */
     g_need_resched=true;start=cpu_irq_enter(&guest);cpu_irq_leave(start);
     cycles+=21000;cpu_switch(&normal,&normal);
     CHECK(resched_max==21000 && threshold);

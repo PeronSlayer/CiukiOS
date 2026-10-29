@@ -129,7 +129,7 @@ A cleared A bit alone never permits page reuse.
 Pressure episodes retain scanned/reclaimed and dirty/in-flight/pinned counts,
 faults/stalls, and per-owner resident deltas. One protected summary per
 second covers ongoing pressure and coalesces rapid completed episodes; exact
-owner deltas and physical resident/hot/cold counters accompany the 30-second ledger. Reporting runs
+owner deltas and physical resident/hot/cold counters accompany the 60-second ledger. Reporting runs
 in cpustat context, never in the allocator or IRQ. Host traces and slice
 CPU measurements are in `build/codex/f0-48-report.md`; no physical or QEMU
 qualification is claimed here.
@@ -333,7 +333,7 @@ NORMAL low is `max(1024, usable_NORMAL/32)` pages, with integer division;
 high is twice low. Pressure enters strictly below low and clears strictly
 above high. DMA free headroom remains independent. The reporting task emits
 at most one protected crossing summary per second, retaining crossing and
-coalescing counts, plus a protected snapshot every 30 seconds. Snapshot IDs
+coalescing counts, plus a protected snapshot every 60 seconds. Snapshot IDs
 associate all lines of a snapshot even if another producer interleaves.
 Lifecycle profiles cover boot end, five seconds after the first desktop
 frame, audio start, the Files copy-start record, maximum-size VM creation and
@@ -341,6 +341,10 @@ VM teardown. Audio/refill and log hooks copy the counters and capture tick into 
 fixed pending snapshots; the reporter prints them in ordinary task context.
 A short copy therefore retains its copy-start snapshot even if it ends
 before printing. Repeated events preserve the first unprinted snapshot.
+After publication, each of the three pending-profile families admits at most
+one snapshot per 60 seconds (`fx-acc-serialcap`); repeated audio starts cannot
+turn short sounds into repeated full memory dumps. Explicit boot/probe/VM
+observation points retain their state-change records.
 These are observation points, not a claim of physical qualification.
 
 Pin tokens copy the object generation, PFN extent, address mask, byte
@@ -938,4 +942,3 @@ moves to loader BSS after `sector`, so `loader_end` is `0x27841` (was
 `0x26841`); the fixed file stays 48 sectors with 2,967 free bytes. The
 menu stage's progress deadline is 5 minutes. Details:
 [startup-recovery](startup-recovery.md).
-
