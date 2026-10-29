@@ -458,6 +458,11 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
     if (!program_stat(full,&existing)) return S_ISREG(existing.st_mode) ? 0 : -EINVAL;
     if (errno!=ENOENT) return -errno;
     snprintf(temporary,sizeof(temporary),"%s.cp-new",full);
+    /* The staging name belongs to this restore only: a file left by an interrupted earlier
+     * attempt (created or written but not yet renamed) is discarded so the retry proceeds. */
+    struct stat stale;
+    if (!program_stat(temporary,&stale)) { if (!S_ISREG(stale.st_mode)) return -EINVAL; if (unlink(temporary)) return -errno; }
+    else if (errno!=ENOENT) return -errno;
     int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0666);
     if (fd<0) return -errno;
     struct desk_launch_record *r=calloc(1,sizeof(*r)); uint8_t *bytes=malloc(DESK_LINK_BYTES);
