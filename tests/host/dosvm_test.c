@@ -627,7 +627,7 @@ void fs_service(void) { }
  * older window case keeps its transient overlay), absent on a read-only
  * system volume, or a fresh production journal on the fake .COW file, with
  * desktop_spread rows replayed one per index page (a long-used C:). */
-enum { DESKTOP_IN_USE, DESKTOP_READ_ONLY, DESKTOP_FRESH };
+enum { DESKTOP_IN_USE, DESKTOP_READ_ONLY, DESKTOP_FRESH, DESKTOP_RO_JOURNAL, DESKTOP_REFUSED, DESKTOP_BUSY };
 static unsigned desktop_store=DESKTOP_IN_USE, desktop_opens, desktop_spread;
 static char desktop_path[DOS_SAVE_PATH];
 static int desktop_read(void *arg,uint32_t at,void *out,unsigned n)
@@ -651,7 +651,9 @@ int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct 
     if (id->game==DOS_SAVE_DESKTOP) {
         CHECK(id->kernel==2 && (!strncmp(root,"C:\\Windows\\Profiles\\",20) || !strcmp(root,DOS_SAVE_ROOT)));
         desktop_opens++; snprintf(desktop_path,sizeof(desktop_path),"%s",path);
-        if (desktop_store==DESKTOP_IN_USE) return -FS_EACCES;  /* vfs_open share conflict */
+        if (desktop_store==DESKTOP_IN_USE) return -VFS_ESHARE; /* explicit VFS sharing conflict */
+        if (desktop_store==DESKTOP_RO_JOURNAL || desktop_store==DESKTOP_REFUSED) return -FS_EACCES;
+        if (desktop_store==DESKTOP_BUSY) return -FS_EBUSY;
         if (desktop_store==DESKTOP_READ_ONLY) return -FS_EROFS;
         f->fd=vfs_open(f->table,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
         if (f->fd<0) return f->fd;

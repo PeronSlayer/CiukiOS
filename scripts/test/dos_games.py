@@ -403,7 +403,10 @@ class MergedDisk:
                 sector = bytes(512)
                 if lba * 512 < self.size:
                     self.stream.seek(self.offset + lba * 512)
-                    sector = self.stream.read(min(512, self.size - lba * 512)).ljust(512, b'\0')
+                    needed = min(512, self.size - lba * 512)
+                    sector = self.stream.read(needed)
+                    require(len(sector) == needed, 'short nested DOS base read')
+                    sector += bytes(512 - needed)
             take = sector[skip:skip + end - self.pos]
             out += take; self.pos += len(take)
         return bytes(out)
@@ -413,7 +416,7 @@ def desktop_c(stream, base_sha=None, profile=None):
     """The C: a desktop DOS Box left in the outer system volume (a FAT stream:
     the run overlay's read-only partition slice): (MergedDisk, partition byte
     offset, facts) for win32_inventory.FatVolume, or None when no profile holds
-    a journal for this base. base_sha defaults to C:\\SYSTEM\\DOS\\UNIFIED.SHA;
+    a journal for this base. base_sha asserts the verified base digest;
     profile ('U000003E8') selects one user when several have one."""
     from win32_inventory import FatVolume
     fat = FatVolume(stream)
@@ -421,12 +424,26 @@ def desktop_c(stream, base_sha=None, profile=None):
     image = entries.get('C:\\SYSTEM\\DOS\\UNIFIED.IMG')
     require(image is not None and not image['directory'], 'nested DOS base path')
     chain = fat.chain(image['first'])
-    require(chain == list(range(chain[0], chain[0] + len(chain))) and image['size'] <= len(chain) * fat.cluster_bytes,
+    require(chain and chain == list(range(chain[0], chain[0] + len(chain)))
+            and 0 < image['size'] <= min(len(chain) * fat.cluster_bytes, JOURNAL_SECTORS * 512),
             'nested DOS base must be contiguous')
-    if base_sha is None:
-        sidecar = entries.get('C:\\SYSTEM\\DOS\\UNIFIED.SHA')
-        require(sidecar is not None, 'UNIFIED.SHA')
-        base_sha = fat.content(sidecar)[:64].decode('ascii')
+    sidecar = entries.get('C:\\SYSTEM\\DOS\\UNIFIED.SHA')
+    require(sidecar is not None and not sidecar['directory'] and sidecar['size'] == 65, 'UNIFIED.SHA format')
+    sidecar_bytes = fat.content(sidecar)
+    require(re.fullmatch(rb'[0-9a-f]{64}\n', sidecar_bytes) is not None, 'UNIFIED.SHA format')
+    digest = hashlib.sha256()
+    stream.seek(fat.cluster_offset(image['first']))
+    remaining = image['size']
+    while remaining:
+        needed = min(65536, remaining)
+        data = stream.read(needed)
+        require(len(data) == needed, 'short nested DOS base read')
+        digest.update(data)
+        remaining -= needed
+    actual_sha = digest.hexdigest()
+    require(actual_sha == sidecar_bytes[:64].decode('ascii'), 'UNIFIED.SHA does not match base bytes')
+    require(base_sha is None or base_sha == actual_sha, 'explicit base_sha does not match base bytes')
+    base_sha = actual_sha
     name = journal_name(base_sha).upper()
     found = sorted(path for path in entries if path.startswith('C:\\WINDOWS\\PROFILES\\')
                    and path.endswith('\\SETTINGS\\DOS\\' + name) and path.count('\\') == 6

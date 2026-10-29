@@ -14,7 +14,8 @@
 struct dos_save_file { struct vfs_table *table; int fd; bool writable, absent; };
 void dos_save_file_io(struct dos_save_file *,struct dos_save_io *);
 /* Archive stale namespaces before returning the new/current file. root is a
- * DOS-spelled directory on the table's volume, at most 96 bytes. */
+ * DOS-spelled directory on the table's volume, at most 96 bytes. Sharing
+ * conflicts return -VFS_ESHARE/-VFS_ECRITICAL_SHARE; other denials propagate. */
 int dos_save_store_open(struct dos_save_file *,struct dos_save *,
                         const struct dos_save_identity *,const char *root,
                         char path[DOS_SAVE_PATH],unsigned *archived);

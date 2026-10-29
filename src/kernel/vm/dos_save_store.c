@@ -83,24 +83,28 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
         if (e) return e;
         if (budget==4095) return -FS_ELOOP;
     }
-    uint32_t size=0;
     e=vfs_stat(t,path,&entry);
-    if (!e) { if (entry.attr&FAT_ATTR_DIR) return -FS_EIO; size=entry.size; }
+    if (!e) { if (entry.attr&FAT_ATTR_DIR) return -FS_EIO; }
     else if (e!=-FS_ENOENT) return e;
     file->absent=e==-FS_ENOENT;
     file->writable=true;
-    file->fd=vfs_open(t,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    /* Preserve the sharing-specific error, rather than native open's EACCES.
+     * Mode 1 is explicit DOS deny-all on the same global VFS namespace. */
+    file->fd=vfs_open_claim(t,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0,1,0);
     if (file->fd==-FS_EROFS && !e) {
-        file->writable=false; file->fd=vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
+        file->writable=false; file->fd=vfs_open_claim(t,path,VFS_READ,VFS_DENY_WRITE,0,2,0);
     }
     if (file->fd<0) return file->fd;
     struct dos_save_io io; dos_save_file_io(file,&io);
-    e=dos_save_open(s,&io,id,size);
+    /* The path stat predates ownership: another writer may have committed
+     * and closed since then. Only the held handle gives the replay size. */
+    e=vfs_handle_stat(t,file->fd,&entry,0);
+    if (!e) e=dos_save_open(s,&io,id,entry.size);
     if (e==DOS_SAVE_MISMATCH) {
         int ce=vfs_close(t,file->fd); file->fd=-1; if (ce) return ce;
         e=save_archive(t,root,path,id->game); if (e) return e; (*archived)++;
         file->writable=true;
-        file->fd=vfs_open(t,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+        file->fd=vfs_open_claim(t,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0,1,0);
         if (file->fd<0) return file->fd;
         e=dos_save_open(s,&io,id,0);
     }

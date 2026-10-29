@@ -423,11 +423,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         /* fx-dosc: one writer per namespace (the journal is opened deny-all).
          * Another desktop window of the same user, while the first holds it,
          * keeps the transient overlay below; it never reads the held journal. */
-        if (desktop && (e==-FS_EACCES || e==-FS_EBUSY) && v->save_file.fd<0) {
+        if (desktop && (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) && v->save_file.fd<0) {
             klog("[dosvm] desktop-c vm=%u generation=%u action=transient reason=in-use error=%d",
                  v->info.key.id,v->info.key.generation,e);
             v->persistent=false;
         } else {
+            /* Preserve the native errno for title-window launch refusals. */
+            if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) e=-FS_EACCES;
             if (e) return e;
             v->overlay=v->save_file.fd; v->overlay_open=true;
             v->sector_count=v->save.rows;
