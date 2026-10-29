@@ -324,3 +324,45 @@ existing transfer semantics and clipboard/Undo safeguards. Record each kept
 original and show a separate named warning when the previous warning is
 acknowledged, so bounded dialogs do not silently omit later names. Allocation
 failure preserves both copies and the existing first-item/count warning.
+
+## FM-1: Files thumbnails
+
+Research for fx-thumbnails (2026-10-29): the Windows 98 Resource Kit,
+`wrkc06_2.htm` (Office 97 integration), describes enabling thumbnail view
+through a folder's Properties; `wrkc20_3.htm` (Favorites) documents the
+background View > Thumbnails command. Microsoft's
+[Explorer extension article](https://learn.microsoft.com/en-us/archive/msdn-magazine/2000/june/more-windows-2000-ui-goodies-extending-explorer-views-by-customizing-hypertext-template-files)
+confirms IExtractImage thumbnail extensions also work on Windows 98 and
+explains the later IExtractImage2 timestamp invalidation improvement.
+The [IThumbnailCache documentation](https://learn.microsoft.com/en-us/windows/win32/api/thumbcache/nn-thumbcache-ithumbnailcache)
+explicitly describes XP's per-folder Thumbs.db and Vista's global cache;
+it does not establish Windows 98's exact cache implementation. Neither
+Resource Kit passage establishes the 96 px default. The 96 x 96 cell size
+and memory-only cache are therefore the directive's product requirements,
+not measurements inferred from those later APIs. Web view stays out of scope.
+
+Files appends DU_THUMBS to the existing view enum. Each 96 x 96 cell has a
+centred, aspect-preserving preview within a 64 x 64 area and two label lines
+below it; a pending/failed picture uses its existing 32 px file icon. Program
+icons continue through the existing extracted-icon path. Grid selection,
+arrows, dragging, marquee and scrolling use the Large Icons machinery.
+
+Image reads and decoding run as low-priority work on the existing scan worker,
+after directory publication. The UI owns a 64-entry memory cache (including
+negative results), keyed by resolved entry path, file size and modification
+time. Only visible pictures are requested, one outstanding request per window;
+LRU eviction preserves entries in the current visible working set. Results
+carry their original key, so a stale completion cannot replace another file's
+preview. No Thumbs.db is read or written. Closing joins the worker before
+freeing either pending results or cached pixels.
+
+The already-vendored [stb_image 2.30 source](https://github.com/nothings/stb/blob/master/stb_image.h)
+supports PNG, JPEG, BMP and GIF (first frame). A private static instance avoids
+exporting stb symbols. Files accepts at most 4 MiB compressed input, 1,048,576
+decoded pixels, 4096 pixels per side and 4 MiB per decoder allocation (including
+PNG inflate growth). Short reads, errors, changed metadata and malformed or
+oversized images retain the placeholder. These are preview limits, not limits
+on opening the file in its associated application. The scan worker's existing
+1 MiB default stack accommodates stb's GIF state; the decoder runs at shallow
+depth. Host tests cover bounds and asynchronous publication; guest/hardware
+qualification belongs to the lead.

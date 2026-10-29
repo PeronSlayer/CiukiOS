@@ -15,9 +15,12 @@
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <pthread.h>
 #include "../desktop/tz_env.h"
+
+#include "thumbnail_decode.inc"
 
 enum {
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
@@ -33,6 +36,7 @@ enum {
     C_ARRANGE = 360, C_AUTO_ARRANGE, C_LINE_UP, D_EXTENSION,
     C_QUICKVIEW = 370,   /* FM-32: Quick View of the selected file */
     C_SMALL_ICONS = 372,   /* FM-1: View > Small Icons */
+    C_THUMBNAILS = 373,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
 };
@@ -59,6 +63,7 @@ struct files_worker {
     pthread_cond_t changed;
     pthread_t thread;
     struct files_scan *pending, *result;
+    struct ft_job *thumb_pending, *thumb_result;
     unsigned revision;
     int stopping, busy;
 };
@@ -106,7 +111,8 @@ static const struct du_menu_item edit_template[] = {
 static const struct du_menu_item view_template[] = {
     {"Lar&ge Icons", C_ICONS, 0, 0, DU_ITEM_RADIO}, {"S&mall Icons", C_SMALL_ICONS, 0, 0, DU_ITEM_RADIO},
     {"&List", C_LIST, 0, 0, DU_ITEM_RADIO},
-    {"&Details", C_DETAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {"&Details", C_DETAILS, 0, 0, DU_ITEM_RADIO},
+    {"T&humbnails", C_THUMBNAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {"Arrange &Icons...", C_ARRANGE, 0, 0, 0},
     {"&Line Up Icons", C_LINE_UP, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Refresh", C_REFRESH, DU_KEY_F5, 0, 0},
@@ -274,6 +280,8 @@ static void shrink(const uint32_t *src, uint32_t *dst, int size)
 /* ---- widgets and layout ---- */
 static struct du_widget *W(struct files_app *a, int id) { return du_get(a->ui, id); }
 
+#include "thumbnails.inc"
+
 static struct fm_folder_view *folder_view(struct files_app *a)
 { return fm_folder_view(&a->navigation,a->model.path,a->model.searching); }
 static void navigation_changed(struct files_app *a)
@@ -339,7 +347,7 @@ static struct du_rect rename_box(struct du_widget *list, unsigned index)
     struct du_rect label = du_list_label(list, index), body = du_list_body(list);
     int width = label.w + 30; if (width < 110) width = 110;
     int x = label.x - 1;
-    if (list->view == DU_ICONS) { width = 96; x = label.x + label.w / 2 - width / 2; }
+    if (list->view == DU_ICONS || list->view == DU_THUMBS) { width = 96; x = label.x + label.w / 2 - width / 2; }
     if (x + width > body.x + body.w) width = body.x + body.w - x;
     if (x < body.x) x = body.x;
     return (struct du_rect){x, label.y - 2, width, 19};
@@ -790,6 +798,7 @@ void files_update(struct files_app *a)
         m->sort == FM_SORT_LOCATION ? 4 + a->attribute_column :
         m->searching && !a->attribute_column && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
     icon_layout(a,0,0);
+    thumb_rows(a);
     du_set_text(list, a->loading ? "Loading..." : bin ? "The Recycle Bin is empty." : m->searching ? "No files or folders were found." : "This folder is empty.");
     struct du_widget *address = W(a, W_ADDRESS);
     if (du_focused(a->ui) != W_ADDRESS) du_set_text(address, display);
@@ -890,6 +899,7 @@ void files_update(struct files_app *a)
     set_flag(a->view_items, 10, C_SMALL_ICONS, DU_ITEM_CHECKED, list->view == DU_SMALL);
     set_flag(a->view_items, 10, C_LIST, DU_ITEM_CHECKED, list->view == DU_LIST);
     set_flag(a->view_items, 10, C_DETAILS, DU_ITEM_CHECKED, list->view == DU_DETAILS);
+    set_flag(a->view_items, 10, C_THUMBNAILS, DU_ITEM_CHECKED, list->view == DU_THUMBS);
     set_flag(a->view_items,sizeof(view_template)/sizeof(*view_template),C_ATTRIBUTES,DU_ITEM_CHECKED,a->attribute_column);
     set_flag(a->view_items,sizeof(view_template)/sizeof(*view_template),C_LINE_UP,DU_ITEM_DISABLED,list->view!=DU_ICONS);
     struct du_widget *places = W(a, W_PLACES);
@@ -1131,8 +1141,18 @@ static void *scan_run(void *arg)
     struct files_worker *w = arg;
     for (;;) {
         pthread_mutex_lock(&w->lock);
-        while (!w->pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
+        while (!w->pending && !w->thumb_pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
         if (w->stopping) { pthread_mutex_unlock(&w->lock); break; }
+        if (!w->pending && w->thumb_pending) {
+            struct ft_job *job=w->thumb_pending; w->thumb_pending=NULL; w->busy=1;
+            pthread_mutex_unlock(&w->lock);
+            ft_read(job);
+            pthread_mutex_lock(&w->lock);
+            w->thumb_result=job; w->busy=0;
+            pthread_mutex_unlock(&w->lock);
+            du_wake(w->ui);
+            continue;
+        }
         struct files_scan *s = w->pending; w->pending = NULL; w->busy = 1;
         pthread_mutex_unlock(&w->lock);
         struct files_app *a = &s->state;
@@ -1525,6 +1545,7 @@ static void scan_stop(struct files_app *a)
     pthread_mutex_unlock(&w->lock);
     pthread_join(w->thread, NULL);
     scan_free(w->pending); scan_free(w->result);
+    ft_job_free(w->thumb_pending); ft_job_free(w->thumb_result);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
     free(w); a->worker = NULL;
 }
@@ -2098,7 +2119,7 @@ int files_select_target(struct files_app *a,const char *target)
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
-    scan_poll(a); job_tick(a);
+    scan_poll(a); job_tick(a); thumb_service(a);
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation) { a->icon_generation=icons; if (!a->loading) files_update(a); }
@@ -2465,6 +2486,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Refres&h", C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -2477,6 +2499,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Arrange &Icons...", C_ARRANGE, 0);
         popup_add(a, "&Line Up Icons", C_LINE_UP, list->view==DU_ICONS?0:DU_ITEM_DISABLED);
@@ -2660,10 +2683,11 @@ static void command(struct files_app *a, int id)
         if (r) { a->attribute_column=!a->attribute_column; error_box(a,"Folder Options","Cannot save the Attributes column:",r); }
         files_layout(a); files_update(a); break;
     }
-    /* The Views button cycles as Explorer's: Large Icons, Small Icons, List, Details. */
-    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_SMALL : l->view == DU_SMALL ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : DU_ICONS); break; }
+    /* Views: Large Icons, Small Icons, List, Details, Thumbnails. */
+    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_SMALL : l->view == DU_SMALL ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : l->view == DU_DETAILS ? DU_THUMBS : DU_ICONS); break; }
     case C_ICONS: set_view(a, DU_ICONS); break;
     case C_SMALL_ICONS: set_view(a, DU_SMALL); break;
+    case C_THUMBNAILS: set_view(a, DU_THUMBS); break;
     case C_LIST: set_view(a, DU_LIST); break;
     case C_DETAILS: set_view(a, DU_DETAILS); break;
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
@@ -3127,7 +3151,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_TICK:
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
-        else if (e->id == T_BROWSER) scan_poll(a);
+        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); }
         else if (e->id == T_MEDIA && a->media_read && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
@@ -3171,6 +3195,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
             du_popup(a->ui, a->popup, a->popup_count, b->box.x, b->box.y + b->box.h, C_VIEWS);
         }
         break;
@@ -3308,6 +3333,7 @@ void files_destroy(struct files_app *a)
     du_timer_stop(a->ui,T_MEDIA);
     du_timer_stop(a->ui,T_BROWSER);
     scan_stop(a);
+    thumb_destroy(a);
     du_timer_stop(a->ui,T_JOB);
     transfer_stop(a);
     fm_job_destroy(&a->job);

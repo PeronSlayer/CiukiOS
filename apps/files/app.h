@@ -52,6 +52,7 @@ struct files_app {
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
     uint64_t job_ui_ns;
     struct files_worker *worker;
+    struct files_thumbnails *thumbnails;
     struct files_transfer *transfer;
     uint64_t media_poll_ns;
     int media_polled, poll_clipboard;

@@ -9623,6 +9623,12 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap);
 resolved default; 1 own, 0 none, -1 unknown
 
 ```c
+int du_file_icon_groups(const char *key);
+```
+
+cached group count; -1 pending, 0 absent/malformed; queues worker
+
+```c
 int du_file_icons_start(void (*wake)(void *), void *ctx);
 ```
 
@@ -9660,7 +9666,13 @@ struct du_icon_position {
     int x;
     int y;
 };
-enum du_view { DU_DETAILS, DU_ICONS, DU_LIST };
+enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL
+```
+
+FM-1: Small Icons, row-major 16 px
+
+```c
+, DU_THUMBS };
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -9860,6 +9872,12 @@ history-arrow/F4 open emits DU_EV_CHANGE with index = 1 first.
 
 ```c
 int suggestions;
+```
+
+Optional row-aligned, caller-owned 64 x 64 ARGB previews for DU_THUMBS.
+
+```c
+const uint32_t *const *previews;
 };
 
 #define DU_ANCHOR_LEFT   1u
