@@ -192,3 +192,4 @@ Documenti di design, validazione, fonti esterne.
 | [Versione della Beta: 1.0.1 beta al posto di 1.0.2](2026-10-29-02-versione-beta-1-0-1.md) | 29 ottobre 2026 | decisione |
 | [Versioni secondo Semantic Versioning 2.0.0, stadi e riallineamento delle etichette](2026-10-29-03-semver-stadi-retcon.md) | 29 ottobre 2026 | decisione |
 | [Acceptance dell'integrazione 11b, build canonica dell'integrazione 12, rami ripresi](2026-10-29-04-acceptance-11b-build-integrazione-12.md) | 29 ottobre 2026 | integrazione, verifica, decisione |
+| [Calibrazioni DOS in parallelo, durabilità del C: dei programmi DOS, correzioni dell'acceptance 11b](2026-10-29-05-calibrazioni-parallele-durabilita-c-dos.md) | 29 ottobre 2026 | modifica, verifica, decisione |
