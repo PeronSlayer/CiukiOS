@@ -183,3 +183,29 @@ requested size from outlines and never drops a row; recorded as behaviour, no up
 
 Display Properties > Settings (item 5): the sentence "Retry re-arms the boot test; restart is required." replaced the
 "Advanced font size:" label and was clipped at 232 px; it is now the tip of the Retry button.
+
+### fx-shotfix1 lead amendment 1: bounded scaled-glyph coverage
+
+The exact box filter remains the coverage rule. The original implementation used 64-bit division per pixel;
+on i686 that calls the software helpers in `sdk/newlib/helpers.c`. Source bitmap dimensions are bytes,
+so the maximum weighted sum is `255 * 255 * 255 = 16,581,375`; the rounding term also fits in 32 bits.
+The scaler now precomputes each axis's source span and edge weights on a cache miss, using 32-bit arithmetic.
+It caches coverage by immutable face, glyph and destination width/height. Colour, AA thresholding, italic
+shear and clipping remain drawing operations outside the cache, so changing these does not invalidate ink.
+
+Each process has a fixed 64 KiB coverage arena and 128 metadata records (2,560 bytes on i686, plus two
+32-bit counters). Exhausting either limit flushes the cache. Unscaled glyphs read the original bitmap;
+dimensions above 256 pixels use an exact uncached fallback. There are no allocations or new failure paths.
+The cache-miss geometry scratch space is 2 KiB. The limits bound storage, not the supported font sizes.
+
+Research: the [Intel Architecture Optimization Reference Manual, 245127-001](https://download.intel.com/design/PentiumII/manuals/24512701.pdf),
+chapters 1 and 2, supplies the Pentium II/III execution and code-optimization context. Avoiding repeated helper
+calls and reusing converted glyphs is the implementation decision; no hardware timing improvement is claimed.
+The owner's Windows 98 Resource Kit, Appendix H, `wrkapph_3.htm` (read from the main checkout's `build/rskt/`),
+documents selecting custom High Contrast displays; it does not specify bitmap resampling. Exact coverage is
+CiukiOS's rendering choice. No Resource Kit content is copied into the repository.
+
+Host checks: `glyph_cache_test.c` compares coverage to an independent unit-grid oracle and exercises cache
+reuse, distinct keys, both eviction limits, maximum source coverage, oversize fallback and colour/AA/clip reuse.
+`test_appearance.py` also compiles the production i686 object and rejects wide division/remainder helpers
+in its undefined symbols. The existing all-scheme glyph-edge/ink-conservation checks remain in place.

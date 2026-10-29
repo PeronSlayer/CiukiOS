@@ -188,10 +188,22 @@ int main(int argc, char **argv)
     assert(acc_native_path("C:\\WINDOWS\\CDPLAYER.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/WINDOWS/CDPLAYER.EXE"));
     assert(acc_native_path("d:/Games//Doom/DOOM.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/Games/Doom/DOOM.EXE"));
     assert(acc_native_path("C:", native, sizeof(native)) == 1 && !strcmp(native, "/"));
+    assert(acc_native_path("D:\\Games\\.\\Doom\\..\\Quake\\QUAKE.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/Games/Quake/QUAKE.EXE"));
+    assert(acc_native_path("D:\\..\\..\\WINDOWS\\CDPLAYER.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/WINDOWS/CDPLAYER.EXE"));
+    assert(acc_native_path("D:/Games/../../..", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/"));
+    assert(acc_native_path("C:/../Games/./Doom/../..", native, sizeof(native)) == 1 && !strcmp(native, "/"));
+    assert(acc_native_path("C:/Games/../WINDOWS/X.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/WINDOWS/X.EXE"));
+    assert(acc_native_path("D:/..hidden/.../x", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/..hidden/.../x"));
     assert(acc_native_path("/WINDOWS/CDPLAYER.EXE", native, sizeof(native)) == 0 && !strcmp(native, "/WINDOWS/CDPLAYER.EXE"));
     assert(acc_native_path("C:\\" "0123456789012345678901234567890123456789012345678901234567890123456789", native, sizeof(native)) < 0);
     {   char *argv[] = {"quickview", "C:\\WINDOWS\\CDPLAYER.EXE"}; int channel, test; const char *path;
         assert(!acc_args(2, argv, "quickview", &channel, &test, &path) && !strcmp(path, "/WINDOWS/CDPLAYER.EXE")); }
+    {   char long_path[600]; memset(long_path, 'a', sizeof(long_path));
+        memcpy(long_path, "D:\\", 3); long_path[sizeof(long_path)-1] = 0;
+        char *argv[] = {"quickview", long_path}; int channel, test; const char *path;
+        assert(acc_args(2, argv, "quickview", &channel, &test, &path) == 2);
+        long_path[0] = '/'; long_path[1] = 'a';
+        assert(acc_args(2, argv, "quickview", &channel, &test, &path) == 2); }
     du_render(&ui);
 
     /* A file dropped onto the window replaces the preview. */

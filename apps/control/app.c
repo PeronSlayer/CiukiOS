@@ -2064,14 +2064,39 @@ static void flatten_page(struct cp_app *a)
     }
     t->hidden = 1;
 }
+static int build_tab(const struct cp_app *a)
+{
+    switch (a->page) {
+    case CP_DISPLAY: return a->display_tab;
+    case CP_SYSTEM: return a->system_tab;
+    case CP_TASKBAR: return a->taskbar_tab;
+    case CP_REGIONAL: return (int)a->regional_tab;
+    case CP_NETWORK: return (int)a->network_tab;
+    case CP_INTERNET: return a->internet_tab;
+    case CP_POWER: return a->pw_tab;
+    case CP_DATETIME: return a->dt_tab;
+    case CP_ACCESS: return a->ac_tab * (AC_V_MAGNIFIER + 1) + a->ac_view;
+    default: return 0;
+    }
+}
 static void build(struct cp_app *a)
 {
     a->building=1;
     du_timer_stop(a->ui,CP_T_SAVER);
     struct du_ui *u = a->ui;
     /* A rebuild on the same page (a list selection, a toggle) keeps the keyboard focus where the click put it. */
-    int keep_focus = a->built_page == a->page && a->built_tab == a->display_tab ? du_focused(u) : 0;
-    a->built_page = a->page; a->built_tab = a->display_tab;
+    int tab = build_tab(a);
+    int keep_focus = a->built_page == a->page && a->built_tab == tab ? du_focused(u) : 0;
+    struct du_widget *focused = keep_focus ? du_get(u, keep_focus) : NULL;
+    char keep_find[sizeof(u->widgets[0].find)] = {0};
+    unsigned keep_find_len = 0;
+    uint64_t keep_find_ns = 0;
+    enum du_kind keep_kind = focused ? focused->kind : DU_LABEL;
+    if (focused && (keep_kind == DU_LISTVIEW || keep_kind == DU_TREE)) {
+        memcpy(keep_find, focused->find, sizeof(keep_find));
+        keep_find_len = focused->find_len; keep_find_ns = focused->find_ns;
+    }
+    a->built_page = a->page; a->built_tab = tab;
     /* Replacing controls releases pointer capture, not the physical keys.
      * Ctrl+Tab can rebuild the sheet while Ctrl is still held; clearing it
      * made the next Tab navigate a control instead of the next page. */
@@ -2465,7 +2490,13 @@ static void build(struct cp_app *a)
     du_focus(u, a->page == CP_HOME ? C_APPLETS : a->page == CP_DEVICES && !a->dm_updating ? C_TREE : a->page == CP_ADDHW ? H_AW_NEXT : C_BACK);
     if (keep_focus && keep_focus != C_BACK) {
         struct du_widget *k = du_get(u, keep_focus);
-        if (k && !k->disabled && !k->hidden) du_focus(u, keep_focus);
+        if (k && !k->disabled && !k->hidden) {
+            du_focus(u, keep_focus);
+            if (k->kind == keep_kind && (keep_kind == DU_LISTVIEW || keep_kind == DU_TREE)) {
+                memcpy(k->find, keep_find, sizeof(k->find));
+                k->find_len = keep_find_len; k->find_ns = keep_find_ns;
+            }
+        }
     }
 }
 void cp_open(struct cp_app *a, int page)

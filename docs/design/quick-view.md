@@ -42,3 +42,18 @@ Start > Run and the Terminal pass the argument as typed. `acc_native_path` (apps
 every accessory) maps "C:\WINDOWS\X.EXE" to "/WINDOWS/X.EXE" and "D:\X" to "/mnt/d/X", the rule of `fm_posix_path`.
 Failures name their kind: pictures keep "not a supported picture (BMP, PNG, JPEG, GIF)", programs say "not a DOS or Windows
 program", an irregular file "this is not an ordinary file".
+
+### fx-shotfix1 lead amendment 1: normalize within the selected drive
+
+Research: Microsoft's [Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+describes disk-root designators and the `.`/`..` components. CiukiOS's accessory converter accepts rooted
+drive paths (and its existing bare-drive shorthand), leaving drive-relative names unchanged. It now drops
+`.` and resolves `..` before native lookup, clamping at the chosen drive root. Thus `D:\..\..\WINDOWS\X.EXE`
+becomes `/mnt/d/WINDOWS/X.EXE`, while `D:\Games\Doom\..\Quake` becomes `/mnt/d/Games/Quake`.
+This prevents native mount-parent traversal from selecting another drive. The root clamp is the directive's
+explicit policy; it is not inferred from the API's separate NT namespace rules.
+
+`acc_args()` returns argument-error status 2 on any conversion failure, including an overlong native or
+DOS path; it substitutes the converted buffer only on success. All accessories using this parser share the
+rule. `quickview_test.c` covers normal parent traversal, attempts above C:/D: roots, dot components,
+dot-prefixed ordinary names, and argument parsing errors for overlong paths.

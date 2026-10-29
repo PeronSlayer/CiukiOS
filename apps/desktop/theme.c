@@ -368,22 +368,73 @@ void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int siz
     }
 }
 
-/* Coverage of destination pixel (x, y) when a w x h glyph bitmap is drawn dw x dh. A reduced glyph averages the
- * source block the pixel covers; sampling one source pixel (the floor of i*src/dst) never reached the last row
- * or column and dropped thin strokes, which cut the bottom of E, B, g and 0 and the bar of H in High Contrast. */
-static unsigned scaled_glyph_alpha(const uint8_t *bits, int w, int h, int dw, int dh, int x, int y)
+/* Exact box coverage, in units of 1/destination_size. Source dimensions are bytes:
+ * sum <= 255 * w * h <= 16,581,375, including both edge overlaps. Use 32-bit
+ * arithmetic so i686 never calls the 64-iteration software division helpers. */
+struct glyph_span { uint8_t first, last, first_weight, last_weight; };
+static struct glyph_span glyph_span(unsigned src, unsigned dst, unsigned at)
 {
-    if (dw == w && dh == h) return bits[(size_t)y * (size_t)w + (size_t)x];
-    /* Exact box filter in units of 1/dw and 1/dh: the destination pixel spans w x h units of the source. */
-    int64_t x0 = (int64_t)x * w, x1 = x0 + w, y0 = (int64_t)y * h, y1 = y0 + h, sum = 0;
-    for (int64_t r = y0 / dh; r < h && r * dh < y1; r++) {
-        int64_t oy = (r + 1) * dh < y1 ? (r + 1) * dh : y1; oy -= r * dh > y0 ? r * dh : y0;
-        for (int64_t c = x0 / dw; c < w && c * dw < x1; c++) {
-            int64_t ox = (c + 1) * dw < x1 ? (c + 1) * dw : x1; ox -= c * dw > x0 ? c * dw : x0;
-            sum += (int64_t)bits[(size_t)r * (size_t)w + (size_t)c] * ox * oy;
+    unsigned lo = at * src, hi = lo + src;
+    unsigned first = lo / dst, last = (hi - 1) / dst;
+    unsigned end = (first + 1) * dst, start = last * dst;
+    return (struct glyph_span){first, last, (end < hi ? end : hi) - lo,
+                              hi - (start > lo ? start : lo)};
+}
+static unsigned glyph_coverage(const uint8_t *bits, unsigned w, unsigned h, unsigned dw, unsigned dh,
+                               struct glyph_span x, struct glyph_span y)
+{
+    unsigned sum = 0, area = w * h;
+    for (unsigned r = y.first; r <= y.last; r++) {
+        unsigned oy = r == y.first ? y.first_weight : r == y.last ? y.last_weight : dh;
+        for (unsigned c = x.first; c <= x.last; c++) {
+            unsigned ox = c == x.first ? x.first_weight : c == x.last ? x.last_weight : dw;
+            sum += bits[r * w + c] * ox * oy;
         }
     }
-    return (unsigned)((sum + (int64_t)w * h / 2) / ((int64_t)w * h));
+    return (sum + area / 2) / area;
+}
+
+/* Per-process, allocation-free cache: 64 KiB of colour-independent coverage and
+ * 128 keys. Flush on either limit; no Appearance/theme invalidation is needed
+ * because immutable face, glyph and destination dimensions fully identify ink.
+ * Oversize glyphs retain exact coverage through the uncached fallback. */
+#define GLYPH_CACHE_BYTES (64u * 1024u)
+#define GLYPH_CACHE_SLOTS 128u
+#define GLYPH_CACHE_SIDE 256u
+static uint8_t glyph_cache_bits[GLYPH_CACHE_BYTES];
+static struct glyph_cache_entry {
+    const struct desk_font *face;
+    const struct desk_glyph *glyph;
+    unsigned w, h, offset;
+} glyph_cache[GLYPH_CACHE_SLOTS];
+static unsigned glyph_cache_count, glyph_cache_used;
+static const uint8_t *scaled_glyph(const struct desk_font *f, const struct desk_glyph *g, unsigned w, unsigned h)
+{
+    if (!w || !h || !g->w || !g->h) return NULL;
+    if (w == g->w && h == g->h) return f->alpha + g->offset;
+    if (w > GLYPH_CACHE_SIDE || h > GLYPH_CACHE_SIDE) return NULL;
+    for (unsigned k = 0; k < glyph_cache_count; k++) {
+        const struct glyph_cache_entry *e = &glyph_cache[k];
+        if (e->face == f && e->glyph == g && e->w == w && e->h == h) return glyph_cache_bits + e->offset;
+    }
+    unsigned bytes = w * h;
+    if (glyph_cache_count == GLYPH_CACHE_SLOTS || bytes > GLYPH_CACHE_BYTES - glyph_cache_used)
+        glyph_cache_count = glyph_cache_used = 0;
+    uint8_t *bits = glyph_cache_bits + glyph_cache_used;
+    struct glyph_span xs[GLYPH_CACHE_SIDE], ys[GLYPH_CACHE_SIDE];
+    for (unsigned x = 0; x < w; x++) xs[x] = glyph_span(g->w, w, x);
+    for (unsigned y = 0; y < h; y++) ys[y] = glyph_span(g->h, h, y);
+    for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++)
+        bits[y * w + x] = (uint8_t)glyph_coverage(f->alpha + g->offset, g->w, g->h, w, h, xs[x], ys[y]);
+    glyph_cache[glyph_cache_count++] = (struct glyph_cache_entry){f, g, w, h, glyph_cache_used};
+    glyph_cache_used += bytes;
+    return bits;
+}
+static unsigned scaled_glyph_alpha(const uint8_t *cached, const uint8_t *source,
+                                   unsigned w, unsigned h, unsigned dw, unsigned dh, unsigned x, unsigned y)
+{
+    return cached ? cached[y * dw + x] : glyph_coverage(source, w, h, dw, dh,
+                                                      glyph_span(w, dw, x), glyph_span(h, dh, y));
 }
 
 int desk_paint_text_n(struct desk_paint *p, int font, int x, int baseline, const char *s, size_t chars, uint32_t colour)
@@ -400,8 +451,9 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
         const struct desk_glyph *g = &f->glyphs[glyph_index(c)];
         int gx = x + desk_font_scale(font,g->left), gy = baseline + desk_font_scale(font,g->top), w = desk_font_scale(font,g->w), h = desk_font_scale(font,g->h);
         if(desk_appearance_active && font>=DESK_FONTS && font<DESK_FONTS+AP_ITEMS && (desk_appearance.item[font-DESK_FONTS].style&2)) {
+            const uint8_t *coverage = w > 0 && h > 0 ? scaled_glyph(f, g, (unsigned)w, (unsigned)h) : NULL;
             for(int yy=0;yy<h;yy++) for(int xx=0;xx<w;xx++) {
-                unsigned a=scaled_glyph_alpha(f->alpha+g->offset,(int)g->w,(int)g->h,w,h,xx,yy);
+                unsigned a=scaled_glyph_alpha(coverage,f->alpha+g->offset,g->w,g->h,w,h,xx,yy);
                 if(!aa) a=a>=104 ? 255 : 0;
                 if(a) desk_paint_blend(p,gx+xx+(h-yy)/4,gy+yy,1,1,colour,a);
             }
@@ -413,10 +465,11 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
          * between the box and the pen must still receive those pixels, or
          * a repainted strip differs from a full repaint. */
         if (w && h && gx < p->cx + p->cw && clip(p, &vx, &vy, &vw, &vh)) {
+            const uint8_t *coverage = scaled_glyph(f, g, (unsigned)w, (unsigned)h);
             for (int r = vy; r < vy + vh; r++) {
                 uint32_t *dst = p->pixels + (size_t)r * (size_t)p->width + (size_t)vx;
                 for (int i = 0; i < vw; i++) {
-                    unsigned a = scaled_glyph_alpha(f->alpha + g->offset, (int)g->w, (int)g->h, w, h, vx+i-gx, r-gy);
+                    unsigned a = scaled_glyph_alpha(coverage, f->alpha + g->offset, g->w, g->h, w, h, vx+i-gx, r-gy);
                     if (!aa) a = a >= 104 ? 255 : 0;
                     if (a) dst[i] = desk_mix(colour, dst[i], a);
                 }
