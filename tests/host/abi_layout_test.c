@@ -4,6 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../sdk/sysroot-overlay/include/ciuki/font.h"
+/* fx-fontviews: additive libfont metadata; no kernel/wire layout changes. */
+_Static_assert(sizeof(struct ciuki_font_classification)==16,"font classification size");
+_Static_assert(_Alignof(struct ciuki_font_classification)==2,"font classification alignment");
+_Static_assert(__builtin_offsetof(struct ciuki_font_classification,panose)==0,"font classification.panose");
+_Static_assert(sizeof(((struct ciuki_font_classification *)0)->panose)==10,"font classification panose extent");
+_Static_assert(__builtin_offsetof(struct ciuki_font_classification,family_class)==10,"font classification.family_class");
+_Static_assert(__builtin_offsetof(struct ciuki_font_classification,weight)==12,"font classification.weight");
+_Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==14,"font classification.selection");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");

@@ -47,6 +47,7 @@ struct ciuki_font_face {
     int allocation_failed;
     unsigned size;
     struct ciuki_font_metrics metrics;
+    struct ciuki_font_classification classification;
     struct ciuki_font_cache_stats stats;
     uint64_t clock;
     struct cache_entry cache[CIUKI_FONT_CACHE_GLYPHS];
@@ -168,6 +169,19 @@ static int initialise(struct ciuki_font_face *f)
     if (error) return face_error(f, error);
     f->metrics.units_per_em = upem; f->metrics.glyph_count = glyphs;
     f->metrics.ascent = signed16(hhea + 4); f->metrics.descent = signed16(hhea + 6); f->metrics.line_gap = signed16(hhea + 8);
+    struct ciuki_font_classification *classification = &f->classification;
+    classification->weight = f->ft->style_flags & FT_STYLE_FLAG_BOLD ? 700 : 400;
+    classification->selection = (f->ft->style_flags & FT_STYLE_FLAG_ITALIC ? 1 : 0) |
+                                (f->ft->style_flags & FT_STYLE_FLAG_BOLD ? 32 : 0);
+    const uint8_t *class_os2 = table(f, "OS/2", 42, NULL);
+    if (class_os2) {
+        classification->family_class = be16(class_os2 + 30);
+        memcpy(classification->panose, class_os2 + 32, sizeof(classification->panose));
+        unsigned weight = be16(class_os2 + 4);
+        if (weight >= 1 && weight <= 1000) classification->weight = (uint16_t)weight;
+    }
+    class_os2 = table(f, "OS/2", 64, NULL);
+    if (class_os2) classification->selection = be16(class_os2 + 62);
     const uint8_t *os2 = table(f, "OS/2", 78, NULL);
     if (os2) {
         f->metrics.has_os2 = 1;
@@ -236,6 +250,11 @@ int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics 
 {
     if (!f || !out) return fail(EINVAL);
     pthread_mutex_lock(&f->mutex); *out = f->metrics; pthread_mutex_unlock(&f->mutex); return 0;
+}
+int ciuki_font_get_classification(struct ciuki_font_face *f, struct ciuki_font_classification *out)
+{
+    if (!f || !out) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex); *out = f->classification; pthread_mutex_unlock(&f->mutex); return 0;
 }
 static int scalar(uint32_t cp) { return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff); }
 int ciuki_font_lookup(struct ciuki_font_face *f, uint32_t cp, unsigned *out)
