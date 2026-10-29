@@ -789,6 +789,10 @@ void du_window_present(struct du_window *);
 int du_window_ping(struct du_window *, uint32_t serial);
 int du_window_queue(struct du_window *, struct ciuki_message *);  /* f2-33: any v2 request */
 int du_window_move(struct du_window *, int x, int y);
+#define DU_WINDOW_TOPMOST 1u
+#define DU_WINDOW_TOPMOST_MENU 2u
+/* Sets this window's band and optional checked Always on Top window command. */
+int du_window_set_flags(struct du_window *, unsigned flags);
 int du_window_set_title(struct du_window *, const char *title);
 void du_window_close(struct du_window *);
 /* Reply to CLOSE_REQUEST: later=1 (the program asks the user; no deadline

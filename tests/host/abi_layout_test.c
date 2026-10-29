@@ -59,6 +59,13 @@ _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action"
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
+/* fx-topmost: additive native window request and toolkit flags. */
+_Static_assert(DESK_SET_WINDOW_FLAGS==98u,"fx-topmost wire opcode");
+_Static_assert(DESK_NATIVE_TOPMOST==1u,"fx-topmost band flag");
+_Static_assert(DESK_NATIVE_TOPMOST_MENU==2u,"fx-topmost menu flag");
+_Static_assert(DESK_NATIVE_FLAGS==3u,"fx-topmost valid flags");
+_Static_assert(DU_WINDOW_TOPMOST==1u,"fx-topmost toolkit band flag");
+_Static_assert(DU_WINDOW_TOPMOST_MENU==2u,"fx-topmost toolkit menu flag");
 /* fx-files-nav: additive native toolkit layout, no kernel/wire record changes. */
 _Static_assert(sizeof(struct du_icon_position)==8,"fx-files-nav du_icon_position size");
 _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_position alignment");

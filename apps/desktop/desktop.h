@@ -114,7 +114,7 @@ struct desk_client {
     int channel, surface, hello, window, unresponsive, ping_pending, ping_queued, resync_pending;
     int configure_pending, focus_pending, close_pending;
     int commit_pending, resizable, zoomed;
-    unsigned cursor;
+    unsigned cursor, native_flags;
     /* V3 child slots share the transport's fd but never receive/close it. */
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
     uint32_t gl_present_request; /* result waits for completed compositor frame */
@@ -495,6 +495,7 @@ struct desktop {
      * when hidden, and its order). desk_stack_damage reconciles it: a
      * changed relative order invalidates the pair's overlap. */
     uint32_t stack_window[DESK_CLIENTS]; uint64_t stack_order[DESK_CLIENTS];
+    uint64_t stack_bar_order;
     /* fx-15: what the last composed frame showed of every window, task
      * button and shell popup (desk_scene_reconcile): a change of any of
      * them, through whatever path, invalidates the old and the new pixels
@@ -865,6 +866,9 @@ int desk_v3_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_v3_revoke(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
 void desk_v3_restack(struct desktop *);
+void desk_native_flags(struct desktop *, int, unsigned);
+void desk_taskbar_raise(struct desktop *);
+int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 void desk_v3_lease_failed(struct desktop *, int error);
 int desk_v3_restore_watchdog(struct desktop *,uint32_t now_ms,char *,size_t);

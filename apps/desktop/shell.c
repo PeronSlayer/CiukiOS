@@ -496,7 +496,7 @@ static const struct { int kind; const char *label; char key; } access_keys[] = {
     {SH_MENU_ICON,"Open",'o'},{SH_MENU_ICON,"Open With",'w'},{SH_MENU_ICON,"Cut",'t'},{SH_MENU_ICON,"Copy",'c'},
     {SH_MENU_ICON,"Rename",'m'},{SH_MENU_ICON,"Delete",'d'},{SH_MENU_ICON,"Properties",'r'},
     {SH_MENU_TASK,"Restore",'r'},{SH_MENU_TASK,"Move",'m'},{SH_MENU_TASK,"Size",'s'},{SH_MENU_TASK,"Minimize",'n'},
-    {SH_MENU_TASK,"Maximize",'x'},{SH_MENU_TASK,"Full screen",'f'},{SH_MENU_TASK,"Close",'c'},
+    {SH_MENU_TASK,"Always on Top",'a'},{SH_MENU_TASK,"Maximize",'x'},{SH_MENU_TASK,"Full screen",'f'},{SH_MENU_TASK,"Close",'c'},
     {SH_MENU_TASKBAR,"Cascade Windows",'c'},{SH_MENU_TASKBAR,"Tile Windows Horizontally",'h'},
     {SH_MENU_TASKBAR,"Tile Windows Vertically",'v'},{SH_MENU_TASKBAR,"Minimize All Windows",'m'},
     {SH_MENU_TASKBAR,"Undo Minimize All",'u'},{SH_MENU_TASKBAR,"Undo Cascade",'u'},{SH_MENU_TASKBAR,"Undo Tile",'u'},
@@ -837,6 +837,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item(m,"QuickEdit on/off",NULL,SH_ACT_DOS_QUICKEDIT,owner,blocked ? SH_ITEM_DISABLED : 0);
             item(m,"Exclusive mode on/off",NULL,SH_ACT_DOS_EXCLUSIVE,owner,blocked ? SH_ITEM_DISABLED : 0);
         }
+        if (c && (c->native_flags&DESK_NATIVE_TOPMOST_MENU))
+            item(m,"Always on Top",NULL,SH_ACT_TASK_TOPMOST,owner,
+                 (blocked ? SH_ITEM_DISABLED : 0) | ((c->v3_style&DESK_V3_TOPMOST) ? SH_ITEM_CHECKED : 0));
         separator(m);
         item(m, "Close    Alt+F4", "process-stop", SH_ACT_TASK_CLOSE, owner, minimized ? 0 : SH_ITEM_DEFAULT);
         break;
@@ -974,6 +977,7 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
     build(d, &d->sh.menus[0], kind);
     d->sh.menus[0].opened=desk_appearance_active && (desk_appearance.effects&AP_MENU_ANIMATION) ? d->now_ns : 0;
     if (kind == SH_MENU_START) {
+        desk_taskbar_raise(d);
         /* Drops from the Ciuki button at the left end of the top bar. */
         /* The menu hangs below the protruding Ciuki orb, never under it. */
         struct desk_box orb = desk_start_bounds(d);
@@ -1059,6 +1063,7 @@ static void launch_named(struct desktop *d, const char *name, const char *argume
 {
     int r = desk_task_launch(d, name, argument);
     if (r < 0) {
+        if (!strcmp(name,"tasks")) d->sh.close_program=0;
         char text[160];
         snprintf(text, sizeof(text), r == -ENOENT ? "CiukiOS cannot find '%s' in /Programs." :
                  "'%s' could not be started (error %d).", name, -r);
@@ -1390,6 +1395,10 @@ static void act(struct desktop *d, const struct sh_item *it)
         }
         break;
     case SH_ACT_TASK_MINIMIZE: if (it->arg >= 0 && it->arg < DESK_CLIENTS && !d->clients[it->arg].minimized) desk_minimize(d, it->arg); break;
+    case SH_ACT_TASK_TOPMOST:
+        if (it->arg>=0 && it->arg<DESK_CLIENTS && (d->clients[it->arg].native_flags&DESK_NATIVE_TOPMOST_MENU))
+            desk_native_flags(d,it->arg,d->clients[it->arg].native_flags^DESK_NATIVE_TOPMOST);
+        break;
     case SH_ACT_TASK_CLOSE: desk_user_close(d, it->arg); break;
     case SH_ACT_DOS_MARK: case SH_ACT_DOS_COPY: case SH_ACT_DOS_PASTE: case SH_ACT_DOS_QUICKEDIT: case SH_ACT_DOS_EXCLUSIVE:
         if (it->arg>=0 && it->arg<DESK_CLIENTS && d->clients[it->arg].dosbox) {
@@ -5015,7 +5024,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         return 1;
     }
     if (desk_contains(bar,x,y) && (desk_taskbar_front(d) || desk_hit(d,x,y)<0)) {
-        if (button==CIUKI_BUTTON_LEFT) d->sh.bar_raised=1;
+        desk_taskbar_raise(d);
         int tool=toolbar_hit(d,x,y);
         if (button==CIUKI_BUTTON_RIGHT && (tool>=0 || desk_contains(desk_quick_launch_button(d),x,y))) {
             int code=0;
@@ -5549,7 +5558,7 @@ static void taskbar_damage(struct desktop *d, int pick)
 static void taskbar_set(struct desktop *d, int pick)
 {
     if (d->sh.bar_hidden) { d->sh.bar_hidden=0;damage_all(d); }
-    d->sh.bar_raised=1;
+    desk_taskbar_raise(d);
     if (d->sh.taskbar_key) taskbar_damage(d, d->sh.task_pick);
     else {
         d->sh.task_return = d->focus >= 0 ? d->clients[d->focus].window_id : 0;
@@ -5792,12 +5801,14 @@ int desk_shell_key(struct desktop *d, int code, int value)
          * list; pressed again it restarts the computer. G3 offers the restart
          * through the Shut Down dialog (Restart the default button), so every
          * program is still asked and nothing unsaved is lost. */
+        d->sh.close_program=1;
         int tasks=-1;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].taskman) tasks=i;
         if (tasks>=0 && d->focus==tasks && !d->session.state) {
             if (desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)>=0) { d->sh.shutdown_choice=1; d->sh.shutdown_sel=SD_RESTART; damage_all(d); }
         } else if (tasks>=0) { if (d->clients[tasks].minimized) desk_minimize(d,tasks); else desk_focus(d,tasks); }
         else launch_named(d,"tasks",NULL);
+        desk_v3_restack(d);
         d->sh.alt_used=1; return 1;
     }
     if (d->sh.modifiers & DU_ALT) {
@@ -5885,7 +5896,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                             if (d->clients[i].window && d->clients[i].window_id==d->clients[old].owner_id) owner=i;
                         unsigned shift=owner>=0 ? 2u : 1u;
                         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window) d->clients[i].order+=shift;
-                        d->order+=shift;
+                        d->order+=shift; d->sh.bar_order+=shift;
                         if (owner>=0) { d->clients[owner].order=1; damage(d,desk_outer(&d->clients[owner])); }
                         if (old>=0) {
                             d->clients[old].order=shift;

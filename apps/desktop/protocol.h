@@ -108,6 +108,9 @@ enum desk_v3_opcode {
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
     DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE };
+#define DESK_NATIVE_TOPMOST 1u
+#define DESK_NATIVE_TOPMOST_MENU 2u
+#define DESK_NATIVE_FLAGS 3u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -238,7 +241,9 @@ enum desk_opcode {
      *   w/h/pitch/size/format, native w/h/bpp, signed error. The holder
      *   presents through W32_DISPLAY_FRAME or the render3d GPU copy with
      *   the token and fb-generation (ciuki_gl_present). */
-    DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+    DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+    /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
+    DESK_SET_WINDOW_FLAGS = 98
 };
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };

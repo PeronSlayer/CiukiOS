@@ -89,8 +89,24 @@ static void dpi_windows(void)
     }
     puts("PASS G23 toolkit DPI: 48/96/120/144/192, logical layout, physical surfaces, pointer hit targets, scaled presentation and lifetime");
 }
+static void rt_topmost_flags(void)
+{
+    static struct du_window w;static struct du_ui u;open_window(&w,&u);
+    assert(du_window_set_flags(&w,4)==-1 && !w.count);
+    rt_block=1;assert(!du_window_set_flags(&w,DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU));
+    assert(du_window_turn(&w,2)==1 && w.count==1);
+    rt_block=0;assert(du_window_turn(&w,3)==1);
+    struct ciuki_message msg;assert(rt_pop(&msg));struct desk_packet p;
+    assert(msg.data[1]==DESK_SET_WINDOW_FLAGS && desk_parse(&msg,1,NULL,&p) && p.flags==DESK_NATIVE_FLAGS);
+    assert(!rt_pop(&msg));
+    assert(!du_window_set_flags(&w,0) && du_window_turn(&w,4)==1 && rt_pop(&msg));
+    assert(desk_parse(&msg,1,NULL,&p) && !p.flags && !rt_pop(&msg));
+    du_window_destroy(&w);assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
+    puts("PASS fx-topmost toolkit: flags, invalid mask, backpressure, wire request and clear");
+}
 void rt_client_tests(void)
 {
+    rt_topmost_flags();
     static struct du_window w; static struct du_ui u;
     rt_power_tests();
     open_window(&w,&u);

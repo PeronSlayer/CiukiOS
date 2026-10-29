@@ -7254,6 +7254,9 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
     DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE };
+#define DESK_NATIVE_TOPMOST 1u
+#define DESK_NATIVE_TOPMOST_MENU 2u
+#define DESK_NATIVE_FLAGS 3u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -7496,7 +7499,13 @@ LEASE_EVENT (desktop to client, 76 bytes): the additive 72-byte v3
   the token and fb-generation (ciuki_gl_present).
 
 ```c
-DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+```
+
+Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags.
+
+```c
+DESK_SET_WINDOW_FLAGS = 98
 };
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
@@ -10628,6 +10637,14 @@ f2-33: any v2 request
 
 ```c
 int du_window_move(struct du_window *, int x, int y);
+#define DU_WINDOW_TOPMOST 1u
+#define DU_WINDOW_TOPMOST_MENU 2u
+```
+
+Sets this window's band and optional checked Always on Top window command.
+
+```c
+int du_window_set_flags(struct du_window *, unsigned flags);
 int du_window_set_title(struct du_window *, const char *title);
 void du_window_close(struct du_window *);
 ```

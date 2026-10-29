@@ -153,7 +153,15 @@ void desk_focus(struct desktop *d, int i)
     if (i>=0 && d->sh.bar_raised && !desk_contains(desk_taskbar(d),d->mouse_x,d->mouse_y)) {
         d->sh.bar_raised=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     }
-    if (i == d->focus) return;
+    if (i!=d->focus && d->sh.close_program &&
+        (i<0 || (!d->clients[i].taskman && !d->clients[i].internal))) d->sh.close_program=0;
+    if (i == d->focus) {
+        if (i>=0 && d->shell && desk_taskbar_above(d,i)) {
+            d->clients[i].order=++d->order; desk_v3_restack(d);
+            desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+        }
+        return;
+    }
     if (i >= 0 && d->shell && d->sh.taskbar_key) desk_shell_taskbar_leave(d);   /* a window took the focus from the taskbar */
     if (d->v3_lease_state) {
         /* CDS can precede the drawable. Consume exactly one handoff from its
@@ -210,11 +218,12 @@ int desk_contains(struct desk_box b, int32_t x, int32_t y)
 { return x >= b.x && y >= b.y && (int64_t)x < (int64_t)b.x+b.w && (int64_t)y < (int64_t)b.y+b.h; }
 int desk_hit(const struct desktop *d, int32_t x, int32_t y)
 {
-    if (d->shell && (desk_start_contains(d,x,y) || (desk_taskbar_front(d) && desk_contains(desk_taskbar(d),x,y)))) return -1;
+    if (d->shell && desk_start_contains(d,x,y)) return -1;
     int best = -1;
     for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized &&
         (desk_contains(d->clients[i].frame, x, y) || desk_resize_hit(&d->clients[i], x, y)) &&
         (best < 0 || d->clients[i].order > d->clients[best].order)) best = i;
+    if (d->shell && desk_contains(desk_taskbar(d),x,y) && desk_taskbar_above(d,best)) return -1;
     return best;
 }
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
