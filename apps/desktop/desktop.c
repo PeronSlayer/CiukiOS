@@ -3145,6 +3145,9 @@ static void shell_setup(struct desktop *d, int gate)
     else users_profile(&d->sh.profile,"",0,0);
     if (!gate) session_folders(&d->sh.profile);   /* sec-user-05: XP per-user and common shell folders */
     d->logoff=user_logoff;
+    /* fx-dosmode: Guest gets Windows 98's "Disable single-mode MS-DOS
+     * applications" policy (the kernel credential's primary group). */
+    d->dosmode_restricted=getgid()==CIUKI_GID_GUESTS;
     if (!gate) settings_load(d);
     if (!gate) startup_stage("settings_read");
     struct stat pictures;

@@ -318,12 +318,226 @@ static void clipboard_tests(void)
     assert(enters==1);
     puts("PASS G17 clipboard: Mark/freeze, graphics refusal, chunked rectangular CP437 to UTF-8, CRLF/trim, ASCII paste, queue/focus backpressure");
 }
+/* fx-dosmode (dosmode.h): validation, persistence and the CONFIG.SYS /
+ * AUTOEXEC.BAT mapping onto the fixed unified CiukiDOS session. */
+static const struct dosbox_dosmode_line *dm_line(const struct dosbox_dosmode_plan *plan, unsigned file, unsigned number)
+{
+    for (unsigned i=0;i<plan->count;i++) if (plan->lines[i].file==file && plan->lines[i].number==number) return &plan->lines[i];
+    assert(0); return NULL;
+}
+static void dosmode_tests(void)
+{
+    struct dosbox_dosmode m,read; char path[192];
+    dosbox_dosmode_default(&m,"\\GAMES\\X.EXE");
+    assert(dosbox_dosmode_valid(&m) && dosbox_dosmode_default_record(&m) && !m.enabled && m.warn && !m.custom);
+    /* Validation: flags, the prompt, NUL, characters, line length and count. */
+    m.enabled=2; assert(!dosbox_dosmode_valid(&m)); m.enabled=1; assert(dosbox_dosmode_valid(&m));
+    m.custom=3; assert(!dosbox_dosmode_valid(&m)); m.custom=1;
+    { struct dosbox_dosmode prompt; dosbox_dosmode_default(&prompt,"@PROMPT"); assert(dosbox_dosmode_valid(&prompt));
+      prompt.enabled=1; assert(!dosbox_dosmode_valid(&prompt)); }
+    strcpy(m.autoexec,"PATH C:\\DOS\tC:\\UTIL"); assert(dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX)==1 && !dosbox_dosmode_valid(&m));
+    strcpy(m.autoexec,"OK\nCAF\xc3\xa9"); assert(dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX)==2);
+    strcpy(m.autoexec,"A\r\nB"); assert(dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX)==1);
+    memset(m.autoexec,'A',96); m.autoexec[96]=0; assert(!dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX));
+    m.autoexec[96]='A'; m.autoexec[97]=0; assert(dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX)==1);
+    memset(m.config,'B',127); m.config[127]=0; assert(!dosbox_dosmode_text_error(m.config,DOSBOX_DOSMODE_CONFIG_LINE));
+    m.config[127]='B'; m.config[128]=0; assert(dosbox_dosmode_text_error(m.config,DOSBOX_DOSMODE_CONFIG_LINE)==1);
+    m.autoexec[0]=0; for (unsigned i=0;i<24;i++) strcat(m.autoexec,"X\n");
+    assert(!dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX));            /* 24 lines and a final newline */
+    strcat(m.autoexec,"Y"); assert(dosbox_dosmode_text_error(m.autoexec,DOSBOX_COMMAND_MAX)==25);
+    memset(m.config,'C',sizeof(m.config)); assert(dosbox_dosmode_text_error(m.config,DOSBOX_DOSMODE_CONFIG_LINE)<0 && !dosbox_dosmode_valid(&m));
+    /* Persistence: missing, default (no file), round trip, corrupt, collision. */
+    dosbox_dosmode_default(&m,"\\GAMES\\X.EXE"); assert(!dosbox_dosmode_path(m.key,path,sizeof(path)));
+    dosbox_dosmode_default(&read,m.key); assert(!dosbox_dosmode_load(&read));
+    assert(!dosbox_dosmode_save(&m) && access(path,F_OK) && errno==ENOENT);
+    m.enabled=1; m.warn=0; m.custom=1; strcpy(m.config,"FILES=30\nDEVICE=C:\\SB\\CTSB16.SYS"); strcpy(m.autoexec,"SET BLASTER=A220 I5 D1\nPATH C:\\GAMES");
+    assert(!dosbox_dosmode_save(&m) && !access(path,F_OK));
+    dosbox_dosmode_default(&read,m.key); assert(dosbox_dosmode_load(&read)==1 && !memcmp(&read,&m,sizeof(m)));
+    struct dosbox_dosmode reset=m; reset.enabled=0; reset.warn=1; reset.custom=0; reset.config[0]=reset.autoexec[0]=0;
+    assert(!dosbox_dosmode_save(&reset) && access(path,F_OK) && errno==ENOENT);   /* back to defaults: forgotten */
+    assert(!dosbox_dosmode_save(&m));
+    char temp[224]; snprintf(temp,sizeof(temp),"%s.tmp.%lu",path,(unsigned long)getpid());
+    write_record(temp,"busy",4); assert(dosbox_dosmode_save(&m)<0 && errno==EEXIST); assert(!unlink(temp));
+    struct dosbox_dosmode bad=m; bad.custom=7; write_record(path,&bad,sizeof(bad));
+    dosbox_dosmode_default(&read,m.key); assert(dosbox_dosmode_load(&read)<0 && !read.enabled && !read.custom);
+    write_record(path,&m,sizeof(m)-1); assert(dosbox_dosmode_load(&read)<0);
+    assert(!dosbox_dosmode_save(&m));
+    FILE *f=fopen(path,"ab"); assert(f && fputc('x',f)=='x' && !fclose(f)); assert(dosbox_dosmode_load(&read)<0);
+    bad=m; strcpy(bad.key,"OTHER.EXE"); write_record(path,&bad,sizeof(bad));
+    assert(dosbox_dosmode_load(&read)<0 && dosbox_dosmode_save(&m)<0 && errno==EEXIST);
+    assert(dosbox_dosmode_save(&(struct dosbox_dosmode){0})<0 && errno==EINVAL);   /* never an unvalidated record */
+    assert(!unlink(path));
+    puts("PASS fx-dosmode settings: defaults, flag/prompt/character/line validation, default record forgotten, atomic save, corrupt/truncated/oversized/collision rejection");
+
+    /* Mapping: every directive class onto the session (unified-dos-contract.md). */
+    struct dosbox_dosmode_plan plan;
+    assert(!dosbox_dosmode_map(NULL,1,&plan) && plan.typed_count==1 && !strcmp(plan.typed[0],DOSBOX_DOSSTART_LINE) && !plan.count);
+    dosbox_dosmode_default(&m,"\\GAMES\\X.EXE"); m.enabled=1; m.custom=0; strcpy(m.config,"DEVICE=C:\\SB\\CTSB16.SYS");
+    assert(!dosbox_dosmode_map(&m,0,&plan) && !plan.typed_count && !plan.count);      /* Use current MS-DOS configuration */
+    m.custom=1;
+    strcpy(m.config,
+        "REM Sound Blaster game setup\n"            /* 1 ignored */
+        "DOS=HIGH,UMB\n"                            /* 2 provided */
+        "FILES=30\n"                                /* 3 provided */
+        "FILES=60\n"                                /* 4 unsupported */
+        "BUFFERS=20,0\n"                            /* 5 provided */
+        "DEVICE=C:\\DOS\\HIMEM.SYS /TESTMEM:OFF\n"  /* 6 provided (XMS) */
+        "DEVICEHIGH=C:\\DOS\\EMM386.EXE NOEMS\n"    /* 7 provided (EMS/UMB) */
+        "DEVICE=C:\\CDROM\\OAKCDROM.SYS /D:MSCD001\n" /* 8 provided (CD) */
+        "DEVICE=C:\\MOUSE\\MOUSE.SYS\n"             /* 9 provided (mouse) */
+        "DEVICE=C:\\SB16\\DRV\\CTSB16.SYS /UNIT=0\n" /* 10 unsupported (driver) */
+        "DEVICE=C:\\DOS\\ANSI.SYS\n"                /* 11 unsupported */
+        "SHELL=C:\\COMMAND.COM C:\\ /P\n"           /* 12 unsupported */
+        "[MENU]\n"                                  /* 13 unsupported */
+        "SET BLASTER=A220 I5 D1 T4\n"               /* 14 applied */
+        "BREAK=ON\n"                                /* 15 applied */
+        "INSTALLHIGH=C:\\UTIL\\TSR.EXE /X\n"        /* 16 applied (LH) */
+        "INSTALL=C:\\DOS\\SHARE.EXE\n"              /* 17 provided */
+        "LASTDRIVE=Z\n"                             /* 18 provided */
+        "STACKS=9,256\n"                            /* 19 provided */
+        "FCBS=4\n"                                  /* 20 provided */
+        "FCBS=40\n"                                 /* 21 unsupported */
+        "COUNTRY=039,850,C:\\DOS\\COUNTRY.SYS\n"    /* 22 unsupported */
+        "DEVICE?=C:\\DOS\\SETVER.EXE\n"             /* 23 unsupported */
+        "KEYBUF=64");                               /* 24 unsupported (unknown) */
+    strcpy(m.autoexec,
+        "@ECHO OFF\n"                               /* 1 ignored */
+        "PROMPT $P$G\n"                             /* 2 applied */
+        "PATH C:\\DOS;C:\\UTIL\n"                   /* 3 applied */
+        "SET TEMP=C:\\TEMP\n"                       /* 4 applied */
+        "LH C:\\DOS\\MSCDEX.EXE /D:MSCD001\n"       /* 5 provided */
+        "C:\\MOUSE\\MOUSE.COM\n"                    /* 6 provided */
+        "LOADHIGH C:\\UTIL\\KEYFIX.COM\n"           /* 7 applied */
+        "C:\\DOS\\SMARTDRV.EXE 2048\n"              /* 8 provided */
+        "DOSKEY\n"                                  /* 9 provided */
+        ":LOOP\n"                                   /* 10 unsupported */
+        "GOTO LOOP\n"                               /* 11 unsupported */
+        "IF ERRORLEVEL 1 GOTO END\n"                /* 12 unsupported */
+        "CALL C:\\GAME\\SETUP.BAT %1\n"             /* 13 unsupported */
+        "REM done\n"                                /* 14 ignored */
+        ":: comment\n"                              /* 15 ignored */
+        "WIN\n"                                     /* 16 unsupported */
+        "EXIT\n"                                    /* 17 unsupported */
+        "C:\n"                                      /* 18 applied */
+        "CD \\GAMES\n"                              /* 19 applied */
+        "IF EXIST GO.BAT CALL GO.BAT\n"             /* 20 applied */
+        "  echo Ready  \n");                        /* 21 applied, trimmed */
+    assert(dosbox_dosmode_valid(&m) && !dosbox_dosmode_map(&m,0,&plan));
+    static const uint8_t config[]={0,DOSBOX_DM_IGNORED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,
+        DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,
+        DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,
+        DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED};
+    static const uint8_t autoexec[]={0,DOSBOX_DM_IGNORED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,
+        DOSBOX_DM_APPLIED,DOSBOX_DM_PROVIDED,DOSBOX_DM_PROVIDED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,
+        DOSBOX_DM_IGNORED,DOSBOX_DM_IGNORED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_UNSUPPORTED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED,DOSBOX_DM_APPLIED};
+    assert(plan.count==24+21);
+    for (unsigned n=1;n<=24;n++) { const struct dosbox_dosmode_line *r=dm_line(&plan,DOSBOX_DM_CONFIG,n); assert(r->status==config[n] && r->reason && r->reason[0]); }
+    for (unsigned n=1;n<=21;n++) { const struct dosbox_dosmode_line *r=dm_line(&plan,DOSBOX_DM_AUTOEXEC,n); assert(r->status==autoexec[n] && r->reason && r->reason[0]); }
+    assert(strstr(dm_line(&plan,0,6)->reason,"XMS") && strstr(dm_line(&plan,0,7)->reason,"EMS") && strstr(dm_line(&plan,0,8)->reason,"CD-ROM"));
+    assert(strstr(dm_line(&plan,0,9)->reason,"mouse") && strstr(dm_line(&plan,0,10)->reason,"device drivers") && strstr(dm_line(&plan,0,4)->reason,"FILES=40"));
+    assert(strstr(dm_line(&plan,1,10)->reason,"GOTO") && strstr(dm_line(&plan,1,16)->reason,"EXIT"));
+    assert(plan.applied==3+8 && plan.unsupported==9+6 && plan.provided==11+4);
+    static const char *const typed[]={"SET BLASTER=A220 I5 D1 T4","BREAK ON","LH C:\\UTIL\\TSR.EXE /X","PROMPT $P$G","PATH C:\\DOS;C:\\UTIL",
+        "SET TEMP=C:\\TEMP","LOADHIGH C:\\UTIL\\KEYFIX.COM","C:","CD \\GAMES","IF EXIST GO.BAT CALL GO.BAT","echo Ready"};
+    assert(plan.typed_count==sizeof(typed)/sizeof(*typed));
+    for (unsigned i=0;i<plan.typed_count;i++) assert(!strcmp(plan.typed[i],typed[i]));
+    char report[160]; dosbox_dosmode_report(&plan,report,sizeof(report));
+    assert(!strcmp(report,"CONFIG.SYS 4, 10, 11, 12, 13, 21, 22, 23, 24; AUTOEXEC.BAT 10, 11, 12, 13, 16, 17"));
+    /* Typed before the program: the lines, then CD and the program (G17). */
+    struct dosbox_profile p; dosbox_profile_default(&p,"\\GAMES\\X.EXE -y");
+    struct dosbox_key *keys=calloc(DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS,sizeof(*keys)); assert(keys);
+    int n=dosbox_dosmode_keys(&plan,&p,keys,DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS); assert(n>0);
+    unsigned ends=0; for (int i=0;i<n;i++) {
+        if (keys[i].line_end) ends++;
+        assert(keys[i].group<=i && keys[i].main<(unsigned)n && keys[i].main>=keys[i].group);
+        assert(dosbox_resume(keys,(unsigned)n,(unsigned)i)<=(unsigned)n);
+    }
+    assert(ends==plan.typed_count+2);
+    assert(dosbox_dosmode_keys(&plan,&p,keys,16)<0);
+    /* The longest valid configuration still fits the DOS Box's key buffer. */
+    for (unsigned i=0;i<23;i++) { memset(m.autoexec+i*42,'%',41); m.autoexec[i*42+41]='\n'; }
+    m.autoexec[23*42]=0; m.config[0]=0;
+    for (unsigned i=0;i<23;i++) { char line[48]; snprintf(line,sizeof(line),"SET V%02u=%s\n",i,"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"); strcat(m.config,line); }
+    for (unsigned i=0;i<23;i++) m.autoexec[i*42]='?';
+    assert(dosbox_dosmode_valid(&m) && !dosbox_dosmode_map(&m,0,&plan) && plan.typed_count==46);
+    assert(dosbox_dosmode_keys(&plan,&p,keys,DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS)>0);
+    free(keys);
+    puts("PASS fx-dosmode mapping: CONFIG.SYS provided/applied/unsupported (XMS, EMS, CD, mouse, FILES, FCBS, drivers, SHELL, menus), AUTOEXEC.BAT typed/provided/unsupported (control flow, WIN, EXIT), DOSSTART, report, bounded keys");
+}
+/* fx-dosmode: Program > Advanced... in the DOS Box's own sheet. */
+static void text(const char *s) { for (;*s;s++) event(CIUKI_INPUT_TEXT,(unsigned char)*s,0,0); }
+static void key(int code) { event(CIUKI_INPUT_KEY,code,1,0); }
+static void advanced_tests(void)
+{
+    memset(&window,0,sizeof(window));
+    dosbox_profile_default(&window.profile,"\\GAMES\\X.EXE"); dosbox_dosmode_default(&window.dosmode,window.profile.key);
+    db_properties(&window);
+    /* Tab from the Program page's last field reaches Advanced...; Enter opens it. */
+    for (unsigned i=0;i<4;i++) key(CIUKI_KEY_TAB);
+    assert(window.advanced_focus && !window.advanced);
+    text("Z"); assert(!strchr(window.draft.batch,'Z') && !strchr(window.draft.command,'Z'));
+    key(CIUKI_KEY_TAB); assert(!window.advanced_focus && window.field==0);
+    window.field=3; key(CIUKI_KEY_TAB); assert(window.advanced_focus);
+    key(CIUKI_KEY_ENTER); assert(window.advanced && window.properties && window.advanced_field==DB_ADV_MODE);
+    /* Unchecked MS-DOS mode greys everything else: Tab goes to OK. */
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CANCEL);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_MODE);
+    key(CIUKI_KEY_SPACE); assert(window.dosmode_draft.enabled);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_WARN);
+    key(CIUKI_KEY_SPACE); assert(!window.dosmode_draft.warn);
+    key(CIUKI_KEY_TAB); key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CUSTOM);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);   /* the files wait for "Specify a new" */
+    window.advanced_field=DB_ADV_CUSTOM; key(CIUKI_KEY_SPACE); assert(window.dosmode_draft.custom);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CONFIG);
+    text("FILES=30"); key(CIUKI_KEY_ENTER); text("DEVICE=C:\\SB\\CTSB16.SYS");
+    assert(!strcmp(window.dosmode_draft.config,"FILES=30\nDEVICE=C:\\SB\\CTSB16.SYS"));
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_AUTOEXEC);
+    for (unsigned i=0;i<100;i++) text("A");
+    assert(strlen(window.dosmode_draft.autoexec)==DOSBOX_COMMAND_MAX);   /* a typed line stays within the prompt */
+    for (unsigned i=0;i<DOSBOX_COMMAND_MAX;i++) key(CIUKI_KEY_BACKSPACE);
+    assert(!window.dosmode_draft.autoexec[0]);
+    text("PATH C:\\GAMES"); key(CIUKI_KEY_ENTER); text("GOTO START");
+    /* Painting with the dialog open stays inside the surface. */
+    static uint32_t guest[640*480],pixels[640*480];
+    struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
+    db_paint(&window,&canvas,guest); assert(!window.dirty);
+    /* Esc cancels the dialog only; the stored settings are untouched. */
+    struct dosbox_dosmode draft=window.dosmode_draft;
+    key(CIUKI_KEY_ESCAPE); assert(!window.advanced && window.properties && !window.dosmode.enabled && !window.dosmode_dirty);
+    db_advanced_open(&window); assert(!window.dosmode_draft.enabled);
+    window.dosmode_draft=draft; window.advanced_field=DB_ADV_OK; key(CIUKI_KEY_ENTER);
+    assert(!window.advanced && window.dosmode_dirty && window.dosmode.enabled && window.dosmode.custom);
+    assert(!strcmp(window.notice,"Not supported in CiukiOS MS-DOS mode: CONFIG.SYS 2; AUTOEXEC.BAT 2."));
+    /* The sheet's OK stores the program profile and its MS-DOS mode. */
+    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties && !window.dosmode_dirty);
+    struct dosbox_dosmode stored; dosbox_dosmode_default(&stored,"\\GAMES\\X.EXE");
+    assert(dosbox_dosmode_load(&stored)==1 && stored.enabled && !stored.warn && stored.custom && !strcmp(stored.autoexec,"PATH C:\\GAMES\nGOTO START"));
+    /* Mouse: Advanced... button, MS-DOS mode box, Cancel. */
+    db_properties(&window); struct du_rect b=db_advanced_button();
+    event(CIUKI_INPUT_MOTION,0,b.x+3,b.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(window.advanced);
+    struct du_rect r=db_adv_rect(DB_ADV_MODE);
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(!window.dosmode_draft.enabled);
+    r=db_adv_rect(DB_ADV_CANCEL);
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(!window.advanced && window.dosmode.enabled);
+    window.properties=0;
+    /* The DOS prompt has no MS-DOS mode of its own (Restart in MS-DOS mode). */
+    dosbox_profile_default(&window.profile,""); dosbox_dosmode_default(&window.dosmode,window.profile.key);
+    db_properties(&window); db_advanced_open(&window);
+    assert(!db_adv_enabled(&window,DB_ADV_MODE) && window.advanced_field==DB_ADV_CANCEL);
+    window.advanced_field=DB_ADV_MODE; key(CIUKI_KEY_SPACE); assert(!window.dosmode_draft.enabled);
+    db_paint(&window,&canvas,guest);
+    key(CIUKI_KEY_ESCAPE); window.properties=0;
+    char path[192]; assert(!dosbox_dosmode_path(stored.key,path,sizeof(path)) && !unlink(path));
+    assert(!dosbox_profile_path("\\GAMES\\X.EXE",path,sizeof(path)) && !unlink(path));
+    puts("PASS fx-dosmode Advanced Program Settings: Tab/Enter/mouse, greyed choices, bounded typing, Esc/Cancel keep the stored settings, OK names unsupported lines, sheet OK stores, DOS prompt excluded");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
-    profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests();
+    profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));
     puts("PASS G17 DOS program properties and window controls"); return 0;

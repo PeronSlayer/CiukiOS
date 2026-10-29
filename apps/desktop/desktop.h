@@ -409,6 +409,24 @@ struct desk_access {
     uint64_t mouse_stamp, focus_stamp; int focus_cx, focus_cy;
     int mag_side;
 };
+/* fx-dosmode (DOS-9, SD-1): Restart in MS-DOS mode and the per-program MS-DOS
+ * mode. Windows 98 ended every task, unloaded itself and ran real-mode MS-DOS
+ * with that program's CONFIG.SYS/AUTOEXEC.BAT, then restarted Windows. Here
+ * the VMM and this desktop stay resident: the session's programs are asked
+ * and closed as at Log Off (action DESK_ACTION_DOSMODE), one exclusive
+ * full-screen DOS Box runs with the user's own credential and the desktop
+ * starts nothing until it ends; then it returns as Windows restarted: the
+ * owner's logon (LOGON lock when the account has a password) and the
+ * Startup programs again (docs/design/dos-program-properties.md). */
+#define DESK_ACTION_DOSMODE 4
+enum { DESK_DOSMODE_IDLE, DESK_DOSMODE_CONFIRM, DESK_DOSMODE_PENDING, DESK_DOSMODE_ACTIVE, DESK_DOSMODE_RETURNING };
+struct desk_dosmode {
+    int state, client, failed;   /* client: slot + 1 of the session's DOS Box, 0 none */
+    uint32_t pid;
+    uint64_t since;
+    unsigned sessions;
+    char command[97];            /* empty: Restart in MS-DOS mode (the prompt) */
+};
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
@@ -601,6 +619,11 @@ struct desktop {
     struct desk_access acc;
     struct desk_power_sequence power;
     struct desk_session session;   /* G3: the end-of-session queries before power */
+    struct desk_dosmode dosmode;   /* fx-dosmode: the MS-DOS mode session */
+    /* fx-dosmode: Windows 98's "Disable single-mode MS-DOS applications"
+     * policy (NoRealMode), applied to Guest: no Restart in MS-DOS mode and
+     * no per-program MS-DOS mode. Set from the kernel credential. */
+    int dosmode_restricted;
     struct desk_end_task end_task;
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
@@ -802,7 +825,14 @@ int desk_power_cancelable(const struct desktop *);   /* 0 while call 73 runs: it
 void desk_close_timeouts(struct desktop *);
 void desk_child_exited(struct desktop *, uint32_t pid, int status);
 void desk_client_invalid(struct desktop *, int slot);   /* POLLNVAL on a client channel */
-void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off */
+void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off, 4 MS-DOS mode (fx-dosmode) */
+/* fx-dosmode: command empty for Restart in MS-DOS mode, else a DOS Box
+ * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,
+ * the user is told), -EBUSY, -EINVAL, -ENOENT (no /Programs/dosbox). */
+int desk_dosmode_request(struct desktop *, const char *command, int warn);
+void desk_dosmode_confirm(struct desktop *, int yes);   /* the warning's Yes/No */
+int desk_dosmode_available(const struct desktop *);     /* Shut Down lists Restart in MS-DOS mode */
+void desk_dosmode_tick(struct desktop *);
 /* G11: queue a WM_POWERBROADCAST to every Win32 window (coalesces status
  * changes); desk_power_policy_tick drives the queue, the Stand by sequence
  * and the idle standby timer (shell.c, from desk_shell_tick). */

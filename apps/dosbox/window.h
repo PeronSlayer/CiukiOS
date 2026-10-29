@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_WINDOW_H
 #define CIUKI_DOSBOX_WINDOW_H
-#include "program.h"
+#include "dosmode.h"
 #include "../libdeskui/deskui.h"
 #include <stddef.h>
 
@@ -18,6 +18,10 @@ struct dosbox_window {
     int marking, selecting, selected, x0, y0, x1, y1;
     unsigned columns, rows, scroll_x, scroll_y;
     char notice[128];
+    /* fx-dosmode: Program > Advanced (Advanced Program Settings). The
+     * dialog edits a draft; its OK keeps it for the sheet's OK/Apply. */
+    struct dosbox_dosmode dosmode, dosmode_draft;
+    int advanced, advanced_field, advanced_focus, dosmode_dirty;
 };
 struct dosbox_field { const char *name; unsigned page, offset, maximum; const char *const *choices; };
 static const char *const db_zoom[]={"Fit","100%","125%"};
@@ -121,20 +125,145 @@ static inline void db_notice(struct dosbox_window *w, const char *text)
 static inline void db_properties(struct dosbox_window *w)
 {
     w->draft=w->profile; w->properties=1; w->page=0; w->field=0; w->dirty=1;
-    w->notice[0]=0;
+    w->notice[0]=0; w->advanced=w->advanced_focus=0;
 }
 static inline void db_page(struct dosbox_window *w, int page)
 {
-    w->page=(page+5)%5;
+    w->page=(page+5)%5; w->advanced_focus=0;
     for (unsigned i=0;i<DB_FIELD_COUNT;i++) if ((int)db_fields[i].page==w->page) { w->field=(int)i; break; }
     w->dirty=1;
 }
 static inline int db_apply(struct dosbox_window *w, int close_sheet)
 {
     if (dosbox_profile_save(&w->draft)) { db_notice(w,"Cannot save properties. Check command, paths and available disk space."); return DB_NONE; }
-    w->profile=w->draft; w->properties=!close_sheet; w->dirty=1;
+    w->profile=w->draft;
+    /* fx-dosmode: the Advanced settings are stored with the sheet (the PIF). */
+    if (w->dosmode_dirty && dosbox_dosmode_save(&w->dosmode)) {
+        w->dirty=1; db_notice(w,"Cannot save the MS-DOS mode settings. Check the available disk space."); return DB_NONE;
+    }
+    w->dosmode_dirty=0; w->properties=!close_sheet; w->dirty=1;
     db_notice(w,"Saved. Program and memory changes apply on the next launch.");
     return DB_APPLY;
+}
+/* ---- fx-dosmode: Advanced Program Settings ------------------------------
+ * Windows 98 Program tab > Advanced (Resource Kit ch. 25 wrkc25_3.htm; the
+ * Windows 95 help "Advanced program properties sheet"): MS-DOS mode, Warn
+ * before entering MS-DOS mode, Use current / Specify a new MS-DOS
+ * configuration and the two files. Controls that CiukiOS does not implement
+ * ("Prevent MS-DOS-based programs from detecting Windows", "Suggest MS-DOS
+ * mode as necessary", Configuration...) are not shown. */
+enum { DB_ADV_MODE, DB_ADV_WARN, DB_ADV_CURRENT, DB_ADV_CUSTOM, DB_ADV_CONFIG, DB_ADV_AUTOEXEC, DB_ADV_OK, DB_ADV_CANCEL, DB_ADV_FIELDS };
+#define DB_ADV_X (DB_SX+20)
+#define DB_ADV_Y (DB_SY+14)
+#define DB_ADV_W 520
+#define DB_ADV_H 410
+#define DB_ADV_LINE 14
+static inline struct du_rect db_advanced_button(void)
+{ return (struct du_rect){DB_PAGE_X+DB_PAGE_W-118,DB_PAGE_Y+202,100,DB_BUTTON_H}; }
+static inline struct du_rect db_adv_rect(int field)
+{
+    switch (field) {
+    case DB_ADV_MODE: return (struct du_rect){DB_ADV_X+16,DB_ADV_Y+34,DB_ADV_W-32,18};
+    case DB_ADV_WARN: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+58,DB_ADV_W-56,18};
+    case DB_ADV_CURRENT: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+82,DB_ADV_W-56,18};
+    case DB_ADV_CUSTOM: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+104,DB_ADV_W-56,18};
+    case DB_ADV_CONFIG: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+146,DB_ADV_W-56,84};
+    case DB_ADV_AUTOEXEC: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+256,DB_ADV_W-56,84};
+    case DB_ADV_OK: return (struct du_rect){DB_ADV_X+DB_ADV_W-10-2*DB_BUTTON_W-6,DB_ADV_Y+DB_ADV_H-32,DB_BUTTON_W,DB_BUTTON_H};
+    default: return (struct du_rect){DB_ADV_X+DB_ADV_W-10-DB_BUTTON_W,DB_ADV_Y+DB_ADV_H-32,DB_BUTTON_W,DB_BUTTON_H};
+    }
+}
+/* Windows greys the choices below an unchecked MS-DOS mode, and the files
+ * below "Use current MS-DOS configuration". The DOS prompt has no MS-DOS
+ * mode of its own (Restart in MS-DOS mode is). */
+static inline int db_adv_enabled(const struct dosbox_window *w, int field)
+{
+    const struct dosbox_dosmode *m=&w->dosmode_draft;
+    if (field==DB_ADV_MODE) return m->key[0]!='@';
+    if (field>=DB_ADV_WARN && field<=DB_ADV_CUSTOM) return (int)m->enabled;
+    if (field==DB_ADV_CONFIG || field==DB_ADV_AUTOEXEC) return m->enabled && m->custom;
+    return 1;
+}
+static inline char *db_adv_text(struct dosbox_window *w, int field)
+{ return field==DB_ADV_CONFIG ? w->dosmode_draft.config : w->dosmode_draft.autoexec; }
+static inline void db_advanced_open(struct dosbox_window *w)
+{
+    if (w->dosmode.magic!=DOSBOX_DOSMODE_MAGIC) dosbox_dosmode_default(&w->dosmode,w->draft.key);
+    w->dosmode_draft=w->dosmode; snprintf(w->dosmode_draft.key,sizeof(w->dosmode_draft.key),"%s",w->draft.key);
+    w->advanced=1; w->advanced_field=db_adv_enabled(w,DB_ADV_MODE) ? DB_ADV_MODE : DB_ADV_CANCEL;
+    w->advanced_focus=0; w->notice[0]=0; w->dirty=1;
+}
+/* OK: an invalid line keeps the dialog open; otherwise the draft waits for
+ * the sheet's OK/Apply and the unsupported lines are named. */
+static inline void db_advanced_ok(struct dosbox_window *w)
+{
+    struct dosbox_dosmode *m=&w->dosmode_draft;
+    int config=dosbox_dosmode_text_error(m->config,DOSBOX_DOSMODE_CONFIG_LINE), autoexec=dosbox_dosmode_text_error(m->autoexec,DOSBOX_COMMAND_MAX);
+    char text[128];
+    if (config || autoexec) {
+        snprintf(text,sizeof(text),"%s line %d is too long or past line %u.",config ? "CONFIG.SYS" : "AUTOEXEC.BAT",config ? config : autoexec,DOSBOX_DOSMODE_LINES);
+        db_notice(w,text); return;
+    }
+    if (!dosbox_dosmode_valid(m)) { db_notice(w,"These MS-DOS mode settings are not valid."); return; }
+    struct dosbox_dosmode_plan plan; char lines[96];
+    if (dosbox_dosmode_map(m,0,&plan)) { db_notice(w,"These MS-DOS mode settings are not valid."); return; }
+    dosbox_dosmode_report(&plan,lines,sizeof(lines));
+    w->dosmode=*m; w->dosmode_dirty=1; w->advanced=0;
+    if (m->enabled && m->custom && plan.unsupported) snprintf(text,sizeof(text),"Not supported in CiukiOS MS-DOS mode: %s.",lines);
+    else snprintf(text,sizeof(text),"MS-DOS mode settings are saved with OK or Apply.");
+    db_notice(w,text);
+}
+/* A character or line break that keeps the text valid; refused otherwise. */
+static inline void db_adv_type(struct dosbox_window *w, int field, char ch)
+{
+    char *s=db_adv_text(w,field); size_t n=strlen(s);
+    if (n+1>=DOSBOX_DOSMODE_TEXT) return;
+    s[n]=ch; s[n+1]=0;
+    if (dosbox_dosmode_text_error(s,field==DB_ADV_CONFIG ? DOSBOX_DOSMODE_CONFIG_LINE : DOSBOX_COMMAND_MAX)) s[n]=0;
+    w->dirty=1;
+}
+static inline void db_adv_toggle(struct dosbox_window *w, int field)
+{
+    struct dosbox_dosmode *m=&w->dosmode_draft;
+    if (!db_adv_enabled(w,field)) return;
+    if (field==DB_ADV_MODE) m->enabled=!m->enabled;
+    else if (field==DB_ADV_WARN) m->warn=!m->warn;
+    else if (field==DB_ADV_CURRENT) m->custom=0;
+    else if (field==DB_ADV_CUSTOM) m->custom=1;
+    w->dirty=1;
+}
+static inline int db_advanced_input(struct dosbox_window *w, const struct ciuki_input_event *e)
+{
+    int field=w->advanced_field;
+    if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
+        for (int f=0;f<DB_ADV_FIELDS;f++) {
+            if (!db_in(db_adv_rect(f),w->mouse_x,w->mouse_y) || !db_adv_enabled(w,f)) continue;
+            w->advanced_field=f; w->dirty=1;
+            if (f==DB_ADV_OK) db_advanced_ok(w);
+            else if (f==DB_ADV_CANCEL) w->advanced=0;
+            else if (f<DB_ADV_CONFIG) db_adv_toggle(w,f);
+            break;
+        }
+    } else if (e->type==CIUKI_INPUT_TEXT) {
+        if ((field==DB_ADV_CONFIG || field==DB_ADV_AUTOEXEC) && db_adv_enabled(w,field) && e->code>=32 && e->code<=126) db_adv_type(w,field,(char)e->code);
+    } else if (e->type==CIUKI_INPUT_KEY && e->value) {
+        int text=(field==DB_ADV_CONFIG || field==DB_ADV_AUTOEXEC) && db_adv_enabled(w,field);
+        if (e->code==CIUKI_KEY_ESCAPE) { w->advanced=0; w->dirty=1; }
+        else if (e->code==CIUKI_KEY_TAB) {
+            int f=field;
+            do { f=(f+(w->shift ? DB_ADV_FIELDS-1 : 1))%DB_ADV_FIELDS; } while (!db_adv_enabled(w,f));
+            w->advanced_field=f; w->dirty=1;
+        } else if (e->code==CIUKI_KEY_ENTER) {
+            if (text) db_adv_type(w,field,'\n');
+            else if (field==DB_ADV_CANCEL) { w->advanced=0; w->dirty=1; }
+            else db_advanced_ok(w);
+        } else if (e->code==CIUKI_KEY_BACKSPACE && text) {
+            char *s=db_adv_text(w,field); size_t n=strlen(s); if (n) s[n-1]=0; w->dirty=1;
+        } else if (e->code==CIUKI_KEY_SPACE && field<DB_ADV_CONFIG) db_adv_toggle(w,field);
+        else if (e->code==CIUKI_KEY_SPACE && field==DB_ADV_OK) db_advanced_ok(w);
+        else if (e->code==CIUKI_KEY_SPACE && field==DB_ADV_CANCEL) { w->advanced=0; w->dirty=1; }
+    }
+    return 1;
 }
 static inline int db_source_x(const struct dosbox_window *w, int x)
 {
@@ -192,9 +321,11 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
         return 1;
     }
     if (w->properties) {
+        if (w->advanced) return db_advanced_input(w,e);
         if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
             int x=w->mouse_x, y=w->mouse_y;
             if (y>=DB_TAB_Y && y<DB_TAB_Y+DB_TAB_H && x>=DB_TAB_X && x<DB_TAB_X+5*DB_TAB_W) db_page(w,(x-DB_TAB_X)/DB_TAB_W);
+            else if (!w->page && db_in(db_advanced_button(),x,y)) db_advanced_open(w);
             else if (y>=DB_BUTTON_Y && y<DB_BUTTON_Y+DB_BUTTON_H && x>=db_button_rect(0).x && x<db_button_rect(2).x+DB_BUTTON_W) {
                 for (int button=0;button<3;button++) if (db_in(db_button_rect(button),x,y)) {
                     if (button==1) { w->properties=0; w->dirty=1; }
@@ -204,7 +335,7 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
                 for (unsigned i=0;i<DB_FIELD_COUNT;i++) if ((int)db_fields[i].page==w->page) {
                     struct du_rect row=db_row(i); row.y-=4; row.h+=8;
                     if (!db_in(row,x,y)) continue;
-                    w->field=(int)i; w->dirty=1;
+                    w->field=(int)i; w->advanced_focus=0; w->dirty=1;
                     uint32_t *n=db_value(&w->draft,i);
                     if (db_kind(i)==DB_KIND_SLIDER) {
                         struct du_rect t=db_control(i); int v=(x-t.x-6)*(int)db_fields[i].maximum/(t.w-12);
@@ -215,18 +346,26 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
             }
         } else if (e->type==CIUKI_INPUT_TEXT) {
             unsigned i=(unsigned)w->field; char *s=db_text(&w->draft,i); int shift;
-            if (db_text_field(i) && e->code>=32 && e->code<=126 && dosbox_key_for((char)e->code,&shift)) {
+            if (!w->advanced_focus && db_text_field(i) && e->code>=32 && e->code<=126 && dosbox_key_for((char)e->code,&shift)) {
                 size_t n=strlen(s); if (n<db_fields[i].maximum) { s[n]=(char)e->code; s[n+1]=0; w->dirty=1; }
             }
         } else if (e->type==CIUKI_INPUT_KEY && e->value) {
             unsigned i=(unsigned)w->field;
             if (e->code==CIUKI_KEY_ESCAPE) { w->properties=0; w->dirty=1; }
+            else if (w->advanced_focus && (e->code==CIUKI_KEY_ENTER || e->code==CIUKI_KEY_SPACE)) db_advanced_open(w);
             else if (e->code==CIUKI_KEY_ENTER) *action=db_apply(w,1);
             else if (e->code==CIUKI_KEY_F6) db_page(w,w->page+(w->shift ? -1 : 1));
             else if (e->code==CIUKI_KEY_TAB) {
-                do { i=(i+(w->shift ? DB_FIELD_COUNT-1 : 1))%DB_FIELD_COUNT; } while ((int)db_fields[i].page!=w->page);
+                /* fx-dosmode: the Program page's Advanced... button follows
+                 * its last field in the Tab order. */
+                unsigned first=DB_FIELD_COUNT,last=0;
+                for (unsigned k=0;k<DB_FIELD_COUNT;k++) if (!db_fields[k].page) { if (first==DB_FIELD_COUNT) first=k; last=k; }
+                if (!w->page && w->advanced_focus) { w->advanced_focus=0; i=w->shift ? last : first; }
+                else if (!w->page && i==(w->shift ? first : last)) w->advanced_focus=1;
+                else do { i=(i+(w->shift ? DB_FIELD_COUNT-1 : 1))%DB_FIELD_COUNT; } while ((int)db_fields[i].page!=w->page);
                 w->field=(int)i; w->dirty=1;
-            } else if (e->code==CIUKI_KEY_BACKSPACE && db_text_field(i)) {
+            } else if (w->advanced_focus) { /* a button: no value to change */ }
+            else if (e->code==CIUKI_KEY_BACKSPACE && db_text_field(i)) {
                 char *s=db_text(&w->draft,i); size_t n=strlen(s); if (n) s[n-1]=0; w->dirty=1;
             } else if (!db_text_field(i) && (e->code==CIUKI_KEY_SPACE || e->code==CIUKI_KEY_RIGHT || e->code==CIUKI_KEY_LEFT)) {
                 uint32_t *n=db_value(&w->draft,i), max=db_fields[i].maximum;
@@ -386,6 +525,60 @@ static inline void db_paint_tip(struct dosbox_window *w, struct du_canvas *c)
     du_fill(c,r,0xffffe1u); db_outline(c,r,0);
     du_text_fit(c,r.x+5,r.y+5,width-8,text,0);
 }
+static inline void db_radio(struct du_canvas *c, int x, int y, int value)
+{
+    for (int yy=0;yy<13;yy++) for (int xx=0;xx<13;xx++) {   /* 13 px circle, sunken */
+        int dx=2*xx-12, dy=2*yy-12, r2=dx*dx+dy*dy;
+        if (r2<=144) db_rect(c,x+xx,y+yy,1,1,r2>110 ? DU_SHADOW : DU_WINDOW);
+        if (value && r2<=20) db_rect(c,x+xx,y+yy,1,1,DU_INK);
+    }
+}
+/* A multi-line box: its last lines, the caret after the text when focused. */
+static inline void db_lines(struct du_canvas *c, struct du_rect b, const char *text, int focused, int enabled)
+{
+    du_fill(c,b,enabled ? DU_WINDOW : DU_FACE); du_edge(c,b,DU_SUNKEN);
+    unsigned total=1; for (const char *s=text;*s;s++) total+=*s=='\n';
+    unsigned rows=(unsigned)(b.h-6)/DB_ADV_LINE, skip=total>rows ? total-rows : 0, row=0;
+    const char *s=text;
+    for (unsigned line=0;line<total;line++) {
+        size_t n=strcspn(s,"\n"); char buffer[DOSBOX_DOSMODE_CONFIG_LINE+1];
+        memcpy(buffer,s,n); buffer[n]=0; s+=n+(s[n]=='\n');
+        if (line<skip) continue;
+        du_text_fit(c,b.x+4,b.y+4+(int)row*DB_ADV_LINE,b.w-10,buffer,enabled ? DU_INK : DU_SHADOW);
+        if (focused && line+1==total) {
+            int x=b.x+4+du_text_width(buffer); if (x>b.x+b.w-4) x=b.x+b.w-4;
+            db_rect(c,x,b.y+3+(int)row*DB_ADV_LINE,1,13,DU_INK);
+        }
+        row++;
+    }
+}
+static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *c)
+{
+    struct du_rect box={DB_ADV_X,DB_ADV_Y,DB_ADV_W,DB_ADV_H};
+    const struct dosbox_dosmode *m=&w->dosmode_draft;
+    du_fill(c,box,DU_FACE); du_edge(c,box,DU_RAISED);
+    db_rect(c,DB_ADV_X+3,DB_ADV_Y+3,DB_ADV_W-6,18,DU_SELECT);
+    du_text_fit(c,DB_ADV_X+8,DB_ADV_Y+8,DB_ADV_W-20,"Advanced Program Settings",DU_SELECT_INK);
+    static const char *const names[]={"MS-DOS mode","Warn before entering MS-DOS mode",
+        "Use current MS-DOS configuration","Specify a new MS-DOS configuration"};
+    for (int f=DB_ADV_MODE;f<=DB_ADV_CUSTOM;f++) {
+        struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f), focus=w->advanced_field==f;
+        if (f<=DB_ADV_WARN) db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)(f==DB_ADV_MODE ? m->enabled : m->warn));
+        else db_radio(c,r.x,r.y+2,f==DB_ADV_CUSTOM ? (int)m->custom : !m->custom);
+        du_text_fit(c,r.x+20,r.y+4,r.w-24,names[f],on ? DU_INK : DU_SHADOW);
+        if (focus) db_dots(c,(struct du_rect){r.x+17,r.y+1,du_text_width(names[f])+6,17});
+    }
+    if (m->key[0]=='@')
+        du_text_fit(c,DB_ADV_X+150,DB_ADV_Y+38,DB_ADV_W-166,"(Shut Down > Restart in MS-DOS mode)",DU_SHADOW);
+    for (int f=DB_ADV_CONFIG;f<=DB_ADV_AUTOEXEC;f++) {
+        struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f);
+        du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? "CONFIG.SYS for MS-DOS mode:" : "AUTOEXEC.BAT for MS-DOS mode:",on ? DU_INK : DU_SHADOW);
+        db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f,on);
+    }
+    if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+352,DB_ADV_W-32,w->notice,DU_INK);
+    db_button(c,db_adv_rect(DB_ADV_OK),"OK",w->advanced_field!=DB_ADV_CANCEL,0);
+    db_button(c,db_adv_rect(DB_ADV_CANCEL),"Cancel",w->advanced_field==DB_ADV_CANCEL,0);
+}
 static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
 {
     struct du_rect sheet={DB_SX,DB_SY,DB_SW,DB_SH};
@@ -428,7 +621,12 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
             du_text_fit(c,ctl.x+ctl.w+10,ctl.y+7,40,value,DU_INK);
         }
     }
-    static const char *const help[]={"Command, folder and batch take effect next launch. F6 changes page.",
+    if (!w->page) {   /* fx-dosmode: Program > Advanced... */
+        struct du_rect b=db_advanced_button();
+        db_button(c,b,"Advanced...",0,0);
+        if (w->advanced_focus) db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
+    }
+    static const char *const help[]={"Command, folder and batch take effect next launch. Advanced... sets MS-DOS mode. F6 changes page.",
         "VGA raster font; guest glyphs and colours are preserved. Wheel over toolbar scrolls.",
         "Conventional, EMS, XMS and DPMI amounts: automatic. Protected memory: VMM managed.",
         "For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept.",
@@ -439,6 +637,7 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
     db_button(c,db_button_rect(0),"OK",1,0);
     db_button(c,db_button_rect(1),"Cancel",0,0);
     db_button(c,db_button_rect(2),"Apply",0,0);
+    if (w->advanced) db_paint_advanced(w,c);
 }
 static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, const uint32_t *guest,
                                  const uint32_t *source_rows, uint32_t *damage_rows)

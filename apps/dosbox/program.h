@@ -216,6 +216,10 @@ static inline int dosbox_profile_line(const char *line, struct dosbox_key *keys,
     }
     return (int)at;
 }
+/* fx-dosmode: key events appended after `at` others keep their focus-resume
+ * groups (dosbox_resume) relative to the whole list. */
+static inline void dosbox_keys_rebase(struct dosbox_key *keys, unsigned count, unsigned at)
+{ for (unsigned j=0;j<count;j++) { keys[j].group=(uint16_t)(keys[j].group+at); keys[j].main=(uint16_t)(keys[j].main+at); } }
 static inline int dosbox_profile_keys(const struct dosbox_profile *p, struct dosbox_key *keys, unsigned capacity)
 {
     unsigned at=0;

@@ -4,9 +4,12 @@
  * this process forwards window focus and input, reports damage and closes
  * the VM with the window. Its death terminates the VM through the
  * supervisor. Protocol: apps/desktop/protocol.h (v2 close requests).
- * Usage: dosbox [--channel-fd=N] [--name=TITLE] [--network=off|ipx] [COMMAND...]: the optional
+ * Usage: dosbox [--channel-fd=N] [--name=TITLE] [--network=off|ipx] [--dos-mode] [COMMAND...]: the optional
  * command (its words joined by spaces) is typed at the DOS prompt once the
  * VM is running and the window has the focus (autorun.h; Programs > Games).
+ * fx-dosmode: --dos-mode is the MS-DOS mode session the desktop starts after
+ * the user's programs closed (dosmode.h); a program whose MS-DOS mode is set
+ * is otherwise handed to the desktop (DESK_DOS_MODE) instead of a window.
  * SPDX-License-Identifier: MIT */
 #include "autorun.h"
 #include <ciuki/dosvm.h>
@@ -72,10 +75,13 @@ static uint64_t now_ms(void)
 /* Each line waits for the actual empty shell input loop, rather than fixed
  * 400/800 ms sleeps. Keep the existing bounded key-event pace. */
 #define AUTORUN_EVENTS_PER_TICK 1u
-static struct dosbox_key autorun[DOSBOX_PROFILE_KEYS];
+static struct dosbox_key autorun[DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS];
 static unsigned autorun_count, autorun_next;
 static uint64_t autorun_at;   /* 0: not yet armed (VM still booting) */
 static int autorun_launch_armed, autorun_launch_sent;
+/* fx-dosmode: this DOS Box is the MS-DOS mode session; its prompt form
+ * (Restart in MS-DOS mode) launches no program, so nothing is armed. */
+static int dos_mode_session, autorun_no_launch;
 static int autorun_wait_prompt=1;
 /* Types the next events; 0, or -1 on a fatal VM/input error. */
 static int autorun_step(uint32_t id, uint32_t generation, int focused, int prompt_ready)
@@ -89,7 +95,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
     for (unsigned sent = 0; sent < AUTORUN_EVENTS_PER_TICK && autorun_next < autorun_count; sent++) {
         const struct dosbox_key *k = &autorun[autorun_next];
         struct ciuki_dosvm_command c;
-        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_launch_armed) {
+        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_launch_armed && !autorun_no_launch) {
             command(&c, id, generation);
             if (ciuki_dosvm(CIUKI_DOSVM_LAUNCH, &c)) return -1;
             autorun_launch_armed = 1;
@@ -105,7 +111,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
             if (errno == ESRCH) return -1;
             return -1;
         }
-        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count)
+        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_no_launch)
             autorun_launch_sent = 1;
         autorun_next++;
         if (k->line_end) { autorun_at = now + 1; autorun_wait_prompt=1; return 0; }
@@ -215,6 +221,7 @@ static int fullscreen_enter(uint32_t id, uint32_t generation)
  * program in the mode it last used). Only the usage field is stored. */
 static void remember_usage(uint32_t id, uint32_t generation, int fullscreen, const char *source)
 {
+    if (dos_mode_session) return;   /* fx-dosmode: MS-DOS mode is always exclusive full screen */
     uint32_t before=window.profile.screen, next=dosbox_usage_after(before,fullscreen,fs_graphics);
     if (next==before) return;
     window.profile.screen=next; window.draft.screen=next;
@@ -273,6 +280,27 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     }
     return 0;
 }
+/* fx-dosmode: a program set to MS-DOS mode does not run in a window
+ * (Windows 98: "MS-DOS mode ... No other processes are allowed to run
+ * simultaneously"). The desktop warns when the program asks it to, asks
+ * every program to close (G3; a veto cancels) and starts the MS-DOS mode
+ * session itself; this DOS Box ends without a VM. */
+static int dos_mode_request(int channel, const char *command, uint32_t warn)
+{
+    struct ciuki_message m;
+    size_t n=strlen(command);
+    desk_message(&m, DESK_HELLO, 4);
+    int e=send_packet(channel, &m);
+    if (!e) {
+        desk_message(&m, DESK_DOS_MODE, 16+(unsigned)n);
+        desk_put32(m.data+4, 1); desk_put32(m.data+8, warn ? DESK_DOS_MODE_WARN : 0);
+        desk_put32(m.data+12, (uint32_t)n); memcpy(m.data+16, command, n);
+        e=send_packet(channel, &m);
+    }
+    fprintf(stderr,"dosbox: ms-dos mode requested warn=%u result=%d\n",warn ? 1u : 0u,e ? -errno : 0);
+    close(channel);
+    return e ? 1 : 0;
+}
 static int paste_step(uint32_t id, uint32_t generation, int focused)
 {
     if (!focused || window.properties || window.font_menu || window.marking || dos_clip_marking() || dos_clip_pasting() || paste_next>=paste_count || now_ms()<paste_at) return 0;
@@ -314,6 +342,7 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--network=",10)) network_override=argv[i]+10;
         else if (!strcmp(argv[i], "--pause-background")) pause_background = 1;
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
+        else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
         else if (!strncmp(argv[i], "--", 2)) return 2;
         else {                                                    /* COMMAND words */
             size_t n = strlen(argv[i]);
@@ -334,7 +363,31 @@ int main(int argc, char **argv)
      * that only remembers the screen usage, fx-dosfull) keeps it. */
     if (window.profile.command[0] || !typed_length) { snprintf(typed,sizeof(typed),"%s",window.profile.command); typed_length=strlen(typed); }
     else snprintf(window.profile.command,sizeof(window.profile.command),"%s",typed);
-    if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
+    /* fx-dosmode: the program's MS-DOS mode settings (Program > Advanced). */
+    dosbox_dosmode_default(&window.dosmode,window.profile.key);
+    if (dosbox_dosmode_load(&window.dosmode)<0) {
+        dosbox_dosmode_default(&window.dosmode,window.profile.key);
+        db_notice(&window,"Invalid MS-DOS mode settings. Using defaults.");
+    }
+    if (!dos_mode_session && !properties_requested && window.dosmode.enabled && typed_length)
+        return dos_mode_request(channel,typed,window.dosmode.warn);
+    if (dos_mode_session) {
+        /* The session: exclusive full screen from its first frame, closed
+         * when its program returns or EXIT ends the prompt; nothing of the
+         * window's usage is remembered. Restart in MS-DOS mode (no command)
+         * uses the current configuration and C:\DOSSTART.BAT. */
+        struct dosbox_dosmode_plan plan;
+        int restart=!typed_length;
+        if (dosbox_dosmode_map(restart ? NULL : &window.dosmode,restart,&plan)) { fprintf(stderr,"dosbox: invalid MS-DOS mode settings\n"); return 2; }
+        window.profile.screen=DOSBOX_SCREEN_EXCLUSIVE; window.profile.close_on_exit=1;
+        int n=dosbox_dosmode_keys(&plan,&window.profile,autorun,(unsigned)(sizeof(autorun)/sizeof(*autorun)));
+        if (n<0) { fprintf(stderr,"dosbox: cannot type the MS-DOS mode configuration at the DOS prompt\n"); return 2; }
+        autorun_count=(unsigned)n; autorun_no_launch=restart;
+        fprintf(stderr,"dosbox: ms-dos mode session program=%s configuration=%s typed=%u applied=%u provided=%u unsupported=%u\n",
+                restart ? "prompt" : "set",!restart && window.dosmode.custom ? "new" : "current",plan.typed_count,plan.applied,plan.provided,plan.unsupported);
+        for (unsigned k=0;k<plan.count;k++) if (plan.lines[k].status==DOSBOX_DM_UNSUPPORTED)
+            fprintf(stderr,"dosbox: ms-dos mode unsupported file=%s line=%u\n",plan.lines[k].file ? "AUTOEXEC.BAT" : "CONFIG.SYS",plan.lines[k].number);
+    } else if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
         int n = dosbox_profile_keys(&window.profile, autorun, DOSBOX_PROFILE_KEYS);
         if (n <= 0) { fprintf(stderr, "dosbox: cannot type '%s' at the DOS prompt\n", typed); return 2; }
         autorun_count = (unsigned)n;
@@ -675,7 +728,7 @@ int main(int argc, char **argv)
         fs_graphics=!!(c.changed&CIUKI_DOSVM_GRAPHICS);
         if (fullscreen!=fullscreen_seen) {
             /* The kernel marks the user's Alt+Enter (entry or return). */
-            if (c.changed&CIUKI_DOSVM_FULLSCREEN_HOTKEY) remember_usage(id,generation,fullscreen,"alt-enter");
+            if ((c.changed&CIUKI_DOSVM_FULLSCREEN_HOTKEY) && !dos_mode_session) remember_usage(id,generation,fullscreen,"alt-enter");
             else if (!fullscreen) fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETURN_MS;
             fullscreen_seen=fullscreen;
         }
@@ -733,7 +786,7 @@ int main(int argc, char **argv)
         }
         if (!fullscreen && !failure && !loading && configured && focused && c.state==CIUKI_DOSVM_RUNNING &&
             window.profile.screen!=DOSBOX_SCREEN_WINDOW && (window.profile.screen!=DOSBOX_SCREEN_GRAPHICS || fs_graphics) &&
-            (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) &&
+            (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) && autorun_next>=autorun_count &&
             !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             !fs_auto.refused && !fs_auto.stopped && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;

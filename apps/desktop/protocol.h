@@ -238,8 +238,17 @@ enum desk_opcode {
      *   w/h/pitch/size/format, native w/h/bpp, signed error. The holder
      *   presents through W32_DISPLAY_FRAME or the render3d GPU copy with
      *   the token and fb-generation (ciuki_gl_present). */
-    DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+    DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+    /* fx-dosmode (DOS-9), version 2, client to desktop, no fds: the DOS Box
+     * of a program whose MS-DOS mode is set asks for the MS-DOS mode session
+     * instead of opening a window. u32 serial, u32 flags (DESK_DOS_MODE_WARN:
+     * "Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
+     * printable ASCII command. Only a DOS Box the desktop launched may send
+     * it (others get TASK_RESULT EPERM); the desktop warns, asks every program
+     * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
+    DESK_DOS_MODE = 97
 };
+#define DESK_DOS_MODE_WARN 1u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

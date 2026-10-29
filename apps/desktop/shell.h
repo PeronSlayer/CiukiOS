@@ -76,8 +76,9 @@ struct desk_run_ui {
 #define SH_SEPARATOR 8
 #include "start-orb.h"         /* shared orb / approved portrait geometry */
 /* Built-in (internal) windows: desk_client.internal holds the kind. */
-/* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content. */
-enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
+/* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content.
+ * fx-dosmode: SD_DOSMODE, "Restart in MS-DOS mode", where desk_dosmode_available. */
+enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_CHOICES, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
        DESK_INTERNAL_MESSAGE, DESK_INTERNAL_POWER, DESK_INTERNAL_AUTOPLAY, DESK_INTERNAL_TRANSFER, DESK_INTERNAL_PROGRAMS, DESK_INTERNAL_GAME_DATA,
        DESK_INTERNAL_END_TASK /* G3: not responding or DOS warning (d->end_task) */, DESK_INTERNAL_SHORTCUT, DESK_INTERNAL_SHORTCUT_WIZARD /* G19: the Create Shortcut wizard (G18 properties keep SHORTCUT) */, DESK_INTERNAL_KINDS };
@@ -272,6 +273,10 @@ void desk_logon_done(struct desktop *);
 int desk_logon_input(struct desktop *, const struct ciuki_input_event *);
 void desk_session_lock(struct desktop *);
 void desk_session_resume(struct desktop *);
+/* fx-dosmode: the end of MS-DOS mode, as Windows 98 restarted into its
+ * logon: LOGON locks the session (the owner's password); a password-less
+ * owner returns at once, with no guidance. */
+void desk_session_return_lock(struct desktop *);
 /* sec-user-03: a secure-menu action handed back by LOGON (logon_proto.h LGN_ACT_*). */
 void desk_session_action(struct desktop *, unsigned action);
 /* sec-user-04 (logon.inc): LOGON-session lock hooks. saver_lock: 0 when the
@@ -332,7 +337,7 @@ void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
-enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY };
+enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */ };
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);
 void desk_shell_bin_state(struct desktop *, int full);   /* the Recycle Bin icon's full or empty picture */

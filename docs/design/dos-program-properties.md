@@ -41,7 +41,9 @@ The CiukiOS MS-DOS-mode equivalent is the existing exclusive full-screen
 display session under the VMM, started with that program's profile and batch
 configuration. It does not unload the VMM or execute arbitrary CONFIG.SYS
 drivers. Leaving with Alt+Enter restores the desktop; no real-mode takeover
-is introduced.
+is introduced. (fx-dosmode, below, adds the MS-DOS mode session proper:
+Restart in MS-DOS mode and a program's own MS-DOS mode, where the desktop
+first closes the user's programs and Alt+Enter does not leave the session.)
 
 The existing BACKGROUND operation must also suspend windowed guests on
 focus loss, wake on focus return and apply a changed policy immediately.
@@ -73,7 +75,9 @@ game launch "exit" mode quits after 11 s.
 ## Remaining PIF compatibility
 
 Native private profiles are not binary Windows PIF import/export. Shortcut
-hotkeys, Run minimised/maximised, custom CONFIG.SYS drivers, numeric
+hotkeys, Run minimised/maximised, custom CONFIG.SYS drivers (fx-dosmode below
+maps the directives the session already provides; other DEVICE= drivers stay
+unsupported and are reported), numeric
 conventional/EMS/XMS/DPMI limits, per-program screen-saver permission,
 exclusive mouse capture and reserved Windows shortcut keys need further
 desktop/kernel interfaces. Screen restore and fast ROM/dynamic video memory
@@ -212,3 +216,202 @@ profile defaults, migration and the usage-only save
 frame `g6-dos-screen`); and the acceptance case `acc-dos-games`, whose steps
 accept either outcome: full screen at the first graphics mode on a display
 that accepts it, or the window after QEMU's refusal.
+
+## MS-DOS mode: Restart in MS-DOS mode and per-program MS-DOS mode (fx-dosmode, 2026-10-29)
+
+Inventory rows DOS-9 and SD-1. The G17 exclusive full-screen usage stays as it
+was; this section adds the two Windows 98 entry points and the per-program
+CONFIG.SYS/AUTOEXEC.BAT for MS-DOS mode.
+
+### Research
+
+Primary (Microsoft) sources:
+
+* Windows 98 Resource Kit, ch. 25 "Configuring Applications"
+  (`wrkc25_3.htm`, "Changing Memory Settings"): "When an MS-DOS-based
+  application starts in MS-DOS mode, Windows 98 removes itself from memory
+  (except for a small stub)"; "Before running an application in this mode,
+  Windows 98 ends all running tasks, loads a real-mode copy of MS-DOS, and
+  uses customized versions of Config.sys and Autoexec.bat"; "After you quit
+  the MS-DOS-based application, Windows 98 restarts and returns to the
+  Windows 98 user interface." The procedure is Properties > Program >
+  Advanced > MS-DOS mode > "Specify a new MS-DOS configuration", with the
+  "Config.sys for MS-DOS mode" and "Autoexec.bat for MS-DOS mode" boxes and a
+  Configuration button (EMS, Direct Disk Access); the path of an MS-DOS-mode
+  program is set in its Autoexec.bat box.
+* Ch. 26 (`wrkc26_8.htm`, "MS-DOS Mode and Performance"): Windows 98 and its
+  protected-mode drivers are unloaded, no VCACHE or 32-bit disk access;
+  SMARTDRV belongs only in the configuration of an MS-DOS-mode program.
+* Ch. 27 (`wrkc27_3.htm`): MS-DOS mode "forces Windows 98 to shut down and
+  loads the program in an MS-DOS environment"; devices that need
+  protected-mode drivers are not available.
+* Ch. 28 (`wrkc28_4.htm`, "Support for MS-DOS Mode"): the VMM gives the
+  program exclusive access; "no other applications or processes may compete
+  for system resources".
+* Ch. 31 (`wrkc31_3.htm`): Start > Shut Down > "Restart in MS-DOS mode"
+  gives the MS-DOS command prompt (used for `scanreg /restore` and the
+  real-mode Registry Editor).
+* Ch. 8 (`wrkc08_7.htm`, table 8.8): the user policy "Disable single-mode
+  MS-DOS applications" prevents users from running programs in MS-DOS mode;
+  ch. 25 (`wrkc25_2.htm`) recommends restricting MS-DOS mode where shared
+  resources must stay available. Windows 98 has no other restriction and no
+  built-in Guest account.
+* Ch. 10 (`wrkc10_7.htm`): MS-DOS mode uses only the real-mode FAT file
+  system, so long file names are not visible there.
+* Windows 95 Resource Kit, [Setting Properties for MS-DOS-Based Applications](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65BF.HTM)
+  (mirror of Microsoft's text): MS-DOS Mode ("No other processes are allowed
+  to run simultaneously"), "Warn Before Entering MS-DOS Mode" (the warning
+  before Windows "must shut down all other applications"), "Specify A New
+  MS-DOS Configuration", the two files "used only for the MS-DOS Mode session
+  in which this application runs".
+* Windows 95 help topic [Advanced program properties sheet](https://discmaster.textfiles.com/file/31960/Extra%20Streangth%20Realhelp.iso/doc/win95/source/33bmw06i.htm?html=true)
+  (mirror): "Use current MS-DOS configuration: Uses the existing
+  AUTOEXEC.BAT and CONFIG.SYS files"; also "Prevent MS-DOS-based programs
+  from detecting Windows" and "Suggest MS-DOS mode as necessary".
+* Windows 95 help topic [Shut down and reboot to Windows](https://discmaster.textfiles.com/file/31960/Extra%20Streangth%20Realhelp.iso/doc/win95/source/33bi8pww.htm?html=true)
+  (mirror): the Shut Down dialog's "Restart the computer in MS-DOS mode"
+  radio button (Windows 98 shortens it to "Restart in MS-DOS mode").
+
+Secondary sources, used only for the exit step and the policy value, which
+Microsoft's text does not spell out: a [Dell community answer](https://www.dell.com/community/Desktops-General-Read-Only/MS-DOS-Mode/td-p/147269)
+(after Restart in MS-DOS mode from the Shut Down dialog, EXIT restarts and
+returns to Windows; from the boot menu it does not) and VOGONS forum reports
+([viewtopic.php?p=1429907](https://www.vogons.org/viewtopic.php?p=1429907), not
+fetchable here, quoted from search results): EXIT shows "Windows is now
+restarting..."; the "Exit To Dos" PIF in the Windows folder, with "Use current
+MS-DOS configuration", runs DOSSTART.BAT. Raymond Chen's [secret sauce of the
+faster Windows 95 restart](https://devblogs.microsoft.com/oldnewthing/20260119-00/?p=111995)
+describes the WIN.COM restart path ("Please wait while Windows restarts")
+that such a return uses. A [Dell community answer](https://www.dell.com/community/Windows-General/Switch-to-DOS-mode/td-p/216515)
+names the policy's registry value `NoRealMode` (HKCU ... Policies\WinOldApp),
+which removes "Restart in MS-DOS mode" from the Shut Down dialog. The
+Windows NT NTVDM was not consulted: it has no MS-DOS mode.
+
+### Windows 98 step and the CiukiOS equivalent
+
+| Windows 98 | CiukiOS |
+| --- | --- |
+| Shut Down > Restart in MS-DOS mode; or a program whose MS-DOS mode is set | The same two entry points (Shut Down radio "Restart in &MS-DOS mode", key M; a DOS program's Program > Advanced settings). |
+| "Warn before entering MS-DOS mode": a warning, all other programs will close | The same Yes/No question; No starts nothing. |
+| "Ends all running tasks" (WM_QUERYENDSESSION, a veto cancels) | G3: every program is asked as at Restart (lParam 0, Win32 broker `EWX_REBOOT`); a veto cancels; then the programs are closed as at Log Off (action `DESK_ACTION_DOSMODE`, Force/Cancel unchanged). |
+| Windows and its protected-mode drivers unload; real-mode MS-DOS loads | The VMM stays resident (the CiukiOS architecture). The desktop stays resident but starts nothing: one `dosbox --dos-mode` runs a CiukiDOS VM in the exclusive full-screen usage (paused in the background). No real-mode takeover. |
+| The program's own CONFIG.SYS and AUTOEXEC.BAT (temporary) | The unified session's fixed CONFIG.SYS stays; the program's lines are mapped (table below), the applied ones typed at the prompt before the program. |
+| Exit To Dos PIF, current configuration: DOSSTART.BAT, then `C:\>` | Restart in MS-DOS mode types `IF EXIST C:\DOSSTART.BAT C:\DOSSTART.BAT` (the user's private C:), then the `C:\>` prompt. |
+| EXIT (or the program's end) runs WIN.COM: "Windows is now restarting" | EXIT, the program's return or the VM's end closes the DOS Box; the desktop returns. |
+| Windows restarts: its logon dialog, then the Startup programs | The session never ended, so its owner unlocks it: LOGON's SESSION_LOCK when the account has a password (a password-less owner returns at once, with no set-password guidance); the interim G32 desktop opens its lock gate when the owner chose locking. The Startup programs run again. |
+| Policy "Disable single-mode MS-DOS applications" | Applied to Guest (below). |
+
+### Decisions
+
+* **The session stays.** "Ends the user's session" is the user's desktop
+  session: its programs are asked and closed, as Windows ended all tasks.
+  The kernel security session and its credential stay: LOGON's
+  `SESSION_LAUNCH` is frozen to the sealed DESKTOP and W32SRV images
+  (`user-security-kernel.md`, A1-2), so a LOGON-launched DOS session would need
+  a new launch purpose, an ABI change this directive does not make. The
+  MS-DOS mode DOS Box is an ordinary desktop launch of `/Programs/dosbox`: it
+  and its VM inherit the logged-on user's immutable credential (per-user VM
+  creation, C: private FAT16, D: read-only, E: removable as before). No
+  LOGON, SYSTEM or administrator path is involved; nothing is escalated.
+* **Desktop state** (`apps/desktop/client.c`, `struct desk_dosmode`): CONFIRM
+  (the warning) > PENDING (G3 and closing) > ACTIVE (the DOS Box runs) >
+  RETURNING. While ACTIVE every launch route (`desk_task_launch*`: Start
+  menu, Run, shortcuts, AutoPlay, Task Scheduler, Startup) answers EBUSY. The
+  session ends when its DOS Box's client slot closes (EXIT, return, crash; a
+  DOS Box that never connected, or a spawn error, returns with "MS-DOS mode
+  could not be started"). A veto, No, or Cancel in the closing dialog keeps
+  the desktop as it was.
+* **The session DOS Box** (`apps/dosbox/dosbox.c --dos-mode`): usage
+  Exclusive full screen from the first frame, "Close on exit" on, no usage
+  remembered; the user's Alt+Enter is not a window switch here (the DOS Box
+  enters again after 1 s, the G17 automatic re-entry). The prompt session
+  arms no program launch, so DOSSTART.BAT does not end it.
+* **Per-program settings** (`apps/dosbox/dosmode.h`, DFM1 record
+  `dos-mode-<hash>.cfg` beside the G17 profile, same key, atomic save, a
+  default record is removed): MS-DOS mode, Warn before entering MS-DOS mode,
+  Use current / Specify a new MS-DOS configuration, CONFIG.SYS (24 lines of
+  up to 127 characters) and AUTOEXEC.BAT (24 lines of up to 96, the typed
+  command limit), printable ASCII only. The Program page has Advanced... (in
+  the Tab order); the dialog greys what Windows greys and stores with the
+  sheet's OK/Apply. The DOS prompt itself has no MS-DOS mode (Restart in
+  MS-DOS mode is it). A DOS Box started for such a program does not create a
+  VM: it sends `DESK_DOS_MODE` (warn flag, command) and ends.
+* **Configuration mapping.** The unified contract boots one guest kernel
+  with one CONFIG.SYS (`scripts/unified_dos.py fork_config`), forbids extra
+  memory managers and keeps the VMM the owner of XMS, EMS, UMBs, the mouse,
+  the CD-ROM and the disk cache. A per-VM CONFIG.SYS would need a per-VM boot
+  volume: a contract change, not made. So each line is classified, never
+  silently dropped:
+
+  | Line | Class | Effect |
+  | --- | --- | --- |
+  | `REM`, `;`, blank; AUTOEXEC `REM`, `::`, `ECHO ON/OFF` | ignored | Comments; batch echo state does not apply to typed lines. |
+  | `DOS=` | provided | The session keeps `DOS=UMB,LOW`. |
+  | `FILES=`/`FILESHIGH=` up to 40, `FCBS=` up to 16 | provided | The session's values (FreeDOS 2043 NFCBS 16). More: unsupported. |
+  | `BUFFERS=`, `LASTDRIVE=`, `STACKS=` (and HIGH forms) | provided | CiukiOS caches the disks; Z: is the last drive; the VMM handles interrupts. |
+  | `DEVICE=`/`DEVICEHIGH=` HIMEM/HIMEMX/XMGR, EMM386/JEMM/UMBPCI, mouse, ATAPI CD drivers, SMARTDRV, CIUKIDF/CIUKIEMM | provided | XMS/HMA, EMS/UMB, INT 33h with wheel, MSCDEX 2.23 and the cache come from the VMM; parameters such as NOEMS do not apply. |
+  | other `DEVICE=` (sound card, ANSI.SYS, SETVER, DISPLAY/COUNTRY.SYS, DBLSPACE...) | unsupported | The session cannot load DOS device drivers. |
+  | `SET`, `BREAK=` | applied | Typed as `SET ...`, `BREAK ON/OFF`. |
+  | `INSTALL=`/`INSTALLHIGH=` | applied (provided for SHARE, MSCDEX, mouse, SMARTDRV, DOSKEY) | Typed (`LH` for HIGH) before the AUTOEXEC.BAT lines. |
+  | `SHELL=`, `COUNTRY=`, `NUMLOCK=`, `SWITCHES=`, menu blocks, unknown commands | unsupported | Fixed by the session. |
+  | AUTOEXEC `SET`, `PATH`, `PROMPT`, `LH`/`LOADHIGH`, `CD`, drive changes, `IF` without `GOTO`, programs | applied | Typed in order (leading `@` dropped). |
+  | AUTOEXEC MSCDEX/SHSUCDX, MOUSE/CTMOUSE, SMARTDRV, DOSKEY, SHARE, HIMEM/EMM386 | provided | A second owner would compete with the VMM's. |
+  | AUTOEXEC labels, `GOTO`, `SHIFT`, `%0`-`%9`, `IF ... GOTO`, `WIN`, `EXIT` | unsupported | Lines are typed at the prompt, not run as a batch; Windows is not started from MS-DOS mode; EXIT would end the session. |
+
+  The Advanced dialog's OK names the unsupported lines ("Not supported in
+  CiukiOS MS-DOS mode: CONFIG.SYS 5; AUTOEXEC.BAT 2."); the session logs
+  their line numbers, never their text (private paths).
+* **Security.** `DESK_DOS_MODE` is honoured only from a DOS Box this desktop
+  launched (`c->dosbox`, the program identity, not a title): others get
+  TASK_RESULT EPERM. The command obeys the DOS Box rules
+  (`dosbox_command_lines`: no `;|<>&`, typable, at most 96 characters):
+  EINVAL otherwise. The request only asks; the warning and G3 still run.
+  **Guest is refused**: Windows 98 restricted MS-DOS mode only through the
+  per-user policy above and had no Guest; CiukiOS has no System Policy
+  Editor, so the policy is applied to the account type with restricted
+  rights (`getgid()==CIUKI_GID_GUESTS`): no Shut Down choice, the Windows
+  restriction message, EACCES to the DOS Box. Guest keeps every other DOS
+  usage (window, full screen, exclusive) and local Shut Down/Restart
+  (K-Q8). Administrators and standard users are unrestricted, as Windows
+  98's default.
+* **Protocol**: `DESK_DOS_MODE` = 97, version 2, client to desktop (serial,
+  flags `DESK_DOS_MODE_WARN`, 1-96 command bytes); TASK_RESULT carries 0 or
+  -errno. `protocol.h` changes the SDK copy (`sdk/build_sdk.py`) and
+  `docs/developer-api.md` (regenerated).
+
+### Evidence (host)
+
+* `tests/host/desktop/dosbox_properties_test.c` (`test_dosbox_properties.py`):
+  validation, persistence (defaults forgotten, atomic save, corrupt,
+  truncated, oversized, collision), the mapping of every directive class,
+  DOSSTART, the report and key bounds; the Advanced dialog (Tab, Enter,
+  mouse, greyed choices, bounded typing, Esc/Cancel, OK with the unsupported
+  lines, sheet OK stores, the prompt excluded). A second test checks the
+  session constants against `scripts/unified_dos.py` and FreeDOS NFCBS.
+* `tests/host/desktop/dosbox_loading_test.c` scenarios 42-44
+  (`test_desktop.py test_dosbox_dos_mode`): the hand-over without a VM or
+  window; the Restart session (DOSSTART typed, no launch armed, exclusive
+  full screen at the prompt, Alt+Enter re-entered and not remembered, EXIT
+  closes); a program's session (mapped lines typed first, exclusive, its
+  return closes).
+* `tests/host/desktop/dosmode_session_test.h` in the production desktop
+  harness (`test_desktop.py test_shell_launcher`): Shut Down choice (arrows,
+  M), veto, agreement with the Win32 broker's `EWX_REBOOT`, closing as Log
+  Off, the session spawn arguments, launches refused, EXIT through the LOGON
+  lock and Startup; the DOS Box request (EPERM, EINVAL, warning No/Yes);
+  spawn failure and a DOS Box that never connected; Guest refusal, Cancel,
+  the interim desktop's lock gate.
+* `test_shutdown_dialog_layout_frame`: the new radio row (golden re-recorded;
+  the four-row form with Stand by grows the dialog by one row).
+
+### Remaining
+
+Runtime evidence (QEMU or the T23) of the whole path; loading a program's own
+real-mode device drivers; FILES above 40 and FCBS above 16; SHELL, COUNTRY,
+startup menus; batch control flow in AUTOEXEC.BAT (lines are typed);
+"Prevent MS-DOS-based programs from detecting Windows", "Suggest MS-DOS mode
+as necessary" and the Configuration... options; an editable machine-wide
+"Exit To Dos" configuration (Restart in MS-DOS mode uses the current one and
+C:\DOSSTART.BAT); the Files Properties sheet has no Advanced page (the DOS
+Box's own sheet has it); a shortcut's `--network=ipx` does not reach the
+MS-DOS mode session (the hand-over carries only the command).
