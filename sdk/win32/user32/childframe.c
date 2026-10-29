@@ -3,8 +3,9 @@
  * child's frame lives in its parent's surface, so USER draws it in the
  * Windows 98 classic look (sizing border, caption with the window icon,
  * title and buttons), hit-tests it, tracks its caption buttons, moves and
- * sizes the window interactively and places it when it is minimized or
- * maximized.
+ * sizes the window interactively (within its WM_GETMINMAXINFO tracking
+ * sizes) and gives a minimized child its slot (windows.c min_maximize
+ * places minimized and maximized windows, fx-winpos).
  * References: Microsoft Learn, "Window Features" (non-client area),
  * WM_NCHITTEST, WM_SYSCOMMAND (SC_MOVE, SC_SIZE and the low four bits),
  * WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
@@ -320,19 +321,10 @@ LRESULT u32_child_nc_mouse(HWND h, UINT m, WPARAM wp, LPARAM lp, BOOL *handled) 
 }
 
 /* ---- interactive move and size -------------------------------------------- */
+/* fx-winpos: the tracking sizes come from WM_GETMINMAXINFO (u32_minmax). */
 static MINMAXINFO limits(struct u32_window *w) {
   MINMAXINFO mmi;
-  w32_fill(&mmi, 0, sizeof(mmi));
-  RECT client = {0, 0, 0, 0};
-  if (w->parent)
-    GetClientRect(w->parent, &client);
-  RECT r = client;
-  AdjustWindowRectEx(&r, w->style, 0, w->exstyle);
-  mmi.ptMaxSize = (POINT){r.right - r.left, r.bottom - r.top};
-  mmi.ptMaxPosition = (POINT){r.left, r.top};
-  mmi.ptMinTrackSize = (POINT){GetSystemMetrics(34), 2 * frame_width(w) + U32_CHILD_CAPTION};
-  mmi.ptMaxTrackSize = (POINT){GetSystemMetrics(59), GetSystemMetrics(60)};
-  SendMessageA(w->handle, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+  u32_minmax(w, &mmi, 0);
   return mmi;
 }
 /* START moved by (DX, DY), or its EDGE (WMSZ_LEFT 1 ... WMSZ_BOTTOMRIGHT 8)
@@ -489,7 +481,7 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
 /* The first free minimized-window slot along the bottom of the parent's
  * client area, left to right and then upwards (SM_CXMINSPACING x
  * SM_CYMINSPACING cells; ArrangeIconicWindows packs them the same way). */
-static RECT icon_slot(struct u32_window *w) {
+RECT u32_child_icon_slot(struct u32_window *w) {
   RECT client = {0, 0, 0, 0};
   GetClientRect(w->parent, &client);
   int cell_w = GetSystemMetrics(47), cell_h = GetSystemMetrics(48),
@@ -517,69 +509,4 @@ static RECT icon_slot(struct u32_window *w) {
       return cell;
   }
   return first;
-}
-static RECT maximized(struct u32_window *w) {
-  MINMAXINFO mmi = limits(w);
-  return (RECT){mmi.ptMaxPosition.x, mmi.ptMaxPosition.y,
-                mmi.ptMaxPosition.x + mmi.ptMaxSize.x, mmi.ptMaxPosition.y + mmi.ptMaxSize.y};
-}
-/* The rectangle and minimized/maximized bits ShowWindow(CMD) gives child W
- * (STYLE in: its style; out: the new state bits). The normal rectangle is
- * kept while the window is minimized or maximized, and a maximized window
- * that is minimized restores to maximized (Wine 10.0 win32u/window.c
- * window_min_maximize). FALSE when the state does not change. Maximizing
- * sends WM_GETMINMAXINFO; the caller checks that W still exists. */
-BOOL u32_child_minmax(struct u32_window *w, int cmd, RECT *out, DWORD *style) {
-  DWORD s = *style;
-  *out = w->rect;
-  if (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) {
-    if (s & WS_MINIMIZE)
-      return 0;
-    if (s & WS_MAXIMIZE)
-      w->restore_max = 1;
-    else {
-      w->restore_max = 0;
-      w->normal = w->rect;
-    }
-    *out = icon_slot(w);
-    *style = (s & ~WS_MAXIMIZE) | WS_MINIMIZE;
-    return 1;
-  }
-  if (cmd == 3) {
-    if (s & WS_MAXIMIZE)
-      return 0;
-    if (!(s & WS_MINIMIZE))
-      w->normal = w->rect;
-    w->restore_max = 0;
-    HWND h = w->handle;
-    RECT r = maximized(w);
-    if (!u32_window(h))
-      return 0;
-    *out = r;
-    *style = (s & ~WS_MINIMIZE) | WS_MAXIMIZE;
-    return 1;
-  }
-  if (cmd == 1 || cmd == 4 || cmd == 9 || cmd == 10) {
-    if (s & WS_MINIMIZE) {
-      if (w->restore_max) {
-        w->restore_max = 0;
-        HWND h = w->handle;
-        RECT r = maximized(w);
-        if (!u32_window(h))
-          return 0;
-        *out = r;
-        *style = (s & ~WS_MINIMIZE) | WS_MAXIMIZE;
-        return 1;
-      }
-      *out = w->normal;
-      *style = s & ~WS_MINIMIZE;
-      return 1;
-    }
-    if (s & WS_MAXIMIZE) {
-      *out = w->normal;
-      *style = s & ~WS_MAXIMIZE;
-      return 1;
-    }
-  }
-  return 0;
 }

@@ -179,6 +179,29 @@ typedef struct {
 #define SWP_NOACTIVATE 16u
 #define SWP_SHOWWINDOW 64u
 #define SWP_HIDEWINDOW 128u
+/* fx-winpos: the remaining SetWindowPos flags (Microsoft Learn,
+ * SetWindowPos and WINDOWPOS), the position-change messages and their
+ * structures (WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED, WM_NCCALCSIZE). */
+#define SWP_NOREDRAW 8u
+#define SWP_FRAMECHANGED 0x20u
+#define SWP_NOCOPYBITS 0x100u
+#define SWP_NOOWNERZORDER 0x200u
+#define SWP_NOSENDCHANGING 0x400u
+#define SWP_DEFERERASE 0x2000u
+#define SWP_ASYNCWINDOWPOS 0x4000u
+#define WM_QUERYOPEN 0x13u
+#define WM_WINDOWPOSCHANGING 0x46u
+#define WM_WINDOWPOSCHANGED 0x47u
+#define WM_NCCALCSIZE 0x83u
+typedef struct {
+  HWND hwnd, hwndInsertAfter;
+  int x, y, cx, cy;
+  UINT flags;
+} WINDOWPOS;
+typedef struct {
+  RECT rgrc[3];
+  WINDOWPOS *lppos;
+} NCCALCSIZE_PARAMS;
 #define HWND_TOP ((HWND)0)
 #define HWND_BOTTOM ((HWND)(uintptr_t)1)
 #define HWND_TOPMOST ((HWND)(intptr_t)-1)
@@ -277,6 +300,7 @@ BOOL W32API SetWindowTextA(HWND, const char *);
 int W32API GetClassNameA(HWND, char *, int);
 BOOL W32API EnumWindows(WNDENUMPROC, LPARAM);
 BOOL W32API EnumChildWindows(HWND, WNDENUMPROC, LPARAM);
+BOOL W32API EnumThreadWindows(DWORD, WNDENUMPROC, LPARAM);
 HWND W32API FindWindowA(const char *, const char *);
 HWND W32API FindWindowExA(HWND, HWND, const char *, const char *);
 HWND W32API GetParent(HWND);

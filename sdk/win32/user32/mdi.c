@@ -47,6 +47,11 @@ static struct mdi *mdi_of(HWND client) {
   return w ? w->mdi : 0;
 }
 static HWND frame_of(struct mdi *ci) { return GetParent(ci->client); }
+/* CHILD still exists and is a child of CLIENT. */
+static BOOL mdi_child_of(HWND client, HWND child) {
+  struct u32_window *c = u32_window(child);
+  return c && c->parent == client;
+}
 static BOOL listed(struct mdi *ci, HWND h) {
   for (UINT i = 0; i < ci->count; i++)
     if (ci->child[i] == h)
@@ -339,14 +344,21 @@ static void child_activate(struct mdi *ci, HWND child) {
     SendMessageA(previous, WM_NCACTIVATE, 0, 0);
     SendMessageA(previous, WM_MDIACTIVATE, (WPARAM)previous, (LPARAM)child);
   }
+  /* MDI review, finding 7: the deactivation callbacks, and the restacking,
+   * may destroy CHILD or take it from this client; a gone child is not made
+   * active (WM_MDIGETACTIVE would name a dead window). */
   if (!(ci = mdi_of(client)))
     return;
+  if (child && !mdi_child_of(client, child))
+    child = 0;
   switch_child(ci, child, 0);
   if (!(ci = mdi_of(client)))
     return;
+  if (child && !mdi_child_of(client, child))
+    child = 0;
   ci->active = child;
   refresh_menu(ci);
-  if (!child || !IsWindow(child))
+  if (!child)
     return;
   if (frame_active) {
     SendMessageA(child, WM_NCACTIVATE, 1, 0);
@@ -895,10 +907,15 @@ LRESULT W32API DefMDIChildProcA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (ci && wp == SIZE_MAXIMIZED && ci->maximized != h) {
       HWND old = ci->maximized;
       if (old) {
+        /* MDI review, finding 1: the previous child's procedure may destroy
+         * the client (and so this record) in WM_SETREDRAW. */
         SendMessageA(old, WM_SETREDRAW, 0, 0);
+        if (!(ci = mdi_of(client)))
+          break;
         restore_menu(ci, old);
         ShowWindow(old, 4 /* SW_SHOWNOACTIVATE */);
-        SendMessageA(old, WM_SETREDRAW, 1, 0);
+        if (IsWindow(old))
+          SendMessageA(old, WM_SETREDRAW, 1, 0);
       }
       if ((ci = mdi_of(client))) {
         ci->maximized = h;

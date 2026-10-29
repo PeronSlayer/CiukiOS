@@ -186,8 +186,12 @@ int W32API GetSystemMetrics(int n) {
   case 33:
     return 3;
   case 34:
-  case 35:
     return 112;
+  case 35:
+    /* fx-winpos: SM_CYMINTRACK is SM_CYMIN (27) as on Windows 98 (Wine
+     * 10.0 win32u/sysparams.c); DefWindowProc's WM_WINDOWPOSCHANGING now
+     * holds sizable windows to it. */
+    return 27;
   case 23:
   case 36:
   case 37:

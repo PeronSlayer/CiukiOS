@@ -133,9 +133,12 @@ static struct mitem *find(HMENU h, UINT item, UINT flags, struct menu **owner,
   }
   return 0;
 }
+static void bar_refresh(struct u32_window *w);
+/* A changed bar is repainted; its frame change is the program's DrawMenuBar. */
 static void touched(struct menu *m) {
-  if (m && m->owner && IsWindow(m->owner))
-    DrawMenuBar(m->owner);
+  struct u32_window *w = m && m->owner ? u32_window(m->owner) : 0;
+  if (w)
+    bar_refresh(w);
 }
 static BOOL set_item(struct mitem *it, UINT flags, uintptr_t id,
                      const char *data) {
@@ -325,8 +328,8 @@ BOOL W32API HiliteMenuItem(HWND w, HMENU h, UINT at, UINT flags) {
   if (!it)
     return 0;
   it->state = (it->state & ~MF_HILITE) | (flags & MF_HILITE);
-  if (IsWindow(w))
-    DrawMenuBar(w);
+  if (u32_window(w))
+    bar_refresh(u32_window(w));
   return 1;
 }
 int W32API GetMenuItemCount(HMENU h) {
@@ -807,11 +810,13 @@ BOOL W32API SetMenu(HWND h, HMENU hm) {
   if (m)
     m->owner = h;
   u32_resize(w);
-  RECT r;
-  GetClientRect(h, &r);
-  SendMessageA(h, WM_SIZE, 0, (LPARAM)((r.right & 0xffff) | (r.bottom << 16)));
+  bar_refresh(w);
+  /* fx-winpos: the new bar changes the frame (SetWindowPos with
+   * SWP_FRAMECHANGED, as Windows' SetMenu): the client size reaches the
+   * window as DefWindowProc's WM_SIZE. */
+  SetWindowPos(h, 0, 0, 0, 0, 0,
+               SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   InvalidateRect(h, 0, 1);
-  DrawMenuBar(h);
   return 1;
 }
 HMENU W32API GetMenu(HWND h) {
@@ -913,17 +918,30 @@ static void menu_bar_paint(struct u32_window *w) {
   }
   u32_band_release(root, dc);
 }
-BOOL W32API DrawMenuBar(HWND h) {
-  U32_GUARD;
-  struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
+/* The bar repainted (and the surface resized) after a change of its items. */
+static void bar_refresh(struct u32_window *w) {
   if (!(w->style & WS_CHILD) && w->menu) {
     UINT width, height;
     u32_surface_size(w, &width, &height);
     if (w->surface.width != width || w->surface.height != height)
       u32_resize(w);
     menu_bar_paint(w);
+  }
+}
+/* fx-winpos (MDI review, finding 6): DrawMenuBar is a frame change
+ * (Wine 10.0 win32u/menu.c NtUserDrawMenuBar: SetWindowPos with
+ * SWP_FRAMECHANGED), so a bar that wraps onto another row, or loses one,
+ * changes the client area and the window gets WM_SIZE (an MDI frame then
+ * resizes its MDICLIENT). */
+BOOL W32API DrawMenuBar(HWND h) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return u32_fail(1400);
+  if (!(w->style & WS_CHILD) && w->menu) {
+    bar_refresh(w);
+    SetWindowPos(h, 0, 0, 0, 0, 0,
+                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
   return 1;
 }
@@ -1301,10 +1319,7 @@ static void key(UINT vk) {
     }
     return;
   case VK_RETURN:
-    if (bar_level)
-      open_selected(0, 1);
-    else
-      choose(top);
+    choose(top); /* a bar item opens its popup or, without one, executes */
     return;
   default:
     return;
@@ -1331,12 +1346,11 @@ static void character(UINT ch) {
     if ((action == MNC_EXECUTE || action == MNC_SELECT) && m && item < m->count &&
         selectable(&m->items[item])) {
       select_item(top, (int)item);
-      if (action == MNC_EXECUTE) {
-        if (bar)
-          open_selected(0, 1);
-        else
-          choose(top);
-      }
+      /* MDI review, finding 5: MNC_EXECUTE runs the item, in the bar too:
+       * choose opens an item's popup and executes a command item (a bar
+       * item without a popup, such as an MDI child's bitmap buttons). */
+      if (action == MNC_EXECUTE)
+        choose(top);
       return;
     }
   }
@@ -1345,13 +1359,9 @@ static void character(UINT ch) {
     return;
   }
   select_item(top, i);
-  if (T.bar && top == 0)
-    open_selected(0, 1);
-  struct menu *m = menu(l->menu);
-  if (m && !(T.bar && top == 0) && !m->items[i].sub)
-    choose(top);
-  else if (m && m->items[i].sub && !(T.bar && top == 0))
-    open_selected(top, 1);
+  /* A mnemonic opens its item's popup or executes a command item, in the
+   * bar as in a popup (fx-winpos: a bar item without a popup ran nothing). */
+  choose(top);
 }
 static void mouse(UINT message, POINT screen) {
   for (int at = (int)T.depth - 1; at >= 0; at--) {

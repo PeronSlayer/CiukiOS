@@ -263,7 +263,20 @@ STUB_INVENTORY = 'absent-dll-stubs-inventory.json'
 STUB_FAILURES = {
     'E_NOTIMPL': '0x80004001u', 'E_FAIL': '0x80004005u', 'NULL': '0u', 'FALSE': '0u',
     'SEC_E_UNSUPPORTED_FUNCTION': '0x80090302u', 'SEC_E_SECPKG_NOT_FOUND': '0x80090305u',
-    'GpStatus NotImplemented': '6u', 'ERROR_NOT_SUPPORTED': '50u'}
+    'GpStatus NotImplemented': '6u', 'ERROR_NOT_SUPPORTED': '50u',
+    # fx-winpos: UXTHEME without an active theme, as Windows reports it (the
+    # classic look; Wine 10.0 dlls/uxtheme/system.c and its Windows-checked
+    # tests dlls/uxtheme/tests/system.c): OpenThemeData NULL with
+    # E_PROP_ID_UNSUPPORTED, GetWindowTheme NULL with the last error kept,
+    # a NULL HTHEME answered E_HANDLE without touching the last error, and
+    # IsThemePartDefined FALSE with E_HANDLE.
+    'E_HANDLE': '0x80070006u', 'NULL E_PROP_ID_UNSUPPORTED': '0u', 'NULL keep': '0u',
+    'FALSE keep': '0u', 'FALSE E_HANDLE': '0u'}
+# The last error of a failure (ntdll w32_shim_stub conventions): 7 keeps it,
+# 8 E_PROP_ID_UNSUPPORTED, 9 E_HANDLE; every other failure sets
+# ERROR_CALL_NOT_IMPLEMENTED (0).
+STUB_LAST_ERROR = {'E_HANDLE': 7, 'NULL keep': 7, 'FALSE keep': 7, 'NULL E_PROP_ID_UNSUPPORTED': 8,
+                   'FALSE E_HANDLE': 9}
 _SSPI = {n: 'SEC_E_UNSUPPORTED_FUNCTION' for n in (
     'AcceptSecurityContext', 'CompleteAuthToken', 'DecryptMessage', 'DeleteSecurityContext',
     'EncryptMessage', 'EnumerateSecurityPackagesA', 'EnumerateSecurityPackagesW',
@@ -290,14 +303,15 @@ ABSENT_DELAYED = {
     'shdocvw.dll': {'#218': 'E_NOTIMPL'},
     'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetParseUrl', 'CreateFormatEnumerator',
                                             'CreateURLMoniker', 'RegisterFormatEnumerator')},
-    'uxtheme.dll': {**{n: 'E_NOTIMPL' for n in (
-        'CloseThemeData', 'DrawThemeBackground', 'DrawThemeEdge', 'DrawThemeParentBackground',
-        'DrawThemeText', 'DrawThemeTextEx', 'EnableThemeDialogTexture',
+    'uxtheme.dll': {**{n: 'E_HANDLE' for n in (
+        'CloseThemeData', 'DrawThemeBackground', 'DrawThemeEdge', 'DrawThemeText', 'DrawThemeTextEx',
         'GetThemeBackgroundContentRect', 'GetThemeBackgroundExtent', 'GetThemeColor',
         'GetThemeFont', 'GetThemeInt', 'GetThemeMargins', 'GetThemePartSize',
         'GetThemeTextExtent')},
-        'GetWindowTheme': 'NULL', 'OpenThemeData': 'NULL', 'OpenThemeDataForDpi': 'NULL',
-        'IsThemeBackgroundPartiallyTransparent': 'FALSE', 'IsThemePartDefined': 'FALSE'},
+        'DrawThemeParentBackground': 'E_NOTIMPL', 'EnableThemeDialogTexture': 'E_NOTIMPL',
+        'GetWindowTheme': 'NULL keep', 'OpenThemeData': 'NULL E_PROP_ID_UNSUPPORTED',
+        'OpenThemeDataForDpi': 'NULL E_PROP_ID_UNSUPPORTED',
+        'IsThemeBackgroundPartiallyTransparent': 'FALSE keep', 'IsThemePartDefined': 'FALSE E_HANDLE'},
     'windowscodecs.dll': {'WICConvertBitmapSource': 'E_NOTIMPL'},
     'wintrust.dll': {'CryptCATAdminAcquireContext': 'FALSE', 'CryptCATAdminAddCatalog': 'NULL',
                      'CryptCATAdminReleaseCatalogContext': 'FALSE',
@@ -327,7 +341,7 @@ def absent_stub_sources(dll):
         unused = ''.join(f'(void)a{i}; ' for i in range(words))
         c.append(f'static volatile unsigned once_{index};\n'
                  f'unsigned __attribute__((stdcall)) w21_{index:02d}({args}) {{ {unused}'
-                 f'(void)w32_shim_stub(&once_{index}, "{dll}", "{name}", 0); '
+                 f'(void)w32_shim_stub(&once_{index}, "{dll}", "{name}", {STUB_LAST_ERROR.get(failure, 0)}); '
                  f'return {STUB_FAILURES[failure]}; }}')
         target = f'_w21_{index:02d}@{words * 4}'
         definition.append(f'    W32_Ordinal_{ordinal}={target} @{ordinal} NONAME' if ordinal is not None

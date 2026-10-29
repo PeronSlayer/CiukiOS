@@ -103,6 +103,17 @@ struct u32_window {
   BOOL restore_max, nc_active;
   BOOL need_size; /* WM_SIZE/WM_MOVE still due at the first show (WIN_NEED_SIZE) */
   void *mdi;
+  /* fx-winpos: the client rectangle (parent client coordinates, screen
+   * coordinates for a top-level window) the window was last told about,
+   * which SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE compare against (Wine keeps it
+   * as the window's client rect); PLACING counts the desktop placements in
+   * progress whose DESK_CONFIGURE answer belongs to the current
+   * SetWindowPos; MMI is the last WM_GETMINMAXINFO answer and its defaults,
+   * reused by the placement of the same SetWindowPos (MMI_ROUND). */
+  RECT client;
+  UINT placing, rounds;
+  BOOL mmi_round;
+  MINMAXINFO mmi, mmi_default;
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -220,7 +231,7 @@ BOOL u32_destroy(struct u32_window *, UINT);
 /* q3exec4: a child window is painted only while it and its ancestors are
  * visible (a hidden control draws nothing into its parent's surface). */
 BOOL u32_paintable(struct u32_window *);
-void u32_child_hidden(struct u32_window *, RECT);
+void u32_child_hidden(struct u32_window *, RECT, BOOL redraw);
 void u32_child_shown(struct u32_window *);
 HANDLE u32_dib_bitmap(const void *, DWORD);
 void u32_palette_deliver(void);
@@ -334,10 +345,26 @@ UINT u32_utf8(char *, UINT, const char *);
  * childframe.c) and the MDI hooks of window creation and destruction
  * (mdi.c). */
 void u32_parent_notify(struct u32_window *, UINT event, LPARAM);
-void u32_size_messages(struct u32_window *);
+void u32_size_messages(struct u32_window *, BOOL creation);
+/* fx-winpos: the window-position core (windows.c). Internal SetWindowPos
+ * flags that Windows also reports in WINDOWPOS.flags (Wine 10.0
+ * include/ntuser.h): the client area kept its size/place, the window
+ * changed its minimized/maximized state. U32_POS_DESKTOP: the desktop
+ * already placed the window (a user move/size or zoom), it is told again
+ * only if the window changed the proposal; U32_POS_NOWIRE: the desktop
+ * already shows the window as it is (creation). */
+#define SWP_NOCLIENTSIZE 0x0800u
+#define SWP_NOCLIENTMOVE 0x1000u
+#define SWP_STATECHANGED 0x8000u
+#define U32_POS_DESKTOP 1u
+#define U32_POS_NOWIRE 2u
+BOOL u32_set_window_pos(WINDOWPOS *, UINT mode);
+RECT u32_client_in_parent(struct u32_window *);
+void u32_minmax(struct u32_window *, MINMAXINFO *result, MINMAXINFO *defaults);
+void u32_configure(struct u32_window *, const struct desk_packet *);
 void u32_mouse_notify(const MSG *);
 void u32_child_moved(struct u32_window *, RECT before);
-BOOL u32_child_minmax(struct u32_window *, int cmd, RECT *out, DWORD *style);
+RECT u32_child_icon_slot(struct u32_window *);
 void u32_child_caption(struct u32_window *, HDC, RECT inside);
 UINT u32_child_hit(struct u32_window *, POINT screen);
 LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);

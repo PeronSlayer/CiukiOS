@@ -338,6 +338,11 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             }
             return 0;
         }
+        /* fx-winpos: SELECT reports the queue class of a posted or input
+         * message in bits (USER sends WM_PARENTNOTIFY for real mouse input
+         * only, as Windows does for hardware messages). */
+        if (select && !n->send)
+            a->bits = n->bits;
         if (select && !n->send && !(flags & W32_SELECT_REMOVE)) {
             a->message = n->message; a->token = 0; a->result = 1; return 0;
         }

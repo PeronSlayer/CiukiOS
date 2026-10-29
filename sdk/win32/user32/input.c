@@ -641,10 +641,11 @@ HWND W32API WindowFromPoint(POINT p) {
  * to each ancestor in turn (point in that ancestor's client coordinates),
  * until a window with WS_EX_NOPARENTNOTIFY or a top-level window; double
  * and non-client clicks report the plain button-down message. Sent when
- * the message is removed from the queue, not while the mouse is captured
+ * the message is removed from the queue, not while the mouse is captured,
+ * and only for real input: a posted mouse message is no hardware message
  * (Microsoft Learn, WM_PARENTNOTIFY; Wine 10.0 win32u/message.c
- * process_mouse_message, send_parent_notify). The MDI client activates the
- * child under the point this way. */
+ * process_mouse_message, send_parent_notify; fx-winpos, MDI review
+ * finding 3). The MDI client activates the child under the point this way. */
 void u32_mouse_notify(const MSG *m) {
   UINT event;
   switch (m->message) {
