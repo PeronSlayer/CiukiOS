@@ -228,15 +228,15 @@ static void fx19_desktop_cases(void)
     key(DU_KEY_ESC);
     puts("PASS fx-19 desktop to Files: DRAG_OVER client coordinates, DRAG_STATUS effect and cursor, 100 ms repeat, DRAG_DROP effect, leave");
 
-    /* Right-drag default comes from Files, whose destination can be on E:
-     * even though the source and desktop are on C:. Modifiers cannot turn
-     * a right-drag Recycle Bin default into copy. */
+    /* Right-drag feedback forwards the modifiers to Files. Its negotiated
+     * default and allowed choices remain authoritative: the destination can
+     * be on E: even though the source and desktop are on C:. */
     for (unsigned target_case=0; target_case<2; target_case++) {
         unsigned expected=target_case ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
         dnd_click(ax,ay,0,1); d.now_ns+=1000000000ull;
         d.sh.modifiers=DU_CTRL; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,2,1);
         dnd_move(content.x+50,content.y+60);
-        assert(last_message(files,DESK_DRAG_OVER,&p) && p.index==0);
+        assert(last_message(files,DESK_DRAG_OVER,&p) && p.index==FM_KEY_CTRL);
         desk_shell_drag_status(&d,files,d.sh.dnd.serial,expected,target_case ? FM_EFFECT_MOVE : FM_EFFECTS);
         desk_shell_button(&d,2,0);
         assert(d.sh.dnd.menu && d.sh.dnd.effect==expected);
@@ -244,7 +244,7 @@ static void fx19_desktop_cases(void)
         if (target_case) assert((d.sh.menus[0].items[1].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[2].flags&SH_ITEM_DISABLED));
         key(DU_KEY_ESC); d.sh.modifiers=0; assert(!d.sh.dnd.active && !d.sh.levels); desk_flush(&d,files);
     }
-    puts("PASS fx-dnd2 DD-3 Files right-drag: target-negotiated cross-drive Copy default and Recycle Bin Move default, Ctrl ignored, forbidden choices disabled");
+    puts("PASS fx-dnd2 DD-3 Files right-drag: Ctrl forwarded, target-negotiated cross-drive Copy default and Recycle Bin Move default, forbidden choices disabled");
 
     /* Files window as the source: DRAG_BEGIN only with the press routed to it; the shell owns the pointer; drop on the desktop. */
     fake_file("/Documents/FromFiles.txt",12,5);
