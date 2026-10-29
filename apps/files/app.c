@@ -32,6 +32,7 @@ enum {
     C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318,
     C_ARRANGE = 360, C_AUTO_ARRANGE, C_LINE_UP, D_EXTENSION,
     C_QUICKVIEW = 370,   /* FM-32: Quick View of the selected file */
+    C_SMALL_ICONS = 372,   /* FM-1: View > Small Icons */
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
 };
@@ -103,7 +104,8 @@ static const struct du_menu_item edit_template[] = {
     {"&Undo",FILES_UNDO,0x2c,DU_CTRL,0},{"Paste &Shortcut",FILES_PASTE_SHORTCUT,0,0,0},
     {"Copy To &Folder...",FILES_COPY_TO,0,0,0},{"Move To F&older...",FILES_MOVE_TO,0,0,0}};
 static const struct du_menu_item view_template[] = {
-    {"Lar&ge Icons", C_ICONS, 0, 0, DU_ITEM_RADIO}, {"&List", C_LIST, 0, 0, DU_ITEM_RADIO},
+    {"Lar&ge Icons", C_ICONS, 0, 0, DU_ITEM_RADIO}, {"S&mall Icons", C_SMALL_ICONS, 0, 0, DU_ITEM_RADIO},
+    {"&List", C_LIST, 0, 0, DU_ITEM_RADIO},
     {"&Details", C_DETAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {"Arrange &Icons...", C_ARRANGE, 0, 0, 0},
     {"&Line Up Icons", C_LINE_UP, 0, 0, 0},
@@ -885,6 +887,7 @@ void files_update(struct files_app *a)
         a->go_items[i ? 8 : 6].label=at ? a->system_menu_labels[i] : i ? "&Documents" : "&Computer";
     }
     set_flag(a->view_items, 10, C_ICONS, DU_ITEM_CHECKED, list->view == DU_ICONS);
+    set_flag(a->view_items, 10, C_SMALL_ICONS, DU_ITEM_CHECKED, list->view == DU_SMALL);
     set_flag(a->view_items, 10, C_LIST, DU_ITEM_CHECKED, list->view == DU_LIST);
     set_flag(a->view_items, 10, C_DETAILS, DU_ITEM_CHECKED, list->view == DU_DETAILS);
     set_flag(a->view_items,sizeof(view_template)/sizeof(*view_template),C_ATTRIBUTES,DU_ITEM_CHECKED,a->attribute_column);
@@ -2428,6 +2431,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, "&Empty Recycle Bin", C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -2439,6 +2443,7 @@ static void context(struct files_app *a, const struct du_event *e)
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
         popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -2624,8 +2629,10 @@ static void command(struct files_app *a, int id)
         if (r) { a->attribute_column=!a->attribute_column; error_box(a,"Folder Options","Cannot save the Attributes column:",r); }
         files_layout(a); files_update(a); break;
     }
-    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : DU_ICONS); break; }
+    /* The Views button cycles as Explorer's: Large Icons, Small Icons, List, Details. */
+    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_SMALL : l->view == DU_SMALL ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : DU_ICONS); break; }
     case C_ICONS: set_view(a, DU_ICONS); break;
+    case C_SMALL_ICONS: set_view(a, DU_SMALL); break;
     case C_LIST: set_view(a, DU_LIST); break;
     case C_DETAILS: set_view(a, DU_DETAILS); break;
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
@@ -3130,6 +3137,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             struct du_widget *b = W(a, C_VIEWS), *list = W(a, W_LIST);
             a->popup_count = 0;
             popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
             du_popup(a->ui, a->popup, a->popup_count, b->box.x, b->box.y + b->box.h, C_VIEWS);

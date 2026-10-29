@@ -510,7 +510,7 @@ static void script_coordinates(void)
     struct du_widget *places = du_get(&ui, 103);
     struct du_rect system = du_list_label(places, 3);
     printf("SCRIPT view_title=%d,%d list_item=%d,%d places_system=%d,%d file_title=%d,%d new_folder=%d,%d\n",
-           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,
+           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,   /* List, after Large and Small Icons (FM-1) */
            system.x + system.w / 2, system.y + system.h / 2, file.x + file.w / 2, file.y + file.h / 2,
            fbox.x + 40, fbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);
 }
@@ -677,6 +677,27 @@ static void file_drag_tests(void)
         /* A plain click in empty space clears the selection. */
         clock_ns+=600000000ull; click(sx,sy); assert(fm_selected(&app.model,NULL)==0);
     }
+    /* FM-1: Small Icons (C_SMALL_ICONS = 372 of apps/files/app.c): List's 16 px cells laid out row by row and
+     * scrolled vertically; arrows move in the grid; the Views button (C_VIEWS = 9) cycles Large, Small, List, Details. */
+    activate(372); assert(LIST()->view==DU_SMALL);
+    {
+        int a0=list_find("Band0.txt"),a1=list_find("Band1.txt"); assert(a0>=0 && a1==a0+1);
+        struct du_rect r0=du_list_row(LIST(),(unsigned)a0),r1=du_list_row(LIST(),(unsigned)a1);
+        assert(r0.h==DU_ROW && r1.h==DU_ROW && ((r1.y==r0.y && r1.x>r0.x) || (r1.x<r0.x && r1.y==r0.y+DU_ROW)));
+        unsigned cols=0; for (unsigned i=0;i<LIST()->count;i++) if (du_list_row(LIST(),i).y==du_list_row(LIST(),0).y) cols++;
+        assert(cols>=2);
+        fm_select(&app.model,0,0); files_update(&app);
+        key(DU_KEY_RIGHT); assert(app.model.active==1);
+        key(DU_KEY_DOWN); assert(app.model.active==1+cols);
+        key(DU_KEY_LEFT); assert(app.model.active==cols);
+        struct du_rect lab=du_list_label(LIST(),1); clock_ns+=600000000ull; click(lab.x+2,lab.y+2); assert(app.model.active==1);
+        dump("small-icons");
+        activate(9); assert(LIST()->view==DU_LIST);
+        activate(9); assert(LIST()->view==DU_DETAILS);
+        activate(9); assert(LIST()->view==DU_ICONS);
+        activate(9); assert(LIST()->view==DU_SMALL);
+    }
+    puts("PASS FM-1 Files Small Icons: row-major 16 px cells, grid arrows, label hit, Views button cycle");
     LIST()->view=DU_DETAILS; files_update(&app);
     /* The band auto-scrolls past the bottom edge. */
     for (int k=0;k<90;k++) { char name[64]; snprintf(name,sizeof(name),"/Documents/More%03d-long-name.txt",k); fake_file(name,1,1); }
@@ -917,7 +938,7 @@ int main(int argc, char **argv)
     assert(ui.menu == 2);
     dump("menu-view");
     struct du_rect vbox = du_menu_box(&ui, app.view_items, 10, view.x, view.y + view.h);
-    click(vbox.x + 40, vbox.y + 3 + 17 + 8);
+    click(vbox.x + 40, vbox.y + 3 + 2 * 17 + 8);   /* List, the third row since FM-1 Small Icons */
     assert(ui.menu < 0 && du_get(&ui, 107)->view == DU_LIST);
 
     /* Places > System: checkpoint 1. */

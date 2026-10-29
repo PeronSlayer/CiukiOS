@@ -229,7 +229,7 @@ struct du_icon_position {
     int x;
     int y;
 };
-enum du_view { DU_DETAILS, DU_ICONS, DU_LIST };
+enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row-major 16 px */ };
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,

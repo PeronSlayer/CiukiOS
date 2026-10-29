@@ -55,15 +55,17 @@ HELP_TOOLKIT_FRAMES = {
     'help-whats-this.xrgb': 'aec0b87a3abead1bf4a49be6f8b4a5e08138d1386dfd1b151db65d96994c04ea',
 }
 # fx-files-nav: Undo toolbar, Back/Forward arrows, address combo and Arrange Icons menu.
+# FM-1: Small Icons in the View menu, the background context menu and its own frame.
 # Host frames inspected; the lead reviews these intentional changes at integration.
-FILES_FRAMES = {'files-about.xrgb': '800b18f40ad8ed47ae8a908a2e753472d032f88f7f84aac7b37cfb17d74ffce5',
+FILES_FRAMES = {'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02c9b83c71cfd87828d171d8dac58',
+ 'files-about.xrgb': '800b18f40ad8ed47ae8a908a2e753472d032f88f7f84aac7b37cfb17d74ffce5',
  'files-band-details.xrgb': 'b01c11dc8f7e2767be34a3722b8dfc21d7fba4ce8a7cff509584421f2183f183',
  'files-band-icons.xrgb': '519b24c0041ef52919de4e43dbdd59a379bed57dc0d6585ac9f1a9b89383131a',
  'files-band-list.xrgb': '8978bbe16c6831cb7349f0dfbaaec860a1dab10a042446ba2caf9aea1253cb56',
  'files-c-drive.xrgb': 'fcc338ecb7a0d333d67bd2125c3b509c2e40cd8deafe9406e9b8199a78ce0794',
  'files-computer.xrgb': '86ba274a1b231ddade925ca28395c0c504660ec6d0777918f78e2a35f301eac3',
  'files-confirm-delete.xrgb': '044157eb3315d069753f03d790a96e7a85a9751239c1aee7a978e23e9f32d03f',
- 'files-context-background.xrgb': '26327452356e3e4c94bc85c649245ee1c8ca42b9c6dd1c9ac0ae366c0f0dd218',
+ 'files-context-background.xrgb': '9a0ebe51a24902cdf8830c4bc90de3156771493d82da0247cc927df39bbd8f53',
  'files-context-item.xrgb': '6b046025a8f56afb9ccf6be5408c0f779b6bcc37e8ff2af15765e0c8772ba056',
  'files-copy-progress.xrgb': '8142be483a0821a2f2947d655cda4aa1863a2c84ab7c362e2fefb486302b45fb',
  'files-cp1-system.xrgb': '7591c577be3a291263ffd1a0f225878b7b56587c6d37961b44506cc114d677f7',
@@ -76,7 +78,7 @@ FILES_FRAMES = {'files-about.xrgb': '800b18f40ad8ed47ae8a908a2e753472d032f88f7f8
  'files-empty-cd-insert.xrgb': 'd6326f5f435dddd76b334373e90633aadc86d83bfa69907e0205126468f95d60',
  'files-help.xrgb': '7bc8962fa02a2d72ca713fbfad11c71fe84fad46ff9e4c631016bf8bc2800692',
  'files-menu-file.xrgb': '5f27384dd725fa1cef90ba2ae0bda7cb678bd2f46e12af753a1828a915accb7b',
- 'files-menu-view.xrgb': '5ca28fdb59b3524103db289d708be07c1e82e4a3aeb86f5d348642a2fff59ddd',
+ 'files-menu-view.xrgb': '3203dbb595a6a81740143ec32e0ece82fe7c59178aa4cb2331587a2006ac1d95',
  'files-multi-select.xrgb': '9fc0d3182b6ec0c94a2c97cff3e5a28c6e28c22271fc78d479e1ac920abfa06d',
  'files-programs-icons.xrgb': '50bb38083cef65c335a271d47be8674bf04124f4eb52d58d478a394644034169',
  'files-properties.xrgb': '768898a8b4b6c7e54419c4e68c4dd01f90c4bf036159376c2a34cd683d31de34',
@@ -314,7 +316,7 @@ class DeskuiTests(unittest.TestCase):
     def test_files_ui_script_and_frames(self):
         stdout, digests = self.files_ui()
         self.assertIn("PASS Files UI", stdout)
-        self.assertEqual(len(digests), 31)
+        self.assertEqual(len(digests), 32)   # FM-1 adds files-small-icons
         self.check_frames(digests, FILES_FRAMES, "FILES")
 
     def test_files_qemu_script_targets(self):
