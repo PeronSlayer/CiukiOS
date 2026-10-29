@@ -42,7 +42,7 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
          *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea',
                                              'icons', 'icon_map', 'iconx', 'fileicon'))]
 
-PANEL += ['tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/driver_pack.c',
+PANEL += ['tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
           'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c',
           'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',

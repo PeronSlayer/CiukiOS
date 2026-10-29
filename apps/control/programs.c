@@ -3,6 +3,7 @@
 #include "../desktop/catalog.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,6 +419,66 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
     if(n)out[0].inventory_more=s->overflow;
     return n;
 }
+/* Shared by manifest component removal; performs the same two-phase icon and
+ * shortcut cleanup as application uninstall, without widening file deletion. */
+int cp_program_shortcuts(struct cp_program_store *s,const char *location)
+{
+    if (!s || !location) return -EINVAL;
+    char storage[2][160]; const char *roots[SHORTCUT_ROOTS];
+    unsigned count=shortcut_roots(s,storage,roots); int result=0;
+    for (unsigned phase=2;phase && !result;phase--) {
+        for (unsigned i=0;*location && !result && i<count;i++) {
+            unsigned budget=WALK_ENTRIES;
+            int e=records(s,roots[i],location,NULL,(int)phase,WALK_DEPTH,&budget);
+            if (e<0) result=e;
+        }
+        if (phase==2 && !result && s->persist) result=s->persist(s->ctx);
+    }
+    return result;
+}
+int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
+{
+    if (strncmp(location,"/Programs/",10) || !location[10] || strchr(location+10,'/')) return 0;
+    const char *name=location+10,*label=name;
+    for (unsigned i=0;i<sizeof(desk_catalog)/sizeof(*desk_catalog);i++) if (!strcmp(name,desk_catalog[i].name)) label=desk_catalog[i].label;
+    for (unsigned i=0;i<DESK_APPLICATION_COUNT;i++) if (!strcmp(name,desk_applications[i].name)) label=desk_applications[i].label;
+    char rel[260],full[1024],temporary[1040];
+    static const char *const parents[]={"/Windows","/Windows/Start Menu","/Windows/Start Menu/Programs"};
+    for (unsigned i=0;i<3;i++) {
+        int e=path(s,parents[i],full,sizeof(full)); if (e) return e;
+        struct stat st;
+        if (program_stat(full,&st)) {
+            if (errno!=ENOENT || mkdir(full,0777)) return -errno;
+        } else if (!S_ISDIR(st.st_mode)) return -EINVAL;
+    }
+    snprintf(rel,sizeof(rel),"/Windows/Start Menu/Programs/%s.lnk",label);
+    int e=path(s,rel,full,sizeof(full)); if (e) return e;
+    /* A user may already have a default-named link; never overwrite it. */
+    struct stat existing;
+    if (!program_stat(full,&existing)) return S_ISREG(existing.st_mode) ? 0 : -EINVAL;
+    if (errno!=ENOENT) return -errno;
+    snprintf(temporary,sizeof(temporary),"%s.cp-new",full);
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0666);
+    if (fd<0) return -errno;
+    struct desk_launch_record *r=calloc(1,sizeof(*r)); uint8_t *bytes=malloc(DESK_LINK_BYTES);
+    if (!r || !bytes) e=-ENOMEM;
+    unsigned n=0;
+    if (!e) {
+        snprintf(r->label,sizeof(r->label),"%s",label); snprintf(r->target,sizeof(r->target),"%s",location);
+        r->show=1; n=desk_link_encode(r,bytes,DESK_LINK_BYTES); if (!n) e=-EINVAL;
+    }
+    unsigned at=0;
+    while (!e && at<n) { ssize_t k=write(fd,bytes+at,n-at); if (k<=0) e=k<0 ? -errno : -EIO; else at+=(unsigned)k; }
+    if (!e && fsync(fd)) e=-errno;
+    if (close(fd) && !e) e=-errno;
+    if (!e && rename(temporary,full)) e=-errno;
+    if (!e) {
+        fd=open(full,O_RDONLY); if (fd<0) e=-errno;
+        else { if (fsync(fd)) e=-errno; if (close(fd) && !e) e=-errno; }
+    }
+    if (e) unlink(temporary);
+    free(r); free(bytes); return e;
+}
 int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_entry *r)
 {
     if(!s || !r)return -EINVAL;
@@ -457,16 +518,10 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
             for(int i=0;i<n;i++)if(!strcmp(fresh[i].key,r->key))result=-EAGAIN;
             free(fresh);
         }
-        char storage[2][160];const char *roots[SHORTCUT_ROOTS];unsigned count=shortcut_roots(s,storage,roots);
         /* First collect icon ownership while every record still exists.
          * Persist that snapshot before deleting the records, so a failed save
          * or restart never loses the identities needed for a retry. */
-        for(unsigned phase=2;phase && !result;phase--){
-            for(unsigned i=0;!result && r->location[0] && i<count;i++){
-                unsigned budget=WALK_ENTRIES;int e=records(s,roots[i],r->location,NULL,(int)phase,WALK_DEPTH,&budget);if(e<0)result=e;
-            }
-            if(phase==2 && !result && s->persist)result=s->persist(s->ctx);
-        }
+        if (!result) result=cp_program_shortcuts(s,r->location);
     }
     if(!result && r->kind==DESK_PROGRAM_GAME){
         char rel[64],full[1024];snprintf(rel,sizeof(rel),"/System/REMOVE%u.PND",r->game);

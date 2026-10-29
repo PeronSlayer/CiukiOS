@@ -106,12 +106,13 @@ class ImagePayloadTests(unittest.TestCase):
             path.write_bytes(body)
             files[name] = path
         count = image.stage_sfc(self.work / "sfc", files)
-        self.assertEqual(count, 3)
+        self.assertEqual(count, 4)
         lines = files["/System/SFC.LST"].read_text().splitlines()
         self.assertTrue(lines[0].startswith("; CiukiOS System File Checker"))
         self.assertEqual(lines[1:], [f"{hashlib.sha256(b).hexdigest()} {len(b)} {n}" for n, b in
                                      (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
-                                      ("/System/Win32/kernel32.dll", b"dll"))])
+                                      ("/System/Win32/kernel32.dll", b"dll"),
+                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"))])
 
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):

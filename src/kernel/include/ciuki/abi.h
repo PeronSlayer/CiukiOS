@@ -2504,6 +2504,25 @@ struct ciuki_sfc_restore {
     char source[256]; /* 176: the folder holding the originals, a native path */
 };
 _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
+/* Administrator-only Windows Setup job. Only a file in the SYSTEM-sealed
+ * SETUP.LST is accepted. ADD reads source as the caller and checks the sealed
+ * size/hash; REMOVE preserves modified files. SYSTEM mutates the file and
+ * its removed-component verification bit in sealed SFC.CMP. No descriptor
+ * or general baseline-edit capability is returned. */
+#define CIUKI_RECOVERY_COMPONENT 11u
+#define CIUKI_COMPONENT_VERSION 1u
+#define CIUKI_COMPONENT_REMOVE 0u
+#define CIUKI_COMPONENT_ADD 1u
+struct ciuki_component_job {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t action; /* 8 */
+    uint32_t reserved; /* 12 */
+    char component[32]; /* 16: sealed catalogue group id */
+    char path[260]; /* 48: sealed destination */
+    char source[256]; /* 308: ADD original file, REMOVE empty */
+};
+_Static_assert(sizeof(struct ciuki_component_job) == 564, "component job ABI");
 /* ---- end sec-sysvc ---- */
 /* ---- sec-sysvc2: SYSTEM jobs and sealed boot settings on call 99
  * (user-security-kernel.md, sec-sysvc2 amendment). Same model as the

@@ -93,6 +93,15 @@ static void backups_refresh(struct msconfig_app *a)
     du_get(a->ui, MC_T_REG_LIST)->count = (unsigned)a->backup_count;
     du_invalidate_widget(a->ui, MC_T_REG_LIST);
 }
+static void sfc_selection(struct msconfig_app *a,unsigned index)
+{
+    bool removed=index<a->sfc.count && a->sfc.problems[index].state==SFC_REMOVED_COMPONENT;
+    du_get(a->ui,MC_T_SFC_UPDATE)->disabled=du_get(a->ui,MC_T_SFC_RESTORE)->disabled=index>=a->sfc.count || removed;
+    if (removed) {
+        snprintf(a->message,sizeof(a->message),"%s was removed using Windows Setup. Use Windows Setup to re-add this component.",a->sfc.problems[index].component);
+        status(a,a->message);
+    }
+}
 static void sfc_show(struct msconfig_app *a)
 {
     free(a->sfc_items); free(a->sfc_text); a->sfc_items = NULL; a->sfc_text = NULL;
@@ -104,13 +113,13 @@ static void sfc_show(struct msconfig_app *a)
         if (a->sfc_items && a->sfc_text) {
             for (unsigned i = 0; i < a->sfc.count; i++) {
                 snprintf(a->sfc_text[i][0], 160, "%s", a->sfc.problems[i].path);
-                snprintf(a->sfc_text[i][1], 160, "%s", a->sfc.problems[i].state == SFC_DELETED ? "Deleted" : "Changed");
+                snprintf(a->sfc_text[i][1], 160, "%s%s", a->sfc.problems[i].state == SFC_REMOVED_COMPONENT ? "Removed component: " : a->sfc.problems[i].state == SFC_DELETED ? "Deleted" : "Changed", a->sfc.problems[i].component);
                 a->sfc_items[i].text[0] = a->sfc_text[i][0]; a->sfc_items[i].text[1] = a->sfc_text[i][1];
             }
             w->items = a->sfc_items; w->count = a->sfc.count;
         }
     }
-    du_get(a->ui, MC_T_SFC_UPDATE)->disabled = du_get(a->ui, MC_T_SFC_RESTORE)->disabled = !w->count;
+    sfc_selection(a,w->active);
     du_invalidate_widget(a->ui, MC_T_SFC_LIST);
     a->ui->dirty = 1;
 }
@@ -243,6 +252,7 @@ static void tool(struct msconfig_app *a, int id)
     } else if (id == MC_T_SFC_UPDATE || id == MC_T_SFC_RESTORE) {
         struct du_widget *w = du_get(u, MC_T_SFC_LIST);
         if (w->active >= a->sfc.count) return;
+        if (a->sfc.problems[w->active].state == SFC_REMOVED_COMPONENT) { status(a,"Use Windows Setup to re-add this component."); return; }
         if (id == MC_T_SFC_RESTORE) { du_input_box(u, MC_DLG_SOURCE, "Restore File", "Restore from (folder holding the original files):", "/mnt/d"); return; }
         int e = sfc_update("", a->sfc.problems[w->active].path);
         snprintf(a->message, sizeof(a->message), e ? "The verification information could not be updated: %s." : "%s is now the verified version.",
@@ -256,6 +266,7 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
     switch (e->type) {
     case DU_EV_SELECT:
         if (e->id == MC_TABS) page(a, e->index);
+        else if (e->id == MC_T_SFC_LIST && e->index>=0) sfc_selection(a,(unsigned)e->index);
         break;
     case DU_EV_CHANGE: changed(a, e->id, e->index); break;
     case DU_EV_ACTIVATE:

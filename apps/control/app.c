@@ -78,6 +78,7 @@ static void list_style(struct du_widget *w, const char *title);
 #include "network.inc"
 #include "internet.inc"
 #include "game_properties.inc"
+#include "setup_ui.inc"
 #include "joystick.inc"
 #include "users.inc"
 #include "accounts.inc"   /* sec-user-04: User Accounts over the account service */
@@ -263,6 +264,7 @@ int cp_display_leave(struct cp_app *a)
 }
 int cp_close(struct cp_app *a)
 {
+    if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for component changes to finish..."); return 0; }
     if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return 0; }
     if (a->game_save) {
         game_note(a,"Waiting for game properties to finish saving...");return 0;
@@ -609,6 +611,7 @@ void cp_jobs_poll(struct cp_app *a)
     user_poll(a);
     network_poll(a);
     game_poll(a);
+    setup_poll(a);
 }
 void cp_tick(struct cp_app *a)
 {
@@ -933,6 +936,7 @@ static void advanced_open(struct cp_app *a)
 static void event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct cp_app *a = user;
+    if (setup_event(a,e)) return;
     if (user_event(a,e)) return;
     if (regional_event(a,e)) return;
     if (cp_pack_event(a, e)) return;
@@ -2213,6 +2217,9 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_ACCESS) {
     ac_build(a);
     } else if (a->page==CP_UNINSTALL) {
+        setup_tabs(a);
+        if (a->setup_tab) setup_build(a);
+        else {
         int count=a->host.uninstall_list ? a->host.uninstall_list(a->host.ctx,a->uninstall,CP_PROGRAM_MAX) : -ENOSYS;
         a->uninstall_count=count>=0 && count<=(int)CP_PROGRAM_MAX ? (unsigned)count : 0;
         a->uninstall_selected=0;
@@ -2247,6 +2254,7 @@ static void build(struct cp_app *a)
         add(a,DU_LABEL,985,24,350,508,16,a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Remove entries and refresh to see more." :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? "You must be an administrator to change this setting." :
             "Protected components cannot be removed.");   /* sec-user-04 */
+        }
     } else if (a->page==CP_AUTOPLAY) {
         static const char *const actions[]={"Open folder to view files","Play music","View pictures","Run program","Do nothing"};
         int count=a->host.autoplay_list ? a->host.autoplay_list(a->host.ctx,a->autoplay,AP_PREFS) : -1;
@@ -2298,6 +2306,7 @@ static void build(struct cp_app *a)
 }
 void cp_open(struct cp_app *a, int page)
 {
+    if (a->setup_busy) { text(a,C_STATUS,"Waiting for component changes to finish..."); return; }
     if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return; }
     if (page==CP_REGIONAL && a->page!=CP_REGIONAL) {
         load(a,&a->cfg); a->regional_edit=a->cfg.regional;
