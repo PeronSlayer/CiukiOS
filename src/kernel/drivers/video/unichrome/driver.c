@@ -17,6 +17,8 @@
 
 #include "../render3d.h"
 static const struct render3d_family render_family = {
+    /* f7-30 pure packet/verifier helpers do not establish a restorable 3D
+     * owner or Q1–Q4 qualification. See f7-family-via-unichrome.md. */
     .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=1024
 };
 
