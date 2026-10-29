@@ -2144,7 +2144,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             except res.Refusal as e:last_error=e;time.sleep(.05)
         else:raise res.Refusal('scope verification deadline: '+str(last_error))
         if cgroup is None:raise res.Refusal('scope failed before limit verification')
-        remaining=2*res.GIB-max(res.usage(runs).values())-32*1024**2
+        remaining=res.run_budget()-max(res.usage(runs).values())-32*1024**2
         if remaining <= 0:raise res.Refusal('insufficient remaining artifact budget')
         (directory/'file-limit').write_text(str(remaining))
         gate.write_text('verified')

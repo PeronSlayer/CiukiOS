@@ -136,9 +136,15 @@ def usage(root):
     return {'logical':logical,'allocated':allocated}
 
 
+def run_budget():
+    """2 GiB of test-run artifacts per configured runner slot (owner 2026-10-29:
+    parallel calibrations each stage a partition view before their guest starts)."""
+    return 2*GIB*slot_count()
+
+
 def check_budget(root):
     sizes=usage(root)
-    if max(sizes.values()) >= 2*GIB: raise Refusal('test-runs disk budget reached (2 GiB)')
+    if max(sizes.values()) >= run_budget(): raise Refusal(f'test-runs disk budget reached ({run_budget()//GIB} GiB)')
     return sizes
 
 
