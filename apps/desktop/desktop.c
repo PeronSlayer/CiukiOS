@@ -204,6 +204,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
+    if (d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     if (d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
     for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
@@ -2442,6 +2443,7 @@ static void shell_service(struct desktop *d)
             desk_saver_config(d);
             power_machine_load(d);        /* sec-k08 (U4-6): the machine's power buttons */
             desk_shell_power_config(d);   /* G11: Control Panel's power_* lines */
+            desk_pointer_reload(d);       /* WM-21: Browse changes one role without a scheme change */
 
             /* Explicit desktop Refresh also updates the launch inventory;
              * Control Panel display settings must not rescan its ELF files. */
@@ -3661,6 +3663,7 @@ int main(int argc, char **argv)
                 for (int i=0;i<DESK_CLIENTS;i++) desk_flush(d,i);
             }
         }
+        desk_pointer_tick(d);
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;

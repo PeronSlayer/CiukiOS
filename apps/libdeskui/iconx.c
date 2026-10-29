@@ -3,6 +3,7 @@
  * integer-only; it is compiled into libdeskui and into the Win32 USER
  * facade (scripts/win32/user32.py), so it uses no libc function at all. */
 #include "iconx.h"
+#include "cursorx.h"
 
 static void zero(void *p, uint32_t n) { uint8_t *q = p; while (n--) *q++ = 0; }
 static void move(void *d, const void *s, uint32_t n) { uint8_t *a = d; const uint8_t *b = s; while (n--) *a++ = *b++; }
@@ -905,4 +906,107 @@ int iconx_autorun_inf(const uint8_t *p, uint32_t n, char *icon, unsigned cap, in
     if (!iconx_ini_get(p, n, "autorun", "icon", icon, cap) || !icon[0]) return 0;
     iconx_location_split(icon, index);
     return icon[0] != 0;
+}
+
+
+/* Microsoft Multimedia Data Standards Update 3.0, ACON. Strict parent
+ * bounds, padded chunks, finite tables and a shared I/O budget. */
+static int cursor_chunk(struct iconx *x, uint32_t at, uint32_t end,
+                        uint32_t *id, uint32_t *bytes, uint32_t *next)
+{
+    if (at>end || end-at<8 || get32(x,at,id) || get32(x,at+4,bytes)) return ICONX_EFORMAT;
+    uint32_t room=end-at-8;
+    if (*bytes>room || (*bytes&1u)>room-*bytes) return ICONX_EFORMAT;
+    *next=at+8+*bytes+(*bytes&1u); return 0;
+}
+int cursorx_parse(struct iconx *x, struct cursorx *a)
+{
+    zero(a,sizeof(*a));
+    if (x->size>CURSORX_FILE_MAX || x->base || x->size<6) return ICONX_EFORMAT;
+    int kind=iconx_kind(x);
+    if (kind==ICONX_CUR) {
+        a->frames=a->steps=1; a->bytes[0]=x->size; a->rate[0]=1; return 0;
+    }
+    if (kind!=ICONX_ANI || x->size<12) return ICONX_EFORMAT;
+    uint32_t riff;
+    if (get32(x,4,&riff) || riff!=x->size-8) return ICONX_EFORMAT;
+    uint32_t at=12, flags=0, found=0;
+    unsigned seen=0, chunks=0;
+    while (at<x->size) {
+        uint32_t id,n,next;
+        if (++chunks>4096 || cursor_chunk(x,at,x->size,&id,&n,&next)) return ICONX_EFORMAT;
+        uint32_t data=at+8;
+        if (id==FOURCC('a','n','i','h')) {
+            uint8_t h[36];
+            if (seen || n!=36 || get(x,data,h,36) || le32(h)!=36) return ICONX_EFORMAT;
+            a->frames=le32(h+4); a->steps=le32(h+8); flags=le32(h+32);
+            /* AF_ICON frames only (Wine also refuses raw frames). Width,
+             * height, bit count, planes and unknown flag bits describe raw
+             * frames; Windows and Wine ignore them for AF_ICON files. */
+            if (!a->frames || a->frames>CURSORX_FRAMES || !a->steps || a->steps>CURSORX_STEPS ||
+                !(flags&1) || le32(h+28)>216000) return ICONX_EFORMAT;
+            for (unsigned k=0;k<a->steps;k++) { a->sequence[k]=k; a->rate[k]=le32(h+28); }
+            seen=1;
+        } else if (id==FOURCC('r','a','t','e') || id==FOURCC('s','e','q',' ')) {
+            unsigned bit=id==FOURCC('r','a','t','e') ? 2u : 4u;
+            if (!(seen&1)) return ICONX_EFORMAT;
+            /* As in Wine, a sequence table without AF_SEQUENCE is ignored. */
+            if (bit==4 && !(flags&2)) { at=next; continue; }
+            if ((seen&bit) || n!=a->steps*4) return ICONX_EFORMAT;
+            for (unsigned k=0;k<a->steps;k++) {
+                uint32_t v; if (get32(x,data+k*4,&v)) return ICONX_EFORMAT;
+                if (bit==2) { if (!v || v>216000) return ICONX_EFORMAT; a->rate[k]=v; }
+                else a->sequence[k]=v;
+            }
+            seen|=bit;
+        } else if (id==FOURCC('L','I','S','T')) {
+            uint32_t type; if (n<4 || get32(x,data,&type)) return ICONX_EFORMAT;
+            if (type==FOURCC('f','r','a','m')) {
+                if (!(seen&1) || (seen&8)) return ICONX_EFORMAT;
+                seen|=8;
+                uint32_t inner=data+4, stop=data+n;
+                while (inner<stop) {
+                    uint32_t iid,bytes,after;
+                    if (++chunks>4096 || cursor_chunk(x,inner,stop,&iid,&bytes,&after)) return ICONX_EFORMAT;
+                    if (iid==FOURCC('i','c','o','n')) {
+                        if (found>=a->frames || bytes<22) return ICONX_EFORMAT;
+                        a->offset[found]=inner+8; a->bytes[found++]=bytes;
+                    }
+                    inner=after;
+                }
+            }
+        }
+        at=next;
+    }
+    if (!(seen&8) || found!=a->frames) return ICONX_EFORMAT;
+    /* Without a sequence table the steps are the frames in order. A zero
+     * default rate is valid only when the rate table replaces every step. */
+    if (!(seen&4) && a->steps!=a->frames) return ICONX_EFORMAT;
+    for (unsigned k=0;k<a->steps;k++) if (a->sequence[k]>=a->frames || !a->rate[k]) return ICONX_EFORMAT;
+    return 0;
+}
+int cursorx_decode(struct iconx *x, const struct cursorx *a, unsigned frame,
+                   unsigned size, uint32_t *argb, unsigned *hot_x, unsigned *hot_y)
+{
+    if (frame>=a->frames || !size || size>CURSORX_EDGE) return ICONX_EARG;
+    uint32_t base=x->base,limit=x->limit;
+    uint32_t off=a->offset[frame],bytes=a->bytes[frame];
+    if (off>x->size || bytes>x->size-off) return ICONX_EFORMAT;
+    x->base=off; x->limit=bytes;
+    uint32_t type=0,reserved=1;
+    int e=ICONX_EFORMAT;
+    if (!get16(x,0,&reserved) && !reserved && !get16(x,2,&type) && (type==1 || type==2)) {
+        e=file_extract(x,size,argb);
+        if (!e) {
+            uint8_t entry[16];
+            if (get(x,6+x->chosen.index*16,entry,16)) e=ICONX_EIO;
+            else {
+                unsigned w=entry[0] ? entry[0] : 256, h=entry[1] ? entry[1] : 256;
+                unsigned hx=type==2 ? le16(entry+4) : w/2, hy=type==2 ? le16(entry+6) : h/2;
+                if (hx>=w || hy>=h) e=ICONX_EFORMAT;
+                else { *hot_x=hx*size/w; *hot_y=hy*size/h; }
+            }
+        }
+    }
+    x->base=base; x->limit=limit; return e;
 }

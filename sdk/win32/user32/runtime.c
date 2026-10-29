@@ -367,7 +367,7 @@ static int compare_prefix(const char *a, const char *b, UINT n) {
  * flush and replace publish a complete file, preserving unrelated settings. */
 BOOL u32_appearance_commit(const struct appearance *a) {
   if(!ap_valid(a)) return u32_fail(87);
-  char *data=u32_alloc(32769), *output=u32_alloc(32769+AP_HEX_BYTES+64);
+  char *data=u32_alloc(AP_SETTINGS_MAX+1), *output=u32_alloc(AP_SETTINGS_MAX+1+AP_HEX_BYTES+64);
   if(!data || !output) { u32_free(data); u32_free(output); return u32_fail(8); }
   char hex[AP_HEX_BYTES+1]; ap_encode(a,hex);
   UINT saved=u32_suspend(); DWORD count=0, used=0, error=0;
@@ -375,7 +375,7 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   const char *temporary="C:\\system\\settings\\desktop.cfg.appearance.tmp";
   HANDLE in=CreateFileA(path,0x80000000u,7,0,3,0,0);
   if(in!=K32_INVALID) {
-    if(!ReadFile(in,data,32768,&count,0) || count==32768) error=13;
+    if(!ReadFile(in,data,AP_SETTINGS_MAX,&count,0) || count==AP_SETTINGS_MAX) error=13;
     CloseHandle(in);
   } else if(GetLastError()!=2 && GetLastError()!=3) error=GetLastError();
   data[count]=0;
@@ -393,6 +393,7 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   w32_copy(output+used,"desktop_color=",14); used+=14;
   ap_hexword(output+used,a->item[AP_DESKTOP].colour,6); used+=6; output[used++]='\n';
   HANDLE out=K32_INVALID;
+  if (used>=AP_SETTINGS_MAX) error=13;
   if(!error) {
     out=CreateFileA(temporary,0x40000000u,0,0,1,0,0);
     if(out==K32_INVALID) error=GetLastError();
@@ -425,7 +426,7 @@ void u32_settings(void) {
   read_once = 1;
   last = now;
   DWORD saved_error = GetLastError();
-  char *data = u32_alloc(32769);
+  char *data = u32_alloc(AP_SETTINGS_MAX+1);
   if (!data) {
     SetLastError(saved_error);
     return;                      /* retried after a second (Codex review P2: the guard was left set) */
@@ -435,11 +436,11 @@ void u32_settings(void) {
   HANDLE file = CreateFileA("C:\\system\\settings\\desktop.cfg", 0x80000000, 7,
                             0, 3, 0, 0);
   DWORD count = 0;
-  BOOL ok = file != K32_INVALID && ReadFile(file, data, 32768, &count, 0);
+  BOOL ok = file != K32_INVALID && ReadFile(file, data, AP_SETTINGS_MAX, &count, 0);
   if (file != K32_INVALID)
     CloseHandle(file);
   u32_resume(saved);
-  if (ok && count <= 32768) {
+  if (ok && count <= AP_SETTINGS_MAX) {
     data[count] = 0;
     struct appearance appearance;
     if(ap_settings_decode(&appearance,data,count)) {

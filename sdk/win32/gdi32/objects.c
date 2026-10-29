@@ -621,18 +621,18 @@ static unsigned display_dpi(void) {
   if(dpi && (DWORD)(now-last)<1000) return dpi;
   if(!dpi) dpi=96;
   last=now;
-  char *text=gdi_alloc(32769); if(!text) return dpi;
+  char *text=gdi_alloc(AP_SETTINGS_MAX+1); if(!text) return dpi;
   void *file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
   DWORD n=0;
   if(file!=(void *)(intptr_t)-1) {
-    if(ReadFile(file,text,32768,&n,0) && n<=32768) {
+    if(ReadFile(file,text,AP_SETTINGS_MAX,&n,0) && n<=AP_SETTINGS_MAX) {
       text[n]=0;
       struct appearance a;
       if(ap_settings_decode(&a,text,n)) { dpi=a.dpi; display_effects=a.effects; }
     }
     CloseHandle(file);
   }
-  gdi_free(text,32769); return dpi;
+  gdi_free(text,AP_SETTINGS_MAX+1); return dpi;
 }
 int gdi_smoothing(void) { (void)display_dpi(); return !!(display_effects&AP_SMOOTH); }
 /* f7: a display DC (the screen DC of GetDC(NULL), a window DC or a memory

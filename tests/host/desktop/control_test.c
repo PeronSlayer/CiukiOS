@@ -744,14 +744,19 @@ int main(int argc, char **argv)
     /* Other pages hide the buttons. */
     attach(CP_MOUSE);
     for (int k = 0; k < 5; k++) assert(!find(DU_BUTTON, labels[k]));
-    /* Win98 look: value sliders are trackbars, the one-page applet has no tab strip of its own. */
+    /* Win98 look: value sliders are trackbars; Mouse Properties shows its
+     * two tabs, Buttons and Motion and Pointers (WM-21). */
     {
-        unsigned tracks = 0, scrolls = 0;
+        unsigned tracks = 0, scrolls = 0, tabs = 0;
         for (unsigned i = 0; i < u.count; i++) { tracks += u.widgets[i].kind == DU_TRACKBAR; scrolls += u.widgets[i].kind == DU_SCROLLBAR; }
-        assert(tracks == 4 && !scrolls);
-        for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_TABS) assert(u.widgets[i].hidden);
+        for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_TABS) tabs += !u.widgets[i].hidden && u.widgets[i].count == 2;
+        assert(tracks == 4 && !scrolls && tabs == 1);
     }
     render_settled(&u); at_save(renders, "control-mouse", &u);
+    /* WM-21: the Pointers tab, Windows 98's scheme list above the roles. */
+    { struct du_event pointers={.type=DU_EV_SELECT,.id=1,.index=1}; u.event(&u,&pointers,u.user); }
+    assert(find(DU_BUTTON,"Save As...") && find(DU_BUTTON,"Browse...") && find(DU_BUTTON,"Delete")->disabled);
+    render_settled(&u); at_save(renders, "control-mouse-pointers", &u);
     cp_detach(&a);
     attach(CP_KEYBOARD); render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
     attach(CP_TASKBAR);

@@ -48,7 +48,7 @@ DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
 DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
 DWORD W32API GetTickCount(void) { return ui_kernel_ticks(); }
 static int g23_files_enabled,g23_temporary,g23_flush_failure,g23_rename_failure;
-static char g23_config[34000],g23_pending[34000];
+static char g23_config[65536],g23_pending[65536];
 BOOL host_appearance_write(void *h,const void *data,DWORD bytes,DWORD *written) {
   if(!g23_files_enabled || (uintptr_t)h!=0x732 || bytes>=sizeof(g23_pending)) return 0;
   w32_copy(g23_pending,data,bytes);g23_pending[bytes]=0;if(written)*written=bytes;return 1;
@@ -58,12 +58,16 @@ BOOL host_appearance_flush(void *h) {
 }
 #ifndef U32_TEST_EXTERNAL_MODULES
 /* tests/host/win32/dialogs supplies file, module and resource services. */
+#include "../../../../assets/cursors/hourglass.h"
+static const unsigned char *cursor_fixture;
+static DWORD cursor_fixture_bytes;
 static int g18_snapshot_fds[8];
 static unsigned g18_snapshot_closes,g18_snapshot_maps,g18_snapshot_unmaps;
 static int g18_snapshot(const char *);
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *security, DWORD creation,
                           DWORD flags, HANDLE template) {
+  if(cursor_fixture && !strcmp(name,"a.ani")) return (HANDLE)0x733;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg")) return (HANDLE)0x731;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg.appearance.tmp")) {
     if(creation!=1 || g23_temporary) {SetLastError(183);return K32_INVALID;}
@@ -81,10 +85,15 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
 }
 DWORD W32API GetFileSize(HANDLE h,DWORD *high) {
   if(high)*high=0;
+  if(cursor_fixture && (uintptr_t)h==0x733) return cursor_fixture_bytes;
   (void)h;return ~0u;
 }
 BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
                      OVERLAPPED *o) {
+  if(cursor_fixture && (uintptr_t)h==0x733) {
+    DWORD n=cursor_fixture_bytes<bytes ? cursor_fixture_bytes : bytes;
+    w32_copy(data,cursor_fixture,n); *count=n; return 1;
+  }
   if(g23_files_enabled && (uintptr_t)h==0x731) {
     DWORD n=(DWORD)strlen(g23_config); if(n>bytes)n=bytes;w32_copy(data,g23_config,n);*count=n;return 1;
   }
@@ -2721,6 +2730,12 @@ static void test_g23_appearance(void) {
   CHECK(SystemParametersInfoA(37,0,0,1));
   CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
+  /* A long profile containing saved cursor paths survives a Win32
+   * appearance write; the former 32 KiB ceiling refused this profile. */
+  memset(g23_config,'#',36000); g23_config[36000]='\n';
+  strcpy(g23_config+36001,"pointer_name=My Pointers\npointer_file1=/system/cursors/hourglass.ani\n");
+  CHECK(SystemParametersInfoA(37,0,0,1));
+  CHECK(strlen(g23_config)>36000 && strstr(g23_config,"pointer_file1=/system/cursors/hourglass.ani\n"));
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(SystemParametersInfoA(42,340,ncm,1));
   CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==36);
@@ -3318,6 +3333,39 @@ static void test_window_icons(void) {
   CHECK(DestroyWindow(bare) && DestroyWindow(h));
   discard();
 }
+
+#ifndef U32_TEST_EXTERNAL_MODULES
+extern HICON W32API CopyIcon(HICON);
+static void test_cursor_files(void) {
+  cursor_fixture=desk_hourglass_ani; cursor_fixture_bytes=sizeof(desk_hourglass_ani);
+  HCURSOR h=LoadCursorFromFileA("a.ani"); CHECK(h);
+  WCHAR wide[]={'a','.','a','n','i',0};
+  CHECK(LoadCursorFromFileW(wide));
+  HCURSOR owned=LoadImageA(0,"a.ani",2,64,64,0x10); CHECK(owned);
+  CHECK(!LoadImageA(0,"a.ani",2,65,65,0x10));
+  cursor_fixture_bytes--; CHECK(!LoadImageA(0,"a.ani",2,32,32,0x10)); cursor_fixture_bytes++;
+  CHECK(!LoadCursorFromFileA("absent.ani"));
+  CHECK(SetForegroundWindow(windows[0]));
+  UINT begin=outgoing_count;
+  SetCursor(owned);
+  UINT installed=0;
+  for(UINT k=begin;k<outgoing_count;k++) if(outgoing[k].data[1]==DESK_V3_CURSOR_FILE) {
+    CHECK(outgoing[k].fd_count==1 && desk_get32(outgoing[k].data+20)==cursor_fixture_bytes && desk_get32(outgoing[k].data+24)==64);
+    installed++;
+  }
+  CHECK(installed==1);
+  begin=outgoing_count; SetCursor(owned);
+  for(UINT k=begin;k<outgoing_count;k++) CHECK(outgoing[k].data[1]!=DESK_V3_CURSOR_FILE);
+  HCURSOR copy=(HCURSOR)CopyIcon((HICON)owned); CHECK(copy && copy!=owned);
+  CHECK(DestroyCursor(owned)); SetCursor(copy); CHECK(DestroyCursor(copy));
+  CHECK(DestroyCursor(h) && !DestroyCursor(h)); /* FromFile handles are owned, as in Wine */
+  cursor_fixture=desk_hourglass_ani+76; cursor_fixture_bytes=desk_get32(desk_hourglass_ani+72);
+  HCURSOR cur=LoadImageA(0,"a.ani",2,64,64,0x10); CHECK(cur && DestroyCursor(cur));
+  cursor_fixture=0;
+  discard();
+  puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles");
+}
+#endif
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -3390,6 +3438,9 @@ static void run(void) {
   test_shell_folder();
 #endif
   test_window_icons();
+#ifndef U32_TEST_EXTERNAL_MODULES
+  test_cursor_files();
+#endif
   test_order();
   test_arrange();
   test_zoom_limits();
@@ -3435,6 +3486,7 @@ static void run(void) {
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);
   #endif
+  CHECK(UserDllMain(0,0,0)); /* process teardown precedes broker teardown */
   clip_destroy(&fixture_clip_store);
   wr_destroy(&server);
   for (unsigned i = 0; i < 2; i++) {

@@ -96,7 +96,12 @@ enum desk_v3_opcode {
      * or 0 without a surface to drop the window's icons. The icon the window
      * shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
      * class icon, else its executable's first icon group. */
-    DESK_V3_WINDOW_ICON = 97
+    DESK_V3_WINDOW_ICON = 97,
+    /* fx-cursors CURSOR_FILE (WM-21): client to desktop, 12 bytes: cursor id
+     * (1..4), file bytes (1..1 MiB), viewport (1..64 pixels), with one tightly
+     * packed 256-wide surface holding the CUR/ANI file. 98-101 are taken by
+     * integration 12 (DESK_V3_CONTRAST and the v2 opcodes). */
+    DESK_V3_CURSOR_FILE = 102
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 11 u32 values, changed key, flags.

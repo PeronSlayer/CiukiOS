@@ -412,6 +412,12 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->flags=desk_get32(b); p->index=desk_get32(b+4); p->result=(int32_t)desk_get32(b+8);
         if (p->flags>=DESK_CURSOR_COUNT || p->index>4 || p->result < -32768 || p->result>32767) return 0;
         expected=12; break;
+    case DESK_V3_CURSOR_FILE:
+        if (!client || n!=12 || !desk_surface_valid(s) || s->width!=256 || s->stride!=1024) return 0;
+        p->index=desk_get32(b); p->count=desk_get32(b+4); p->width=desk_get32(b+8);
+        if (!p->index || p->index>4 || !p->count || p->count>(1u<<20) ||
+            p->count>s->height*1024u || !p->width || p->width>64) return 0;
+        expected=12; fd=1; break;
     case DESK_V3_CURSOR_BITMAP:
         if (!client || n!=12 || !desk_surface_valid(s) || s->width!=32 || s->height!=32) return 0;
         p->index=desk_get32(b); p->x=(int32_t)desk_get32(b+4); p->y=(int32_t)desk_get32(b+8);

@@ -28,13 +28,13 @@ static void system_region(struct regional *r)
     FILE *f=fopen(REG_FILE,"rb");
     if(f) {
         char line[160]; unsigned used=0,total=0; int c,long_line=0;
-        while((c=fgetc(f))!=EOF && ++total<=32768) {
+        while((c=fgetc(f))!=EOF && ++total<=REG_FILE_MAX) {
             if(c=='\n') {
                 if(!long_line) { line[used]=0; reg_line(r,line); }
                 used=0; long_line=0;
             } else if(used+1<sizeof(line)) line[used++]=(char)c; else long_line=1;
         }
-        if(total>32768 || ferror(f)) reg_defaults(r,0);
+        if(total>REG_FILE_MAX || ferror(f)) reg_defaults(r,0);
         else if(used && !long_line) { line[used]=0; reg_line(r,line); }
         fclose(f);
     }

@@ -6120,6 +6120,7 @@ void desk_shell_reset(struct desktop *d)
 void desk_shell_apply(struct desktop *d)
 {
     bind(d);
+    desk_pointer_reload(d);
     if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);   /* G25: high contrast names the scheme */
     if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
     desk_theme_changed(d); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;

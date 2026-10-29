@@ -91,7 +91,7 @@ def inputs():
     files.append(ROOT / "src/probes/win32_installers/controller.h")
     files.append(ROOT / "src/probes/win32_restart/controller.h")
     files.append(ROOT / "src/probes/win32_core/controller.h")
-    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md"))
+    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md", "hourglass.h", "hourglass.ani", "working.ani"))
     files.append(ROOT / "assets/fonts/LICENSES.TXT")
     files.extend(ROOT / "assets/icons" / name for name in ("upstream/tango-icon-theme-0.8.90.tar.gz", "upstream/haiku-icons.tar.gz", "system-store.json", "inventory.json"))
     files.extend(ROOT / "assets/icons" / name for name in ICON_NOTICES.values())

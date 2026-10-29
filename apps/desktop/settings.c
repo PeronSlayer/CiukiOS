@@ -200,13 +200,35 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     int regional = reg_assign(&s->regional, key, v);
     if (regional >= 0) return regional;
     if (access_key_known(key)) { int r = access_assign(&s->access, key, v); if (r >= 0) return r; }
+    if (!strcmp(key,"pointer_name")) {
+        if (strlen(v)>=sizeof(s->pointer_name) || !printable(v)) return 0;
+        strcpy(s->pointer_name,v); return 1;
+    }
+    unsigned pi,ri; int consumed=0;
+    if (sscanf(key,"pointer_file%u%n",&ri,&consumed)==1 && consumed && !key[consumed])
+        return cfg_pointer_browse(s,ri,v)==0;
+    consumed=0;
+    if (sscanf(key,"pointer_saved%u.%n",&pi,&consumed)==1 && consumed && pi<CFG_POINTER_USERS) {
+        struct cfg_pointer_scheme *p=&s->pointer_saved[pi]; const char *part=key+consumed;
+        if (!strcmp(part,"name")) {
+            if (strlen(v)>=sizeof(p->name) || !printable(v)) return 0;
+            strcpy(p->name,v); return 1;
+        }
+        if (!strcmp(part,"base")) return number(v,0,CFG_POINTER_BUILTINS-1,&p->base);
+        consumed=0;
+        if (sscanf(part,"file%u%n",&ri,&consumed)==1 && consumed && !part[consumed]) {
+            if (ri>=CFG_POINTER_ROLES || strlen(v)>=CFG_PATH_MAX || !printable(v) || (*v && *v!='/')) return 0;
+            strcpy(p->file[ri],v); return 1;
+        }
+        return 0;
+    }
     if(!strcmp(key,"desktop_theme_name")) {
         if(strlen(v)>=sizeof(s->desktop_theme_name) || !printable(v)) return 0;
         strcpy(s->desktop_theme_name,v); return 1;
     }
     if(!strcmp(key,"document_icon")) return number(v,0,1,&s->document_icon);
     if(!strcmp(key,"recycle_icon")) return number(v,0,1,&s->recycle_icon);
-    if(!strcmp(key,"pointer_scheme")) return number(v,0,2,&s->pointer_scheme);
+    if(!strcmp(key,"pointer_scheme")) return number(v,0,CFG_POINTER_BUILTINS-1,&s->pointer_scheme);
     if(!strncmp(key,"desktop_theme",13) && key[13]>='0' && key[13]<'0'+CFG_DESKTOP_THEMES && key[14]=='.') {
         struct cfg_desktop_theme *t=&s->desktop_themes[key[13]-'0']; const char *part=key+15;
         if(!strcmp(part,"name")) {
@@ -229,7 +251,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         if(!strcmp(part,"saver_kind")) return number(v,0,2,&t->saver_kind);
         if(!strcmp(part,"document_icon")) return number(v,0,1,&t->document_icon);
         if(!strcmp(part,"recycle_icon")) return number(v,0,1,&t->recycle_icon);
-        if(!strcmp(part,"pointers")) return number(v,0,2,&t->pointer_scheme);
+        if(!strcmp(part,"pointers")) return number(v,0,CFG_POINTER_BUILTINS-1,&t->pointer_scheme);
         if(!strcmp(part,"sound_enabled")) return flag(v,&t->sounds.enabled);
         if(!strcmp(part,"sound_volume")) return number(v,0,100,&t->sounds.volume);
         if(!strncmp(part,"sound",5) && number(part+5,0,SOUND_EVENTS-1,&n)) {
@@ -293,7 +315,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "mouse_swap")) return flag(v, &s->mouse_swap);
     if (!strcmp(key, "mouse_trails")) return number(v, 0, 7, &s->mouse_trails);
     if (!strcmp(key, "wheel_lines")) return number(v, 0, 101, &s->wheel_lines);
-    if (!strcmp(key, "pointer_scheme")) return number(v, 0, 2, &s->pointer_scheme);
+    if (!strcmp(key, "pointer_scheme")) return number(v, 0, CFG_POINTER_BUILTINS-1, &s->pointer_scheme);
     if (!strcmp(key, "layout_switch")) return flag(v, &s->layout_switch);
     if (!strcmp(key, "mouse_speed")) {int ok=number(v, CFG_MOUSE_MIN, CFG_MOUSE_MAX, &s->mouse_speed);if(ok)s->mouse_spi_speed=s->mouse_speed*2;return ok;}
     if (!strcmp(key, "mouse_spi_speed")) return number(v, 1, 20, &s->mouse_spi_speed);
@@ -463,6 +485,25 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     n=snprintf(out+used,size-used,"desktop_theme_name=%s\npointer_scheme=%d\ndocument_icon=%d\nrecycle_icon=%d\n",s->desktop_theme_name,s->pointer_scheme,s->document_icon,s->recycle_icon);
     if(n<0 || (size_t)n>=size-used) return 0;
     used+=(size_t)n;
+    n=snprintf(out+used,size-used,"pointer_name=%s\n",s->pointer_name);
+    if(n<0 || (size_t)n>=size-used) return 0;
+    used+=(size_t)n;
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (s->pointer_file[r][0]) {
+        n=snprintf(out+used,size-used,"pointer_file%u=%s\n",r,s->pointer_file[r]);
+        if(n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    for (unsigned i=0;i<CFG_POINTER_USERS;i++) if (s->pointer_saved[i].name[0]) {
+        const struct cfg_pointer_scheme *p=&s->pointer_saved[i];
+        n=snprintf(out+used,size-used,"pointer_saved%u.name=%s\npointer_saved%u.base=%d\n",i,p->name,i,p->base);
+        if(n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+        for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (p->file[r][0]) {
+            n=snprintf(out+used,size-used,"pointer_saved%u.file%u=%s\n",i,r,p->file[r]);
+            if(n<0 || (size_t)n>=size-used) return 0;
+            used+=(size_t)n;
+        }
+    }
     for(unsigned i=0;i<CFG_DESKTOP_THEMES;i++) if(s->desktop_themes[i].name[0]) {
         const struct cfg_desktop_theme *t=&s->desktop_themes[i];
         ap_encode(&t->appearance,encoded);
@@ -686,7 +727,7 @@ int *cfg_input_field(struct ciuki_settings *s, unsigned key)
 }
 int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
 {
-    static const unsigned maximum[]={0,1,3,31,1200,1,7,101,2,20,5000,1};
+    static const unsigned maximum[]={0,1,3,31,1200,1,7,101,CFG_POINTER_BUILTINS-1,20,5000,1};
     int *p=cfg_input_field(s,key);
     if (!p || value>maximum[key] || (key==9 && !value)) return -1;
     *p=(int)value;return 0;
@@ -757,7 +798,8 @@ int cfg_desktop_theme_use(struct ciuki_settings *s,const char *name,struct sound
         s->appearance=t->appearance; s->appearance_set=1; strcpy(s->theme,t->skin);
         strcpy(s->wallpaper,t->wallpaper); s->wallpaper_mode=t->wallpaper_mode; s->desktop_color=t->desktop_color;
         s->saver_enabled=t->saver_enabled; s->saver_seconds=t->saver_seconds; s->saver_kind=t->saver_kind;
-        s->pointer_scheme=t->pointer_scheme; s->document_icon=t->document_icon; s->recycle_icon=t->recycle_icon; *sounds=t->sounds; strcpy(s->desktop_theme_name,t->name); return 0;
+        (void)cfg_pointer_select(s,(unsigned)t->pointer_scheme); /* a theme replaces every pointer role */
+        s->document_icon=t->document_icon; s->recycle_icon=t->recycle_icon; *sounds=t->sounds; strcpy(s->desktop_theme_name,t->name); return 0;
     }
     return -1;
 }
@@ -767,4 +809,52 @@ int cfg_desktop_theme_delete(struct ciuki_settings *s,const char *name)
         memset(&s->desktop_themes[i],0,sizeof(s->desktop_themes[i])); return 0;
     }
     return -1;
+}
+
+
+const char *const cfg_pointer_names[CFG_POINTER_BUILTINS]={
+    "Windows Standard", "Windows Standard (large)", "Windows Inverted",
+    "Windows Standard (extra large)", "Windows Inverted (large)", "Windows Inverted (extra large)",
+    "Animated Hourglasses", "3D Windows Standard", "3D Windows Standard (large)",
+    "3D Windows Standard (extra large)", "3D Windows Inverted", "3D Animated Hourglasses",
+    "3D Windows Inverted (large)", "3D Windows Inverted (extra large)"
+};
+const char *const cfg_pointer_roles[CFG_POINTER_ROLES]={
+    "Normal select", "Busy", "Working in background", "Text select", "Unavailable",
+    "Horizontal resize", "Vertical resize", "Diagonal resize 1", "Diagonal resize 2",
+    "Move", "Link select", "Crosshair", "Precision select", "Open hand", "Closed hand", "Help select"
+};
+int cfg_pointer_browse(struct ciuki_settings *s,unsigned role,const char *path)
+{
+    if (role>=CFG_POINTER_ROLES || !path || strlen(path)>=CFG_PATH_MAX || !printable(path) || (*path && *path!='/')) return -1;
+    strcpy(s->pointer_file[role],path); return 0;
+}
+int cfg_pointer_select(struct ciuki_settings *s,unsigned index)
+{
+    if (index<CFG_POINTER_BUILTINS) {
+        s->pointer_scheme=(int)index; s->pointer_name[0]=0; memset(s->pointer_file,0,sizeof(s->pointer_file)); return 0;
+    }
+    unsigned slot=index-CFG_POINTER_BUILTINS;
+    if (slot>=CFG_POINTER_USERS || !s->pointer_saved[slot].name[0]) return -1;
+    const struct cfg_pointer_scheme *p=&s->pointer_saved[slot];
+    s->pointer_scheme=p->base; strcpy(s->pointer_name,p->name); memcpy(s->pointer_file,p->file,sizeof(p->file)); return 0;
+}
+int cfg_pointer_save(struct ciuki_settings *s,const char *name)
+{
+    if (!name || !*name || strlen(name)>=32 || !printable(name) || strchr(name,'=')) return -1;
+    for (unsigned i=0;i<CFG_POINTER_BUILTINS;i++) if (ap_name_equal(name,cfg_pointer_names[i])) return -1;
+    int slot=-1;
+    for (unsigned i=0;i<CFG_POINTER_USERS;i++) {
+        if (ap_name_equal(name,s->pointer_saved[i].name)) { slot=(int)i; break; }
+        if (slot<0 && !s->pointer_saved[i].name[0]) slot=(int)i;
+    }
+    if (slot<0) return -1;
+    struct cfg_pointer_scheme *p=&s->pointer_saved[slot];
+    strcpy(p->name,name); p->base=s->pointer_scheme; memcpy(p->file,s->pointer_file,sizeof(p->file)); strcpy(s->pointer_name,name); return slot;
+}
+int cfg_pointer_delete(struct ciuki_settings *s,unsigned slot)
+{
+    if (slot>=CFG_POINTER_USERS || !s->pointer_saved[slot].name[0]) return -1;
+    if (!strcmp(s->pointer_name,s->pointer_saved[slot].name)) s->pointer_name[0]=0;
+    memset(&s->pointer_saved[slot],0,sizeof(s->pointer_saved[slot])); return 0;
 }
