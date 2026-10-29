@@ -2531,6 +2531,14 @@ static int icons_layout(struct desktop *d)
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
         y += desk_metric(AP_ICON_Y,ICON_CELL_H);
     }
+    int right=0;
+    for (int k=0;k<d->sh.icon_count;k++) {
+        struct desk_box b=d->sh.icons[k].box;
+        if (b.x+b.w>right) right=b.x+b.w;
+    }
+    int limit=right>(int)d->width ? right-(int)d->width : 0;
+    if (d->sh.icon_scroll>limit) d->sh.icon_scroll=limit;
+    for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=d->sh.icon_scroll;
     free(order);
     if (positions && saved) { d->sh.cfg=*positions; d->sh.want_save=1; }
     free(positions);
@@ -2583,7 +2591,7 @@ static void icons_build(struct desktop *d)
     if (d->sh.dnd.active && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
     d->sh.dnd.resolved_icon=-1;
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
-    d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1;
+    d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
     desktop_icon_sort(d);
     icon_add(d, "My Computer", "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1);
     if (d->sh.icon_count!=1) return;
@@ -2995,6 +3003,13 @@ static void mark(struct desktop *d, int k, int on)
     icon_repaint(d, k);
 }
 static void select_none(struct desktop *d) { for (int k = 0; k < d->sh.icon_count; k++) mark(d, k, 0); }
+static void icon_view_scroll(struct desktop *d, int delta)
+{
+    if (!delta) return;
+    d->sh.icon_scroll+=delta;
+    for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=delta;
+    d->sh.background_valid=0; damage_all(d);
+}
 /* Moves the focus rectangle, keeping every icon's selection state. */
 static void icon_focus(struct desktop *d, int k)
 {
@@ -3003,7 +3018,12 @@ static void icon_focus(struct desktop *d, int k)
     if (old >= 0 && old < d->sh.icon_count) { d->sh.icons[old].selected = desk_shell_icon_marked(d, old); damage(d, d->sh.icons[old].box); }
     d->sh.icon_selected = k;
     d->sh.focus_unselected = k >= 0 && k < d->sh.icon_count && !d->sh.icons[k].selected;
-    if (k >= 0 && k < d->sh.icon_count) damage(d, d->sh.icons[k].box);
+    if (k >= 0 && k < d->sh.icon_count) {
+        struct desk_box b=d->sh.icons[k].box;
+        int delta=b.x<0 ? b.x : b.x+b.w>(int)d->width ? b.x+b.w-(int)d->width : 0;
+        if (delta < -d->sh.icon_scroll) delta=-d->sh.icon_scroll;
+        icon_view_scroll(d,delta); damage(d, d->sh.icons[k].box);
+    }
 }
 static void select_only(struct desktop *d, int k)
 {
@@ -3019,7 +3039,9 @@ static int marked_count(const struct desktop *d, int files_only)
 /* Shift: every icon inside the rectangle spanned by the anchor and k. */
 static void select_range(struct desktop *d, int k, int add)
 {
-    int a = d->sh.anchor >= 0 && d->sh.anchor < d->sh.icon_count ? d->sh.anchor : k;
+    int a = d->sh.anchor >= 0 && d->sh.anchor < d->sh.icon_count ? d->sh.anchor :
+        d->sh.icon_selected >= 0 && d->sh.icon_selected < d->sh.icon_count ? d->sh.icon_selected : k;
+    d->sh.anchor=a;
     struct desk_box A = d->sh.icons[a].box, B = d->sh.icons[k].box;
     int x0 = A.x < B.x ? A.x : B.x, y0 = A.y < B.y ? A.y : B.y;
     int x1 = A.x + A.w > B.x + B.w ? A.x + A.w : B.x + B.w, y1 = A.y + A.h > B.y + B.h ? A.y + A.h : B.y + B.h;
@@ -3082,6 +3104,7 @@ static void band_begin(struct desktop *d, int x, int y)
     if (!s->band_modifiers) select_none(d);
     for (int k = 0; k < s->icon_count; k++) s->band_original[k] = (uint8_t)desk_shell_icon_marked(d, k);
     s->band = 1; s->band_x0 = s->band_x1 = x; s->band_y0 = s->band_y1 = y;
+    s->band_scroll_ns=0;
 }
 static void band_update(struct desktop *d, int x, int y)
 {
@@ -3110,6 +3133,25 @@ static void band_end(struct desktop *d)
         if (!(s->band_modifiers & DU_SHIFT)) s->anchor = k;
         break;
     }
+}
+
+/* Desktop placement is column-major: overflowing icons extend horizontally.
+ * Keep the band's origin on its logical content while the viewport moves. */
+static void band_scroll(struct desktop *d)
+{
+    struct desk_shell *s=&d->sh;
+    if (!s->band || (s->band_scroll_ns && d->now_ns-s->band_scroll_ns<50000000ull)) return;
+    int delta=0;
+    if (d->mouse_x<=0) delta=s->icon_scroll<32 ? -s->icon_scroll : -32;
+    else if (d->mouse_x>=(int)d->width-1) {
+        int right=(int)d->width;
+        for (int k=0;k<s->icon_count;k++) if (s->icons[k].box.x+s->icons[k].box.w>right) right=s->icons[k].box.x+s->icons[k].box.w;
+        delta=right-(int)d->width; if (delta>32) delta=32;
+    }
+    if (!delta) return;
+    s->band_scroll_ns=d->now_ns; icon_view_scroll(d,delta);
+    s->band_x0-=delta; s->band_x1=-1;
+    band_update(d,d->mouse_x,d->mouse_y);
 }
 
 /* ---- drag session ---- */
@@ -3427,7 +3469,7 @@ static void dnd_reposition(struct desktop *d)
         if (b->y < DESK_BAR + 10) b->y = DESK_BAR + 10;
         if (b->y + b->h > (int)d->height - DESK_BAR) b->y = (int)d->height - DESK_BAR - b->h;
         if (!d->safe_mode) {
-            if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x, b->y)) d->sh.want_save = 1; else saved = 0;
+            if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x+d->sh.icon_scroll, b->y)) d->sh.want_save = 1; else saved = 0;
         }
         damage(d, *b);
     }
@@ -5153,6 +5195,7 @@ void desk_shell_motion(struct desktop *d)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    band_scroll(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -6015,7 +6058,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!value) return 0;
         int s = d->sh.icon_selected; if (s>=d->sh.icon_count) s=-1;
         if (code==DU_KEY_HOME || code==DU_KEY_END) {
-            if (d->sh.icon_count) select_only(d,code==DU_KEY_HOME ? 0 : d->sh.icon_count-1);
+            int next=code==DU_KEY_HOME ? 0 : d->sh.icon_count-1;
+            if (d->sh.modifiers&DU_SHIFT) select_range(d,next,(d->sh.modifiers&DU_CTRL)!=0);
+            else if (d->sh.modifiers&DU_CTRL) icon_focus(d,next);
+            else select_only(d,next);
             return 1;
         }
         if (code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT || code==DU_KEY_RIGHT) {
@@ -6034,7 +6080,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             else select_only(d,next);
             return 1;
         }
-        if (code==DU_KEY_SPACE && (d->sh.modifiers&DU_CTRL)) {
+        if (code==DU_KEY_SPACE && !(d->sh.modifiers&DU_ALT)) {
             if (s>=0) { mark(d,s,!desk_shell_icon_marked(d,s)); d->sh.anchor=s; }
             return 1;
         }

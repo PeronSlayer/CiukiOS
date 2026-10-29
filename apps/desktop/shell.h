@@ -175,6 +175,7 @@ struct desk_shell {
     int icon_editing, icon_edit_select_all; char icon_edit[FM_NAME]; unsigned icon_edit_cursor;
     char icon_typeahead[FM_NAME]; unsigned icon_typeahead_length; uint64_t icon_typeahead_ns;
     int band, band_x0, band_y0, band_x1, band_y1; unsigned band_modifiers;
+    int icon_scroll; uint64_t band_scroll_ns;
     uint8_t *band_original; int band_capacity;
     struct sh_dnd dnd;
     uint64_t click_ns; int click_icon;

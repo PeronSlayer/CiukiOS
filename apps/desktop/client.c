@@ -969,6 +969,50 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
+    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
+        if (c->program!=DESK_APP_FILES || !c->window) break;
+        int opening=p.opcode==DESK_FOLDER_OPEN;
+        unsigned bytes=(unsigned)strlen(p.argument);
+        if (!p.index) {
+            if (!opening) c->folder_valid=0;
+            c->folder_bytes=0; c->folder_total=p.count; c->folder_opcode=p.opcode;
+            c->folder_serial=p.flags; c->folder_pending[0]=0;
+        }
+        if (!opening && !p.flags) break;
+        if (p.count>=sizeof(c->folder_pending) || p.index!=c->folder_bytes || p.count!=c->folder_total ||
+            p.opcode!=c->folder_opcode || p.flags!=c->folder_serial || bytes>p.count-p.index) {
+            if (!opening) c->folder_valid=0;
+            c->folder_bytes=0; c->folder_total=0; c->folder_opcode=0; break;
+        }
+        memcpy(c->folder_pending+p.index,p.argument,bytes+1); c->folder_bytes+=bytes;
+        if (c->folder_bytes!=p.count) break;
+        char canonical[FM_PATH];
+        int valid=!p.count || (c->folder_pending[0]=='/' &&
+            desk_utf8_valid((const uint8_t *)c->folder_pending,p.count) &&
+            !fm_posix_path(canonical,c->folder_pending) && !strcmp(canonical,c->folder_pending) &&
+            !fm_is_recycle(canonical));
+        c->folder_opcode=0;
+        if (!opening) {
+            c->folder_valid=valid;
+            if (valid) strcpy(c->folder_path,c->folder_pending);
+            break;
+        }
+        /* The normal launcher copies arguments before returning, and keeps
+         * deferred TASK_RESULT ownership on the ordinary launch job. */
+        d->launch_deferred=0;
+        desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+        struct desk_launch_request *r=&d->launch_request;
+        r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.flags; r->opcode=DESK_LAUNCH;
+        int result=valid ? desk_task_launch(d,"files",c->folder_pending) : -EINVAL;
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (!deferred) {
+            desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.flags);
+            desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
+            desk_queue(d,i,&reply);
+        }
+        break;
+    }
     case DESK_SET_CURSOR:
         c->cursor=p.flags; desk_cursor_update(d); break;
     case DESK_LEASE: {
@@ -1738,6 +1782,22 @@ int desk_show_desktop(struct desktop *d)
     if (n) return desk_minimize_all(d);
     if (desk_arrange_undo_kind(d)==DESK_ARRANGE_MINIMIZE_ALL) return desk_arrange_undo(d);
     return 0;
+}
+
+void desk_close_folder_parents(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    const struct desk_client *c=&d->clients[i];
+    if (!c->window || c->program!=DESK_APP_FILES || !c->folder_valid) { desk_user_close(d,i); return; }
+    /* Snapshot before ordinary close requests can change focus or modal state. */
+    char path[FM_PATH]; strcpy(path,c->folder_path);
+    for (int j=0;j<DESK_CLIENTS;j++) {
+        const struct desk_client *p=&d->clients[j];
+        if (j==i || !p->window || p->program!=DESK_APP_FILES || !p->folder_valid) continue;
+        size_t n=strlen(p->folder_path);
+        if (n<strlen(path) && (!n || (fm_volume(path)==fm_volume(p->folder_path) && fm_beneath(path,p->folder_path)))) desk_request_close(d,j);
+    }
+    desk_user_close(d,i);
 }
 
 void desk_request_close(struct desktop *d, int i)

@@ -222,6 +222,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (d->shell && !d->power.state) {
+        reason=PAUSE_TIMER;
+        if (d->sh.band) {
+            int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
+            if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
+                if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
+            if (scrolling) loop_deadline(now,d->sh.band_scroll_ns ? d->sh.band_scroll_ns+50000000ull : now,&wait);
+        }
         reason=PAUSE_CLOSE;
         uint64_t session=desk_session_deadline(d);   /* G3: queries, Win32 broker polls, hung closes */
         if (session) loop_deadline(now,session,&wait);
