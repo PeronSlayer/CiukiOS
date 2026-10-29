@@ -890,6 +890,17 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!client && strcmp(p->title,"help")) return 0;
         break;
     }
+    case DESK_DOS_MODE: {
+        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 17) return 0;
+        p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
+        unsigned a = desk_get32(m->data + 12);
+        if ((p->flags & ~DESK_DOS_MODE_WARN) || !a || a > 96 || m->length != 16 + a) return 0;
+        for (unsigned i = 0; i < a; i++) {
+            if (m->data[16 + i] < 32 || m->data[16 + i] > 126) return 0;
+            p->argument[i] = (char)m->data[16 + i];
+        }
+        n = 16 + a; break;
+    }
     case DESK_TERMINAL_POWER:
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 12) return 0;
         p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
@@ -902,7 +913,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         p->result = (int32_t)desk_get32(m->data + 12);
         if ((p->request != DESK_WINDOWS_QUERY && p->request != DESK_END_TASK &&
              p->request != DESK_SWITCH_TO && p->request != DESK_LAUNCH && p->request != DESK_SETTINGS && p->request != DESK_MIXER_SET &&
-             p->request != DESK_SYSTEM_QUERY && p->request != DESK_TERMINAL_POWER &&
+             p->request != DESK_SYSTEM_QUERY && p->request != DESK_TERMINAL_POWER && p->request != DESK_DOS_MODE &&
              p->request != DESK_GFX_QUERY && p->request != DESK_GFX_BENCH) ||
             p->result < -4095) return 0;
         n = 16;

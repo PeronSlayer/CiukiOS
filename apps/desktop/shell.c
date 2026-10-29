@@ -4087,6 +4087,12 @@ static const char *end_task_text(const struct desktop *d)
         "Click Cancel to return to CiukiOS and check the status of the program.\n\n"
         "Click End Task to close the program immediately. You will lose any unsaved information in this program.";
 }
+/* fx-dosmode: the Shut Down choices shown (Windows 98 lists Stand by only
+ * where it works and Restart in MS-DOS mode unless a policy removes it). */
+static int shutdown_shown(const struct desktop *d, int k)
+{ return k == SD_STANDBY ? d->sh.power_can_standby : k == SD_DOSMODE ? desk_dosmode_available(d) : 1; }
+static int shutdown_rows(const struct desktop *d)
+{ int n = 0; for (int k = 0; k < SD_CHOICES; k++) n += shutdown_shown(d, k); return n; }
 static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32_t *h)
 {
     switch (kind) {
@@ -4106,7 +4112,7 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     case DESK_INTERNAL_ABOUT: *w = 540; *h = 420; break;
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
-    case DESK_INTERNAL_SHUTDOWN: *w = 392; *h = 176; break;
+    case DESK_INTERNAL_SHUTDOWN: *w = 392; *h = 176 + (shutdown_rows(d) > 3 ? SD_RADIO_STEP : 0); break;
     case DESK_INTERNAL_POWER: {
         unsigned lines=1;
         for (const char *s=d->power.text; *s; s++) lines+=*s=='\n';
@@ -4204,7 +4210,8 @@ void desk_internal_closed(struct desktop *d, int index)
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->sh.confirm) {   /* closing the question answers No */
         int action=d->sh.confirm; d->sh.confirm=0;
-        if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
+        if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
+        else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
         else if (action!=SH_CONFIRM_CLEANUP) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
@@ -4250,6 +4257,7 @@ static void confirm_answer(struct desktop *d, int index, int yes)
         }
         return;
     }
+    else if (action == SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d, yes);
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
@@ -4682,14 +4690,14 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     }
     case DESK_INTERNAL_SHUTDOWN: {
         /* Windows 98 "Shut Down Windows": computer icon, question, radio group, OK / Cancel / Help.
-         * Restart in MS-DOS mode is not offered (CiukiOS has no real-mode restart). */
+         * fx-dosmode: Restart in MS-DOS mode starts the exclusive CiukiDOS session (no real-mode restart). */
         du_icon_blit(&c, content.x + 14, content.y + 16, desk_shell_icon("system-shutdown", 32), 32, DU_ICON_NORMAL);
         du_icon_blit(&c, content.x + 30, content.y + 32, desk_shell_icon("ciuki", 20), 20, DU_ICON_NORMAL);
         bold(&c, content.x + 64, content.y + 18, "What do you want CiukiOS to do?", SH_INK);
-        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart"};
+        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &MS-DOS mode"};
         int row = 0;
-        for (int k = 0; k < 3; k++) {
-            if (k == SD_STANDBY && !d->sh.power_can_standby) continue;
+        for (int k = 0; k < SD_CHOICES; k++) {
+            if (!shutdown_shown(d, k)) continue;
             int rx = content.x + SD_RADIO_X, ry = content.y + SD_RADIO_Y + row * SD_RADIO_STEP;
             for (int yy = 0; yy < 13; yy++) for (int xx = 0; xx < 13; xx++) {   /* 13 px circle, sunken */
                 int dx = 2 * xx - 12, dy = 2 * yy - 12, r2 = dx * dx + dy * dy;
@@ -4776,12 +4784,14 @@ int desk_power_input(struct desktop *d, const struct ciuki_input_event *e)
     }
     return 1;
 }
-/* OK in the Shut Down dialog: the selected radio does what the old buttons did. */
+/* OK in the Shut Down dialog: the selected radio does what the old buttons did.
+ * fx-dosmode: Restart in MS-DOS mode asks every program first (G3), as Restart. */
 static void shutdown_commit(struct desktop *d, int index)
 {
     int sel = d->sh.shutdown_sel;
     fprintf(stderr,"[desktop] shutdown choice=%d mode=%u geometry=%ux%u\n",sel,d->display_mode,d->width,d->height);
     if (sel == SD_STANDBY && d->sh.power_can_standby) d->sh.want_standby = 1;
+    else if (sel == SD_DOSMODE) { if (desk_dosmode_available(d)) (void)desk_dosmode_request(d, "", 0); }
     else d->sh.want_power = sel == SD_RESTART ? 1 : 2;
     desk_request_close(d, index);
 }
@@ -4855,8 +4865,8 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         return 1;
     case DESK_INTERNAL_SHUTDOWN: {
         int row = 0;
-        for (int k = 0; k < 3; k++) {
-            if (k == SD_STANDBY && !d->sh.power_can_standby) continue;
+        for (int k = 0; k < SD_CHOICES; k++) {
+            if (!shutdown_shown(d, k)) continue;
             if (desk_contains((struct desk_box){content.x + SD_RADIO_X, content.y + SD_RADIO_Y + row * SD_RADIO_STEP - 3, SD_RADIO_W, SD_RADIO_STEP}, x, y)) {
                 d->sh.shutdown_sel = k; damage(d, desk_outer(cl));
             }
@@ -5648,14 +5658,16 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         return 1;
     case DESK_INTERNAL_SHUTDOWN: {
         int standby = d->sh.power_can_standby, sel = d->sh.shutdown_sel;
-        if (sel == SD_STANDBY && !standby) sel = SD_SHUTDOWN;
+        int last = shutdown_shown(d, SD_DOSMODE) ? SD_DOSMODE : SD_RESTART;
+        if ((sel == SD_STANDBY && !standby) || sel > last) sel = SD_SHUTDOWN;
         if (code == DU_KEY_ESC) desk_request_close(d, index);
         else if (code == DU_KEY_ENTER) shutdown_commit(d, index);
         else if (code == DU_KEY_UP || code == DU_KEY_LEFT) { if (sel > (standby ? SD_STANDBY : SD_SHUTDOWN)) sel--; }
-        else if (code == DU_KEY_DOWN || code == DU_KEY_RIGHT) { if (sel < SD_RESTART) sel++; }
+        else if (code == DU_KEY_DOWN || code == DU_KEY_RIGHT) { if (sel < last) sel++; }
         else if (code == 0x1f) sel = SD_SHUTDOWN;      /* S */
         else if (code == 0x13) sel = SD_RESTART;       /* R */
         else if (code == 0x30 && standby) sel = SD_STANDBY;   /* B */
+        else if (code == 0x32 && last == SD_DOSMODE) sel = SD_DOSMODE;   /* M: Restart in MS-DOS mode */
         else if (code == 0x23) launch_named(d, "help", NULL); /* H */
         if (sel != d->sh.shutdown_sel) { d->sh.shutdown_sel = sel; damage(d, desk_outer(&d->clients[index])); }
         return 1;

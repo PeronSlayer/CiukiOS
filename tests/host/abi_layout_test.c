@@ -286,6 +286,15 @@ _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B tool
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");
 #endif
+/* fx-dosmode-merge: both desktop extensions keep distinct opcodes. */
+_Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder path opcode");
+_Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open opcode");
+_Static_assert(DESK_DOS_POLICY == 99, "fx-pif policy opcode");
+_Static_assert(DESK_DOS_MODE == 100, "fx-dosmode session opcode");
+_Static_assert(DESK_DOS_SAVER == 1u, "fx-pif screen saver flag");
+_Static_assert(DESK_DOS_EXCLUSIVE == 2u, "fx-pif mouse exclusive flag");
+_Static_assert(DESK_DOS_FLAGS == 3u, "fx-pif policy flags");
+_Static_assert(DESK_DOS_MODE_WARN == 1u, "fx-dosmode warning flag");
 _Static_assert(DESK_POWER_EVENT == 87, "G11B desktop power event");
 _Static_assert(DESK_POWER_REPLY == 88, "G11B desktop power reply");
 _Static_assert(DESK_MIXER_SET==22u,"G22B preserves the mixer opcode");

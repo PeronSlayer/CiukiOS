@@ -43,7 +43,7 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
 RUN_GOLDEN = "5c6f33f5f4ac21afc2be8e0ea4adc0074314be6ca4b00cbc4569d164da70ad55"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "401100d5d4c50f1caf79f27aeb484330fd73dc3929a65cb4ed1dd75af203d234"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture)
+SHUTDOWN_GOLDEN = "a44c1fedc1a0ba97dc8e7507f075153e19db902ad457d1cb1f270387e53251ae"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "7df31bb6a63521603a2203fb1b84982f530574f702d49e19b857cbb175079e4f",
     "ciuki-blue-dialogs.ppm": "94e8d579ebb69348375a8e77c845d472ea5d7b4308f33467656e55cef07fd522",
@@ -659,6 +659,12 @@ class DesktopTests(unittest.TestCase):
     def test_dosbox_network_shortcut(self):
         self.dosbox_loading_replay((38, 39, 40, 41), False)
 
+    def test_dosbox_dos_mode(self):
+        # fx-dosmode: 42 a program set to MS-DOS mode hands itself to the desktop (no VM, no window);
+        # 43 Restart in MS-DOS mode (DOSSTART typed, exclusive full screen at the prompt, EXIT closes);
+        # 44 a program's MS-DOS mode session with a new configuration (mapped lines typed first).
+        self.dosbox_loading_replay((42, 43, 44), False)
+
     def dosbox_loading_replay(self, scenarios, event_cases):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -679,7 +685,8 @@ class DesktopTests(unittest.TestCase):
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
-                expected = ("PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
+                expected = ("PASS fx-dosmode scenario=%d " % scenario if scenario >= 42 else
+                            "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
                             "PASS fx-23 slow CREATE" if scenario == 27 else
                             "PASS fx-23 close during CREATE" if scenario == 28 else "PASS dosbox loading replay")
                 self.assertIn(expected, result.stdout, f"scenario {scenario}")

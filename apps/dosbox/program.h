@@ -8,8 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <fcntl.h>
+#include "dosmode_settings.h"
 
-#define DOSBOX_PROFILE_MAGIC 0x33504644u /* DFP3 (fx-pif: the remaining PIF settings) */
+#define DOSBOX_PROFILE_MAGIC 0x34504644u /* DFP4: PIF settings and MS-DOS mode in one record */
+#define DOSBOX_PROFILE_MAGIC_V3 0x33504644u /* DFP3 (fx-pif), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V2 0x32504644u /* DFP2 (fx-dosfull: screen usage 3), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V1 0x31504644u /* DFP1, migrated on load */
 /* fx-dosfull: Screen usage (Windows 98 Screen tab, "Usage"; Resource Kit
@@ -47,9 +49,11 @@ struct dosbox_profile {
      * (virtual key | modifiers << 8, as .lnk records), 0 none. */
     uint32_t hotkey, run, conventional, ems, xms, dpmi, font;
     uint32_t screen_saver, mouse_exclusive, windows_keys;
+    struct dosbox_dosmode dosmode; /* DFP4: Program > Advanced, saved atomically with the sheet */
 };
 /* A DFP1/DFP2 record ends before the DFP3 fields. */
 #define DOSBOX_PROFILE_V2_BYTES ((size_t)offsetof(struct dosbox_profile,hotkey))
+#define DOSBOX_PROFILE_V3_BYTES ((size_t)offsetof(struct dosbox_profile,dosmode))
 
 /* fx-pif shortcut keys: the HOTKEYF modifier bits and US key positions the
  * desktop's shortcut hotkeys use (apps/desktop/shell_g18.h shortcut_vk). As
@@ -143,6 +147,7 @@ static inline void dosbox_profile_default(struct dosbox_profile *p, const char *
 {
     memset(p,0,sizeof(*p)); p->magic=DOSBOX_PROFILE_MAGIC;
     (void)dosbox_program_key(command,p->key);
+    dosbox_dosmode_default(&p->dosmode,p->key);
     snprintf(p->command,sizeof(p->command),"%s",command);
     p->close_on_exit=1; p->background=1; p->warn=1; p->idle=50;
     p->screen=strcmp(p->key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
@@ -183,17 +188,26 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
            dosbox_choice(dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),p->ems)>=0 &&
            dosbox_choice(dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),p->xms)>=0 &&
            dosbox_choice(dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),p->dpmi)>=0 &&
-           p->screen_saver<=1 && p->mouse_exclusive<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS);
+           p->screen_saver<=1 && p->mouse_exclusive<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
+           dosbox_dosmode_valid(&p->dosmode) && !strcmp(p->dosmode.key,p->key);
 }
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
 static inline int dosbox_profile_load(struct dosbox_profile *p)
 {
     char path[192]; struct dosbox_profile next;
     if (dosbox_profile_path(p->key,path,sizeof(path))) return -1;
-    FILE *f=fopen(path,"rb"); if (!f) return errno==ENOENT ? 0 : -1;
+    FILE *f=fopen(path,"rb");
+    if (!f) {
+        if (errno!=ENOENT) return -1;
+        /* fx-dosmode used a companion even without a G17 program profile. */
+        return dosbox_dosmode_load(&p->dosmode)<0 ? -1 : 0;
+    }
     memset(&next,0,sizeof(next));
     size_t n=fread(&next,1,sizeof(next),f);
     int extra=fgetc(f), error=ferror(f), close_error=fclose(f);
+    if (extra!=EOF || error || close_error || !memchr(next.key,0,sizeof(next.key)) || strcmp(next.key,p->key)) {
+        errno=EINVAL; return -1;
+    }
     /* fx-dosfull: a DFP1 record had no usage of its own: "Window" was its
      * default, so a program's Window becomes the new default; an explicit
      * full-screen choice (1, 2) is kept. The prompt keeps its window. */
@@ -204,10 +218,18 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     }
     /* fx-pif: a DFP2 record gets the Windows 98 defaults of the new fields. */
     if (n==DOSBOX_PROFILE_V2_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V2) {
-        next.magic=DOSBOX_PROFILE_MAGIC; next.screen_saver=1; next.windows_keys=DOSBOX_WINDOWS_KEYS;
+        next.magic=DOSBOX_PROFILE_MAGIC_V3; next.screen_saver=1; next.windows_keys=DOSBOX_WINDOWS_KEYS;
+        n=DOSBOX_PROFILE_V3_BYTES;
+    }
+    /* One migration path: DFP1 -> DFP2 -> DFP3 -> DFP4. A DFP4 record
+     * already owns its mode settings; a leftover DFM1 never overrides it. */
+    if (n==DOSBOX_PROFILE_V3_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V3) {
+        next.magic=DOSBOX_PROFILE_MAGIC;
+        dosbox_dosmode_default(&next.dosmode,next.key);
+        if (dosbox_dosmode_load(&next.dosmode)<0) return -1;
         n=sizeof(next);
     }
-    if (n!=sizeof(next) || extra!=EOF || error || close_error || !dosbox_profile_valid(&next) || strcmp(next.key,p->key)) {
+    if (n!=sizeof(next) || !dosbox_profile_valid(&next)) {
         errno=EINVAL; return -1;
     }
     *p=next; return 1;
@@ -251,7 +273,9 @@ static inline int dosbox_profile_mouse_save(const char *key, uint32_t quickedit,
     if (quickedit>1 || exclusive>1) { errno=EINVAL; return -1; }
     dosbox_profile_default(&p,key);
     if (strcmp(p.key,key)) { errno=EINVAL; return -1; }
-    if (dosbox_profile_load(&p)<1) { dosbox_profile_default(&p,key); p.command[0]=0; }
+    int loaded=dosbox_profile_load(&p);
+    if (loaded<0) return -1;
+    if (!loaded) p.command[0]=0;
     p.quickedit=quickedit; p.mouse_exclusive=exclusive;
     return dosbox_profile_save(&p);
 }
@@ -282,7 +306,9 @@ static inline int dosbox_profile_usage_save(const char *key, uint32_t usage)
     if (usage>DOSBOX_SCREEN_MAX) { errno=EINVAL; return -1; }
     dosbox_profile_default(&p,key);
     if (strcmp(p.key,key)) { errno=EINVAL; return -1; }
-    if (dosbox_profile_load(&p)<1) { dosbox_profile_default(&p,key); p.command[0]=0; }
+    int loaded=dosbox_profile_load(&p);
+    if (loaded<0) return -1;
+    if (!loaded) p.command[0]=0;
     p.screen=usage;
     return dosbox_profile_save(&p);
 }
@@ -302,8 +328,9 @@ static inline unsigned dosbox_profile_hotkeys(struct dosbox_hotkey_entry *out, u
         if (len<0 || (size_t)len>=sizeof(path)) continue;
         FILE *f=fopen(path,"rb"); if (!f) continue;
         size_t got=fread(&p,1,sizeof(p),f); int extra=fgetc(f), error=ferror(f); fclose(f);
-        if (error || got!=sizeof(p) || extra!=EOF || p.magic!=DOSBOX_PROFILE_MAGIC || !dosbox_profile_valid(&p) ||
-            !p.hotkey || !strcmp(p.key,"@PROMPT") || dosbox_profile_path(p.key,expect,sizeof(expect)) || strcmp(expect,path)) continue;
+        if (error || got<DOSBOX_PROFILE_V2_BYTES || extra!=EOF || !memchr(p.key,0,sizeof(p.key)) ||
+            !strcmp(p.key,"@PROMPT") || dosbox_profile_path(p.key,expect,sizeof(expect)) || strcmp(expect,path) ||
+            dosbox_profile_load(&p)!=1 || !p.hotkey) continue;
         int taken=0; for (unsigned k=0;k<n;k++) taken|=out[k].hotkey==p.hotkey;
         if (taken) continue;
         out[n].hotkey=p.hotkey;
@@ -371,6 +398,10 @@ static inline int dosbox_profile_line(const char *line, struct dosbox_key *keys,
     }
     return (int)at;
 }
+/* fx-dosmode: key events appended after `at` others keep their focus-resume
+ * groups (dosbox_resume) relative to the whole list. */
+static inline void dosbox_keys_rebase(struct dosbox_key *keys, unsigned count, unsigned at)
+{ for (unsigned j=0;j<count;j++) { keys[j].group=(uint16_t)(keys[j].group+at); keys[j].main=(uint16_t)(keys[j].main+at); } }
 static inline int dosbox_profile_keys(const struct dosbox_profile *p, struct dosbox_key *keys, unsigned capacity)
 {
     unsigned at=0;

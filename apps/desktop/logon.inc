@@ -53,6 +53,15 @@ void desk_session_lock(struct desktop *d)
     }
     if (!d->sh.user_gate && (d->sh.users.flags&USERS_LOCK) && d->sh.profile.name[0]) desk_logon_open(d,2);
 }
+void desk_session_return_lock(struct desktop *d)
+{
+    if (d->logon_session) {
+        int r=d->session_lock ? d->session_lock(d) : -ENOSYS;
+        if (r<0 && r!=LGN_STATUS_NO_PASSWORD) desk_shell_notify_error(d,"The computer could not be locked",-r);
+        return;
+    }
+    if (!d->sh.user_gate && (d->sh.users.flags&USERS_LOCK) && d->sh.profile.name[0]) desk_logon_open(d,2);
+}
 void desk_session_resume(struct desktop *d)
 {
     /* sec-user-04: a LOGON session arms password-on-resume before Stand by

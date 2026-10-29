@@ -38,6 +38,33 @@ class DOSPropertiesTests(unittest.TestCase):
                          "PASS fx-pif TrueType text"):
                 self.assertIn(line, result.stdout)
 
+            for line in ("PASS fx-dosmode settings", "PASS fx-dosmode mapping", "PASS fx-dosmode Advanced Program Settings",
+                         "PASS fx-dosmode merged profile"):
+                self.assertIn(line, result.stdout)
+
+    def test_dos_mode_session_matches_the_guest_configuration(self):
+        """fx-dosmode: dosmode.h's fixed session values are the guest's CONFIG.SYS (scripts/unified_dos.py)."""
+        import importlib.util
+        import re
+        spec = importlib.util.spec_from_file_location("unified_dos_fxdm", ROOT / "scripts/unified_dos.py")
+        unified = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(unified)
+        reference = unified.reference_module()
+        config = unified.fork_config(reference).decode("ascii")
+        header = (ROOT / "apps/dosbox/dosmode.h").read_text()
+        def value(name):
+            return re.search(r"#define DOSBOX_SESSION_%s (\S+)" % name, header).group(1)
+        self.assertIn("FILES=%s\r\n" % value("FILES").rstrip("u"), config)
+        self.assertIn("BUFFERS=%s\r\n" % value("BUFFERS").rstrip("u"), config)
+        self.assertIn("LASTDRIVE=%s\r\n" % value("LASTDRIVE").strip("'"), config)
+        self.assertIn("DOS=UMB,LOW\r\n", config)
+        self.assertIn("DEVICE=C:\\CIUKIEMM.SYS\r\n", config)
+        self.assertNotIn("FCBS=", config)   # FreeDOS 2043 default NFCBS
+        nfcbs = (ROOT / "third_party/freedos/kernel-master/kernel/init-mod.h").read_text()
+        self.assertRegex(nfcbs, r"#define NFCBS\s+%s\b" % value("FCBS").rstrip("u"))
+        self.assertNotIn("HIMEM", config)   # the VMM provides XMS; no competing memory manager (unified contract)
+        self.assertNotIn("EMM386", config)
+
     def test_truetype_text_screen(self):
         """fx-pif Font page: the production glyph builder and composer with the
         production libfont, the pinned FreeType and the shipped Liberation Mono."""

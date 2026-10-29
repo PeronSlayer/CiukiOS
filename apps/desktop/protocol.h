@@ -265,11 +265,20 @@ enum desk_opcode {
      * places (2) the window once (the DOS Box states Minimised only after
      * typing its program's command). Sent before CREATE_WINDOW and after
      * every change. Only a desktop-launched DOS Box may send it. */
-    DESK_DOS_POLICY = 99
+    DESK_DOS_POLICY = 99,
+    /* fx-dosmode (DOS-9), version 2, client to desktop, no fds: the DOS Box
+     * of a program whose MS-DOS mode is set asks for the MS-DOS mode session
+     * instead of opening a window. u32 serial, u32 flags (DESK_DOS_MODE_WARN:
+     * "Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
+     * printable ASCII command. Only a DOS Box the desktop launched may send
+     * it (others get TASK_RESULT EPERM); the desktop warns, asks every program
+     * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
+    DESK_DOS_MODE = 100
 };
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
+#define DESK_DOS_MODE_WARN 1u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
