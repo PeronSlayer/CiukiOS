@@ -88,3 +88,44 @@ Research it in the Resource Kit (`build/rskt/`: file system, IOS and VCACHE chap
    Host tests:
    - a timed-out journal write or commit is retried and later commits succeed;
    - a device error still fails the journal.
+
+## Amendment 2 (2026-10-30 00:46, lead): from the Codex review of the merged integration 11b
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-wgate2`, branch `wt/fx-wgate2` from `wt/integ11b` (`d1db6036b`). That base contains fx-wgate, fx-dosc-commit and its amendment 1, and the lead's merge resolution.
+- **Review:** `build/lead-scratch/integ11b-review-0040.md` on the lead's tree. It is quoted here.
+
+The review found the cache, FAT, VFS, mount and journal classification, the lock order and the journal ordering correct. Four findings remain.
+
+1. **P1: an interrupted FAT update can be committed with mismatched copies.**
+   - **Where:** `src/kernel/fs/fat.c:528` and `src/kernel/vm/dos_file_volume.c:25`. After the first FAT-copy write reaches the journal, a timeout or cancellation can stop `readsec()` before the second copy is written. The update returns and releases its writer turn, and nothing keeps the unfinished mirror update. The next lazy flush takes the turn and commits the partial records, so C: then mounts with `FAT_RO_COPIES`.
+   - **Required:** keep the unfinished publication state. Complete or roll back the C2 group before any other commit is allowed, whether lazy, explicit or at seal.
+   - **Tests:** an interruption between the two copy writes, then a lazy flush, then a power-cut reopen. The FAT copies must agree and the volume must stay writable.
+2. **P1: a queue expiry still produces a fake device error.**
+   - **Where:** `src/kernel/fs/blkreq.c:362` and `:650`. A healthy write that waits 30 s in the queue returns `FS_EIO` without issuing a command. If the worker processes the expiry before the waiter cancels, "device error wins" keeps that EIO, and the cache, FAT and journal latch a failure.
+   - **Required:**
+     - queue and admission expiry is a retryable timeout;
+     - `FS_EIO` is reserved for real transport failure, quarantine or generation loss.
+
+     Windows 98 IOS also separates queued requests from completion (IOS guide §6).
+   - **Tests:** expiry before dispatch, with both worker/waiter orderings. Update the existing queue test, which still expects EIO.
+3. **P2: nested journal scopes exceed the storage request's total budget.**
+   - **Where:** `src/kernel/vm/dos_save.c:61` `save_request_enter()` always sets the deadline to now + 30 s, also inside an existing `dos_commit` scope (`dos_storage_request.h:35`).
+   - **Required:** keep the remaining deadline of an existing storage scope. Only a DOS file scope gets a fresh storage budget.
+   - **Test:** gate wait, timestamp publication and both journal barriers that together exceed 30 s.
+4. **P2: a retryable lazy-flush failure reports data loss.**
+   - **Where:** `src/kernel/vm/dosvm.c:2235` sets `info.data_loss=true` for every lazy-flush error, including a writer-turn timeout before any journal I/O, and a later successful flush does not clear it.
+   - **Required:** keep transient flush debt separate, and report data loss only for confirmed loss or a device failure.
+   - **Test:** a timeout followed by a successful lazy retry, with no loss reported.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run sequentially with `nice -n 19`:
+  - `tests/host/dos/run_persistent_saves.sh`;
+  - `tests/host/dos/run_file_api.sh`;
+  - `discover -s tests/host -p test_dos_desktop_c.py`;
+  - `tests.host.security.test_dos_identity`;
+  - the storage/FS section of `scripts/test/host_kernel_tests.sh` (from "F2 native files use the same mkfs" to before "f9-01");
+  - the dosvm section.
+- Write the report to `build/codex/fx-wgate2-report.md`.
