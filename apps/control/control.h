@@ -316,6 +316,7 @@ struct cp_app {
     struct ap_preference autoplay[AP_PREFS];
     struct du_item autoplay_items[AP_PREFS];
     unsigned autoplay_count, autoplay_selected;
+    int built_page, built_tab; /* page and tab of the last build(): same-page rebuilds keep the focus */
     int page, volume, muted, mixer_ok, audio_testing;
     struct ciuki_audio_diagnostics audio_before;
     int audio_before_ok;

@@ -251,9 +251,10 @@ static void cursors(void)
     assert(du_cursor_at(&u)==DESK_CURSOR_RESIZE_EW);
     struct du_widget *canvas=du_add(&u,DU_CANVAS,3,(struct du_rect){200,30,180,220},""); canvas->pointer_cursor=DESK_CURSOR_HAND;
     u.mouse_x=240; assert(du_cursor_at(&u)==DESK_CURSOR_HAND);
-    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* fx-shotfix1: no slashed circle over a disabled control */
     du_message(&u,1,"Modal","Owner blocked",0,NULL,0,0,0); u.mouse_x=1; u.mouse_y=1;
-    assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* nor outside the modal dialog */
+    u.mouse_x=u.dialog.box.x+4; u.mouse_y=u.dialog.box.y+4; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);
     struct du_rect old=u.dialog.box; du_resize(&u,pixels,380,280);
     assert(u.dialog.box.x==(380-old.w)/2 && u.dialog.box.y==(280-old.h)/2);
     du_dialog_close(&u); free(pixels);

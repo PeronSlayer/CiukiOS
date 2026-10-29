@@ -35,3 +35,10 @@ Quick View previews a file without opening its program, as the Windows 95/98/NT 
 - `desktop_folder_test.c`: the desktop icon menu entry, its multiple-selection state and its absence on folders.
 - `file_operations_ui_test.c`: the Files command.
 - `desktop_test.c`: the desktop's launch permission for the Quick View client.
+
+## fx-shotfix1 item 4: drive-letter names and per-kind failures
+
+Start > Run and the Terminal pass the argument as typed. `acc_native_path` (apps/accessories/acc.c, used by `acc_args` for
+every accessory) maps "C:\WINDOWS\X.EXE" to "/WINDOWS/X.EXE" and "D:\X" to "/mnt/d/X", the rule of `fm_posix_path`.
+Failures name their kind: pictures keep "not a supported picture (BMP, PNG, JPEG, GIF)", programs say "not a DOS or Windows
+program", an irregular file "this is not an ordinary file".

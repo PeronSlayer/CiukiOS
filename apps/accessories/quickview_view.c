@@ -140,10 +140,17 @@ int qv_open(struct qv_app *a, const char *path)
         if (!err) err = qv_text_set(&a->text, (const uint8_t *)summary, strlen(summary), strlen(summary));
         if (!err) { a->content = QV_SUMMARY_TEXT; relayout_text(a); }
     }
-    if (err && kind != DESK_QV_NONE)
+    if (err && kind != DESK_QV_NONE) {
+        /* The message names the kind of file that failed: a program is not "a picture". */
+        const char *invalid = kind == DESK_QV_IMAGE ? "not a supported picture (BMP, PNG, JPEG, GIF)" :
+                              kind == DESK_QV_TEXT ? "this text file cannot be previewed" :
+                              "not a DOS or Windows program (no MZ header) or its header is damaged";
+        const char *too_big = kind == DESK_QV_IMAGE ? "the picture is too large to preview" : "the file is too large to preview";
         snprintf(a->error, sizeof(a->error), "%.80s: %s", name,
-                 err == -EINVAL ? "not a supported picture (BMP, PNG, JPEG, GIF)" : err == -EFBIG ? "the picture is too large to preview" :
-                 err == -ENOMEM ? "not enough memory" : err == -ENOENT ? "the file was not found" : err == -EISDIR ? "this is a folder" : "the file could not be read");
+                 err == -EINVAL ? invalid : err == -EFBIG ? too_big :
+                 err == -ENOMEM ? "not enough memory" : err == -ENOENT ? "the file was not found" : err == -EISDIR ? "this is a folder" :
+                 err == -ENOTSUP ? "this is not an ordinary file" : err == -EACCES ? "access to the file was denied" : "the file could not be read");
+    }
     if (err) { qv_text_free(&a->text); viewer_free(&a->image); a->content = QV_EMPTY; }
     if (a->ui) refresh(a);
     return err;

@@ -34,6 +34,7 @@ TESTS = {
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
     "quickview": [ACC + "quickview_model.c", ACC + "quickview_view.c", ACC + "quickview_version.c", ACC + "viewer_model.c", ACC + "viewer_stb.c"],
     "mixer": [ACC + "mixer_view.c"],
+    "mplayer": ["apps/mplayer/model.c"],
     "mixer_queue": ["apps/desktop/settings_io.c"],
     "recorder": [ACC + "recorder.c"],
     "cdplayer": [],
@@ -132,6 +133,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_help(self): self.check_renders(self.run_native("help"))
     def test_logview(self): self.check_renders(self.run_native("logview"))
     def test_quickview(self): self.check_renders(self.run_native("quickview"))
+    def test_mplayer(self): self.run_native("mplayer")   # fx-shotfix1 item 3: keyboard menu access
     def test_mixer(self): self.check_renders(self.run_native("mixer"))
     def test_mixer_queue(self): self.run_native("mixer_queue")
     def test_recorder(self): self.check_renders(self.run_native("recorder"))

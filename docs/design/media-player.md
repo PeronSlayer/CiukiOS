@@ -86,3 +86,9 @@ The existing MCIAVI pinned trace changes only six owner/notification clock
 stamps by +20 ms: the following MCIWnd playback starts after the previous
 clip's audible tail. Commands, status values, frame hashes and PCM oracles
 are unchanged. MCI sequencer and CD traces remain byte-identical.
+
+## fx-shotfix1 item 3: keyboard menus
+
+`tests/host/desktop/mplayer_test.c` drives the real `apps/mplayer/main.c` UI with stubbed window and broker calls: F10,
+Alt+letter for each menu, a lone Alt tap, arrows and Enter, Escape and Ctrl+O, with and without a focused control. The
+toolkit path passes; the QEMU observation is therefore not a menu-table defect of the player (see the fx-shotfix1 report).
