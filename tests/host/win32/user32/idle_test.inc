@@ -61,6 +61,27 @@ static void test_idle_desktop_ping(void) {
   u32_backend.call=ui_kernel_call;discard();
   puts("TRACE fx-acc-q3hung idle PING: owner replies, foreign thread defers, application timeout=6000 ms");
 }
+static void test_creating_window_ping(void) {
+  discard();UINT from=outgoing_count;
+  struct u32_window *w=u32_window(windows[0]);CHECK(w && w->wire);
+  UINT ping=0xacc100;
+  w->creating=1;event(w,DESK_PING,&ping,1);
+  MSG m;(void)PeekMessageA(&m,0,0,0,PM_NOREMOVE);
+  /* The actual owner thread just retrieved messages, even while its
+   * CreateWindow operation is waiting for another desktop round trip. */
+  CHECK(idle_pongs(from,0)==1 && !w->ping && !u32_thread()->event_count);
+  /* A foreign receiver queues a CONFIGURE ahead of another PING. Only the
+   * owner may acknowledge it, including while CONFIGURE remains deferred. */
+  UINT configure[]={w->surface.width,w->surface.height,(UINT)w->serial+1,9,0,32,0,0};
+  event(w,DESK_CONFIGURE,configure,8);event(w,DESK_PING,&ping,1);
+  from=outgoing_count;
+  ui_kernel_switch(1);u32_pump();ui_kernel_switch(0);
+  CHECK(!idle_pongs(from,0) && u32_thread()->event_count==2);
+  (void)PeekMessageA(&m,0,0,0,PM_NOREMOVE);
+  CHECK(idle_pongs(from,0)==1 && u32_thread()->event_count==1);
+  w->creating=0;u32_pump();discard();
+  puts("TRACE fx-acc2-q3 creating window: owning PeekMessage acknowledges its PING");
+}
 static void test_idle_timer_race(void) {
   discard();
   u32_backend.call=idle_backend_call;

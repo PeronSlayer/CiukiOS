@@ -3107,13 +3107,23 @@ static void links_service(struct desktop *d)
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }
-static void shell_setup(struct desktop *d, int gate)
+static void shell_discovery_start(struct desktop *d, int gate)
 {
+    /* The shortcut worker snapshots profile.programs at construction. Load
+     * the committed profile before it can start its first scan. */
+    d->sh.gate=gate;
+    if (d->logon_session) desk_logon_profile(d);
+    else users_profile(&d->sh.profile,"",0,0);
+    if (!gate) session_folders(&d->sh.profile);
     if (!gate) {
         if (du_file_icons_start(icons_wake,d)) fprintf(stderr,"[desktop] icon worker unavailable\n");
         desk_w32_start(d); links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
         d->v3_restart=win32_restart;
     }
+}
+static void shell_setup(struct desktop *d, int gate)
+{
+    shell_discovery_start(d,gate);
     d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->autoplay_fs=fm_native_vfs(); d->autoplay_preference=autoplay_preference; d->media_sound=media_sound;
     d->self_pid=(uint32_t)getpid();
@@ -3147,10 +3157,6 @@ static void shell_setup(struct desktop *d, int gate)
     }
     scan_programs(d);
     /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
-    d->sh.gate=gate;
-    if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
-    else users_profile(&d->sh.profile,"",0,0);
-    if (!gate) session_folders(&d->sh.profile);   /* sec-user-05: XP per-user and common shell folders */
     d->logoff=user_logoff;
     if (!gate) settings_load(d);
     if (!gate) startup_stage("settings_read");

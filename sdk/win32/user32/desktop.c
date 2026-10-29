@@ -342,7 +342,10 @@ void u32_event(const struct desk_packet *p) {
     u32_event_release(p);
     return;
   }
-  if (w->tid != u32_tid() || w->creating) {
+  /* A PING measures whether the owning thread retrieves messages. It needs
+   * no window procedure or completed layout: creation may itself pump while
+   * waiting for a desktop reply. Foreign threads must still defer it. */
+  if (w->tid != u32_tid() || (w->creating && p->opcode != DESK_PING)) {
     if (w->tid == u32_tid()) u32_self_deferred = 1;   /* this thread's own event: not ready yet (creating) */
     struct u32_thread *t = u32_thread_for(w->tid);
     if (!t || t->event_count >= 256) {
@@ -500,6 +503,20 @@ BOOL u32_self_deferred;
  * event deferred itself again (its window is still being created): that
  * bound keeps a creating window's events from spinning the pump. */
 static void deferred_drain(struct u32_thread *t) {
+  /* A creating window can hold application events at the head. Heartbeats
+   * are transport bookkeeping, so service them on their owner even behind
+   * that event; keep every application event in its existing FIFO order. */
+  struct u32_pending_event **at=t ? &t->events : 0, *previous=0;
+  while (at && *at) {
+    struct u32_pending_event *e=*at;
+    if (e->packet.opcode!=DESK_PING) {previous=e;at=&e->next;continue;}
+    *at=e->next;
+    if(t->events_tail==e)t->events_tail=previous;
+    t->event_count--;
+    struct desk_packet packet=e->packet;
+    u32_free(e);
+    u32_event(&packet);
+  }
   while (t && t->events) {
     struct u32_pending_event *e = t->events;
     t->events = e->next;

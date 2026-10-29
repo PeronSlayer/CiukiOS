@@ -43,14 +43,30 @@ def path_class(path):
     return 'ordinary'
 
 
+def shell_relative(path):
+    """Path below the common shell root or one Windows profile root.
+
+    CSIDL_PROGRAMS is personal in a profile session; the common Start Menu
+    alone misses links written by the original VISE installer (fx-acc2-q3).
+    Match components, not an arbitrary embedded 'Start Menu' directory.
+    """
+    parts = path.replace('/', '\\').upper().split('\\')
+    if len(parts) < 4 or parts[:2] != ['C:', 'WINDOWS'] or any(p in ('', '.', '..') for p in parts):
+        return ()
+    if parts[2] == 'PROFILES':
+        return parts[4:] if len(parts) >= 6 else ()
+    return parts[2:]
+
+
 def is_link(path):
-    upper = path.upper()
-    return upper.endswith('.LNK') and (upper.startswith('C:\\WINDOWS\\START MENU\\') or upper.startswith('C:\\WINDOWS\\DESKTOP\\'))
+    parts = shell_relative(path)
+    return bool(parts and parts[-1].endswith('.LNK') and
+                (parts[0] in ('START MENU', 'DESKTOP') or parts[:2] == ['DOCUMENTS', 'DESKTOP']))
 
 
 def is_menu_link(path):
-    upper = path.upper()
-    return upper.endswith('.LNK') and upper.startswith('C:\\WINDOWS\\START MENU\\PROGRAMS\\')
+    parts = shell_relative(path)
+    return len(parts) >= 3 and parts[:2] == ['START MENU', 'PROGRAMS'] and parts[-1].endswith('.LNK')
 
 
 class FatVolume:
