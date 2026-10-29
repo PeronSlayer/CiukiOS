@@ -160,14 +160,14 @@ USER CreateWindow Owner hwnd=10005 style=10000000 200x100 parent=0
 USER CreateWindow MCIWndClass hwnd=10006 style=50000000 1x1 parent=10005
 USER CreateWindow CiukiAVIWindow hwnd=10007 style=40000000 32x16 parent=10006
 USER SetWindowPos hwnd=10006 32x16
-OWNER t=2260 msg=WM_USER+203 from=10006 media='clip-pcm.avi'
-OWNER t=2260 msg=WM_USER+200 from=10006 value=525
+OWNER t=2280 msg=WM_USER+203 from=10006 media='clip-pcm.avi'
+OWNER t=2280 msg=WM_USER+200 from=10006 value=525
 MCIWND hwnd=10006 client=32x16
 MCIWND device=1 length=6
 MCIWND device type 'AVIVideo'
-OWNER t=2260 msg=WM_USER+200 from=10006 value=526
-NOTIFY t=2680 hwnd=10006 successful id=1
-OWNER t=2680 msg=WM_USER+200 from=10006 value=525
+OWNER t=2280 msg=WM_USER+200 from=10006 value=526
+NOTIFY t=2700 hwnd=10006 successful id=1
+OWNER t=2700 msg=WM_USER+200 from=10006 value=525
 MCIWND mode=525 'stopped' position=5
 FRAME mciwnd-last 32x16 fnv=49bd76f5
 MCIWND position '2'
@@ -175,7 +175,7 @@ MCIWND length ms=400
 MCIWND sendstring returned 'stopped'
 MCIWND dest 0 0 32 16
 USER DestroyWindow hwnd=10007
-OWNER t=2860 msg=WM_USER+200 from=10006 value=524
+OWNER t=2880 msg=WM_USER+200 from=10006 value=524
 MCIWND open missing=275 error 'The specified file cannot be found.'
 USER DestroyWindow hwnd=10006
 USER DestroyWindow hwnd=10005

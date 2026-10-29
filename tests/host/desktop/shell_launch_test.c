@@ -1492,6 +1492,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "wallpaper_boot_test.h"
 #include "event_latency_test.h"
 #endif
+#include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -1779,7 +1780,7 @@ int main(int argc,char **argv)
     test_cd_player_menu();
     test_games_menu();
     test_help_launch();
-    test_menu_icons(); test_g8_open_with_record(); test_g9_run();
+    test_menu_icons(); test_g8_open_with_record(); test_g9_run(); test_fx_pif_desktop();
     test_hwreport_menu();
     test_netsurf_record();
     test_launch_timing();

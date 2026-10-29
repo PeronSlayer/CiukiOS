@@ -83,15 +83,17 @@ class DirectDrawTests(unittest.TestCase):
         units=[ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s!='native.c']
         units += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if s not in ('compiler.c','compiler.S')]
         units += [ROOT/'sdk/win32/services/bytes.c',HERE/'support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'shim.c',HERE/'replay.c',ROOT/'apps/desktop/protocol.c',HERE/'engine.c']
+        units += [ROOT/'apps/desktop/clipboard.c',ROOT/'apps/libdeskui/clipstore.c']
         cls.env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(cls.out))
         cls.units=units
-        cls.flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-fno-builtin','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include')]
+        cls.flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-fno-builtin','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include')]
         subprocess.run(['clang',*cls.flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',*map(str,units),'-pthread','-o',str(cls.binary)],check=True,env=cls.env)
     def execute(self,mode,*args):
         result=subprocess.run([str(self.binary),mode,*map(str,args)],capture_output=True,text=True,env=self.env,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS',result.stdout)
         return result.stdout
+    def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
     def test_generation_layout_dispatch_refcounts_and_cap_sizes(self):self.execute('abi')
     def test_locks_dc_flip_loss_and_ten_regrants_without_leaks(self):
         session=json.loads((HERE/'session.json').read_text())

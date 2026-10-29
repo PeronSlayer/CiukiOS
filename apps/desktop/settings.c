@@ -22,6 +22,9 @@ static void appearance_from_skin(struct ciuki_settings *s)
     const struct desk_theme *t=desk_theme_named(s->theme);
     if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
     ap_default(&s->appearance,0);
+    s->appearance.edge[AP_EDGE_FRAME]=t->outline;
+    s->appearance.edge[AP_EDGE_SHADOW]=t->shadow; s->appearance.edge[AP_EDGE_HILITE]=t->hilite;
+    s->appearance.edge[AP_EDGE_DARK]=t->dark; s->appearance.edge[AP_EDGE_LIGHT]=t->light;
     struct ap_item *v=s->appearance.item;
     v[AP_DESKTOP].colour=s->desktop_color==CFG_DESKTOP_COLOR ? t->desktop : s->desktop_color;
     v[AP_ACTIVE_TITLE].colour=t->title[0]; v[AP_ACTIVE_TITLE].gradient=t->title[1]; v[AP_ACTIVE_TITLE].text=t->title_text;
@@ -248,7 +251,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     }
     if (!strncmp(key,"appearance_saved",16) && key[16]>='0' && key[16]<'0'+AP_SCHEMES && !key[17]) {
         const char *sep=strchr(v,'|');
-        if (!sep || sep==v || sep-v>=32) return 0;
+        if (!sep || sep==v || sep-v>=AP_NAME_MAX) return 0;
         struct ap_scheme next={0};
         memcpy(next.name,v,(size_t)(sep-v));
         if (!printable(next.name) || !ap_decode(&next.value,sep+1)) return 0;
@@ -696,7 +699,7 @@ int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
  * user entry atomically and refuses a full catalogue without changing it. */
 int cfg_scheme_save(struct ciuki_settings *s,const char *name)
 {
-    if(!name || !*name || strlen(name)>=32 || !printable(name) || strchr(name,'|')) return -1;
+    if(!name || !*name || strlen(name)>=AP_NAME_MAX || !printable(name) || strchr(name,'|')) return -1;
     for(int i=0;i<AP_BUILTINS;i++) if(ap_name_equal(name,ap_builtin_name(i))) return -1;
     int slot=-1;
     for(int i=0;i<AP_SCHEMES;i++) {
@@ -704,7 +707,7 @@ int cfg_scheme_save(struct ciuki_settings *s,const char *name)
         if(slot<0 && !s->schemes[i].name[0]) slot=i;
     }
     if(slot<0) return -1;
-    char saved_name[32]; strcpy(saved_name,name);
+    char saved_name[AP_NAME_MAX]; strcpy(saved_name,name);
     strcpy(s->schemes[slot].name,saved_name); s->schemes[slot].value=s->appearance;
     strcpy(s->scheme,name); s->appearance_set=1; return 0;
 }
@@ -718,8 +721,10 @@ int cfg_scheme_delete(struct ciuki_settings *s,const char *name)
 int cfg_scheme_use(struct ciuki_settings *s,const char *name)
 {
     for(int i=0;i<AP_BUILTINS;i++) if(ap_name_equal(name,ap_builtin_name(i))) {
+        uint16_t dpi=s->appearance.dpi, effects=s->appearance.effects;
         if(i==5) { strcpy(s->theme,DESK_THEME_DEFAULT); s->desktop_color=CFG_DESKTOP_COLOR; appearance_from_skin(s); }
-        else ap_default(&s->appearance,i);
+        else ap_builtin(&s->appearance,(unsigned)i);
+        s->appearance.dpi=dpi; s->appearance.effects=effects;
         strcpy(s->scheme,ap_builtin_name(i)); s->appearance_set=1;
         s->desktop_color=s->appearance.item[AP_DESKTOP].colour; return 0;
     }
@@ -732,7 +737,7 @@ int cfg_scheme_use(struct ciuki_settings *s,const char *name)
 
 int cfg_desktop_theme_save(struct ciuki_settings *s,const char *name,const struct sound_scheme *sounds)
 {
-    if(!name || !*name || strlen(name)>=32 || !printable(name)) return -1;
+    if(!name || !*name || strlen(name)>=AP_NAME_MAX || !printable(name)) return -1;
     for(int i=0;i<AP_BUILTINS;i++) if(ap_name_equal(name,ap_builtin_name(i))) return -1;
     int slot=-1;
     for(int i=0;i<CFG_DESKTOP_THEMES;i++) {
@@ -740,7 +745,7 @@ int cfg_desktop_theme_save(struct ciuki_settings *s,const char *name,const struc
         if(slot<0 && !s->desktop_themes[i].name[0]) slot=i;
     }
     if(slot<0) return -1;
-    char saved_name[32]; strcpy(saved_name,name);
+    char saved_name[AP_NAME_MAX]; strcpy(saved_name,name);
     struct cfg_desktop_theme *t=&s->desktop_themes[slot];
     memset(t,0,sizeof(*t)); strcpy(t->name,saved_name); strcpy(t->wallpaper,s->wallpaper); strcpy(t->skin,s->theme);
     t->appearance=s->appearance; t->wallpaper_mode=s->wallpaper_mode; t->desktop_color=s->desktop_color;

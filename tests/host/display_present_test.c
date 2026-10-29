@@ -16,8 +16,9 @@
 #include <ciuki/display.h>
 #include <ciuki/present_abi.h>
 #define CIUKI_CPU_H
-static uint8_t page_memory[4096];
-#define P2V(p) ((void)(p),(void *)page_memory)
+static uint8_t page_memory[4096], capture_memory[640*480*4];
+static unsigned capture_pages;
+#define P2V(p) ((p)==8192 ? (void *)capture_memory : (void *)page_memory)
 volatile uint64_t g_ticks;
 struct ciuki_boot_info g_boot;
 static struct process desktop={.pid=2,.state=PROC_LIVE}, game={.pid=3,.state=PROC_LIVE,.personality=PROC_WIN32};
@@ -27,7 +28,7 @@ static bool channel_open=true;
 static struct proc_thread dt={.process=&desktop}, gt={.process=&game}, nt={.process=&native};
 static struct fb_device device={.present=true,.width=640,.height=480,.pitch=2560,.bpp=32,
     .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.generation=1,.mode_id=0x118};
-static uint8_t user[70000],scanout[640*480*4];
+static uint8_t user[640*480*4+4096],scanout[640*480*4];
 static bool suspended,connected=true,grant_available=true,mode_fail,allocation_fail,pin_fail,read_fail;
 static unsigned allocations,pins,writes,returns,mode_calls,revoked_writes,mode_prepares;
 static bool prepare_kill;
@@ -77,9 +78,10 @@ void klog(const char *fmt,...){
     va_list ap;va_start(ap,fmt);vsnprintf(first_frame_line,sizeof(first_frame_line),fmt,ap);va_end(ap);first_frames++;
 }
 uint32_t pmm_alloc(void){if(allocation_fail)return 0;assert(!allocations);allocations++;return 4096;}
-void pmm_free(uint32_t p){assert(p==4096&&allocations==1);allocations--;}
+uint32_t pmm_alloc_contig(uint32_t pages){if(allocation_fail)return 0;assert(!capture_pages && pages<=sizeof(capture_memory)/4096);capture_pages=pages;return 8192;}
+void pmm_free(uint32_t p){if(p>=8192){assert(capture_pages);capture_pages--;}else{assert(p==4096&&allocations==1);allocations--;}}
 int ua_pin(struct uaddr *u,struct ua_pin *pin,uint32_t base,uint32_t n,bool write){
-    (void)u;(void)pin;assert(!write);if(on_pin)on_pin();if(pin_fail||base>sizeof(user)||n>sizeof(user)-base)return -EFAULT;pins++;return 0;
+    (void)u;(void)pin;(void)write;if(on_pin)on_pin();if(pin_fail||base>sizeof(user)||n>sizeof(user)-base)return -EFAULT;pins++;return 0;
 }
 void ua_unpin(struct uaddr *u,struct ua_pin *pin){(void)u;(void)pin;assert(pins);pins--;}
 int ua_read(const struct uaddr *u,void *dst,uint32_t base,uint32_t n){
@@ -94,6 +96,13 @@ int fbdev_present_native(uint32_t generation,unsigned x,unsigned y,const void *p
     memcpy(scanout+y*device.pitch+x*4,p,count*4);if(on_write)on_write();return 0;
 }
 #include "../../src/kernel/core/display_present.c"
+int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
+    (void)u;assert(!lease_lock.owner);if(dst>sizeof(user)||n>sizeof(user)-dst)return -EFAULT;memcpy(user+dst,src,n);return 0;
+}
+int fbdev_capture(uint32_t generation,uint32_t *out,uint32_t n){
+    assert(lease_lock.owner && !frame_running && generation==device.generation && n==sizeof(scanout));
+    memcpy(out,scanout,device.width*device.height*(device.bpp/8));return 0;
+}
 static unsigned busy_scanouts;
 int render3d_native_prepare(void)
 {
@@ -215,6 +224,10 @@ static void render3d_native_frame(void)
     unsigned before=writes,gpu=gpu_presents;
     assert(!display_present_render3d((void *)1,game.pid,&a,native_frame,sizeof(native_frame)));
     assert(gpu_presents==gpu+1 && writes==before && !memcmp(scanout,native_frame,sizeof(scanout)));
+    struct ciuki_w32_display_args shot=holder_args(&g,W32_DISPLAY_CAPTURE);shot.address=4;shot.count=sizeof(scanout);
+    w32_display_call(&dt,&shot);assert(!shot.error && writes==before && gpu_presents==gpu+1);
+    for(unsigned i=0;i<640*480;i++)assert(((uint32_t *)(user+4))[i]==0x123456);
+    assert(!capture_pages && !pins && !dt.cleanup);
     a.token++; assert(display_present_render3d((void *)1,game.pid,&a,native_frame,sizeof(native_frame))==-EACCES);
     assert(gpu_presents==gpu+1 && writes==before); a.token--;
     /* f7-15: a GPU-resident frame (NULL pixels) uses only the direct path;
@@ -229,6 +242,41 @@ static void render3d_native_frame(void)
     assert(gpu_presents==gpu+2 && writes>before && !frame_running);
     assert(display_present_revoke_kernel()==1); complete();
     puts("render3d lease scanout: authority before GPU, no CPU upload on native identity frame, GPU-resident direct-only call, 3 transient EBUSY retried, gamma -> read-back CPU path, stale token refusal PASS");
+}
+static void screenshot_tests(void)
+{
+    struct ciuki_w32_display_args a=grant_args();
+    assert(!active);w32_display_call(&dt,&a);assert(!a.error);
+    struct ciuki_w32_display_args q=holder_args(&a,W32_DISPLAY_CAPTURE);
+    w32_display_call(&dt,&q);assert(q.error==EAGAIN);
+    struct ciuki_w32_display_args f=holder_args(&a,W32_DISPLAY_FRAME);
+    q=holder_args(&a,W32_DISPLAY_PALETTE);q.first=0x37;q.count=1;
+    uint32_t colour=0x123456;memcpy(user,&colour,4);w32_display_call(&gt,&q);assert(!q.error);
+    memset(user,0x37,64000);w32_display_call(&gt,&f);assert(!f.error);
+    unsigned before=writes;
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);w32_display_call(&gt,&q);assert(q.error==EPERM);
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);q.token++;w32_display_call(&dt,&q);assert(q.error==EACCES);
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);w32_display_call(&dt,&q);
+    assert(!q.error && q.surface.width==640 && q.surface.height==480 && q.surface.size==sizeof(scanout));
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);q.address=4;q.count=sizeof(scanout)-1;
+    w32_display_call(&dt,&q);assert(q.error==ENOSPC);
+    frame_running=true;q=holder_args(&a,W32_DISPLAY_CAPTURE);w32_display_call(&dt,&q);assert(q.error==EAGAIN);frame_running=false;
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);q.address=4;q.count=sizeof(scanout);
+    w32_display_call(&dt,&q);assert(!q.error && !memcmp(user+4,scanout,sizeof(scanout)));
+    assert(((uint32_t *)(user+4))[40*640]==0x123456 && ((uint32_t *)(user+4))[0]==0);
+    assert(!pins && !capture_pages && !dt.cleanup && writes==before && active);
+    struct fb_device saved=device;
+    device.bpp=16;device.pitch=1280;device.red_size=5;device.red_pos=11;device.green_size=6;device.green_pos=5;device.blue_size=5;
+    uint16_t *raw=(void *)scanout;raw[0]=0xf800;raw[1]=0x07e0;raw[2]=0x0400;raw[640*480-1]=0x001f;
+    q=holder_args(&a,W32_DISPLAY_CAPTURE);q.address=4;q.count=sizeof(scanout);w32_display_call(&dt,&q);assert(!q.error);
+    uint32_t *rgb=(void *)(user+4);assert(rgb[0]==0xff0000 && rgb[1]==0x00ff00 && rgb[2]==0x008200 && rgb[640*480-1]==0x0000ff);
+    device=saved;
+    allocation_fail=true;q=holder_args(&a,W32_DISPLAY_CAPTURE);q.address=4;q.count=sizeof(scanout);
+    w32_display_call(&dt,&q);assert(q.error==ENOMEM && !pins && !capture_pages);allocation_fail=false;
+    on_pin=revoke_now;q=holder_args(&a,W32_DISPLAY_CAPTURE);q.address=4;q.count=sizeof(scanout);
+    w32_display_call(&dt,&q);assert(q.error==EPERM && !pins && !capture_pages && !active);
+    revoked_writes=0;
+    puts("PASS fx-keys2 completed-primary capture pixels, authority, stale token, first/busy frame, capacity, allocation and revoke cleanup");
 }
 int main(void)
 {
@@ -318,6 +366,7 @@ int main(void)
     channel_open=false;display_present_poll();assert(!active&&!suspended);channel_open=true;complete();
     native_formats();race();render3d_frames();printf("PASS production lease: revoke at pin/read/copy/pacing, death, stale tokens, authority, mode failure/rollback, cleanup; writes=%u returns=%u\n",writes,returns);
     render3d_native_frame();
+    screenshot_tests();
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE

@@ -68,7 +68,13 @@ static void t_dispatch(void *o, const struct wa_event *e) {
   (void)e;
 }
 void *wa_alloc(uint32_t n) {
+#ifdef MPLAYER_REAL_SYNTH
+  uint32_t *allocation = calloc(1,n+16);
+  if(allocation)allocation[0]=n;
+  void *p=allocation?allocation+4:0;
+#else
   void *p = calloc(1, n);
+#endif
   if (p)
     live_allocations++;
   return p;
@@ -76,7 +82,11 @@ void *wa_alloc(uint32_t n) {
 void wa_free(void *p) {
   if (p) {
     live_allocations--;
+#ifdef MPLAYER_REAL_SYNTH
+    free((uint32_t *)p-4);
+#else
     free(p);
+#endif
   }
 }
 uint32_t wa_private_bytes(void) { return 0; }
@@ -120,6 +130,7 @@ void advance(uint32_t ms) {
 }
 
 /* ---- synthesizer boundary (messages traced with their mixer frame) ---- */
+#ifndef MPLAYER_REAL_SYNTH
 uint32_t wa_synth_load(const void *p, uint32_t n) {
   (void)p;
   (void)n;
@@ -149,6 +160,8 @@ uint32_t wa_bank_full(uint32_t a, uint32_t b) {
   (void)b;
   return 0;
 }
+
+#endif
 void w32_diag(const char *a, const char *b, const char *c) {
   (void)a;
   (void)b;
@@ -166,8 +179,13 @@ HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
   (void)create;
   (void)attr;
   (void)t;
-  if (!strncmp(name, "C:\\WINDOWS\\SYSTEM\\Fluid", 23))
+  if (!strncmp(name, "C:\\WINDOWS\\SYSTEM\\Fluid", 23)) {
+#ifdef MPLAYER_TEST_FM
+    return K32_INVALID;
+#else
     return BANK;
+#endif
+  }
   int fd = hf_open(name);
   return fd < 0 ? K32_INVALID : (HANDLE)(uintptr_t)(fd + 0x1000);
 }
@@ -186,8 +204,13 @@ DWORD SetFilePointer(HANDLE h, LONG at, LONG *high, DWORD how) {
 DWORD GetFileSize(HANDLE h, DWORD *high) {
   if (high)
     *high = 0;
-  if (h == BANK)
+  if (h == BANK) {
+#ifdef MPLAYER_REAL_SYNTH
+    extern unsigned mp_bank_bytes;return mp_bank_bytes;
+#else
     return 4096;
+#endif
+  }
   long n = hf_size((int)((uintptr_t)h - 0x1000));
   return n < 0 ? 0xffffffffu : (DWORD)n;
 }
@@ -221,8 +244,11 @@ void *MapViewOfFile(HANDLE h, DWORD a, DWORD b, DWORD c, DWORD d) {
   (void)b;
   (void)c;
   (void)d;
-  static uint8_t bank[16];
-  return bank;
+#ifdef MPLAYER_REAL_SYNTH
+  extern void *mp_bank;return mp_bank;
+#else
+  static uint8_t bank[16];return bank;
+#endif
 }
 #endif
 void InitializeCriticalSection(RTL_CRITICAL_SECTION *s) {
@@ -355,5 +381,7 @@ DWORD GetFullPathNameA(const char *name, DWORD size, char *out, char **part) {
 /* This MCI model has playback only; waveform-input behaviour is exercised by
  * the independent runtime capture model. No fabricated recording device. */
 #include <ciuki/abi.h>
+#ifndef MPLAYER_TEST_FM
 int wa_capture_native(uint32_t call,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d)
 { (void)call; (void)a; (void)b; (void)c; (void)d; return -CIUKI_ENODEV; }
+#endif

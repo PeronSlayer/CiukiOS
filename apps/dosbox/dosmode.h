@@ -2,8 +2,8 @@
  * Advanced dialog ("MS-DOS mode", "Warn before entering MS-DOS mode", "Use
  * current MS-DOS configuration" or "Specify a new MS-DOS configuration" with
  * CONFIG.SYS and AUTOEXEC.BAT for MS-DOS mode; Resource Kit ch. 25,
- * wrkc25_3.htm "Changing Memory Settings"). A private versioned record beside
- * the G17 profile (same key and FNV hash), not a PIF.
+ * wrkc25_3.htm "Changing Memory Settings"). A private record embedded in
+ * the DFP4 program profile; older DFM1 companions migrate on profile load.
  *
  * CiukiOS keeps the VMM resident: MS-DOS mode is one exclusive full-screen
  * CiukiDOS session (docs/design/dos-program-properties.md). The unified
@@ -20,10 +20,6 @@
 #include <ctype.h>
 #include <stdlib.h>
 
-#define DOSBOX_DOSMODE_MAGIC 0x314d4644u /* DFM1 */
-#define DOSBOX_DOSMODE_TEXT 1024u        /* each of CONFIG.SYS and AUTOEXEC.BAT, NUL included */
-#define DOSBOX_DOSMODE_LINES 24u         /* per file */
-#define DOSBOX_DOSMODE_CONFIG_LINE 127u  /* a DOS CONFIG.SYS line */
 /* The session's fixed configuration (scripts/unified_dos.py fork_config over
  * scripts/dos_conformance.py CONFIG; FreeDOS 2043 init-mod.h NFCBS/NSTACKS).
  * tests/host/desktop/test_dosbox_properties.py checks them against the scripts. */
@@ -38,12 +34,6 @@
 /* Key events beyond the G17 profile's: every mapped line, typed. */
 #define DOSBOX_DOSMODE_KEYS (4u*(2u*DOSBOX_DOSMODE_TEXT+2u*DOSBOX_DOSMODE_LINES*8u+64u))
 
-struct dosbox_dosmode {
-    uint32_t magic;
-    char key[97];
-    uint32_t enabled, warn, custom;   /* custom: 0 current configuration, 1 a new one */
-    char config[DOSBOX_DOSMODE_TEXT], autoexec[DOSBOX_DOSMODE_TEXT];
-};
 enum { DOSBOX_DM_IGNORED, DOSBOX_DM_APPLIED, DOSBOX_DM_PROVIDED, DOSBOX_DM_UNSUPPORTED };
 enum { DOSBOX_DM_CONFIG, DOSBOX_DM_AUTOEXEC };
 struct dosbox_dosmode_line { uint8_t file, number, status; const char *reason; };
@@ -53,93 +43,6 @@ struct dosbox_dosmode_plan {
     struct dosbox_dosmode_line lines[2u*DOSBOX_DOSMODE_LINES];
     char typed[DOSBOX_DOSMODE_TYPED][DOSBOX_COMMAND_MAX+1];
 };
-
-static inline void dosbox_dosmode_default(struct dosbox_dosmode *p, const char *key)
-{
-    memset(p,0,sizeof(*p)); p->magic=DOSBOX_DOSMODE_MAGIC; p->warn=1;
-    snprintf(p->key,sizeof(p->key),"%s",key ? key : "");
-}
-static inline int dosbox_dosmode_path(const char *key, char *path, size_t size)
-{
-    uint64_t hash=UINT64_C(14695981039346656037);
-    for (const unsigned char *s=(const unsigned char *)key;*s;s++) { hash^=*s; hash*=UINT64_C(1099511628211); }
-    int n=snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-mode-%016llx.cfg",(unsigned long long)hash);
-    if (n<0 || (size_t)n>=size) { errno=ENAMETOOLONG; return -1; }
-    return 0;
-}
-/* 0, or the 1-based line that is too long, untypable or past the line count;
- * -1 without a terminating NUL. Printable ASCII and LF only: every
- * character the DOS Box types (autorun.h dosbox_key_for) and nothing else. */
-static inline int dosbox_dosmode_text_error(const char *text, size_t line_max)
-{
-    if (!memchr(text,0,DOSBOX_DOSMODE_TEXT)) return -1;
-    unsigned line=1, newlines=0; size_t length=0;
-    for (const char *s=text;*s;s++) {
-        /* A final newline after the last line is allowed. */
-        if (*s=='\n') { if (++newlines>DOSBOX_DOSMODE_LINES) return (int)line+1; line++; length=0; continue; }
-        if (line>DOSBOX_DOSMODE_LINES) return (int)line;
-        int shift;
-        if ((unsigned char)*s<32 || (unsigned char)*s>126 || !dosbox_key_for(*s,&shift) || ++length>line_max) return (int)line;
-    }
-    return 0;
-}
-static inline int dosbox_dosmode_default_record(const struct dosbox_dosmode *p)
-{ return !p->enabled && p->warn && !p->custom && !p->config[0] && !p->autoexec[0]; }
-static inline int dosbox_dosmode_valid(const struct dosbox_dosmode *p)
-{
-    if (p->magic!=DOSBOX_DOSMODE_MAGIC || !memchr(p->key,0,sizeof(p->key)) || !p->key[0] ||
-        p->enabled>1 || p->warn>1 || p->custom>1) return 0;
-    /* The DOS prompt itself is never a single-application program: Restart
-     * in MS-DOS mode (Shut Down) is its MS-DOS mode. */
-    if (p->enabled && p->key[0]=='@') return 0;
-    return !dosbox_dosmode_text_error(p->config,DOSBOX_DOSMODE_CONFIG_LINE) &&
-           !dosbox_dosmode_text_error(p->autoexec,DOSBOX_COMMAND_MAX);
-}
-/* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps the defaults. */
-static inline int dosbox_dosmode_load(struct dosbox_dosmode *p)
-{
-    char path[192]; struct dosbox_dosmode next;
-    if (dosbox_dosmode_path(p->key,path,sizeof(path))) return -1;
-    FILE *f=fopen(path,"rb"); if (!f) return errno==ENOENT ? 0 : -1;
-    size_t n=fread(&next,1,sizeof(next),f);
-    int extra=fgetc(f), error=ferror(f), close_error=fclose(f);
-    if (n!=sizeof(next) || extra!=EOF || error || close_error || !dosbox_dosmode_valid(&next) || strcmp(next.key,p->key)) {
-        errno=EINVAL; return -1;
-    }
-    *p=next; return 1;
-}
-/* Atomic replace, as dosbox_profile_save; a default record removes the file
- * (nothing to remember). A record of another key at this hash is refused. */
-static inline int dosbox_dosmode_save(const struct dosbox_dosmode *p)
-{
-    if (!dosbox_dosmode_valid(p)) { errno=EINVAL; return -1; }
-    char path[192],temp[224];
-    if (dosbox_dosmode_path(p->key,path,sizeof(path))) return -1;
-    FILE *old=fopen(path,"rb");
-    if (old) {
-        struct dosbox_dosmode previous;
-        size_t n=fread(&previous,1,sizeof(previous),old); int error=ferror(old); fclose(old);
-        if (error) { errno=EIO; return -1; }
-        if (n==sizeof(previous) && memchr(previous.key,0,sizeof(previous.key)) && strcmp(previous.key,p->key)) {
-            errno=EEXIST; return -1;
-        }
-    } else if (errno!=ENOENT) return -1;
-    if (dosbox_dosmode_default_record(p)) return unlink(path) && errno!=ENOENT ? -1 : 0;
-    if (mkdir(DOSBOX_SETTINGS_DIR,0755) && errno!=EEXIST) return -1;
-    snprintf(temp,sizeof(temp),"%s.tmp.%lu",path,(unsigned long)getpid());
-    int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL,0600); if (fd<0) return -1;
-    const unsigned char *bytes=(const unsigned char *)p; size_t at=0;
-    while (at<sizeof(*p)) {
-        ssize_t n=write(fd,bytes+at,sizeof(*p)-at);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0) { int e=n<0 ? errno : EIO; close(fd); unlink(temp); errno=e; return -1; }
-        at+=(size_t)n;
-    }
-    if (fsync(fd)) { int e=errno; close(fd); unlink(temp); errno=e; return -1; }
-    if (close(fd)) { int e=errno; unlink(temp); errno=e; return -1; }
-    if (rename(temp,path)) { int e=errno; unlink(temp); errno=e; return -1; }
-    return 0;
-}
 
 /* ---- Mapping onto the unified CiukiDOS session ------------------------ */
 static inline int dm_word(const char *s, const char *word)

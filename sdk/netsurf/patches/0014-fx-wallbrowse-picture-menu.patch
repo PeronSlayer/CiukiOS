@@ -1,0 +1,16 @@
+DT-9: use the existing framebuffer coordinate conversion for picture menus.
+The port retains the selected cached image until activation or dismissal.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -786,6 +786,10 @@
+ 			/* This is a click;
+ 			 * clear PRESSED state and pass to core */
+ 			gui_drag.state = GUI_DRAG_NONE;
++			if (ciuki_chrome_context(gw, x, y)) {
++				browser_window_mouse_track(gw->bw, 0, x, y);
++				return 0;
++			}
+ 			mouse = BROWSER_MOUSE_CLICK_2;
+ 			break;
+ 

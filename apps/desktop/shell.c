@@ -13,6 +13,7 @@
 #include "shell_icons.h"
 #include "input_text.h"
 #include "catalog.h"
+#include "quickview.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -110,6 +111,7 @@ static struct du_rect R(struct desk_box b) { return (struct du_rect){b.x, b.y, b
 static void damage(struct desktop *d, struct desk_box b) { desk_damage_add(&d->damage, b, d->width, d->height); }
 static void damage_all(struct desktop *d)
 { damage(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height}); }
+#include "win32_console_impl.h"
 /* Text: y is the top of the capitals (du_text); faces from the theme. */
 static void bold(struct du_canvas *c, int x, int y, const char *s, uint32_t colour)
 { du_text_font(c, desk_theme->font_bold, x, y, s, colour); }
@@ -342,6 +344,7 @@ static const struct program_info programs[] = {
     {"lua", "Lua", "weather-clear-night", "programs", NULL},
     {"printers", "Printers", "printer", "programs", NULL},
     {"control", "Control Panel", "preferences-desktop", "programs", NULL},
+    {"mplayer", "Media Player", "video-x-generic", "entertainment", NULL},
     {"music", "Music Player", "audio-x-generic", "programs", NULL},
     {"viewer", "Image Viewer", "image-x-generic", "programs", NULL},
     {"paint", "CiukPaint", "applications-graphics", "programs", NULL},
@@ -376,6 +379,8 @@ static const struct program_info programs[] = {
     {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL},
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
     {"sectest", "Security Test", "emblem-readonly", "hidden", NULL},
+    /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
+    {"quickview", "Quick View", "document-print-preview", "hidden", NULL},
 };
 static const struct program_info *program_find(const char *name)
 {
@@ -633,6 +638,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (at < 0 && !(programs[k].target && d->v3_launch)) continue;
             if (!strcmp(programs[k].category, "hidden")) continue;
+            if (!strcmp(programs[k].category, "entertainment")) { accessories=1; continue; }
             if (!strcmp(programs[k].category, "system-tools")) { system_tools = 1; continue; }
             if (!strcmp(programs[k].category, "accessories")) { accessories = 1; continue; }
             if (!strcmp(programs[k].category, "games")) { games = 1; continue; }
@@ -657,7 +663,15 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         shortcut_programs_menu(d,m,kind);
         break;
+    case SH_MENU_ENTERTAINMENT:
+        for(size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++){
+            int at=program_index(d,programs[k].name);
+            if(at>=0 && !strcmp(programs[k].category,"entertainment"))
+                item(m,programs[k].label,programs[k].icon,SH_ACT_LAUNCH,at,0);
+        }
+        break;
     case SH_MENU_ACCESSORIES:
+        if(program_index(d,"mplayer")>=0)item(m,"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT,0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
             if (strcmp(programs[k].category, "accessories")) continue;
@@ -792,6 +806,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         if (icon_is_entry(d, d->sh.menu_owner)) {
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR)
                 item(m,"Open With",NULL,SH_ACT_SUBMENU,SH_MENU_OPEN_WITH,0);
+            if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR &&
+                desk_quickview_kind(d->sh.icons[d->sh.menu_owner].argument) != DESK_QV_NONE)
+                item(m,"Quick View",NULL,SH_ACT_QUICKVIEW,0,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
             item(m,"Cut", "edit-cut", SH_ACT_FILE, DF_CUT,0);
             item(m,"Copy", "edit-copy", SH_ACT_FILE, DF_COPY,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type==FM_DIR)
@@ -1339,6 +1356,9 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_OPEN_WITH:
         if (icon_is_entry(d, d->sh.menu_owner))
             launch_named(d,it->arg<0 ? "ciuknote" : desk_catalog[it->arg].name,d->sh.icons[d->sh.menu_owner].argument);
+        break;
+    case SH_ACT_QUICKVIEW:
+        if (icon_is_entry(d, d->sh.menu_owner)) launch_named(d,"quickview",d->sh.icons[d->sh.menu_owner].argument);
         break;
     case SH_ACT_ICON_OPEN: icon_open(d, it->arg); break;
     case SH_ACT_ICON_PROPERTIES:
@@ -2375,7 +2395,7 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
     tooltip_hide(d);
     damage(d,notification_outer(d));
     damage(d,notification_icon_box(d));
-    if (n->balloon) desk_sound(d,du_message_sound(icon));
+    if (n->balloon && action!=SH_NOTIFY_LOWRES) desk_sound(d,du_message_sound(icon));
 }
 void desk_shell_notify_error(struct desktop *d,const char *title,int error)
 {
@@ -2531,6 +2551,14 @@ static int icons_layout(struct desktop *d)
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
         y += desk_metric(AP_ICON_Y,ICON_CELL_H);
     }
+    int right=0;
+    for (int k=0;k<d->sh.icon_count;k++) {
+        struct desk_box b=d->sh.icons[k].box;
+        if (b.x+b.w>right) right=b.x+b.w;
+    }
+    int limit=right>(int)d->width ? right-(int)d->width : 0;
+    if (d->sh.icon_scroll>limit) d->sh.icon_scroll=limit;
+    for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=d->sh.icon_scroll;
     free(order);
     if (positions && saved) { d->sh.cfg=*positions; d->sh.want_save=1; }
     free(positions);
@@ -2583,7 +2611,7 @@ static void icons_build(struct desktop *d)
     if (d->sh.dnd.active && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
     d->sh.dnd.resolved_icon=-1;
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
-    d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1;
+    d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
     desktop_icon_sort(d);
     icon_add(d, "My Computer", "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1);
     if (d->sh.icon_count!=1) return;
@@ -2995,6 +3023,13 @@ static void mark(struct desktop *d, int k, int on)
     icon_repaint(d, k);
 }
 static void select_none(struct desktop *d) { for (int k = 0; k < d->sh.icon_count; k++) mark(d, k, 0); }
+static void icon_view_scroll(struct desktop *d, int delta)
+{
+    if (!delta) return;
+    d->sh.icon_scroll+=delta;
+    for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=delta;
+    d->sh.background_valid=0; damage_all(d);
+}
 /* Moves the focus rectangle, keeping every icon's selection state. */
 static void icon_focus(struct desktop *d, int k)
 {
@@ -3003,7 +3038,12 @@ static void icon_focus(struct desktop *d, int k)
     if (old >= 0 && old < d->sh.icon_count) { d->sh.icons[old].selected = desk_shell_icon_marked(d, old); damage(d, d->sh.icons[old].box); }
     d->sh.icon_selected = k;
     d->sh.focus_unselected = k >= 0 && k < d->sh.icon_count && !d->sh.icons[k].selected;
-    if (k >= 0 && k < d->sh.icon_count) damage(d, d->sh.icons[k].box);
+    if (k >= 0 && k < d->sh.icon_count) {
+        struct desk_box b=d->sh.icons[k].box;
+        int delta=b.x<0 ? b.x : b.x+b.w>(int)d->width ? b.x+b.w-(int)d->width : 0;
+        if (delta < -d->sh.icon_scroll) delta=-d->sh.icon_scroll;
+        icon_view_scroll(d,delta); damage(d, d->sh.icons[k].box);
+    }
 }
 static void select_only(struct desktop *d, int k)
 {
@@ -3019,7 +3059,9 @@ static int marked_count(const struct desktop *d, int files_only)
 /* Shift: every icon inside the rectangle spanned by the anchor and k. */
 static void select_range(struct desktop *d, int k, int add)
 {
-    int a = d->sh.anchor >= 0 && d->sh.anchor < d->sh.icon_count ? d->sh.anchor : k;
+    int a = d->sh.anchor >= 0 && d->sh.anchor < d->sh.icon_count ? d->sh.anchor :
+        d->sh.icon_selected >= 0 && d->sh.icon_selected < d->sh.icon_count ? d->sh.icon_selected : k;
+    d->sh.anchor=a;
     struct desk_box A = d->sh.icons[a].box, B = d->sh.icons[k].box;
     int x0 = A.x < B.x ? A.x : B.x, y0 = A.y < B.y ? A.y : B.y;
     int x1 = A.x + A.w > B.x + B.w ? A.x + A.w : B.x + B.w, y1 = A.y + A.h > B.y + B.h ? A.y + A.h : B.y + B.h;
@@ -3082,6 +3124,7 @@ static void band_begin(struct desktop *d, int x, int y)
     if (!s->band_modifiers) select_none(d);
     for (int k = 0; k < s->icon_count; k++) s->band_original[k] = (uint8_t)desk_shell_icon_marked(d, k);
     s->band = 1; s->band_x0 = s->band_x1 = x; s->band_y0 = s->band_y1 = y;
+    s->band_scroll_ns=0;
 }
 static void band_update(struct desktop *d, int x, int y)
 {
@@ -3112,11 +3155,32 @@ static void band_end(struct desktop *d)
     }
 }
 
+/* Desktop placement is column-major: overflowing icons extend horizontally.
+ * Keep the band's origin on its logical content while the viewport moves. */
+static void band_scroll(struct desktop *d)
+{
+    struct desk_shell *s=&d->sh;
+    if (!s->band || (s->band_scroll_ns && d->now_ns-s->band_scroll_ns<50000000ull)) return;
+    int delta=0;
+    if (d->mouse_x<=0) delta=s->icon_scroll<32 ? -s->icon_scroll : -32;
+    else if (d->mouse_x>=(int)d->width-1) {
+        int right=(int)d->width;
+        for (int k=0;k<s->icon_count;k++) if (s->icons[k].box.x+s->icons[k].box.w>right) right=s->icons[k].box.x+s->icons[k].box.w;
+        delta=right-(int)d->width; if (delta>32) delta=32;
+    }
+    if (!delta) return;
+    s->band_scroll_ns=d->now_ns; icon_view_scroll(d,delta);
+    s->band_x0-=delta; s->band_x1=-1;
+    band_update(d,d->mouse_x,d->mouse_y);
+}
+
 /* ---- drag session ---- */
 static uint32_t dnd_counter;
 static unsigned dnd_keys(const struct desktop *d)
 {
-    unsigned m = d->sh.modifiers;
+    /* The right-drag menu offers explicit choices. Negotiate its default
+     * with the real target, which alone knows the destination volume. */
+    unsigned m = d->sh.dnd.button == CIUKI_BUTTON_RIGHT ? 0 : d->sh.modifiers;
     return (m & DU_SHIFT ? FM_KEY_SHIFT : 0) | (m & DU_CTRL ? FM_KEY_CTRL : 0) | (m & DU_ALT ? FM_KEY_ALT : 0);
 }
 static int volume_optical(const struct desktop *d, int volume)
@@ -3318,6 +3382,8 @@ static void dnd_evaluate(struct desktop *d)
         if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
     }
     if (kind != g->kind || target != g->target) {
+        g->folder_hover_ns = d->now_ns;
+        g->folder_opened = 0;
         if (g->kind == SH_DROP_FILES) dnd_over(d, 1);
         g->status_target = -1;
         if (kind == SH_DROP_FILES) effect = FM_EFFECT_NONE, allowed = 0;   /* until the target answers */
@@ -3427,7 +3493,7 @@ static void dnd_reposition(struct desktop *d)
         if (b->y < DESK_BAR + 10) b->y = DESK_BAR + 10;
         if (b->y + b->h > (int)d->height - DESK_BAR) b->y = (int)d->height - DESK_BAR - b->h;
         if (!d->safe_mode) {
-            if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x, b->y)) d->sh.want_save = 1; else saved = 0;
+            if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x+d->sh.icon_scroll, b->y)) d->sh.want_save = 1; else saved = 0;
         }
         damage(d, *b);
     }
@@ -3537,10 +3603,9 @@ int desk_shell_drag_button(struct desktop *d, int button, int down)
     if ((unsigned)button != g->button) return 1;
     if (g->button == CIUKI_BUTTON_RIGHT && g->kind != SH_DROP_NONE && g->kind != SH_DROP_TASK && g->allowed) {
         /* The menu's default is the effect without modifier keys. */
-        unsigned keys = d->sh.modifiers; d->sh.modifiers &= ~(unsigned)(DU_CTRL | DU_SHIFT | DU_ALT);
         if (g->kind != SH_DROP_FILES) dnd_evaluate(d);
-        else g->effect = fm_drop_effect(g->source_volume, fm_volume(g->destination[0] ? g->destination : "/"), 0, g->allowed);
-        d->sh.modifiers = keys;
+        /* Files already answered the unmodified DragOver. Do not replace
+         * that answer with a guess based on the desktop's volume. */
         if (g->image.w) damage(d, g->image);
         g->image = (struct desk_box){0, 0, 0, 0};
         g->menu = 1; g->menu_x = d->mouse_x; g->menu_y = d->mouse_y;
@@ -3564,6 +3629,11 @@ static void dnd_tick(struct desktop *d)
     if (!g->active || g->menu) return;
     if (g->start_hover_ns && d->now_ns-g->start_hover_ns>=500000000ull && !d->menu_open) {
         g->opened_start=1;desk_menu_open(d,SH_MENU_START,0,0);dnd_evaluate(d);
+    }
+    if (g->kind == SH_DROP_ICON && g->effect && !g->folder_opened &&
+        d->now_ns - g->folder_hover_ns >= 1000000000ull) {
+        g->folder_opened = 1;
+        icon_open(d, g->target);
     }
     /* OLE repeats DragOver while the pointer rests (auto-scroll, hover). */
     if (g->kind == SH_DROP_FILES && d->now_ns - g->repeat_ns >= 100000000ull) dnd_over(d, 0);
@@ -4016,6 +4086,7 @@ static int shutdown_rows(const struct desktop *d)
 static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32_t *h)
 {
     switch (kind) {
+    case DESK_INTERNAL_CONSOLE: *w=640; *h=448; break;
     case DESK_INTERNAL_END_TASK: {
         int width,height;
         du_message_size(end_task_text(d),DU_DLG_ICON_WARNING,2,420,&width,&height);
@@ -4059,7 +4130,7 @@ int desk_internal_open(struct desktop *d, int kind)
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     uint32_t owner=kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
-    int i = internal_find(d, kind);
+    int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
         if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
         return i;
@@ -4118,6 +4189,7 @@ int desk_internal_open(struct desktop *d, int kind)
 }
 void desk_internal_closed(struct desktop *d, int index)
 {
+    if(d->clients[index].console_view)dc_release(d,index);
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
@@ -4130,7 +4202,7 @@ void desk_internal_closed(struct desktop *d, int index)
         int action=d->sh.confirm; d->sh.confirm=0;
         if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
         else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
-        else desk_folder_cancelled(d);
+        else if (action!=SH_CONFIRM_CLEANUP) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
@@ -4167,7 +4239,15 @@ void desk_shell_bin_state(struct desktop *d, int full)
 static void confirm_answer(struct desktop *d, int index, int yes)
 {
     int action = d->sh.confirm; d->sh.confirm = 0;
-    if (action == SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d, yes);
+    if (action == SH_CONFIRM_CLEANUP) {
+        desk_request_close(d,index);
+        if (yes) {
+            char argument[16]; snprintf(argument,sizeof(argument),"--cleanup=%c",'A'+d->sh.lowres.notice_drive);
+            launch_named(d,"files",argument);
+        }
+        return;
+    }
+    else if (action == SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d, yes);
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
@@ -4182,6 +4262,52 @@ void desk_shell_message_class(struct desktop *d, const char *title, const char *
     shell_notice_record("message",error,title,text);
     desk_internal_open(d, DESK_INTERNAL_MESSAGE);
 }
+void desk_shell_lowres_present(struct desktop *d)
+{
+    struct lr_state *s=&d->sh.lowres;
+    unsigned drive=0;
+    int kind=lr_next(s,d->shell && !d->sh.gate && !d->sh.user_gate && s->memory.interactive,
+        s->memory.fullscreen || d->v3_lease_state,
+        d->power.state || desk_session_busy(d) || d->saver_active || d->saver_external_running ||
+        d->saver_display_inhibited || d->sh.notification.active || d->sh.levels ||
+        d->sh.switcher || d->sh.confirm || !desk_slot_available(d,DESK_SLOT_PROGRAM) ||
+        internal_find(d,DESK_INTERNAL_MESSAGE)>=0,&drive);
+    if (!kind) return;
+    char text[320]; const char *title;
+    if (kind==LR_MEMORY) {
+        title="Out of memory"; s->notice_drive=-1;
+        snprintf(text,sizeof(text),"There is not enough memory available. Save your work and close programs you are not using.");
+        size_t n=strlen(text);
+        for (unsigned i=0;i<s->largest_count && n<sizeof(text);i++) {
+            int used=snprintf(text+n,sizeof(text)-n,"\n%.31s: %llu KiB resident",s->largest[i].name,
+                              (unsigned long long)s->largest[i].resident_pages*4);
+            if (used<0 || (size_t)used>=sizeof(text)-n) break;
+            n+=(size_t)used;
+        }
+        desk_shell_message_class(d,title,text,DU_DLG_ICON_WARNING);
+    } else {
+        title=kind==LR_FULL_DISK ? "Out of disk space" : "Low disk space";
+        snprintf(text,sizeof(text),"Drive %c: %s\nTo free space by deleting old or unnecessary files, click Disk Cleanup.",
+                 'A'+drive,kind==LR_FULL_DISK ? "has no free disk space." : "is running low on disk space.");
+        s->notice_drive=(int)drive;
+        desk_shell_confirm(d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    }
+    /* A full client table must not acknowledge a notice that never opened. */
+    if (internal_find(d,DESK_INTERNAL_MESSAGE)<0) return;
+    desk_shell_notify(d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    if (kind==LR_MEMORY) s->memory_pending=0;
+    else { s->disks[drive].pending=0; s->disks[drive].low_shown=1; }
+}
+static void lowres_notice(struct desktop *d)
+{
+    int index=internal_find(d,DESK_INTERNAL_MESSAGE);
+    if (index>=0) {
+        if (d->clients[index].minimized) desk_minimize(d,index); else desk_focus(d,index);
+    } else if (d->sh.lowres.notice_drive>=2) {
+        desk_shell_confirm(d,d->sh.notification.title,d->sh.notification.text,
+                           DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    } else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,DU_DLG_ICON_WARNING);
+}
 static struct desk_box button_box(struct desk_box content, int index, int count)
 {
     /* Right-aligned 75x23 buttons along the bottom edge. */
@@ -4191,8 +4317,8 @@ static struct desk_box button_box(struct desk_box content, int index, int count)
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2 ? 2 : 1;
-    if (!d->v3_dialog_kind) return button_box(content,index,count);
+    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
 }
@@ -4448,6 +4574,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     struct du_canvas c = canvas(d, b);
     du_fill(&c, R(content), SH_FACE);
     switch (cl->internal) {
+    case DESK_INTERNAL_CONSOLE: dc_paint(d,index,&c,content); break;
     case DESK_INTERNAL_SHORTCUT: shortcut_paint(d,index,&c,content); break;
     case DESK_INTERNAL_GAME_DATA: {
         char size[96];
@@ -4596,7 +4723,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c, content.x + 14, content.y + 14, desk_shell_icon(du_message_icon_name(d->sh.message_kind), 32), 32, DU_ICON_NORMAL);
         du_text_wrap(&c,(struct du_rect){content.x+60,content.y+16,content.w-76,content.h-67},d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,SH_INK);
         if (d->sh.confirm) {   /* G2: Yes is the default button */
-            push_button(&c, button_box(content,0,2), "&Yes", 1); push_button(&c, button_box(content,1,2), "&No", 0);
+            if (d->sh.confirm==SH_CONFIRM_CLEANUP) {
+                push_button(&c,message_button_box(d,content,0),"Disk &Cleanup",1);
+                push_button(&c,message_button_box(d,content,1),"Cancel",0);
+            } else { push_button(&c, button_box(content,0,2), "&Yes", 1); push_button(&c, button_box(content,1,2), "&No", 0); }
             break;
         }
         push_button(&c, message_button_box(d,content,0),
@@ -4660,6 +4790,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     struct desk_client *cl = &d->clients[index];
     struct desk_box content = desk_content(cl);
     switch (cl->internal) {
+    case DESK_INTERNAL_CONSOLE: return dc_click(d,index,x,y);
     case DESK_INTERNAL_SHORTCUT: return shortcut_click(d,index,x,y);
     case DESK_INTERNAL_GAME_DATA:
         for (unsigned b=0;b<(d->sh.save_confirm ? 2u : 3u);b++)
@@ -4738,8 +4869,10 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     }
     default:
         if (d->sh.confirm) {
-            if (desk_contains(button_box(content,0,2),x,y)) confirm_answer(d,index,1);
-            else if (desk_contains(button_box(content,1,2),x,y)) confirm_answer(d,index,0);
+            struct desk_box yes=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,0) : button_box(content,0,2);
+            struct desk_box no=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,1) : button_box(content,1,2);
+            if (desk_contains(yes,x,y)) confirm_answer(d,index,1);
+            else if (desk_contains(no,x,y)) confirm_answer(d,index,0);
             return 1;
         }
         if (desk_contains(message_button_box(d,content,0),x,y)) {
@@ -4975,6 +5108,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             }
             else if (n->action==SH_NOTIFY_VOLUME) { d->sh.volume_open=1; damage(d,outer(volume_popup(d))); }
             else if (n->action==SH_NOTIFY_MEDIA && (d->sh.media.removable_mask & ~7u)) { d->sh.media_open=1; damage(d,outer(media_popup(d))); }
+            else if (n->action==SH_NOTIFY_LOWRES) lowres_notice(d);
             else desk_shell_message_class(d,n->title,n->text,n->icon);
         }
         return 1;
@@ -5017,8 +5151,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
         }
         if (desk_contains(notification_icon_box(d),x,y) && button==CIUKI_BUTTON_LEFT) {
             /* The current slot remains available through its top-bar anchor. */
-            if (d->sh.notification.title[0])
-                desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,d->sh.notification.icon);
+            if (d->sh.notification.title[0]) {
+                if (d->sh.notification.action==SH_NOTIFY_LOWRES) lowres_notice(d);
+                else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,d->sh.notification.icon);
+            }
         }
         /* WM-12: the empty part of the bar opens the taskbar menu. */
         if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_TASKBAR, x, DESK_BAR); }
@@ -5163,6 +5299,7 @@ void desk_shell_motion(struct desktop *d)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    band_scroll(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -5192,7 +5329,8 @@ void desk_shell_tick(struct desktop *d)
         for (int k=0;k<d->sh.icon_count;k++) damage(d,d->sh.icons[k].box);
         menus_damage(d);
         damage(d,desk_taskbar(d));
-        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_AUTOPLAY) damage(d,desk_outer(&d->clients[i]));
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window &&
+            (d->clients[i].internal==DESK_INTERNAL_AUTOPLAY || d->clients[i].internal==DESK_INTERNAL_SHORTCUT)) damage(d,desk_outer(&d->clients[i]));
     }
     bar_autohide(d);
     dnd_tick(d);
@@ -5397,6 +5535,7 @@ static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
 }
 static int internal_key(struct desktop *d, int index, int code, int value)
 {
+    if(d->clients[index].internal==DESK_INTERNAL_CONSOLE)return dc_key(d,index,code,value);
     struct desk_client *c = &d->clients[index];
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
@@ -5525,7 +5664,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     }
     default:
         if (d->sh.confirm) {
-            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || code==0x15) confirm_answer(d,index,1);   /* Enter, Space, Y */
+            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? code==0x2e : code==0x15)) confirm_answer(d,index,1);   /* Enter, Space, Y */
             else if (code==DU_KEY_ESC || code==0x31) confirm_answer(d,index,0);                      /* Esc, N */
             return 1;
         }
@@ -5727,8 +5866,24 @@ int desk_shell_consumer(struct desktop *d, unsigned action, int value)
     if (action<CIUKI_CONSUMER_VOLUME_UP || action>CIUKI_CONSUMER_MUTE) return 0;
     (void)volume_action(d,action,value,1); return 1;
 }
+/* fx-pif: a Windows shortcut key the focused MS-DOS window's PIF gives to
+ * the program (Misc "Windows shortcut keys" cleared): routed to it, with a
+ * held Alt, instead of the desktop's own action. */
+static int dos_key_passes(struct desktop *d, uint32_t key)
+{
+    if (d->focus<0) return 0;
+    const struct desk_client *c=&d->clients[d->focus];
+    return c->window && !c->minimized && c->dosbox && c->dos_policy && !(c->dos_keys&key);
+}
+static int dos_key_route(struct desktop *d, int value)
+{
+    if (value && (d->sh.modifiers&DU_ALT) && !d->sh.alt_routed) { desk_route_key(d,d->sh.alt_code,1); d->sh.alt_routed=1; }
+    return 0;
+}
 int desk_shell_key(struct desktop *d, int code, int value)
 {
+    if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
+        dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
     if (code==CIUKI_KEY_PRINTSCREEN || code==0x54) {
         extern int desk_clip_key(struct desktop *, int, int, int) __attribute__((weak));
         if (desk_clip_key && desk_clip_key(d,code,value,!!(d->sh.modifiers&DU_ALT))<0)
@@ -5747,9 +5902,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->sh.address_focus && address_key(d,code,value)) return 1;
     if (value && d->sh.tooltip) { tooltip_hide(d); d->sh.hover_since=0; }
     int alt = code == 0x38 || code == 0x138, ctrl = code == 0x1d || code == 0x11d, shift = code == 0x2a || code == 0x36;
+    if (d->sh.dnd.active && code == DU_KEY_ESC) {
+        /* Escape also cancels a right-drag menu with Ctrl still held; it
+         * must be handled before Ctrl+Esc can open the Start menu. */
+        if (value) {
+            if (d->sh.dnd.menu) desk_menu_close(d); else desk_shell_drag_cancel(d);
+        }
+        return 1;
+    }
     if (d->sh.dnd.active && !d->sh.dnd.menu) {
-        /* QueryContinueDrag: Esc cancels; modifier changes update the effect. */
-        if (code == DU_KEY_ESC) { if (value) desk_shell_drag_cancel(d); return 1; }
+        /* QueryContinueDrag: modifier changes update the effect. */
         if (ctrl || shift) {
             unsigned bit = ctrl ? DU_CTRL : DU_SHIFT;
             if (value) d->sh.modifiers |= bit; else d->sh.modifiers &= ~bit;
@@ -5765,17 +5927,20 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (ctrl || shift) {
         unsigned bit = ctrl ? DU_CTRL : DU_SHIFT;
         if (value) d->sh.modifiers |= bit; else d->sh.modifiers &= ~bit;
+        if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
         return 0;
     }
     if (alt) {
         if (value == 1 && !(d->sh.modifiers & DU_ALT)) {
             d->sh.modifiers |= DU_ALT; d->sh.alt_routed = 0; d->sh.alt_used = 0; d->sh.alt_code = code;
+            if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
             return 1;                       /* held back until the next key decides */
         }
         if (value == 2) return d->sh.alt_routed ? 0 : 1;
         if (value == 0) {
             d->sh.modifiers &= ~DU_ALT; d->sh.alt_code = 0;
             if (d->sh.switcher) switcher_finish(d, 1);
+            if(d->focus>=0&&d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)return internal_key(d,d->focus,code,value);
             if (d->sh.alt_used && !d->sh.alt_routed) return 1;
             if (!d->sh.alt_routed) desk_route_key(d, code, 1);   /* a lone Alt tap reaches the program */
             return 0;
@@ -5813,6 +5978,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->sh.alt_used=1; return 1;
     }
     if (d->sh.modifiers & DU_ALT) {
+        if ((code==DU_KEY_SPACE && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_SPACE)) ||
+            (code==DU_KEY_TAB && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_TAB)) ||
+            (code==DU_KEY_ESC && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_ESC))) return dos_key_route(d,value);
         if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && !d->sh.run->browser &&
             (code==0x30 || code==DU_KEY_UP || code==DU_KEY_DOWN)) {
             d->sh.alt_used=1; return internal_key(d,d->focus,code,value);
@@ -5913,7 +6081,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!value && d->sh.alt_used && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
     }
     if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used) return 1;
-    if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC) { if (value == 1) toggle_start(d); return 1; }
+    if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC && !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) { if (value == 1) toggle_start(d); return 1; }
     /* G15: F1 with no window focused (the desktop) opens its Help topic; a focused program gets the key. */
     if (code == DU_KEY_F1 && !(d->sh.modifiers & (DU_CTRL | DU_ALT | DU_SHIFT)) && d->focus < 0 && !d->sh.levels && !d->session.state) {
         if (value == 1) launch_named(d, "help", "topic:desktop");
@@ -6019,6 +6187,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->focus >= 0 && d->clients[d->focus].internal) {
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */
         if ((d->sh.modifiers & DU_ALT) && d->sh.alt_code != 0x138 &&
+            d->clients[d->focus].internal!=DESK_INTERNAL_CONSOLE &&
             !(d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && d->sh.run->browser)) return 1;
         return internal_key(d, d->focus, code, value);
     }
@@ -6027,7 +6196,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!value) return 0;
         int s = d->sh.icon_selected; if (s>=d->sh.icon_count) s=-1;
         if (code==DU_KEY_HOME || code==DU_KEY_END) {
-            if (d->sh.icon_count) select_only(d,code==DU_KEY_HOME ? 0 : d->sh.icon_count-1);
+            int next=code==DU_KEY_HOME ? 0 : d->sh.icon_count-1;
+            if (d->sh.modifiers&DU_SHIFT) select_range(d,next,(d->sh.modifiers&DU_CTRL)!=0);
+            else if (d->sh.modifiers&DU_CTRL) icon_focus(d,next);
+            else select_only(d,next);
             return 1;
         }
         if (code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT || code==DU_KEY_RIGHT) {
@@ -6046,7 +6218,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             else select_only(d,next);
             return 1;
         }
-        if (code==DU_KEY_SPACE && (d->sh.modifiers&DU_CTRL)) {
+        if (code==DU_KEY_SPACE && !(d->sh.modifiers&DU_ALT)) {
             if (s>=0) { mark(d,s,!desk_shell_icon_marked(d,s)); d->sh.anchor=s; }
             return 1;
         }

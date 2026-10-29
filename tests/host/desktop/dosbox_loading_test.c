@@ -51,6 +51,18 @@ int dos_clip_dirty(void) { return 0; }
 void dos_clip_destroy(void) {}
 void dos_clip_settings(const char *typed) { (void)typed; }
 int dos_clip_service(void) { return 0; }
+/* fx-pif: the profile's QuickEdit/Exclusive mode and the TrueType font of
+ * the Font page; this replay keeps the VGA raster (no face is installed). */
+static int stub_quick_edit, stub_exclusive;
+void dos_clip_modes(int quick_edit, int exclusive) { stub_quick_edit = quick_edit; stub_exclusive = exclusive; }
+int dos_clip_exclusive(void) { return stub_exclusive; }
+int dos_clip_quick_edit(void) { return stub_quick_edit; }
+int ciuki_font_open(const char *path, struct ciuki_font_face **out) { (void)path; *out = NULL; errno = ENOENT; return -1; }
+int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics *m) { (void)f; (void)m; errno = EINVAL; return -1; }
+int ciuki_font_lookup(struct ciuki_font_face *f, uint32_t c, unsigned *g) { (void)f; (void)c; (void)g; errno = EINVAL; return -1; }
+int ciuki_font_hmetrics(struct ciuki_font_face *f, unsigned g, int *a, int *b) { (void)f; (void)g; (void)a; (void)b; errno = EINVAL; return -1; }
+int ciuki_font_raster(struct ciuki_font_face *f, unsigned g, unsigned e, struct ciuki_font_bitmap *b) { (void)f; (void)g; (void)e; (void)b; errno = EINVAL; return -1; }
+void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 
 static unsigned surfaces;
 static uint64_t clock_ms, enter_ms, first_frame_ms;
@@ -83,7 +95,7 @@ static unsigned save_full_notice;
  * Alt+Enter neither remembered nor kept, EXIT closes it; 44 a program's
  * session with a new configuration: mapped lines typed before the program,
  * exclusive full screen, the program's return closes it. */
-static unsigned dos_mode_requests, dos_mode_flags, typed_downs;
+static unsigned dos_mode_requests, dos_mode_flags, typed_downs, dos_policies;
 static char dos_mode_command[DOSBOX_COMMAND_MAX+1];
 static uint16_t typed_codes[512];
 static unsigned bar_damage[256], bar_updates, full_damage, settings_damage, notice_seen, loading_seen, back_seen;
@@ -165,6 +177,11 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
     if (p.opcode==DESK_DOS_MODE) {
         assert(scenario==42 && !dos_mode_requests++ && p.serial==1);
         dos_mode_flags=p.flags; snprintf(dos_mode_command,sizeof(dos_mode_command),"%s",p.argument);
+    }
+    if (p.opcode==DESK_DOS_POLICY && scenario>=43) {
+        dos_policies++;
+        assert(p.values[2]==DOSBOX_RUN_NORMAL);
+        assert(p.values[1]==(scenario==44 ? ('D'|0x600u) : 0u));
     }
     if (p.opcode==DESK_SESSION_ANSWER) {
         if (!p.serial) { assert(p.flags==DESK_SESSION_AGREE && !session_registered); session_registered++; }
@@ -434,12 +451,26 @@ int main(int argc, char **argv)
             strcpy(mode.autoexec,"@ECHO OFF\nSET TEMP=C:\\TEMP\nLH C:\\DOS\\MSCDEX.EXE /D:CD");
         }
         assert(!dosbox_dosmode_save(&mode));
+        if (scenario==44) {
+            /* fx-dosmode-merge: PIF Run and hotkey coexist with Advanced.
+             * A saved Minimized choice cannot hide the exclusive session. */
+            struct dosbox_profile p; dosbox_profile_default(&p,"\\DOOM\\DOOM.EXE -config CIUKI.CFG");
+            p.dosmode=mode; p.run=DOSBOX_RUN_MINIMIZED; p.hotkey='D'|0x600u;
+            assert(!dosbox_profile_save(&p));
+        }
         char *request[]={"dosbox","--name=DOOM","\\DOOM\\DOOM.EXE","-config","CIUKI.CFG"};
         char *prompt[]={"dosbox","--dos-mode","--name=MS-DOS Mode"};
         char *program[]={"dosbox","--dos-mode","--name=MS-DOS Mode","\\DOOM\\DOOM.EXE -config CIUKI.CFG"};
         int result=scenario==42 ? dosbox_main(5,request) : scenario==43 ? dosbox_main(3,prompt) : dosbox_main(4,program);
         assert(!result && !dosbox_dosmode_path(mode.key,path,sizeof(path)));
         if (scenario==43) assert(dosbox_dosmode_load(&mode)==1 && !mode.enabled);   /* a record of another program stays */
+        if (scenario==44) {
+            struct dosbox_profile p; char profile_path[192];
+            dosbox_profile_default(&p,mode.key);
+            assert(dosbox_profile_load(&p)==1 && p.run==DOSBOX_RUN_MINIMIZED && p.hotkey==('D'|0x600u) &&
+                   p.screen==DOSBOX_SCREEN_GRAPHICS && !memcmp(&p.dosmode,&mode,sizeof(mode)));
+            assert(!dosbox_profile_path(p.key,profile_path,sizeof(profile_path)) && !unlink(profile_path));
+        }
         assert(!unlink(path));
         struct dosbox_profile stored; dosbox_profile_default(&stored,scenario==43 ? "" : "\\DOOM\\DOOM.EXE");
         assert(!dosbox_profile_load(&stored));   /* MS-DOS mode remembers no usage */
@@ -451,6 +482,7 @@ int main(int argc, char **argv)
             return 0;
         }
         struct dosbox_key expected[512]; struct dosbox_dosmode_plan plan;
+        assert(dos_policies && launch_run==DOSBOX_RUN_NORMAL && policy_run==DOSBOX_RUN_NORMAL);
         struct dosbox_profile p; dosbox_profile_default(&p,scenario==43 ? "" : "\\DOOM\\DOOM.EXE -config CIUKI.CFG");
         p.close_on_exit=1; p.screen=DOSBOX_SCREEN_EXCLUSIVE;
         assert(!dosbox_dosmode_map(scenario==43 ? NULL : &mode,scenario==43,&plan));

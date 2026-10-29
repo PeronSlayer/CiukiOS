@@ -384,12 +384,23 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 15); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 27); self.assertEqual(len(record["files"]), 12)
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
                 self.assertEqual(metadata["files"]["/System/fonts/" + filename], record["files"][filename])
+        fallback = ROOT / "assets/fonts/fallback"
+        extra = json.loads((fallback / "UPSTREAM.json").read_text())
+        for name, expected in extra["files"].items():
+            self.assertEqual(hashlib.sha256(sources["/System/fonts/" + name].read_bytes()).hexdigest(), expected)
+        self.assertEqual({name for name in extra["files"] if name.endswith(".ttf")},
+                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"})
+        self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
+        self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
+        self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
+        windows = {"/WINDOWS/FONTS/" + source.name: source for name, source in sources.items() if name.endswith(".ttf")}
+        for entry in image.payload_records(windows): self.assertEqual(entry["attributes"], 33)
         payloads = image.payload_records(sources)
         for entry in payloads: self.assertEqual(entry["sha256"], metadata["files"][entry["path"]])
         contract = (ROOT / "docs/design/fonts-contract.md").read_text()
@@ -425,6 +436,31 @@ class FontTests(unittest.TestCase):
         self.assertGreater(data["cold_us_per_glyph"], 0); self.assertGreater(data["warm_us_per_glyph"], 0)
         (ROOT / "build/codex/f2-63-benchmark.json").write_text(json.dumps(data, indent=2) + "\n")
         print("FONT_BENCHMARK", json.dumps(data, sort_keys=True))
+
+    def test_fonts_install_and_remove(self):
+        toolkit = module("install_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
+        icons = module("install_icons", ROOT / "tests/host/desktop/icon_assets.py")
+        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c",
+                   "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c",
+                   "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
+                   "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+                   "apps/desktop/protocol.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
+                   "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT,
+                   *(f"apps/w32srv/{name}.c" for name in ("registry", "storage", "defaults", "directory", "posix_io"))]
+        binary = self.folder / "font-install"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-pthread", *icons.defines(), "-I", str(ROOT / "apps/control"),
+                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(),
+                        *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)],
+                       check=True, env=self.env)
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            result = subprocess.run([binary, FONTS / "LiberationSans-Regular.ttf", work],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS Fonts install/remove", result.stdout)
+            print(result.stdout, end="")
 
     def test_open_reads_face_in_one_request(self):
         """fx-11, T23 trial 423b803a: NetSurf's first layout spent 2,117,000 of

@@ -82,6 +82,25 @@ int main(int argc,char **argv)
     du_init(&ui,pixels,760,520); app.spawn=spawn_test; assert(!files_setup(&app,&ui,&fake_vfs,"/work")); frame();
     files_open_document(&app,"/work/b.txt");assert(launches==1 && !strcmp(argument,"/work/b.txt"));
     frame();
+    fake_create("/mnt",FM_DIR); fake_create("/mnt/d",FM_DIR); fake_create("/mnt/d/Program Files",FM_DIR);
+    fake_file("/mnt/d/Program Files/Editor.exe",4,1);
+    unsigned before_select=launches;
+    assert(!files_select_target(&app,"D:\\Program Files\\editor.EXE")); settle();
+    assert(!strcmp(app.model.path,"/mnt/d/Program Files") && fm_selected(&app.model,NULL)==1);
+    assert(!strcmp(app.model.entries[app.model.active].name,"Editor.exe") && launches==before_select);
+    assert(!files_select_target(&app,"D:\\Program Files\\..\\Program Files\\Editor.exe")); settle();
+    assert(fm_selected(&app.model,NULL)==1 && !strcmp(app.model.entries[app.model.active].name,"Editor.exe"));
+    assert(!files_select_target(&app,"/mnt/d/Program Files")); settle();
+    assert(!strcmp(app.model.path,"/mnt/d") && !strcmp(app.model.entries[app.model.active].name,"Program Files"));
+    assert(!files_select_target(&app,"C:\\")); settle();
+    assert(!app.model.path[0] && fm_selected(&app.model,NULL)==1 && !strcmp(app.model.entries[app.model.active].name,"C:"));
+    assert(!files_select_target(&app,"C:\\work\\a.txt")); settle();
+    assert(fm_selected(&app.model,NULL)==1 && !strcmp(app.model.entries[app.model.active].name,"a.txt"));
+    assert(files_select_target(&app,"D:relative.exe")==-EINVAL);
+    assert(!files_select_target(&app,"/work/missing.exe")); settle(); assert(launches==before_select && !fm_selected(&app.model,NULL));
+    assert(!files_select_target(&app,"/mnt/d/Program Files/Editor.exe"));
+    assert(!raw_navigate(&app,"/work")); settle(); assert(!app.select_request[0] && !strcmp(app.model.path,"/work"));
+    assert(!files_navigate(&app,"/work"));
     char *selected_paths[]={"/work/a.txt","/work/b.txt"}; static char manifest[FM_PATH];
     assert(!fm_shell_selection_write(&fake_vfs,selected_paths,2,manifest));
     assert(!fm_shell_selection_read(&fake_vfs,manifest,&app.shell_paths,&app.shell_count)); assert(!fake_vfs.unlink(NULL,manifest));
@@ -97,6 +116,9 @@ int main(int argc,char **argv)
     du_set_text(&ui.dialog.items[2],"\"/work/b.txt\""); accept(); assert(fake_lookup("/work/Shortcut to b.txt.lnk")>=0);
     select_name("Shortcut to a.txt.lnk"); event(DU_EV_OPEN,107,(int)app.model.active,NULL);
     assert(launches && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument,"/work/a.txt"));
+    /* FM-32: Quick View starts /Programs/quickview with the selected file (C_QUICKVIEW of apps/files/app.c). */
+    { unsigned before=launches; select_name("a.txt"); action(370);
+      assert(launches==before+1 && !strcmp(launched,"/Programs/quickview") && !strcmp(argument,"/work/a.txt")); }
     select_name("a.txt"); action(FILES_COPY_TO); choose_dest(); assert(fake_lookup("/dest/a.txt")>=0);
     action(FILES_UNDO); settle(); assert(fake_lookup("/dest/a.txt")<0);
     select_name("b.txt"); action(FILES_MOVE_TO); choose_dest(); assert(fake_lookup("/work/b.txt")<0 && fake_lookup("/dest/b.txt")>=0);

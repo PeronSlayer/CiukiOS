@@ -22,8 +22,8 @@ Provide Program, Font, Memory, Screen and Misc pages with Apply, OK and
 Cancel. Command line, working directory and startup batch run on the next
 launch. Close on exit, background suspension, QuickEdit, fast pasting,
 termination warning, font zoom and idle sensitivity are per-program choices.
-Memory offers the existing paged/locked compatibility choice; numeric memory
-quotas remain automatic and are not represented by ineffective controls.
+Memory offers the existing paged/locked compatibility choice and the numeric
+caps added by fx-pif below.
 The existing VMM owns allocation, ROM emulation and protected memory.
 Unsupported PIF controls remain documented gaps, rather than saved no-ops.
 
@@ -74,16 +74,12 @@ game launch "exit" mode quits after 11 s.
 
 ## Remaining PIF compatibility
 
-Native private profiles are not binary Windows PIF import/export. Shortcut
-hotkeys, Run minimised/maximised, custom CONFIG.SYS drivers (fx-dosmode below
-maps the directives the session already provides; other DEVICE= drivers stay
-unsupported and are reported), numeric
-conventional/EMS/XMS/DPMI limits, per-program screen-saver permission,
-exclusive mouse capture and reserved Windows shortcut keys need further
-desktop/kernel interfaces. Screen restore and fast ROM/dynamic video memory
-are managed by the existing VGA/VMM implementation, without user toggles.
-Host tests establish source behaviour only; the lead owns integration and
-runtime qualification.
+Superseded by the fx-pif and fx-dosmode sections below: shortcut keys,
+Run state, numeric memory caps, fonts, reserved keys, PIF import/export and
+MS-DOS mode now share one Program sheet. Custom real-mode device drivers
+remain unsupported and reported; protection, screen restore and fast
+ROM/dynamic video memory remain managed by the VMM and VGA model. Host
+tests establish source behaviour; the lead owns runtime qualification.
 
 ## Integration with the G5 system clipboard
 
@@ -326,9 +322,9 @@ Windows NT NTVDM was not consulted: it has no MS-DOS mode.
   remembered; the user's Alt+Enter is not a window switch here (the DOS Box
   enters again after 1 s, the G17 automatic re-entry). The prompt session
   arms no program launch, so DOSSTART.BAT does not end it.
-* **Per-program settings** (`apps/dosbox/dosmode.h`, DFM1 record
-  `dos-mode-<hash>.cfg` beside the G17 profile, same key, atomic save, a
-  default record is removed): MS-DOS mode, Warn before entering MS-DOS mode,
+* **Per-program settings** (`apps/dosbox/dosmode.h`, now embedded in the
+  atomic DFP4 program profile; earlier DFM1 `dos-mode-<hash>.cfg` companions
+  migrate on load): MS-DOS mode, Warn before entering MS-DOS mode,
   Use current / Specify a new MS-DOS configuration, CONFIG.SYS (24 lines of
   up to 127 characters) and AUTOEXEC.BAT (24 lines of up to 96, the typed
   command limit), printable ASCII only. The Program page has Advanced... (in
@@ -374,7 +370,7 @@ Windows NT NTVDM was not consulted: it has no MS-DOS mode.
   usage (window, full screen, exclusive) and local Shut Down/Restart
   (K-Q8). Administrators and standard users are unrestricted, as Windows
   98's default.
-* **Protocol**: `DESK_DOS_MODE` = 97, version 2, client to desktop (serial,
+* **Protocol**: `DESK_DOS_MODE` = 100, version 2, client to desktop (serial,
   flags `DESK_DOS_MODE_WARN`, 1-96 command bytes); TASK_RESULT carries 0 or
   -errno. `protocol.h` changes the SDK copy (`sdk/build_sdk.py`) and
   `docs/developer-api.md` (regenerated).
@@ -409,9 +405,114 @@ Windows NT NTVDM was not consulted: it has no MS-DOS mode.
 Runtime evidence (QEMU or the T23) of the whole path; loading a program's own
 real-mode device drivers; FILES above 40 and FCBS above 16; SHELL, COUNTRY,
 startup menus; batch control flow in AUTOEXEC.BAT (lines are typed);
-"Prevent MS-DOS-based programs from detecting Windows", "Suggest MS-DOS mode
-as necessary" and the Configuration... options; an editable machine-wide
+an editable "Prevent MS-DOS-based programs from detecting Windows" (the
+Program page now shows the fixed behaviour), "Suggest MS-DOS mode as necessary"
+and the Configuration... options; an editable machine-wide
 "Exit To Dos" configuration (Restart in MS-DOS mode uses the current one and
-C:\DOSSTART.BAT); the Files Properties sheet has no Advanced page (the DOS
-Box's own sheet has it); a shortcut's `--network=ipx` does not reach the
+C:\DOSSTART.BAT); a shortcut's `--network=ipx` does not reach the
 MS-DOS mode session (the hand-over carries only the command).
+
+## PIF settings (fx-pif, 2026-10-29)
+
+Inventory row DOS-3: the program properties G17 left out. Sources:
+
+* The owner's Windows 98 Resource Kit, ch. 25 (`wrkc25_3.htm`): Apps.inf
+  `[PIF95]` and Table 25.2 (`ems`, `xml`, `eml`, `hma`, `aen`, `ata`, `aes`,
+  `ces`, `psc`, `aps`, `asp`, `dos`...), "Changing PIF Files" (the PIF in the
+  program's folder is searched first, then `\Windows\PIF`, the PATH, then
+  Apps.inf), "Changing Memory Settings" (MS-DOS mode with its own
+  Config.sys/Autoexec.bat; "Windows cannot provide this memory" with
+  `EMM386 noems`).
+* Microsoft's Windows 95 Resource Kit text, [Setting Properties for MS-DOS-Based Applications](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65BF.HTM):
+  Shortcut Key "for quickly switching to the application"; Run "normal-sized,
+  maximized, or minimized"; Advanced: Prevent MS-DOS-based programs from
+  detecting Windows, Suggest MS-DOS mode as necessary ("Windows 95 checks
+  whether the program runs best in MS-DOS Mode. If so, a wizard sets up a
+  custom command"), MS-DOS mode and its configuration; the Windows 95 help
+  pages "Advanced program properties sheet" and "Program properties sheet:
+  memory" (mirrored on discmaster.textfiles.com, Extra Strength Realhelp).
+* Microsoft's [PROPPRG](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-propprg)
+  (PIF manager properties: `PRGINIT_MINIMIZED`/`MAXIMIZED`, `wHotKey`,
+  `RMOPT_*` for MS-DOS mode).
+* Geoff Chappell, [Interrupt 2Fh Function 1600h](https://geoffchappell.com/notes/dos/interrupts/2Fh/16h/00h.htm):
+  with `PRGINIT_WINLIE` (from `fWinLie`, 01000000h of `PfW386Flags`,
+  "typically at offset 01C9h in the PIF") the Windows 95 VMM leaves 1600h's
+  registers unchanged, so the program sees no Windows.
+* The PIF layout: Wine `programs/winevdm/winevdm.c` (`pifhead_t`,
+  `recordhead_t`, `pif386rec_t`; mirror github.com/wine-mirror/wine) and
+  Sergey Merzlikin, "The PIF file format in various Windows versions"
+  (smsoft.ru/en/pifdoc.htm, 2000; read from the Internet Archive), which
+  measured every offset of the basic section, "WINDOWS 386 3.0" (68h bytes:
+  conventional/EMS/XMS limits, option flags, hotkey scan code, modifiers,
+  E0 flag) and "WINDOWS VMM 4.0" (1ACh: background/warning/screen-saver
+  flags, idle priority, video, fast paste and shortcut-key bits, mouse,
+  fonts, batch file, environment and DPMI KB).
+* FreeDOS kernel `initoem.c` (`init_oem`: INT 12h is the top of the arena).
+
+Decisions (`apps/dosbox/program.h` DFP4 (PIF fields introduced in DFP3), `pif.h`, `window.h`, `textfont.h`,
+`dosbox.c`; `apps/desktop` DOS_POLICY; kernel CREATE limits and POLICY
+`guest_keys`):
+
+| Setting | Windows 98 | CiukiOS |
+| --- | --- | --- |
+| Shortcut key (Program) | A key pressed in the box, Ctrl+Alt added to a plain key; Esc, Enter, Tab, Print Screen and Backspace are not shortcut keys; Backspace clears. The key switches to the running program or starts it from its shortcut. | `hotkey` in HOTKEYF form (as `.lnk`: virtual key, Shift 1, Ctrl 2, Alt 4, E0 8). The running window states it in DOS_POLICY and the desktop switches to it (restoring a minimised one); the links worker scans the stored profiles (`dosbox_profile_hotkeys`) and the key starts the program (`dosbox --name=X <command>`); a running window wins, then `.lnk` shortcuts, then profiles. Ctrl+Alt+Del stays the system's. |
+| Run (Program) | Normal, Minimised, Maximised. | `run`, applied at the next launch: DOS_POLICY before CREATE_WINDOW (a shortcut's own Run wins). Maximised: the fixed-size DOS window goes to the work area's top-left corner (a Windows 98 DOS window is already as large as its screen). Minimised: the VM accepts typed keys only from the focused window (`dosvm_client.c` INPUT), so the DOS Box types the program's command first and then states Minimised; the desktop minimises once. Without a command the window starts minimised. |
+| Prevent MS-DOS-based programs from detecting Windows (Advanced) | Windows 95/98 report Windows through INT 2Fh 1600h unless this is set. | Always so: no CiukiOS VM answers 1600h (the ROM default leaves AL=0). Shown checked and fixed; exported PIFs set `fWinLie`. |
+| Suggest MS-DOS mode as necessary (Advanced) | A wizard offers an MS-DOS mode shortcut for programs known (Apps.inf `dos`) to need it. | Not offered: there is no database or wizard for real-mode-only programs; Advanced offers the explicit MS-DOS mode session. Exported PIFs keep Windows' default (suggest). |
+| MS-DOS mode, its CONFIG.SYS/AUTOEXEC.BAT | Windows unloads and reboots into the configuration. | Advanced offers the fx-dosmode session and mapped configuration described above. Binary "CONFIG  SYS 4.0"/"AUTOEXECBAT 4.0" PIF records remain outside the codec and are ignored on import. |
+| Conventional memory Total (Memory) | Auto, 40...640 KB. | `conventional`: Auto (640) or 160...600 in 40 KB steps, the VM's INT 12h and 0040:0013 size (CREATE `limits.conventional_kb`), which the DOS kernel reads at boot (`init_oem`). The floor is CiukiDOS's own: DOSMEM (`tests/host/dos/dos_memory.py`) boots the unified guest at 160 KB with a 91 KiB block at the prompt (583 KiB at 640). |
+| Expanded (EMS) and Extended (XMS) memory | Auto, None, 1024...16384 KB. | `ems`, `xms`: Auto (the shared 24 MiB pool), None, or 1024...16384 KB; CREATE limits cap EMS pages (42h/43h/51h; the VMM's 8 MiB EMS window still bounds 16384), XMS handles, resizes and both queries (08h/88h/09h/89h/0Fh/8Fh/0Ah). None leaves no memory; the EMMXXXX0 device of `CIUKIEMM.SYS` stays (hiding it would change the unified DOS configuration). Limits never raise anything. |
+| MS-DOS protected-mode (DPMI) memory | Auto, 1024...16384 KB. | `dpmi`: Auto or 1024...16384 KB; 0500h reports the cap, 0501h/0503h keep to it, 0502h and client exit give it back. |
+| Initial environment, Protected, Uses HMA | Memory page check boxes and sizes. | Not offered: the environment belongs to the CiukiDOS shell's own configuration; protection and the HMA are the VMM's (G17). |
+| Font | Bitmap only / TrueType only / both, then a size. | `font`: the VGA raster (the program's own glyphs) or TrueType Liberation Mono (shipped, metric-compatible with Courier New). Text screens are redrawn from the VM's visible cells (CIUKI_DOSVM_TEXT) at the cell size the VM rasters; each cell's colours, the blinking state and the cursor come from the VM's raster; 40-column cells centre the face; graphics modes, marking and a missing face keep the raster. The size stays the window's Fit/100%/125%. |
+| Allow screen saver (Misc) | No saver while the program is in the foreground when cleared. | `screen_saver`: DOS_POLICY; the desktop suppresses its saver while that window has the focus. |
+| Mouse Exclusive mode (Misc) | The mouse belongs to the program; the Windows pointer is unavailable while the window is active. | `mouse_exclusive`, also the window menu's "Exclusive mode" (G5, now stored in the profile): the desktop captures, clips and hides the pointer while the window has the focus; Alt+Tab, Ctrl+Esc or a menu release it, a click in the window takes it again; QuickEdit is off. |
+| Windows shortcut keys (Misc) | Alt+Tab, Ctrl+Esc, Alt+PrtSc, Alt+Space, Alt+Esc, PrtSc, Alt+Enter: a cleared key goes to the program. | `windows_keys` (the PIF option bits): the desktop routes a cleared Alt+Tab, Alt+Esc, Alt+Space, Ctrl+Esc, PrtSc or Alt+PrtSc to the window; the kernel (POLICY `guest_keys`) gives a cleared Alt+Enter to a windowed or full-screen program and a cleared Alt+Tab, PrtSc or Alt+PrtSc to a full-screen one. In full screen Ctrl+Esc, Alt+Esc and Alt+Space already reach the program (no Start menu there). |
+| The PIF file | Properties are stored in the PIF. | The CiukiOS profile stays the storage. A program without a profile adopts `BASE.PIF` beside it (case-insensitive) at its first launch or when Files opens its sheet, and keeps it as its profile; "Write .PIF file" (Program page) writes the 995-byte Windows 95/98 layout (basic section, PIFEX, 286, 386, VMM 4.0) beside the program, atomically. A PIF's usage "Window" imports as the CiukiOS default (graphics full screen, owner decision 2026-10-27): it is also the Windows default every automatically created PIF carries, so it does not record a user's choice; "Full-screen" imports as full screen. |
+| Files | Properties of an MS-DOS program shows every PIF page. | The Screen page has "Program, Memory and Misc settings...": Files closes its sheet and the desktop starts `dosbox --settings=<path>`, the DOS Box sheet alone (no VM). The desktop now passes the DOS Box its argument, so a DOS program opened from Files, Run or a shortcut types its own command and gets its profile. |
+
+The PIF record chain is read with bounds on every offset and size, at most
+16 records and 8 KiB; text fields must be NUL-terminated within their field;
+any field the profile cannot hold keeps its default, and an invalid result is
+refused as a whole. Evidence (host): `tests/host/desktop/test_dosbox_properties.py`
+(profile, PIF codec and files, sheet, TrueType with a synthetic face, and
+Liberation Mono through the production libfont and FreeType),
+`tests/host/dosvm_pif_test.inc` in `dosvm_test` (CREATE bounds, INT 12h,
+EMS/XMS/DPMI caps, guest keys in the kernel input path), the game launch
+mode `pif` (`scripts/test/host_kernel_tests.sh`: a stored profile's limits in
+CREATE before boot, POLICY keys, DOS_POLICY before CREATE_WINDOW and
+Minimised after the typed command), `tests/host/desktop/dos_pif_desktop_test.h`
+in the shell launcher test (DOS_POLICY, Run, exclusive mouse, keys, screen
+saver, shortcut keys, the DOS Box argument, the Files launch), the Files
+Screen page (`files_properties_test.c`, frame `g6-dos-screen`, reviewed),
+DOSMEM at 160 KB, and the ABI oracle rows (`tests/host/abi_layout_test.c`).
+
+## Integration of PIF settings and MS-DOS mode (fx-dosmode-merge)
+
+The merge rechecked Microsoft's [Program and Advanced property descriptions](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65BF.HTM),
+[PROPPRG flags and hotkey](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-propprg),
+the upstream [Wine PIF record layout](https://github.com/wine-mirror/wine/blob/master/programs/winevdm/winevdm.c),
+and the owner's Windows 98 Resource Kit, `wrkc25_3.htm` (Changing PIF Files
+and Changing Memory Settings). The Program page retains Shortcut key, Run,
+Close on exit, Write .PIF file and Advanced; the Advanced dialog retains the
+MS-DOS mode and configuration controls. CiukiOS keeps its existing VMM
+session model; this merge does not introduce a real-mode takeover.
+
+DFP4 stores the PIF settings and MS-DOS mode configuration in one atomic
+program profile. DFP1 migrates its old Window default to graphics full
+screen; DFP2 gains the PIF defaults; DFP3 keeps every PIF field. Each older
+format also imports a valid DFM1 companion when present. A companion without
+a program profile is imported with the program defaults. DFP4 is
+authoritative thereafter, so an old companion cannot override new settings.
+Advanced OK edits only the sheet draft; sheet Cancel discards it, and
+sheet OK/Apply saves all settings together. The settings-only sheet opened
+from Files uses the same profile and Advanced dialog.
+
+An MS-DOS mode session sends the normal Run state to the desktop so a saved
+Minimized choice cannot hide it after the command is typed. The stored Run
+choice remains available for ordinary windowed launches.
+
+Desktop opcodes are FOLDER_PATH 97, FOLDER_OPEN 98, DOS_POLICY 99 and
+DOS_MODE 100; both DOS messages retain their version 2 payloads. Binary PIF
+import/export retains fx-pif's existing supported fields; its separate
+CONFIG.SYS/AUTOEXEC.BAT records remain outside the codec.

@@ -11,5 +11,8 @@ int ciuki_profile_replace(const char *,int (*)(const char *,void *),void *);
 int ciuki_profile_admit(const char *,size_t,unsigned);
 int ciuki_profile_visit(const char *);
 int ciuki_profile_history_save(void);
+/* 1: committed store changed, 0: unchanged, -1: read/reload failed. */
+int ciuki_profile_changed(void);
+int ciuki_profile_history_reload(void);
 void ciuki_profile_fini(void);
 #endif

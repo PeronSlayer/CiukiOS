@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "registry.h"
 #include "shell.h"
+#include "console_protocol.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,14 @@ static volatile sig_atomic_t stopping;
 static void stop(int signo){(void)signo;stopping=1;}
 static uint64_t now(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000;}
 #ifdef __CIUKIOS__
+static int console_watch=-1;
+static void console_notify(void)
+{
+    if(console_watch<0)return;
+    struct ciuki_message m={.length=4};
+    uint32_t magic=W32C_WATCH_MAGIC;memcpy(m.data,&magic,4);
+    if(ciuki_channel_send(console_watch,&m,DONTWAIT)<0 && errno!=EAGAIN){close(console_watch);console_watch=-1;}
+}
 static int service(unsigned action,struct w32r_service *a)
 {
     *a=(struct w32r_service){.version=1,.size=sizeof(*a),.operation=0x200,.action=action,.service=2};
@@ -49,6 +58,13 @@ static int wait_work(uint64_t deadline)
     return status || (a.error && a.error!=995) ? -1 : 0;
 }
 static struct {struct ciuki_proc_system system;struct ciuki_proc_record records[CIUKI_PROCESS_MAX];} snapshot;
+static uint32_t console_parent(uint32_t pid)
+{
+    if(ciuki_proc_list(&snapshot,sizeof(snapshot))<0)return 0;
+    for(uint32_t i=0;i<snapshot.system.records && i<CIUKI_PROCESS_MAX;i++)
+        if(snapshot.records[i].pid==pid && snapshot.records[i].state==CIUKI_PROC_LIVE)return snapshot.records[i].ppid;
+    return 0;
+}
 static int alive(void *unused,uint32_t pid)
 {
     (void)unused;
@@ -105,7 +121,7 @@ int main(int argc,char **argv)
 #ifdef W32SRV_GUEST
     /* f5-10C2 font bridge: system faces read-only, AddFontResource copies
      * under C:\WINDOWS\FONTS. A missing engine refuses font requests (120). */
-    struct wf_config font_config={.system_dir="/System/fonts",.install_dir="/WINDOWS/FONTS"};
+    struct wf_config font_config={.system_dir="/System/fonts",.install_dir="/WINDOWS/FONTS",.external=1};
     struct wf_service *fonts=wf_create(&font_config);
     if(fonts){s.font_call=wf_call;s.fonts=fonts;}
     else fprintf(stderr,"[win32] fonts unavailable\n");
@@ -148,6 +164,8 @@ int main(int argc,char **argv)
     }
     /* --- sec-user-03 (end) --- */
     s.session_notify=session_notify;
+    s.console_parent=console_parent;
+    s.console_notify=console_notify;
     static struct {int fd;struct wr_session session;} clients[64];
     for(unsigned i=0;i<64;i++){clients[i].fd=-1;memset(&clients[i].session,0,sizeof(clients[i].session));}
     signal(SIGTERM,stop);signal(SIGINT,stop);
@@ -193,6 +211,13 @@ int main(int argc,char **argv)
             struct ciuki_message m;int r=ciuki_channel_recv(clients[i].fd,&m,1);
             if(r<0&&errno==EAGAIN)continue;
             if(r<=0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;continue;}
+            uint32_t watch[2]={0};
+            if(m.length==8)memcpy(watch,m.data,8);
+            if(m.length==8 && m.fd_count==1 && watch[0]==W32C_WATCH_MAGIC && watch[1]==1 &&
+               m.sender_pid==s.compat_writer_pid && m.sender_pid==clients[i].session.pid){
+                if(console_watch>=0)close(console_watch);
+                console_watch=m.fds[0];console_notify();continue;
+            }
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);}
             if(m.length!=256||m.fd_count||m.sender_pid!=clients[i].session.pid)continue;
             struct w32r_packet packet,reply;memcpy(&packet,m.data,256);
@@ -219,6 +244,7 @@ int main(int argc,char **argv)
         if(wait_work(wr_deadline(&s))<0){io.log(io.opaque,"[win32] w32srv wait-failed");break;}
     }
     for(unsigned i=0;i<64;i++)if(clients[i].fd>=0){wr_session_close(&clients[i].session);close(clients[i].fd);}
+    if(console_watch>=0)close(console_watch);
 #ifdef W32SRV_GUEST
     wf_destroy(fonts);
 #endif

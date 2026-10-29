@@ -343,11 +343,11 @@ def desktop_payloads():
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
                "/Programs/control": DESKTOP / "control", "/Programs/ciukide": DESKTOP / "ciukide",
                "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
-               "/Programs/wordpad": DESKTOP / "wordpad", "/Programs/help": DESKTOP / "help", "/Programs/logview": DESKTOP / "logview", "/Programs/mixer": DESKTOP / "mixer", "/Programs/recorder": DESKTOP / "recorder", "/Programs/viewer": DESKTOP / "viewer",
+               "/Programs/wordpad": DESKTOP / "wordpad", "/Programs/help": DESKTOP / "help", "/Programs/logview": DESKTOP / "logview", "/Programs/quickview": DESKTOP / "quickview", "/Programs/mixer": DESKTOP / "mixer", "/Programs/recorder": DESKTOP / "recorder", "/Programs/viewer": DESKTOP / "viewer",
                "/Programs/mines": DESKTOP / "mines", "/Programs/solitaire": DESKTOP / "solitaire", "/Programs/freecell": DESKTOP / "freecell", "/Programs/hearts": DESKTOP / "hearts", "/Programs/serial": DESKTOP / "serial",
                "/Programs/terminal": DESKTOP / "terminal",
                "/Programs/scandisk": DESKTOP / "scandisk", "/Programs/msconfig": DESKTOP / "msconfig",
-               "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music",
+               "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music", "/Programs/mplayer": DESKTOP / "mplayer",
                "/system/assets/ciuki-portrait.xrgb": DESKTOP / "ciuki-portrait.xrgb"}
     sources.update(desktop_license_payloads())
     sources.update(firmware_payloads())
@@ -408,6 +408,13 @@ def font_payloads():
     sources["/System/fonts/LIBERATION-UPSTREAM.json"] = folder / "UPSTREAM.json"
     sources["/System/fonts/LIBERATION-AUTHORS.txt"] = folder / "AUTHORS"
     require(sha256(folder / "AUTHORS") == record["authors_sha256"], "changed Liberation authors")
+    fallback = ROOT / "assets/fonts/fallback"
+    extra = json.loads((fallback / "UPSTREAM.json").read_text())
+    for name, digest in extra["files"].items():
+        require(sha256(fallback / name) == digest, f"changed fallback font payload: {name}")
+        sources[f"/System/fonts/{name}"] = fallback / name
+    sources["/System/fonts/FALLBACK-UPSTREAM.json"] = fallback / "UPSTREAM.json"
+    sources["/System/fonts/FALLBACK-README.md"] = fallback / "README.md"
     return sources, {"version": record["version"], "record_sha256": sha256(folder / "UPSTREAM.json"),
                      "files": {name: sha256(source) for name, source in sorted(sources.items())},
                      "bytes": sum(p.stat().st_size for p in sources.values())}
@@ -642,7 +649,7 @@ def games_payloads(dos_image, out=None):
 
 def payload_records(sources):
     return [{"path": name, "sha256": sha256(source), "size": source.stat().st_size,
-             "attributes": 32 | (1 if name.startswith("/WINDOWS/FONTS/") and source.parent == ROOT / "assets/fonts/liberation" else 0)}
+             "attributes": 32 | (1 if name.startswith("/WINDOWS/FONTS/") and source.parent in (ROOT / "assets/fonts/liberation", ROOT / "assets/fonts/fallback") else 0)}
             for name, source in sorted(sources.items())]
 
 
@@ -655,7 +662,7 @@ def populate_payloads(volume, sources, directories):
                            env=dict(os.environ, TZ="UTC"), check=True)
         else:
             run("mcopy", "-i", volume, source, "::" + name)
-        if name.startswith("/WINDOWS/FONTS/") and source.parent == ROOT / "assets/fonts/liberation":
+        if name.startswith("/WINDOWS/FONTS/") and source.parent in (ROOT / "assets/fonts/liberation", ROOT / "assets/fonts/fallback"):
             run("mattrib", "-i", volume, "+r", "::" + name)
 
 
@@ -875,6 +882,8 @@ def win32_payloads(folder=None):
         require(Path(name).name == name, "fixture path")
         require(sha256(folder / "fixtures" / name) == digest, "fixture hash")
         sources["/System/Win32/Fixtures/" + name]=folder / "fixtures" / name
+        if name == "mplayer.exe":
+            sources["/System/Win32/mplayer.exe"]=folder / "fixtures" / name
         if name == "cdplayer.exe":
             sources["/WINDOWS/CDPLAYER.EXE"]=folder / "fixtures" / name
     # Same pinned source bytes as the native store, visible to file pickers,

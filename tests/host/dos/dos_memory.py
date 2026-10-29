@@ -213,8 +213,8 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
-def measure(cpu, image, name, kernel):
-    code, log = run(cpu, image, name, kernel, ["\\DOSMEM.COM", "DOSMEM"])
+def measure(cpu, image, name, kernel, **extra):
+    code, log = run(cpu, image, name, kernel, ["\\DOSMEM.COM", "DOSMEM"], **extra)
     check(code == 0 and "-> DOSMEM PASS" in log and "guest runner: PASS" in log, f"{name}: DOSMEM run (exit {code})")
     check("H61 SHELL after DOSMEM exec_pending=0 overflow=0 shell_idle=1" in log,
           f"{name}: the program's return completed its EXEC frame and the shell is idle")
@@ -284,6 +284,23 @@ def main():
     check(prompt >= PROMPT_FLOOR, f"unified: block at the prompt {prompt:#x} below the DOS=UMB floor {PROMPT_FLOOR:#x}")
     print(f"DOSMEM unified: block a program gets at the prompt ~{prompt:#x} paragraphs ({prompt * 16} bytes, "
           f"{prompt * 16 // 1024} KiB), Wolf3D margin {(prompt - minimum) * 16} bytes", flush=True)
+
+    # fx-pif: a program's PIF conventional total (Memory page) is the VM's
+    # INT 12h and 0040:0013 size, which the DOS kernel reads at boot
+    # (FreeDOS init_oem): at the lowest choice the session still boots, the
+    # probe runs and its block ends below the total. CIUKI_DOSVM_CONVENTIONAL_MIN.
+    conv_min, _, _, _, blocks_min, _ = measure(cpu, image, "unified-160", "unified", GUEST_CONVENTIONAL_KB="160")
+    largest_min = int(conv_min.get("largest", "0"), 16)
+    own_min = [size + 1 for seg, owner, size, label in blocks_min if label.startswith("DOSMEM") and owner == seg + 1]
+    prompt_min = largest_min + (own_min[0] if len(own_min) == 1 else 0)
+    # Every DOS block below the total ends there; the system block from
+    # 27FFh is the DOS=UMB link over the hole to the UMB arena at C900h.
+    check(conv_min.get("k12") == "00A0" and prompt_min >= 0x1000 and
+          all(seg + size + 1 <= 0x2800 for seg, owner, size, label in blocks_min if seg < 0x27FF) and
+          [(seg, label[:2]) for seg, owner, size, label in blocks_min if seg <= 0x27FF and seg + size + 1 > 0x2800] == [(0x27FF, "SC")],
+          f"unified-160: INT 12h 160 KB, the session boots, the arena ends at 2800h, at least 64 KiB at the prompt {conv_min}")
+    print(f"DOSMEM unified-160: PIF conventional total 160 KB, block at the prompt ~{prompt_min:#x} paragraphs "
+          f"({prompt_min * 16 // 1024} KiB)", flush=True)
 
     # The game itself, started from its directory as the Games menu does. The
     # runner has no x87: GUEST_NO_X87 makes Borland's startup pick its emulator.

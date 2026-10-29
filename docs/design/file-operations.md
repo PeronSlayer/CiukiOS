@@ -1,5 +1,51 @@
 # File operations and launching (G8)
 
+## Selection and folder-window modifiers (fx-shell-gaps1, part A)
+
+The current tree already implements desktop/Files marquee selection, Ctrl
+toggles, Shift ranges, Ctrl+A, selection-wide operations and Files drag
+scrolling. DT-4 and FM-19 inventory descriptions predate that implementation.
+This audit retains those paths and adds Space toggling, modifier-aware desktop
+Home/End, desktop marquee scrolling across overflowing columns and FM-38.
+The desktop wait policy schedules the 50 ms scroll deadline only while an
+active marquee can scroll at an edge; stationary bands elsewhere stay idle.
+
+Primary references checked before implementation:
+
+- The owner's Windows 98 Resource Kit, local `wrkappg_1.htm`, keyboard/mouse
+  tables: Ctrl+A, Ctrl+arrows and Shift+Close (folder plus parents). Its
+  Ctrl+double-click paragraph describes toggling the window-opening behavior;
+  the directive explicitly requires always opening a new window instead.
+- Microsoft's [List-View overview](https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview)
+  separates focus and selection state, and describes the view layouts.
+  [List-view interaction](https://learn.microsoft.com/en-us/windows/win32/uxguide/ctrl-list-views)
+  describes extended selection. Modern platform listings are not evidence of
+  Windows 98 availability.
+- Palle Gronbek, *Get going with Windows 98* (KnowWare, 1999),
+  [publisher's manual](https://knowware.dk/down/get-going-with-windows-98.pdf),
+  printed pp. 42–43: empty-space marquee, Shift range, Ctrl+A and Ctrl-click.
+- Microsoft's [DoDragDrop](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop),
+  [IDropTarget](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nn-oleidl-idroptarget)
+  and [image dragging](https://learn.microsoft.com/en-us/windows/win32/controls/drag-an-image)
+  were checked for the boundary with the existing drag code. Part A retains
+  the existing drag protocol and selection snapshots; part B owns drag changes.
+
+Folder identity is independent of the translated/truncated window caption.
+Files publishes its canonical folder in bounded, ordered v2 path chunks;
+only a desktop-launched Files client may publish or request a new folder window.
+An incomplete publication has no valid identity. Search and Recycle Bin windows
+clear that identity.
+Shift+caption-Close requests ordinary asynchronous closes for the current
+window and strict ancestor-folder windows, including Computer. Siblings,
+descendants, duplicate windows of the current folder and unrelated programs
+remain open. Every window keeps its own cancellation/cleanup contract.
+Ctrl+double-click sends the same bounded path chunks to the ordinary Files
+launcher, preserving the current window and reporting immediate/deferred launch
+errors through the existing Files dialog. This avoids the older single-message
+LAUNCH argument limit without truncating paths. Folder identity and pending
+open requests use separate storage; a partial open cannot change that identity.
+No kernel ABI or new panic path is needed.
+
 ## Files navigation and views (fx-files-nav)
 
 Research checked against the current Files controller before implementation:
@@ -235,3 +281,88 @@ there is no destination directory. Registered type descriptions are populated
 before sorting search results. The combined `files_search_test.c` exercises
 these boundaries, including duplicate basenames, without changing public ABI.
 G7 retains its shell action number and G8's Files action follows it.
+
+
+## Drag and drop audit (fx-shell-gaps1 part B, 2026-10-29)
+
+Primary references checked before implementation:
+
+- The local Windows 98 Resource Kit `wrkappg_1.htm`, “Shortcuts for Objects,
+  Folders, and Windows Explorer”, specifies Ctrl for copy and Ctrl+Shift for
+  a shortcut while dragging. The private extraction is read only and is not
+  redistributed.
+- Palle Gronbek, *Get going with Windows 98* (KnowWare, 1999),
+  [publisher's manual](https://knowware.dk/down/get-going-with-windows-98.pdf),
+  printed pp. 26, 40 and 51: right dragging offers Copy Here and Create
+  Shortcut(s) Here; moving within a drive is the ordinary left-drag default.
+- Microsoft [DoDragDrop](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)
+  and [IDropTarget::DragEnter](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-dragenter)
+  specify source-allowed effects, target negotiation, feedback and cancellation.
+- Microsoft [List-View Controls](https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview)
+  and [How to Drag an Image](https://learn.microsoft.com/en-us/windows/win32/controls/drag-an-image)
+  describe drag notifications, target feedback, scrolling and drag images.
+- Microsoft [Handling Shell Data Transfer Scenarios](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios)
+  describes conventional moves as copy followed by source deletion, including
+  the special Recycle Bin target. Modern API support tables are not evidence
+  of Windows 98 availability.
+
+The current implementation already has the fx-19 right-drag menu, ghosted
+Tango images, copy/link/forbidden cursors, target highlights, timed Files
+edge scrolling, tree expansion and Esc cancellation. DD-3/DD-4/DD-7 inventory
+entries were stale. Extend these paths rather than introduce another drag
+loop or change Win32 DoDragDrop. Right drags negotiate the unmodified effect
+through the actual target, including Files on another volume and the Recycle
+Bin; the desktop must not infer the destination volume from its own root.
+
+After one second over an accepted folder, Files navigates into a list/Places
+folder and expands a tree folder; hovering a desktop folder opens Files once
+per hover. A refused target never opens. Hover identity includes the widget
+and destination path, so refreshed row numbers cannot open another folder.
+
+A published move copy is retained if source deletion fails. Preserve the
+existing transfer semantics and clipboard/Undo safeguards. Record each kept
+original and show a separate named warning when the previous warning is
+acknowledged, so bounded dialogs do not silently omit later names. Allocation
+failure preserves both copies and the existing first-item/count warning.
+
+## FM-1: Files thumbnails
+
+Research for fx-thumbnails (2026-10-29): the Windows 98 Resource Kit,
+`wrkc06_2.htm` (Office 97 integration), describes enabling thumbnail view
+through a folder's Properties; `wrkc20_3.htm` (Favorites) documents the
+background View > Thumbnails command. Microsoft's
+[Explorer extension article](https://learn.microsoft.com/en-us/archive/msdn-magazine/2000/june/more-windows-2000-ui-goodies-extending-explorer-views-by-customizing-hypertext-template-files)
+confirms IExtractImage thumbnail extensions also work on Windows 98 and
+explains the later IExtractImage2 timestamp invalidation improvement.
+The [IThumbnailCache documentation](https://learn.microsoft.com/en-us/windows/win32/api/thumbcache/nn-thumbcache-ithumbnailcache)
+explicitly describes XP's per-folder Thumbs.db and Vista's global cache;
+it does not establish Windows 98's exact cache implementation. Neither
+Resource Kit passage establishes the 96 px default. The 96 x 96 cell size
+and memory-only cache are therefore the directive's product requirements,
+not measurements inferred from those later APIs. Web view stays out of scope.
+
+Files appends DU_THUMBS to the existing view enum. Each 96 x 96 cell has a
+centred, aspect-preserving preview within a 64 x 64 area and two label lines
+below it; a pending/failed picture uses its existing 32 px file icon. Program
+icons continue through the existing extracted-icon path. Grid selection,
+arrows, dragging, marquee and scrolling use the Large Icons machinery.
+
+Image reads and decoding run as low-priority work on the existing scan worker,
+after directory publication. The UI owns a 64-entry memory cache (including
+negative results), keyed by resolved entry path, file size and modification
+time. Only visible pictures are requested, one outstanding request per window;
+LRU eviction preserves entries in the current visible working set. Results
+carry their original key, so a stale completion cannot replace another file's
+preview. No Thumbs.db is read or written. Closing joins the worker before
+freeing either pending results or cached pixels.
+
+The already-vendored [stb_image 2.30 source](https://github.com/nothings/stb/blob/master/stb_image.h)
+supports PNG, JPEG, BMP and GIF (first frame). A private static instance avoids
+exporting stb symbols. Files accepts at most 4 MiB compressed input, 1,048,576
+decoded pixels, 4096 pixels per side and 4 MiB per decoder allocation (including
+PNG inflate growth). Short reads, errors, changed metadata and malformed or
+oversized images retain the placeholder. These are preview limits, not limits
+on opening the file in its associated application. The scan worker's existing
+1 MiB default stack accommodates stb's GIF state; the decoder runs at shallow
+depth. Host tests cover bounds and asynchronous publication; guest/hardware
+qualification belongs to the lead.

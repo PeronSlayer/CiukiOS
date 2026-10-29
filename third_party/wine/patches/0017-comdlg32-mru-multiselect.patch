@@ -1,0 +1,554 @@
+CiukiOS Wine 10.0: old-style multiple selection and registry file-dialog MRUs.
+
+This patch is free software; you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation; either version 2.1 of the License, or (at your option)
+any later version. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See Wine's COPYING.LIB for the full LGPL-2.1-or-later license.
+
+fx-comdlg2: keep Explorer's explicit initial-path precedence, but read its
+LastVisitedMRU on the CiukiOS Win98 profile too. Store OpenSaveMRU strings
+by extension and in '*'. Validate registry slot lists and close all keys.
+Old-style Open uses LBS_EXTENDEDSEL, quotes selected long names internally,
+and returns checked A/W directory-plus-space-separated filesystem aliases.
+
+--- a/dlls/comdlg32/filedlg31.c
++++ b/dlls/comdlg32/filedlg31.c
+@@ -449,6 +449,41 @@
+     HWND hWnd = lfs->hwnd;
+     LPWSTR pstr;
+ 
++    if (lfs->open && (lfs->ofnW->Flags & OFN_ALLOWMULTISELECT))
++    {
++        int count = SendDlgItemMessageW(hWnd, lst1, LB_GETCOUNT, 0, 0), i;
++        WCHAR name[BUFFILE], *text;
++        UINT used = 0, capacity = 1;
++
++        /* Quote each selected name, so spaces in long names remain unambiguous. */
++        for (i = 0; i < count; ++i)
++            if (SendDlgItemMessageW(hWnd, lst1, LB_GETSEL, i, 0) > 0)
++            {
++                LRESULT len = SendDlgItemMessageW(hWnd, lst1, LB_GETTEXTLEN, i, 0);
++                if (len < 0 || len >= ARRAY_SIZE(name)) return FALSE;
++                capacity += len + 3;
++            }
++        if (!(text = heap_alloc(capacity * sizeof(WCHAR)))) return FALSE;
++        text[0] = 0;
++        for (i = 0; i < count; ++i)
++            if (SendDlgItemMessageW(hWnd, lst1, LB_GETSEL, i, 0) > 0)
++            {
++                SendDlgItemMessageW(hWnd, lst1, LB_GETTEXT, i, (LPARAM)name);
++                if (used) text[used++] = ' ';
++                text[used++] = '"';
++                lstrcpyW(text + used, name);
++                used += lstrlenW(name);
++                text[used++] = '"';
++                text[used] = 0;
++            }
++        SetDlgItemTextW(hWnd, edt1, text);
++        heap_free(text);
++        if (lfs->hook)
++            FD31_CallWindowProc(lfs, lfs->lbselchstring, lst1,
++                               MAKELONG(0, used ? CD_LBSELCHANGE : CD_LBSELNOITEMS));
++        return TRUE;
++    }
++
+     lRet =  SendDlgItemMessageW(lfs->hwnd, lst1, LB_GETCURSEL, 0, 0);
+     if (lRet == LB_ERR)
+         return TRUE;
+@@ -541,6 +576,98 @@
+     return TRUE;
+ }
+ 
++/* Return 0 for a single name (the ordinary validation path), 1 for a
++ * completed multiple result, and -1 to keep the box open or report an error.
++ * There is only one directory in the old-style result; names use real 8.3
++ * aliases, never aliases guessed by the dialog. */
++static int FD31_MultipleResult(const FD31_DATA *lfs, WCHAR *single)
++{
++    OPENFILENAMEW *ofn = lfs->ofnW;
++    HWND edit = GetDlgItem(lfs->hwnd, edt1);
++    int len = GetWindowTextLengthW(edit), count = 0, ret = -1;
++    WCHAR *text, *cursor, *name, *end, *result;
++    WCHAR directory[MAX_PATH], shortdir[MAX_PATH], full[MAX_PATH], shortpath[MAX_PATH], alias[MAX_PATH];
++    DWORD n, used, offset, required;
++    BOOL quoted;
++
++    if (len <= 0 || len > 32767) return -1;
++    if (!(text = heap_alloc((len + 1) * sizeof(WCHAR)))) return -1;
++    if (!(result = heap_alloc((MAX_PATH + (len + 1) * 13) * sizeof(WCHAR))))
++    {
++        heap_free(text);
++        return -1;
++    }
++    GetWindowTextW(edit, text, len + 1);
++    n = GetCurrentDirectoryW(ARRAY_SIZE(directory), directory);
++    if (!n || n >= ARRAY_SIZE(directory)) goto done;
++    n = GetShortPathNameW(directory, shortdir, ARRAY_SIZE(shortdir));
++    if (!n || n >= ARRAY_SIZE(shortdir) || wcschr(shortdir, ' ')) goto done;
++    lstrcpyW(result, shortdir);
++    used = lstrlenW(result);
++    offset = used + 1;
++    cursor = text;
++    while (*cursor)
++    {
++        while (*cursor == ' ') ++cursor;
++        if (!*cursor) break;
++        quoted = *cursor == '"';
++        name = cursor + quoted;
++        end = name;
++        while (*end && (quoted ? *end != '"' : *end != ' ')) ++end;
++        if (quoted && !*end) goto done;
++        cursor = end + !!*end;
++        *end = 0;
++        if (quoted && *cursor && *cursor != ' ') goto done;
++        if (!*name) goto done;
++        ++count;
++        if (count == 1) lstrcpynW(single, name, BUFFILE);
++        /* A single name can still be a wildcard or directory. */
++        if (count == 1 && !*cursor) { ret = 0; goto done; }
++        n = GetFullPathNameW(name, ARRAY_SIZE(full), full, NULL);
++        if (!n || n >= ARRAY_SIZE(full)) goto done;
++        n = GetShortPathNameW(full, shortpath, ARRAY_SIZE(shortpath));
++        if (!n || n >= ARRAY_SIZE(shortpath)) goto done;
++        name = PathFindFileNameW(shortpath);
++        if (!*name || wcschr(name, ' ') || PathIsDirectoryW(full)) goto done;
++        lstrcpyW(alias, name);
++        /* Reject selections from different folders. */
++        PathRemoveFileSpecW(shortpath);
++        if (wcsicmp(shortdir, shortpath)) goto done;
++        result[used++] = ' ';
++        lstrcpyW(result + used, alias);
++        used += lstrlenW(alias);
++    }
++    if (count < 2) { ret = 0; goto done; }
++    required = lfs->ofnA ? WideCharToMultiByte(CP_ACP, 0, result, -1, NULL, 0, NULL, NULL) : used + 1;
++    if (!required || !ofn->lpstrFile) goto done;
++    if (required > ofn->nMaxFile || required > 0xffff)
++    {
++        if (lfs->ofnA)
++        {
++            if (lfs->ofnA->nMaxFile >= sizeof(WORD)) *(WORD *)lfs->ofnA->lpstrFile = min(required, 0xffff);
++        }
++        else if (ofn->nMaxFile) *(WORD *)ofn->lpstrFile = min(required, 0xffff);
++        COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL);
++        EndDialog(lfs->hwnd, FALSE);
++        goto done;
++    }
++    lstrcpyW(ofn->lpstrFile, result);
++    ofn->nFileOffset = offset;
++    ofn->nFileExtension = 0;
++    if (lfs->ofnA)
++    {
++        OPENFILENAMEA *ofnA = lfs->ofnA;
++        WideCharToMultiByte(CP_ACP, 0, result, -1, ofnA->lpstrFile, ofnA->nMaxFile, NULL, NULL);
++        ofnA->nFileOffset = WideCharToMultiByte(CP_ACP, 0, result, offset, NULL, 0, NULL, NULL);
++        ofnA->nFileExtension = 0;
++    }
++    ret = 1;
++done:
++    heap_free(result);
++    heap_free(text);
++    return ret;
++}
++
+ /***********************************************************************
+  *                              FD31_Validate               [internal]
+  *   called on: click Ok button, Enter in edit, DoubleClick in file list
+@@ -553,6 +680,7 @@
+     OPENFILENAMEW ofnsav;
+     LPOPENFILENAMEW ofnW = lfs->ofnW;
+     WCHAR filename[BUFFILE];
++    int multiple = 0;
+     int copied_size = min( ofnW->lStructSize, sizeof(ofnsav) );
+ 
+     memcpy( &ofnsav, ofnW, copied_size ); /* for later restoring */
+@@ -564,13 +692,18 @@
+         GetDlgItemTextW( hWnd, edt1, filename, ARRAY_SIZE(filename));
+ 
+     TRACE("got filename = %s\n", debugstr_w(filename));
++    if (!internalUse && !path && lfs->open && (ofnW->Flags & OFN_ALLOWMULTISELECT))
++    {
++        multiple = FD31_MultipleResult(lfs, filename);
++        if (multiple < 0) return FALSE;
++    }
+     /* if we did not click in file list to get there */
+-    if (control != lst1)
++    if (!multiple && control != lst1)
+     {
+         if (!FD31_TestPath( lfs, filename) )
+            return FALSE;
+     }
+-    FD31_UpdateResult(lfs, filename);
++    if (!multiple) FD31_UpdateResult(lfs, filename);
+ 
+     if (internalUse)
+     { /* called internally after a change in a combo */
+@@ -582,7 +715,7 @@
+         return TRUE;
+     }
+ 
+-    FD31_UpdateFileTitle(lfs);
++    if (!multiple) FD31_UpdateFileTitle(lfs);
+     if (lfs->hook)
+     {
+         lRet = FD31_CallWindowProc(lfs, lfs->fileokstring,
+@@ -889,7 +1022,7 @@
+     else /* get it from internal Wine resource */
+     {
+         HRSRC hResInfo;
+-        if (!(hResInfo = FindResourceA( COMDLG32_hInstance, lfs->open ? "OPEN_FILE" : "SAVE_FILE", (LPSTR)RT_DIALOG )))
++        if (!(hResInfo = FindResourceA( COMDLG32_hInstance, lfs->open ? (ofnW->Flags & OFN_ALLOWMULTISELECT ? "OPEN_FILE_MULTI" : "OPEN_FILE") : "SAVE_FILE", (LPSTR)RT_DIALOG )))
+         {
+             COMDLG32_SetCommDlgExtendedError( CDERR_FINDRESFAILURE );
+             return FALSE;
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -50,6 +50,7 @@
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <wchar.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+@@ -189,6 +190,7 @@
+ 
+ /* Functions for dealing with the most-recently-used registry keys */
+ static void FILEDLG95_MRU_load_filename(LPWSTR stored_path);
++static void FILEDLG95_MRU_load_names(FileOpenDlgInfos *info, LPWSTR stored_path, BOOL fill);
+ static WCHAR FILEDLG95_MRU_get_slot(LPCWSTR module_name, LPWSTR stored_path, PHKEY hkey_ret);
+ static void FILEDLG95_MRU_save_filename(LPCWSTR filename);
+ 
+@@ -1742,12 +1744,16 @@
+          SetWindowTextW( fodInfos->DlgInfos.hwndFileName, fodInfos->filename );
+       }
+ 
+-      /* 4. Win2000+: Recently used */
+-      if (!handledPath && win2000plus) {
++      /* 4. CiukiOS: remembered folder also on the Win98 profile. */
++      if (!handledPath && (win2000plus || win98plus)) {
++          heap_free(fodInfos->initdir);
+           fodInfos->initdir = heap_alloc(MAX_PATH * sizeof(WCHAR));
++          if (!fodInfos->initdir) return FALSE;
+           fodInfos->initdir[0] = '\0';
+ 
+           FILEDLG95_MRU_load_filename(fodInfos->initdir);
++          if (*fodInfos->initdir && !PathIsDirectoryW(fodInfos->initdir)) *fodInfos->initdir = 0;
++          FILEDLG95_MRU_load_names(fodInfos, fodInfos->initdir, FALSE);
+ 
+           if (fodInfos->initdir[0] && PathFileExistsW(fodInfos->initdir)){
+              handledPath = TRUE;
+@@ -1823,6 +1829,7 @@
+           TRACE("No initial dir specified, using current dir of %s\n", debugstr_w(fodInfos->initdir));
+       }
+   }
++  FILEDLG95_MRU_load_names(fodInfos, NULL, TRUE);
+   SetFocus( fodInfos->DlgInfos.hwndFileName );
+   TRACE("After manipulation, file = %s, dir = %s\n", debugstr_w(fodInfos->filename), debugstr_w(fodInfos->initdir));
+ 
+@@ -2214,11 +2221,144 @@
+   if ( !FILEDLG95_SendFileOK(hwnd, fodInfos) )
+     return FALSE;
+ 
++  {
++      WCHAR full[MAX_PATH];
++      const WCHAR *name = lpstrFileList;
++      for (nCount = 0; nCount < nFileCount; ++nCount, name += lstrlenW(name) + 1)
++      {
++          if (lstrlenW(lpstrPathSpec) + lstrlenW(name) + 2 > ARRAY_SIZE(full)) continue;
++          lstrcpyW(full, lpstrPathSpec);
++          PathAddBackslashW(full);
++          lstrcatW(full, name);
++          FILEDLG95_MRU_save_filename(full);
++      }
++  }
++
+   /* clean and exit */
+   FILEDLG95_Clean(hwnd);
+   return EndDialog(hwnd,TRUE);
+ }
+ 
++/* Registry contents are user data. Never index a slot array from an
++ * unchecked letter, or walk beyond a malformed string/binary record. */
++static void FILEDLG95_MRU_read_list(HKEY key, WCHAR *list, UINT limit)
++{
++    WCHAR raw[32];
++    DWORD bytes = sizeof(raw), type;
++    UINT i, used = 0;
++    BOOL seen[26] = {0};
++
++    list[0] = 0;
++    if (RegGetValueW(key, NULL, L"MRUList", RRF_RT_REG_SZ, &type, raw, &bytes) ||
++        type != REG_SZ || bytes < sizeof(WCHAR) || bytes % sizeof(WCHAR) ||
++        bytes > sizeof(raw) || !wmemchr(raw, 0, bytes / sizeof(WCHAR))) return;
++    for (i = 0; raw[i] && used < limit; ++i)
++        if (raw[i] >= 'a' && raw[i] < 'a' + limit && !seen[raw[i] - 'a'])
++        {
++            seen[raw[i] - 'a'] = TRUE;
++            list[used++] = raw[i];
++        }
++    list[used] = 0;
++}
++
++static void FILEDLG95_MRU_promote(HKEY key, WCHAR slot, const WCHAR *list, UINT limit)
++{
++    WCHAR order[32];
++    UINT used = 1;
++
++    order[0] = slot;
++    while (*list && used < limit)
++    {
++        if (*list != slot) order[used++] = *list;
++        ++list;
++    }
++    order[used] = 0;
++    RegSetValueExW(key, L"MRUList", 0, REG_SZ, (const BYTE *)order, (used + 1) * sizeof(WCHAR));
++}
++
++/* Windows' pre-Vista string MRU: full paths by extension and in the '*'
++ * list, twenty slots with deterministic oldest-entry eviction. */
++static HKEY FILEDLG95_MRU_open_names(const WCHAR *extension, BOOL create)
++{
++    WCHAR path[160];
++    HKEY key;
++    LONG ret;
++
++    if (!extension || !*extension) extension = L"*";
++    if (lstrlenW(extension) > 64 || wcspbrk(extension, L"\\/:;?")) return NULL;
++    lstrcpyW(path, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU\\");
++    lstrcatW(path, extension);
++    ret = create ? RegCreateKeyW(HKEY_CURRENT_USER, path, &key) :
++                   RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_QUERY_VALUE, &key);
++    return ret ? NULL : key;
++}
++
++static void FILEDLG95_MRU_save_name(const WCHAR *filename, const WCHAR *extension)
++{
++    WCHAR list[32], slot[2] = {0}, data[MAX_PATH];
++    BOOL taken[20] = {0};
++    HKEY key = FILEDLG95_MRU_open_names(extension, TRUE);
++    UINT i;
++    DWORD bytes, type;
++
++    if (!key) return;
++    FILEDLG95_MRU_read_list(key, list, 20);
++    for (i = 0; list[i]; ++i)
++    {
++        slot[0] = list[i];
++        taken[slot[0] - 'a'] = TRUE;
++        bytes = sizeof(data);
++        if (!RegGetValueW(key, NULL, slot, RRF_RT_REG_SZ, &type, data, &bytes) &&
++            bytes >= sizeof(WCHAR) && !(bytes % sizeof(WCHAR)) && bytes <= sizeof(data) &&
++            wmemchr(data, 0, bytes / sizeof(WCHAR)) && !wcsicmp(data, filename)) break;
++    }
++    if (!list[i])
++    {
++        for (i = 0; i < 20 && taken[i]; ++i) ;
++        slot[0] = i < 20 ? 'a' + i : list[lstrlenW(list) - 1];
++    }
++    if (!RegSetValueExW(key, slot, 0, REG_SZ, (const BYTE *)filename,
++                        (lstrlenW(filename) + 1) * sizeof(WCHAR)))
++        FILEDLG95_MRU_promote(key, slot[0], list, 20);
++    RegCloseKey(key);
++}
++
++static void FILEDLG95_MRU_load_names(FileOpenDlgInfos *info, LPWSTR stored_path, BOOL fill)
++{
++    const WCHAR *ext = info->filename ? PathFindExtensionW(info->filename) : L"";
++    WCHAR list[32], slot[2] = {0}, data[MAX_PATH];
++    DWORD bytes, type;
++    HKEY key;
++    UINT i;
++
++    ext = *ext ? ext + 1 : info->defext;
++    key = FILEDLG95_MRU_open_names(ext, FALSE);
++    if (!key) return;
++    FILEDLG95_MRU_read_list(key, list, 20);
++    for (i = 0; list[i]; ++i)
++    {
++        slot[0] = list[i];
++        bytes = sizeof(data);
++        if (RegGetValueW(key, NULL, slot, RRF_RT_REG_SZ, &type, data, &bytes) ||
++            bytes < sizeof(WCHAR) || bytes % sizeof(WCHAR) || bytes > sizeof(data) ||
++            !wmemchr(data, 0, bytes / sizeof(WCHAR))) continue;
++        if (fill && !filename_is_edit(info))
++        {
++            COMBOBOXEXITEMW item = {0};
++            item.mask = CBEIF_TEXT;
++            item.iItem = -1;
++            item.pszText = data;
++            SendMessageW(info->DlgInfos.hwndFileName, CBEM_INSERTITEMW, 0, (LPARAM)&item);
++        }
++        if (stored_path && !*stored_path)
++        {
++            PathRemoveFileSpecW(data);
++            if (PathIsDirectoryW(data)) lstrcpyW(stored_path, data);
++        }
++    }
++    RegCloseKey(key);
++}
++
+ /* Returns the 'slot name' of the given module_name in the registry's
+  * most-recently-used list.  This will be an ASCII value in the
+  * range ['a','z'). Returns zero on error.
+@@ -2236,7 +2376,7 @@
+ {
+     WCHAR mru_list[32], *cur_mru_slot;
+     BOOL taken[25] = {0};
+-    DWORD mru_list_size = sizeof(mru_list), key_type = -1, i;
++    DWORD key_type = -1, i;
+     HKEY hkey_tmp, *hkey;
+     LONG ret;
+ 
+@@ -2255,19 +2395,10 @@
+         return 0;
+     }
+ 
+-    ret = RegGetValueW(*hkey, NULL, L"MRUList", RRF_RT_REG_SZ, &key_type,
+-            (LPBYTE)mru_list, &mru_list_size);
+-    if(ret || key_type != REG_SZ){
+-        if(ret == ERROR_FILE_NOT_FOUND)
+-            return 'a';
+-
+-        WARN("Error getting MRUList data: type: %ld, ret: %ld\n", key_type, ret);
+-        RegCloseKey(*hkey);
+-        return 0;
+-    }
++    FILEDLG95_MRU_read_list(*hkey, mru_list, 25);
+ 
+     for(cur_mru_slot = mru_list; *cur_mru_slot; ++cur_mru_slot){
+-        WCHAR value_data[MAX_PATH], value_name[2] = {0};
++        WCHAR value_data[2 * MAX_PATH], value_name[2] = {0}, *folder, *end;
+         DWORD value_data_size = sizeof(value_data);
+ 
+         *value_name = *cur_mru_slot;
+@@ -2279,11 +2410,16 @@
+             continue;
+         }
+ 
++        if (value_data_size % sizeof(WCHAR) || value_data_size > sizeof(value_data)) continue;
++        end = value_data + value_data_size / sizeof(WCHAR);
++        folder = wmemchr(value_data, 0, end - value_data);
++        if (!folder || ++folder >= end || !wmemchr(folder, 0, end - folder) ||
++            lstrlenW(folder) >= MAX_PATH) continue;
+         if(!wcsicmp(module_name, value_data)){
+             if(!hkey_ret)
+                 RegCloseKey(*hkey);
+             if(stored_path)
+-                lstrcpyW(stored_path, value_data + lstrlenW(value_data) + 1);
++                lstrcpyW(stored_path, folder);
+             return *value_name;
+         }
+     }
+@@ -2311,6 +2447,10 @@
+     LONG ret;
+     HKEY hkey;
+ 
++    FILEDLG95_MRU_save_name(filename, L"*");
++    if (*PathFindExtensionW(filename))
++        FILEDLG95_MRU_save_name(filename, PathFindExtensionW(filename) + 1);
++
+     /* get the current executable's name */
+     if (!GetModuleFileNameW(GetModuleHandleW(NULL), module_path, ARRAY_SIZE(module_path)))
+     {
+@@ -2334,13 +2474,18 @@
+ 
+         /* use only the path segment of `filename' */
+         path_ends = wcsrchr(filename, '\\');
++        if (!path_ends) { RegCloseKey(hkey); return; }
+         path_len = path_ends - filename;
++        if (path_len == 2 && filename[1] == ':') ++path_len; /* keep drive root */
+ 
+         final_len = path_len + lstrlenW(module_name) + 2;
+ 
+         final = heap_alloc(final_len * sizeof(WCHAR));
+         if(!final)
++        {
++            RegCloseKey(hkey);
+             return;
++        }
+         lstrcpyW(final, module_name);
+         memcpy(final + lstrlenW(final) + 1, filename, path_len * sizeof(WCHAR));
+         final[final_len-1] = '\0';
+@@ -2357,41 +2502,12 @@
+         heap_free(final);
+     }
+ 
+-    { /* update MRUList value */
+-        WCHAR old_mru_list[32], new_mru_list[32];
+-        WCHAR *old_mru_slot, *new_mru_slot = new_mru_list;
+-        DWORD mru_list_size = sizeof(old_mru_list), key_type;
+-
+-        ret = RegGetValueW(hkey, NULL, L"MRUList", RRF_RT_ANY, &key_type,
+-                (LPBYTE)old_mru_list, &mru_list_size);
+-        if(ret || key_type != REG_SZ){
+-            if(ret == ERROR_FILE_NOT_FOUND){
+-                new_mru_list[0] = slot;
+-                new_mru_list[1] = '\0';
+-            }else{
+-                WARN("Error getting MRUList data: type: %ld, ret: %ld\n", key_type, ret);
+-                RegCloseKey(hkey);
+-                return;
+-            }
+-        }else{
+-            /* copy old list data over so that the new slot is at the start
+-             * of the list */
+-            *new_mru_slot++ = slot;
+-            for(old_mru_slot = old_mru_list; *old_mru_slot; ++old_mru_slot){
+-                if(*old_mru_slot != slot)
+-                    *new_mru_slot++ = *old_mru_slot;
+-            }
+-            *new_mru_slot = '\0';
+-        }
+-
+-        ret = RegSetValueExW(hkey, L"MRUList", 0, REG_SZ, (LPBYTE)new_mru_list,
+-                (lstrlenW(new_mru_list) + 1) * sizeof(WCHAR));
+-        if(ret){
+-            WARN("Error saving MRUList data: %ld\n", ret);
+-            RegCloseKey(hkey);
+-            return;
+-        }
+-    }
++    {
++        WCHAR list[32];
++        FILEDLG95_MRU_read_list(hkey, list, 25);
++        FILEDLG95_MRU_promote(hkey, slot, list, 25);
++    }
++    RegCloseKey(hkey);
+ }
+ 
+ /* load the most-recently-used path for this module */
+--- a/dlls/comdlg32/comdlg32.rc
++++ b/dlls/comdlg32/comdlg32.rc
+@@ -160,6 +160,29 @@
+  LTEXT "File &Name:", stc3, 6, 6, 76, 9
+  EDITTEXT edt1, 6, 16, 90, 12, ES_AUTOHSCROLL | ES_OEMCONVERT | WS_BORDER | WS_TABSTOP
+  LISTBOX lst1, 6, 32, 90, 68, LBS_STANDARD | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_DISABLENOSCROLL | WS_TABSTOP
++ LTEXT "&Directories:", -1, 110, 6, 92, 9
++ LTEXT "", stc1, 110, 18, 92, 9, SS_NOPREFIX | WS_GROUP
++ LISTBOX lst2, 110, 32, 92, 68, LBS_STANDARD | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_DISABLENOSCROLL | WS_TABSTOP
++ LTEXT "List Files of &Type:", stc2, 6, 104, 90, 9
++ COMBOBOX cmb1, 6, 114, 90, 60, CBS_DROPDOWNLIST | CBS_AUTOHSCROLL | WS_BORDER | WS_VSCROLL | WS_TABSTOP
++ LTEXT "Dri&ves:", stc4, 110, 104, 92, 9
++ COMBOBOX cmb2, 110, 114, 92, 68, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_AUTOHSCROLL | CBS_SORT | CBS_HASSTRINGS | WS_BORDER | WS_VSCROLL | WS_TABSTOP
++ DEFPUSHBUTTON "Open", IDOK, 208, 6, 60, 14, BS_DEFPUSHBUTTON | WS_GROUP | WS_TABSTOP
++ PUSHBUTTON "Cancel", IDCANCEL, 208, 24, 60, 14, WS_GROUP | WS_TABSTOP
++ PUSHBUTTON "&Help", pshHelp, 208, 46, 60, 14, WS_GROUP | WS_TABSTOP
++ CHECKBOX "&Read Only", chx1, 208, 68, 65, 12, BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP
++}
++
++
++/* The ordinary template keeps single-selection semantics. */
++OPEN_FILE_MULTI DIALOG 36, 24, 275, 134
++STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
++CAPTION "Open"
++FONT 8, "MS Shell Dlg"
++{
++ LTEXT "File &Name:", stc3, 6, 6, 76, 9
++ EDITTEXT edt1, 6, 16, 90, 12, ES_AUTOHSCROLL | ES_OEMCONVERT | WS_BORDER | WS_TABSTOP
++ LISTBOX lst1, 6, 32, 90, 68, LBS_EXTENDEDSEL | LBS_STANDARD | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_DISABLENOSCROLL | WS_TABSTOP
+  LTEXT "&Directories:", -1, 110, 6, 92, 9
+  LTEXT "", stc1, 110, 18, 92, 9, SS_NOPREFIX | WS_GROUP
+  LISTBOX lst2, 110, 32, 92, 68, LBS_STANDARD | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_DISABLENOSCROLL | WS_TABSTOP

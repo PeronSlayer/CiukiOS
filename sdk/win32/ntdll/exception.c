@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. Original x86 SEH implementation. */
-#include <w32/ntdll.h>
+#include <w32/ldr.h>
 #include <w32/shims.h>
 #define END_CHAIN ((struct w32_seh *)~(uintptr_t)0)
 struct nested_frame {
@@ -132,6 +132,20 @@ w32_top_filter W32API SetUnhandledExceptionFilter(w32_top_filter filter) {
 LONG W32API UnhandledExceptionFilter(struct w32_exception_pointers *p) {
     w32_top_filter filter = __atomic_load_n(&top_filter, __ATOMIC_ACQUIRE);
     struct w32_teb *t = NtCurrentTeb();
+    /* Before the application's filter, as kernel32 on Windows: a write to
+     * read-only resource data of a loaded image is continued (ldr pe.c). */
+    const struct w32_exception *r = p ? p->ExceptionRecord : 0;
+    if (r && p->ContextRecord && r->ExceptionCode == 0xc0000005u && r->NumberParameters >= 2 &&
+        r->ExceptionInformation[0] == 1) {
+        struct ciuki_w32_query q = {.address = r->ExceptionInformation[1]};
+        q.header = (struct ciuki_w32_header){1, sizeof(q), W32_VM_QUERY, 0};
+        /* Section flags describe the original image, not VirtualProtect's
+         * current mapping. In particular, never bypass NOACCESS or GUARD. */
+        if (!w32_ciuki_call(&q, sizeof(q)) && q.info.state == W32_MEM_COMMIT &&
+            q.info.type == W32_MEM_IMAGE && q.info.protect == W32_PAGE_READONLY &&
+            w32_ldr_resource_write(r->ExceptionInformation[1]))
+            return -1; /* EXCEPTION_CONTINUE_EXECUTION */
+    }
     if (!p || !p->ExceptionRecord || !p->ContextRecord || !filter || t->CoreFilterDepth)
         return 0;
     t->CoreFilterDepth++;

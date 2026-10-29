@@ -2443,6 +2443,19 @@ static void row_g26b_network_ui(unsigned mode)
 static unsigned access_tones[ACC_TONES];
 static void access_tone_seen(struct desktop *dd, unsigned tone) { (void)dd; assert(tone<ACC_TONES); access_tones[tone]++; }
 static void access_settings(void) { desk_access_settings_changed(&d); }
+static void high_contrast_notice(int peer,int on)
+{
+    struct desk_client *c=&d.clients[peer]; unsigned count=0;
+    for(unsigned k=0;k<c->tx_count;k++) {
+        struct desk_packet state;
+        assert(desk_parse(&c->tx[(c->tx_head+k)%DESK_TX_MAX],0,NULL,&state));
+        if(state.opcode==DESK_V3_CONTRAST) {
+            assert(!!(state.flags&ACC_ON)==on && state.flags==d.sh.cfg.access.contrast);
+            count++;
+        }
+    }
+    assert(count==1 && d.sh.want_save);
+}
 static void row_access(unsigned m)
 {
     /* G25: the screen-changing events of the accessibility features: the tray status indicator (StickyKeys latch and
@@ -2491,11 +2504,16 @@ static void row_access(unsigned m)
     }
     d.sh.cfg.access.sentry&=~ACC_ON; d.sh.cfg.access.show_sounds=0; access_settings();
     /* High contrast by its hot key, and back. */
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast hot key");
-    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named("High Contrast Black"));
+    int fd=127; while(fd>=0 && !fake_fd_free(fd)) fd--; assert(fd>=0);
+    fake_channel(fd); int observer=desk_add_client(&d,fd); assert(observer>=0);
+    struct ciuki_message hello; desk_v3_message(&hello,DESK_HELLO,0,0,0,0); hello.sender_pid=4242;
+    assert(!desk_v3_receive(&d,observer,&hello));
+    d.clients[observer].tx_head=d.clients[observer].tx_count=0;
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,1); step("High Contrast hot key");
+    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && !strcmp(desk_theme->name,"High Contrast Black"));
     tap(DU_KEY_ENTER); step("High Contrast kept");
     d.sh.cfg.access.contrast|=ACC_ON; strcpy(d.sh.cfg.access.scheme,"High Contrast White"); access_settings(); step("another scheme");
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast off");
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,0); desk_drop_client(&d,observer); step("High Contrast off");
     assert(!access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named(d.sh.cfg.theme));
     /* Pointer schemes. */
     for (unsigned scheme=1;scheme<ACC_POINTERS;scheme++) { d.sh.cfg.access.pointer=scheme; access_settings(); pointer_to(300,200+(int)scheme*20); step("pointer scheme"); }

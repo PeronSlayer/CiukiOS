@@ -31,16 +31,66 @@ int dos_clip_marking(void) { return system_marking; }
 int dos_clip_pasting(void) { return system_pasting; }
 int dos_clip_action(unsigned action)
 { assert(action==0 || action==2); system_marking=0; return 0; }
+/* fx-pif: the profile is the source of the menu's QuickEdit and Exclusive mode. */
+static int clip_quick_edit,clip_exclusive;
+void dos_clip_modes(int quick_edit,int exclusive) { clip_quick_edit=quick_edit; clip_exclusive=exclusive; }
+int dos_clip_exclusive(void) { return clip_exclusive; }
+int dos_clip_quick_edit(void) { return clip_quick_edit; }
+/* fx-pif: DOS_POLICY messages to the desktop, read back with the desktop's parser. */
+static struct desk_packet policy; static unsigned policies;
+int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
+{
+    (void)flags; assert(fd==3);
+    struct desk_packet p; assert(desk_parse(m,1,NULL,&p));
+    if (p.opcode==DESK_DOS_POLICY) { policy=p; policies++; }
+    return 0;
+}
 static uint64_t tick;
-static unsigned input_events, queue_full, focus_refused, calls, marking, sensitivity, background, fs;
+static unsigned input_events, queue_full, focus_refused, calls, marking, sensitivity, background, fs, guest_keys;
 static struct dosbox_key observed[10000];
 static int graphics, fs_refuse;
+/* fx-pif: the visible text cells the TEXT operation returns (80 x 25, 16
+ * scan lines per cell, as the VGA model reports mode 3). */
+static uint8_t text_cells[80*25];
+static unsigned text_calls;
+/* fx-pif: a synthetic TrueType face (libfont's interface): upm 2048, the
+ * Liberation Mono advance 1229 and line 1705/-615; glyph = code point. 'A'
+ * is a filled box, U+2580 (upper half block) the upper half of the cell. */
+static struct ciuki_font_face *fake_face=(struct ciuki_font_face *)&tick;
+static int font_present=1;
+static unsigned font_rasters;
+int ciuki_font_open(const char *path,struct ciuki_font_face **out)
+{ assert(!strcmp(path,DB_TEXTFONT_PATH)); if (!font_present) { errno=ENOENT; return -1; } *out=fake_face; return 0; }
+int ciuki_font_get_metrics(struct ciuki_font_face *f,struct ciuki_font_metrics *m)
+{ assert(f==fake_face); memset(m,0,sizeof(*m)); m->units_per_em=2048; m->ascent=1705; m->descent=-615; return 0; }
+int ciuki_font_lookup(struct ciuki_font_face *f,uint32_t c,unsigned *g)
+{ assert(f==fake_face); *g=c=='A' || c=='0' || c==0x2580 ? c : 0; return 0; }
+int ciuki_font_hmetrics(struct ciuki_font_face *f,unsigned g,int *a,int *b)
+{ assert(f==fake_face && g=='0'); *a=1229; *b=0; return 0; }
+static uint8_t glyph_coverage[64*64];
+int ciuki_font_raster(struct ciuki_font_face *f,unsigned g,unsigned em,struct ciuki_font_bitmap *b)
+{
+    assert(f==fake_face && em>=64); font_rasters++;
+    unsigned px=em/64; memset(glyph_coverage,255,sizeof(glyph_coverage));
+    /* libfont: top is the first row's offset from the baseline (negative above it). */
+    if (g=='A') *b=(struct ciuki_font_bitmap){px/2,px*3/4,64,1,-(int)(px*3/4),0,glyph_coverage};
+    else *b=(struct ciuki_font_bitmap){px,px/2,64,0,-(int)(px*1705/2048),0,glyph_coverage};   /* top of the line box */
+    return 0;
+}
+void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 static int model_clock(clockid_t id,struct timespec *t)
 { assert(id==CLOCK_MONOTONIC); t->tv_sec=(time_t)(tick/1000); t->tv_nsec=(long)(tick%1000)*1000000; return 0; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {
     assert(c->version==1 && c->size==136 && c->id==7 && c->generation==3); calls++;
-    if (op==CIUKI_DOSVM_POLICY) { marking=c->policy.marking; sensitivity=c->policy.idle_sensitivity; return 0; }
+    if (op==CIUKI_DOSVM_POLICY) { marking=c->policy.marking; sensitivity=c->policy.idle_sensitivity; guest_keys=c->policy.guest_keys; return 0; }
+    if (op==CIUKI_DOSVM_TEXT) {
+        if (graphics) { errno=EOPNOTSUPP; return -1; }
+        /* The i686 record holds a 32-bit pointer: on this host it names tt.cells. */
+        assert(c->text.buffer==(uint32_t)(uintptr_t)tt.cells && c->text.capacity>=sizeof(text_cells)); text_calls++;
+        memcpy(tt.cells,text_cells,sizeof(text_cells));
+        c->text.columns=80; c->text.rows=25; c->text.cell_height=16; return 0;
+    }
     if (op==CIUKI_DOSVM_BACKGROUND) { background=c->focused; return 0; }
     if (op==CIUKI_DOSVM_FULLSCREEN) { fs=fs_refuse ? 0 : c->focused; return 0; }
     /* fx-dosfull: the DOS Box checks the outcome of its request. */
@@ -124,7 +174,7 @@ static void usage_tests(void)
         {"",DOSBOX_SCREEN_WINDOW,DOSBOX_SCREEN_WINDOW,1}};
     for (unsigned i=0;i<sizeof(old)/sizeof(*old);i++) {
         dosbox_profile_default(&p,old[i].command); p.magic=DOSBOX_PROFILE_MAGIC_V1; p.screen=old[i].before; p.zoom=1;
-        assert(!dosbox_profile_path(p.key,path,sizeof(path))); write_bytes(path,&p,sizeof(p));
+        assert(!dosbox_profile_path(p.key,path,sizeof(path))); write_bytes(path,&p,DOSBOX_PROFILE_V2_BYTES);   /* a DFP1 record */
         dosbox_profile_default(&read,old[i].command);
         if (old[i].valid) assert(dosbox_profile_load(&read)==1 && read.magic==DOSBOX_PROFILE_MAGIC && read.screen==old[i].after && read.zoom==1);
         else assert(dosbox_profile_load(&read)<0 && read.screen==DOSBOX_SCREEN_GRAPHICS);
@@ -191,13 +241,28 @@ static void ui_tests(void)
     assert(event(CIUKI_INPUT_TEXT,'X',0,0)==DB_NONE); assert(strstr(window.draft.command,"EXEX"));
     event(CIUKI_INPUT_KEY,CIUKI_KEY_ESCAPE,1,0); assert(!window.properties && !strcmp(window.profile.command,"CUSTOM.EXE"));
     db_properties(&window);
-    for (unsigned i=0;i<DB_FIELD_COUNT;i++) if (!db_text_field(i)) {
+    for (unsigned i=0;i<DB_FIELD_COUNT;i++) if (!db_text_field(i) && db_focusable(i)) {
         db_page(&window,(int)db_fields[i].page); window.field=(int)i;
-        uint32_t before=*db_value(&window.draft,i);
-        event(CIUKI_INPUT_KEY,CIUKI_KEY_RIGHT,1,0); assert(*db_value(&window.draft,i)==(before+1)%(db_fields[i].maximum+1));
+        uint32_t before=*db_value(&window.draft,i); unsigned choice=db_choice(&window.draft,i);
+        event(CIUKI_INPUT_KEY,CIUKI_KEY_RIGHT,1,0);
+        uint32_t after=*db_value(&window.draft,i);
+        switch (db_kind(i)) {
+        case DB_KIND_COMBO: assert(db_choice(&window.draft,i)==(choice+1)%(db_fields[i].maximum+1)); break;
+        case DB_KIND_BIT: assert(after==(before^db_fields[i].maximum)); break;
+        case DB_KIND_HOTKEY: assert(after==(0x27u|((DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT|DOSBOX_HOTKEY_EXT)<<8))); break;
+        case DB_KIND_BUTTON: assert(after==before); break;
+        default: assert(after==(before+1)%(db_fields[i].maximum+1)); break;
+        }
     }
     assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties);
+    dos_channel=3; policies=0;
     assert(!window_action(DB_APPLY,7,3,0) && sensitivity==51 && background==1);
+    /* fx-pif: every Windows shortcut key cleared reaches the program; the
+     * desktop gets the policy (Ctrl+Alt+Right, exclusive mouse; Run stays this
+     * launch's, the stored Minimised applies at the next launch). */
+    assert(guest_keys==CIUKI_DOSVM_KEYS && policies==1 && policy.values[0]==0 && policy.values[2]==policy_run &&
+           policy.values[1]==(0x27u|0xE00u) && policy.flags==DESK_DOS_EXCLUSIVE && clip_exclusive && clip_quick_edit);
+    dos_channel=-1;
     static uint32_t guest[640*480],pixels[640*480];
     for (unsigned i=0;i<640*480;i++) guest[i]=i;
     struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
@@ -470,14 +535,15 @@ static void key(int code) { event(CIUKI_INPUT_KEY,code,1,0); }
 static void advanced_tests(void)
 {
     memset(&window,0,sizeof(window));
-    dosbox_profile_default(&window.profile,"\\GAMES\\X.EXE"); dosbox_dosmode_default(&window.dosmode,window.profile.key);
+    dosbox_profile_default(&window.profile,"\\GAMES\\X.EXE");
     db_properties(&window);
     /* Tab from the Program page's last field reaches Advanced...; Enter opens it. */
-    for (unsigned i=0;i<4;i++) key(CIUKI_KEY_TAB);
+    unsigned last=0;
+    for (unsigned i=0;i<DB_FIELD_COUNT;i++) if (!db_fields[i].page && db_focusable(i)) { key(CIUKI_KEY_TAB); last=i; }
     assert(window.advanced_focus && !window.advanced);
     text("Z"); assert(!strchr(window.draft.batch,'Z') && !strchr(window.draft.command,'Z'));
     key(CIUKI_KEY_TAB); assert(!window.advanced_focus && window.field==0);
-    window.field=3; key(CIUKI_KEY_TAB); assert(window.advanced_focus);
+    window.field=(int)last; key(CIUKI_KEY_TAB); assert(window.advanced_focus);
     key(CIUKI_KEY_ENTER); assert(window.advanced && window.properties && window.advanced_field==DB_ADV_MODE);
     /* Unchecked MS-DOS mode greys everything else: Tab goes to OK. */
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);
@@ -504,33 +570,435 @@ static void advanced_tests(void)
     db_paint(&window,&canvas,guest); assert(!window.dirty);
     /* Esc cancels the dialog only; the stored settings are untouched. */
     struct dosbox_dosmode draft=window.dosmode_draft;
-    key(CIUKI_KEY_ESCAPE); assert(!window.advanced && window.properties && !window.dosmode.enabled && !window.dosmode_dirty);
+    key(CIUKI_KEY_ESCAPE); assert(!window.advanced && window.properties && !window.draft.dosmode.enabled && !window.profile.dosmode.enabled);
     db_advanced_open(&window); assert(!window.dosmode_draft.enabled);
     window.dosmode_draft=draft; window.advanced_field=DB_ADV_OK; key(CIUKI_KEY_ENTER);
-    assert(!window.advanced && window.dosmode_dirty && window.dosmode.enabled && window.dosmode.custom);
+    assert(!window.advanced && window.draft.dosmode.enabled && window.draft.dosmode.custom && !window.profile.dosmode.enabled);
     assert(!strcmp(window.notice,"Not supported in CiukiOS MS-DOS mode: CONFIG.SYS 2; AUTOEXEC.BAT 2."));
     /* The sheet's OK stores the program profile and its MS-DOS mode. */
-    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties && !window.dosmode_dirty);
-    struct dosbox_dosmode stored; dosbox_dosmode_default(&stored,"\\GAMES\\X.EXE");
-    assert(dosbox_dosmode_load(&stored)==1 && stored.enabled && !stored.warn && stored.custom && !strcmp(stored.autoexec,"PATH C:\\GAMES\nGOTO START"));
+    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties && window.profile.dosmode.enabled);
+    struct dosbox_profile saved; dosbox_profile_default(&saved,"\\GAMES\\X.EXE");
+    assert(dosbox_profile_load(&saved)==1);
+    struct dosbox_dosmode stored=saved.dosmode;
+    assert(stored.enabled && !stored.warn && stored.custom && !strcmp(stored.autoexec,"PATH C:\\GAMES\nGOTO START"));
+    /* Both pages form one transaction. Advanced OK then sheet Cancel must
+     * discard both edits, including when Files opens the standalone sheet. */
+    window.standalone=1; db_properties(&window); window.draft.xms=2048;
+    db_advanced_open(&window); window.dosmode_draft.enabled=0; db_advanced_ok(&window);
+    assert(!window.draft.dosmode.enabled && window.profile.dosmode.enabled);
+    key(CIUKI_KEY_ESCAPE); assert(!window.properties);
+    db_properties(&window);
+    assert(window.draft.xms==saved.xms && window.draft.dosmode.enabled && window.standalone);
+    /* A failed atomic replace keeps the active profile and disk unchanged. */
+    window.draft.xms=2048; db_advanced_open(&window);
+    window.dosmode_draft.enabled=0; db_advanced_ok(&window);
+    char profile_path[192], temp[224];
+    assert(!dosbox_profile_path(saved.key,profile_path,sizeof(profile_path)));
+    snprintf(temp,sizeof(temp),"%s.tmp.%lu",profile_path,(unsigned long)getpid());
+    write_record(temp,"busy",4);
+    assert(db_apply(&window,1)==DB_NONE && window.properties && !memcmp(&window.profile,&saved,sizeof(saved)));
+    struct dosbox_profile unchanged; dosbox_profile_default(&unchanged,saved.command);
+    assert(dosbox_profile_load(&unchanged)==1 && !memcmp(&unchanged,&saved,sizeof(saved)));
+    assert(!unlink(temp)); key(CIUKI_KEY_ESCAPE); window.standalone=0;
     /* Mouse: Advanced... button, MS-DOS mode box, Cancel. */
     db_properties(&window); struct du_rect b=db_advanced_button();
     event(CIUKI_INPUT_MOTION,0,b.x+3,b.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(window.advanced);
     struct du_rect r=db_adv_rect(DB_ADV_MODE);
     event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(!window.dosmode_draft.enabled);
     r=db_adv_rect(DB_ADV_CANCEL);
-    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(!window.advanced && window.dosmode.enabled);
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(!window.advanced && window.profile.dosmode.enabled);
     window.properties=0;
     /* The DOS prompt has no MS-DOS mode of its own (Restart in MS-DOS mode). */
-    dosbox_profile_default(&window.profile,""); dosbox_dosmode_default(&window.dosmode,window.profile.key);
+    dosbox_profile_default(&window.profile,"");
     db_properties(&window); db_advanced_open(&window);
     assert(!db_adv_enabled(&window,DB_ADV_MODE) && window.advanced_field==DB_ADV_CANCEL);
     window.advanced_field=DB_ADV_MODE; key(CIUKI_KEY_SPACE); assert(!window.dosmode_draft.enabled);
     db_paint(&window,&canvas,guest);
     key(CIUKI_KEY_ESCAPE); window.properties=0;
-    char path[192]; assert(!dosbox_dosmode_path(stored.key,path,sizeof(path)) && !unlink(path));
+    char path[192]; assert(!dosbox_dosmode_path(stored.key,path,sizeof(path)) && access(path,F_OK) && errno==ENOENT);
     assert(!dosbox_profile_path("\\GAMES\\X.EXE",path,sizeof(path)) && !unlink(path));
     puts("PASS fx-dosmode Advanced Program Settings: Tab/Enter/mouse, greyed choices, bounded typing, Esc/Cancel keep the stored settings, OK names unsupported lines, sheet OK stores, DOS prompt excluded");
+}
+/* fx-dosmode-merge: all older profile versions and their DFM1 companion
+ * migrate to one record. A saved DFP4 owns the entire sheet thereafter. */
+static void merged_profile_tests(void)
+{
+    struct dosbox_profile p, read;
+    struct dosbox_dosmode mode;
+    char path[192], companion[192];
+    static const struct { uint32_t magic; size_t bytes; } old[]={
+        {DOSBOX_PROFILE_MAGIC_V1,DOSBOX_PROFILE_V2_BYTES},
+        {DOSBOX_PROFILE_MAGIC_V2,DOSBOX_PROFILE_V2_BYTES},
+        {DOSBOX_PROFILE_MAGIC_V3,DOSBOX_PROFILE_V3_BYTES}};
+    dosbox_profile_default(&p,"\\MERGE\\GAME.EXE -x");
+    assert(DOSBOX_PROFILE_MAGIC==0x34504644u && DOSBOX_PROFILE_V3_BYTES==468 && sizeof(p)==2632);
+    assert(!dosbox_profile_path(p.key,path,sizeof(path)) && !dosbox_dosmode_path(p.key,companion,sizeof(companion)));
+    dosbox_dosmode_default(&mode,p.key); mode.enabled=1; mode.custom=1; mode.warn=0;
+    strcpy(mode.config,"FILES=30"); strcpy(mode.autoexec,"PATH C:\\GAME");
+    assert(!dosbox_dosmode_save(&mode));
+    /* The old mode-only record also works without a program profile. */
+    dosbox_profile_default(&read,p.command);
+    assert(!dosbox_profile_load(&read) && !memcmp(&read.dosmode,&mode,sizeof(mode)) && read.windows_keys==DOSBOX_WINDOWS_KEYS);
+    for (unsigned i=0;i<sizeof(old)/sizeof(*old);i++) {
+        p.magic=old[i].magic; p.screen=DOSBOX_SCREEN_WINDOW; p.zoom=2;
+        p.hotkey='G'|0x600u; p.run=DOSBOX_RUN_MINIMIZED; p.xms=4096; p.font=DOSBOX_FONT_TRUETYPE;
+        write_record(path,&p,old[i].bytes);
+        dosbox_profile_default(&read,p.command);
+        assert(dosbox_profile_load(&read)==1 && read.magic==DOSBOX_PROFILE_MAGIC && read.zoom==2 &&
+               !strcmp(read.command,p.command) && !memcmp(&read.dosmode,&mode,sizeof(mode)));
+        assert(read.screen==(i ? DOSBOX_SCREEN_WINDOW : DOSBOX_SCREEN_GRAPHICS));
+        assert(read.hotkey==(i==2 ? p.hotkey : 0) && read.xms==(i==2 ? 4096u : 0u) &&
+               read.run==(i==2 ? DOSBOX_RUN_MINIMIZED : DOSBOX_RUN_NORMAL) && read.font==(i==2 ? DOSBOX_FONT_TRUETYPE : DOSBOX_FONT_RASTER));
+        if (i==2) {
+            struct dosbox_hotkey_entry keys[4];
+            assert(dosbox_profile_hotkeys(keys,4)==1 && keys[0].hotkey==p.hotkey && !strcmp(keys[0].command,p.command));
+        }
+    }
+    /* An old profile without a companion gets MS-DOS mode defaults. */
+    assert(!unlink(companion));
+    dosbox_profile_default(&read,p.command);
+    assert(dosbox_profile_load(&read)==1 && dosbox_dosmode_default_record(&read.dosmode));
+    /* Malformed, foreign and truncated companions cannot become commands. */
+    struct dosbox_dosmode bad=mode; bad.enabled=2; write_record(companion,&bad,sizeof(bad));
+    dosbox_profile_default(&read,p.command);
+    assert(dosbox_profile_load(&read)<0 && !read.hotkey && dosbox_dosmode_default_record(&read.dosmode));
+    bad=mode; strcpy(bad.key,"OTHER.EXE"); write_record(companion,&bad,sizeof(bad));
+    assert(dosbox_profile_load(&read)<0);
+    write_record(companion,&mode,sizeof(mode)-1); assert(dosbox_profile_load(&read)<0);
+    /* DFP4 is authoritative, including an explicitly disabled mode. */
+    p=read; p.dosmode=mode; p.hotkey='G'|0x600u; p.xms=4096; p.dosmode.enabled=0;
+    assert(!dosbox_profile_save(&p));
+    dosbox_profile_default(&read,p.command);
+    assert(dosbox_profile_load(&read)==1 && !memcmp(&read,&p,sizeof(p)));
+    assert(!dosbox_dosmode_save(&mode));  /* a stale enabled DFM1 cannot restore the flag */
+    assert(dosbox_profile_load(&read)==1 && !read.dosmode.enabled && read.dosmode.custom);
+    assert(!dosbox_profile_usage_save(p.key,DOSBOX_SCREEN_FULL) && !dosbox_profile_mouse_save(p.key,1,1));
+    assert(dosbox_profile_load(&read)==1 && read.screen==DOSBOX_SCREEN_FULL && read.quickedit && read.mouse_exclusive &&
+           read.hotkey==p.hotkey && read.xms==p.xms && !memcmp(&read.dosmode,&p.dosmode,sizeof(mode)));
+    /* The nested key must name this executable; damaged flags are refused. */
+    p=read; strcpy(p.dosmode.key,"OTHER.EXE"); assert(!dosbox_profile_valid(&p) && dosbox_profile_save(&p)<0);
+    p=read; p.dosmode.custom=3; assert(!dosbox_profile_valid(&p));
+    assert(!unlink(path) && !unlink(companion));
+    puts("PASS fx-dosmode merged profile: DFP1/DFP2/DFP3 and mode-only DFM1 migration, old hotkeys, DFP4 authority, corrupt companions, usage/mouse preservation");
+}
+/* fx-pif: the DFP3 fields, their Windows 98 defaults and bounds, the
+ * shortcut key rules, persistence and DFP2/DFP1 migration. */
+static void pif_profile_tests(void)
+{
+    struct dosbox_profile p,read; char path[192],text[48];
+    dosbox_profile_default(&p,"\\WOLF3D\\WOLF3D.EXE");
+    assert(p.magic==DOSBOX_PROFILE_MAGIC && !p.hotkey && p.run==DOSBOX_RUN_NORMAL && !p.conventional && !p.ems && !p.xms &&
+           !p.dpmi && p.font==DOSBOX_FONT_RASTER && p.screen_saver==1 && !p.mouse_exclusive && p.windows_keys==CIUKI_DOSVM_KEYS);
+    assert(DOSBOX_PROFILE_V3_BYTES==DOSBOX_PROFILE_V2_BYTES+10*4 && DOSBOX_PROFILE_V2_BYTES==428);
+    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode));
+    /* Shortcut keys: Windows HOTKEYF, the desktop's US key positions. */
+    assert(dosbox_hotkey_make(CIUKI_KEY_D,0,0,0)==('D'|0x600u));                     /* a plain key gets Ctrl+Alt */
+    assert(dosbox_hotkey_make(CIUKI_KEY_D,1,1,0)==('D'|0x300u));                     /* Ctrl+Shift+D */
+    assert(dosbox_hotkey_make(CIUKI_KEY_LEFT,0,1,0)==(0x25u|0xA00u));                /* E0 key: HOTKEYF_EXT */
+    assert(dosbox_hotkey_make(CIUKI_KEY_F12,0,0,1)==(0x7Bu|0x400u));
+    assert(dosbox_hotkey_make(CIUKI_KEY_7,0,1,1)==('7'|0x600u));
+    assert(!dosbox_hotkey_make(CIUKI_KEY_ESCAPE,0,1,1) && !dosbox_hotkey_make(CIUKI_KEY_ENTER,0,1,1) && !dosbox_hotkey_make(CIUKI_KEY_TAB,0,1,1) &&
+           !dosbox_hotkey_make(CIUKI_KEY_PRINTSCREEN,0,1,1) &&
+           !dosbox_hotkey_make(CIUKI_KEY_BACKSPACE,0,1,1) && !dosbox_hotkey_make(CIUKI_KEY_DELETE,0,1,1));   /* Ctrl+Alt+Del stays the system's */
+    assert(dosbox_hotkey_make(CIUKI_KEY_SPACE,0,0,1)==(' '|0x400u));                 /* as the desktop's shortcut box */
+    assert(dosbox_hotkey_make(CIUKI_KEY_DELETE,0,1,0)==(0x2Eu|0xA00u));
+    for (unsigned code=1;code<0x160;code++) { uint32_t h=dosbox_hotkey_make(code,0,0,0); assert(!h || (dosbox_hotkey_valid(h) && dosbox_hotkey_code(h&255)==code)); }
+    assert(!dosbox_hotkey_valid('D') && !dosbox_hotkey_valid('D'|0x100u) && !dosbox_hotkey_valid(0x0Du|0x600u) &&
+           !dosbox_hotkey_valid(0x25u|0x600u) && !dosbox_hotkey_valid('D'|0xE00u) && !dosbox_hotkey_valid(0x1000u|'D') &&
+           !dosbox_hotkey_valid(0x2Eu|0xE00u) && dosbox_hotkey_valid(0) && dosbox_hotkey_valid('Z'|0x700u));
+    dosbox_hotkey_text('D'|0x600u,text,sizeof(text)); assert(!strcmp(text,"Ctrl+Alt+D"));
+    dosbox_hotkey_text(0x7Bu|0x500u,text,sizeof(text)); assert(!strcmp(text,"Alt+Shift+F12"));
+    dosbox_hotkey_text(0x25u|0xA00u,text,sizeof(text)); assert(!strcmp(text,"Ctrl+Left"));
+    dosbox_hotkey_text(0,text,sizeof(text)); assert(!strcmp(text,"None"));
+    dosbox_hotkey_text(' '|0x600u,text,sizeof(text)); assert(!strcmp(text,"Ctrl+Alt+Space"));
+    /* Validation bounds of every new field. */
+    static const struct { size_t at; uint32_t bad; } bounds[]={
+        {offsetof(struct dosbox_profile,hotkey),'D'}, {offsetof(struct dosbox_profile,run),3},
+        {offsetof(struct dosbox_profile,conventional),120}, {offsetof(struct dosbox_profile,conventional),170},
+        {offsetof(struct dosbox_profile,conventional),640}, {offsetof(struct dosbox_profile,ems),500},
+        {offsetof(struct dosbox_profile,ems),32768}, {offsetof(struct dosbox_profile,xms),65535},
+        {offsetof(struct dosbox_profile,dpmi),DOSBOX_MEMORY_NONE}, {offsetof(struct dosbox_profile,dpmi),3000},
+        {offsetof(struct dosbox_profile,font),2}, {offsetof(struct dosbox_profile,screen_saver),2},
+        {offsetof(struct dosbox_profile,mouse_exclusive),2}, {offsetof(struct dosbox_profile,windows_keys),0x10},
+        {offsetof(struct dosbox_profile,windows_keys),0x1000}};
+    for (unsigned i=0;i<sizeof(bounds)/sizeof(*bounds);i++) {
+        read=p; memcpy((unsigned char *)&read+bounds[i].at,&bounds[i].bad,4); assert(!dosbox_profile_valid(&read));
+        assert(dosbox_profile_save(&read)<0 && errno==EINVAL);
+    }
+    for (unsigned i=0;i<DOSBOX_CHOICES(dosbox_conventional_choices);i++) { read=p; read.conventional=dosbox_conventional_choices[i]; assert(dosbox_profile_valid(&read)); }
+    for (unsigned i=0;i<DOSBOX_CHOICES(dosbox_ems_choices);i++) { read=p; read.ems=read.xms=dosbox_ems_choices[i]; assert(dosbox_profile_valid(&read)); }
+    for (unsigned i=0;i<DOSBOX_CHOICES(dosbox_dpmi_choices);i++) { read=p; read.dpmi=dosbox_dpmi_choices[i]; assert(dosbox_profile_valid(&read)); }
+    /* Persistence: every field round-trips through the atomic save. */
+    p.hotkey='W'|0x600u; p.run=DOSBOX_RUN_MAXIMIZED; p.conventional=400; p.ems=2048; p.xms=DOSBOX_MEMORY_NONE; p.dpmi=4096;
+    p.font=DOSBOX_FONT_TRUETYPE; p.screen_saver=0; p.mouse_exclusive=1; p.windows_keys=CIUKI_DOSVM_KEYS&~CIUKI_DOSVM_KEY_ALT_ENTER;
+    assert(!dosbox_profile_save(&p));
+    dosbox_profile_default(&read,"\\wolf3d\\wolf3d.exe -x"); assert(dosbox_profile_load(&read)==1 && !memcmp(&read,&p,sizeof(p)));
+    assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    { unsigned char big[sizeof(p)+4]={0}; memcpy(big,&p,sizeof(p)); write_record(path,big,sizeof(big)); }
+    assert(dosbox_profile_load(&read)<0);                                              /* oversized */
+    write_record(path,&p,sizeof(p)-4); assert(dosbox_profile_load(&read)<0);           /* truncated DFP3 */
+    /* A DFP2 record: the Windows 98 defaults of the new fields; DFP1 too. */
+    struct dosbox_profile old; dosbox_profile_default(&old,"\\WOLF3D\\WOLF3D.EXE"); old.magic=DOSBOX_PROFILE_MAGIC_V2; old.zoom=2;
+    memset((unsigned char *)&old+DOSBOX_PROFILE_V2_BYTES,0x5A,sizeof(old)-DOSBOX_PROFILE_V2_BYTES);
+    write_record(path,&old,DOSBOX_PROFILE_V2_BYTES);
+    dosbox_profile_default(&read,"\\WOLF3D\\WOLF3D.EXE"); read.hotkey='Q'|0x600u;
+    assert(dosbox_profile_load(&read)==1 && read.magic==DOSBOX_PROFILE_MAGIC && read.zoom==2 && !read.hotkey && !read.run &&
+           !read.conventional && !read.ems && read.screen_saver==1 && read.windows_keys==CIUKI_DOSVM_KEYS && !read.mouse_exclusive);
+    old.magic=DOSBOX_PROFILE_MAGIC_V1; old.screen=DOSBOX_SCREEN_WINDOW; write_record(path,&old,DOSBOX_PROFILE_V2_BYTES);
+    assert(dosbox_profile_load(&read)==1 && read.magic==DOSBOX_PROFILE_MAGIC && read.screen==DOSBOX_SCREEN_GRAPHICS && read.windows_keys==CIUKI_DOSVM_KEYS);
+    old.magic=DOSBOX_PROFILE_MAGIC; write_record(path,&old,DOSBOX_PROFILE_V2_BYTES); assert(dosbox_profile_load(&read)<0);  /* DFP3 magic, DFP2 size */
+    /* A DFP2 record of another program at this name is a collision. */
+    old.magic=DOSBOX_PROFILE_MAGIC_V2; strcpy(old.key,"\\OTHER.EXE"); write_record(path,&old,DOSBOX_PROFILE_V2_BYTES);
+    assert(dosbox_profile_save(&p)<0 && errno==EEXIST);
+    assert(!unlink(path));
+    /* The window menu's mouse toggles keep the launcher's command and the other fields. */
+    assert(!dosbox_profile_mouse_save("\\WOLF3D\\WOLF3D.EXE",1,1));
+    dosbox_profile_default(&read,"\\WOLF3D\\WOLF3D.EXE");
+    assert(dosbox_profile_load(&read)==1 && !read.command[0] && read.quickedit==1 && read.mouse_exclusive==1 && read.screen==DOSBOX_SCREEN_GRAPHICS);
+    assert(!dosbox_profile_save(&p) && !dosbox_profile_mouse_save(p.key,0,0));
+    assert(dosbox_profile_load(&read)==1 && !strcmp(read.command,p.command) && !read.mouse_exclusive && read.dpmi==4096 && read.hotkey==p.hotkey);
+    assert(dosbox_profile_mouse_save(p.key,2,0)<0 && errno==EINVAL);
+    assert(!unlink(path));
+    puts("PASS fx-pif profile: DFP3 defaults, shortcut key rules (HOTKEYF, E0, Ctrl+Alt added, reserved keys), field bounds, atomic round trip, DFP2/DFP1 migration, mouse-only save");
+}
+/* A Windows 95/98 PIF built by hand from the documented layout (Wine
+ * winevdm.c; smsoft.ru "The PIF file format"), not by the exporter. */
+static size_t fixture_pif(uint8_t *f, int vmm)
+{
+    memset(f,0,1200);
+    f[1]=0x78; memset(f+2,' ',30); memcpy(f+2,"Wolfenstein 3-D",15);
+    dosbox_pif_w16(f+0x20,640); memcpy(f+0x24,"C:\\WOLF3D\\WOLF3D.EXE",20); f[0x63]=0x10;
+    memcpy(f+0x65,"C:\\WOLF3D",9); memcpy(f+0xA5,"-basic",6);
+    unsigned at=0x171, r386=at+0x16, vmm_at=r386+0x16+0x68;
+    memcpy(f+at,"MICROSOFT PIFEX",16); dosbox_pif_w16(f+at+16,r386); dosbox_pif_w16(f+at+20,0x171);
+    memcpy(f+r386,"WINDOWS 386 3.0",16); dosbox_pif_w16(f+r386+16,vmm ? vmm_at : 0xFFFF);
+    dosbox_pif_w16(f+r386+18,r386+0x16); dosbox_pif_w16(f+r386+20,0x68);
+    uint8_t *d=f+r386+0x16;
+    dosbox_pif_w16(d,vmm ? 600 : 0xFFFF); dosbox_pif_w16(d+8,vmm ? 4096 : 500); dosbox_pif_w16(d+12,vmm ? 0 : 0xFFFF);
+    /* background, full screen, Alt+Tab and PrtSc to the program, idle,
+     * shortcut key, fast paste, maximised (WINDOWS 386 3.0 PfW386Flags). */
+    dosbox_pif_w32(d+0x10,0x2u|0x8u|0x20u|0x400u|0x1000u|0x4000u|0x20000u|0x200000u|(vmm ? 0 : 0x8000u));
+    dosbox_pif_w16(d+0x18,0x11); dosbox_pif_w16(d+0x1A,4|8); dosbox_pif_w16(d+0x1C,0x0F);   /* Ctrl+Alt+W */
+    memcpy(d+0x28,"-nowait",7);
+    if (!vmm) return vmm_at;
+    memcpy(f+vmm_at,"WINDOWS VMM 4.0",16); dosbox_pif_w16(f+vmm_at+16,0xFFFF);
+    dosbox_pif_w16(f+vmm_at+18,vmm_at+0x16); dosbox_pif_w16(f+vmm_at+20,0x1AC);
+    uint8_t *v=f+vmm_at+0x16;
+    dosbox_pif_w16(v+0xAA,0x2u|0x10u|0x20u);       /* background, no exit warning, no screen saver */
+    dosbox_pif_w16(v+0xB6,75); dosbox_pif_w16(v+0xB8,0x1);
+    dosbox_pif_w16(v+0xC4,0x0u|0x20u|0x400u|0x800u); /* no fast paste; Alt+Tab, PrtSc, Ctrl+Esc to the program */
+    dosbox_pif_w16(v+0xD6,0x2u);                    /* QuickEdit on, exclusive mouse */
+    dosbox_pif_w16(v+0xDE,0x1Cu|0x800u);            /* TrueType current */
+    memcpy(v+0x156,"C:\\WOLF3D\\START.BAT",19);
+    dosbox_pif_w16(v+0x1A8,6000);                   /* DPMI 6000 KB: the 4096 choice */
+    return vmm_at+0x16+0x1AC;
+}
+static void pif_codec_tests(void)
+{
+    uint8_t f[1200], out[DOSBOX_PIF_BYTES]; struct dosbox_profile p,q;
+    size_t n=fixture_pif(f,1);
+    dosbox_profile_default(&p,"C:\\WOLF3D\\WOLF3D.EXE");
+    assert(!dosbox_pif_import(f,n,&p));
+    assert(!strcmp(p.command,"C:\\WOLF3D\\WOLF3D.EXE -nowait") && !strcmp(p.directory,"C:\\WOLF3D") && !strcmp(p.batch,"C:\\WOLF3D\\START.BAT"));
+    assert(p.close_on_exit && p.background && !p.warn && !p.screen_saver && p.idle==75 && p.screen==DOSBOX_SCREEN_FULL &&
+           !p.fast_paste && p.quickedit && p.mouse_exclusive && p.font==DOSBOX_FONT_TRUETYPE && p.run==DOSBOX_RUN_MAXIMIZED &&
+           p.conventional==600 && p.ems==4096 && p.xms==DOSBOX_MEMORY_NONE && p.dpmi==4096 && !p.memory && p.hotkey==('W'|0x600u));
+    assert(p.windows_keys==(CIUKI_DOSVM_KEYS&~(CIUKI_DOSVM_KEY_ALT_TAB|CIUKI_DOSVM_KEY_PRTSC|CIUKI_DOSVM_KEY_CTRL_ESC)));
+    /* A Windows 3.1 PIF (no VMM 4.0 record): the 386 record alone. */
+    n=fixture_pif(f,0);
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(f,n,&q));
+    assert(!q.conventional && q.ems==1024 && !q.xms && q.memory==1 && q.fast_paste && q.background && q.warn && q.screen_saver &&
+           q.idle==50 && !q.batch[0] && q.font==DOSBOX_FONT_RASTER && !q.quickedit && q.hotkey==('W'|0x600u) &&
+           q.windows_keys==(CIUKI_DOSVM_KEYS&~(CIUKI_DOSVM_KEY_ALT_TAB|CIUKI_DOSVM_KEY_PRTSC)));
+    /* Another program's PIF: its settings, not its command line. */
+    n=fixture_pif(f,1); dosbox_profile_default(&q,"C:\\GAMES\\KEEN1.EXE"); assert(!dosbox_pif_import(f,n,&q));
+    assert(!strcmp(q.command,"C:\\GAMES\\KEEN1.EXE") && q.ems==4096);
+    /* Malformed: magic, record past the end, a chain loop, bounds. */
+    n=fixture_pif(f,1); f[0x171]='X'; dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); struct dosbox_profile before=q;
+    assert(dosbox_pif_import(f,n,&q)<0 && errno==EINVAL && !memcmp(&q,&before,sizeof(q)));
+    n=fixture_pif(f,1); dosbox_pif_w16(f+0x187+20,0x400); assert(dosbox_pif_import(f,n,&q)<0 && errno==EINVAL);
+    n=fixture_pif(f,1); dosbox_pif_w16(f+0x187+16,0x187); assert(dosbox_pif_import(f,n,&q)<0 && errno==EINVAL);
+    n=fixture_pif(f,1); dosbox_pif_w16(f+0x187+16,(unsigned)n-4); assert(dosbox_pif_import(f,n,&q)<0 && errno==EINVAL);
+    assert(dosbox_pif_import(f,0x180,&q)<0 && dosbox_pif_import(f,DOSBOX_PIF_MAX+1,&q)<0);
+    n=fixture_pif(f,1); memset(f+0x65,'A',64); assert(!dosbox_pif_import(f,n,&q) && !q.directory[0]);  /* unterminated folder: default */
+    /* Export: the documented layout, then the import returns the profile. */
+    assert(dosbox_pif_export(&p,NULL,out)==(int)DOSBOX_PIF_BYTES && DOSBOX_PIF_BYTES==995);
+    assert(!memcmp(out+0x171,"MICROSOFT PIFEX",16) && !memcmp(out+0x187,"WINDOWS 286 3.0",16) &&
+           !memcmp(out+0x1A3,"WINDOWS 386 3.0",16) && !memcmp(out+0x221,"WINDOWS VMM 4.0",16));
+    assert(!memcmp(out+2,"WOLF3D                        ",30) && !memcmp(out+0x24,"C:\\WOLF3D\\WOLF3D.EXE",21) && out[0x63]==0x10);
+    /* fWinLie at 01C9h, where Chappell finds it in Windows 95 PIFs. */
+    assert((dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_WINLIE) && (dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_MAXIMIZED));
+    assert(dosbox_pif_u16(out+0x1B9+0x18)==0x11 && dosbox_pif_u16(out+0x1B9+0x1A)==12 && dosbox_pif_u16(out+0x1B9+0x1C)==0x0F);
+    assert(!memcmp(out+0x1B9+0x28,"-nowait",8) && dosbox_pif_u16(out+0x237+0x1A8)==4096 && dosbox_pif_u16(out+0x1B9+12)==0);
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(out,sizeof(out),&q) && !memcmp(&q,&p,sizeof(p)));
+    p.screen=DOSBOX_SCREEN_GRAPHICS; p.conventional=0; p.ems=0; p.xms=0; p.dpmi=0; p.hotkey=0x25u|0xE00u; p.run=DOSBOX_RUN_MINIMIZED;
+    p.font=DOSBOX_FONT_RASTER; p.windows_keys=CIUKI_DOSVM_KEYS; p.quickedit=0; p.mouse_exclusive=0; p.memory=1;
+    assert(dosbox_pif_export(&p,"Wolf",out)>0 && !memcmp(out+2,"Wolf ",5) && dosbox_pif_u16(out+0x1B9+8)==0xFFFF);
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(out,sizeof(out),&q) && !memcmp(&q,&p,sizeof(p)));
+    dosbox_profile_default(&q,""); assert(dosbox_pif_export(&q,NULL,out)<0 && errno==EINVAL);   /* the prompt has no program */
+    puts("PASS fx-pif codec: Windows 98 and 3.1 PIF import (every mapped field), foreign PIF, malformed and looping chains refused, 995-byte export with fWinLie at 01C9h, round trip");
+}
+static void mkpath(const char *path) { assert(!mkdir(path,0755) || errno==EEXIST); }
+/* The PIF beside the program: case-insensitive lookup, first-launch import,
+ * written on request; the profiles' shortcut keys for the desktop. */
+static void pif_file_tests(void)
+{
+    char folder[256], name[32], path[320]; uint8_t f[1200];
+    mkpath(DOSBOX_PIF_ROOT); mkpath(DOSBOX_PIF_ROOT "/wolf3d"); mkpath(DOSBOX_PIF_ROOT "/mnt"); mkpath(DOSBOX_PIF_ROOT "/mnt/d");
+    write_record(DOSBOX_PIF_ROOT "/wolf3d/Wolf3d.exe","MZ",2);
+    assert(dosbox_pif_locate("C:\\WOLF3D\\WOLF3D.EXE",folder,sizeof(folder),name,sizeof(name))==0 &&
+           !strcmp(folder,DOSBOX_PIF_ROOT "/wolf3d/") && !strcmp(name,"WOLF3D.PIF"));
+    size_t n=fixture_pif(f,1); write_record(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif",f,n);
+    assert(dosbox_pif_locate("C:\\WOLF3D\\WOLF3D.EXE",folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(name,"wolf3d.Pif"));
+    assert(dosbox_pif_locate("C:\\NOWHERE\\X.EXE",folder,sizeof(folder),name,sizeof(name))<0 && errno==ENOENT);
+    assert(dosbox_pif_locate("\\WOLF3D\\WOLF3D.EXE",folder,sizeof(folder),name,sizeof(name))<0 && errno==EINVAL);
+    assert(dosbox_pif_locate("D:\\SETUP.EXE",folder,sizeof(folder),name,sizeof(name))==0 && !strcmp(folder,DOSBOX_PIF_ROOT "/mnt/d/"));
+    struct dosbox_profile p,q; dosbox_profile_default(&p,"C:\\WOLF3D\\WOLF3D.EXE");
+    assert(dosbox_pif_adopt(&p,name,sizeof(name))==1 && !strcmp(name,"wolf3d.Pif") && p.dpmi==4096 && p.hotkey==('W'|0x600u));
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(dosbox_profile_load(&q)==1 && !memcmp(&q,&p,sizeof(p)));
+    dosbox_profile_default(&q,"C:\\GAMES\\NOPE.EXE"); assert(dosbox_pif_adopt(&q,name,sizeof(name))==0);   /* no folder */
+    dosbox_profile_default(&q,"WOLF3D.EXE"); assert(dosbox_pif_adopt(&q,name,sizeof(name))==0);           /* no full path */
+    write_record(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif","bad",3);
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(dosbox_pif_adopt(&q,name,sizeof(name))<0);
+    /* Write on request: the existing name is replaced atomically, then read back. */
+    p.idle=20; assert(!dosbox_pif_save(&p,NULL,name,sizeof(name)) && !strcmp(name,"wolf3d.Pif"));
+    int bytes=dosbox_pif_read(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif",f,sizeof(f)); assert(bytes==(int)DOSBOX_PIF_BYTES);
+    dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(f,(size_t)bytes,&q) && !memcmp(&q,&p,sizeof(p)));
+    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif"));
+    assert(!dosbox_pif_save(&p,NULL,name,sizeof(name)) && !strcmp(name,"WOLF3D.PIF"));
+    assert(!access(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF",R_OK));
+    snprintf(path,sizeof(path),DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF.tmp.%lu",(unsigned long)getpid()); assert(access(path,F_OK));
+    /* The desktop's scan: stored programs with a shortcut key, first key wins. */
+    struct dosbox_profile keen; dosbox_profile_default(&keen,"C:\\KEEN\\KEEN1.EXE -x"); keen.hotkey='K'|0x600u; assert(!dosbox_profile_save(&keen));
+    struct dosbox_profile dup; dosbox_profile_default(&dup,"C:\\KEEN\\KEEN2.EXE"); dup.hotkey='K'|0x600u; assert(!dosbox_profile_save(&dup));
+    struct dosbox_profile none; dosbox_profile_default(&none,"C:\\NONE.EXE"); assert(!dosbox_profile_save(&none));
+    struct dosbox_hotkey_entry hot[8]; unsigned count=dosbox_profile_hotkeys(hot,8);
+    assert(count==2);
+    for (unsigned k=0;k<count;k++) {
+        if (hot[k].hotkey==('W'|0x600u)) assert(!strcmp(hot[k].command,"C:\\WOLF3D\\WOLF3D.EXE -nowait") && !strcmp(hot[k].name,"WOLF3D"));
+        else assert(hot[k].hotkey==('K'|0x600u) && !strncmp(hot[k].command,"C:\\KEEN\\KEEN",12) && !strncmp(hot[k].name,"KEEN",4));
+    }
+    assert(dosbox_profile_hotkeys(hot,1)==1);
+    char stray[192]; snprintf(stray,sizeof(stray),DOSBOX_SETTINGS_DIR "/dos-program-0000000000000000.cfg");
+    write_record(stray,&keen,sizeof(keen)); assert(dosbox_profile_hotkeys(hot,8)==2);   /* not this key's file */
+    assert(!unlink(stray));
+    const char *keys[]={p.key,keen.key,dup.key,none.key};
+    for (unsigned k=0;k<4;k++) { char file[192]; assert(!dosbox_profile_path(keys[k],file,sizeof(file)) && !unlink(file)); }
+    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF") && !unlink(DOSBOX_PIF_ROOT "/wolf3d/Wolf3d.exe"));
+    assert(!rmdir(DOSBOX_PIF_ROOT "/wolf3d") && !rmdir(DOSBOX_PIF_ROOT "/mnt/d") && !rmdir(DOSBOX_PIF_ROOT "/mnt") && !rmdir(DOSBOX_PIF_ROOT));
+    puts("PASS fx-pif files: case-insensitive PIF beside the program, first-launch import saved as the profile, refused PIF keeps defaults, atomic write on request, desktop shortcut-key scan");
+}
+/* The new Properties controls: the Shortcut key box, value combos, the
+ * Windows shortcut key bits, fixed information, Write .PIF and the policy. */
+static void pif_ui_tests(void)
+{
+    memset(&window,0,sizeof(window));
+    dosbox_profile_default(&window.profile,"C:\\WOLF3D\\WOLF3D.EXE"); db_properties(&window);
+    unsigned hotkey=DB_FIELD_COUNT, ems=DB_FIELD_COUNT, info=DB_FIELD_COUNT, button=DB_FIELD_COUNT, alt_tab=DB_FIELD_COUNT, label=DB_FIELD_COUNT;
+    for (unsigned i=0;i<DB_FIELD_COUNT;i++) {
+        if (db_kind(i)==DB_KIND_HOTKEY) hotkey=i;
+        if (db_fields[i].offset==offsetof(struct dosbox_profile,ems)) ems=i;
+        if (db_kind(i)==DB_KIND_INFO) info=i;
+        if (db_kind(i)==DB_KIND_BUTTON) button=i;
+        if (db_kind(i)==DB_KIND_LABEL) label=i;
+        if (db_kind(i)==DB_KIND_BIT && db_fields[i].maximum==CIUKI_DOSVM_KEY_ALT_TAB) alt_tab=i;
+        /* Every control sits inside its page, above the help text. */
+        struct du_rect r=db_row(i);
+        assert(r.x>=DB_PAGE_X && r.x+r.w<=DB_PAGE_X+DB_PAGE_W && r.y>DB_PAGE_Y && r.y+r.h<DB_PAGE_Y+DB_PAGE_H-DB_HELP_H);
+        for (unsigned j=0;j<i;j++) if (db_fields[j].page==db_fields[i].page) { struct du_rect o=db_row(j);
+            assert(r.y>=o.y+o.h || o.y>=r.y+r.h || r.x>=o.x+o.w || o.x>=r.x+r.w); }
+    }
+    assert(hotkey<DB_FIELD_COUNT && ems<DB_FIELD_COUNT && info<DB_FIELD_COUNT && button<DB_FIELD_COUNT && alt_tab<DB_FIELD_COUNT && label<DB_FIELD_COUNT);
+    /* The Shortcut key box: modifiers held, Backspace clears, Tab moves on. */
+    window.field=(int)hotkey;
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_LEFTCTRL,1,0); event(CIUKI_INPUT_KEY,CIUKI_KEY_LEFTSHIFT,1,0);
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_K,1,0); assert(window.draft.hotkey==('K'|0x300u));
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_LEFTSHIFT,0,0); event(CIUKI_INPUT_KEY,CIUKI_KEY_LEFTCTRL,0,0);
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_F6,1,0); assert(window.page==0 && window.draft.hotkey==(0x75u|0x600u));  /* F6 here is a key */
+    event(CIUKI_INPUT_TEXT,'x',0,0); assert(window.draft.hotkey==(0x75u|0x600u));
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_BACKSPACE,1,0); assert(!window.draft.hotkey);
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_D,1,0); assert(window.draft.hotkey==('D'|0x600u));
+    event(CIUKI_INPUT_KEY,CIUKI_KEY_TAB,1,0); assert(window.field==(int)hotkey+1);
+    /* Tab never stops on labels or fixed information. */
+    for (unsigned k=0;k<40;k++) { event(CIUKI_INPUT_KEY,CIUKI_KEY_TAB,1,0); assert(db_focusable((unsigned)window.field) && db_fields[window.field].page==0); }
+    /* A click on the fixed information changes nothing; Write .PIF asks for the export. */
+    struct du_rect r=db_control(info); uint32_t magic=window.draft.magic;
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); assert(event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0)==DB_NONE && window.draft.magic==magic && db_checked(&window.draft,info));
+    r=db_control(button); event(CIUKI_INPUT_MOTION,0,r.x+5,r.y+5); assert(event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0)==DB_EXPORT_PIF);
+    /* EMS combo: Auto, None, 1024 ... 16384, by stored value. */
+    db_page(&window,2); window.field=(int)ems;
+    for (unsigned k=0;k<DOSBOX_CHOICES(dosbox_ems_choices);k++) { assert(window.draft.ems==dosbox_ems_choices[k]); event(CIUKI_INPUT_KEY,CIUKI_KEY_RIGHT,1,0); }
+    assert(!window.draft.ems); event(CIUKI_INPUT_KEY,CIUKI_KEY_LEFT,1,0); assert(window.draft.ems==16384);
+    /* Misc: Alt+Tab cleared goes to the program; the label is not a control. */
+    db_page(&window,4); r=db_row(alt_tab); event(CIUKI_INPUT_MOTION,0,r.x+20,r.y+5);
+    event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(window.draft.windows_keys==(CIUKI_DOSVM_KEYS&~CIUKI_DOSVM_KEY_ALT_TAB));
+    r=db_row(label); event(CIUKI_INPUT_MOTION,0,r.x+20,r.y+5); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0);
+    assert(window.draft.windows_keys==(CIUKI_DOSVM_KEYS&~CIUKI_DOSVM_KEY_ALT_TAB));
+    static uint32_t guest[640*480],pixels[640*480]; struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
+    for (unsigned page=0;page<5;page++) { db_page(&window,(int)page); db_paint(&window,&canvas,guest); }
+    /* Apply: the kernel gets the keys, the desktop the policy. */
+    dos_channel=3; policies=0;
+    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window_action(DB_APPLY,7,3,0));
+    assert(guest_keys==CIUKI_DOSVM_KEY_ALT_TAB && policies==1 && policy.values[1]==('D'|0x600u) && policy.flags==DESK_DOS_SAVER &&
+           policy.values[0]==(CIUKI_DOSVM_KEYS&~CIUKI_DOSVM_KEY_ALT_TAB) && !policy.values[2]);
+    /* Write .PIF: a relative program has no folder; a missing folder is reported. */
+    window.draft=window.profile; window.notice[0]=0;
+    assert(!window_action(DB_EXPORT_PIF,7,3,0) && strstr(window.notice,"Cannot write"));
+    strcpy(window.draft.key,"WOLF3D.EXE"); strcpy(window.draft.command,"WOLF3D.EXE");
+    dosbox_dosmode_default(&window.draft.dosmode,window.draft.key);
+    assert(!window_action(DB_EXPORT_PIF,7,3,0) && strstr(window.notice,"full path"));
+    window.draft=window.profile; window.draft.run=9; assert(!window_action(DB_EXPORT_PIF,7,3,0) && strstr(window.notice,"Check the settings"));
+    dos_channel=-1;
+    char file[192]; assert(!dosbox_profile_path(window.profile.key,file,sizeof(file)) && !unlink(file));
+    puts("PASS fx-pif sheet: Shortcut key box, Run/memory/font combos by value, shortcut-key bits, fixed information, Write .PIF, layout inside pages, kernel keys and desktop policy on Apply");
+}
+static void tt_reset(void)
+{ free(tt.glyphs); free(tt.cells); free(tt.frame); memset(&tt,0,sizeof(tt)); }
+/* Font page "TrueType": text cells redrawn with the face, colours and the
+ * cursor from the VM's raster; graphics, no face and marking keep the raster. */
+static void textfont_tests(void)
+{
+    static uint32_t guest[640*480], pixels[640*480];
+    memset(&window,0,sizeof(window)); dosbox_profile_default(&window.profile,"C:\\WOLF3D\\WOLF3D.EXE");
+    window.profile.font=DOSBOX_FONT_TRUETYPE;
+    for (unsigned i=0;i<640*480;i++) guest[i]=0x0000AA;                 /* blue background, rows 40..439 */
+    memset(text_cells,' ',sizeof(text_cells)); text_cells[0]='A'; text_cells[1]=0xDF; text_cells[2]=0xB1;
+    /* Cell (0,0) 'A' in yellow on blue: raster pixels inside the box. */
+    for (unsigned y=44;y<54;y++) for (unsigned x=1;x<7;x++) guest[y*640+x]=0xFFFF55;
+    /* Cell (1,0) upper half block: white over red. */
+    for (unsigned y=40;y<56;y++) for (unsigned x=8;x<16;x++) guest[y*640+x]=y<48 ? 0xFFFFFF : 0xAA0000;
+    /* The cursor under cell (3,0): BIOS scan lines 14-15 in light grey. */
+    for (unsigned y=54;y<56;y++) for (unsigned x=24;x<32;x++) guest[y*640+x]=0xAAAAAA;
+    tt_reset();
+    const uint32_t *source=text_source(7,3,guest);
+    assert(source!=guest && text_calls==1 && tt.glyphs->ready && tt.glyphs->cw==8 && tt.glyphs->ch==16);
+    /* Glyph coverage from the face; cell colours from the guest. */
+    uint32_t bg=0x0000AA; int glyph=0;
+    for (unsigned y=40;y<56;y++) for (unsigned x=0;x<8;x++) {
+        uint32_t c=source[y*640+x]; assert(c==bg || c==0xFFFF55); glyph+=c==0xFFFF55; }
+    assert(glyph>0);
+    for (unsigned x=8;x<16;x++) { assert(source[41*640+x]==0xFFFFFF); assert(source[52*640+x]==0xAA0000); }
+    for (unsigned x=24;x<32;x++) assert(source[55*640+x]==0xAAAAAA && source[50*640+x]==0x0000AA);  /* the cursor kept */
+    for (unsigned x=0;x<640;x++) assert(source[10*640+x]==guest[10*640+x]);                     /* margins: the guest */
+    /* Rebuilt only when the cell size changes. */
+    unsigned rasters=font_rasters; (void)text_source(7,3,guest); assert(font_rasters==rasters);
+    window.profile.font=DOSBOX_FONT_RASTER; assert(text_source(7,3,guest)==guest);
+    window.profile.font=DOSBOX_FONT_TRUETYPE; graphics=1; fs_graphics=0; assert(text_source(7,3,guest)==guest); graphics=0;
+    fs_graphics=1; assert(text_source(7,3,guest)==guest); fs_graphics=0;
+    system_marking=1; assert(text_source(7,3,guest)==guest); system_marking=0;
+    struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
+    db_paint_rows(&window,&canvas,text_source(7,3,guest),NULL,NULL); assert(pixels[DOSBOX_TOOLBAR*640]==source[0]);
+    /* No face installed: the raster and one notice. */
+    uint32_t *keep=malloc(640u*480u*4u); assert(keep); memcpy(keep,source,640u*480u*4u); source=keep;
+    font_present=0; tt_reset(); window.notice[0]=0;
+    assert(text_source(7,3,guest)==guest && strstr(window.notice,"TrueType") && text_source(7,3,guest)==guest);
+    font_present=1; tt_reset(); free(keep);
+    /* Geometry the glyphs were not built for is refused, not stretched. */
+    struct db_glyphs *g=malloc(sizeof(*g)); assert(g && !db_glyphs_build(g,fake_face,8,16,db_cp437));
+    assert(db_text_compose(g,guest,text_cells,40,25,pixels)<0 && db_text_compose(g,guest,text_cells,80,31,pixels)<0);
+    assert(db_glyphs_build(g,fake_face,17,16,db_cp437)<0 && db_glyphs_build(g,fake_face,8,33,db_cp437)<0);
+    free(g);
+    puts("PASS fx-pif TrueType text: VM cells redrawn with the face, cell colours and cursor from the raster, glyph cache per cell size, raster for graphics/marking/no face");
 }
 int main(void)
 {
@@ -538,6 +1006,7 @@ int main(void)
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
+    merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests();
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));
     puts("PASS G17 DOS program properties and window controls"); return 0;

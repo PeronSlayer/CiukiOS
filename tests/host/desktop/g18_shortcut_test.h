@@ -96,7 +96,20 @@ static void row_g18_shortcuts(unsigned m)
     int (*saved_launch)(struct desktop *,const struct desk_program *)=d.launch;
     d.launch=g18_find_target_launch; g18_find_folder[0]=0;
     desk_internal_click(&d,index,preview.x+20,preview.y+290);
-    assert(!strcmp(g18_find_folder,"/Programs")); d.launch=saved_launch; step("Find Target opens the containing folder");
+    assert(!strcmp(g18_find_folder,"--select=/Programs/EDITOR.EXE"));
+    /* Each letter uses Files' shared mapping; spaces remain one literal argument. */
+    for (char drive='A';drive<='Z';drive++) {
+        snprintf(d.sh.shortcut_record.target,sizeof(d.sh.shortcut_record.target),"%c:\\Program Files\\Editor.exe",drive);
+        desk_internal_click(&d,index,preview.x+20,preview.y+290);
+        char expected[260];
+        if (drive=='C') strcpy(expected,"--select=/Program Files/Editor.exe");
+        else snprintf(expected,sizeof(expected),"--select=/mnt/%c/Program Files/Editor.exe",drive-'A'+'a');
+        assert(!strcmp(g18_find_folder,expected));
+    }
+    strcpy(d.sh.shortcut_record.target,"https://example.com/"); g18_find_folder[0]=0;
+    desk_internal_click(&d,index,preview.x+20,preview.y+290); assert(!g18_find_folder[0]);
+    strcpy(d.sh.shortcut_record.target,"C:\\Programs\\EDITOR.EXE");
+    d.launch=saved_launch; step("Find Target selects the target on every drive");
     desk_internal_click(&d,index,preview.x+120,preview.y+55); step("Target focus after Find Target");
     /* The input path must repaint a modified Target and moving field focus. */
     tap(DU_KEY_BACKSPACE); step("shortcut target edit");
@@ -112,7 +125,20 @@ static void row_g18_shortcuts(unsigned m)
     tap(DU_KEY_SPACE); step("shortcut Run maximized"); assert(d.sh.shortcut_record.show==3);
     tap(DU_KEY_SPACE); step("shortcut Run normal"); assert(d.sh.shortcut_record.show==1);
     struct desk_box content=desk_content(&d.clients[index]);
-    desk_internal_click(&d,index,content.x+12+172+8,content.y+290); step("Change Icon focuses icon path"); assert(d.sh.shortcut_field==5);
+    desk_internal_click(&d,index,content.x+12+172+8,content.y+290); step("Change Icon opens group list"); assert(d.sh.shortcut_picker);
+    tap(DU_KEY_ESC); step("Change Icon cancellation preserves fields"); assert(!d.sh.shortcut_picker && !d.sh.shortcut_record.icon[0]);
+    const char *fixture=getenv("G18_ICON_FILE");
+    if (fixture) {
+        strcpy(d.sh.shortcut_record.icon,fixture);
+        desk_internal_click(&d,index,content.x+12+172+8,content.y+290); step("Change Icon lists generated PE groups");
+        char key[300];snprintf(key,sizeof(key),"%s|0",fixture);assert(du_file_icon_groups(key)==20);
+        tap(DU_KEY_TAB);tap(DU_KEY_TAB);tap(DU_KEY_END); step("Change Icon last page keyboard selection");
+        assert(d.sh.shortcut_icon_selected==19 && d.sh.shortcut_icon_page==1);
+        tap(DU_KEY_ENTER); step("Change Icon selection accepted");
+        assert(!d.sh.shortcut_picker && !strcmp(d.sh.shortcut_number,"19"));
+        strcpy(d.sh.shortcut_record.icon,"");strcpy(d.sh.shortcut_number,"-2");
+    }
+    desk_internal_click(&d,index,content.x+120,content.y+48+5*32+5); step("Manual icon path editing");
     tap(0x17); step("shortcut icon path edit"); assert(!strcmp(d.sh.shortcut_record.icon,"i"));
     desk_internal_click(&d,index,content.x+12+344+8,content.y+290); step("explicit target repair saves");
     assert(g18_shortcut_saves==1 && g18_saved_record.icon_index==-2 && !strcmp(g18_saved_record.arguments,"a"));

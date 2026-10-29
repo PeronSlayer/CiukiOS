@@ -45,6 +45,9 @@ int du_sb_grab(const struct du_sb *, int x, int y);
 int du_sb_clamp(int value, int total, int page);
 int du_wheel_value(int value, int detents, int total, int page);
 
+int du_text_menu(struct du_ui *, struct du_widget *, int keyboard, int x, int y);
+void du_text_menu_command(struct du_ui *, unsigned command);
+
 /* menu.c */
 void du_draw_menus(struct du_ui *);
 int du_menu_key(struct du_ui *, unsigned code);
