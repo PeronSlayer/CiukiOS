@@ -217,6 +217,7 @@ struct dosvm {
     int32_t input_x, input_y;
     bool pointer_known, mouse_captured;
     bool fullscreen, fullscreen_hold, fullscreen_parked, fullscreen_pause, fullscreen_model;
+    uint16_t fullscreen_transfer_ax; /* fx-acc4: INT 10h AX of the last full-screen BIOS transfer (0: kernel copy) */
     uint64_t fullscreen_park_tick; /* frozen IRQ-guard clock while parked */
     bool fullscreen_suspended;
     bool window_marking;

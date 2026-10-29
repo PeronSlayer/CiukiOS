@@ -217,7 +217,8 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
         if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; continue; }
         struct stat st; if (stat(e->path,&st)) continue;
         int is_dir=S_ISDIR(st.st_mode); size_t len=strlen(de->d_name);
-        if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS) && !is_dir && (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
+        if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
+            (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
         e->parent=(int)folder; e->folder=-1;
         snprintf(e->label,sizeof(e->label),"%.*s",(int)(len>4 && !strcasecmp(de->d_name+len-4,".lnk") ? len-4 : len),de->d_name);
         if (is_dir) {
@@ -246,7 +247,9 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
     }
     fclose(f);
 }
-static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
+/* user_programs (fx-acc4): the session's own Start Menu\Programs, or NULL/""
+ * without a profile; the All Users folder itself is never scanned twice. */
+static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
 {
     memset(s,0,sizeof(*s)); s->folders_count=SH_ROOTS;
     struct stat seeded;s->native_seeded=!stat(SH_START_FOLDER "/.g20-seeded",&seeded);
@@ -254,8 +257,13 @@ static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ci
     for (unsigned k=0;k<SH_ROOT_CUSTOM;k++) snprintf(s->folders[k],CFG_PATH_MAX,"%s",roots[k]);
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);
     strcpy(s->folders[SH_ROOT_FAVORITES],SH_FAVORITES_FOLDER);
+    if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
+        strcasecmp(user_programs,SH_PROGRAMS_FOLDER))
+        strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
     for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
 }
+static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
+{ sh_snapshot_load_user(s,cfg,NULL); }
 static inline int sh_recent_clear(const char *path)
 { return unlink(path) && errno!=ENOENT ? -errno : 0; }
 static inline int sh_menu_remove(const char *path,unsigned depth)

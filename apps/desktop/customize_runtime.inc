@@ -8,6 +8,7 @@ struct custom_worker {
     struct ciuki_settings cfg;
     struct sh_edit_request edit;
     char open[CFG_PATH_MAX];
+    char user_programs[CFG_PATH_MAX];   /* fx-acc4: the session's own Start Menu\Programs */
     struct sh_folder_snapshot *result;
     struct desktop *desktop;
 };
@@ -95,7 +96,7 @@ static void *custom_thread(void *arg)
         if (!error && w->open[0]) error=custom_open_path(w->open);
         struct sh_folder_snapshot *s=calloc(1,sizeof(*s));
         if (!s && !error) error=-ENOMEM;
-        if (s) sh_snapshot_load(s,&w->cfg);
+        if (s) sh_snapshot_load_user(s,&w->cfg,w->user_programs);
         if (!error && w->edit.operation==SH_EDIT_CLEAR) { w->cfg.recent_count=0;memset(w->cfg.recent,0,sizeof(w->cfg.recent)); }
         else sh_recent_merge(&w->cfg,SH_RECENT_FILE);
         pthread_mutex_lock(&w->lock);
@@ -165,6 +166,7 @@ static void custom_service(struct desktop *d)
     }
     if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
         w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
+        snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
         s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
         pthread_cond_signal(&w->changed);
     }

@@ -63,6 +63,8 @@ static void test_fullscreen_transport(void)
         CHECK(vga_hardware_verify(&fs_saved,&card_bus)==4);
         fs_card.gc[6]^=1;
         CHECK(!vga_hardware_verify(&fs_saved,&qemu_bus));   /* 3C3h readback is adapter-defined */
+        /* fx-acc4: a clock-select bit; bit 0 also moves the CRTC to 3B4h, so
+         * the CRTC readback differed too (verify returned 9, not 1). */
         fs_card.misc^=0x04;
         CHECK(vga_hardware_verify(&fs_saved,&qemu_bus)==1);
         fs_card.misc^=0x04;

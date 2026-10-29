@@ -526,7 +526,7 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     /* The complete guest buffer is checked before any register or VRAM change. */
     if (bytes && (bytes > 65536 || offset > 65536 - bytes || f->es > 0xFFFF ||
         !dosvm_range(v, (f->es << 4) + offset, bytes, output))) return -EFAULT;
-    if (hardware_mode && !linear_mode) dosvm_fullscreen_model_begin(v);
+    if (hardware_mode && !linear_mode) { v->fullscreen_transfer_ax = (uint16_t)ax; dosvm_fullscreen_model_begin(v); }
     cvbios_regs r = {f->tf.eax, f->tf.ebx, f->tf.ecx, f->tf.edx,
                      f->tf.esi, f->tf.edi, f->tf.ebp, (uint16_t)f->es, (uint16_t)f->ds};
     v->video_bus_fault = false;

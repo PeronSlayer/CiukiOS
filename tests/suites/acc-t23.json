@@ -950,11 +950,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<doom_vm>> generation=<<doom_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<doom_vm>> generation=<<doom_gen>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; the game continues in its window (step doom-fs-auto-fallback); on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "doom-fullscreen-auto"
@@ -963,7 +958,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window"
+     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window. fx-acc4: no f3-29 known failure any more: QEMU's standard VGA accepts full screen since fx-acc-round3 (3C3h no longer read back) and a desktop present in flight no longer refuses the entry, so a refusal fails here as on the T23; the -fs-auto-fallback step still checks the windowed continuation of any refusal"
     },
     {
      "name": "doom-fs-auto-return",
@@ -993,7 +988,7 @@
      "since": "boot",
      "wait": "^\\[console\\] dosbox: fullscreen auto vm=<<doom_vm>> generation=<<doom_gen>> usage=graphics graphics=1 result=refused error=-?\\d+ continuation=windowed$",
      "fail": "^\\[console\\] dosbox: screen usage vm=<<doom_vm>> generation=<<doom_gen>> ",
-     "note": "the refusal (QEMU, f3-29) keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged"
+     "note": "a refusal keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged (fx-acc4: no profile is expected to refuse; the step keeps the windowed continuation covered when one does)"
     },
     {
      "name": "doom-graphics",
@@ -1047,11 +1042,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<doom_vm>> generation=<<doom_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<doom_vm>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "doom-fullscreen"
@@ -1187,11 +1177,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<wolf3d_vm>> generation=<<wolf3d_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<wolf3d_vm>> generation=<<wolf3d_gen>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; the game continues in its window (step wolf3d-fs-auto-fallback); on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "wolf3d-fullscreen-auto"
@@ -1200,7 +1185,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window"
+     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window. fx-acc4: no f3-29 known failure any more: QEMU's standard VGA accepts full screen since fx-acc-round3 (3C3h no longer read back) and a desktop present in flight no longer refuses the entry, so a refusal fails here as on the T23; the -fs-auto-fallback step still checks the windowed continuation of any refusal"
     },
     {
      "name": "wolf3d-fs-auto-return",
@@ -1230,7 +1215,7 @@
      "since": "boot",
      "wait": "^\\[console\\] dosbox: fullscreen auto vm=<<wolf3d_vm>> generation=<<wolf3d_gen>> usage=graphics graphics=1 result=refused error=-?\\d+ continuation=windowed$",
      "fail": "^\\[console\\] dosbox: screen usage vm=<<wolf3d_vm>> generation=<<wolf3d_gen>> ",
-     "note": "the refusal (QEMU, f3-29) keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged"
+     "note": "a refusal keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged (fx-acc4: no profile is expected to refuse; the step keeps the windowed continuation covered when one does)"
     },
     {
      "name": "wolf3d-graphics",
@@ -1284,11 +1269,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<wolf3d_vm>> generation=<<wolf3d_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<wolf3d_vm>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "wolf3d-fullscreen"
@@ -1423,11 +1403,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<war2_vm>> generation=<<war2_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<war2_vm>> generation=<<war2_gen>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; the game continues in its window (step war2-fs-auto-fallback); on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "war2-fullscreen-auto"
@@ -1436,7 +1411,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window"
+     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window. fx-acc4: no f3-29 known failure any more: QEMU's standard VGA accepts full screen since fx-acc-round3 (3C3h no longer read back) and a desktop present in flight no longer refuses the entry, so a refusal fails here as on the T23; the -fs-auto-fallback step still checks the windowed continuation of any refusal"
     },
     {
      "name": "war2-fs-auto-return",
@@ -1466,7 +1441,7 @@
      "since": "boot",
      "wait": "^\\[console\\] dosbox: fullscreen auto vm=<<war2_vm>> generation=<<war2_gen>> usage=graphics graphics=1 result=refused error=-?\\d+ continuation=windowed$",
      "fail": "^\\[console\\] dosbox: screen usage vm=<<war2_vm>> generation=<<war2_gen>> ",
-     "note": "the refusal (QEMU, f3-29) keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged"
+     "note": "a refusal keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged (fx-acc4: no profile is expected to refuse; the step keeps the windowed continuation covered when one does)"
     },
     {
      "name": "war2-graphics",
@@ -1520,11 +1495,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<war2_vm>> generation=<<war2_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<war2_vm>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "war2-fullscreen"
@@ -1660,11 +1630,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<duke3d_vm>> generation=<<duke3d_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<duke3d_vm>> generation=<<duke3d_gen>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; the game continues in its window (step duke3d-fs-auto-fallback); on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "duke3d-fullscreen-auto"
@@ -1673,7 +1638,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window"
+     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window. fx-acc4: no f3-29 known failure any more: QEMU's standard VGA accepts full screen since fx-acc-round3 (3C3h no longer read back) and a desktop present in flight no longer refuses the entry, so a refusal fails here as on the T23; the -fs-auto-fallback step still checks the windowed continuation of any refusal"
     },
     {
      "name": "duke3d-fs-auto-return",
@@ -1703,7 +1668,7 @@
      "since": "boot",
      "wait": "^\\[console\\] dosbox: fullscreen auto vm=<<duke3d_vm>> generation=<<duke3d_gen>> usage=graphics graphics=1 result=refused error=-?\\d+ continuation=windowed$",
      "fail": "^\\[console\\] dosbox: screen usage vm=<<duke3d_vm>> generation=<<duke3d_gen>> ",
-     "note": "the refusal (QEMU, f3-29) keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged"
+     "note": "a refusal keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged (fx-acc4: no profile is expected to refuse; the step keeps the windowed continuation covered when one does)"
     },
     {
      "name": "duke3d-graphics",
@@ -1757,11 +1722,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<duke3d_vm>> generation=<<duke3d_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<duke3d_vm>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "duke3d-fullscreen"
@@ -1896,11 +1856,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<quake_vm>> generation=<<quake_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<quake_vm>> generation=<<quake_gen>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; the game continues in its window (step quake-fs-auto-fallback); on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "quake-fullscreen-auto"
@@ -1909,7 +1864,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window"
+     "note": "a display that accepts full screen: the game runs full screen; then the user's Alt+Enter returns to the window. fx-acc4: no f3-29 known failure any more: QEMU's standard VGA accepts full screen since fx-acc-round3 (3C3h no longer read back) and a desktop present in flight no longer refuses the entry, so a refusal fails here as on the T23; the -fs-auto-fallback step still checks the windowed continuation of any refusal"
     },
     {
      "name": "quake-fs-auto-return",
@@ -1939,7 +1894,7 @@
      "since": "boot",
      "wait": "^\\[console\\] dosbox: fullscreen auto vm=<<quake_vm>> generation=<<quake_gen>> usage=graphics graphics=1 result=refused error=-?\\d+ continuation=windowed$",
      "fail": "^\\[console\\] dosbox: screen usage vm=<<quake_vm>> generation=<<quake_gen>> ",
-     "note": "the refusal (QEMU, f3-29) keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged"
+     "note": "a refusal keeps the game in its window with no message: one DOS Box record, no retry, the setting unchanged (fx-acc4: no profile is expected to refuse; the step keeps the windowed continuation covered when one does)"
     },
     {
      "name": "quake-graphics",
@@ -1993,11 +1948,6 @@
      "settle": 8,
      "wait": "^\\[dosvm\\] fullscreen=1 vm=<<quake_vm>> generation=<<quake_gen>> mode=\\d+$",
      "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<quake_vm>> ",
-     "known_failure": {
-      "directive": "f3-29",
-      "on": "pattern",
-      "note": "QEMU standard VGA does not read back every VGA register and the entry rolls back; on the T23 a refusal is a failure"
-     },
      "actions": [
       {
        "screendump": "quake-fullscreen"
@@ -2242,7 +2192,7 @@
      "pattern": "^(?:\\[dosvm\\] (?:close|lifecycle) |\\[console\\] \\[desktop\\] end task )"
     }
    ],
-   "note": "fx-dosfull: every game asks for full screen by itself at its first graphics mode. On the T23 and other displays that accept it, the game runs full screen and the user's Alt+Enter returns it to the window (remembered); QEMU's standard VGA refuses it (f3-29, known failure), and the game continues in its window with one record. The later Alt+Enter cycle is the user's own switch; its QEMU refusal is the same known failure; any other refusal or a missing request fails the game.",
+   "note": "fx-dosfull: every game asks for full screen by itself at its first graphics mode. On the T23 and other displays that accept it, the game runs full screen and the user's Alt+Enter returns it to the window (remembered); fx-acc4: QEMU's standard VGA accepts it too since fx-acc-round3 (the former f3-29 known failure is gone); a refusal or a missing request fails the game on every profile, and a refusal still leaves the game in its window with one record (the -fs-auto-fallback steps). The later Alt+Enter cycle is the user's own switch. After every return the window states its layout again ([dosvm-window] video, fx-acc4), so the -graphics step sees what the window shows.",
    "assertions": [
     {
      "name": "doom-fs-refused-once",

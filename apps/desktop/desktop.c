@@ -2229,12 +2229,18 @@ static void power_prepare(struct desktop *d)
 }
 /* sec-user-03: settings are saved by G3 (want_power) or the power state;
  * wait (bounded) for the writer, then end the LOGON session. */
+extern int desk_w32_flush(void) __attribute__((weak));
 static void logon_end(struct desktop *d, unsigned notice)
 {
     uint64_t until=monotonic()+UINT64_C(3000000000);
     while (settings_writer_started && cfg_writer_busy(&settings_writer) && monotonic()<until) {
         struct timespec pause={.tv_sec=0,.tv_nsec=10000000L}; nanosleep(&pause,NULL);
     }
+    /* fx-acc4: the registry broker commits Win32 hives lazily (dirty for
+     * 2 s, apps/registry/main.c); Log Off, Restart and Shut Down commit them
+     * before LOGON ends the session and makes the power call, as Windows 98
+     * flushes the registry when the session ends. */
+    if (desk_w32_flush && desk_w32_flush()<0) fprintf(stderr,"[desktop] registry flush at session end failed\n");
     desk_logon_end(d,notice);
 }
 static void user_logoff(struct desktop *d)

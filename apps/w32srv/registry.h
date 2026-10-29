@@ -111,6 +111,11 @@ void wr_directory_free(struct wr_server *);
 uint32_t wr_directory_call(struct wr_server *, uint32_t, const struct w32r_request *,
                            const char *, const void *, struct w32r_reply *, uint8_t *);
 uint32_t wr_directory_exit(struct wr_server *, uint32_t);
+/* fx-acc4: lazy window-record checkpoint. force commits a dirty directory now
+ * (wr_flush); otherwise only once dirty for 2000 ms (wr_tick), and a failure
+ * then retries 2000 ms later. The deadline is UINT64_MAX when clean. */
+uint32_t wr_directory_commit(struct wr_server *, int force);
+uint64_t wr_directory_deadline(struct wr_server *);
 uint32_t wr_reconcile(struct wr_server *, int (*alive)(void *, uint32_t), void *);
 uint32_t wr_new_id(struct wr_server *);
 void wr_posix_io(struct wr_io *, const char *directory);

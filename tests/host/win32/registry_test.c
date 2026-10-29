@@ -211,7 +211,8 @@ static void lifecycle(void)
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","atom",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,1)&&r.key!=atom);uint32_t local=r.key;
     CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Title",0,NULL,0,123));uint32_t window=r.key;
-    uint32_t old=k;wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
+    /* fx-acc4: an orderly restart flushes the lazily checkpointed window first. */
+    uint32_t old=k;CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","ATOM",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,window,"","",0,NULL,0,0)&&r.key==window);
     CHECK(rpc(&s,20,W32R_WINDOW_FREE,window,"","",0,NULL,0,0)==5);
@@ -325,6 +326,7 @@ static void batch_reconciliation(void)
         /* PROGMAN conversations and HWNDs share this reserved ID allocator. */
         uint32_t conversation=wr_new_id(&s);CHECK(conversation);
         uint32_t reserved=s.reserved_id,old_id=s.next_id;
+        CHECK(!wr_flush(&s)); /* fx-acc4: all 100 objects reach the disk (orderly) */
         wr_destroy(&s);start(&s,&d);CHECK(s.next_id==reserved);
         d.event=0;CHECK(wr_reconcile(&s,unknown,NULL)==1016 && !d.event);
         /* One save = inactive-slot write, sync, marker patch, sync. */
@@ -351,6 +353,70 @@ static void batch_reconciliation(void)
         wr_destroy(&s);clear(&d);
     }
     puts("PASS stale batch: 50 owners/100 objects, one write + patch + two syncs, globals/counters preserved, four commit failures");
+}
+/* fx-acc4: window records are checkpointed lazily (Windows 98 keeps window
+ * state in memory only); atoms and the HWND reservation stay synchronous. */
+static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *title)
+{
+    CHECK(!rpc(s,10,W32R_WINDOW_ALLOC,0,"","Control",0,NULL,0,7));uint32_t h=r.key;
+    uint8_t set[24+W32R_NAME];struct w32r_window v={h,10,7,parent,0,0};size_t n=strlen(title)+1;
+    memcpy(set,&v,24);memcpy(set+24,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(24+n),0));
+    return h;
+}
+static void lazy_directory(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy class",0,NULL,0,1));uint32_t atom=r.key;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy global",0,NULL,0,0));uint32_t global=r.key;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Dialog",0,NULL,0,7));uint32_t dialog=r.key; /* reserves 1024 HWNDs */
+    CHECK(!wr_flush(&s)&&wr_deadline(&s)==UINT64_MAX);uint32_t reserved=s.reserved_id;
+    /* (1) A wizard page: 20 controls created and titled, one destroyed, no write. */
+    d.event=0;s.now=1000;uint32_t controls[20];
+    for(unsigned i=0;i<20;i++){controls[i]=lazy_window(&s,dialog,"Next >");s.now+=50;}
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,controls[19],"","",0,NULL,0,0));
+    CHECK(d.event==0&&wr_deadline(&s)==3000); /* no SERVICE.CRS (nor hive) write */
+    /* (2) One commit for the whole burst, at 2000 ms after the first change. */
+    CHECK(!wr_tick(&s,2999)&&d.event==0);
+    CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    CHECK(!wr_tick(&s,9000)&&d.event==4);
+    /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
+    uint32_t retried=lazy_window(&s,dialog,"Retry");
+    d.event=0;d.fail=1;unsigned logs=d.logs;
+    CHECK(wr_tick(&s,11000)==1016&&d.logs==logs+1&&wr_deadline(&s)==13000);
+    d.fail=0;d.event=0;CHECK(!wr_tick(&s,12999)&&d.event==0);
+    CHECK(!wr_tick(&s,13000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    /* An atom save writes the whole directory: it commits pending windows too. */
+    uint32_t carried=lazy_window(&s,dialog,"Carried");d.event=0;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy second",0,NULL,0,1)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    /* (3) A crash (no flush) loses only the unflushed window records. */
+    uint32_t lost=lazy_window(&s,dialog,"Lost");
+    uint8_t set[24+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0};memcpy(set,&v,24);memcpy(set+24,"Changed",8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,32,0));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,lost,"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,controls[0],"","",0,NULL,0,0)&&!strcmp((const char *)result+40+24,"Next >"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,carried,"","",0,NULL,0,0)&&!rpc(&s,10,W32R_WINDOW_GET,retried,"","",0,NULL,0,0));
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,controls[19],"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)&&r.key==atom);
+    CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Lazy global",0,NULL,0,0)&&r.key==global);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","After crash",0,NULL,0,7)&&r.key>lost&&r.key>=reserved);
+    uint32_t after=r.key;CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy third",0,NULL,0,1)&&r.key>atom+1);
+    /* (4) wr_flush commits at once. */
+    uint32_t flushed=lazy_window(&s,after,"Flushed");d.event=0;
+    CHECK(!wr_flush(&s)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));
+    /* Exit: windows removed first, the client's local atom deletion commits them. */
+    d.event=0;CHECK(!wr_exit(&s,10)&&wr_deadline(&s)==UINT64_MAX&&d.event>=4);
+    wr_destroy(&s);start(&s,&d);CHECK(rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+    wr_destroy(&s);clear(&d);
+    /* A session-only server (the per-user w32srv) ticks and flushes it too. */
+    start(&s,&d);s.session_only=1;s.now=100;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Session",0,NULL,0,7));uint32_t session=r.key;
+    CHECK(!wr_flush(&s));uint32_t later=lazy_window(&s,session,"Later");d.event=0;
+    CHECK(wr_deadline(&s)==2100&&!wr_tick(&s,2099)&&d.event==0&&!wr_tick(&s,2100)&&d.event==4);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,later,"","",0,NULL,0,0));
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit at 2000 ms, retry at the interval, atoms and reservation synchronous, crash loses only unflushed records, no HWND reuse");
 }
 static void concurrent(void)
 {
@@ -819,6 +885,6 @@ int main(int argc,char **argv)
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

@@ -532,7 +532,22 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
     const struct sh_folder_snapshot *s=d->sh.custom;
     if (!s) return;
     unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_FOLDER_ITEMS;
-    for (unsigned k=0;k<s->count;k++) if (s->entries[k].parent==folder) {
+    /* fx-acc4 (acc-quake3 game-start): Programs lists the All Users folder
+     * in its own (sorted or user-arranged) order with the session's own
+     * Programs merged in by name, as the Windows XP-class Start menu shows
+     * both folders. Before, a seeded menu showed only All Users, so the
+     * Quake III demo group VISE created in the profile (CSIDL_PROGRAMS) was
+     * missing and Start > Programs > Q found nothing. */
+    unsigned order[SH_ENTRIES],count=0;
+    for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) if (s->entries[k].parent==folder) order[count++]=k;
+    if (folder==SH_ROOT_PROGRAMS) for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) {
+        if (s->entries[k].parent!=SH_ROOT_USER_PROGRAMS) continue;
+        unsigned at=count;
+        for (unsigned j=0;j<count;j++) if (strcasecmp(s->entries[order[j]].label,s->entries[k].label)>0) { at=j;break; }
+        memmove(order+at+1,order+at,(count-at)*sizeof(*order));order[at]=k;count++;
+    }
+    for (unsigned j=0;j<count;j++) {
+        unsigned k=order[j];
         if (shown++>=limit) { extra=1;continue; }
         const struct sh_folder_item *e=&s->entries[k];
         item(m,e->label,e->folder>=0 ? "folder" : e->icon[0] ? du_icon_name(e->icon) : "application-x-executable",   /* program groups use the folder icon, as in Windows 98 */

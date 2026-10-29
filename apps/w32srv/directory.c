@@ -7,7 +7,15 @@
 struct atom { struct atom *next; uint32_t id,pid,refs; char *name; };
 struct window { struct window *next; struct w32r_window value; char *title; };
 struct clip_data { struct clip_data *next; uint32_t format,bytes; uint8_t data[]; };
-struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence; unsigned slot; };
+/* fx-acc4: window records (ALLOC/SET/FREE) are checkpointed lazily, as
+ * Windows 98 keeps window state in memory only: a mutation marks the
+ * directory dirty and it commits when dirty for 2000 ms (wr_tick, the hive
+ * interval) or at wr_flush. Per-control commits (write+2 fsyncs each, every
+ * fsync a whole-drive flush) made the VISE installer "not responding" in
+ * acc-quake3. Atoms and the HWND high-water reservation stay synchronous, so
+ * an atom id or HWND is never reused after a crash; any save writes the
+ * whole directory and so also commits pending window records. */
+struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, dirty_since; unsigned slot, dirty; };
 static uint32_t rd(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
 void wr_directory_free(struct wr_server *s)
@@ -34,8 +42,20 @@ static uint32_t save(struct wr_server *s)
     uint8_t marker[4];put(marker,0x43524731);
     int ok=!s->io.write(s->io.opaque,name,b,n)&&!s->io.sync(s->io.opaque,name)&&!s->io.patch(s->io.opaque,name,32,marker,4)&&!s->io.sync(s->io.opaque,name);
     free(b);if(!ok){s->io.log(s->io.opaque,"[win32] registry directory-commit-failed");return 1016;}
-    d->slot=slot;d->sequence=seq;return 0;
+    d->slot=slot;d->sequence=seq;d->dirty=0;return 0;
 }
+static void touch(struct wr_server *s)
+{struct directory *d=s->directory;if(!d->dirty)d->dirty_since=s->now;d->dirty=1;}
+uint32_t wr_directory_commit(struct wr_server *s,int force)
+{
+    struct directory *d=s->directory;if(!d||!d->dirty)return 0;
+    if(!force&&(s->now<d->dirty_since||s->now-d->dirty_since<2000))return 0;
+    uint32_t e=save(s);
+    if(e&&!force)d->dirty_since=s->now; /* fx-acc4: retried at the interval, never a zero-time loop */
+    return e;
+}
+uint64_t wr_directory_deadline(struct wr_server *s)
+{struct directory *d=s->directory;return d&&d->dirty?d->dirty_since+2000:UINT64_MAX;}
 static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 {
     if(n<56||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)!=n-40||rd(b+32)!=0x43524731||
@@ -173,7 +193,7 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
         w->value=(struct w32r_window){wr_new_id(s),pid,r->index,0,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
-        w->next=d->windows;d->windows=w;uint32_t e=save(s);if(e){d->windows=w->next;free(w->title);free(w);}else out->key=w->value.hwnd;return e;
+        w->next=d->windows;d->windows=w;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;
     if(r->op==W32R_WINDOW_ENUM){uint32_t i=0;while(*at){if((r->flags&1||!(*at)->value.parent)&&i++==r->index)break;at=&(*at)->next;}}
@@ -186,15 +206,14 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         for(struct atom *a=d->atoms;a;a=a->next)if(a->id==w->value.class_atom&&(!a->pid||a->pid==w->value.pid)){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);return 0;}return 1411;
     }
     if(w->value.pid!=pid)return 5;
-    if(r->op==W32R_WINDOW_FREE){if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;*at=w->next;uint32_t e=save(s);if(e)*at=w;else{free(w->title);free(w);}return e;}
+    if(r->op==W32R_WINDOW_FREE){if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;*at=w->next;free(w->title);free(w);touch(s);return 0;}
     if(r->op==W32R_WINDOW_SET){
         if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
         struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
         if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-25]||memchr(title,0,r->data_bytes-25)||!wr_name(title)||v.parent==v.hwnd)return 87;
         if(v.parent){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
-        char *copy=strdup(title);if(!copy)return 8;char *old=w->title;struct w32r_window before=w->value;w->title=copy;w->value=v;
-        uint32_t e=save(s);if(e){w->title=old;w->value=before;free(copy);}else free(old);return e;
+        char *copy=strdup(title);if(!copy)return 8;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
     }
     return 120;
 }
@@ -204,13 +223,15 @@ uint32_t wr_directory_exit(struct wr_server *s,uint32_t pid)
     if(d->clip_pid==pid)d->clip_pid=d->clip_tid=d->clip_window=0;
     if(d->clip_owner_pid==pid)d->clip_owner=d->clip_owner_pid=0;
     for(struct window *w=d->windows;w;w=w->next)if(w->value.pid==pid&&w->value.hwnd==d->clip_viewer)d->clip_viewer=0;
-    /* Remove one at a time through the same durable mutation path. */
-    for(;;){struct atom *a=d->atoms;while(a&&a->pid!=pid)a=a->next;if(!a)break;
-        uint32_t refs=a->refs;a->refs=1;struct w32r_request r={.op=W32R_ATOM_DELETE,.index=1,.key=a->id};struct w32r_reply out={0};uint8_t b[1];
-        uint32_t e=wr_directory_call(s,pid,&r,"",NULL,&out,b);if(e){a->refs=refs;return e;}}
+    /* Remove one at a time through the same mutation paths. fx-acc4: windows
+     * first (lazy), then the local atoms, whose synchronous save also commits
+     * the window removals: every client has its WR_CLIENT_MARKER atom. */
     for(;;){struct window *w=d->windows;while(w&&w->value.pid!=pid)w=w->next;if(!w)break;
         struct w32r_request r={.op=W32R_WINDOW_FREE,.key=w->value.hwnd};struct w32r_reply out={0};uint8_t b[1];
         uint32_t e=wr_directory_call(s,pid,&r,"",NULL,&out,b);if(e)return e;}
+    for(;;){struct atom *a=d->atoms;while(a&&a->pid!=pid)a=a->next;if(!a)break;
+        uint32_t refs=a->refs;a->refs=1;struct w32r_request r={.op=W32R_ATOM_DELETE,.index=1,.key=a->id};struct w32r_reply out={0};uint8_t b[1];
+        uint32_t e=wr_directory_call(s,pid,&r,"",NULL,&out,b);if(e){a->refs=refs;return e;}}
     return 0;
 }
 /* The first server of a new desktop lifetime must discard old process

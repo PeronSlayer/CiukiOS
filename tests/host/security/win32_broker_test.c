@@ -182,6 +182,22 @@ static void win32_cases(void)
     r=w32_call(slot,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1001",0x20019,NULL,0);assert(!r.error);
     r=w32_call(slot,W32R_DELETE_KEY,W32R_HKU,s.user_branch,0,NULL,0);assert(r.error==5);
     r=w32_call(slot,W32R_CREATE,W32R_HKLM,"Allowed",0xf003f,NULL,0);assert(!r.error);
+    /* fx-acc4: a Win32 write leaves the hive dirty. rb_tick commits it after
+     * 2000 ms outside any request, W32R_FLUSH and a closing link at once; a
+     * commit outside the broker's scopes is still refused. */
+    uint32_t allowed=r.key;assert(!rb_flush(&broker)&&!s.hive[0].dirty&&!s.hive[1].dirty);
+    assert(!rb_tick(&broker,10000));unsigned lazy=hive_writes;
+    r=w32_call(slot,W32R_SET,allowed,"",0,"lazy",5);assert(!r.error&&hive_writes==lazy&&s.hive[0].dirty);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"later",6);assert(!r.error&&hive_writes==lazy);
+    assert(wr_tick(&s,13000)==1016&&s.hive[0].dirty&&hive_writes==lazy);
+    assert(!rb_tick(&broker,11999)&&hive_writes==lazy&&s.hive[0].dirty);
+    assert(!rb_tick(&broker,12000)&&hive_writes==lazy+1&&!s.hive[0].dirty);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"flush",6);assert(!r.error&&hive_writes==lazy+1);
+    r=w32_call(slot,W32R_FLUSH,W32R_HKLM,"",0,NULL,0);assert(!r.error&&hive_writes==lazy+2&&!s.hive[0].dirty);
+    unsigned closing;assert(!rb_connect(&broker,1,&closing));
+    r=w32_call(closing,W32R_CREATE,W32R_HKLM,"Allowed\\Exit",0xf003f,NULL,0);assert(!r.error&&hive_writes==lazy+2&&s.hive[0].dirty);
+    rb_disconnect(&broker,closing);assert(hive_writes==lazy+3&&!s.hive[0].dirty);
+    puts("H07 fx-acc4: Win32 writes commit lazily (2000 ms tick), on W32R_FLUSH and on a link's exit, never per request PASS");
     transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");

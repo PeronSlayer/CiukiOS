@@ -161,7 +161,7 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
             if (dosvm_write(v,0x487,&ctl,1)) return -EFAULT;
             dosvm_vga_sync(v,true);
             /* Capture the old VGA transport before changing its model. */
-            if (v->fullscreen && !v->vbe_mode) dosvm_fullscreen_model_begin(v);
+            if (v->fullscreen && !v->vbe_mode) { v->fullscreen_transfer_ax=(uint16_t)ax; dosvm_fullscreen_model_begin(v); }
             /* Save the old frame before a clear or new geometry can replace it. */
             if (v->fullscreen) dosvm_fullscreen_mode_changed(v);
             if (!(bx&0x8000)) dosvm_pool_zero(v,v->vbe_buffer.base,v->vbe_buffer.pages);

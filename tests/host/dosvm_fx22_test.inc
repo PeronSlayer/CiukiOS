@@ -131,6 +131,7 @@ static void fx22_transfer(void)
     preempt_hook=fx22_preempt; sleep_hook=fx22_sleep;
     fx22_coroutine(&fx22_vm_ctx,&fx22_vm_stack,fx22_vm_main);
     fx22_coroutine(&fx22_display_ctx,&fx22_display_stack,fx22_display_main);
+    v->window_video_key=UINT64_C(1)<<63|1;          /* fx-acc4: a record before the switch */
     uint64_t began=g_ticks;
     fx22_switch(&fx22_main_ctx,&fx22_vm_ctx,v->task);
     preempt_hook=0; sleep_hook=0; g_current=&caller;
@@ -149,6 +150,10 @@ static void fx22_transfer(void)
 #ifndef FX22_HEAD_BASELINE
     CHECK(strstr(last_return_log,"transfer=1") && strstr(last_return_log,"park=parked") &&
           strstr(last_return_log,"capture=complete"));
+    /* fx-acc4: the record names the INT 10h in flight (AH=00h AL=03h), and
+     * the window states its layout again after the return. */
+    CHECK(strstr(last_return_log,"transfer=1 transfer_ax=0003 "));
+    CHECK(!v->window_video_key);
 #endif
     fx22_close(v);
     puts("PASS fx-22 transfer: Alt+Enter during the guest's INT 10h mode set keeps its text mode");
