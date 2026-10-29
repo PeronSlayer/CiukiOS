@@ -12,10 +12,15 @@
 #include <ciuki/swdib.h>
 #include "../../../fs/vfs.h"
 #include "sis.h"
+#include "sis3d.h"
 
 #include "../render3d.h"
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=1024
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
+    .backend=sis3d_backend
+};
+static const struct render3d_family software_family = {
+    .status=R3D_SOFTWARE_ONLY
 };
 
 static const struct display_match matches300[] = {
@@ -156,7 +161,8 @@ static void cleanup(void)
 }
 static int runtime_stop(void *ctx)
 {
-    int e=sis_stop(ctx);
+    int e=sis3d_owner_stop(ctx);
+    if (!e) e=sis_stop(ctx);
     if (e) return e;
     /* The mode service must not enter firmware with native aliases or
      * claims still live. Resource proofs/revocation do no VFS or ATA I/O. */
@@ -258,7 +264,7 @@ static bool map_resources(void)
 }
 static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 {
-    (void)vfs;
+    sis3d_bind_vfs(vfs);
     if (!authorized || !eligible(d)) return 0;
     cleanup();
     if (!map_resources()) { authorized=false; blocked=true; return 0; }
@@ -325,6 +331,8 @@ static void snapshot(struct ciuki_accel_info *out)
 }
 static void record(void)
 {
+    if (engine.generation==SIS_300 && engine.active && !engine.quarantined)
+        sis3d_boot_diagnostic(&engine,fbdev_get());
     if (!record_seen || record_active!=engine.active || record_quarantined!=engine.quarantined ||
         record_reason!=engine.reason || (record_operations!=engine.operations && g_ticks-record_tick>=1000)) {
         klog("[accel] driver=sis%u ready=%u quarantined=%u cpu_ready=%u operations=%llu reason=%s",
@@ -354,10 +362,10 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     if (!sis_cursor_hide(&engine)) { sis_quarantine(&engine,"cursor_disable_failed"); if (!e) e=-EIO; }
     return e;
 }
-#define SIS_DRIVER(id_,name_,matches_,probe_,marker_) { \
-    .render3d=&render_family,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_},.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
+#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_) { \
+    .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
-const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg");
-const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg");
+const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg");
+const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0);

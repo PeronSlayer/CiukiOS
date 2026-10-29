@@ -71,6 +71,8 @@ python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+python3 -B "$root/tests/host/test_sis3d.py"
+python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 python3 -B "$root/tests/host/test_presenter_display.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch

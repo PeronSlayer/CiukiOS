@@ -248,7 +248,7 @@ class RenderTests(unittest.TestCase):
             'intel2d': 'R3D_UNQUALIFIED',
             's3savage': 'R3D_UNQUALIFIED',
             's3virge': 'R3D_NOT_IMPLEMENTED',
-            'sis': 'R3D_NOT_IMPLEMENTED',
+            'sis': 'R3D_UNQUALIFIED',
             'unichrome': 'R3D_NOT_IMPLEMENTED',
             'riva128': 'R3D_NOT_IMPLEMENTED',
             'nv2d': 'R3D_SOFTWARE_ONLY',
@@ -268,6 +268,10 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('.render3d=&family,',source)
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
+            elif folder=='sis':
+                self.assertIn('"C:/system/settings/sis300.cfg",&render_family',source)
+                self.assertIn('"C:/system/settings/sis315.cfg",&software_family',source)
+                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
             else:
                 self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)

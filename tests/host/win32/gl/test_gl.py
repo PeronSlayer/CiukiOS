@@ -42,6 +42,10 @@ KERNEL_FAMILIES = {
                 sources=('mach64/mach64_3d.c','mach64/engine.c'),
                 support_sources=('tests/host/mach64_3d_model.c',),
                 replaces=('s3savage/savage3d.c',)),
+ 'sis300': dict(name='sis300', define='GL_KERNEL_FAMILY_SIS300', engine='kernel_engine.c',
+                sources=('sis/sis3d.c','sis/engine.c','sis/cursor.c'),
+                support_sources=('tests/host/sis3d_model.c',),
+                replaces=('s3savage/savage3d.c',)),
  'vmwaresvga': dict(name='vmwaresvga', define='GL_KERNEL_FAMILY_VMWARE', engine='kernel_engine.c',
                 sources=('vmwaresvga/vmwaresvga3d.c','vmwaresvga/engine.c'),
                 support_sources=('tests/host/vmwaresvga3d_model.c',),
@@ -101,9 +105,9 @@ class GLTests(unittest.TestCase):
   nm=subprocess.check_output(['nm','--defined-only',str(cls.binary)],text=True)
   external=[m[1] for m in re.finditer(r'^[0-9a-fA-F]+ [A-Z] (\S+)$',nm,re.M)]
   assert len(external)==len(set(external)), 'duplicate external GL symbol'
-  if kernel_family in ('i830','rage128','tdfx'):
+  if kernel_family in ('i830','rage128','tdfx','sis300'):
    assert not any(n.startswith('savage3d_') for n in external), 'unexpected Savage backend'
-   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend'}[kernel_family] in external
+   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend'}[kernel_family] in external
   cls.present=out/('present' if sanitize else 'present-benchmark')
   subprocess.run(['clang',*flags,'-include',str(ROOT/'tests/host/desktop/replay_base.h'),str(HERE/'present_test.c'),str(ROOT/'apps/desktop/gl_present.c'),str(ROOT/'apps/desktop/protocol.c'),str(ROOT/'apps/libdeskui/v3.c'),'-o',str(cls.present)],check=True)
  def test_export_surface_and_probe_registration(self):
@@ -268,6 +272,31 @@ class TdfxGLTests(unittest.TestCase):
     names=[line.split()[-1] for line in nm.splitlines()]
     self.assertEqual(len(names),len(set(names)))
     self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+
+class Sis300GLTests(unittest.TestCase):
+ build=classmethod(GLTests.build.__func__)
+ @classmethod
+ def setUpClass(cls):
+  cls.build(sanitize=bool(os.environ.get('CIUKI_DISPLAY_ASAN')),
+            ubsan=True,kernel_family='sis300')
+ def test_h1(self):
+  p=subprocess.run([str(self.binary),'--hardware-quake3'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  rows=re.findall(r'^GL_SIS300_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+)',p.stdout,re.M)
+  self.assertEqual(len(rows),18)
+  self.assertEqual({(r[0],r[1],r[2],r[3]) for r in rows},
+    {(scope,w,h,str(f)) for scope in ('prefix','complete','complete-multipass')
+     for w,h in (('640','480'),('1024','768')) for f in range(3)})
+  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments in rows:
+   # ADD is outside the source-audited capability set; complete frames
+   # retire hardware for the whole context, including buffered draws.
+   if scope=='prefix':
+    self.assertEqual(int(gpu),2202);self.assertGreater(int(fragments),0)
+    self.assertEqual((int(cpu),int(cpu_fragments)),(0,0))
+   else:
+    self.assertEqual((int(gpu),int(fragments)),(0,0))
+    self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+    self.assertGreater(int(cpu_fragments),0)
 
 class I810GLTests(unittest.TestCase):
  # Select the same production build path as every family, with independent

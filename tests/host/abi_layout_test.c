@@ -9,6 +9,8 @@ _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
 
 #include <ciuki/bootstat.h>
+#include <ciuki/display_driver.h>
+_Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");

@@ -771,10 +771,12 @@ void gl_quake3_savage(int default_format) {
     assert(!default_format); gl_kernel_setup(2);
 #elif defined(GL_KERNEL_FAMILY_TDFX)
     assert(!default_format); gl_kernel_setup(2);
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+    assert(!default_format); gl_kernel_setup(2);
 #else
     extern void gl_kernel_fullscreen_setup(unsigned,unsigned); gl_kernel_fullscreen_setup(w,h);
 #endif
-#ifdef GL_KERNEL_FAMILY_VMWARE
+#if defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300)
     extern unsigned gl_kernel_h1_scenarios(void);
     unsigned scenarios=gl_kernel_h1_scenarios();
     for (unsigned scenario=0;scenario<scenarios;scenario++) {
@@ -810,6 +812,8 @@ void gl_quake3_savage(int default_format) {
           "GL_INTEL_FORMAT width="
 #elif defined(GL_KERNEL_FAMILY_TDFX)
           "GL_TDFX_FORMAT width="
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+          "GL_SIS300_FORMAT width="
 #else
           "GL_SAVAGE_FORMAT width="
 #endif
@@ -830,12 +834,12 @@ void gl_quake3_savage(int default_format) {
         memset(work,0,sizeof(work));
 #endif
         extern void gl_savage_scope(unsigned);
-#ifdef GL_KERNEL_FAMILY_VMWARE
+#if defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300)
         gl_savage_scope(scenario); gl_savage_begin(); frame(scenario==2 ? -1 : (int)scenario); glFinish();
 #else
         gl_savage_scope(scenario); gl_savage_begin(); frame(scenario); glFinish();
 #endif
-#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX)
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300)
         extern void gl_kernel_present_lease(const uint32_t *,unsigned,unsigned); gl_kernel_present_lease(pixels,w,h);
 #endif
 #ifdef SW_PROFILE
@@ -849,7 +853,7 @@ void gl_quake3_savage(int default_format) {
     }
     gl_kernel_teardown();
   }
-#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX)
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300)
   extern void gl_quake3_lease_flow(int); gl_quake3_lease_flow(default_format);
 #endif
   gl_kernel_mode(640,480); gl_hardware_native(0); savage_frames=0;
@@ -859,7 +863,7 @@ void gl_quake3_savage(int default_format) {
  * the full-screen lease, whose 640x480 mode switch revokes that generation.
  * The context must regain hardware without a failure mark, and later frames
  * must stay GPU-resident: no READ, no UPLOAD, direct native scanout. */
-#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX)
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300)
 void gl_quake3_lease_flow(int default_format) {
   extern void gl_kernel_desktop_setup(unsigned,unsigned),gl_kernel_teardown(void),gl_kernel_mode(unsigned,unsigned);
   extern void gl_kernel_counters(unsigned *); extern unsigned gl_kernel_draws(void);

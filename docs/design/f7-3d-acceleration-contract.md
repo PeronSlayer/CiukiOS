@@ -138,7 +138,7 @@ blend and alpha test. All unimplemented entries select software. The existing
 | 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | Implemented, unqualified RGB565/D16 subset; BIOS-backed GTT heap and bounded LP ring; varying sampling remains software ([design](f7-family-intel-i810.md)) |
 | 9 mach64 | Mesa 7.11.2 `mach64`, historical out-of-tree DRM `mach64`, [Utah-GLX](https://utah-glx.sourceforge.net/) | Rage Pro: Mesa exposes 2 stages, 1024 textures, D16, B/A; one uploaded mip level | MMIO/GUI FIFO/DMA; not implemented; chips without triangle setup stay software |
 | 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | MMIO/AGP command regulator; not implemented |
-| 11 sis | Mesa 7.11.2 `sis`, Linux `sis` | SiS300 2 units, 1024 textures, D16/D24/D32, B/A; 315 is not covered by this driver | MMIO/AGP queue; neither generation implemented |
+| 11 sis | Mesa 7.11.2 `sis`, Linux `sis` | SiS300 2 units, 1024 textures, D16/D24/D32, B/A; 315 is not covered by this driver | MMIO implemented, UNQUALIFIED ARGB8888/D16 subset, two units through 256 qualified texture size; ADD/full H1 stay software, 315/330 SOFTWARE_ONLY ([design](f7-family-sis-300.md)) |
 | 12 nv2d | Mesa classic `nouveau` nv04/nv10/nv20, Linux `nouveau`; 21.3 mainline then Amber | TNT 2 / GeForce1–2 2 / GeForce3–4 4 units; 1024/2048/4096 textures, D16/D24S8, B/A | PFIFO PIO/DMA push buffers; software-only under f7-26, complete PIO 3D/context lifecycle not established ([evidence](f7-family-nvidia-nv04-nv20.md)) |
 | 13 riva128 | [Utah-GLX](https://utah-glx.sourceforge.net/), NVIDIA public NV3 class references; no Mesa classic DRI shipping claim | 1 unit, 1024 textures, D16, B/A restrictions need qualification | PIO FIFO; not implemented |
 | 14 i740 | Utah-GLX i740; no supported Mesa classic DRI/Linux DRM pairing established here | 1 unit, 1024 textures, D16, B/A restrictions need qualification | MMIO/FIFO/AGP; not implemented |
@@ -1219,7 +1219,51 @@ The branch's synchronous probe and forced-stop marker cleanup remain lead
 follow-ups for the common background owner. Host evidence cannot replace
 real-chip Q1-Q4 qualification or establish Quake III acceleration.
 
-## 17. VMware SVGA3D family integration (f7-31, integration 8)
+## 17. SiS 300 family integration (f7-29, f7-unify2)
+
+The [SiS family design](f7-family-sis-300.md) remains authoritative. Only the
+existing 1039:0300/5300/6300 matches nominate the `R3D_UNQUALIFIED` backend.
+The separate SiS 315/330 descriptor stays `R3D_SOFTWARE_ONLY`. Hardware
+admission requires the current boot's Q1 minimum, Q2 current-mode full-size
+and Q3 precision checks plus durable marker clear for Q4. Ordinary boot
+advertises no hardware features. The synchronous record-hook qualification
+still needs the lead's migration to the common budgeted background owner;
+this harness integration does not change that lifecycle.
+
+The admitted subset retains ARGB8888/D16, two texture units, MODULATE,
+REPLACE and DECAL, blend/alpha/depth tests and the measured sampling
+envelope through 256 texels. Eleven stored levels through 1024 are layout
+support, not an advertised qualified sampling limit. ADD, D24/D32/stencil,
+fog, oversized textures and unsupported state select whole-context software.
+Measured VRAM, the complete 2D lease/cursor reserve, registry exclusions,
+guard pages, bounded queue/idle waits and fault quarantine are unchanged.
+
+`KERNEL_FAMILIES['sis300']` selects `GL_KERNEL_FAMILY_SIS300` through
+`kernel_engine.c` and `quake3.c`. The independent MMIO model receives the
+unchanged complete, multipass and world/entity-prefix H1 streams at 640x480
+and 1024x768. Each prefix has 2202 GPU triangles; complete frames retain
+ADD and use 3000/4600 CPU triangles with zero GPU work. This is fake-engine
+evidence, not real-chip or full Quake III hardware qualification. The
+family entry point delegates to the same GL test class, with UBSan by
+default and the existing optional ASan/LSan policy. Savage's direct scanout
+and T23 mode/lease assertions remain on their existing path.
+
+The integration rechecked Mesa 7.11.2 `sis_context.c:242-250` for two units
+and eleven levels, `sis_context.h:425-434` for queue margin and
+`sis_tris.c:123-149` for final-vertex ARGB fire ordering. Linux v6.12
+[`sis_accel.h:131-159`](https://github.com/torvalds/linux/blob/v6.12/drivers/video/fbdev/sis/sis_accel.h)
+and pinned X.Org
+[`sis300_accel.h:94-119`](https://github.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-sis/blob/0f50f8c3db2b9f1c9d4ecab8ad278e9db6418a92/src/sis300_accel.h)
+describe shared queue length and repeated all-engine-idle observations.
+Linux v6.1
+[`sis_mm.c:72-167`](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/sis/sis_mm.c)
+provides allocation/ownership rather than a 300 command emitter.
+Decision: preserve all register programming and capability gates, main's
+existing whole-context fallback hook and its original submission order,
+and TinyGL-only host linkage. Remove the auto-merged duplicate fallback
+block; no public ABI or SDK record changes are needed.
+
+## 18. VMware SVGA3D family integration (f7-31, integration 8)
 
 Research and repository comparison: 2026-10-28 (`date` checked). The
 [f7-31 family design](f7-family-vmware-svga3d.md) records the pinned protocol,

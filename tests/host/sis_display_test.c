@@ -8,6 +8,11 @@
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/sis/register.c"
 #include "../../src/kernel/drivers/video/registry.c"
+/* The 2D fixture does not exercise the independent 3D owner. */
+const struct render3d_backend *sis3d_backend(void) { return 0; }
+void sis3d_bind_vfs(struct vfs *v) { (void)v; }
+void sis3d_boot_diagnostic(struct sis_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
+int sis3d_owner_stop(struct sis_engine *s) { (void)s; return 0; }
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -427,6 +432,8 @@ static void failures_and_probe(void)
 }
 int main(void)
 {
+    CHECK(sis300_driver.render3d->status==R3D_UNQUALIFIED && sis300_driver.render3d->backend);
+    CHECK(sis315_driver.render3d->status==R3D_SOFTWARE_ONLY && !sis315_driver.render3d->backend);
     for (unsigned gen=0;gen<2;gen++) for (unsigned bpp=16;bpp<=32;bpp+=16) { commands(gen,bpp); cursors(gen,bpp); }
     for (unsigned gen=0;gen<2;gen++) lifecycle_and_identity(gen);
     failures_and_probe();
