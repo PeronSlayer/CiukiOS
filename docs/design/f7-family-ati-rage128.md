@@ -371,3 +371,12 @@ listed above) and Mesa 7.11.2 `r128/r128_ioctl.c:118-143`, SHA-256
 The latter submits vertices through DRM_R128_VERTEX, rather than supplying
 an independent pure-PIO initialization/flush recipe; it does not remove D-F4's
 transport gate. Its origin is the pinned Mesa archive linked above.
+
+
+## f7-bgqual scheduling audit (2026-10-29)
+
+Rage128 has an inert compiler backend: its qualified predicate always refuses.
+The production record hook does not run a 3D qualification, so there is no
+synchronous work to move and no mode cache to recheck.
+
+See [the common audit](../validation/f7-bgqual.md).

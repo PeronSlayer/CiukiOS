@@ -30,7 +30,11 @@ void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)
     allocated[i]=0; blocks--; free(p);
 }
 void kpreempt_point(void) { assert(!model.lock); }
-void klog(const char *fmt,...) { (void)fmt; }
+static void bgqual_observe(const char *line);
+void klog(const char *fmt,...) {
+    char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap);
+    va_end(ap); bgqual_observe(line);
+}
 int fbdev_render3d_prepare(uint32_t generation)
 { assert(generation==42 && !prepared && !model.lock); prepared=1; return 0; }
 void fbdev_render3d_prepared(void) { assert(prepared && !model.lock); prepared=0; }
@@ -64,6 +68,11 @@ int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16
     begin_calls++; *previous=variant==1;
     return variant==2 ? -EIO : 0;
 }
+#define BGQUAL_CLOCK model.clock
+#define BGQUAL_LOCKED model.lock
+#define BGQUAL_WRITES model.writes
+#include "render3d_bgqual_fixture.h"
+extern void intel3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant=(unsigned)strtoul(argv[1],0,10); setup();
@@ -73,10 +82,19 @@ int main(int argc,char **argv)
     if (variant==5) model.fail_submit=1;
     if (variant==7) model.revoke_write=2;
     intel3d_bind_vfs((struct vfs *)(uintptr_t)1); intel3d_boot_diagnostic();
+    bgqual_drain(intel3d_desktop_presented,42);
     assert(!prepared && !blocks && model.enters==model.leaves);
     struct render3d_service *service=calloc(1,sizeof(*service)); assert(service);
     const struct render3d_host host={0,allocate,release,clock_us,0};
     int e=intel3d_owner_attach(service,&host,42);
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(e==-ENODEV && !shared.quarantined && !blocks);
+        assert(bgqual_jumped ? begin_calls==1 && clear_calls==1 : !begin_calls && !clear_calls);
+        free(service);
+        printf("PASS background owner intel3d_owner_test.c %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     if (!variant) {
         assert(!e && begin_calls==1 && clear_calls==1 && model.selfchecks==334);
         struct ciuki_r3d_caps caps; render3d_backend_caps(service,&caps);

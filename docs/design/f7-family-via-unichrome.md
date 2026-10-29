@@ -566,3 +566,13 @@ recorded with its phase times. No scanout hook is implemented: a GL frame
 is presented by a CPU read of the linear copy. Physical qualification on
 VIA silicon is still required; host fake-engine results do not qualify a
 chip.
+
+
+## f7-bgqual scheduling audit (2026-10-29)
+
+VIA already follows the f7-13 idle worker lifecycle, uses page-backed scratch,
+and keeps device/layout raster evidence with a short Q1 mode recheck. This
+directive preserves that implementation; its existing host suite remains
+required regression evidence.
+
+See [the common audit](../validation/f7-bgqual.md).

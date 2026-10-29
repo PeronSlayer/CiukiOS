@@ -47,7 +47,10 @@ static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const s
     for (unsigned i=0;i<R3D_REFS;i++) if (i!=2 && i!=4) {
         const struct render3d_resource *a=gpu->r[i],*b=cpu->r[i];
         for (unsigned n=0;n<a->width*a->height;n++) {
-            if (n && n%(a->width*4)==0 && d->yield) d->yield(d->memory.ctx);
+            if (n && n%(a->width*4)==0) {
+                int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+                if (d->yield) d->yield(d->memory.ctx);
+            }
             if (i==1) {
                 d->actual=((const uint16_t *)a->shadow)[n]; d->expected=((const uint16_t *)b->shadow)[n];
                 int delta=(int)d->actual-(int)d->expected;
@@ -80,7 +83,8 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
         unsigned w=phase ? d->mode_width : 64,h=phase ? d->mode_height : 64;
         d->qualification_phase=phase+1;
         uint64_t phase_start=host->now_us(host->ctx);
-        e=create(&gpu,d,host,w,h,true);
+        e=r3d_probe_gate(d->qualification,phase==0 ? "Q1" : phase==1 ? "Q2" : "Q3");
+        if (!e) e=create(&gpu,d,host,w,h,true);
         if (!e) e=create(&cpu,d,host,w,h,false);
         unsigned scenes=phase==0 ? 2 : phase==1 ? 4 : 23;
         for (unsigned scene=0;!e && scene<scenes;scene++) {
@@ -128,8 +132,8 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
                 gr[i]=(i==2 && !q->texture) || (i==4 && !q->texture1) ? 0 : gpu.r[i];
                 cr[i]=gr[i] ? cpu.r[i] : 0;
             }
-            struct render3d_job job={0};
-            while (!render3d_scalar_slice(q,cr,&job,host)) { if (host->yield) host->yield(host->ctx); }
+            e=r3d_probe_scalar(d->qualification,q,cr,host);
+            if (e) break;
             e=tdfx3d_experiment_run(d,q,gr);
             if (!e) e=compare(d,&gpu,&cpu);
             if (host->yield) host->yield(host->ctx);

@@ -5,6 +5,7 @@
 #include <ciuki/task.h>
 #include "registers.h"
 #include "i8103d.h"
+#include "../render3d_probe_worker.h"
 static struct i8103d_device device;
 static struct i810_engine *engine;
 static struct vfs *marker_vfs;
@@ -179,8 +180,8 @@ static int check2d(void *ctx)
 { (void)ctx; return borrowed ? -EIO : video_probe_pixels(&engine->native); }
 static void fault(void *ctx)
 { (void)ctx; (void)video_fault(&engine->native,"render3d_unproved",-EIO); }
-static void *allocate(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
-static void release(void *ctx,void *p) { (void)ctx; kfree(p); }
+static void *allocate(void *ctx,size_t bytes) { (void)ctx; return bg_alloc(bytes,i8103d_backend()->resident_bytes); }
+static void release(void *ctx,void *p) { (void)ctx; bg_free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return engine->native.io.now(engine->native.io.ctx); }
 static void pause(void *ctx) { (void)ctx; task_yield(); }
 static bool token(void)
@@ -201,10 +202,11 @@ static bool backing_safe(const struct i810_engine *e,const struct pci_func *pci,
         video_disjoint(backing,bytes,pci->bar[1]&~15u,0x80000) &&
         video_disjoint(backing,bytes,e->native.fb.phys,e->aperture_bytes);
 }
-void i8103d_boot_diagnostic(struct i810_engine *e)
+static struct i810_engine *pending_engine;
+static void qualification(void *arg)
 {
-    if (reported || !e || !e->native.ready || !token()) return;
-    reported=true; engine=e;
+    (void)arg;
+    struct i810_engine *e=pending_engine; engine=e;
     const struct fb_device *fb=&e->native.fb;
     const struct pci_func *pci=display_driver_owner();
     int error=-EOPNOTSUPP; bool pinned=false,armed=false;
@@ -225,10 +227,10 @@ void i8103d_boot_diagnostic(struct i810_engine *e)
         !i810_gtt_region(e,first,bytes,&backing)) goto done;
     root=video_read(&e->native,32,PGTBL_CTL);
     if (!backing_safe(e,pci,bytes)) goto done;
-    device=(struct i8103d_device){.heap={{first+81920u,bytes-81920u},first+bytes-I8103D_TEXTURE_MIN,pci->device},
+    device=(struct i8103d_device){.qualification=&bg.control,.heap={{first+81920u,bytes-81920u},first+bytes-I8103D_TEXTURE_MIN,pci->device},
         .generation=fb->generation,.width=fb->width,.height=fb->height,
         .io={0,enter,leave,begin,fence,read_memory,write_memory,submit,finish,low_idle,check2d,fault}};
-    error=fbdev_render3d_prepare(fb->generation); if (error) goto done; pinned=true;
+    error=bg_prepare(fb->generation); if (error) goto done; pinned=true;
     if (!marker_vfs) { error=-ENODEV; reason="marker_store"; goto done; }
     /* Positive 2D owner reservation: aperture and physical BIOS backing.
      * The common owner's stop path retains both on unresolved completion. */
@@ -236,7 +238,7 @@ void i8103d_boot_diagnostic(struct i810_engine *e)
     aperture=video_map(&e->native,RES_MMIO,fb->phys+first,bytes);
     if (!aperture) { error=-ENOMEM; reason="aperture_claim"; goto done; }
     bool previous=false;
-    error=display_attempt_marker(marker_vfs,"3d-i810",pci->vendor,pci->device,0,false,&previous,0);
+    error=bg_marker(marker_vfs,"3d-i810",pci->vendor,pci->device,0,false,&previous,0);
     if (previous) error=-EACCES;
     reason=previous ? "retained_marker" : "marker_begin";
     if (error) goto done;
@@ -244,31 +246,52 @@ void i8103d_boot_diagnostic(struct i810_engine *e)
     const struct render3d_host host={0,allocate,release,now,pause};
     error=i8103d_probe(&device,&host); reason="engine_probe";
     device.qualified=false; /* durable clear is the final admission gate */
+    if (!error) error=r3d_probe_gate(&bg.control,"Q4");
+    if (r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
+    if (armed && !device.lost &&
+        bg_owner_restored(&e->native.ready,&e->native.quarantined,&e->native.cpu_safe)) {
+        device.lost=true; error=-EIO; reason="owner_lost";
+        /* No cursor/register access outside the presenter on owner loss. */
+        e->native.quarantined=true; e->native.ready=e->native.cpu_safe=false;
+        e->native.reason=reason; e->native.pending_record=true;
+    }
     if (armed && !device.lost && !borrowed) {
-        int clear=display_attempt_marker(marker_vfs,"3d-i810",pci->vendor,pci->device,0,true,0,0);
+        int clear=bg_marker(marker_vfs,"3d-i810",pci->vendor,pci->device,0,true,0,0);
         if (clear) { error=clear; reason="marker_clear"; }
         else if (!error) device.qualified=true;
     }
 done:
+    if (!error && r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
     if (error) device.qualified=false;
-    if (pinned) fbdev_render3d_prepared();
+    if (pinned) bg_prepared();
+    bg.control.result=error;
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u generation=%u phase=%u color_lsb=%u depth_lsb=%u",
         device.qualified ? "qualified" : "refused",reason,error,device.qualified,fb->generation,
         device.failed_phase,device.max_color_error,device.max_depth_error);
 }
 int i8103d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (!device.qualified || device.lost || device.generation!=generation || !live()) return -EOPNOTSUPP;
+    if (bg.control.active || !device.qualified || device.lost || device.generation!=generation || !live()) return -EOPNOTSUPP;
     if (device.consumer && device.consumer!=s) return -EBUSY;
     device.consumer=s; render3d_init(s,host,generation,i8103d_backend(),&device,device.heap.range);
     return 0;
 }
 int i8103d_owner_stop(struct i810_engine *e)
 {
+    if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
     device.qualified=false;
     if (borrowed || device.locked) return -EIO;
     if (device.consumer) render3d_device_lost(device.consumer);
     device.consumer=0; aperture=0;
     return 0;
+}
+
+void i8103d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+void i8103d_boot_diagnostic(struct i810_engine *e)
+{
+    bg_reap();
+    if (reported || !e || !e->native.ready || !token()) return;
+    pending_engine=e;
+    reported=bg_queue("i810",e->native.fb.generation,qualification,0,e->native.io.now,e->native.io.ctx);
 }

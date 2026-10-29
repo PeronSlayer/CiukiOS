@@ -4,6 +4,7 @@
 #define CIUKI_TDFX3D_H
 #include "engine.h"
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 
 #define TDFX3D_PAGE 4096u
 #define TDFX3D_TMU_MIN (128u * 1024u)
@@ -71,6 +72,7 @@ struct tdfx3d_memory {
     void (*quarantine)(void *);
 };
 struct tdfx3d_experiment {
+    struct render3d_qualification *qualification;
     enum tdfx3d_chip chip;
     struct tdfx_io io;
     struct tdfx3d_memory memory;

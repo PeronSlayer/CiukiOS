@@ -8,6 +8,7 @@
 #include <ciuki/desktop.h>
 #include "intel2d.h"
 #include "intel3d.h"
+#include "../render3d_probe_worker.h"
 
 #define BASELINE_BYTES (4u*12288u)
 static struct intel3d_device device;
@@ -37,7 +38,7 @@ static void yield_reference(void *ctx) { (void)ctx; kpreempt_point(); }
 
 int intel3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (!s || !host || preparing || marker_fresh || !device.qualified ||
+    if (!s || !host || bg.control.active || preparing || marker_fresh || !device.qualified ||
         device.lost || generation!=device.generation || !intel2d_3d_live(generation,device.heap)) return -ENODEV;
     if (consumer) return -EBUSY;
     render3d_init(s,host,generation,intel3d_backend(),&device,device.heap); consumer=s; return 0;
@@ -46,7 +47,7 @@ void intel3d_owner_detach(struct render3d_service *s,void *arg)
 { if (arg==&device && consumer==s) consumer=0; }
 int intel3d_owner_stop(void)
 {
-    if (preparing) return -EBUSY;
+    if (preparing || bg.control.active) return -EBUSY;
     device.qualified=device.fullsize_qualified=device.precision_qualified=false;
     if (consumer) {
         int e=render3d_close(consumer);
@@ -67,6 +68,7 @@ struct scratch {
 static uint32_t probe_resident_bytes;
 static void *probe_alloc(size_t bytes)
 {
+    if (r3d_probe_checkpoint(&bg.control)) return 0;
     if (!bytes || bytes>R3D_RAM_LIMIT-8) return 0;
     uint32_t extent=(uint32_t)bytes+8;
     uint32_t charge=(extent+PAGE_SIZE-1)&~(PAGE_SIZE-1);
@@ -149,17 +151,18 @@ static int baseline(struct render3d_request *q)
     return e;
 }
 
-void intel3d_boot_diagnostic(void)
+static void qualification(void *arg)
 {
-    if (reported || preparing || !marker_vfs) return;
+    (void)arg;
+    bg.control.result=-ENODEV;
     void *memory;
     uint32_t generation;
     if (intel2d_3d_link(&engine,&memory,&allocation,&generation)) return;
     (void)memory; /* backing is accessed only through the shared 2D owner */
     if (allocation.bytes<=BASELINE_BYTES+INTEL3D_TEXTURE_BYTES ||
-        fbdev_render3d_prepare(generation)) return;
-    reported=preparing=true;
-    device=(struct intel3d_device){.generation=generation,.pci_device=engine->chip->device,
+        bg_prepare(generation)) return;
+    preparing=true;
+    device=(struct intel3d_device){.qualification=&bg.control,.generation=generation,.pci_device=engine->chip->device,
         .heap={allocation.first+BASELINE_BYTES,allocation.bytes-BASELINE_BYTES},
         .mode_width=engine->fb.width,.mode_height=engine->fb.height,.texture_bytes=INTEL3D_TEXTURE_BYTES,
         .shadow_baseline=true,.io={.owns=owns,.enter=enter,.leave=leave,.now=now,.idle=idle,
@@ -169,11 +172,13 @@ void intel3d_boot_diagnostic(void)
     int e=q ? baseline(q) : -ENOMEM;
     bool previous=false;
     if (!e) {
-        e=display_attempt_marker(marker_vfs,"intel3d",0x8086,device.pci_device,0,false,&previous,0);
+        e=bg_marker(marker_vfs,"intel3d",0x8086,device.pci_device,0,false,&previous,0);
         marker_fresh=!e && !previous;
         if (previous) e=-EIO;
     }
     for (unsigned phase=0;!e && phase<3;phase++) {
+        e=r3d_probe_gate(&bg.control,phase==0 ? "Q1" : phase==1 ? "Q2" : "Q3");
+        if (e) break;
         struct scratch *s=scratch_create(phase,q);
         e=s ? intel3d_probe_begin(&device,&s->probe) : -ENOMEM;
         if (!e) {
@@ -189,16 +194,30 @@ void intel3d_boot_diagnostic(void)
         if (phase==INTEL3D_PRECISION && !device.lost) e=0;
     }
     probe_free(q);
+    if (!e) e=r3d_probe_gate(&bg.control,"Q4");
+    if (r3d_probe_check(&bg.control)) e=-ETIMEDOUT;
     if (marker_fresh && !intel2d_3d_live(device.generation,device.heap)) {
         device.lost=true; e=-EIO; /* never clear an attempt after owner loss */
     }
     if (marker_fresh && !device.lost) {
-        int clear=display_attempt_marker(marker_vfs,"intel3d",0x8086,device.pci_device,0,true,&previous,0);
+        int clear=bg_marker(marker_vfs,"intel3d",0x8086,device.pci_device,0,true,&previous,0);
         if (!clear) marker_fresh=false; else e=clear;
     }
+    if (!e && r3d_probe_check(&bg.control)) e=-ETIMEDOUT;
     if (e || marker_fresh || device.lost) device.qualified=device.fullsize_qualified=device.precision_qualified=false;
+    bg.control.result=e;
     klog("[3d] driver=intel2d result=%s error=%d heap=%u bytes=%u minimum=%u fullsize=%u precision=%u marker=%u",
         device.qualified ? "qualified" : "software",e,device.heap.first,device.heap.bytes,
         device.qualified,device.fullsize_qualified,device.precision_qualified,marker_fresh);
-    preparing=false; fbdev_render3d_prepared();
+    preparing=false; bg_prepared();
+}
+
+void intel3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+void intel3d_boot_diagnostic(void)
+{
+    bg_reap();
+    if (reported || preparing || !marker_vfs) return;
+    void *memory; uint32_t generation;
+    if (intel2d_3d_link(&engine,&memory,&allocation,&generation)) return;
+    reported=bg_queue("intel2d",generation,qualification,0,engine->io.now,engine->io.ctx);
 }

@@ -3,6 +3,7 @@
 #define CIUKI_SIS3D_H
 #include "sis.h"
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 /* The pre-stencil family subset; do not inherit future common features. */
 #define SIS3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
 #define SIS3D_TEXTURE_MIN (256u * 1024u)
@@ -17,6 +18,7 @@ struct sis3d_memory {
     void (*leave)(void *);
 };
 struct sis3d_device {
+    struct render3d_qualification *qualification;
     struct sis_engine *engine;
     struct sis3d_memory memory;
     struct render3d_extent heap;

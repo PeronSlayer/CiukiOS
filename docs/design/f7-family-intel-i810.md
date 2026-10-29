@@ -247,3 +247,34 @@ semantics, global cache-flush cost, full-mode upload/readback watchdog refusal,
 write-only-state restoration and absent physical hardware. The fake engine
 models the logical CPU aperture view; it does not emulate raw physical GTT
 swizzling or establish throughput. Physical qualification remains mandatory.
+
+
+## f7-bgqual: background qualification (2026-10-29)
+
+This amendment supersedes earlier notes leaving the background-hook adaptation
+pending. `i8103d_boot_diagnostic()` in `i810/i8103d_owner.c` captures the owner and mode and queues an
+idle-priority kernel task; it performs no qualification in `record()`. The task
+waits for the first desktop-frame notification and refuses a stale generation
+before touching the engine. It uses the private shared
+`render3d_probe_worker.h`/`render3d_qualify.h` mechanism, following f7-13.
+
+Budgets are five seconds total and 1.5 seconds per gate, including scalar
+reference work and scratch preparation. CPU slices yield outside presenter
+ownership; hardware scenes retain the existing bounded transactions and
+restore proofs. A restored overrun refuses admission, clears the fresh durable
+marker with its own bounded background VFS request, and leaves a healthy engine
+out of quarantine. An unresolved writer still retains its marker/resources.
+The existing `3d=probe` gate, marker identity, formats and silicon restrictions
+are preserved. Qualification scratch is page-backed and charged with backend
+residency under the existing render3d RAM ceiling.
+
+Intel 810/815 keeps **current-mode-only** qualification: it has no device/layout
+raster-evidence cache, and its stop/generation/target-size checks revoke
+admission after a mode change. It does not inherit Savage/VIA's cached Q2/Q3
+results. A short Q1 recheck cannot establish an unmeasured full-size target.
+The host owner fixtures cover deferred execution, stale queued work and
+restored budget refusal; backend models remain host evidence, not silicon
+qualification. See [research and validation](../validation/f7-bgqual.md).
+
+The owner orchestration seam stubs a restored scene; the separate packet/runtime
+models retain responsibility for actual LP-ring programming and restoration.

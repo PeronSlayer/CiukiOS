@@ -3,6 +3,7 @@
 #ifndef CIUKI_INTEL3D_PRIVATE_H
 #define CIUKI_INTEL3D_PRIVATE_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 
 #define INTEL3D_WORDS 128u
 #define INTEL3D_SAVED_WORDS 256u
@@ -41,6 +42,7 @@ struct intel3d_packet {
     uint32_t words[INTEL3D_WORDS];
 };
 struct intel3d_device {
+    struct render3d_qualification *qualification;
     struct intel3d_io io;
     struct render3d_extent heap;
     uint32_t generation;

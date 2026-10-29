@@ -51,6 +51,9 @@ class Intel3DTests(unittest.TestCase):
                         *[str(ROOT / n) for n in sources], '-lm', '-o', str(binary)], check=True)
         for variant in range(11):
             subprocess.run([str(binary), str(variant)], check=True)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+            subprocess.run([str(binary), '0'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
         names = [line.split()[-1] for line in subprocess.check_output(
             ['nm', '--defined-only', '--extern-only', str(binary)], text=True).splitlines()]
         self.assertEqual(len(names), len(set(names)))
@@ -105,8 +108,9 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 15)
-        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 15 unique backend/probe/owner definitions')
+        self.assertEqual(len(all_names), 16)
+        self.assertIn('intel3d_desktop_presented', all_names)
+        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 16 unique backend/probe/owner definitions')
         for source in ('engine.c', 'driver.c'):
             unit = OUT / source.replace('.c', '.o')
             subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
@@ -117,8 +121,8 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 32)
-        print('PASS all five Intel production units: 32 unique external definitions')
+        self.assertEqual(len(all_names), 33)
+        print('PASS all five Intel production units: 33 unique external definitions')
 
 
 if __name__ == '__main__':

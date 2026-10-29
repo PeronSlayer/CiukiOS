@@ -41,6 +41,8 @@ class Sis3DTests(unittest.TestCase):
    '-fsanitize='+sanitizer,'-fno-sanitize-recover=all','-I',str(ROOT/'src/kernel/include'),
    *[str(ROOT/s) for s in sources],'-lm','-o',str(binary)],check=True)
   for variant in range(15):subprocess.run([str(binary),str(variant)],check=True)
+  for scenario in ('phase','q2','q3','total','late','stale'):
+   subprocess.run([str(binary),'14'],check=True,env={**os.environ,'CIUKI_BGQUAL_TEST':scenario})
  def test_target(self):
   flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
   symbols=set()

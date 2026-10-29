@@ -319,6 +319,7 @@ static void snapshot(struct ciuki_accel_info *out)
     out->quarantined=engine.quarantined; out->generation=engine.fb.generation;
     out->operations=engine.operations; out->idle_waits=engine.idle_waits; out->fallbacks=engine.fallbacks;
 }
+extern void tdfx3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     tdfx3d_boot_diagnostic(&engine,render_vfs);
@@ -339,6 +340,6 @@ const struct display_driver tdfx_driver={
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
-    .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
+    .desktop_presented=tdfx3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
     .cursor_test=tdfx_cursor_check
 };

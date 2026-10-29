@@ -503,6 +503,7 @@ static void snapshot(struct ciuki_accel_info *out)
         .quarantined=engine.quarantined,.generation=display.generation,
         .operations=engine.operations,.idle_waits=engine.waits,.fallbacks=engine.fallbacks};
 }
+extern void intel3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     if (intel3d_boot_diagnostic) intel3d_boot_diagnostic();
@@ -520,6 +521,6 @@ static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
     .attempt_files={"C:/system/settings/intel2d-%04x.cfg","C:/system/settings/accel-intel3d-8086-%04x.cfg"}, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot
+    .attempt_failed=attempt_failed,.desktop_presented=intel3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

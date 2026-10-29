@@ -207,3 +207,14 @@ possible. No hardware FPS claim is made.
 | `s3v_accel.c` | `0caaa61fe20892a15d1688250d91f7965c7cab02129164a88af578109097b7e4` |
 | `s3v_driver.c` | `e3c720395d1aebf7ce4f1236eb54cab52e8d1143c39ec6fb88c1edfba26322c4` |
 | `wrkc24_3.htm` | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
+
+
+## f7-bgqual scheduling audit (2026-10-29)
+
+ViRGE has a host-testable backend/probe, but the production record hook only
+reports `rgb565_attachment_owner_pending`. It does not run that probe or touch
+3D registers, claim a 3D heap or create a marker. Wiring a new typed-attachment
+owner is outside this scheduling change. There is no production qualification
+or mode cache to move/recheck.
+
+See [the common audit](../validation/f7-bgqual.md).
