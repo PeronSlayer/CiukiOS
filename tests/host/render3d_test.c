@@ -257,6 +257,78 @@ static void hardware(void)
     free_mem(NULL,service.contexts[0].resources[0].shadow); free_mem(NULL,service.contexts[0].resources); memset(&service,0,sizeof(service));
     puts("second family qualification, VRAM reservations, no-write rejection, idle fences and quarantine retention PASS");
 }
+static unsigned latch_downloads,latch_releases,latch_busy;
+static bool latch_seen[R3D_RESOURCES];
+static int latch_enter(void *ctx)
+{
+    if (latch_busy) { latch_busy--; return -EBUSY; }
+    return enter(ctx);
+}
+static int latch_download(void *ctx,struct render3d_resource *r)
+{
+    (void)ctx;
+    unsigned index=(unsigned)(r-service.contexts[0].resources);
+    assert(index<R3D_RESOURCES && !latch_seen[index] && service.busy && r->references==1);
+    latch_seen[index]=true; latch_downloads++; now+=15000;
+    *(uint32_t *)r->shadow=0xff000000u|r->handle;
+    return 0;
+}
+static void latch_unreserve(void *ctx)
+{
+    (void)ctx; latch_releases++;
+    assert(latch_downloads==R3D_RESOURCES && !service.contexts[0].hardware);
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        const struct render3d_resource *r=&service.contexts[0].resources[i];
+        assert(!r->stale && !r->hardware && !r->resident && !r->offset && !r->references);
+    }
+}
+static void paced_latch(void)
+{
+    struct render3d_backend backend=fake_family;
+    backend.whole_context_fallback=true; backend.download=latch_download;
+    backend.enter=latch_enter; backend.unreserve=latch_unreserve;
+    init(&backend); qualify=true;
+    uint32_t c=create(1,R3D_AUTO),target=0;
+    latch_downloads=latch_releases=0; memset(latch_seen,0,sizeof(latch_seen));
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        /* Start at the next free page so this readback fixture does not hit
+         * the separate allocator's 64-collision search bound. */
+        service.heap_first=0x300000u+i*4096;
+        uint32_t t=image(1,c,R3D_COLOR,1,1,NULL); if (!i) target=t;
+        /* Completed hardware attachments with stale canonical shadows. */
+        service.contexts[0].resources[i].resident=service.contexts[0].resources[i].stale=true;
+    }
+    service.heap_first=0x300000u;
+    struct render3d_request q=clear(target,0xffc0ffee);
+    struct render3d_fence f={0};
+    unsupported_command=true;
+    unsigned retries=0;
+    /* Presenter conflicts and every download share one call allowance. */
+    for (;;) {
+        uint64_t before=now,sequence=service.sequence;
+        latch_busy=3;
+        int e=render3d_submit(&service,1,c,&q,sizeof(q),&f);
+        assert(now-before<=35000 && !service.busy);
+        if (!e) break;
+        assert(e==-EAGAIN && !f.sequence && !service.queued && service.sequence==sequence);
+        assert(service.contexts[0].hardware && !latch_releases && !service.contexts[0].failure);
+        for (unsigned i=0;i<R3D_RESOURCES;i++) {
+            const struct render3d_resource *r=&service.contexts[0].resources[i];
+            assert(r->hardware && r->offset && r->resident && !r->references);
+            assert(r->stale==!latch_seen[i]);
+        }
+        assert(++retries<R3D_RESOURCES);
+    }
+    assert(retries>1 && latch_downloads==R3D_RESOURCES && latch_releases==1);
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        const struct render3d_resource *r=&service.contexts[0].resources[i];
+        assert(*(uint32_t *)r->shadow==(0xff000000u|r->handle));
+    }
+    drain();
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xffc0ffee);
+    assert(!render3d_close(&service) && latch_releases==1 && !outstanding);
+    puts("paced latch PASS: 256 stale attachments, 15 ms downloads and presenter retries share a call budget; progress survives EAGAIN; ownership and heap released only after all shadows synchronize");
+}
 static void limits(void)
 {
     init(NULL); uint32_t c=create(1,R3D_SOFTWARE), id;
@@ -438,7 +510,7 @@ int main(int argc,char **argv)
     canonical_rgb565();
     if (argc==2 && !strcmp(argv[1],"queued-close")) queued_close();
     else if (argc==2 && !strcmp(argv[1],"completed-receipts")) completed_receipts();
-    else { security(); software(); queues(); hardware(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
+    else { security(); software(); queues(); hardware(); paced_latch(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
     assert(!outstanding);
     puts("universal 3D host model PASS"); fflush(stdout); return 0;
 }

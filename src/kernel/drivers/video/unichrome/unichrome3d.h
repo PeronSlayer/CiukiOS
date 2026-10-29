@@ -9,6 +9,7 @@
 #define UC3D_MAX_TEXTURE 512u
 #define UC3D_MAX_WORDS 15000u /* Linux v6.1 VIA_PCI_BUF_SIZE / 4 */
 #define UC3D_TEXTURE_MIN (256u * 1024u)
+#define UC3D_UMA_MAX (64u * 1024u * 1024u) /* existing northbridge decoder */
 #define UC3D_HEADER2 0xf210f110u
 #define UC3D_NOTEX 0x00010000u
 #define UC3D_TEX0 0x00020000u
@@ -108,6 +109,8 @@ struct uc3d_device {
     /* Optional background pacing, called only outside engine ownership.
      * Nonzero ends qualification (budget); it yields the CPU otherwise. */
     int (*probe_checkpoint)(void *);
+    /* Non-yielding earliest owner budget check, safe inside engine windows. */
+    int (*probe_check)(void *);
     /* Optional owner heap for the first/last hardware context (f7-15). */
     int (*reserve)(void *);
     void (*unreserve)(void *);
@@ -119,7 +122,7 @@ struct uc3d_device {
     uint32_t wait_us, job_work;
     /* Q2 measurements: slowest engine ns/pixel, CPU ns per VRAM access. */
     uint32_t fill_ns, transfer_ns;
-    uint64_t engine_us, engine_pixels, transfer_until;
+    uint64_t engine_us, engine_pixels, transfer_until, execution_until, restore_until;
     /* Runtime evidence: on-demand downloads, uploads, skipped uploads. */
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;
     uint32_t failed_phase, expected, actual, guard_offset, precision_phase, samples;
@@ -130,9 +133,12 @@ const struct render3d_backend *uc3d_backend(void);
 int uc3d_dispatch(struct uc3d_device *, const uint32_t *, unsigned, const struct uc3d_bindings *);
 /* Offscreen self-check, never the scanout activation test. */
 int uc3d_selfcheck(struct uc3d_device *);
-/* Inside enter/leave: copy every step'th row (and the last row) of one
- * resident colour/depth attachment to its shadow, complete guards checked. */
+/* Runtime inside enter/leave; qualification outside ownership after restore.
+ * Copy every step'th row (and the last row), complete guards checked. */
 int uc3d_download_rows(struct uc3d_device *, struct render3d_resource *, unsigned step);
+/* Qualification's disjoint claimed linear transfers, outside ownership. */
+int uc3d_probe_upload(struct uc3d_device *, const struct render3d_request *,
+                      struct render3d_resource *const [R3D_REFS]);
 /* Service work of one request: sum ceil(span X) * ceil(span Y), exactly
  * render3d.c validate() and the opengl32 admission measure. */
 uint64_t uc3d_request_work(const struct render3d_request *);

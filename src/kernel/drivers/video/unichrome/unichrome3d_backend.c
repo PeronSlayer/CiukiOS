@@ -21,22 +21,34 @@ static bool live(const struct uc3d_device *d)
 static bool valid(const struct uc3d_device *d)
 { return live(d) && (!d->memory.valid || d->memory.valid(d->memory.ctx)); }
 static uint64_t now(struct uc3d_device *d) { return d->engine->io.now(d->engine->io.ctx); }
-/* Q4 derives the engine bound from Q2's measured fill rate; probing and an
- * unmeasured device keep the existing 20 ms window. */
+/* Q4 derives the whole-job bound from Q2. Qualification keeps the existing
+ * 20 ms job window; each hardware wait is independently <=20 ms as well. */
 static uint32_t wait_bound(const struct uc3d_device *d)
 { return d->wait_us && !d->probing ? d->wait_us : UC_WAIT_US; }
+static int execution_check(struct uc3d_device *d)
+{
+    if (d->execution_until && now(d)>=d->execution_until) return -ETIMEDOUT;
+    /* Restoration has its own allowance after the qualification budget ends. */
+    return !d->restore_until && d->probe_check ? d->probe_check(d->memory.ctx) : 0;
+}
+static void restoration(struct uc3d_device *d)
+{
+    if (!d->restore_until) d->restore_until=now(d)+UC_WAIT_US;
+    d->execution_until=d->restore_until;
+}
 static int drain(struct uc3d_device *d)
 {
     struct uc_engine *e=d->engine;
     uint64_t start=now(d);
-    uint32_t bound=wait_bound(d);
     for (unsigned n=0;n<UC_POLL_LIMIT;n++) {
         if (!valid(d)) { e->cpu_safe=false; return -EIO; }
         e->status=e->io.read(e->io.ctx,UC_STATUS);
         if (e->status==UINT32_MAX) { e->cpu_safe=false; return -EIO; }
-        if ((e->status&UC_QUEUE_EMPTY) && !(e->status&UC_BUSY)) { e->cpu_safe=true; return 0; }
+        if ((e->status&UC_QUEUE_EMPTY) && !(e->status&UC_BUSY)) {
+            e->cpu_safe=true; return execution_check(d);
+        }
         e->cpu_safe=false;
-        if (now(d)-start>=bound) break;
+        if (execution_check(d) || now(d)-start>=UC_WAIT_US) break;
     }
     e->timeouts++; return -ETIMEDOUT;
 }
@@ -60,7 +72,7 @@ int uc3d_dispatch(struct uc3d_device *d,const uint32_t *p,unsigned count,const s
     struct uc_io *io=&d->engine->io;
     unsigned at=0;
     while (at<count) {
-        if (now(d)-d->started>=wait_bound(d)) return -ETIMEDOUT;
+        err=execution_check(d); if (err) return err;
         at++; /* Verified H2, never written to the transmission aperture. */
         uint32_t selector=p[at++];
         io->write(io->ctx,UC_TRANSET,selector);
@@ -278,22 +290,26 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
      * by the display worker. No register or VRAM access occurs here. */
     return encode(d,q,&b,d->commands,UC3D_COMMAND_WORDS,false)<0 ? -EINVAL : 0;
 }
+static int transfer_window(struct uc3d_device *,unsigned *);
 static int guards(struct uc3d_device *d,struct render3d_resource *r,bool initialize)
 {
-    uint64_t chunk=now(d);
+    unsigned window=0;
+    uint64_t chunk=0;
     for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=4) {
+        int err=transfer_window(d,&window); if (err) return err;
+        if (!(i&511u)) chunk=now(d); /* exclude checkpoint scheduling time */
         uint32_t offset=r->offset+(side ? r->reserved-4096 : 0)+i;
         if (initialize) d->memory.write(d->memory.ctx,offset,GUARD,4);
         else {
             uint32_t actual=d->memory.read(d->memory.ctx,offset,4);
-            if (actual!=GUARD) { d->guard_offset=offset; d->expected=GUARD; d->actual=actual; return -EIO; }
+            if (actual!=GUARD) {
+                d->guard_offset=offset; d->expected=GUARD; d->actual=actual;
+                quarantine(d); return -EIO;
+            }
         }
-        if ((i&511u)==508u) {
-            if (!valid(d) || now(d)-chunk>=1000) return -ETIMEDOUT;
-            chunk=now(d);
-        }
+        if ((i&511u)==508u && now(d)-chunk>=1000) return -ETIMEDOUT;
     }
-    return 0;
+    return transfer_window(d,&(unsigned){0});
 }
 /* Runtime frames sample each guard page every 256 bytes: an engine overrun
  * of a whole span is still caught at the job, without 2048 uncached UMA
@@ -301,12 +317,16 @@ static int guards(struct uc3d_device *d,struct render3d_resource *r,bool initial
  * scene check the complete guard pages (f7-15 Savage rule). */
 static int guards_sample(struct uc3d_device *d,const struct render3d_resource *r)
 {
+    int err=execution_check(d); if (err) return err;
     for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=256) {
         uint32_t offset=r->offset+(side ? r->reserved-4096 : 0)+i;
         uint32_t actual=d->memory.read(d->memory.ctx,offset,4);
-        if (actual!=GUARD) { d->guard_offset=offset; d->expected=GUARD; d->actual=actual; return -EIO; }
+        if (actual!=GUARD) {
+            d->guard_offset=offset; d->expected=GUARD; d->actual=actual;
+            quarantine(d); return -EIO;
+        }
     }
-    return 0;
+    return execution_check(d);
 }
 /* One absolute deadline per CPU transfer, from Q2's measured access time
  * (x4 plus presenter-yield slack). Before Q2 has measured it, the probe's
@@ -317,14 +337,24 @@ static uint64_t transfer_budget(const struct uc3d_device *d,uint64_t accesses)
     uint64_t us=(uint64_t)d->transfer_ns*accesses*UC3D_MARGIN/1000+UC3D_TRANSFER_SLACK_US;
     return us>UC3D_TRANSFER_MAX_US ? UC3D_TRANSFER_MAX_US : us;
 }
-/* Every 128 accesses: prove the owner/mapping, check the deadline and yield
- * only the presenter mutex (the drawing claim stays held, f2-92 rule). */
+/* Every 128 accesses: prove the claim and check all applicable deadlines.
+ * Qualification yields outside ownership, allowing desktop presentation.
+ * Runtime retains the drawing claim and yields only the presenter mutex. */
 static int transfer_window(struct uc3d_device *d,unsigned *count)
 {
-    if (++*count%128) return 0;
+    if ((*count)++%128) return 0;
     if (!valid(d)) return -EIO;
     if (d->transfer_until && now(d)>=d->transfer_until) return -ETIMEDOUT;
-    if (d->locked && d->job_yield) d->job_yield(d->memory.ctx);
+    if (d->probing && d->probe_check) {
+        int err=d->probe_check(d->memory.ctx); if (err) return err;
+    }
+    if (d->probing && !d->locked && d->probe_checkpoint) {
+        int err=d->probe_checkpoint(d->memory.ctx); if (err) return err;
+    } else if (d->locked && !d->probing && d->job_yield) d->job_yield(d->memory.ctx);
+    /* A checkpoint/yield may itself consume the remaining allowance. */
+    if (!valid(d)) return -EIO;
+    if (d->transfer_until && now(d)>=d->transfer_until) return -ETIMEDOUT;
+    if (d->probing && d->probe_check) return d->probe_check(d->memory.ctx);
     return 0;
 }
 /* A job whose first engine operation overwrites the whole attachment (a
@@ -376,13 +406,29 @@ static int upload(struct uc3d_device *d,struct render3d_resource *r,const struct
     r->resident=true;
     return guards(d,r,false);
 }
+int uc3d_probe_upload(struct uc3d_device *d,const struct render3d_request *q,
+                      struct render3d_resource *const r[R3D_REFS])
+{
+    if (!d || !d->probing || d->locked || !valid(d) || !d->engine->cpu_safe) return -EINVAL;
+    int err=0;
+    d->transfer_until=now(d)+UC3D_PROBE_PHASE_US;
+    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) {
+        if (!resource_valid(d,r[i])) { err=-EINVAL; break; }
+        err=r[i]->resident ? guards(d,r[i],false) : upload(d,r[i],q);
+    }
+    d->transfer_until=0;
+    return err;
+}
 int uc3d_download_rows(struct uc3d_device *d,struct render3d_resource *r,unsigned step)
 {
-    if (!d || !d->locked || d->lost || !r || !step || !r->hardware || !r->resident ||
+    if (!d || (!d->locked && !d->probing) || d->lost || !r || !step || !r->hardware || !r->resident ||
         (r->kind!=R3D_COLOR && r->kind!=R3D_D16 && r->kind!=R3D_LINEAR_COLOR) ||
         !resource_valid(d,r) || !valid(d)) return -EINVAL;
     /* The engine is idle before any CPU read of its output. */
-    int err=drain(d); if (err) return err;
+    int err=0;
+    if (d->locked) err=drain(d);
+    else if (!d->engine->cpu_safe) err=-EIO;
+    if (err) return err;
     unsigned bytes=r->kind==R3D_D16 ? 2 : 4,pitch=(r->width*bytes+31)&~31u,window=0,rows=0;
     for (unsigned y=0;y<r->height;y++) rows+=!(y%step) || y+1==r->height;
     d->failed_phase=5;
@@ -424,7 +470,10 @@ static int blit(struct uc3d_device *d,const struct uc3d_surface *to,const struct
     err=drain(d);
     /* A transient failure gets a new proof before restoration. A persistent
      * fault forbids further writes and keeps mappings/marker quarantined. */
-    if (err && drain(d)) { quarantine(d); return err; }
+    if (err) {
+        restoration(d);
+        if (drain(d)) { quarantine(d); return err; }
+    }
     for (unsigned i=0;i<ARRAY_SIZE(regs);i++) io->write(io->ctx,regs[i],saved[i]);
     io->drain(io->ctx);
     for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (io->read(io->ctx,regs[i])!=saved[i]) { quarantine(d); return -EIO; }
@@ -457,16 +506,23 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     int baseline=encode(d,q,&b,d->baseline,ARRAY_SIZE(d->baseline),true);
     if (count<0 || baseline<0) return -EINVAL;
     d->baseline_bindings=b; d->baseline_words=(unsigned)baseline;
+    d->execution_until=d->restore_until=0;
     d->started=now(d); d->failed_phase=1;
     err=drain(d);
-    if (err) { quarantine(d); return err; }
+    if (err && !d->engine->cpu_safe) { quarantine(d); return err; }
     uint64_t accesses=0;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i] && !r[i]->resident)
         accesses+=(uint64_t)(r[i]->reserved-8192)/2+4096;
     d->transfer_until=now(d)+transfer_budget(d,accesses);
-    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) err=upload(d,r[i],q);
+    for (unsigned i=0;!err && i<R3D_REFS;i++) if (r[i]) {
+        /* Qualification already transferred and checked every resource
+         * outside ownership. No bulk CPU transfer belongs in this window. */
+        if (d->probing) { if (!r[i]->resident) err=-EINVAL; }
+        else err=upload(d,r[i],q);
+    }
     d->transfer_until=0;
     d->started=now(d); /* CPU transfers have their own absolute deadline. */
+    d->execution_until=d->started+wait_bound(d);
     d->failed_phase=2;
     if (!err && (q->flags&R3D_CLEAR_COLOR)) err=blit(d,&b.color,0,q->clear_color,false);
     if (!err && (q->flags&R3D_CLEAR_DEPTH)) err=blit(d,&b.depth,0,q->clear_depth,true);
@@ -494,14 +550,16 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
      * reads one back only when the CPU needs its pixels. */
     /* D-F2: restore known HC baseline on every path with a fresh idle
      * proof, even a pre-command budget refusal. Never trust HC readback. */
+    restoration(d);
     if (!d->lost && !drain(d)) {
-        d->started=now(d);
         int restored=uc3d_dispatch(d,d->baseline,d->baseline_words,&d->baseline_bindings);
         if (!restored) restored=uc3d_selfcheck(d);
-        for (unsigned i=0;!restored && i<R3D_REFS;i++) if (r[i] && r[i]->resident)
-            restored=d->probing ? guards(d,r[i],false) : guards_sample(d,r[i]);
+        if (!restored) restored=execution_check(d);
+        for (unsigned i=0;!restored && !d->probing && i<R3D_REFS;i++) if (r[i] && r[i]->resident)
+            restored=guards_sample(d,r[i]);
         if (restored) { quarantine(d); return restored; }
     } else { quarantine(d); return err ? err : -EIO; }
+    d->execution_until=d->restore_until=0;
     if (!err) d->failed_phase=0;
     return err;
 }

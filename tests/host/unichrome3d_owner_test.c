@@ -20,6 +20,11 @@ static bool retained,marker_error,clear_error,mapping_error,activation_error,inv
 static void (*worker)(void *);
 static struct task worker_task;
 static bool worker_running;
+static unsigned presenter_busy,desktop_presents,transfer_presents,slow_checkpoints;
+static uint32_t desktop_pixels[16]; /* scanout fixture, outside claimed UMA */
+static uint64_t slow_us,slow_started,slow_ended,slow_until;
+static unsigned slow_mode;
+static bool corrupt_download,corrupted,recheck_slow;
 static char result[512];
 static uint64_t writes_at_begin;
 const struct pci_func *display_driver_owner(void) { return &pci; }
@@ -37,7 +42,8 @@ void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
 { assert(p && bytes && owner==MM_IO_REQUEST && page_live); page_live--; uc_free(&uc_fake,p); }
 const struct fb_device *fbdev_get(void) { return &uc_framebuffer; }
-int fbdev_render3d_enter(uint32_t generation) { assert(!scope); return uc_lock(&uc_fake,generation); }
+int fbdev_render3d_enter(uint32_t generation)
+{ assert(!scope); if (presenter_busy) { presenter_busy--; return -EBUSY; } return uc_lock(&uc_fake,generation); }
 void fbdev_render3d_leave(void) { uc_unlock(&uc_fake); }
 void fbdev_render3d_yield(void) { assert(uc_fake.locks==uc_fake.unlocks+1); presenter_yields++; }
 int fbdev_render3d_prepare(uint32_t generation)
@@ -50,13 +56,13 @@ void registry_inventory(struct registry_inventory_copy *out)
 {
     *out=(struct registry_inventory_copy){.resource_count=1,.truncated=inventory_truncated};
     out->resources[0]=(struct resource){.type=RES_MMIO,.start=uc_framebuffer.phys,
-        .end=uc_framebuffer.phys+0x100000,.state=RS_ACTIVE};
+        .end=uc_framebuffer.phys+uc_framebuffer.size,.state=RS_ACTIVE};
     if (held) out->resources[out->resource_count++]=resource;
 }
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
     assert(!held && type==RES_MMIO && !share && !strcmp(owner,"unichrome-3d"));
-    assert(start>=uc_framebuffer.phys+0x100000 && end<=uc_framebuffer.phys+(16u<<20)-65536);
+    assert(start>=uc_framebuffer.phys+uc_framebuffer.size+4096 && end<=uc_framebuffer.phys+(16u<<20)-65536);
     resource=(struct resource){.type=type,.start=start,.end=end,.generation=23+claims,.state=RS_CLAIMED};
     held=true; claims++; return 5;
 }
@@ -78,7 +84,7 @@ int registry_release(int h,gen_t generation)
     assert(h==5 && generation==resource.generation && resource.state==RS_QUIESCING);
     resource.state=RS_RELEASED; held=false; releases++; return 0;
 }
-void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes<=uc_fake.heap.bytes); return uc_fake.ram; }
+void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes==UC3D_UMA_MAX); return uc_fake.ram; }
 void *vmm_replace_mmio(void *address,uint32_t reserved,uint32_t physical,uint32_t bytes)
 {
     assert(address==uc_fake.ram && bytes<=reserved && physical==resource.start && bytes==resource.end-resource.start);
@@ -110,7 +116,31 @@ struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,en
     worker=fn; worker_task=(struct task){.state=T_READY}; creates++; return &worker_task;
 }
 void task_start(struct task *t) { assert(t==&worker_task); starts++; }
-void task_yield(void) { assert(uc_fake.locks==uc_fake.unlocks && !scope); yields++; }
+void task_yield(void)
+{
+    assert(uc_fake.locks==uc_fake.unlocks && !scope); yields++;
+    /* A desktop frame can acquire the same exclusion gate during the slow
+     * transfer, complete its draw and release it before the worker resumes. */
+    assert(!uc_lock(&uc_fake,uc_framebuffer.generation));
+    desktop_presents++;
+    for (unsigned i=0;i<ARRAY_SIZE(desktop_pixels);i++) desktop_pixels[i]=0xff000000u|desktop_presents;
+    if (device.transfer_until) transfer_presents++;
+    uc_unlock(&uc_fake);
+    if (corrupt_download && device.failed_phase==5 && device.mode_width==640 && device.transfer_until && !corrupted) {
+        uint32_t off=device.baseline_bindings.color.first-4;
+        memset(uc_fake.ram+off-device.heap.first,0,4); corrupted=true;
+        assert(uc_fake.selfchecks && uc_engine.cpu_safe && !device.locked);
+    }
+    if (slow_us && (recheck_slow ? revalidate_deadline!=0 :
+        ((slow_mode ? device.mode_width==slow_mode : optional_gate) && device.transfer_until!=0))) {
+        if (!slow_checkpoints++) {
+            slow_started=uc_fake.clock;
+            slow_until=recheck_slow ? revalidate_deadline : slow_mode ? phase_deadline :
+                probe_started+UC3D_PROBE_TOTAL_US-UC3D_PROBE_MARKER_US;
+        }
+        uc_fake.clock+=slow_us; slow_ended=uc_fake.clock;
+    }
+}
 void task_sleep_ms(uint32_t ms) { assert(uc_fake.locks==uc_fake.unlocks); sleeps++; uc_fake.clock+=ms*1000; }
 void task_reap(struct task *t) { assert(t==&worker_task && t->state==T_ZOMBIE); reaps++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -122,10 +152,12 @@ static void mode(unsigned w,unsigned h,uint32_t generation)
 {
     uc_framebuffer.width=w; uc_framebuffer.height=h; uc_framebuffer.pitch=w*4; uc_framebuffer.size=w*h*4;
     uc_framebuffer.generation=generation; uc_engine.generation=generation;
+    uc_engine.scratch=uc_fake.ram; uc_engine.scratch_offset=(uc_framebuffer.size+4095)&~4095u;
 }
 static void reset(void)
 {
     uc_prepare(64,64); uc_framebuffer.present=true; uc_framebuffer.phys=0x80000000; uc_framebuffer.size=64*64*4;
+    free(uc_fake.ram); uc_fake.ram=malloc(16u<<20); assert(uc_fake.ram); memset(uc_fake.ram,0x7a,16u<<20);
     uc_active=&device;
     g_boot=(struct ciuki_boot_info){0}; g_boot.display.vram_bytes=16u<<20; memcpy(g_boot.options,"3d=probe",9);
     device=(struct uc3d_device){0}; mapping=window=0; capacity=0; heap_claim=-1; claim_generation=0;
@@ -138,6 +170,11 @@ static void reset(void)
     creates=starts=reaps=wakes=presenter_yields=page_live=0;
     retained=marker_error=clear_error=mapping_error=activation_error=inventory_truncated=pinned=scope=false;
     worker=0; worker_running=false; result[0]=0; writes_at_begin=0;
+    presenter_busy=desktop_presents=transfer_presents=slow_checkpoints=0;
+    memset(desktop_pixels,0,sizeof(desktop_pixels));
+    slow_us=slow_started=slow_ended=slow_until=slow_mode=0;
+    corrupt_download=corrupted=recheck_slow=false;
+    mode(64,64,42);
 }
 /* The scheduler: the worker runs after the first desktop frame, then the
  * next display notification reaps its zombie. */
@@ -225,7 +262,7 @@ static void slow_lease_size(void)
 {
     /* A slow engine misses the 20 ms Q2 window at 1024x768 only: that
      * optional gate refuses cleanly while the other sizes stay admitted. */
-    reset(); uc_fake.pixel_ns=16; boot();
+    reset(); uc_fake.pixel_ns=10; boot();
     assert(strstr(result,"result=qualified") && targets[0].full && targets[1].full && !targets[2].full && targets[3].full);
     assert(!uc_engine.quarantined && !device.lost && !marker_fresh && layout_key.valid);
     assert(!uc3d_owner_stop(&uc_engine));
@@ -239,6 +276,70 @@ static void slow_lease_size(void)
     assert(!uc3d_owner_stop(&uc_engine));
     free(s); uc_finish();
     puts("PASS VIA optional Q2 gate: slow 1024x768 refused with a restored engine, 640x480/800x600 admitted later");
+}
+static void amendment_regressions(void)
+{
+    /* The first heap is smaller than the game heap: only the current claim
+     * is mapped inside a stable maximum-size virtual reservation. */
+    reset(); mode(1024,768,42); presenter_busy=7; boot();
+    assert(!presenter_busy && device.qualified && layout_key.valid && transfer_presents);
+    uint32_t first_heap=device.heap.bytes;
+    assert(first_heap==13561856u && capacity==UC3D_UMA_MAX);
+    struct render3d_service *s=malloc(sizeof(*s)); assert(s);
+    for (unsigned pass=0;pass<2;pass++) {
+        assert(!uc3d_owner_stop(&uc_engine));
+        mode(pass ? 1024 : 640,pass ? 768 : 480,43+pass);
+        writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
+        assert(!uc3d_owner_attach(s,&host,43+pass));
+        assert(device.qualified && layout_key.valid && capacity==UC3D_UMA_MAX);
+        assert(device.heap.bytes==(pass ? first_heap : 15478784u));
+        frame(s,43+pass,uc_framebuffer.width,uc_framebuffer.height);
+    }
+    assert(!uc3d_owner_stop(&uc_engine)); free(s); uc_finish();
+
+    /* Corrupt an already-checked guard while an optional Q2 download runs,
+     * after execute restored and left. Earlier passed targets cannot survive. */
+    reset(); corrupt_download=true; boot();
+    assert(corrupted && device.lost && !layout_key.valid && !raster_precision);
+    assert(marker_fresh && !clears && !releases && !revokes && quarantines && held);
+    assert(!engine_restored() && !device.qualified && strstr(result,"marker=retained"));
+    for (unsigned i=0;i<UC3D_TARGETS;i++) assert(!targets[i].full);
+    uc_finish();
+
+    /* Gradual transfer slowdown (no clock jump) exhausts an optional phase,
+     * while the desktop keeps presenting and later target sizes still pass. */
+    reset(); slow_us=2000; slow_mode=640; boot();
+    assert(slow_checkpoints>100 && slow_ended+20>=slow_until && slow_ended<=slow_until+slow_us);
+    assert(transfer_presents>=slow_checkpoints && desktop_presents>transfer_presents);
+    for (unsigned i=0;i<ARRAY_SIZE(desktop_pixels);i++) assert(desktop_pixels[i]==(0xff000000u|desktop_presents));
+    assert(targets[0].full && !targets[1].full && targets[2].full && targets[3].full);
+    assert(device.qualified && !device.lost && !marker_fresh && !held);
+    assert(!uc3d_owner_stop(&uc_engine)); uc_finish();
+
+    /* Accumulated slow optional transfers meet the total deadline before
+     * the next phase's deadline; the marker-clear reserve is still available. */
+    reset(); slow_us=2000; boot();
+    assert(slow_checkpoints>100 && optional_stop && slow_ended+20>=slow_until && slow_ended<=slow_until+slow_us);
+    assert(!device.lost && !marker_fresh && !held && clears==1 && !budget_reason);
+    assert(!uc3d_owner_stop(&uc_engine)); uc_finish();
+
+    /* The 250 ms cached recheck is earlier than its normal phase and total.
+     * Slow allocation/initialization checkpoints must obey that deadline. */
+    reset(); boot(); assert(!uc3d_owner_stop(&uc_engine));
+    mode(640,480,43); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
+    slow_us=1000; recheck_slow=true;
+    s=malloc(sizeof(*s)); assert(s);
+    assert(uc3d_owner_attach(s,&host,43)==-ENODEV);
+    assert(slow_checkpoints>100 && slow_ended+20>=slow_until && slow_ended<=slow_until+slow_us);
+    assert(!device.lost && !marker_fresh && !held && layout_key.valid && !page_live && !probe_resident_bytes);
+    assert(strstr(result,"reason=budget_revalidate"));
+    assert(!uc3d_owner_stop(&uc_engine)); free(s); uc_finish();
+
+    reset(); presenter_busy=5000; boot();
+    assert(presenter_busy && !device.qualified && !device.lost && !uc_fake.writes && !uc_fake.memory_writes);
+    assert(!marker_fresh && !held && !page_live && !probe_resident_bytes);
+    uc_finish();
+    puts("PASS amendment: guard corruption during download retains quarantine/marker/claims; 1024x768->640x480->1024x768 admission; desktop presents during paced slow transfers; phase/recheck deadlines; seven busy probe entries retried");
 }
 int main(void)
 {
@@ -273,6 +374,7 @@ int main(void)
     }
     lifecycle();
     slow_lease_size();
+    amendment_regressions();
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
     return 0;
 }
