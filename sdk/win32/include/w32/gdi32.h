@@ -540,6 +540,7 @@ BOOL W32API GetTextExtentExPointW(HDC, const WCHAR *, int, int, int *, int *,
 #define NTM_ITALIC 1
 #define NTM_BOLD 0x20
 #define NTM_REGULAR 0x40
+#define GGI_MARK_NONEXISTING_GLYPHS 1
 #define GGO_METRICS 0
 #define GGO_BITMAP 1
 #define GGO_NATIVE 2
@@ -690,6 +691,8 @@ BOOL W32API GetCharWidthW(HDC, unsigned, unsigned, int *);
 BOOL W32API GetCharABCWidthsA(HDC, unsigned, unsigned, ABC *);
 BOOL W32API GetCharABCWidthsW(HDC, unsigned, unsigned, ABC *);
 unsigned W32API GetOutlineTextMetricsA(HDC, unsigned, OUTLINETEXTMETRICA *);
+DWORD W32API GetGlyphIndicesW(HDC, const WCHAR *, int, uint16_t *, DWORD);
+DWORD W32API GetGlyphIndicesA(HDC, const char *, int, uint16_t *, DWORD);
 DWORD W32API GetGlyphOutlineA(HDC, unsigned, unsigned, GLYPHMETRICS *, DWORD,
                               void *, const MAT2 *);
 DWORD W32API GetGlyphOutlineW(HDC, unsigned, unsigned, GLYPHMETRICS *, DWORD,

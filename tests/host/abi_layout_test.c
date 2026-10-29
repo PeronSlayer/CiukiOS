@@ -8,6 +8,16 @@ _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_s
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
 
+/* Only the numeric GDI flag is checked here; permit the oracle's native
+ * 64-bit fallback when the sandbox cannot execute its i386 probe. */
+#ifndef __i386__
+#define W32_HOST_MODEL
+#endif
+#include "../../sdk/win32/include/w32/gdi32.h"
+#ifndef __i386__
+#undef W32_HOST_MODEL
+#endif
+_Static_assert(GGI_MARK_NONEXISTING_GLYPHS == 1u, "fx-fonts-fallback GGI flag");
 #include <ciuki/bootstat.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_transport.h>
