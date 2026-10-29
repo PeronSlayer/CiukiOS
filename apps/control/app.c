@@ -2072,7 +2072,14 @@ static void build(struct cp_app *a)
     /* A rebuild on the same page (a list selection, a toggle) keeps the keyboard focus where the click put it. */
     int keep_focus = a->built_page == a->page && a->built_tab == a->display_tab ? du_focused(u) : 0;
     a->built_page = a->page; a->built_tab = a->display_tab;
+    /* Replacing controls releases pointer capture, not the physical keys.
+     * Ctrl+Tab can rebuild the sheet while Ctrl is still held; clearing it
+     * made the next Tab navigate a control instead of the next page. */
+    uint8_t held_keys[sizeof(u->keys)]; memcpy(held_keys,u->keys,sizeof(held_keys));
+    unsigned held_modifiers=u->modifiers, held_dead=u->input_dead;
     du_release(u); du_dialog_close(u);
+    memcpy(u->keys,held_keys,sizeof(held_keys));
+    u->modifiers=held_modifiers; u->input_dead=held_dead;
     u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
     if (a->page == CP_HOME) {

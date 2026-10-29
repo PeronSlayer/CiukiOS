@@ -998,6 +998,60 @@ static void q3_key(struct u32_window *w, char c, UINT ms)
   q3_event(w,CIUKI_INPUT_TEXT,(unsigned char)c,0,ms);
   q3_event(w,CIUKI_INPUT_KEY,scan[(unsigned char)c],0,ms+40);
 }
+/* Real CreateWindow: nested synchronous requests pump the desktop while
+ * WM_CREATE is still running. Retrying that pump must not rotate typeahead. */
+static LRESULT W32API typeahead_proc(HWND h,UINT m,WPARAM wp,LPARAM lp)
+{
+  if (m==WM_NCCREATE) return 1;
+  if (m==WM_CREATE) {
+    struct u32_window *w=u32_window(h); CHECK(w && w->creating);
+    q3_key(w,'m',1000); q3_key(w,'a',1050); q3_key(w,'p',1200);
+    u32_pump();
+    struct u32_pending_event *head=u32_thread()->events;
+    CHECK(head && u32_thread()->event_count>=9);
+    for (UINT k=0;k<5;k++) {
+      u32_pump();
+      CHECK(u32_thread()->events==head); /* oldest stays oldest until ready */
+    }
+    return 0;
+  }
+  return DefWindowProcA(h,m,wp,lp);
+}
+static void test_creation_typeahead(void)
+{
+  discard(); u32_clear_input();
+  WNDCLASSA cls={.lpfnWndProc=typeahead_proc,.lpszClassName="Typeahead fixture"};
+  CHECK(RegisterClassA(&cls));
+  HWND h=CreateWindowExA(0,cls.lpszClassName,"Typeahead",WS_VISIBLE|WS_CAPTION,
+                         20,20,200,120,0,0,0,0);
+  CHECK(h); SetFocus(h);
+  char typed[8]; UINT n=0,downs=0,ups=0; MSG msg;
+  while (PeekMessageA(&msg,0,0,0,PM_REMOVE)) {
+    TranslateMessage(&msg);
+    if (msg.message==WM_KEYDOWN) { CHECK(msg.hwnd==h); downs++; }
+    if (msg.message==WM_KEYUP) { CHECK(msg.hwnd==h); ups++; }
+    if (msg.message==WM_CHAR) { CHECK(msg.hwnd==h && n<7); typed[n++]=(char)msg.wParam; }
+    DispatchMessageA(&msg);
+  }
+  typed[n]=0;
+  CHECK(!strcmp(typed,"map") && downs==3 && ups==3 && !u32_thread()->event_count);
+  /* A packet already addressed to the previous top-level window may be
+   * delivered after activation changed. It must not use the new root's
+   * focused child simply because both windows share this UI thread. */
+  q3_event(u32_window(windows[0]),CIUKI_INPUT_TEXT,'q',0,900);
+  q3_event(u32_window(windows[0]),CIUKI_INPUT_KEY,0x10,1,900);
+  q3_event(u32_window(windows[0]),CIUKI_INPUT_KEY,0x10,0,901);
+  n=downs=ups=0;
+  while (PeekMessageA(&msg,0,0,0,PM_REMOVE)) {
+    if (msg.message==WM_KEYDOWN) { CHECK(msg.hwnd==windows[0]); downs++; }
+    if (msg.message==WM_KEYUP) { CHECK(msg.hwnd==windows[0]); ups++; }
+    if (msg.message==WM_CHAR) { CHECK(msg.hwnd==windows[0] && msg.wParam=='q'); n++; }
+    DispatchMessageA(&msg);
+  }
+  CHECK(n==1 && downs==1 && ups==1 && GetFocus()==h);
+  CHECK(DestroyWindow(h)); discard(); CHECK(UnregisterClassA(cls.lpszClassName,0));
+  puts("PASS fx-inputlat Win32: real WM_CREATE, nested pumps, ordered typeahead at 0/50/200 ms");
+}
 /* Where the next key's three events reach the client, relative to Quake's
  * loop: 0 before PeekMessage (one key per pump), 1 all keys before one pump
  * (a slow software-GL frame), 2 between PeekMessage and GetMessage, 3
@@ -3571,6 +3625,7 @@ static void run(void) {
   puts("STEP input");
   test_input();
   test_quake_pump();
+  test_creation_typeahead();
   puts("STEP paint");
   test_paint();
   puts("STEP clipboard");

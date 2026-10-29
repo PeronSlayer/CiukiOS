@@ -87,7 +87,11 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   struct u32_thread *t = u32_thread();
   if (!root || !t)
     return;
-  HWND h = t->focus ? t->focus : root->handle;
+  /* The desktop has already chosen the top-level recipient. A queued key
+   * for the old root must not migrate to a newly activated window on the
+   * same thread; only that root's focused descendant refines the target. */
+  HWND h = t->focus && u32_root(u32_window(t->focus)) == root ?
+             t->focus : root->handle;
   DWORD time = (DWORD)(e->monotonic_ns / 1000000);
   UINT m = 0, mask = QS_KEY;
   WPARAM wp = 0;
@@ -165,11 +169,12 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         (async_keys[165]&128 || ((async_keys[17]&128) && (async_keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0) |
         (async_keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0);
     unsigned ch=(unsigned)e->code;
-    unsigned scan=t->key_scan;
+    BOOL paired=t->key_window && u32_root(u32_window(t->key_window))==root;
+    unsigned scan=paired ? t->key_scan : 0;
     BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
         (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
         scan==0x39 || scan==0x56 || scan==0x73;
-    if (e->source!=2 && t->key_window && printable) {
+    if (e->source!=2 && paired && printable) {
       ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
       if (!ch) return;
     }
@@ -177,9 +182,9 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
         e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
     if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
-    lp = t->key_lparam ? t->key_lparam : 1;
-    HWND target = t->key_window ? t->key_window : h;
-    BOOL immediate=!t->key_window || (t->translate_window==target && t->translate_time==t->key_time);
+    lp = paired && t->key_lparam ? t->key_lparam : 1;
+    HWND target = paired ? t->key_window : h;
+    BOOL immediate=!paired || (t->translate_window==target && t->translate_time==t->key_time);
     for(unsigned k=0;k<count;k++) {
       wp=u32_ansi(chars[k]);
       if(immediate)u32_queue(GetWindowThreadProcessId(target,0),target,m,wp,lp,QS_POSTMESSAGE,time,u32_pointer);
