@@ -30,7 +30,8 @@ Primary sources read for this implementation:
 ## Shared appearance value
 
 `apps/desktop/appearance.h` is an internal, allocation-free model shared with
-USER32 and GDI. It contains DPI, four Effects bits and 20 element records.
+USER32 and GDI. It contains DPI, four Effects bits, 20 element records, six
+distinct frame/bevel colours and four additional nonclient dimensions.
 Each element has two background colours, a text colour, logical size, pinned
 raster font face, point size and bold/italic flags. Families are the existing
 Inter and Inconsolata raster faces; user fonts remain viewable in the Fonts
@@ -38,9 +39,15 @@ applet. No new font or identity artwork is generated.
 
 The active value is a validated hexadecimal `appearance=` line in the existing
 `desktop.cfg`. Invalid values retain the preceding/default value. Numeric
-limits prevent oversized frames and invalid font indexes. Six built-ins are
-Windows Standard, High Contrast Black, High Contrast White, Desert, Rainy Day
-and Ciuki Blue. Eight user schemes support Save As (replace the same user
+limits prevent oversized frames and invalid font indexes. Round 2 supplies
+33 classic Appearance selections (including twelve High Contrast normal/large/extra large
+choices) plus Ciuki Blue, with their published colour, size and font-style records.
+Sources, retained licences and historical qualification limits are in
+[classic-appearance-schemes.md](classic-appearance-schemes.md). Extended records retain
+distinct bevel colours and nonclient width/height values; old records remain readable.
+Selecting a built-in preserves the global DPI and Effects. Proportional source fonts
+map to installed Inter, with rounded point sizes and styles; original glyphs are not claimed.
+Eight user schemes support Save As (replace the same user
 name), Delete and selection. Built-ins cannot be overwritten or deleted.
 The existing Platinum/Ciuki Blue theme key continues to select the base skin.
 Old files retain the original default look until an appearance is edited.

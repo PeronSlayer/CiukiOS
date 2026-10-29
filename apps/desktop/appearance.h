@@ -3,6 +3,7 @@
 #ifndef CIUKI_APPEARANCE_H
 #define CIUKI_APPEARANCE_H
 #include <stdint.h>
+#include "classic_schemes_data.h"
 enum {
     AP_DESKTOP, AP_ACTIVE_TITLE, AP_INACTIVE_TITLE, AP_MENU, AP_MESSAGE,
     AP_ICON, AP_ICON_X, AP_ICON_Y, AP_SCROLLBAR, AP_SELECTED, AP_TOOLTIP,
@@ -11,11 +12,20 @@ enum {
 };
 enum { AP_LARGE_ICONS=1, AP_FULL_DRAG=2, AP_SMOOTH=4, AP_MENU_ANIMATION=8 };
 #define AP_SCHEMES 8
-#define AP_BUILTINS 6
+#define AP_BUILTINS CLASSIC_SCHEMES
+#define AP_NAME_MAX CLASSIC_NAME_MAX
+enum { AP_EDGE_FRAME, AP_EDGE_SHADOW, AP_EDGE_HILITE, AP_EDGE_DARK, AP_EDGE_LIGHT, AP_EDGE_ALTERNATE, AP_EDGES };
+enum { AP_SCROLL_HEIGHT, AP_CAPTION_WIDTH, AP_SMALL_WIDTH, AP_MENU_WIDTH, AP_DIMENSIONS };
 struct ap_item { uint32_t colour, gradient, text; uint8_t size, font, points, style; };
-struct appearance { uint16_t dpi, effects; struct ap_item item[AP_ITEMS]; };
-struct ap_scheme { char name[32]; struct appearance value; };
-#define AP_HEX_BYTES (8 + AP_ITEMS * 32)
+struct appearance { uint16_t dpi, effects; struct ap_item item[AP_ITEMS]; uint32_t edge[AP_EDGES]; uint8_t dimension[AP_DIMENSIONS]; };
+struct ap_scheme { char name[AP_NAME_MAX]; struct appearance value; };
+#define AP_LEGACY_HEX_BYTES (8 + AP_ITEMS * 32)
+#define AP_HEX_BYTES (AP_LEGACY_HEX_BYTES + AP_EDGES * 8 + AP_DIMENSIONS * 2)
+static inline void ap_default_edges(struct appearance *a) {
+    a->edge[AP_EDGE_FRAME]=a->edge[AP_EDGE_DARK]=0;
+    a->edge[AP_EDGE_SHADOW]=0x808080; a->edge[AP_EDGE_HILITE]=0xffffff;
+    a->edge[AP_EDGE_LIGHT]=0xdfdfdf; a->edge[AP_EDGE_ALTERNATE]=0;
+}
 static inline int ap_scale(const struct appearance *a,int x) { return (x*(int)a->dpi+48)/96; }
 static inline int ap_name_equal(const char *a,const char *b) {
     for(;;a++,b++) {
@@ -34,11 +44,12 @@ static inline const char *ap_item_name(int n) {
     return n>=0 && n<AP_ITEMS ? names[n] : "";
 }
 static inline const char *ap_builtin_name(int n) {
-    static const char *const names[AP_BUILTINS]={"Windows Standard","High Contrast Black","High Contrast White",
-        "Desert","Rainy Day","Ciuki Blue"};
-    return n>=0 && n<AP_BUILTINS ? names[n] : "";
+    return n>=0 && n<AP_BUILTINS ? classic_schemes[n].name : "";
 }
 static inline void ap_default(struct appearance *a,int scheme) {
+    ap_default_edges(a);
+    a->dimension[AP_SCROLL_HEIGHT]=16; a->dimension[AP_CAPTION_WIDTH]=18;
+    a->dimension[AP_SMALL_WIDTH]=a->dimension[AP_MENU_WIDTH]=18;
     a->dpi=96; a->effects=AP_FULL_DRAG|AP_SMOOTH|AP_MENU_ANIMATION;
     for(int i=0;i<AP_ITEMS;i++) a->item[i]=(struct ap_item){0xc0c0c0,0xc0c0c0,0,18,0,9,0};
     a->item[AP_DESKTOP].colour=0x008080;
@@ -67,6 +78,64 @@ static inline void ap_default(struct appearance *a,int scheme) {
         a->item[AP_ACTIVE_TITLE].gradient=scheme==3 ? 0xc0a880 : scheme==4 ? 0x90b0b8 : 0x3f719d;
     }
 }
+/* Win32 COLOR_* mapping: preserve distinct bevels rather than inventing them
+ * from a six-colour approximation. All values here are native XRGB. */
+static inline uint32_t ap_colour(const struct appearance *a,int n) {
+    static const uint8_t items[29]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,
+        AP_WINDOW,AP_WINDOW,AP_MENU,AP_WINDOW,AP_ACTIVE_TITLE,AP_ACTIVE_BORDER,AP_INACTIVE_BORDER,
+        AP_WORKSPACE,AP_SELECTED,AP_SELECTED,AP_3D,AP_3D,AP_DISABLED,AP_3D,AP_INACTIVE_TITLE,
+        AP_3D,AP_3D,AP_3D,AP_TOOLTIP,AP_TOOLTIP,AP_WINDOW,AP_HOT,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE};
+    if(n<0 || n>=29) return 0;
+    switch(n) {
+    case 6: return a->edge[AP_EDGE_FRAME]; case 16: return a->edge[AP_EDGE_SHADOW];
+    case 20: return a->edge[AP_EDGE_HILITE]; case 21: return a->edge[AP_EDGE_DARK];
+    case 22: return a->edge[AP_EDGE_LIGHT]; case 25: return a->edge[AP_EDGE_ALTERNATE];
+    }
+    const struct ap_item *v=&a->item[items[n]];
+    if(n==7 || n==8 || n==9 || n==14 || n==17 || n==18 || n==19 || n==23 || n==26) return v->text;
+    return n==27 || n==28 ? v->gradient : v->colour;
+}
+static inline void ap_classic_colours(struct appearance *a,unsigned index) {
+    const uint32_t *c=classic_schemes[index].colour;
+    for(int i=0;i<AP_ITEMS;i++) {
+        a->item[i].colour=a->item[i].gradient=c[15]; a->item[i].text=c[18];
+    }
+    static const uint8_t item[]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,AP_WINDOW,
+        AP_ACTIVE_BORDER,AP_INACTIVE_BORDER,AP_WORKSPACE,AP_SELECTED,AP_3D,AP_TOOLTIP};
+    static const uint8_t colour[]={0,1,2,3,4,5,10,11,12,13,15,24};
+    for(unsigned i=0;i<sizeof(item);i++) a->item[item[i]].colour=a->item[item[i]].gradient=c[colour[i]];
+    a->item[AP_MENU].text=c[7]; a->item[AP_WINDOW].text=c[8]; a->item[AP_ACTIVE_TITLE].text=c[9];
+    a->item[AP_SELECTED].text=c[14]; a->item[AP_DISABLED].text=c[17]; a->item[AP_INACTIVE_TITLE].text=c[19];
+    a->item[AP_TOOLTIP].text=c[23]; a->item[AP_HOT].text=c[26];
+    a->item[AP_ACTIVE_TITLE].gradient=c[27]; a->item[AP_INACTIVE_TITLE].gradient=c[28];
+    a->item[AP_MESSAGE].colour=a->item[AP_MESSAGE].gradient=c[15]; a->item[AP_MESSAGE].text=c[18];
+    a->item[AP_ICON].colour=a->item[AP_ICON].gradient=c[1]; a->item[AP_ICON].text=c[8];
+    static const uint8_t edge[]={6,16,20,21,22,25};
+    for(unsigned i=0;i<AP_EDGES;i++) a->edge[i]=c[edge[i]];
+}
+static inline void ap_classic_metrics(struct appearance *a,unsigned index) {
+    const struct classic_scheme *s=&classic_schemes[index];
+    static const uint8_t items[]={AP_ACTIVE_BORDER,AP_SCROLLBAR,AP_ACTIVE_TITLE,AP_SMALL_TITLE,AP_MENU,AP_ICON_X,AP_ICON_Y};
+    for(unsigned i=0;i<sizeof(items);i++) a->item[items[i]].size=s->size[i];
+    for(unsigned i=0;i<AP_DIMENSIONS;i++) a->dimension[i]=s->size[7+i];
+    a->item[AP_INACTIVE_BORDER].size=s->size[0]; a->item[AP_INACTIVE_TITLE].size=s->size[2];
+    static const uint8_t fonts[]={AP_ACTIVE_TITLE,AP_SMALL_TITLE,AP_MENU,AP_TOOLTIP,AP_MESSAGE,AP_ICON};
+    for(unsigned i=0;i<sizeof(fonts);i++) {
+        struct ap_item *v=&a->item[fonts[i]];
+        v->font=0; v->points=s->font[i].points; v->style=s->font[i].style;
+    }
+    a->item[AP_INACTIVE_TITLE].points=a->item[AP_ACTIVE_TITLE].points;
+    a->item[AP_INACTIVE_TITLE].style=a->item[AP_ACTIVE_TITLE].style;
+    a->item[AP_PALETTE]=a->item[AP_SMALL_TITLE];
+}
+static inline void ap_builtin(struct appearance *a,unsigned index) {
+    ap_default(a,0);
+    if(index>=AP_BUILTINS || index==5) return; /* Ciuki Blue is constructed from its skin. */
+    ap_classic_colours(a,index); ap_classic_metrics(a,index);
+    /* COLOR_WINDOWTEXT does not define desktop icon captions. Keep G23's
+     * white captions on the dark classic desktops; accessibility uses its ink. */
+    if(!classic_schemes[index].contrast) a->item[AP_ICON].text=0xffffff;
+}
 static inline int ap_size_min(int i) {
     return i==AP_ACTIVE_TITLE || i==AP_INACTIVE_TITLE ? 18 : i==AP_SCROLLBAR ? 8 :
         i==AP_ICON ? 16 : i==AP_ICON_X || i==AP_ICON_Y ? 32 : 1;
@@ -80,6 +149,8 @@ static inline int ap_valid(const struct appearance *a) {
         const struct ap_item *v=&a->item[i];
         if((v->colour|v->gradient|v->text)>0xffffff || v->size<ap_size_min(i) || v->size>ap_size_max(i) || v->font>6 || v->points<6 || v->points>36 || v->style>3) return 0;
     }
+    for(int i=0;i<AP_EDGES;i++) if(a->edge[i]>0xffffff) return 0;
+    for(int i=0;i<AP_DIMENSIONS;i++) if(!a->dimension[i] || a->dimension[i]>128) return 0;
     return 1;
 }
 static inline void ap_hexword(char *p,uint32_t v,int digits) {
@@ -93,6 +164,8 @@ static inline void ap_encode(const struct appearance *a,char out[AP_HEX_BYTES+1]
         ap_hexword(p,v->colour,8); ap_hexword(p+8,v->gradient,8); ap_hexword(p+16,v->text,8);
         ap_hexword(p+24,v->size,2); ap_hexword(p+26,v->font,2); ap_hexword(p+28,v->points,2); ap_hexword(p+30,v->style,2);
     }
+    for(int i=0;i<AP_EDGES;i++) ap_hexword(out+AP_LEGACY_HEX_BYTES+i*8,a->edge[i],8);
+    for(int i=0;i<AP_DIMENSIONS;i++) ap_hexword(out+AP_LEGACY_HEX_BYTES+AP_EDGES*8+i*2,a->dimension[i],2);
     out[AP_HEX_BYTES]=0;
 }
 static inline int ap_unhex(const char *p,int digits,uint32_t *v) {
@@ -106,8 +179,9 @@ static inline int ap_unhex(const char *p,int digits,uint32_t *v) {
 }
 static inline int ap_decode(struct appearance *a,const char *p) {
     struct appearance next; uint32_t v;
-    for(int i=0;i<AP_HEX_BYTES;i++) if(!p[i]) return 0;
-    if(p[AP_HEX_BYTES] || !ap_unhex(p,4,&v)) return 0;
+    unsigned length=0; while(length<=AP_HEX_BYTES && p[length]) length++;
+    if((length!=AP_HEX_BYTES && length!=AP_LEGACY_HEX_BYTES) || !ap_unhex(p,4,&v)) return 0;
+    ap_default_edges(&next);
     next.dpi=(uint16_t)v; if(!ap_unhex(p+4,4,&v)) return 0; next.effects=(uint16_t)v;
     for(int i=0;i<AP_ITEMS;i++) {
         struct ap_item *t=&next.item[i]; const char *s=p+8+i*32;
@@ -120,6 +194,16 @@ static inline int ap_decode(struct appearance *a,const char *p) {
         t->points=(uint8_t)v;
         if(!ap_unhex(s+30,2,&v)) return 0;
         t->style=(uint8_t)v;
+    }
+    if(length==AP_HEX_BYTES) for(int i=0;i<AP_EDGES;i++)
+        if(!ap_unhex(p+AP_LEGACY_HEX_BYTES+i*8,8,&next.edge[i])) return 0;
+    next.dimension[AP_SCROLL_HEIGHT]=next.item[AP_SCROLLBAR].size;
+    next.dimension[AP_CAPTION_WIDTH]=next.item[AP_ACTIVE_TITLE].size>=6 ? next.item[AP_ACTIVE_TITLE].size-6 : 1;
+    next.dimension[AP_SMALL_WIDTH]=next.item[AP_SMALL_TITLE].size;
+    next.dimension[AP_MENU_WIDTH]=next.item[AP_MENU].size;
+    if(length==AP_HEX_BYTES) for(int i=0;i<AP_DIMENSIONS;i++) {
+        if(!ap_unhex(p+AP_LEGACY_HEX_BYTES+AP_EDGES*8+i*2,2,&v)) return 0;
+        next.dimension[i]=(uint8_t)v;
     }
     if(!ap_valid(&next)) return 0;
     *a=next; return 1;
@@ -139,10 +223,10 @@ static inline int ap_settings_decode(struct appearance *out,const char *text,uns
         if(start==end || text[start++]!='=') continue;
         while(start<end && (text[start]==' ' || text[start]=='\t')) start++;
         while(end>start && (text[end-1]==' ' || text[end-1]=='\t' || text[end-1]=='\r')) end--;
-        if(end-start!=AP_HEX_BYTES) continue;
+        if(end-start!=AP_HEX_BYTES && end-start!=AP_LEGACY_HEX_BYTES) continue;
         char value[AP_HEX_BYTES+1];
-        for(i=0;i<AP_HEX_BYTES;i++) value[i]=text[start+i];
-        value[AP_HEX_BYTES]=0;
+        for(i=0;i<end-start;i++) value[i]=text[start+i];
+        value[i]=0;
         if(ap_decode(out,value)) found=1;
     }
     return found;

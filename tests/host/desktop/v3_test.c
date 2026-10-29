@@ -35,7 +35,7 @@ static void protocol(void)
     desk_v3_message(&m,DESK_V3_CONTRAST,8,0,0,0);
     desk_put32(m.data+16,0x7f); desk_put32(m.data+20,3); check_packet(&m,0,NULL);
     struct desk_packet state;
-    desk_put32(m.data+20,4); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+20,HC_COUNT); assert(!desk_parse(&m,0,NULL,&state));
     desk_put32(m.data+20,0); desk_put32(m.data+16,0x80); assert(!desk_parse(&m,0,NULL,&state));
     desk_put32(m.data+16,0x7f); desk_put32(m.data+4,1); assert(!desk_parse(&m,0,NULL,&state));
     desk_put32(m.data+4,0); desk_put32(m.data+8,1); desk_put32(m.data+12,1); assert(!desk_parse(&m,0,NULL,&state));

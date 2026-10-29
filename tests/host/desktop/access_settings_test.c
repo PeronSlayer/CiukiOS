@@ -84,33 +84,34 @@ static void rejected_values(void)
 
 static void shared_palette_tables(void)
 {
-    /* Independent colour fixtures: body, ink, disabled, selection, selection
-     * ink, accent. Pin the pre-existing G25 palette, without calling it Win98. */
-    static const uint32_t expected[4][6]={
-        {0,0xffffff,0x3ff23f,0x1aebff,0,0xffff00},
-        {0xffffff,0,0x600000,0x37006e,0xffffff,0x00009f},
-        {0,0xffff00,0x00ff00,0x0000ff,0xffffff,0xffffff},
-        {0,0x00ff00,0xc0c0c0,0xffff00,0,0x00ffff}
-    };
-    assert(HC_COUNT==4);
+    /* Full tables are independently checked against retained upstream INF and
+     * metric records by test_classic_schemes. Here exercise the native path. */
+    assert(HC_COUNT==12);
     for(unsigned k=0;k<HC_COUNT;k++) {
         const struct desk_theme *t=desk_theme_named(acc_high_contrast_names[k]);
-        const uint32_t *e=expected[k];
-        assert(t->window==e[0] && t->ink==e[1] && t->gray==e[2]);
-        assert(t->select==e[3] && t->select_ink==e[4] && t->accent==e[5]);
-        for(int c=0;c<29;c++) assert(hc_colour(k,c)<=0xffffff);
+        const uint32_t *e=classic_schemes[hc_palettes[k].classic].colour;
+        assert(t->window==e[5] && t->ink==e[8] && t->gray==e[17]);
+        assert(t->select==e[13] && t->select_ink==e[14] && t->accent==e[26]);
+        for(int c=0;c<29;c++) assert(hc_colour(k,c)==e[c]);
         struct appearance appearance; ap_default(&appearance,0); appearance.dpi=120;
         struct appearance original=appearance;
         assert(!desk_theme_use(t->name)); desk_appearance_apply(&appearance);
         assert(!memcmp(&original,&appearance,sizeof(original)));
-        assert(desk_metric(AP_SCROLLBAR,0)==20 && desk_appearance.dpi==120);
-        assert(desk_theme->window==e[0] && desk_theme->ink==e[1] && desk_theme->gray==e[2]);
-        assert(desk_appearance.item[AP_MENU].colour==e[0] && desk_appearance.item[AP_MENU].text==e[1]);
-        assert(desk_appearance.item[AP_SELECTED].colour==e[3] && desk_appearance.item[AP_SELECTED].text==e[4]);
+        assert(desk_appearance.dpi==120);
+        assert(desk_metric(AP_SCROLLBAR,0)==ap_scale(&appearance,classic_schemes[hc_palettes[k].classic].size[1]));
+        for(int c=0;c<29;c++) assert(ap_colour(&desk_appearance,c)==e[c]);
+        assert(desk_appearance.item[AP_MENU].colour==e[4] && desk_appearance.item[AP_MENU].text==e[7]);
         struct desk_theme storage; const struct desk_theme *old=desk_theme_role(&storage,AP_MESSAGE);
-        assert(desk_theme->ink==e[1] && desk_theme->window==e[0]); desk_theme=old;
-        /* Re-applying a mutable theme must not lose the canonical palette. */
-        desk_appearance_apply(&appearance); assert(desk_theme->select==e[3]);
+        assert(desk_theme->ink==e[18] && desk_theme->window==e[15]); desk_theme=old;
+        desk_appearance_apply(&appearance); assert(desk_theme->select==e[13]);
+        struct ciuki_settings saved,restored; cfg_defaults(&saved); cfg_defaults(&restored);
+        saved.access.contrast|=ACC_ON; strcpy(saved.access.scheme,t->name);
+        char text[CFG_TEXT_MAX],name[ACC_SCHEME_MAX]; size_t n=cfg_format(&saved,text,sizeof(text));
+        assert(n && !cfg_parse(&restored,text,n));
+        assert(!strcmp(restored.access.scheme,t->name));
+        assert(!desk_settings_theme(text,n,name,sizeof(name)) && !strcmp(name,t->name));
+        assert(!cfg_scheme_use(&saved,t->name));
+        for(int c=0;c<29;c++) assert(ap_colour(&saved.appearance,c)==e[c]);
     }
     assert(!desk_theme_use(DESK_THEME_DEFAULT));
     uint32_t flags=0; unsigned scheme=0;
@@ -130,9 +131,10 @@ static void themes(void)
         assert(contrast(t->ink, t->window) >= 700);
         assert(contrast(t->select_ink, t->select) >= 450);
         assert(contrast(t->title_text, t->title[0]) >= 450);
-        assert(contrast(t->gray, t->window) >= 300);
+        /* Original disabled green on white is only 1.37:1: preserve source. */
+        assert(contrast(t->gray, t->window) == (hc_colour(i,5)==0xffffff ? 137u : 1530u));
         assert(contrast(t->topbar_text, t->topbar) >= 700 && contrast(t->taskbar_text, t->taskbar) >= 700);
-        assert(contrast(t->frame, t->window) >= 700);
+        assert(t->frame==hc_colour(i,10));
         assert(t->radius == 0 && t->shadow_size == 0 && t->title_style == DESK_TITLE_FLAT);
     }
     /* A scheme is selected by name, and only the high-contrast line can name it. */

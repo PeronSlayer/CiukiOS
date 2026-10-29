@@ -2427,7 +2427,7 @@ static void shell_service(struct desktop *d)
             int old_tray_width = desk_shell_tray_box(d).w;
             int old_bar_edge=sh->cfg.taskbar_edge,old_bar_size=sh->cfg.taskbar_size;
             int old_bar_top=sh->cfg.taskbar_top,old_bar_hide=sh->cfg.taskbar_autohide,old_start_small=sh->cfg.start_small;
-            char old_wall[CFG_PATH_MAX], old_theme[sizeof(sh->cfg.theme)];
+            char old_wall[CFG_PATH_MAX], old_theme[ACC_SCHEME_MAX];
             memcpy(old_wall,sh->cfg.wallpaper,sizeof(old_wall)); snprintf(old_theme,sizeof(old_theme),"%s",cfg_effective_theme(&sh->cfg));   /* G25: high contrast changes the theme in force */
             int old_mode=sh->cfg.wallpaper_mode, old_icons=sh->cfg.desktop_icons, old_pattern=sh->cfg.wallpaper_pattern;
             int old_spacing_x=sh->cfg.icon_spacing_x, old_spacing_y=sh->cfg.icon_spacing_y, old_icon_font=sh->cfg.icon_font;
@@ -3501,7 +3501,8 @@ int main(int argc, char **argv)
         if (!gate && d->inputs) startup_stage("first_input_handled");
         desktop_stage(STALL_THEME);
         if (d->shell && !gate && !d->power.state && !(d->sh.want_reload&1) && theme_poll_async(d,now)) {
-            snprintf(d->sh.cfg.theme,sizeof(d->sh.cfg.theme),"%s",desk_theme->name);
+            /* theme_poll_async already loaded the base skin. An active
+             * accessibility selection must not replace that saved skin. */
             desk_theme_changed(d); d->sh.wall_valid=0; wallpaper_update(d);
         }
         if (d->sh.want_power && !d->sh.gate) d->action=-1;

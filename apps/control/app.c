@@ -781,7 +781,7 @@ static void appearance_build(struct cp_app *a)
         const char *name=i<AP_BUILTINS ? ap_builtin_name(i) : a->display_tab==CP_THEMES ? a->cfg.desktop_themes[i-AP_BUILTINS].name : a->cfg.schemes[i-AP_BUILTINS].name;
         if(!*name) continue;
         unsigned n=a->appearance_count++;
-        snprintf(a->appearance_names[n],32,"%s",name);
+        snprintf(a->appearance_names[n],AP_NAME_MAX,"%s",name);
         a->appearance_schemes[n]=(struct du_item){.text={a->appearance_names[n]},.selected=!strcmp(name,a->display_tab==CP_THEMES ? a->cfg.desktop_theme_name : a->cfg.scheme)};
     }
     add(a,DU_LABEL,4190,24,44,190,16,"Scheme:");

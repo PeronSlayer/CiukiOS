@@ -37,7 +37,7 @@ enum { CFG_KEYS_US, CFG_KEYS_IT, CFG_KEYS_COUNT };
 #define CFG_MOUSE_NORMAL 5
 #define CFG_DESKTOP_THEMES 4
 struct cfg_desktop_theme {
-    char name[32], wallpaper[CFG_PATH_MAX], skin[32];
+    char name[AP_NAME_MAX], wallpaper[CFG_PATH_MAX], skin[32];
     int wallpaper_mode, saver_enabled, saver_seconds, saver_kind, pointer_scheme;
     int document_icon, recycle_icon;
     uint32_t desktop_color;
@@ -46,12 +46,12 @@ struct cfg_desktop_theme {
 };
 struct ciuki_settings {
     struct regional regional;
-    char desktop_theme_name[32];
+    char desktop_theme_name[AP_NAME_MAX];
     int document_icon, recycle_icon;
     struct cfg_desktop_theme desktop_themes[CFG_DESKTOP_THEMES];
     struct appearance appearance;
     int appearance_set;
-    char scheme[32];
+    char scheme[AP_NAME_MAX];
     struct ap_scheme schemes[AP_SCHEMES];
     char theme[32];                 /* "Platinum", "Ciuki Blue" */
     char wallpaper[CFG_PATH_MAX];   /* "ciuki", "none", "builtin:<name>" or an absolute file path */
