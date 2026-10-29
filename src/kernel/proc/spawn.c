@@ -592,6 +592,13 @@ int proc_security_launch_prepare(struct process *parent, struct ciuki_security_l
         op->child->fds[i].object->inheritable=false;
         op->child->fds[i].flags|=FD_CLOEXEC;
     }
+    /* The fresh user-session console is safe stdio, not a role/control
+     * endpoint. Ordinary children need it for their output (and EOF input).
+     * proc_inherit still requires the same credential; the extra console
+     * slot and every readiness/grant/service slot remain close-on-exec.
+     * LOGON_UI's SYSTEM console uses the separate sealed boot-role path. */
+    console->inheritable=true;
+    for (unsigned i=0;i<3;i++) op->child->fds[i].flags&=~FD_CLOEXEC;
     int32_t pair[2];
     if ((err=channel_pair(parent,pair))) goto done;
     op->control_fd=pair[0]; op->control_owned=true;

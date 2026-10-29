@@ -220,9 +220,14 @@ static void store_tests(void)
     vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
     namespace_open(&id,path,&archived); assert(save.rows && save.sealed && !archived);
     /* Forced close preserves only the previously committed frontier. */
+    OK(dos_file_volume_open(guest,&cache,&merged_device,true));
     uint8_t pending[512]; memset(pending,0x64,sizeof(pending));
-    OK(dos_save_write(&save,7000,pending)); namespace_close(false);
-    namespace_open(&id,path,&archived); assert(save.recovered_bytes==1024);
+    OK(dos_save_write(&save,7000,pending));
+    uint32_t frontier=save.committed,tail_bytes=save.end-frontier; unsigned publications=physical_writes;
+    OK(dos_file_volume_abandon(guest));
+    assert(save.committed==frontier && save.pending && physical_writes==publications);
+    namespace_close(false);
+    namespace_open(&id,path,&archived); assert(save.recovered_bytes==tail_bytes);
     assert(dos_save_read(&save,7000,pending)==-FS_ENOENT);
     OK(dos_file_volume_open(guest,&cache,&merged_device,true));
     read_file(&guest->table,"C:\\GAME\\SAVE.DAT","saved level 7");

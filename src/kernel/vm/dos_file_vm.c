@@ -180,7 +180,10 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
     if (r->removable_open) { (void)dos_file_volume_close(&r->removable); r->removable_open=false; }
     if (r->volume_open) {
-        int e=dos_file_volume_close(&r->volume);
+        /* A forced close preserves only the COW's committed frontier. The
+         * owner's subject may already be revoked: do not try to publish a
+         * FAT clean bit through it, or misreport EACCES as a storage fault. */
+        int e=v->save_discarding ? dos_file_volume_abandon(&r->volume) : dos_file_volume_close(&r->volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
             (void)dos_file_volume_discard(&r->volume);
@@ -452,7 +455,7 @@ int dosvm_file_destroy(struct dosvm *v) {
         v->info.cleanup_error=v->files->cleanup_status;
     }
     if (v->file_volume) {
-        int e=dos_file_volume_close(v->file_volume);
+        int e=v->save_discarding ? dos_file_volume_abandon(v->file_volume) : dos_file_volume_close(v->file_volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
             /* The worker is joined. A failed private image cannot pin the
