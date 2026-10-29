@@ -215,12 +215,14 @@ int intel3d_probe_step(struct intel3d_device *d,struct intel3d_probe *p)
     prepare(p,hw,scalar);
     d->fullsize_testing=p->phase!=INTEL3D_MINIMUM;
     d->precision_testing=p->phase==INTEL3D_PRECISION;
-    int e=b->validate(d,p->request,hw);
+    int e=r3d_probe_checkpoint(d->qualification);
+    if (!e) e=b->validate(d,p->request,hw);
     struct render3d_job job={0};
     unsigned slices=0;
     /* Four full-height triangles plus clear need <=1280 four-row slices at
      * the 1024 limit. Keep a finite control margin and yield between slices. */
     while (!e && !render3d_scalar_slice(p->request,scalar,&job,0)) {
+        e=r3d_probe_checkpoint(d->qualification);
         if (++slices>1536) e=-ETIMEDOUT;
         if (d->io.yield) d->io.yield(d->io.ctx);
     }
@@ -250,7 +252,8 @@ int intel3d_probe_step(struct intel3d_device *d,struct intel3d_probe *p)
         p->active=false; d->probing=false;
         if (e) {
             p->error=e;
-            if (p->phase!=INTEL3D_PRECISION) b->quarantine(d);
+            if (p->phase!=INTEL3D_PRECISION &&
+                !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) b->quarantine(d);
             return e;
         }
         if (p->phase==INTEL3D_MINIMUM) d->qualified=true;

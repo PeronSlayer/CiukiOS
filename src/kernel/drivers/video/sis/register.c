@@ -329,6 +329,7 @@ static void snapshot(struct ciuki_accel_info *out)
     out->capabilities=sis_capabilities(&engine); out->quarantined=engine.quarantined;
     out->generation=engine.fb.generation; out->operations=engine.operations; out->idle_waits=engine.waits;
 }
+extern void sis3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     if (engine.generation==SIS_300 && engine.active && !engine.quarantined)
@@ -366,6 +367,6 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
-    .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
+    .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
 const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg");
 const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0);

@@ -17,6 +17,9 @@ OUT = ROOT / 'build/host/render3d'
 VIDEO = ROOT / 'src/kernel/drivers/video'
 
 class RenderTests(unittest.TestCase):
+    def test_qualification_deadlines(self):
+        self.build_run('qualification-deadlines', ['tests/host/render3d_qualify_test.c'])
+
     def test_probe_cost_model(self):
         # The repository's PIII-933 coefficients, rounded into conservative
         # per-fragment scalar classes: 1400 cycles dual bilinear, 4500 with

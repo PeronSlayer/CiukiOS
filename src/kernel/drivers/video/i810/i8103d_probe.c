@@ -144,11 +144,15 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
     /* Minimum first, then independent full-mode target/list/precision checks.
      * Allocations and scalar work take place outside presenter ownership. */
     for (unsigned pass=0;pass<2 && !e;pass++) {
-        e=resources(p,d,host,pass ? width : 64,pass ? height : 64);
+        e=r3d_probe_gate(d->qualification,pass ? "Q2" : "Q1");
+        if (!e) e=resources(p,d,host,pass ? width : 64,pass ? height : 64);
         for (unsigned phase=0;phase<PROBE_PHASES && !e;phase++) {
+            if (pass && phase==24) {
+                e=r3d_probe_gate(d->qualification,"Q3"); if (e) break;
+            }
             scene(p,phase); d->failed_phase=pass*PROBE_PHASES+phase+1;
-            struct render3d_job job={0};
-            while (!render3d_scalar_slice(&p->q,p->r,&job,host)) if (host->yield) host->yield(host->ctx);
+            e=r3d_probe_scalar(d->qualification,&p->q,p->r,host);
+            if (e) break;
             /* Each scene is one bounded transaction; no clock is renewed by
              * packet progress. The transport also has a frozen-clock cap. */
             e=i8103d_backend()->enter(d);

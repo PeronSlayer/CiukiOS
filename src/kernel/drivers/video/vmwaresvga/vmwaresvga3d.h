@@ -6,6 +6,7 @@
 #define CIUKI_VMWARESVGA3D_H
 #include "engine.h"
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "vmwaresvga3d_protocol.h"
 
 /* The VGPU9 backend qualifies D16 only; shared stencil additions do not
@@ -55,6 +56,7 @@ struct vmsvga3d_memory {
     void (*leave)(void *);
 };
 struct vmsvga3d_device {
+    struct render3d_qualification *qualification;
     struct vmsvga_engine *engine;
     struct vmsvga3d_memory memory;
     struct render3d_extent heap;   /* scratch first, then the service heap */

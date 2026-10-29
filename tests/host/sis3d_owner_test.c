@@ -17,7 +17,11 @@ static unsigned claimed3,released3,quarantined3,variant3;
 static bool prepared3;
 static void *allocations3[64];static unsigned allocation_count3;
 static uint32_t allocation_sizes3[64],page_bytes3;
-void klog(const char *fmt,...) {(void)fmt;assert(!sis_model.locks);}
+static void bgqual_observe(const char *line);
+void klog(const char *fmt,...) {
+    assert(!sis_model.locks); char line[512]; va_list ap; va_start(ap,fmt);
+    vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); bgqual_observe(line);
+}
 static void *backing_alloc(size_t n) {
     assert(!sis_model.locks);
     if(variant3==8 && allocation_count3==2) return 0;
@@ -83,6 +87,11 @@ int fbdev_render3d_enter(uint32_t generation) {
     sis_model.locks=1;return 0;
 }
 void fbdev_render3d_leave(void) {assert(sis_model.locks==1);sis_model.locks=0;}
+#define BGQUAL_CLOCK sis_model.clock
+#define BGQUAL_LOCKED sis_model.locks
+#define BGQUAL_WRITES sis_model.writes
+#include "render3d_bgqual_fixture.h"
+extern void sis3d_desktop_presented(uint32_t);
 int main(int argc,char **argv) {
     assert(argc==2);variant3=(unsigned)atoi(argv[1]);reset();sis_model_init(256,64);
     sis_model.engine.cursor_offset=16u*1024*1024-4096;
@@ -98,10 +107,19 @@ int main(int argc,char **argv) {
     if(variant3==13) sis_model.drop=true;
     if(variant3!=3) sis3d_bind_vfs(&storage);
     sis3d_boot_diagnostic(&sis_model.engine,&sis_model.engine.fb);
+    bgqual_drain(sis3d_desktop_presented,42);
     assert(!prepared3 && !sis_model.locks);
     struct render3d_service *consumer=calloc(1,sizeof(*consumer));assert(consumer);
     struct render3d_host h={0,sis_model_alloc,sis_model_free,sis_model_now,0};
     int attached=sis3d_owner_attach(consumer,&h,42);
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(attached==-ENODEV && !quarantined3 && !sis_model.engine.quarantined && !page_bytes3 && !size_of(THREE_KEY));
+        assert(bgqual_jumped ? claimed3==1 && released3==1 && commits==2 : !claimed3 && !commits);
+        free(consumer); for(unsigned i=0;i<allocation_count3;i++) free(allocations3[i]); sis_model_destroy();
+        printf("PASS background owner sis3d_owner_test.c %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     if(variant3==14 || variant3==11) {
         assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && !released3 && !quarantined3);
         assert(!render3d_close(consumer));assert(!sis3d_owner_stop(&sis_model.engine));assert(released3==1);

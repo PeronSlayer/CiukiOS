@@ -4,6 +4,7 @@
 #ifndef CIUKI_MACH64_3D_H
 #define CIUKI_MACH64_3D_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "engine.h"
 struct vfs;
 #define MACH64_3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
@@ -35,6 +36,7 @@ struct mach64_3d_saved {
     bool valid;
 };
 struct mach64_3d_device {
+    struct render3d_qualification *qualification;
     struct m64_engine *engine;
     struct mach64_3d_memory memory;
     struct render3d_extent heap;

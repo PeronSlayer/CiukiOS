@@ -11,7 +11,7 @@ static bool previous_marker,fail_marker,fail_clear,fail_map,fail_activation,deny
 static uint8_t extra_page[4096];
 static struct tdfx_engine owner_engine;
 static bool owner_marker;
-void *(kmalloc)(size_t n) { void *p=calloc(1,n); if (p) live_allocs++; return p; }
+void *(kmalloc)(size_t n) { if (n>KHEAP_MAX_REQUEST) return 0; void *p=calloc(1,n); if (p) live_allocs++; return p; }
 void kfree(void *p) { if (p) { assert(live_allocs); live_allocs--; free(p); } }
 const struct pci_func *display_driver_owner(void) { return &owner_pci; }
 void registry_inventory(struct registry_inventory_copy *out)
@@ -66,7 +66,20 @@ int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t
 void tdfx_engine_quarantine(struct tdfx_engine *e,const char *why)
 { assert(e==&owner_engine && why); e->active=e->cpu_safe=false; e->quarantined=true; m.quarantines++; }
 void kpreempt_point(void) { assert(m.locks==m.unlocks); }
-void klog(const char *fmt,...) { assert(m.locks==m.unlocks); (void)fmt; }
+static void bgqual_observe(const char *line);
+void klog(const char *fmt,...) {
+    assert(m.locks==m.unlocks); char line[512]; va_list ap; va_start(ap,fmt);
+    vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); bgqual_observe(line);
+}
+#define BGQUAL_CLOCK m.clock
+#define BGQUAL_LOCKED (m.locks!=m.unlocks)
+#define BGQUAL_WRITES m.writes
+#include "render3d_bgqual_fixture.h"
+extern void tdfx3d_desktop_presented(uint32_t);
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
+{ assert(owner==MM_IO_REQUEST); void *p=calloc(1,bytes); if (p) live_allocs++; return p; }
+void desktop_buffer_free(void *data,uint32_t bytes,enum mm_owner owner)
+{ (void)bytes; assert(owner==MM_IO_REQUEST); kfree(data); }
 int main(int argc,char **argv)
 {
     assert(argc==2); const char *scenario=argv[1];
@@ -97,9 +110,18 @@ int main(int argc,char **argv)
         owner_engine.active=true;
     }
     tdfx3d_boot_diagnostic(&owner_engine,&vfs);
+    bgqual_drain(tdfx3d_desktop_presented,42);
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     const struct render3d_host host={0,allocate,free_memory,software_clock,0};
     int result=tdfx3d_owner_attach(s,&host,42);
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(result==-ENODEV && !owner_engine.quarantined && !m.quarantines && !live_allocs && !owner_marker);
+        assert(bgqual_jumped ? marker_starts==1 && marker_clears==1 && revokes==2 : !marker_starts && !marker_clears && !revokes);
+        free(s);
+        printf("PASS background owner tdfx3d_owner_fixture.inc %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     bool good=!strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
     if (good) {
         assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);

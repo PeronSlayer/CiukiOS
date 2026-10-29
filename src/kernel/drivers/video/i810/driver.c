@@ -453,6 +453,7 @@ static int begin(struct vfs *v) {
 }
 static int end(struct vfs *v) { return video_marker_end(&engine.native,v); }
 static int failed(struct vfs *v) { return video_marker_failed(&engine.native,v); }
+extern void i8103d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void) {
     video_record(&engine.native);
     if (i8103d_boot_diagnostic) i8103d_boot_diagnostic(&engine);
@@ -465,5 +466,5 @@ static struct i810_engine engine={.native={.id="i810",.name="Intel i810/i815",
 const struct display_driver i810_driver={
     .render3d=&render_family,.id="i810",.attempt_files={"C:/system/settings/accel.cfg","C:/system/settings/accel-i810.cfg"},.name="Intel i810/i815",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,.start=start,
-    .fallback=fallback,.attempt_begin=begin,.attempt_end=end,.attempt_failed=failed,.record=record,
+    .fallback=fallback,.attempt_begin=begin,.attempt_end=end,.attempt_failed=failed,.desktop_presented=i8103d_desktop_presented,.record=record,
     .quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=video_cursor_test};

@@ -52,6 +52,10 @@ class Tdfx3dTests(unittest.TestCase):
                              'h3-format', 'h5-noopt', 'h5-2dloss', 'h5-fifo', 'h5-delayed'):
                 subprocess.run([str(binary), scenario], check=True)
 
+            for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+                subprocess.run([str(binary), 'h5-success'], check=True,
+                               env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
+
     def test_helpers(self):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)

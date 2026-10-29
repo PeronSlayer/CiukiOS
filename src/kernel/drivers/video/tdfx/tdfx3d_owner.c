@@ -5,6 +5,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
 #include "tdfx3d.h"
+#include "../render3d_probe_worker.h"
 #include "registers.h"
 static struct tdfx3d_experiment device;
 static struct tdfx_engine *engine;
@@ -139,6 +140,7 @@ static int release(void)
 }
 int tdfx3d_owner_stop(struct tdfx_engine *e)
 {
+    if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
     if (claims[0]<0 && claims[1]<0 && !device.consumer) {
         device.qualified=false;
@@ -168,7 +170,7 @@ static void detached(void *ctx)
 }
 int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (!tdfx3d_backend()->qualified(&device,generation)) return -ENODEV;
+    if (bg.control.active || !tdfx3d_backend()->qualified(&device,generation)) return -ENODEV;
     if (device.consumer) return -EBUSY;
     if (runtime_marker || !marker_store) return -EACCES;
     bool previous=false;
@@ -185,8 +187,8 @@ static bool owner_ready(void *ctx)
         engine->fb.width==device.mode_width && engine->fb.height==device.mode_height &&
         tdfx3d_framebuffer_format(device.chip,&engine->fb);
 }
-static void *alloc(void *ctx,size_t n) { (void)ctx; return kmalloc(n); }
-static void free_mem(void *ctx,void *p) { (void)ctx; kfree(p); }
+static void *alloc(void *ctx,size_t n) { (void)ctx; return bg_alloc(n,tdfx3d_backend()->resident_bytes); }
+static void free_mem(void *ctx,void *p) { (void)ctx; bg_free(p); }
 static bool token(void)
 {
     for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
@@ -200,6 +202,7 @@ static bool token(void)
 }
 static void refused(const struct pci_func *pci,const char *reason,int error)
 {
+    bg.control.result=error;
     klog("[3d] probe driver=tdfx result=refused reason=%s error=%d pci=%04x:%04x",reason,error,
         pci ? pci->vendor : 0,pci ? pci->device : 0);
 }
@@ -209,10 +212,13 @@ static void record_phase(void *ctx,unsigned phase,int error,uint64_t elapsed)
     klog("[3d] probe driver=tdfx phase=Q%u error=%d elapsed_us=%llu samples=%u expected=%08x actual=%08x guard=%u restored=%u",
         phase,error,elapsed,device.samples,device.expected,device.actual,device.guard_offset,device.restored);
 }
-void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
+static struct tdfx_engine *pending_engine;
+static struct vfs *pending_vfs;
+static void qualification(void *arg)
 {
-    if (reported || !token() || !e || !vfs || !e->active) return;
-    reported=true;
+    (void)arg;
+    struct tdfx_engine *e=pending_engine;
+    struct vfs *vfs=pending_vfs;
     const struct pci_func *pci=display_driver_owner();
     if (!e || !pci || !vfs || !e->active || e->quarantined || !e->cpu_safe ||
         pci->vendor!=0x121a || (pci->device!=5 && pci->device!=9) ||
@@ -265,9 +271,9 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
     uint32_t sizes[]={claim_bytes,4096};
     if (!safe(bases[0],sizes[0]) || !safe(bases[1],sizes[1])) { refused(pci,"ram_overlap",-ENODEV); return; }
     bool pinned=false; const char *reason="presenter_pin";
-    error=fbdev_render3d_prepare(e->fb.generation); pinned=!error;
+    error=bg_prepare(e->fb.generation); pinned=!error;
     if (!error) {
-        device=(struct tdfx3d_experiment){.chip=chip,.generation=e->fb.generation,.heap=heap,
+        device=(struct tdfx3d_experiment){.qualification=&bg.control,.chip=chip,.generation=e->fb.generation,.heap=heap,
             .texture_first=texture_first,.texture_bytes=texture_bytes,
             .mode_width=e->fb.width,.mode_height=e->fb.height,.shadow_valid=true,.restored=true,
             .io={0,read_reg,write_reg,now,delay,drain},
@@ -293,7 +299,7 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
     }
     if (!error) {
         bool previous=false; reason="marker_begin";
-        error=display_attempt_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,false,&previous,0);
+        error=bg_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,false,&previous,0);
         if (previous) { error=-EACCES; reason="retained_marker"; }
         device.marker_fresh=!error;
     }
@@ -304,20 +310,36 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
         const struct render3d_host host={0,alloc,free_mem,now,yield_cpu};
         reason="qualification"; error=tdfx3d_qualify(&device,&host);
     }
+    if (!error) error=r3d_probe_gate(&bg.control,"Q4");
+    if (r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
+    if (device.marker_fresh && !device.lost &&
+        bg_owner_restored(&e->active,&e->quarantined,&e->cpu_safe)) {
+        device.lost=true; error=-EIO; reason="owner_lost";
+        for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
+    }
     if (device.marker_fresh && !device.lost) {
-        int clear=display_attempt_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,true,0,0);
+        int clear=bg_marker(vfs,"3d-tdfx",pci->vendor,pci->device,0,true,0,0);
         if (clear) { error=clear; reason="marker_clear"; }
         else device.marker_fresh=false;
     }
+    if (!error && r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
     if (!error && device.phase_pass[0] && device.phase_pass[1] && device.phase_pass[2]) {
         device.phase_pass[3]=true; device.qualified=true;
     }
     if (error && !device.lost) {
-        int released=release();
-        if (released) { device.lost=true; quarantine(0); }
+        int released=bg_owner_restored(&e->active,&e->quarantined,&e->cpu_safe);
+        if (!released) released=release();
+        if (released) {
+            /* The presenter is not held here: retain metadata without the
+             * cursor writes performed by the ordinary engine fault hook. */
+            device.lost=true; engine->active=false; engine->quarantined=true; engine->cpu_safe=false;
+            engine->reason="3d_fault";
+            for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
+        }
     }
-    if (pinned) fbdev_render3d_prepared();
+    if (pinned) bg_prepared();
     uint64_t ended=now(0);
+    bg.control.result=error;
     klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s",
         device.qualified ? "qualified" : device.lost ? "failed" : "refused",device.qualified ? "Q1_Q4" : reason,
         ended>=started ? ended-started : 0,error,pci->vendor,pci->device,
@@ -325,4 +347,13 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
         device.phase_pass[2],device.phase_pass[3],device.qualification_phase,device.samples,device.expected,
         device.actual,device.guard_offset,device.triangles,device.cpu_copies,device.uploads,
         device.marker_fresh ? "retained" : "clear");
+}
+
+void tdfx3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
+{
+    bg_reap();
+    if (reported || !token() || !e || !vfs || !e->active) return;
+    pending_engine=e; pending_vfs=vfs;
+    reported=bg_queue("tdfx",e->fb.generation,qualification,0,e->io.now,e->io.ctx);
 }

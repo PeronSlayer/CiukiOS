@@ -402,6 +402,13 @@ These rules bind every family, including the Savage after f7-13:
    off beyond the existing bounded engine windows. Budget overrun refuses
    admission cleanly (restore, no quarantine of a healthy engine, a record
    of why). The engine stays in software meanwhile.
+   The f7-bgqual implementation uses the f7-13 idle-task lifecycle through
+   private shared worker/control helpers for Intel gen2, i810, Mach64, Radeon,
+   Matrox, SiS300, 3dfx and VMware. Their record hooks only queue work. Budgets
+   are 5,000,000 microseconds total and 1,500,000 per gate; restored marker
+   cleanup keeps its own 250,000-microsecond background VFS request. Savage and
+   VIA retain their existing implementations. All scratch above the kernel
+   class-heap limit is page-backed and charged under the service RAM ceiling.
 2. **Refuse before the first write** when any prerequisite is missing:
    pinned sources for every register used, registry claim of the heap,
    durable marker store, a fresh (not retained) marker, the exact
@@ -1612,3 +1619,43 @@ lease/presentation assertions and every prior family path remain intact.
 The candidate opts into main's existing whole-context fallback callback;
 the old unconditional duplicate service block and its Savage behavior change
 are not imported. No public ABI record, constant or precision gate changes.
+
+
+### f7-bgqual family scheduling audit (2026-10-29)
+
+| Family | Before this directive | Qualification after this directive | Mode evidence |
+| --- | --- | --- | --- |
+| Intel 810/815 | Synchronous `i8103d_boot_diagnostic`, called by `i810/driver.c:record` | Idle worker after desktop; Q1/Q2/Q3 checkpoints, page-backed scratch | Current mode only; no layout cache |
+| Intel 830–865 | Synchronous `intel3d_boot_diagnostic`, called by `intel2d/driver.c:record` | Idle worker after desktop; minimum/fullsize/precision deadlines | Current mode only; no layout cache |
+| ATI Rage 128 | Inert compiler backend, always unqualified; no probe in record | No runnable production backend to qualify | No cache |
+| ATI Mach64 | Synchronous `mach64_3d_boot_diagnostic`, called by `mach64/driver.c:record` | Idle worker after desktop; bounded scalar/scene boundaries | Current mode only; no layout cache |
+| ATI Radeon R100/R200 | Synchronous `radeon3d_boot_diagnostic`, called by `radeon2d/driver.c:record` | Idle worker after desktop; per-scene minimum ownership and scalar checkpoints | Current mode only; no layout cache |
+| Matrox G | Synchronous `matrox3d_boot_diagnostic`, called by `matrox/driver.c:record` | Idle worker after desktop; per-scene minimum ownership and scalar checkpoints | Current mode only; no layout cache |
+| 3dfx Voodoo | Synchronous `tdfx3d_boot_diagnostic`, called by `tdfx/driver.c:record` | Idle worker after desktop; Q1–Q3 deadlines, page-backed scratch | Current mode only; no layout cache |
+| SiS300 | Synchronous `sis3d_boot_diagnostic`, called by `sis/register.c:record` | Idle worker after desktop; per-scene minimum ownership and scalar checkpoints | Current mode only; no layout cache; SiS315 remains software |
+| S3 ViRGE | Record-only refusal: typed RGB565 attachment/heap owner missing | No production qualification executes; host probe remains a private seam | No production cache |
+| VMware SVGA3D | Synchronous `vmsvga3d_boot_diagnostic`, called by `vmwaresvga/driver.c:record` | Idle worker after desktop; deadlines include scalar/combiner trials | Current mode only; no layout cache |
+| NVIDIA TNT–GeForce6 (`nv2d`) | `R3D_SOFTWARE_ONLY`, no backend or 3D probe in `nv2d/adapter.c` | No backend | No cache |
+| NVIDIA RIVA128 (`riva128`) | `R3D_NOT_IMPLEMENTED`, no backend in `riva128/driver.c` | No backend | No cache |
+| Intel 915 (`intel2d_gen3`) | `R3D_NOT_IMPLEMENTED`, no backend in `intel2d/driver.c` | No backend | No cache |
+| Intel i740 | `R3D_NOT_IMPLEMENTED`, no backend in `i740/driver.c` | No backend | No cache |
+| Trident Blade/CyberBlade | `R3D_NOT_IMPLEMENTED`, no backend in `trident/driver.c` | No backend | No cache |
+| Cirrus | No render3d descriptor/backend in `cirrus/driver.c` | Software, no backend | No cache |
+| Chips HiQV | No render3d descriptor/backend in `chipshiqv/chipshiqv.c` | Software, no backend | No cache |
+| NeoMagic | No render3d descriptor/backend in `neomagic/driver.c` | Software, no backend | No cache |
+| S3 Trio64 | Default null `S3_RENDER_FAMILY` in `s3legacy/private.h` | Software, no backend | No cache |
+| S3 Savage | f7-13 idle worker | Preserved | Device/layout cache, f7-15 Q1 recheck |
+| VIA Unichrome | f7-30 round 2 idle worker | Preserved | Device/UMA-layout cache, Q1 recheck |
+
+All 22 registered display descriptors are covered above (SiS300/315 share a
+row). Active candidate backends retain `R3D_UNQUALIFIED` metadata; Rage128
+retains `R3D_NOT_IMPLEMENTED`. Actual admission remains per boot on the real
+device.
+
+Current-mode-only families never promote old Q2/Q3 results to a new target size.
+Their existing stop and generation checks revoke admission; after a mode
+switch they stay in software until a fresh boot qualification. Short Q1
+re-admission remains specific to the two families that actually cache
+mode-independent evidence. No backend gains formats, registers or hardware
+qualification through this scheduling audit. Research and host evidence:
+[f7-bgqual validation](../validation/f7-bgqual.md).

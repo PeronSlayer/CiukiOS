@@ -6,6 +6,7 @@
 #include <ciuki/desktop.h>
 #include <ciuki/display_driver.h>
 #include "sis3d.h"
+#include "../render3d_probe_worker.h"
 static struct sis3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
@@ -94,6 +95,7 @@ static void lost_notify(void *ctx)
 }
 int sis3d_owner_stop(struct sis_engine *engine)
 {
+    if (bg.control.active) return -EBUSY;
     if (device.engine!=engine) return 0;
     if (claims[0]<0 && !device.consumer) return 0;
     /* Called under presenter before its 2D mappings/lease can be revoked. */
@@ -110,7 +112,7 @@ int sis3d_owner_stop(struct sis_engine *engine)
 }
 int sis3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (!device.qualified || !sis3d_backend()->qualified(&device,generation) || marker_fresh || device.lost || generation!=device.generation) return -ENODEV;
+    if (bg.control.active || !device.qualified || !sis3d_backend()->qualified(&device,generation) || marker_fresh || device.lost || generation!=device.generation) return -ENODEV;
     if (device.consumer) return -EBUSY;
     render3d_init(s,host,generation,sis3d_backend(),&device,device.heap);
     device.consumer=s; return 0;
@@ -121,6 +123,7 @@ static uint32_t probe_resident_bytes;
 static void *host_alloc(void *ctx,size_t bytes)
 {
     (void)ctx;
+    if (r3d_probe_checkpoint(&bg.control)) return 0;
     if (!bytes || bytes>R3D_RAM_LIMIT-8) return 0;
     uint32_t extent=(uint32_t)bytes+8;
     uint32_t charge=(extent+PAGE_SIZE-1)&~(PAGE_SIZE-1);
@@ -143,6 +146,8 @@ static void host_free(void *ctx,void *data)
 }
 static uint64_t host_now(void *ctx)
 { (void)ctx; return device.engine->io.now(device.engine->io.ctx); }
+static int qualification_checkpoint(void *ctx)
+{ (void)ctx; return r3d_probe_checkpoint(&bg.control); }
 static int scratch_create(struct render3d_service **out,unsigned width,unsigned height,bool full,bool hardware)
 {
     /* The existing inventory-derived pool must contain both mip chains and
@@ -151,6 +156,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
     struct render3d_service *s=host_alloc(0,sizeof(*s)); if (!s) return -ENOMEM;
     const struct render3d_host host={0,host_alloc,host_free,host_now,0};
     render3d_init(s,&host,device.generation,0,0,(struct render3d_extent){0});
+    s->allocation_checkpoint=qualification_checkpoint;
     uint32_t context;
     int e=render3d_create_context(s,1,R3D_SOFTWARE,&context);
     const enum render3d_kind kinds[]={R3D_COLOR,R3D_D16,R3D_TEXTURE,R3D_LINEAR_COLOR,R3D_TEXTURE};
@@ -191,6 +197,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
 }
 static void fullsize_diagnostic(struct render3d_service **scratch)
 {
+    if (r3d_probe_gate(&bg.control,"Q2")) return;
     /* Minimum probe has completed/restored. Scratch allocation and scalar
      * reference rendering never occur inside presenter/engine ownership. */
     (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0;
@@ -225,11 +232,13 @@ static bool token(void)
     }
     return false;
 }
-void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
+static struct sis_engine *pending_engine;
+static struct fb_device pending_fb;
+static void qualification(void *arg)
 {
-    if (reported || !token() || !engine || engine->generation!=SIS_300) return;
-    reported=true;
-    if (claims[0]>=0 || device.consumer || device.lost) return;
+    (void)arg;
+    struct sis_engine *engine=pending_engine;
+    const struct fb_device *fb=&pending_fb;
     const struct pci_func *pci=display_driver_owner();
     klog("[3d] probe phase=identity driver=sis300 pci=%04x:%04x revision=%u active=%u quarantine=%u",
         pci ? pci->vendor : 0,pci ? pci->device : 0,pci ? pci->revision : 0,
@@ -251,10 +260,10 @@ void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
         g_boot.display.vram_bytes,fb ? fb->size : 0,engine->cursor_offset,
         free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count());
     bool pinned=false;
-    if (!e) { e=fbdev_render3d_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
+    if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
-        device=(struct sis3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
+        device=(struct sis3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-SIS3D_TEXTURE_MIN))&~4095u,
             .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
@@ -279,22 +288,34 @@ void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
     if (!e) { e=scratch_create(&scratch,64,64,false,true); reason="scratch"; }
     if (!e) {
         bool previous=false;
-        e=display_attempt_marker(marker_vfs,"3d-sis300",pci->vendor,pci->device,0,false,&previous,0);
+        e=bg_marker(marker_vfs,"3d-sis300",pci->vendor,pci->device,0,false,&previous,0);
         if (previous) e=-EACCES;
         marker_fresh=!e; reason=previous ? "retained_marker" : "marker_begin";
     }
     if (!e) {
         klog("[3d] probe phase=armed driver=sis300 heap_first=%u heap_bytes=%u marker=durable",heap.first,heap.bytes);
         device.consumer=scratch;
-        e=sis3d_probe(&device); reason="engine_probe";
+        e=r3d_probe_gate(&bg.control,"Q1");
+        if (!e) e=sis3d_probe(&device);
+        reason="engine_probe";
         device.consumer=0;
         if (!e) {
             fullsize_diagnostic(&scratch);
             if (!device.qualified) e=device.precision_error ? device.precision_error : -EIO;
         }
     }
+    if (!e) e=r3d_probe_gate(&bg.control,"Q4");
+    if (r3d_probe_check(&bg.control)) {
+        e=-ETIMEDOUT; reason=bg.control.reason; device.qualified=false;
+    }
+    /* Foreground 2D work may run between restored scenes. Its asynchronous
+     * owner loss must retain the 3D marker/heap, too. */
     if (marker_fresh && !device.lost) {
-        int clear=display_attempt_marker(marker_vfs,"3d-sis300",pci->vendor,pci->device,0,true,0,0);
+        int restored=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
+        if (restored) { lost_notify(0); device.lost=true; e=restored; reason="owner_lost"; }
+    }
+    if (marker_fresh && !device.lost) {
+        int clear=bg_marker(marker_vfs,"3d-sis300",pci->vendor,pci->device,0,true,0,0);
         if (clear) { e=clear; reason="marker_clear"; device.qualified=false; }
         else marker_fresh=false;
     }
@@ -306,15 +327,28 @@ void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
+    if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
     device.qualified=device.qualified && !e;
     if (e && !device.lost && device.engine) {
-        int released=release_claims();
+        int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
+        if (!released) released=release_claims();
         if (released) { device.lost=true; engine->quarantined=true; engine->active=false; }
     }
-    if (pinned) fbdev_render3d_prepared();
+    if (pinned) bg_prepared();
+    bg.control.result=e;
     klog("[3d] probe driver=sis300 result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s",
         !e ? "qualified" : device.lost ? "failed" : "blocked",!e ? "q1_q2_q3_q4_restore" : reason,e,
         device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         engine->io.read ? engine->io.read(engine->io.ctx,0x8240,32) : 0,
         device.packets,device.triangles,device.copies,marker_fresh ? "retained" : "clear");
+}
+
+void sis3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+/* The record hook captures only; the idle task performs all qualification. */
+void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
+{
+    bg_reap();
+    if (reported || !token() || !engine || !fb || engine->generation!=SIS_300) return;
+    pending_engine=engine; pending_fb=*fb;
+    reported=bg_queue("sis300",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
 }

@@ -43,9 +43,68 @@ bool video_disjoint(uint32_t a,uint32_t bytes,uint32_t b,uint32_t other)
 { return (uint64_t)a+bytes<=b || (uint64_t)b+other<=a; }
 void i810_dma_publish(void) { publications++; }
 void render3d_device_lost(struct render3d_service *s) { s->admission=false; }
-void *(kmalloc)(size_t bytes) { return malloc(bytes); }
+void *(kmalloc)(size_t bytes) { return bytes>KHEAP_MAX_REQUEST ? 0 : malloc(bytes); }
 void kfree(void *p) { free(p); }
-void task_yield(void) {}
+struct ciuki_boot_info g_boot;
+uint32_t pmm_free_count(void) { return 10000; }
+uint32_t pmm_total_usable(void) { return 20000; }
+#define BGQUAL_CLOCK ticks
+#define BGQUAL_LOCKED depth
+#define BGQUAL_WRITES register_writes
+#include "render3d_bgqual_fixture.h"
+static unsigned bgqual_markers,bgqual_clears,bgqual_pages;
+static struct pci_func bgqual_pci={.vendor=0x8086,.device=0x1132,.bar={0x10000000,0x20000000}};
+const struct pci_func *display_driver_owner(void) { return &bgqual_pci; }
+static void bgqual_observe(const char *line);
+void klog(const char *format,...) {
+    assert(!depth); char line[512]; va_list ap; va_start(ap,format);
+    vsnprintf(line,sizeof(line),format,ap); va_end(ap); bgqual_observe(line);
+}
+int fbdev_render3d_prepare(uint32_t gen) { assert(gen==9 && !depth); return 0; }
+void fbdev_render3d_prepared(void) { assert(!depth); }
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
+{ assert(owner==MM_IO_REQUEST && !depth); bgqual_pages++; return malloc(bytes); }
+void desktop_buffer_free(void *data,uint32_t bytes,enum mm_owner owner)
+{ (void)bytes; assert(owner==MM_IO_REQUEST && bgqual_pages && !depth); bgqual_pages--; free(data); }
+bool i810_gtt_region(struct i810_engine *e,uint32_t first,uint32_t bytes,uint32_t *physical)
+{ assert(e==&test_engine && first && bytes); *physical=0x800000; return true; }
+bool video_claim(struct video_native *s,uint32_t first,uint32_t bytes)
+{ assert(s==&test_engine.native && first && bytes); memory_claims++; return true; }
+void *video_map(struct video_native *s,enum res_type type,uint32_t first,uint32_t bytes)
+{
+    assert(s==&test_engine.native && type==RES_MMIO && first && bytes);
+    free((void *)aperture); aperture=calloc(1,bytes); return (void *)aperture;
+}
+int i8103d_image_layout(const struct render3d_resource *r,struct i8103d_image *image)
+{ assert(r); *image=(struct i8103d_image){.reserved=65536}; return 0; }
+const struct render3d_backend *i8103d_backend(void)
+{ static const struct render3d_backend backend={0}; return &backend; }
+int display_attempt_marker(struct vfs *v,const char *key,uint16_t vendor,uint16_t id,
+                           const char *legacy,bool clear,bool *previous,const char *diagnostic)
+{
+    assert(v && !strcmp(key,"3d-i810") && vendor==0x8086 && id==0x1132 && !legacy && !diagnostic);
+    assert(bgqual_running && bgqual_scope && !depth && !borrowed);
+    if (clear) bgqual_clears++; else { bgqual_markers++; *previous=false; }
+    return 0;
+}
+/* This seam tests scheduling/allocation/marker glue; the separate real
+ * packet/runtime suites test the hardware transactions. */
+int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
+{
+    assert(bgqual_running && bgqual_markers==1);
+    int e=0;
+    for (unsigned gate=1;gate<=3 && !e;gate++) {
+        e=r3d_probe_gate(d->qualification,gate==1 ? "Q1" : gate==2 ? "Q2" : "Q3");
+        if (e) break;
+        void *scratch=host->alloc(host->ctx,8192);
+        if (!scratch) { e=r3d_probe_check(d->qualification); assert(e==-ETIMEDOUT); break; }
+        assert(bgqual_pages==1);
+        register_writes++; /* a completed, restored scene in this orchestration seam */
+        e=r3d_probe_checkpoint(d->qualification);
+        host->free(host->ctx,scratch);
+    }
+    d->qualified=!e; return e;
+}
 static int common_idle(struct video_native *s)
 { (void)s; return registers[PGTBL_ER/4] ? -EIO : (registers[INSTDONE/4]&0x7b)==0x7b ? 0 : -EAGAIN; }
 static void setup(void)
@@ -69,9 +128,26 @@ static void setup(void)
     publications=register_writes=memory_claims=steps=hang_ring=check_calls=0;
 }
 static void dispose(void) { free((void *)aperture); aperture=0; free((void *)test_engine.ring); }
-int main(void)
+int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    if (argc>1) {
+        (void)argv;
+        setup(); stop_clock=1;
+        strcpy(g_boot.options,"3d=probe");
+        test_engine.native.fb.width=test_engine.native.fb.height=64;
+        test_engine.native.fb.size=65536;
+        i8103d_bind_vfs((struct vfs *)(uintptr_t)1);
+        i8103d_boot_diagnostic(&test_engine);
+        assert(!memory_claims && !register_writes && !bgqual_markers);
+        bgqual_drain(i8103d_desktop_presented,9);
+        if (bgqual_test && !strcmp(bgqual_test,"stale")) assert(!bgqual_markers && !memory_claims);
+        else {
+            assert(bgqual_markers==1 && bgqual_clears==1 && memory_claims==1 && !bgqual_pages);
+            assert(device.qualified==!bgqual_jumped && !device.lost && !test_engine.native.quarantined);
+        }
+        dispose(); puts("PASS i810 background owner, page-backed scratch, bounded restored refusal and stale mode"); return 0;
+    }
     static const uint32_t flush[]={0x02000001,0x03800000};
     setup(); stop_clock=1;
     struct pci_func pci={.bar={0x10000000,0x20000000}};

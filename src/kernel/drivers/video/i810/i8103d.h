@@ -3,6 +3,7 @@
 #ifndef CIUKI_I810_3D_H
 #define CIUKI_I810_3D_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #define I8103D_WORDS 7168u
 #define I8103D_GUARD 4096u
 #define I8103D_TEXTURE_MIN (256u * 1024u)
@@ -50,6 +51,7 @@ struct i8103d_io {
     void (*fault)(void *);
 };
 struct i8103d_device {
+    struct render3d_qualification *qualification;
     struct i8103d_heap heap;
     struct i8103d_io io;
     uint32_t generation, width, height;
