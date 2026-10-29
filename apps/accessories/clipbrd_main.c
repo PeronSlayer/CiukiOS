@@ -19,7 +19,7 @@
 #undef _SC_THREAD_STACK_MIN
 #endif
 #include <unistd.h>
-enum { OPEN=1,SAVE,DELETE,EXIT,FORMAT=100,OPEN_DIALOG=200,SAVE_DIALOG };
+enum { OPEN=1,SAVE,DELETE,EXIT,FORMAT=100,OPEN_DIALOG=200,SAVE_DIALOG,DELETE_DIALOG };
 struct viewer {
     struct du_window window; struct du_ui ui;
     struct du_menu menus[3]; struct du_menu_item file[3],edit[1],display[DESK_CLIP_LIST_MAX];
@@ -34,6 +34,24 @@ static const char *format_name(unsigned f)
     switch (f) { case 1:return "ANSI text"; case 2:return "Bitmap"; case 7:return "OEM text"; case 8:return "DIB";
     case 0x80:return "Owner display"; case 3:return "Metafile picture"; case 9:return "Palette"; case 14:return "Enhanced metafile";
     case 13:return "Unicode text"; case 15:return "Files (CF_HDROP)"; case 16:return "Locale"; case 17:return "DIB V5"; default:return "Private format"; }
+}
+/* Formats the viewer can draw; every other listed format is greyed out. */
+static int renderable(unsigned f)
+{ return f==1 || f==7 || f==13 || f==2 || f==8 || f==17 || f==3 || f==14 || f==15 || f==0x80; }
+static int rd32(const unsigned char *p) { return (int)desk_get32(p); }
+/* Metafiles are validated and summarised (no record playback yet). */
+static char *metafile_summary(unsigned f, const unsigned char *b, uint32_t n)
+{
+    char *t=malloc(160); if (!t) return NULL;
+    if (f==3) {
+        if (n<12+18) snprintf(t,160,"Metafile picture: damaged (%u bytes)",n);
+        else snprintf(t,160,"Metafile picture, mapping mode %u, extents %d x %d, %u bytes of records",
+                      desk_get32(b),rd32(b+4),rd32(b+8),n-12);
+    } else if (n<88 || desk_get32(b)!=1 || desk_get32(b+40)!=0x464d4520u)
+        snprintf(t,160,"Enhanced metafile: damaged (%u bytes)",n);
+    else snprintf(t,160,"Enhanced metafile, bounds %d,%d - %d,%d, %u bytes",
+                  rd32(b+8),rd32(b+12),rd32(b+16),rd32(b+20),n);
+    return t;
 }
 static void preview(struct viewer *v)
 {
@@ -57,6 +75,7 @@ static void preview(struct viewer *v)
         free(data); data=NULL;
         if (!du_clip_get(13,&data,&n)) (void)clip_text_decode(data,n,&v->text);
     }
+    if (!e && (f==3 || f==14)) v->text=metafile_summary(f,data,n);
     if (!e && f==15 && n>=22) {
         unsigned char *b=data; unsigned offset=desk_get32(b),wide=desk_get32(b+16);
         if (offset>=20 && offset<n && (!wide || !((offset|n)&1))) {
@@ -96,11 +115,12 @@ static void refresh(struct viewer *v)
         int loaded=opened ? !du_clip_get(f,&data,&bytes) : 0; free(data);
         if (loaded) snprintf(v->labels[i],sizeof(v->labels[i]),"%u: %s (%u bytes)",f,name,bytes);
         else snprintf(v->labels[i],sizeof(v->labels[i]),"%u: %s (unavailable)",f,name);
-        v->display[i]=(struct du_menu_item){v->labels[i],FORMAT+(int)i,0,0,0};
-        if (f==v->selected) present=1;
+        v->display[i]=(struct du_menu_item){v->labels[i],FORMAT+(int)i,0,0,renderable(f) ? 0 : DU_ITEM_DISABLED};
+        if (f==v->selected && renderable(f)) present=1;
     }
     if (opened) du_clip_close();
-    if (!present) v->selected=q.count ? q.formats[0] : 0;
+    if (!present) { v->selected=0; for (unsigned i=0;i<q.count;i++) if (renderable(q.formats[i])) { v->selected=q.formats[i]; break; } }
+    for (unsigned i=0;i<q.count;i++) if (q.formats[i]==v->selected) v->display[i].flags|=DU_ITEM_CHECKED|DU_ITEM_RADIO;
     v->menus[2].count=q.count;
     preview(v); v->ui.dirty=1;
 }
@@ -167,8 +187,13 @@ static void event(struct du_ui *ui, const struct du_event *event, void *ctx)
     if (event->type==DU_EV_ACTIVATE) {
         if (event->id==EXIT) du_window_close(&v->window);
         else if (event->id==OPEN || event->id==SAVE) du_file_dialog(ui,event->id==OPEN ? OPEN_DIALOG : SAVE_DIALOG,event->id==SAVE,event->id==OPEN ? "Open Clipboard" : "Save Clipboard",profile_home(),"clipboard.clp",list,NULL);
-        else if (event->id==DELETE) { e=du_clip_open(); if (!e) { e=du_clip_empty(); du_clip_close(); } }
-        else if (event->id>=FORMAT && (unsigned)(event->id-FORMAT)<v->formats.count) { v->selected=v->formats.formats[event->id-FORMAT]; preview(v); }
+        else if (event->id==DELETE) {
+            static const char *const buttons[]={"Yes","No"};
+            du_message(ui,DELETE_DIALOG,"Clipboard Viewer","Do you want to clear the contents of the Clipboard?",DU_DLG_ICON_QUESTION,buttons,2,1,1);
+        }
+        else if (event->id>=FORMAT && (unsigned)(event->id-FORMAT)<v->formats.count && renderable(v->formats.formats[event->id-FORMAT])) { v->selected=v->formats.formats[event->id-FORMAT]; preview(v); }
+    } else if (event->type==DU_EV_DIALOG && event->id==DELETE_DIALOG) {
+        if (!event->index) { e=du_clip_open(); if (!e) { e=du_clip_empty(); du_clip_close(); } }
     } else if (event->type==DU_EV_DIALOG && !event->index && event->text) {
         if (event->id==OPEN_DIALOG) e=read_clip(event->text);
         else if (event->id==SAVE_DIALOG) e=save_clip(event->text);
