@@ -661,6 +661,44 @@ static void failed_snapshot_reads(void)
     cp_detach(&a); saved_n=0; saves=applies=0;
     puts("PASS Round 2 Control Panel: partial EIO preserves snapshot, merge/display saves stop, retry preserves unrelated keys, ENOENT only at first boot");
 }
+/* fx-shotfix1 item 7: a click gives a list the keyboard focus, a rebuild on the same page keeps it, the arrows move the
+ * selection and a typed letter jumps to the first item starting with it (Windows 98 list box). */
+static void list_focus(void)
+{
+    attach(CP_HOME);
+    a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY); a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY);
+    struct du_widget *scheme = du_get(&u, 4100);
+    assert(scheme && scheme->kind == DU_LISTVIEW && scheme->count > 3);
+    struct du_rect row = du_list_row(scheme, (unsigned)scheme->scroll + 1);
+    at_click(&u, row.x + row.w / 2, row.y + row.h / 2);
+    assert(du_focused(&u) == 4100);                       /* the click chose the list, not the Control Panel button */
+    scheme = du_get(&u, 4100);
+    unsigned before = scheme->active;
+    at_tap(&u, DU_KEY_DOWN);
+    scheme = du_get(&u, 4100);
+    assert(du_focused(&u) == 4100 && scheme->active == before + 1);
+    at_tap(&u, DU_KEY_UP);
+    assert(du_get(&u, 4100)->active == before && du_focused(&u) == 4100);
+    /* Type-ahead: "H" jumps to the first scheme starting with H, a second "H" within a second to the next one. */
+    at_tap(&u, 0x23);
+    scheme = du_get(&u, 4100);
+    assert(scheme->items[scheme->active].text[0][0] == 'H' && du_focused(&u) == 4100);
+    unsigned first = scheme->active;
+    u.now += 3000000000ull;
+    at_tap(&u, 0x23);
+    scheme = du_get(&u, 4100);
+    assert(scheme->items[scheme->active].text[0][0] == 'H' && scheme->active != first);
+    cp_detach(&a); du_release(&u);
+    /* The other Control Panel lists (resolution, colours, wallpaper) take the focus the same way. */
+    attach(CP_HOME);
+    a.display_tab = CP_SCREEN_SETTINGS; cp_open(&a, CP_DISPLAY); a.display_tab = CP_SCREEN_SETTINGS; cp_open(&a, CP_DISPLAY);
+    for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_LISTVIEW && !u.widgets[i].hidden && !u.widgets[i].disabled && u.widgets[i].count) {
+        int id = u.widgets[i].id; struct du_rect r = du_list_row(&u.widgets[i], (unsigned)u.widgets[i].scroll);
+        du_focus(&u, CP_CANCEL); at_click(&u, r.x + r.w / 2, r.y + r.h / 2);
+        assert(du_focused(&u) == id);
+    }
+    cp_detach(&a); du_release(&u);
+}
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--internet-only")) { setvbuf(stdout,NULL,_IONBF,0);internet_page();return 0; }
@@ -673,6 +711,7 @@ int main(int argc, char **argv)
     failed_snapshot_reads();
     const char *renders = argc == 4 ? argv[3] : NULL;
 
+    list_focus();
     joystick_page();
     programs_page();
     power_page();

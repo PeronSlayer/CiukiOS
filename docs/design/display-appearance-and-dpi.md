@@ -165,3 +165,21 @@ catalogue. The Resource Kit names the counts (12 high-contrast selections,
 27 custom schemes) without listing their RGB/name records. Those tables and
 the eight missing size selections remain a source-data gap. G23's 120 DPI
 and custom 48–240 DPI machinery already exist; no new DPI engine is needed.
+
+## fx-shotfix1 item 1: scaled glyphs keep their first and last row
+
+Defect (QEMU session, High Contrast #2): "Eggplant" drew as "Fqqplant", "Bold" as "Rold", "000000" as "CCCCCC".
+Cause: `desk_paint_text_n_aa` (apps/desktop/theme.c) draws a glyph bitmap of `g->w x g->h` at the scheme's point size by
+sampling source row `y*g->h/h`. For a reduction (8 pt Microsoft Sans Serif: 11 px from a 12 px face) the floor never reaches
+the last source row, so the bottom stroke of E, B, 0 and the descender hook of g vanished; the bar of H went the same way.
+Line height was already taken from `desk_font_line` (ascent + descent); the loss was in the rasteriser, not in box sizes.
+Fix: an exact box filter (`scaled_glyph_alpha`), every destination pixel averages the source area it covers, so ink is
+conserved and no edge row is skipped. Unscaled glyphs are copied unchanged.
+Test: `tests/host/desktop/glyph_scale_test.c` (run by `test_appearance.py`): for every built-in scheme, including all High
+Contrast sizes, and every item font, each printable glyph keeps its first and last row and its total coverage within 5 %
+of the area-scaled source. The desktop icon labels and the Control Panel share this rasteriser.
+Windows 98 reference: the font-size scaling of Display Properties > Appearance is GDI font mapping, which renders the
+requested size from outlines and never drops a row; recorded as behaviour, no upstream text is copied.
+
+Display Properties > Settings (item 5): the sentence "Retry re-arms the boot test; restart is required." replaced the
+"Advanced font size:" label and was clipped at 232 px; it is now the tip of the Retry button.

@@ -368,6 +368,24 @@ void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int siz
     }
 }
 
+/* Coverage of destination pixel (x, y) when a w x h glyph bitmap is drawn dw x dh. A reduced glyph averages the
+ * source block the pixel covers; sampling one source pixel (the floor of i*src/dst) never reached the last row
+ * or column and dropped thin strokes, which cut the bottom of E, B, g and 0 and the bar of H in High Contrast. */
+static unsigned scaled_glyph_alpha(const uint8_t *bits, int w, int h, int dw, int dh, int x, int y)
+{
+    if (dw == w && dh == h) return bits[(size_t)y * (size_t)w + (size_t)x];
+    /* Exact box filter in units of 1/dw and 1/dh: the destination pixel spans w x h units of the source. */
+    int64_t x0 = (int64_t)x * w, x1 = x0 + w, y0 = (int64_t)y * h, y1 = y0 + h, sum = 0;
+    for (int64_t r = y0 / dh; r < h && r * dh < y1; r++) {
+        int64_t oy = (r + 1) * dh < y1 ? (r + 1) * dh : y1; oy -= r * dh > y0 ? r * dh : y0;
+        for (int64_t c = x0 / dw; c < w && c * dw < x1; c++) {
+            int64_t ox = (c + 1) * dw < x1 ? (c + 1) * dw : x1; ox -= c * dw > x0 ? c * dw : x0;
+            sum += (int64_t)bits[(size_t)r * (size_t)w + (size_t)c] * ox * oy;
+        }
+    }
+    return (unsigned)((sum + (int64_t)w * h / 2) / ((int64_t)w * h));
+}
+
 int desk_paint_text_n(struct desk_paint *p, int font, int x, int baseline, const char *s, size_t chars, uint32_t colour)
 {
     return desk_paint_text_n_aa(p,font,x,baseline,s,chars,colour,desk_theme->text_aa);
@@ -383,7 +401,7 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
         int gx = x + desk_font_scale(font,g->left), gy = baseline + desk_font_scale(font,g->top), w = desk_font_scale(font,g->w), h = desk_font_scale(font,g->h);
         if(desk_appearance_active && font>=DESK_FONTS && font<DESK_FONTS+AP_ITEMS && (desk_appearance.item[font-DESK_FONTS].style&2)) {
             for(int yy=0;yy<h;yy++) for(int xx=0;xx<w;xx++) {
-                unsigned a=f->alpha[g->offset+(size_t)(yy*g->h/h)*g->w+xx*g->w/w];
+                unsigned a=scaled_glyph_alpha(f->alpha+g->offset,(int)g->w,(int)g->h,w,h,xx,yy);
                 if(!aa) a=a>=104 ? 255 : 0;
                 if(a) desk_paint_blend(p,gx+xx+(h-yy)/4,gy+yy,1,1,colour,a);
             }
@@ -396,10 +414,9 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
          * a repainted strip differs from a full repaint. */
         if (w && h && gx < p->cx + p->cw && clip(p, &vx, &vy, &vw, &vh)) {
             for (int r = vy; r < vy + vh; r++) {
-                const uint8_t *src = f->alpha + g->offset + (size_t)((r-gy)*g->h/h)*g->w;
                 uint32_t *dst = p->pixels + (size_t)r * (size_t)p->width + (size_t)vx;
                 for (int i = 0; i < vw; i++) {
-                    unsigned a = src[(vx+i-gx)*g->w/w];
+                    unsigned a = scaled_glyph_alpha(f->alpha + g->offset, (int)g->w, (int)g->h, w, h, vx+i-gx, r-gy);
                     if (!aa) a = a >= 104 ? 255 : 0;
                     if (a) dst[i] = desk_mix(colour, dst[i], a);
                 }

@@ -268,7 +268,14 @@ void desk_cursor_update(struct desktop *d)
         int i=desk_hit(d,d->mouse_x,d->mouse_y);
         if (i>=0 && d->mouse_y>=DESK_BAR && (!d->shell || d->mouse_y<(int)d->height-DESK_BAR)) {
             struct desk_client *c=&d->clients[i];
-            if (desk_modal_target(d,i)!=i) shape=DESK_CURSOR_FORBIDDEN;
+            int modal=desk_modal_target(d,i);
+            /* Windows 98 keeps the plain arrow over a disabled owner (a click only beeps and flashes its dialog);
+             * the pointer inside the dialog itself is the dialog's own cursor. */
+            if (modal!=i && !desk_contains(d->clients[modal].frame,d->mouse_x,d->mouse_y)) shape=DESK_CURSOR_ARROW;
+            else if (modal!=i) {
+                c=&d->clients[modal];
+                if (!c->unresponsive && !c->closing && desk_contains(desk_content(c),d->mouse_x,d->mouse_y)) shape=c->cursor;
+            }
             else if (c->unresponsive || c->closing) shape=DESK_CURSOR_BUSY;
             else {
                 edges=desk_title_code(d,d->mouse_x,d->mouse_y) ? 0 : desk_resize_hit(c,d->mouse_x,d->mouse_y);

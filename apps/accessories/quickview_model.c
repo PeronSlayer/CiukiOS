@@ -16,7 +16,7 @@ int qv_read_file(const char *path, size_t limit, uint8_t **data, size_t *len, ui
     FILE *f = fopen(path, "rb");
     if (!f) return -errno;
     if (fstat(fileno(f), &st)) { int e = errno; fclose(f); return -e; }
-    if (!S_ISREG(st.st_mode)) { int e = S_ISDIR(st.st_mode) ? EISDIR : EINVAL; fclose(f); return -e; }
+    if (!S_ISREG(st.st_mode)) { int e = S_ISDIR(st.st_mode) ? EISDIR : ENOTSUP; fclose(f); return -e; }
     size_t want = (uint64_t)st.st_size < limit ? (size_t)st.st_size : limit;
     uint8_t *buffer = malloc(want + 1);
     if (!buffer) { fclose(f); return -ENOMEM; }

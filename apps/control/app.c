@@ -2013,6 +2013,9 @@ static void build(struct cp_app *a)
     a->building=1;
     du_timer_stop(a->ui,CP_T_SAVER);
     struct du_ui *u = a->ui;
+    /* A rebuild on the same page (a list selection, a toggle) keeps the keyboard focus where the click put it. */
+    int keep_focus = a->built_page == a->page && a->built_tab == a->display_tab ? du_focused(u) : 0;
+    a->built_page = a->page; a->built_tab = a->display_tab;
     du_release(u); du_dialog_close(u);
     u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
@@ -2149,8 +2152,10 @@ static void build(struct cp_app *a)
             add(a,DU_BUTTON,CP_REFRESH,24,342,88,24,"Refresh");
             add(a,DU_BUTTON,4133,400,342,112,24,"Advanced...");
             if(a->host.accel_retry){
-                text(a,975,"Retry re-arms the boot test; restart is required.");
-                add(a,DU_BUTTON,976,128,342,252,24,"Retry acceleration after restart");
+                /* The sentence used to replace the "Advanced font size:" label and ran past its 232 px; the button and its
+                 * tip carry it instead, so no line of this page is wider than its box. */
+                w=add(a,DU_BUTTON,976,128,342,252,24,"Retry acceleration after restart");
+                snprintf(w->tip,sizeof(w->tip),"Retry re-arms the boot test; a restart is required.");
             }
         }
     } else if (a->page == CP_INTERNET) {
@@ -2366,6 +2371,10 @@ static void build(struct cp_app *a)
      * survive under the new one. A Win98 property sheet repaints its dialog when the page changes. */
     u->dirty=1;
     du_focus(u, a->page == CP_HOME ? C_APPLETS : a->page == CP_DEVICES && !a->dm_updating ? C_TREE : a->page == CP_ADDHW ? H_AW_NEXT : C_BACK);
+    if (keep_focus && keep_focus != C_BACK) {
+        struct du_widget *k = du_get(u, keep_focus);
+        if (k && !k->disabled && !k->hidden) du_focus(u, keep_focus);
+    }
 }
 void cp_open(struct cp_app *a, int page)
 {

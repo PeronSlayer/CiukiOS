@@ -20,6 +20,33 @@ int acc_set_wallpaper(struct du_window *window, const char *path)
     return du_window_queue(window,&m);
 }
 
+/* A DOS-style name ("C:\\WINDOWS\\CDPLAYER.EXE", "d:/setup.exe") as the native path the programs open: C: is the root,
+ * the other drives /mnt/<letter> (apps/files/model.c fm_posix_path). Native names and anything else pass unchanged. */
+int acc_native_path(const char *in, char *out, size_t cap)
+{
+    if (!in || !out || !cap) return -EINVAL;
+    size_t used = 0;
+    if (in[0] && in[1] == ':' && ((in[0] | 32) >= 'a' && (in[0] | 32) <= 'z') && (!in[2] || in[2] == '/' || in[2] == '\\')) {
+        char drive = (char)(in[0] | 32);
+        if (drive != 'c') { if (cap < 8) return -ENAMETOOLONG; memcpy(out, "/mnt/", 5); out[5] = drive; used = 6; }
+        in += 2;
+        if (used + 2 > cap) return -ENAMETOOLONG;
+        out[used++] = '/';
+        for (; *in; in++) {
+            char c = *in == '\\' ? '/' : *in;
+            if (c == '/' && out[used - 1] == '/') continue;
+            if (used + 1 >= cap) return -ENAMETOOLONG;
+            out[used++] = c;
+        }
+        out[used] = 0;
+        return 1;
+    }
+    size_t n = strlen(in);
+    if (n >= cap) return -ENAMETOOLONG;
+    memcpy(out, in, n + 1);
+    return 0;
+}
+
 int acc_args(int argc, char **argv, const char *test_name, int *channel, int *test, const char **path)
 {
     *channel = 3; *test = 0; *path = NULL;
@@ -34,6 +61,9 @@ int acc_args(int argc, char **argv, const char *test_name, int *channel, int *te
         } else if (argv[i][0] == '-' || *path) return 2;
         else *path = argv[i];
     }
+    /* Start > Run and the Terminal hand over the name as typed: "quickview C:\\WINDOWS\\CDPLAYER.EXE". */
+    static char native[512];
+    if (*path && acc_native_path(*path, native, sizeof(native)) > 0) *path = native;
     return 0;
 }
 
