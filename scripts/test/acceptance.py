@@ -66,12 +66,13 @@ import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
+import acceptance_selftest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'blocking', '_run_id', '_prune_keep', 'dos_game', 'guests', '_lan', 'lan_fixture'}
+             'blocking', '_run_id', '_prune_keep', 'dos_game', 'guests', '_lan', 'lan_fixture', 'selftest'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -259,6 +260,7 @@ def boot_template(prefix, check, safe=False, settle=8, timeout=900, logon=None):
 
 
 TEMPLATES = {'boot': lambda p, c, s, t, a: boot_template(p, c, False, s, t),
+             'boot-selftest': lambda p, c, s, t, a: acceptance_selftest.boot_steps(p, c, t),
              'boot-safe': lambda p, c, s, t, a: boot_template(p, c, True, s, t),
              'boot-logon': lambda p, c, s, t, a: boot_template(p, c, False, s, t, logon=a),
              'boot-safe-logon': lambda p, c, s, t, a: boot_template(p, c, True, s, t, logon=a),
@@ -441,6 +443,11 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(case.get('title'), str) and case['title'], 'title')
     refuse(type(case.get('timeout')) is int and 30 <= case['timeout'] <= 7200, 'timeout 30..7200 s')
     refuse(case.get('expected') == {'evidence_kind': KIND}, 'expected is {"evidence_kind": "acceptance"}')
+    if 'selftest' in case:
+        try:
+            acceptance_selftest.validate(case)
+        except ValueError as error:
+            raise res.Refusal(str(error)) from error
     refuse(type(case.get('blocking', True)) is bool, 'blocking is a boolean')
     refuse(case.get('gate') is None or type(case['gate']) is bool or isinstance(case['gate'], str), 'gate: true or a check name')
     devices = case.get('devices', {})
@@ -486,6 +493,8 @@ def validate_case(case, root=ROOT):
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
     steps = expand_steps(case.get('steps', []))
     refuse(isinstance(case.get('steps', []), list) and (steps or pending), 'steps (or a pending declaration)')
+    refuse('selftest' in case or all(not isinstance(s, dict) or s.get('template') != 'boot-selftest' for s in case.get('steps', [])),
+           'boot-selftest requires selftest evidence')
     names, captured, checks = set(), {media_var(n) for n in media}, set()
     reset_armed = shutdown_armed = False
     for index, step in enumerate(steps):
@@ -642,11 +651,13 @@ class Timeline:
     Lines are kept with their host arrival time and boot number; a boot starts
     at each loader banner. A forbidden line is recorded as the failure; the
     runner raises it after a one-second grace that collects what follows."""
-    def __init__(self, run_id, probe=KIND, forbid=(), clock=None):
+    def __init__(self, run_id, probe=KIND, forbid=(), clock=None, selftest=False):
         self.run_id = run_id; self.probe = probe; self.clock = clock
         self.lines = []; self.boot = 0; self.boot_starts = []; self.dropped = 0
         self.records = []; self.terminal = None; self.not_run_subcases = []
-        self.forbid = [re.compile(p) for p in (*BASE_FORBID, *forbid)]
+        base = tuple(r'^CIUKI_TEST (?!v=1 run=[0-9a-f]{8} seq=\d+ probe=selftest event=)' if selftest and p == r'^CIUKI_TEST '
+                     else p for p in BASE_FORBID)
+        self.forbid = [re.compile(p) for p in (*base, *forbid)]
         self.failure = None
 
     def feed(self, raw):
@@ -714,7 +725,7 @@ class Session:
     def __init__(self, case, run_id, directory, root=ROOT, read_ppm=None, observe_screen=None):
         self.case = case; self.run_id = run_id; self.directory = Path(directory); self.root = Path(root)
         self.read_ppm = read_ppm; self.observe_screen = observe_screen
-        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'))
+        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'), selftest='selftest' in case)
         self.steps = expand_steps(case.get('steps', []))
         self.state = [{'name': s['name'], 'check': s.get('check', 'main'), 'status': 'pending', 'required': s.get('required', True)}
                       for s in self.steps]
@@ -1358,7 +1369,7 @@ class Session:
                                             **({'page': False} if item.get('page') is False else {})}
         return out
 
-    def finish(self, result, disk=None):
+    def finish(self, result, disk=None, selftest=None):
         evaluation = self.evaluate()
         checks = {}
         rank = {'pass': 0, 'not_run': 1, 'known_fail': 2, 'fail': 3}
@@ -1378,6 +1389,8 @@ class Session:
             note(row['check'], row['status'], row['required'], 'known_failure' in row)
         if disk is not None:
             note(disk['check'], disk['status'], disk['required'], False)
+        if 'selftest' in self.case:
+            note('selftest', selftest['status'] if selftest else 'fail', True, False)
         failing = sorted(c for c, r in checks.items() if r['status'] == 'fail')
         summary = {'item': self.case['item'], 'title': self.case['title'], 'blocking': self.case.get('blocking', True),
                    'steps': self.state, 'checks': checks, 'variables': self.vars, 'observations': self.observations,
@@ -1392,6 +1405,8 @@ class Session:
                                 for number, names in sorted(self.case['items'].items(), key=lambda kv: int(kv[0]))}
         if disk is not None:
             summary['disk'] = disk
+        if selftest is not None:
+            summary['selftest'] = selftest
         if self.failed:
             summary['stopped'] = self.failed
         changed = self.media_unchanged()
@@ -1562,6 +1577,8 @@ def describe(row):
                 for f in d['files']), len(d.get('menu_links', [])), ' error: ' + d['error'][:80] if d.get('error') else ''))
         if acc.get('stopped'):
             out.append('stopped: ' + acc['stopped'][:180])
+        if acc.get('selftest'):
+            out.append(acceptance_selftest.describe(acc['selftest']))
     sites = evidence.get('browser_sites')
     if sites:
         page = next((r for r in evidence.get('observed', []) if r.get('case') == 'page'), None)

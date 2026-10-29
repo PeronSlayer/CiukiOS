@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/test'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
+import acceptance_selftest as st  # noqa: E402
 import https_fixture  # noqa: E402
 import iso_fixtures  # noqa: E402
 import loader_model  # noqa: E402
@@ -634,6 +635,205 @@ class DiskAndSummaryTests(unittest.TestCase):
             self.assertIn('verdict BLOCKED', (Path(temp) / 'summary.txt').read_text())
 
 
+class SelftestAcceptanceTests(Base):
+    @staticmethod
+    def definition():
+        return copy.deepcopy(next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                                  if c['id'] == 'acc-selftest'))
+
+    @staticmethod
+    def fixtures(changes=None):
+        folder = ROOT / 'tests/host/fixtures/selftest'
+        log = (folder / 't23.log').read_text()
+        serial = (folder / 't23.serial').read_text()
+        # Change paired fixture observations and their totals, preserving the
+        # recorded continuations and details. Only use short first records.
+        for check, (status, reason) in (changes or {}).items():
+            log = re.sub(r'^PASS ' + re.escape(check) + r' ms=(\d+)[^\n]*',
+                         lambda m: '%s %s ms=%s reason=%s' % (status.upper(), check, m[1], reason), log, flags=re.M)
+            serial = re.sub(r'(check=' + re.escape(check) + r' status=)pass ms=(\d+)[^\n]*',
+                            lambda m: m[1] + '%s ms=%s reason=%s' % (status, m[2], reason), serial)
+            serial = re.sub(r'^CIUKI_TEST [^\n]* check=' + re.escape(check) + r' part=\d+[^\n]*\n', '', serial, flags=re.M)
+        parsed = st.report.parse_log(log)
+        c = parsed['counts']
+        totals = 'passed=%d failed=%d skipped=%d checks=%d ms=%d' % (
+            c['passed'], c['failed'], c['skipped'], c['checks'], parsed['summary']['ms'])
+        log = re.sub(r'^SUMMARY .*$', 'SUMMARY ' + totals, log, flags=re.M)
+        log = re.sub(r'^Self-test complete: .*$', 'Self-test complete: %d passed, %d failed, %d skipped' % (
+            c['passed'], c['failed'], c['skipped']), log, flags=re.M)
+        serial = re.sub(r'event=END .*', 'event=END status=%s %s' % ('FAIL' if c['failed'] else 'PASS', totals), serial)
+        return log, serial.encode('ascii')
+
+    def test_case_definition_census_and_budget(self):
+        c = self.definition()
+        self.assertEqual(runner.case_kind(c), 'acceptance')
+        self.assertEqual(c['profile'], 'qemu-t23')
+        self.assertEqual(c['timeout'], 2100)
+        self.assertEqual(c['selftest'], {'known_failures': {}})
+        steps = acceptance.expand_steps(c['steps'])
+        self.assertEqual(steps[0]['actions'], [{'keys': 't'}])
+        self.assertEqual(steps[-2]['wait'], st.END)
+        self.assertEqual(steps[-1]['wait'], st.LOG_END)
+        args, _ = runner.qemu_args('/qemu', PROFILE, c, '12345678', self.dir / 'run.qcow2', self.dir / 'bios')
+        self.assertNotIn('-fw_cfg', args)
+        self.assertIn('i82559er,netdev=ciuknet0,mac=52:54:00:12:34:56,romfile=', args)
+        source = (ROOT / 'src/kernel/core/selftest_checks.c').read_text()
+        table = source[source.index('const struct selftest_check selftest_phase1[]'):]
+        self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
+        suite = runner.load_suite('acc-t23')['cases']
+        extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
+        self.assertEqual(7200 * 4 + 2400 * len(extra) - sum(c['timeout'] for c in suite), 60)
+
+    def test_pass_allowed_skip_known_fail_fail_and_summary(self):
+        spec = self.definition()['selftest']
+        log, serial = self.fixtures({'power.thinkpad_ec': ('skip', 'not_a_thinkpad')})
+        ok = st.evaluate(log, serial, spec)
+        self.assertEqual(ok['status'], 'pass', ok)
+        self.assertEqual(ok['counts'], {'PASS': 32, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})
+        self.assertIn('PASS=32 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
+        log, serial = self.fixtures({'desktop.start': ('fail', 'tcg_fixture')})
+        failed = st.evaluate(log, serial, spec)
+        self.assertEqual(failed['status'], 'fail')
+        self.assertEqual(failed['first_failure'], 'desktop.start')
+        self.assertEqual(failed['counts']['FAIL'], 1)
+        self.assertIn('first_failure=desktop.start', st.describe(failed))
+        spec['known_failures']['desktop.start'] = {'directive': 'fixture-directive', 'reason': 'tcg_fixture'}
+        known = st.evaluate(log, serial, spec)
+        self.assertEqual(known['status'], 'known_fail', known)
+        self.assertEqual(known['counts']['PASS*'], 1)
+        self.assertIn('PASS*: desktop.start (fixture-directive)', st.describe(known))
+        spec['known_failures']['desktop.start']['reason'] = 'another_defect'
+        self.assertEqual(st.evaluate(log, serial, spec)['status'], 'fail')
+        for evidence, label in ((ok, 'PASS'), (known, 'PASS*'), (failed, 'FAIL')):
+            s = acceptance.Session(self.definition(), '00000000', self.dir)
+            for state in s.state:
+                state['status'] = 'pass'
+            result = {'outcome': 'pass'}
+            summary = s.finish(result, selftest=evidence)
+            row = {'case': 'acc-selftest', 'outcome': result['outcome'], 'evidence': result}
+            self.assertEqual(summary['checks']['selftest']['status'], evidence['status'])
+            self.assertEqual(acceptance.outcome_label(row), label)
+            text = acceptance.write_summary('acc-t23', [row], self.dir / 'summary.txt')
+            self.assertIn(st.describe(evidence), text)
+
+    def test_unexpected_skip_and_invalid_evidence_cannot_be_known_failures(self):
+        spec = self.definition()['selftest']
+        for check, reason in [('desktop.start', 'no_desktop'), ('power.thinkpad_ec', 'not_built'),
+                              ('security.registry_backup', 'no_answer'), ('audio.device', 'no_device')]:
+            log, serial = self.fixtures({check: ('skip', reason)})
+            out = st.evaluate(log, serial, spec)
+            self.assertEqual((out['status'], out['first_failure']), ('fail', check), out)
+        log, serial = self.fixtures()
+        bad_pairs = [
+            ('', serial), (log + 'RUNNING dos.window\n', serial),
+            (log, serial.replace(b'run=0badf00d', b'run=11111111')),
+            (log, serial.replace(b'build=12345678', b'build=87654321')),
+            (log, serial.replace(b'event=END', b'event=DATA')),
+            (log, serial[:serial.rfind(b'CIUKI_TEST')]),
+            (log.replace('error=0\n', 'error=5\n'), serial),
+            (log.replace('PASS desktop.start', 'PASS other.check'), serial),
+            (log, serial.replace(b'passed=33', b'passed=32')),
+            (log, serial.replace(b'kind=uhci', b'kind=ohci')),
+        ]
+        for disk, capture in bad_pairs:
+            with self.subTest(disk=disk[:30], capture=capture[-100:]):
+                out = st.evaluate(disk, capture, spec)
+                self.assertEqual(out['status'], 'fail', out)
+                self.assertTrue(out['problems'], out)
+                self.assertTrue(out['first_failure'].startswith('evidence:'), out)
+
+    def test_profile_policy_validation_and_narrow_record_exception(self):
+        for field, value in [('selftest', None), ('profile', 'qemu-desktop-2002'), ('devices', {}),
+                             ('selftest', {'known_failures': {'desktop.start': {'directive': 'x'}}})]:
+            c = self.definition(); c[field] = value
+            with self.assertRaises(res.Refusal): acceptance.validate_case(c)
+        c = self.definition(); del c['selftest']
+        with self.assertRaises(res.Refusal): acceptance.validate_case(c)
+        line = self.fixtures()[1].splitlines()[0]
+        normal = acceptance.Timeline('host'); normal.feed(line)
+        self.assertIsNotNone(normal.failure)
+        special = acceptance.Session(self.definition(), 'host', self.dir).parser
+        special.feed(line)
+        self.assertIsNone(special.failure)
+        special.feed(line.replace(b'probe=selftest', b'probe=other'))
+        self.assertIsNotNone(special.failure)
+
+    def test_loader_t_and_wait_for_final_write(self):
+        c = self.definition()
+        s, qmp = self.session(c)
+        log, serial = self.fixtures()
+        for line in ['L:CPU signature=00000673', 'SELECT_READY']:
+            s.parser.feed(line.encode())
+        s.tick(0, qmp)
+        self.assertIn('t', qmp.pressed())
+        for line in ['L:SELFTEST=1', *boot_lines()[:2]]:
+            s.parser.feed(line.encode())
+        for line in serial.splitlines()[:-1]:
+            s.parser.feed(line)
+        for now in range(1, 6): s.tick(now, qmp)
+        self.assertFalse(s.done)
+        self.assertEqual(s.pending()['step'], 'st-log')
+        s.parser.feed(serial.splitlines()[-1])
+        for now in range(6, 10): s.tick(now, qmp)
+        self.assertTrue(s.done, s.pending())
+        self.assertIsNone(s.failed)
+
+    def test_readonly_fat_extraction_and_own_record_timing(self):
+        log, serial = self.fixtures()
+        volume, image = self.fat_fixture(log.encode('ascii'))
+        (self.dir / 'serial.log').write_bytes(serial)
+        from contextlib import contextmanager
+        calls = []
+        class Host:
+            @contextmanager
+            def export_readonly(host, overlay, directory, offset, size):
+                calls.append((overlay, offset, size))
+                yield volume
+        timeline = acceptance.Timeline('different-host-id', selftest=True)
+        clock = iter(range(len(serial.splitlines())))
+        timeline.clock = lambda: next(clock)
+        for line in serial.splitlines(): timeline.feed(line)
+        overlay = self.dir / 'run.qcow2'
+        out = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
+        self.assertEqual(out['status'], 'pass', out)
+        self.assertEqual(out['timing']['host_seconds'], 63)
+        self.assertEqual(out['timing']['guest_ms'], 30044)
+        self.assertEqual(calls, [(overlay, 512, 6000 * 512)])
+        self.assertEqual((self.dir / 'SELFTEST.LOG').read_text(), log)
+        self.assertEqual(volume.read_bytes()[0:3], b'\xeb\x3c\x90')
+        # Corrupt/missing report evidence fails closed.
+        with volume.open('r+b') as stream:
+            stream.seek(25 * 512); stream.write(b'\0' * 32)
+        missing = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
+        self.assertEqual(missing['status'], 'fail')
+        self.assertIn('missing C:', missing['first_failure'])
+
+    def fat_fixture(self, payload):
+        """Small authored FAT16 partition, real reader/cluster chain, no tools."""
+        data = bytearray(6000 * 512)
+        data[:3] = b'\xeb\x3c\x90'
+        struct.pack_into('<HBHBHHBHHHII', data, 11, 512, 1, 1, 1, 16, 6000, 0xf8, 24, 32, 64, 0, 0)
+        data[510:512] = b'\x55\xaa'
+        def entry(at, name, attr, cluster, size=0):
+            data[at:at + 11] = name
+            data[at + 11] = attr
+            struct.pack_into('<H', data, at + 26, cluster)
+            struct.pack_into('<I', data, at + 28, size)
+        entry(25 * 512, b'SYSTEM     ', 0x10, 2)
+        entry(26 * 512, b'LOGS       ', 0x10, 3)
+        entry(27 * 512, b'SELFTESTLOG', 0x20, 4, len(payload))
+        clusters = (len(payload) + 511) // 512
+        for cluster in range(2, 4 + clusters):
+            nxt = cluster + 1 if 4 <= cluster < 3 + clusters else 0xffff
+            struct.pack_into('<H', data, 512 + cluster * 2, nxt)
+        data[28 * 512:28 * 512 + len(payload)] = payload
+        volume = self.dir / 'volume.raw'; volume.write_bytes(data)
+        mbr = bytearray(512); mbr[510:512] = b'\x55\xaa'
+        struct.pack_into('<II', mbr, 454, 1, 6000)
+        image = self.dir / 'canonical.raw'; image.write_bytes(mbr)
+        return volume, image
+
+
 class SuiteTests(unittest.TestCase):
     """tests/suites/acc-t23.json: the owner's list, in order, fully declared."""
     @classmethod
@@ -714,7 +914,7 @@ class SuiteTests(unittest.TestCase):
                     else:
                         self.assertEqual(bool(steps), not c.get('pending'))
                     if steps:
-                        self.assertIn(c['steps'][0].get('template'), ('boot', 'boot-safe'))
+                        self.assertIn(c['steps'][0].get('template'), ('boot', 'boot-safe', 'boot-selftest'))
                     for step in steps:
                         for action in step.get('actions', []):
                             if 'keys' in action:
@@ -1419,6 +1619,32 @@ class RunnerIntegrationTests(unittest.TestCase):
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
             result, _ = self.run_case(c, records=['L:CPU signature=1'])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_selftest_offline_evidence_through_runner(self):
+        from contextlib import contextmanager
+        self.dir = self.root
+        log, serial = SelftestAcceptanceTests.fixtures()
+        volume, self.image = SelftestAcceptanceTests.fat_fixture(self, log.encode('ascii'))
+        c = SelftestAcceptanceTests.definition()
+        c['timeout'] = 30  # scripted host boundary; never wait the TCG ceiling
+        records = ['L:CPU signature=00000673', 'SELECT_READY']
+        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines()]
+        exports = []
+        @contextmanager
+        def exported(host, overlay, directory, offset, size):
+            self.assertEqual(host.scope_pids(self.cgroup), [])
+            exports.append((offset, size))
+            yield volume
+        with patch.object(FakeHost, 'export_readonly', exported):
+            result, directory = self.run_case(c, records=records, on_key={'t': after_t})
+        self.assertEqual(result['outcome'], 'pass', result.get('reason'))
+        evidence = result['acceptance']['selftest']
+        self.assertEqual(evidence['counts'], {'PASS': 33, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})
+        self.assertIn('timing', evidence)
+        self.assertEqual(exports, [(512, 6000 * 512)])
+        self.assertFalse((directory / 'run.qcow2').exists())
+        self.assertEqual((directory / 'SELFTEST.LOG').read_text(), log)
+        self.assertIn('SELFTEST.LOG', result['retention']['passing_files'])
 
     def test_site_snapshots_absent_or_served(self):
         c = {'id': 'site', 'probe': 'browser', 'profile': 'qemu-t23', 'item': 5, 'title': 'site',

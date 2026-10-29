@@ -13469,6 +13469,34 @@
      "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\JAZZ from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
     }
    ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-selftest",
+   "item": 1,
+   "timeout": 2100,
+   "title": "Unattended loader T self-test: complete matching disk/serial reports and profile-qualified checks",
+   "devices": {
+    "optical": "empty",
+    "network": "i82559er"
+   },
+   "selftest": {
+    "known_failures": {}
+   },
+   "steps": [
+    {
+     "template": "boot-selftest",
+     "prefix": "st",
+     "check": "selftest",
+     "timeout": 2100
+    }
+   ],
+   "note": "fx-acc-selftest: initial host ceiling within existing suite budget; derive TCG timing from this run BEGIN/END and SUMMARY records (docs/validation/acc-selftest.md)"
   }
  ]
 }
