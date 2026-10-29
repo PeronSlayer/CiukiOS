@@ -45,7 +45,19 @@ static int wr(struct blkdev *d,uint64_t lba,uint32_t n,const void *in) {
     }
     pthread_mutex_lock(&disk_lock); memcpy(disk+lba*512,in,n*512); pthread_mutex_unlock(&disk_lock); return 0;
 }
-static int flush(struct blkdev *d) { (void)d; return 0; }
+static unsigned interrupt_flush, seen_flushes;
+static int interrupt_error;
+static uint64_t request_time;
+static bool request_cancelled;
+static int flush(struct blkdev *d) {
+    (void)d;
+    if (++seen_flushes==interrupt_flush) {
+        if (interrupt_error==-VFS_ETIMEOUT) request_time+=3000000;
+        if (interrupt_error==-VFS_ECANCELLED) request_cancelled=true;
+        return interrupt_error;
+    }
+    return 0;
+}
 static struct blkdev dev={.read=rd,.write=wr,.flush=flush,.capacity=2880,
     .sector_size=512,.write_cache_state=BLKDEV_CACHE_DISABLED};
 static void format(void) {
@@ -54,6 +66,54 @@ static void format(void) {
     fs_wr16(disk+17,224); fs_wr16(disk+19,2880); disk[21]=0xf0;
     fs_wr16(disk+22,9); fs_wr16(disk+510,0xaa55);
     for (unsigned f=0;f<2;f++) { uint8_t *fat=disk+(1+f*9)*512; fat[0]=0xf0; fat[1]=fat[2]=0xff; }
+}
+static uint64_t request_now(void *arg) { (void)arg; return request_time; }
+static bool request_stopped(void *arg) { (void)arg; return request_cancelled; }
+static void request_pause(void *arg) { (void)arg; request_time+=1000; }
+static void interrupted_transaction_scenarios(void) {
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_EIO};
+    dev.write_cache_state=BLKDEV_CACHE_ENABLED;
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned stage=1;stage<=4;stage++) {
+        interrupt_flush=0; format();
+        assert(!cache_init(&cache,65536) && !fat_mount(&volume,&cache,&dev,0,2880,true));
+        vfs_init(&space); assert(!vfs_attach(&space,2,&volume));
+        assert(!vfs_table_init(&space,&writer,2));
+        int fd=vfs_open(&writer,"C:/Interrupted",VFS_CREATE|VFS_READ|VFS_WRITE,VFS_DENY_ALL,0); assert(fd>=0);
+        uint8_t data[512]; memset(data,0x6a,sizeof(data)); size_t done=0;
+        assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
+        seen_flushes=0; interrupt_flush=stage; interrupt_error=errors[i];
+        struct vfs_request request={.deadline=request_time+2000000,.now=request_now,.pause=request_pause,.cancelled=request_stopped};
+        struct fs_request_scope scope; fs_request_enter(&scope,&request);
+        int e=vfs_write(&writer,fd,data,sizeof(data),&done);
+        fs_request_leave(&scope); interrupt_flush=0; request_cancelled=false;
+        if (e!=errors[i]) fprintf(stderr,"interrupted FAT error=%d stage=%u result=%d\n",errors[i],stage,e);
+        assert(e==errors[i]);
+        assert(!volume.transactions && !cache.reserved_bytes);
+        assert(volume.readonly==fs_error_device(e));
+        assert(!!(volume.ro_reasons&FAT_RO_WRITE_ERROR)==fs_error_device(e));
+        if (!fs_error_device(e)) {
+            assert(!cache_error(&cache,&dev));
+            assert(!vfs_commit(&writer,fd));
+            uint64_t pos; assert(!vfs_seek(&writer,fd,512,VFS_SEEK_SET,&pos));
+            assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
+            assert(!vfs_commit(&writer,fd));
+        }
+        assert(!vfs_close(&writer,fd)); vfs_table_destroy(&writer);
+        /* A real failed volume cannot detach cleanly: simulate a reboot. */
+        if (!fs_error_device(e)) assert(!vfs_detach(&space,2));
+        vfs_destroy(&space); cache_destroy(&cache);
+        assert(!cache_init(&cache,65536) && !fat_mount(&volume,&cache,&dev,0,2880,true));
+        assert(!volume.readonly && !volume.transactions);
+        struct fat_entry found; assert(!fat_lookup(&volume,0,"Interrupted",&found));
+        if (!fs_error_device(e)) {
+            uint8_t got[512]; size_t count;
+            assert(found.size==1024 && !fat_read(&volume,&found,512,got,sizeof(got),&count));
+            assert(count==512 && !memcmp(got,data,512));
+        }
+        assert(!fat_unmount(&volume)); cache_destroy(&cache);
+    }
+    dev.write_cache_state=BLKDEV_CACHE_DISABLED;
+    puts("PASS interrupted FAT C2 stages: timeout/cancel/EAGAIN stay writable and retry; EIO revokes; clean recovery/replay after every stage");
 }
 static void *write_thread(void *unused) {
     (void)unused; uint8_t data[512]; memset(data,0x89,sizeof(data));
@@ -379,6 +439,7 @@ int main(void) {
     reader_drain_scenario();
     page_object_scenario();
     guarded_lookup_scenario();
+    interrupted_transaction_scenarios();
     assert(!fs_host_contig_live && !blk_request_pool_host_cleanup());
     return 0;
 }

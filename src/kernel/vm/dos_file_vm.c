@@ -186,7 +186,8 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
         int e=v->save_discarding ? dos_file_volume_abandon(&r->volume) : dos_file_volume_close(&r->volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
-            (void)dos_file_volume_discard(&r->volume);
+            if (fs_error_device(e)) (void)dos_file_volume_discard(&r->volume);
+            else (void)dos_file_volume_abandon(&r->volume);
         }
         r->volume_open=false;
     }
@@ -458,10 +459,12 @@ int dosvm_file_destroy(struct dosvm *v) {
         int e=v->save_discarding ? dos_file_volume_abandon(v->file_volume) : dos_file_volume_close(v->file_volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
-            /* The worker is joined. A failed private image cannot pin the
-             * VM forever; report its durability loss while retiring its
-             * quiescent mount. Other clients/claims still force retention. */
-            if (dos_file_volume_discard(v->file_volume)) return e;
+            /* The worker is joined. Media failure uses failed-mount discard;
+             * an interrupted wait or revoked subject uses private abandon,
+             * since neither revokes the gate. Both retain foreign claims. */
+            int retire=fs_error_device(e) ? dos_file_volume_discard(v->file_volume) :
+                dos_file_volume_abandon(v->file_volume);
+            if (retire) return e;
         }
         v->file_volume=0;
     }

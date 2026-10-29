@@ -486,6 +486,11 @@ int vfs_flush_drive(struct vfs_table *,unsigned drive);
 int vfs_log_reserve(struct vfs_table *, int, uint32_t capacity);
 int vfs_log_write(struct vfs_table *, int, const void *, size_t, uint32_t logical_size, size_t *done);
 int vfs_log_publish(struct vfs_table *, int, bool finish);
+/* Internal immutable journal: exclusive read/write handle, aligned writes.
+ * Zero-extend in bounded chunks, then buffer owned DATA only. The journal
+ * must explicitly commit data before its marker, and commit the marker.
+ * The on-disk EOF may include zero capacity; replay trims the unused tail. */
+int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
 int vfs_log_rotate(struct vfs_table *, const char *current, const char *previous,
                    const char *oldest, uint32_t capacity);
 /* f0-49 pagefile, exclusive VFS_DENY_ALL read/write handle only. extend and
@@ -500,6 +505,8 @@ struct vfs_pagefile_run { uint64_t lba; uint32_t sectors; };
  * any error. A zero cursor is empty. */
 struct vfs_pagefile_cursor { uint64_t generation; uint32_t first, cluster, index; };
 int vfs_pagefile_extend(struct vfs_table *, int, uint32_t size);
+/* Also used by the immutable journal to trim a validated aligned tail
+ * without relocating its potentially multi-MiB committed prefix. */
 int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);
 int vfs_pagefile_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint32_t index,
                      uint32_t count, struct vfs_pagefile_run *, unsigned max, unsigned *used,

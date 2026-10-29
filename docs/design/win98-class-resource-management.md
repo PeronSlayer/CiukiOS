@@ -290,6 +290,26 @@ barriers even if this prevents meeting the throughput/latency target. Report
 that gap rather than weakening recovery. No on-disk journal is introduced
 implicitly.
 
+**fx-wgate: interrupted durable waits.** Request timeout, cancellation and
+`EAGAIN` are caller results, never media-health evidence. They do not latch
+the cache error, `durability_lost`, FAT write-error reasons, or the write
+gate. Published bytes and dependency groups remain owned by the cache; an
+interrupted barrier owes a flush even after its dirty-byte count reaches
+zero. The lazy writer or the next barrier drains that debt. Only qualified
+device/media failures latch health state. A confirmed successful flush may
+advance durability even when its caller's deadline has just elapsed; the
+caller still receives its interruption result. FAT keeps every C2 boundary
+and mount recovery reclaims detached chains left by an interrupted operation.
+
+The existing immutable DOS journal may buffer aligned DATA writes into
+already owned, initialized clusters. Its deny-all read/write handle extends
+the file in zero-filled 64 KiB chunks through the normal C2 path. Both journal
+commit barriers remain mandatory: data durable before the marker, then marker
+durable before publishing the committed frontier. A zero-filled capacity
+tail is trimmed by existing validated replay. Ordinary files and reserved
+boot-log writes retain their existing durability semantics. See
+[fx-wgate validation and sources](../validation/fx-wgate.md).
+
 Propose write-through completion for removable-media ordinary writes by
 default; any later write-behind option requires explicit media policy and
 the same safe-remove drain. Resolved by P29/P30 on 2026-10-19: Windows 98

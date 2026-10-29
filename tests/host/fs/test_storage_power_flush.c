@@ -48,20 +48,27 @@ static void test_flush(unsigned drive)
     assert(storage_sync_until(&s,NULL) == -FS_EINVAL);
     /* The request also reaches the issued physical flush, rather than
      * merely checking a clock around an unbounded calldown. */
+    int (*normal_flush)(struct blkdev *)=m.dev.flush;
     us = 4000; request.deadline = 6000; m.dev.flush = timeout_flush;
     assert(storage_sync_until(&s,&request) == -VFS_ETIMEOUT);
     assert(timeout_flushes == 1 && !fs_request_current() && v->mounted && !s.stopped);
     struct cache_completion completion;
     assert(!cache_completion(&s.cache,&m.dev,&completion));
     assert(completion.incomplete); /* uncertain durability stays explicit */
+    assert(!v->readonly && !cache_error(&s.cache,&m.dev));
+    m.dev.flush=normal_flush;
+    us=0; request.deadline=100000;
+    assert(!storage_sync_until(&s,&request));
+    assert(!cache_completion(&s.cache,&m.dev,&completion) && !completion.incomplete);
     storage_destroy(&s);
     assert(!blk_request_pool_host_cleanup());
     assert(!fs_host_contig_live);
-    puts("PASS bounded suspend flush: production durable barrier, retained mounts, deadline admission and transport propagation, no post-expiry I/O, zero live workspaces");
+    puts("PASS bounded suspend flush: retained writable mounts, deadline admission/transport, retryable incomplete flush, later durability, zero live workspaces");
 }
 
 int main(void)
 {
     test_flush(0); test_flush(1); test_flush(3);
+    fflush(stdout);
     return 0;
 }

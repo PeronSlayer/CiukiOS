@@ -64,7 +64,7 @@ unsigned dfv2_ifs_held(const struct dfv2_ifs *s) {
     return n;
 }
 
-/* ---- request context: 2000 ms total, cancellable, Retry keeps the start - */
+/* ---- request context: queries 2 s, mutations/commit 30 s; Retry shares it */
 static void begin(struct dfv2_ifs *s,uint64_t deadline,uint64_t start) {
     memset(&s->wait,0,sizeof(s->wait)); s->started=start;
     s->request=(struct vfs_request){.arg=s,.deadline=deadline,.now=now,.cancelled=cancelled,.pause=pause_,
@@ -525,11 +525,15 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     struct dfv2_ifs *s=arg;
     if (role!=DFV2_ROLE_LOCAL || !s->active || (k->ax>>8)!=0x11) return DOS_FILE_CHAIN;
     s->stats.requests++;
-    unsigned sub=k->ax&255; uint64_t t=now(s),start=t,deadline=t+DOS_FILE_BUDGET_US;
+    unsigned sub=k->ax&255;
+    bool durable=sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
+        sub==0x09 || sub==0x0e || sub==0x11 || sub==0x13 || sub==0x17 || sub==0x20 || sub==0x2e;
+    uint64_t budget=durable ? DOS_FILE_WRITE_BUDGET_US : DOS_FILE_BUDGET_US;
+    uint64_t t=now(s),start=t,deadline=t+budget;
     struct dfv2_call original=*k;
     if (k->retry) {
         if (!s->retry.armed || !same_request(&s->retry.call,k)) { s->retry.armed=false; k->ax=0x1f; k->flags|=1; return DOS_FILE_DONE; }
-        s->stats.retries++; deadline=s->retry.deadline; start=deadline-DOS_FILE_BUDGET_US;
+        s->stats.retries++; deadline=s->retry.deadline; start=deadline-budget;
         if (t>=deadline) { s->retry.armed=false; s->stats.expired++; k->ax=DFV2_FAIL_ON_INT24; k->flags|=1; return DOS_FILE_DONE; }
     }
     s->retry.armed=false;

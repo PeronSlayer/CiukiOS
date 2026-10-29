@@ -501,7 +501,7 @@ int blk_request_wait(struct blk_request *r) {
             int e=r->result; fs_lock_drop(&q->lock);
             if (lent) executor_withdraw();
             fs_request_wait(VFS_WAIT_TRANSPORT,begin,interrupted);
-            return interrupted && (e || r->operation==BLK_READ) ? interrupted : e;
+            return interrupted && !fs_error_device(e) && (e || r->operation==BLK_READ) ? interrupted : e;
         }
         if (context) {
             fs_lock_drop(&q->lock);
@@ -648,7 +648,9 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     }
     fs_lock_drop(&pool_lock);
     uint32_t timeout=op==BLK_FLUSH ? 60000 : 30000;
-    uint32_t remaining=blk_request_remaining_ms(); if (remaining<timeout) timeout=remaining;
+    /* The waiter has a separate deadline/cancel context. Shortening the
+     * device's queue timeout to that deadline would fabricate EIO when a
+     * caller merely ran out of time before its command was dispatched. */
     struct blk_request *r=blk_request_prepare(d,op,lba,op==BLK_FLUSH ? 0 : n*d->sector_size,buf,
         priority,frontier,deadline,timeout);
     if (!r) return -FS_EAGAIN;
@@ -656,7 +658,7 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     if (!e) e=blk_request_wait(r);
     else blk_request_cancel(r);
     interrupted=fs_request_check();
-    if (interrupted && (e || op==BLK_READ)) e=interrupted;
+    if (interrupted && !fs_error_device(e) && (e || op==BLK_READ)) e=interrupted;
     fs_request_wait(VFS_WAIT_TRANSPORT,begin,interrupted);
     (void)blk_request_release(r); return e;
 }

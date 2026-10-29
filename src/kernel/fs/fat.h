@@ -158,7 +158,7 @@ struct fat_transaction_args {
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
     uint8_t attr;
-    bool flag;
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;

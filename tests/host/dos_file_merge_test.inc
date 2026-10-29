@@ -74,11 +74,11 @@ static void forced_private_mount_tests(void) {
         provider_revoked=true;
         unsigned io=reads+writes+barriers;
         if (!forced) {
-            /* Reproduce the serial evidence: result=-13, private FAT RO. */
+            /* Revoked authorization is a caller failure, not media damage. */
             vfs_identity_put(&private.space,identity);
-            CHECK(dos_file_volume_close(&private)==-FS_EACCES && private.fat.readonly);
+            CHECK(dos_file_volume_close(&private)==-FS_EACCES && !private.fat.readonly);
             CHECK(reads+writes+barriers>io);
-            OK(dos_file_volume_discard(&private));
+            OK(dos_file_volume_abandon(&private));
         } else {
             CHECK(dos_file_volume_abandon(&private)==-FS_EBUSY && private.mounted);
             CHECK(!private.table_ready && !private.fat.readonly && reads+writes+barriers==io);

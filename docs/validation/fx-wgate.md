@@ -1,0 +1,70 @@
+# fx-wgate validation
+
+## Research and implementation decision
+
+The owner's Windows 98 Resource Kit was read in place, without copying its
+text: `build/rskt/wrkc10_6.htm`, "VCACHE and CDFS Supplemental Cache";
+`wrkc10_7.htm`, file systems; `wrkc10_9.htm`, synchronous file commits; and
+`wrkc28_5.htm`, file-system architecture, VCACHE and IOS. VFAT supplies lazy
+writes, IFSMgr routes INT 21h, and IOS owns device requests. This establishes
+separate buffered, durable and device-completion roles, not a universal
+two-second file-operation limit. The DDK's
+[IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM)
+separates cached file I/O, no-cache I/O and privileged swapper I/O; normal
+read/write return the actual transferred byte count and errors.
+[Microsoft's Windows 98 IDE cache update](https://download.windowsupdate.com/msdownload/update/v3/static/rtf/en/4239.htm)
+also explicitly distinguishes cached writes from hardware durability.
+
+Decision: preserve C2 metadata ordering and both immutable-journal barriers;
+buffer only initialized, exclusively owned journal DATA in the shared cache.
+Use bounded 64 KiB zero extensions and an independent journal durability
+budget; retain cancellation. Caller interruption is not a device failure.
+[Microsoft's IOS Guide for Windows 9x/Me](https://docshare01.docshare.tips/files/5609/56093391.pdf),
+section 6, pp. 23–26, describes queuing an IOP when hardware is busy,
+returning without a completion callback, polling again while hardware is
+unfinished, and invoking the completion chain only after I/O completes.
+Appendix 2, p. 44, gives separate current/original IOP timeout fields with a
+7.5 s default. The example polling interval is not a failed-I/O deadline.
+This supports separate caller and device lifetimes; 30 s remains our policy,
+not an IOS constant. Do not substitute NT NTVDM or NT IRP semantics for IOS.
+
+## Host evidence
+
+The persistent desktop fixture now enables write-back on both the logical
+provider and its physical disk. Its former write-through settings skipped
+the provider flushes and hid the production barrier amplification.
+On the unchanged implementation, a 1 MiB install in 16 KiB writes produced
+84,046 physical flushes, 64,146,432 physical write bytes, and at most 1,024
+bytes between flushes. This is a deterministic production FAT/VFS/journal
+model measurement, not QEMU timing. Final commands, results, updated counts
+and the complete sticky-state audit are in
+`build/codex/fx-wgate-report.md` in the implementation worktree.
+
+The comparable unified-IFS regression uses the production IFS dispatcher,
+logical FAT16 C:, journal and native FAT/VFS/cache. Its memory-backed outer
+volume is FAT16; existing filesystem suites separately cover FAT32 ordering
+and crash recovery. No timing or barrier-count equivalence to a FAT32 image
+is claimed.
+
+| 1 MiB IFS copy | Device flushes | Physical write bytes | Maximum bytes between flushes |
+| --- | ---: | ---: | ---: |
+| Original storage implementation | 90,190 | 67,685,376 | 1,024 |
+| Buffered journal | 2,746 | 23,081,472 | 95,232 |
+
+Both rows use the same IFS dispatch and 30 s request policy to compare the
+storage cost. Flushes decrease by 96.96%. The final production regression
+also separately verifies a journal commit outliving a 2 s caller, a 3 s
+flush during the IFS copy, zero additional read-only log records, explicit
+commit and reboot/replay of the exact payload. It enforces fewer than 4,096
+flushes for the 1 MiB copy. Interrupted barriers retain `incomplete` while a
+flush is pending even when no newly accepted or dirty bytes remain.
+
+The full C3 matrix passes all 14 old/new variants after preserving normal
+writer assistance during healthy active barriers. An early implementation
+incorrectly excluded that assistance; the failed throughput run and its
+unchanged-source comparison remain documented in the report. The FAT/cache
+and recovery suites preserve existing C2 boundaries and error handling.
+
+No image, QEMU or hardware result is claimed. Integration must merge the
+fx-dosc-commit lazy/close hooks and run the owner's authorized acceptance
+path before using an image for installer calibration.

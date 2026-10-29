@@ -10,6 +10,7 @@ static bool save_valid(const uint8_t *block)
 { uint8_t hash[32]; sha256(block,480,hash); return !memcmp(hash,block+480,32); }
 static int save_failed(struct dos_save *s,int e)
 {
+    if (!fs_error_device(e) && e!=-FS_ENOSPC) return e;
     s->failed=true; s->readonly=true;
     if (e==-FS_ENOSPC) s->full=true;
     return e;
@@ -37,7 +38,7 @@ void dos_save_release(struct dos_save *s)
         s->index[i]=0; s->index_pages--; fs_service();
     }
 }
-int dos_save_commit(struct dos_save *s,bool seal)
+static int save_commit(struct dos_save *s,bool seal)
 {
     if (s->failed) return -FS_EIO;
     if (!s->pending && s->committed && (!seal || s->sealed)) return 0;
@@ -53,6 +54,25 @@ int dos_save_commit(struct dos_save *s,bool seal)
     sha256_update(&s->hash,block,sizeof(block));
     s->end+=512; s->committed=s->end; s->pending=0; s->sealed=seal;
     return 0;
+}
+/* A journal owns a complete durable operation, including both barriers.
+ * Preserve task identity and VM cancellation, but never inherit a DOS
+ * caller's nearly exhausted two-second admission deadline. */
+static void save_request_enter(struct fs_request_scope *scope,struct vfs_request *request)
+{
+    const struct vfs_request *caller=fs_request_current();
+    if (caller) {
+        *request=*caller;
+        request->deadline=request->now(request->arg)+DOS_SAVE_IO_BUDGET_US;
+    }
+    fs_request_enter(scope,caller ? request : 0);
+}
+int dos_save_commit(struct dos_save *s,bool seal)
+{
+    struct fs_request_scope scope; struct vfs_request request;
+    save_request_enter(&scope,&request);
+    int e=save_commit(s,seal);
+    fs_request_leave(&scope); return e;
 }
 int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
                   const struct dos_save_identity *id,uint32_t size)
@@ -123,7 +143,7 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
     uint32_t *slot=save_slot(s,lba,false);
     return slot && *slot ? save_io(s,*slot,data,512,false) : -FS_ENOENT;
 }
-int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
+static int save_write(struct dos_save *s,uint32_t lba,const void *data)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
     if (s->readonly) return -FS_EROFS;
@@ -140,4 +160,11 @@ int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
     if (!*slot) s->rows++;
     *slot=s->end+512; s->end+=1024; s->pending++; s->sealed=false;
     return 0;
+}
+int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
+{
+    struct fs_request_scope scope; struct vfs_request request;
+    save_request_enter(&scope,&request);
+    int e=save_write(s,lba,data);
+    fs_request_leave(&scope); return e;
 }

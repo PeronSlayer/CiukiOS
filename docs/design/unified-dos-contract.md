@@ -344,6 +344,30 @@ authorization denials, read-only file attributes and busy policy retries
 propagate. ENOSPC from append, marker or either barrier marks the journal
 full and read-only without advancing the committed frontier.
 
+**fx-wgate: slow writes and commit.** The 2 s budget is appropriate for
+ordinary DOS queries and lock waits, but not as a lifetime limit for a write
+or durable close on a slow disk. Unified IFS mutations, close, explicit
+commit, reset and synchronous opens use a 30 s total request budget; read
+queries retain 2 s. INT 24h retries share the original operation's deadline.
+These values are CiukiOS policy, not claimed Windows 98 constants. Journal
+append and commit replace an inherited caller deadline with their own 30 s
+operation context, preserving task identity and VM cancellation. Calls with
+no caller context already run outside INT 21h and retain the device's bounds.
+Transport timeout/quarantine remains owned by the device driver.
+
+Timeout, cancellation and retry leave both FAT and the journal writable and
+retriable. DOS receives its existing read/write-fault or not-ready result, never
+write protection unless the medium really is protected. A journal retry
+overwrites the tentative record/marker at the unchanged append frontier;
+hash/index/committed state advances only after successful publication. Device
+errors still fail the journal, and ENOSPC retains the existing full-session
+policy. The outer file buffers immutable records in the shared cache and
+zero-extends by 64 KiB, avoiding a FAT transaction per record header and
+payload. The journal retains both data-before-marker barriers. The
+fx-dosc-commit lazy and close hooks use this same commit entry point.
+See [fx-wgate validation](../validation/fx-wgate.md) for primary sources,
+barrier measurements, recovery checks and integration limitations.
+
 This follows the Resource Kit filesystem arbitration described above and
 Microsoft's [Win95 DDK IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM)
 (`GetFileSize` takes an opened handle), and

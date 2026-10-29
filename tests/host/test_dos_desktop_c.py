@@ -78,7 +78,8 @@ class DesktopC(OuterVolume, unittest.TestCase):
         subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-Wall', '-Wextra', '-Werror',
                         '-O1', '-g', '-fsanitize=address,undefined', '-pthread',
                         '-I', ROOT / 'src/kernel/include', '-I', ROOT / 'src/kernel/fs',
-                        ROOT / 'src/kernel/fs/fs_port.c', ROOT / 'src/kernel/lib/sha256.c',
+                            ROOT / 'src/kernel/fs/fs_port.c', ROOT / 'src/kernel/fs/blkreq.c',
+                            ROOT / 'src/kernel/lib/sha256.c',
                         ROOT / 'src/kernel/vm/dos_save.c', ROOT / 'tests/host/dos/journal_writer.c',
                         '-o', cls.writer], check=True, env=dict(os.environ, TMPDIR=str(d)))
         # The private disk: MBR, one 0Eh FAT16 partition at LBA 63 (the
@@ -117,8 +118,11 @@ class DesktopC(OuterVolume, unittest.TestCase):
         cls.journal = d / 'journal.cow'
         cls.tail = d / 'tail.cow'
         for out, tail in ((cls.journal, ()), (cls.tail, (PART_LBA + 1,))):
-            subprocess.run([str(a) for a in (cls.writer, cls.base, cls.after, cls.sha, out, *tail)],
-                           check=True, capture_output=True)
+            try:
+                subprocess.run([str(a) for a in (cls.writer, cls.base, cls.after, cls.sha, out, *tail)],
+                               check=True, capture_output=True)
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(error.stderr.decode('utf-8', errors='replace')) from error
 
     @classmethod
     def tearDownClass(cls):
