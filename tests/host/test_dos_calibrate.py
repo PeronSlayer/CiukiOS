@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -145,6 +146,26 @@ def write_nested(disk, files, scratch):
     with Path(disk).open('r+b') as stream:
         stream.seek(offset + inner_offset); stream.write(inner.read_bytes())
     inner.unlink()
+
+
+def desktop_journal(work, base, after):
+    """fx-dosc: the desktop DOS Box C: journal of the guest writes between two
+    images of the private disk, written by the production dos_save.c
+    (tests/host/dos/journal_writer.c)."""
+    writer = SCRATCH / 'journal_writer'
+    if not writer.exists():
+        subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-O1', '-pthread',
+                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
+                        str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/lib/sha256.c'),
+                        str(ROOT / 'src/kernel/vm/dos_save.c'), str(ROOT / 'tests/host/dos/journal_writer.c'),
+                        '-o', str(writer)], check=True)
+    paths = [Path(work) / name for name in ('journal-base.raw', 'journal-after.raw', 'journal.cow')]
+    paths[0].write_bytes(base); paths[1].write_bytes(after)
+    subprocess.run([str(writer), str(paths[0]), str(paths[1]), sha(base), str(paths[2])], check=True, capture_output=True)
+    data = paths[2].read_bytes()
+    for path in paths:
+        path.unlink()
+    return data
 
 
 class SliceHost:
@@ -522,6 +543,28 @@ class ExtractionTests(Base):
         self.assertEqual(sorted(p.name for p in destination.parent.iterdir()), ['doom-installed'])
         with self.assertRaisesRegex(ValueError, 'exists'):
             self.extract(self.disk(game))
+
+    def test_reads_the_tree_from_the_desktop_c_journal(self):
+        """fx-dosc: the guest's writes are in the user's profile, not in
+        UNIFIED.IMG; the tree is UNIFIED.IMG plus the committed records."""
+        staged = {'/GAME/DOOM/G20RUN.BAT': b'@ECHO OFF\r\n'}
+        base = nested_image(self.work, staged, ['/GAME', '/GAME/DOOM'])
+        part = self.work / 'after.part'; part.write_bytes(base[512:])
+        game = {'DOOM.EXE': b'MZ installed', 'DEFAULT.CFG': b'snd_sbirq 7\n', 'SUB/DATA.BIN': bytes(range(256)) * 600}
+        dos_fixtures.run(['mmd', '-i', part, '::/GAME/DOOM/EMPTY'])
+        games.copy_files(part, {'/GAME/DOOM/' + n: d for n, d in game.items()}, self.work)
+        after = base[:512] + part.read_bytes(); part.unlink()
+        journal = desktop_journal(self.work, base, after)
+        profile = '/Windows/Profiles/u000003e8/Settings/DOS/' + games.journal_name(sha(base))
+        image = disk_image(self.work, base, {profile: journal, '/USERS/S1/SCRATCH/VM00000007.COW': b'\0' * 2048})
+        report = self.extract(image, [{'path': '/GAME/DOOM/G20RUN.BAT', 'size': 11, 'sha256': sha(staged['/GAME/DOOM/G20RUN.BAT'])}])
+        destination = self.root / self.title['installed']['directory']
+        for name, data in game.items():
+            self.assertEqual((destination / name).read_bytes(), data)
+        self.assertTrue((destination / 'EMPTY').is_dir())
+        self.assertEqual(report['guest_written'], sorted(game)); self.assertEqual(report['staged_unchanged'], ['G20RUN.BAT'])
+        self.assertEqual(report['transient_overlays'], 1)
+        self.assertTrue(report['desktop_c']['sealed'] and report['desktop_c']['journal'].endswith(games.journal_name(sha(base))))
 
     def test_an_absent_tree_names_the_transient_overlay(self):
         with self.assertRaisesRegex(ValueError, r'absent .*1 transient DOS overlay'):

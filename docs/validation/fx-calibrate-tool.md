@@ -30,29 +30,46 @@ review. Captures are proposals for the lead, never acceptance evidence; the
 
 ### What the current image provides (repository check, 2026-10-29)
 
-1. **A desktop DOS Box keeps its writes in a transient private overlay.** A
-   session without a catalog game (`apps/dosbox/dosbox.c:326`,
-   `dosbox_game()` matches only the exact Programs > Games commands) opens
-   `<private scratch>\VM<gen>.COW` (`src/kernel/vm/dosvm_disk.c:433`) with an
-   in-memory sector index of at most `DOSVM_OVERLAY_SECTORS` = 1024 sectors
-   (`dosvm_internal.h:30`, 512 KiB); a write to a 1025th distinct sector fails
-   with `-ENOSPC` (`dosvm_disk.c:636`), and the overlay is deleted when the
-   session ends (`dosvm_disk.c:745`). C: is the VM's FAT16 view over
-   `UNIFIED.IMG` plus that overlay (`docs/validation/f3-57-unified-file-channel.md`).
-   Consequences (from the code, not yet observed on QEMU): each of the
-   eighteen original installers writes more than 512 KiB (DOOM's DEICE alone
-   rebuilds a 2.4 MB archive), so it is expected to stop on a full disk; and
-   no guest write reaches `UNIFIED.IMG` in the run
-   overlay, so the directive's copy of `C:\GAME\<DIR>` with the FAT reader
-   finds no tree (Hexen and Jazz: only the host-staged files, without the
-   sound configuration). Persistent per-game stores (`dos_save_store`, 64 MiB)
-   exist only for catalog games (`dosvm_disk.c:398`).
+1. **A desktop DOS Box keeps its C: in the user's profile (fx-dosc).** The
+   check above (2026-10-29, before fx-dosc) found the transient overlay
+   `<private scratch>\VM<gen>.COW`: an in-memory index of at most 1024
+   sectors (512 KiB), `-ENOSPC` beyond, deleted at the end of the session.
+   Since fx-dosc (`docs/validation/fx-dosc.md`) a window without a Games
+   title opens the persistent journal of namespace 0
+   (`src/kernel/vm/dosvm_disk.c`, `dos_save.c`), 256 MiB, sealed at an
+   orderly close:
+   `C:\Windows\Profiles\<root>\Settings\DOS\G0K2<UNIFIED.SHA>.COW`.
+   Guest writes still never reach `UNIFIED.IMG`. Only a second window of the
+   same user, opened while the first holds the journal, keeps a transient
+   `VM<gen>.COW`. Persistent per-game stores of catalog titles are unchanged
+   (`G<title>K2<sha>.COW`, 64 MiB).
+
+   **Reading the installed tree.** `extract_installed` calls
+   `dos_games.desktop_c(stream, base_sha)` on the read-only slice of the
+   system volume. It finds the one journal named for the staged
+   `UNIFIED.SHA` under `C:\WINDOWS\PROFILES\*\SETTINGS\DOS` (or the
+   `profile` it is given), validates it as `dos_save_open` does (exact
+   header, record checksums and sector hashes, chain digest; a tail after
+   the last commit is ignored), and returns a `MergedDisk`: the contiguous
+   `UNIFIED.IMG` extent with the committed sectors over it, zeros after a
+   cut base. The FAT16 partition offset comes from that merged disk's MBR
+   (LBA 63 × 512 for the unified layout). `FatVolume(disk, offset)` then
+   reads `C:\GAME\<DIR>` exactly as before. Without a journal (an image
+   before fx-dosc, or a run whose DOS Box never wrote C:), the tree is read
+   from `UNIFIED.IMG` as before. Other `.COW` files are counted only for
+   diagnosis. `run.json` records the journal path, committed bytes, seal
+   and tail (`extraction.desktop_c`). Host evidence:
+   `tests/host/test_dos_desktop_c.py` (journals written by the production
+   `dos_save.c` through `tests/host/dos/journal_writer.c`) and
+   `test_reads_the_tree_from_the_desktop_c_journal` here.
+
 2. **No existing record carries the desktop DOS VM's text buffer.** The 80x25
    text captures of `dos_titles.py` belong to the f3 title probe and its
    private fixture disk. The owner-bound `CIUKI_DOSVM_TEXT_CHUNK` call (G17,
    used by the DOS Box clipboard) is the only reader, and nothing logs it.
 
-Decision within the directive's scope (no kernel or application change): the
+Decision within the directive's scope (no kernel or application change; the
+storage path was decided afterwards by fx-dosc, item 1): the
 tool implements the directive's flow with the existing runner, exports and FAT
 reader, records PNG frames and serial excerpts on the current image, writes an
 explicit "not captured" marker in each `.txt`, and parses optional

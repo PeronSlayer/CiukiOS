@@ -773,24 +773,36 @@ def write_tree(files, directories, destination):
 def extract_installed(host, image, overlay, directory, title, plan, root, staged):
     """After the teardown: copy C:\\GAME\\<DIR> out of the overlay with the
     runner's FAT reader (read-only FUSE slice, win32_inventory.FatVolume).
+    fx-dosc: the desktop DOS Box's C: is UNIFIED.IMG plus the committed
+    records of its journal in the user's profile (dos_games.desktop_c); an
+    image without that journal is read from UNIFIED.IMG as before.
     A tree the guest never wrote (only staged bytes) is refused."""
     destination = local(root, title['installed']['directory'])
     require(not destination.exists(), str(destination) + ' exists')
     offset, size = games.partition(image)
+    desktop = None
     with host.export_readonly(overlay, directory, offset, size) as view:
         inner_offset, _ = games.nested_extent(view)
         with open(view, 'rb') as stream:
-            try:     # diagnosis only: the DOS Box's private copy-on-write files
-                transient = sorted(r['size'] for path, r in FatVolume(stream).walk().items() if path.endswith('.COW') and not r['directory'])
+            found = games.desktop_c(stream, staged.get('base_sha256'))
+            journal = found[2]['journal'].upper() if found else None
+            try:     # diagnosis only: other private copy-on-write files (transient windows)
+                transient = sorted(r['size'] for path, r in FatVolume(stream).walk().items()
+                                   if path.endswith('.COW') and not r['directory'] and path != journal)
             except ValueError:
                 transient = []
             try:
-                files, directories = read_tree(FatVolume(stream, inner_offset), plan['target'])
+                if found:
+                    disk, part_offset, desktop = found
+                    files, directories = read_tree(FatVolume(disk, part_offset), plan['target'])
+                else:
+                    files, directories = read_tree(FatVolume(stream, inner_offset), plan['target'])
             except ValueError as error:
+                where = ('; the desktop C: journal %s (%d committed bytes) does not hold it' % (desktop['journal'], desktop['committed'])
+                         if desktop else '; no desktop C: journal in a profile (an image before fx-dosc, or no DOS Box wrote C:)')
                 if transient:
-                    raise ValueError(str(error) + '; %d transient DOS overlay file(s) (.COW, %d bytes) hold session writes that '
-                                     'never reach the DOS volume (dosvm_disk.c)' % (len(transient), sum(transient))) from error
-                raise
+                    where += '; %d transient DOS overlay file(s) (.COW, %d bytes) hold writes of a concurrent window' % (len(transient), sum(transient))
+                raise ValueError(str(error) + where) from error
     prefix = '/GAME/' + title['target'] + '/'
     before = {r['path'][len(prefix):]: r['sha256'] for r in staged['files'] if r['path'].startswith(prefix)}
     written = sorted(name for name, data in files.items() if before.get(name) != hashlib.sha256(data).hexdigest())
@@ -799,7 +811,7 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
     write_tree(files, directories, destination)
     return {'destination': str(destination), 'files': extract.records(files), 'directories': sorted(directories),
             'guest_written': written, 'staged_unchanged': sorted(set(before) - set(written)),
-            'transient_overlays': len(transient)}
+            'transient_overlays': len(transient), 'desktop_c': desktop}
 
 
 # ---- review and promote -----------------------------------------------------------------------
