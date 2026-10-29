@@ -450,6 +450,11 @@ void wa_input_tick(void) {
     }
   }
 }
+/* Native capture has no waitable event yet. Check only while running, well
+ * within the 512-frame/pass capacity at the fixed 48-kHz capture rate. */
+uint32_t wa_input_wait(void) {
+  return input && input->running ? 5 : UINT32_MAX;
+}
 uint32_t API waveInStop(uintptr_t h) {
   CiukiAudioLock(); uint32_t r=0;
   if (!input || h!=(uintptr_t)input) r=5;

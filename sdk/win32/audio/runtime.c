@@ -1,6 +1,7 @@
 /* One process stream and interactive worker, owned by winmm.dll.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "audio.h"
+#include "worker_wait.h"
 #include <ciuki/abi.h>
 #include <w32/kernel32.h>
 extern void W32API Sleep(DWORD);
@@ -11,6 +12,8 @@ extern BOOL W32API SetThreadPriority(HANDLE, int);
 extern DWORD W32API ResumeThread(HANDLE);
 extern BOOL W32API SetEvent(HANDLE);
 extern BOOL W32API PulseEvent(HANDLE);
+extern HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *, BOOL, BOOL, const char *);
+extern BOOL W32API ResetEvent(HANDLE);
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern HANDLE W32API LoadLibraryA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
@@ -25,9 +28,12 @@ static volatile uint32_t initialized;
 static uint32_t private_bytes;
 static int audio_fd = -1;
 static HANDLE worker;
+static HANDLE changed;
 static volatile uint32_t quitting;
 static volatile uint32_t module_pinned;
 extern void wa_timers_tick(uint32_t);
+extern uint32_t wa_timers_wait(uint32_t);
+extern uint32_t wa_input_wait(void);
 static int native(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
                   uintptr_t d) {
 #ifdef W32_HOST_MODEL
@@ -163,12 +169,19 @@ void W32API CiukiAudioLock(void) {
   init();
   EnterCriticalSection(&guard);
 }
-void W32API CiukiAudioUnlock(void) { LeaveCriticalSection(&guard); }
+void W32API CiukiAudioUnlock(void) {
+  /* The frozen cross-DLL API uses unlock as its conservative change signal.
+   * Signal while locked: the worker cannot clear a newer observation. */
+  if (changed)
+    SetEvent(changed);
+  LeaveCriticalSection(&guard);
+}
+static uint32_t lines_previous;
+static int lines_have;
 static void lines_poll(void) {
-  static uint32_t previous; static int have;
   uint32_t now=GetTickCount();
-  if (have && now-previous<100) return;
-  previous=now; have=1;
+  if (lines_have && now-lines_previous<100) return;
+  lines_previous=now; lines_have=1;
   int fd=native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/mixer",O_RDONLY,0,0);
   if (fd<0) return;
   for (unsigned i=0;i<3;i++) {
@@ -181,19 +194,71 @@ static void lines_poll(void) {
   }
   native(CIUKI_SYS_CLOSE,fd,0,0,0);
 }
+static uint32_t worker_pass(void) {
+  EnterCriticalSection(&guard);
+  ResetEvent(changed);
+  lines_poll();
+  uint32_t input_observed = GetTickCount();
+  wa_input_tick();
+  uint32_t observed = GetTickCount();
+  uint32_t r = wa_poll(&engine);
+  if (!r && engine.opened && engine.accepted - engine.consumed <= WA_QUANTUM) {
+    /* One pump writes at most a quantum. Bound work even on partial writes,
+     * callback backpressure or a temporarily full native stream. */
+    for (unsigned i = 0; i < WA_LEAD / WA_QUANTUM; i++) {
+      uint64_t before = engine.accepted;
+      r = wa_pump(&engine);
+      if (r || engine.accepted == before ||
+          engine.accepted - engine.consumed >= WA_LEAD)
+        break;
+    }
+  }
+  wa_dispatch(&engine);
+  wa_timers_tick(GetTickCount()); /* guard held; callbacks release it */
+  uint32_t now = GetTickCount();
+  uint32_t elapsed = now - observed;
+  uint32_t wait = wa_timers_wait(now);
+  uint32_t line_elapsed = now - lines_previous;
+  uint32_t line_wait = line_elapsed >= 100 ? 1 : 100 - line_elapsed;
+  if (line_wait < wait) wait = line_wait;
+  uint32_t input_wait = wa_input_wait();
+  if (input_wait != UINT32_MAX) {
+    uint32_t input_elapsed = now - input_observed;
+    input_wait = input_elapsed >= input_wait ? 1 : input_wait - input_elapsed;
+  }
+  if (input_wait < wait) wait = input_wait;
+  /* An input/reset callback backlog is ready even without an output stream. */
+  for (unsigned i = 0; i < engine.callback_count; i++)
+    if (engine.events[(engine.callback_head + i) % WA_CALLBACKS].due <= engine.consumed)
+      wait = 1;
+  if (engine.opened) {
+    uint32_t refill = wa_refill_wait((uint32_t)(engine.accepted - engine.consumed),
+                                    engine.rate);
+    /* Earliest completion can precede the refill. Keep the same consumed
+     * clock used by wave DONE and DirectSound position notifications. */
+    for (unsigned i = 0; i < engine.callback_count; i++) {
+      uint64_t due = engine.events[(engine.callback_head + i) % WA_CALLBACKS].due;
+      uint32_t ms = due <= engine.consumed ? 1 :
+          (uint32_t)(due - engine.consumed) * 1000u / engine.rate;
+      if (!ms) ms = 1;
+      if (ms < refill) refill = ms;
+    }
+    refill = elapsed >= refill ? 1 : refill - elapsed;
+    if (refill < wait) wait = refill;
+  }
+  LeaveCriticalSection(&guard);
+  if (r)
+    w32_diag("audio", "winmm.dll", "transport-error");
+  return wait;
+}
 static DWORD W32API mixer_thread(void *p) {
   (void)p;
   while (!quitting) {
-    CiukiAudioLock();
-    lines_poll();
-    wa_input_tick();
-    uint32_t r = wa_pump(&engine);
-    wa_dispatch(&engine);
-    CiukiAudioUnlock();
-    wa_timers_tick(GetTickCount());
-    if (r)
-      w32_diag("audio", "winmm.dll", "transport-error");
-    Sleep(1);
+    uint32_t wait = worker_pass();
+    if (WaitForSingleObject(changed, wait) == UINT32_MAX) {
+      w32_diag("audio", "winmm.dll", "wait-error");
+      Sleep(wait); /* a failed wait must not turn into a runnable spin */
+    }
   }
   return 0;
 }
@@ -221,14 +286,19 @@ struct wa_engine *W32API CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
   CiukiAudioLock();
   uint32_t r = rate ? wa_open(&engine, rate) : 0;
   if (!r && !worker) {
-    worker = CreateThread(0, 65536, mixer_thread, 0, 4, 0);
-    if (!worker || !SetThreadPriority(worker, 15)) {
+    changed = CreateEventA(0, 0, 0, 0);
+    if (changed)
+      worker = CreateThread(0, 65536, mixer_thread, 0, 4, 0);
+    /* Normal-high outside the kernel's bounded f1-101 producer boost. */
+    if (!worker || !SetThreadPriority(worker, 2)) {
       if (worker) {
         extern BOOL W32API TerminateThread(HANDLE, DWORD);
         TerminateThread(worker, 0);
         CloseHandle(worker);
         worker = 0;
       }
+      if (changed) CloseHandle(changed);
+      changed = 0;
       wa_close(&engine);
       r = WA_ALLOCATED;
     } else
@@ -253,6 +323,7 @@ BOOL W32API AudioDllMain(void *module, DWORD why, void *reserved) {
   (void)reserved;
   if (!why) {
     quitting = 1;
+    if (changed) SetEvent(changed);
     if (initialized == 2)
       wa_close(&engine); /* OS teardown closes worker/native descriptors even on
                             forced exit. */

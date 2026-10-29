@@ -69,13 +69,12 @@ uint32_t W32API timeKillEvent(uint32_t id) {
   return 97;
 }
 void wa_timers_tick(uint32_t now) {
+  /* Caller owns the process guard once per pass. Only foreign callbacks
+   * release it; unused slots require no lock/unlock pair. */
   for (unsigned i = 0; i < WA_TIMERS; i++) {
-    CiukiAudioLock();
     struct timer t = timers[i];
-    if (!t.id || (int32_t)(now - t.deadline) < 0) {
-      CiukiAudioUnlock();
+    if (!t.id || (int32_t)(now - t.deadline) < 0)
       continue;
-    }
     if (t.flags &
         1) { /* Coalesce missed ticks, preserving phase. No callback storm. */
       timers[i].deadline += ((now - t.deadline) / t.period + 1) * t.period;
@@ -86,8 +85,19 @@ void wa_timers_tick(uint32_t now) {
                      t.flags & 0x30 ? WA_CALLBACK_EVENT : WA_CALLBACK_FUNCTION},
         .handle = t.id,
         .p2 = !!(t.flags & 0x20)};
-    extern void wa_deliver(const struct wa_event *);
-    CiukiAudioUnlock();
-    wa_deliver(&v);
+    struct wa_engine *e = wa_process_engine();
+    e->transport.dispatch(e->transport.opaque, &v);
   }
+}
+/* Caller holds the same guard. Called after callbacks, which may add/kill
+ * timers or advance time. UINT32_MAX means no timer deadline. */
+uint32_t wa_timers_wait(uint32_t now) {
+  uint32_t wait = UINT32_MAX;
+  for (unsigned i = 0; i < WA_TIMERS; i++) {
+    if (!timers[i].id) continue;
+    int32_t delta = (int32_t)(timers[i].deadline - now);
+    uint32_t ms = delta <= 0 ? 1 : (uint32_t)delta;
+    if (ms < wait) wait = ms;
+  }
+  return wait;
 }

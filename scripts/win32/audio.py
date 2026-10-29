@@ -20,6 +20,7 @@ def build(out,base,flags):
         imported.setdefault(dll,set()).update(stubs.acceptance_imports(dll))
     # Actual i386 import decoration. These are original kernel32 endpoints.
     imports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'CreateThread':24,
+             'CreateEventA':16,'ResetEvent':4,'WaitForSingleObject':8,
              'SetThreadPriority':8,'ResumeThread':4,'TerminateThread':8,'CloseHandle':4,
              'LoadLibraryA':4,'GetTickCount':0,'Sleep':4,'GetModuleHandleA':4,'GetProcAddress':8,'SetEvent':4,'PulseEvent':4,
              'InitializeCriticalSection':4,'EnterCriticalSection':4,'LeaveCriticalSection':4,'GetCurrentThreadId':0,
