@@ -3,9 +3,12 @@
 #define FT_SIDE 64
 #define FT_SLOTS 64
 #define FT_BYTES (4u * 1024u * 1024u)
-#define FT_PIXELS (1024u * 1024u)
-static void *ft_malloc(size_t n) { return n <= FT_BYTES ? malloc(n) : NULL; }
-static void *ft_realloc(void *p, size_t n) { return n <= FT_BYTES ? realloc(p,n) : NULL; }
+/* 2 Mi pixels: a 1600 x 1200 photograph or a 1448 x 1086 wallpaper previews.
+ * One decoder allocation holds at most the RGBA image (8 MiB) plus slack. */
+#define FT_PIXELS (2048u * 1024u)
+#define FT_ALLOC (FT_PIXELS * 4u + 65536u)
+static void *ft_malloc(size_t n) { return n <= FT_ALLOC ? malloc(n) : NULL; }
+static void *ft_realloc(void *p, size_t n) { return n <= FT_ALLOC ? realloc(p,n) : NULL; }
 #define STBI_MALLOC(n) ft_malloc(n)
 #define STBI_REALLOC(p,n) ft_realloc(p,n)
 #define STBI_FREE(p) free(p)

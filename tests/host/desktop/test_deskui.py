@@ -320,7 +320,7 @@ class DeskuiTests(unittest.TestCase):
             fixture.mkdir()
             for ext in ("BMP", "PNG", "JPG", "GIF"):
                 Image.new("RGB", (32, 16), (220, 80, 40)).save(fixture / ("Landscape." + ext))
-            Image.new("RGB", (2048, 1024), (10, 20, 30)).save(fixture / "Oversized.PNG")
+            Image.new("RGB", (4096, 1024), (10, 20, 30)).save(fixture / "Oversized.PNG")
             return fixture
         return self.run_harness("files-ui", ["tests/host/desktop/files_ui_test.c", "tests/host/desktop/fake_vfs.c",
                                              "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], portrait, pictures, frames=True)

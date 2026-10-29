@@ -358,9 +358,11 @@ freeing either pending results or cached pixels.
 
 The already-vendored [stb_image 2.30 source](https://github.com/nothings/stb/blob/master/stb_image.h)
 supports PNG, JPEG, BMP and GIF (first frame). A private static instance avoids
-exporting stb symbols. Files accepts at most 4 MiB compressed input, 1,048,576
-decoded pixels, 4096 pixels per side and 4 MiB per decoder allocation (including
-PNG inflate growth). Short reads, errors, changed metadata and malformed or
+exporting stb symbols. Files accepts at most 4 MiB compressed input, 2,097,152
+decoded pixels (a 1600 x 1200 photograph or the 1448 x 1086 wallpapers; raised
+from 1,048,576 after the 2026-10-29 QEMU session showed no wallpaper previews),
+4096 pixels per side and 8 MiB plus 64 KiB per decoder allocation (the RGBA
+image, including PNG inflate growth). Short reads, errors, changed metadata and malformed or
 oversized images retain the placeholder. These are preview limits, not limits
 on opening the file in its associated application. The scan worker's existing
 1 MiB default stack accommodates stb's GIF state; the decoder runs at shallow
