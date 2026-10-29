@@ -1,5 +1,69 @@
 # Add/Remove Programs (f2-87)
 
+## Windows Setup and Startup Disk (fx-cp-setup)
+
+Research checked on 2026-10-29, before implementation:
+
+- Microsoft [KB142181, How to Install and Remove Programs in Windows](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/142/181.HTM)
+  (Microsoft-authored KB, archived mirror): Windows Setup selects optional
+  components with check boxes; Install/Uninstall retains application uninstallers.
+- Microsoft [KB296532, How to Create a Windows 98 Startup Disk](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/296/532.HTM)
+  (Microsoft-authored KB, archived mirror): Startup Disk / Create Disk prompts
+  for a diskette in the drive.
+- The licensed Windows 98 Resource Kit was read in place, without copying:
+  `wrkappb_3.htm`, Contents of the Windows 98 Startup Disk, says the applet
+  requests the Windows CD when its local startup files are unavailable;
+  `wrkc03_2.htm`, Optional Components, describes grouped selection, sizes and
+  dependencies; `wrkc25_2.htm` distinguishes registered uninstallers and shared
+  files. These are Windows 98 behaviours; no NTVDM assumption is involved.
+- Microsoft [FAT specification](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf),
+  BPB, FAT and directory sections: a boot signature alone cannot establish
+  that the kernel and rescue applications are present or executable.
+
+Repository comparison and implementation decisions:
+
+- The installed system mounts the ISO namespace; the Setup boot FAT is
+  published as C: only in Setup mode (`storage_setup_identify`). Optional
+  files therefore need explicit ISO sources. The existing payload map and
+  `config/cd-components.json` generate `/system/SETUP.LST`; the CD stages
+  exactly those files in `COMPONEN`, using numbered 8.3 names and hard links
+  during staging. This avoids introducing a second FAT reader or a raw-disk
+  privilege to the applet. Each file retains its size, SHA-256 and destination.
+  A read-only comparison with the lead's existing payload manifest found
+  1,641 optional files / 34,432,228 bytes; its existing CD manifest reports
+  196,007,936 bytes of headroom. These are planning measurements for that
+  existing source state, not qualification of the changed image. The lead
+  must review this extension of O1-A's ISO layout and run its normal CD
+  size/hash checks; the bulk system payload stays in the boot FAT image.
+- Selectable groups describe existing native games, accessories, NetSurf,
+  multimedia examples and developer tools. Only files actually in the payload
+  map appear. The kernel, drivers, service binaries, licences and account
+  provisioning are excluded. DOS titles inside UNIFIED.IMG retain the existing
+  Install/Uninstall machinery; a whole DOS kernel image is never treated as an
+  optional game. Network client means NetSurf, not unloading kernel networking.
+- Component mutation requires a live administrator query, plus the existing
+  kernel path policy. File copies verify hashes, flush temporary files and
+  rename; removal preserves modified files and uses the uninstall shortcut
+  and icon cleanup. Partial operations report an error and refresh actual state.
+  Group presence is computed from installed files, not a claimed success flag.
+- Startup Disk has an unresolved payload prerequisite: the current Rescue page
+  runs native hardware-report, log export and account-repair code. There is no
+  unified CiukiDOS floppy carrying these tools. Native ELF repair tools cannot
+  execute under DOS. Do not reuse the historical floppy profile or claim a DOS
+  shell is the requested rescue environment. The lead must supply a qualified
+  DOS rescue payload or approve a boot path to the native rescue tools.
+- Raw floppy image writes previously published sector zero first. Publish it
+  last, after invalidation and verified data writes; failed writes must retain
+  an invalid boot signature. This strengthens the existing media operation,
+  without adding a public command or new panic path.
+
+Integration follow-up: `apps/sysrecovery/sfc.c` still compares all baseline
+programs against `SFC.LST`. Intentionally removed optional binaries therefore
+appear as deleted in its independent report. The lead must settle how component
+removal updates verification information before closing CP-3; this applet does
+not have a SYSTEM baseline-editing service. Likewise, the selectable groups
+above do not make a whole DOS/Windows personality or the soundfont removable.
+
 The existing Control Panel applet owns one sorted list and confirmation. It
 combines the copied HKLM/HKCU registry adapter, bundled game provenance already
 installed in `/system/licenses/*-UPSTREAM.json`, and user program directories.

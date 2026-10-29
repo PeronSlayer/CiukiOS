@@ -140,6 +140,53 @@ static int install_program(void *ctx,const char *path)
 {(void)ctx;assert(!strcmp(path,"/mnt/d/SETUP.EXE"));program_installs++;return 0;}
 static void programs_changed(void *ctx){(void)ctx;program_changes++;}
 static int standard_user(void *ctx) { (void)ctx; return 0; }   /* sec-user-04 */
+static int setup_is_admin=1, setup_cd_present, setup_ready, setup_calls, setup_present=2;
+static struct cp_setup_result setup_reply;
+static int setup_test_admin(void *ctx) { (void)ctx; return setup_is_admin; }
+static int setup_test_begin(void *ctx,int action,const char *id)
+{
+    (void)ctx; assert(action<0 || !strcmp(id,"games-native")); setup_calls++;
+    setup_reply=(struct cp_setup_result){.count=1,.action=action};
+    if (action>=0 && !setup_is_admin) setup_reply.error=-EPERM;
+    else if (action==1 && !setup_cd_present) setup_reply.error=CP_COMPONENT_NO_CD;
+    else if (action>=0) setup_present=action ? 2 : 0;
+    setup_reply.rows[0]=(struct cp_component){.id="games-native",.title="Games",.description="Two installed games.",.bytes=8192,.files=2,.present=(unsigned)setup_present};
+    return 0;
+}
+static int setup_test_poll(void *ctx,struct cp_setup_result *out)
+{ (void)ctx; if (!setup_ready) { out->progress=40; return 0; } *out=setup_reply; return 1; }
+static void setup_select_tab(unsigned index)
+{ struct du_event e={.id=CP_SETUP_TABS,.type=DU_EV_SELECT,.index=(int)index}; u.event(&u,&e,u.user); }
+static void setup_page(void)
+{
+    attach(CP_HOME); a.host.self_admin=setup_test_admin; a.host.setup_begin=setup_test_begin; a.host.setup_poll=setup_test_poll;
+    cp_open(&a,CP_UNINSTALL); assert(du_get(&u,CP_SETUP_TABS)->count==3);
+    setup_select_tab(1); assert(a.setup_busy); cp_jobs_poll(&a);
+    assert(du_get(&u,CP_SETUP_PROGRESS)->value==40);
+    setup_ready=1; cp_jobs_poll(&a); assert(!a.setup_busy && a.setup.count==1 && du_get(&u,CP_SETUP_CHECK)->value);
+    assert(strstr(du_get(&u,8450)->text,"8 KB"));
+    at_click_widget(&u,CP_SETUP_DETAILS); assert(strstr(u.dialog.text,"2 of 2 files") && strstr(u.dialog.text,"Two installed games")); du_dialog_close(&u);
+    at_click_widget(&u,CP_SETUP_CHECK); at_click_widget(&u,CP_SETUP_APPLY); assert(a.setup_busy); cp_jobs_poll(&a);
+    assert(!a.setup_busy && !a.setup.rows[0].present);
+    at_click_widget(&u,CP_SETUP_CHECK); at_click_widget(&u,CP_SETUP_APPLY); cp_jobs_poll(&a);
+    assert(du_dialog_id(&u)==CP_SETUP_CD && strstr(u.dialog.text,"Insert the CiukiOS Setup CD"));
+    struct du_event cancel={.type=DU_EV_DIALOG,.id=CP_SETUP_CD,.index=1}; du_dialog_close(&u); u.event(&u,&cancel,u.user);
+    assert(!a.setup_busy && !a.setup_todo && strstr(du_get(&u,3)->text,"cancelled"));
+    at_click_widget(&u,CP_SETUP_APPLY); cp_jobs_poll(&a); assert(du_dialog_id(&u)==CP_SETUP_CD);
+    setup_cd_present=1;
+    struct du_event retry={.type=DU_EV_DIALOG,.id=CP_SETUP_CD,.index=0}; du_dialog_close(&u); u.event(&u,&retry,u.user); cp_jobs_poll(&a);
+    assert(!a.setup_busy && a.setup.rows[0].present==2 && !a.setup_todo);
+    setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
+    cp_detach(&a); du_release(&u);
+    setup_is_admin=0; attach(CP_HOME); a.host.self_admin=setup_test_admin; a.host.setup_begin=setup_test_begin; a.host.setup_poll=setup_test_poll;
+    cp_open(&a,CP_UNINSTALL); setup_select_tab(1); cp_jobs_poll(&a);
+    assert(du_get(&u,CP_SETUP_CHECK)->disabled && du_get(&u,CP_SETUP_APPLY)->disabled);
+    int before=setup_calls;
+    struct du_event forged={.type=DU_EV_ACTIVATE,.id=CP_SETUP_APPLY}; u.event(&u,&forged,u.user); assert(before==setup_calls);
+    setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
+    cp_detach(&a); du_release(&u); setup_is_admin=1;
+    puts("PASS Windows Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; Startup Disk truthfully gated on missing payload");
+}
 static void programs_page(void)
 {
     attach(CP_HOME);
@@ -670,6 +717,7 @@ int main(int argc, char **argv)
 
     joystick_page();
     programs_page();
+    setup_page();
     power_page();
     power_policy_page();
     /* No desktop.cfg yet: the defaults, Ciuk2 filled. */

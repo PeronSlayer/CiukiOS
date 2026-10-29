@@ -228,6 +228,17 @@ static void blank_and_copy(void)
     CHECK(r.flags==CIUKI_FORMAT_UNFORMATTED && r.filesystem==12);
     r.flags=CIUKI_FORMAT_QUICK; OK(storage_format_removable(s,&r,true));
     CHECK(!s->volumes[0].unformatted && s->vfs.volumes[0]);
+    /* File-backed FAT12 snapshot fixture, not a qualified DOS rescue payload.
+     * Check file bytes through the production VFS after the raw publication. */
+    static const char *const files[]={"/KERNEL.SYS","/COMMAND.COM","/REPAIR.TXT"};
+    static const char payload[]="fx-cp-setup snapshot fixture (not executable)";
+    static struct vfs_table table;
+    OK(vfs_table_init(&s->vfs,&table,0));
+    for (unsigned i=0;i<3;i++) {
+        int fd=vfs_open(&table,files[i],VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0); CHECK(fd>=0);
+        size_t done=0; OK(vfs_write(&table,fd,payload,sizeof(payload),&done)); CHECK(done==sizeof(payload)); OK(vfs_close(&table,fd));
+    }
+    OK(vfs_flush_drive(&table,0)); vfs_table_destroy(&table);
     void *image=malloc((size_t)media.dev.capacity*512); CHECK(image);
     struct ciuki_floppy_image c={.version=CIUKI_MEDIA_VERSION,.size=sizeof(c),.drive=0,
         .generation=media.dev.media_generation,.sectors=(uint32_t)media.dev.capacity};
@@ -239,11 +250,46 @@ static void blank_and_copy(void)
     c.sectors--; CHECK(storage_floppy_image(s,&c,image,true)==-FS_EINVAL); c.sectors++;
     c.generation++; CHECK(storage_floppy_image(s,&c,image,true)==-FS_EIO); c.generation--;
     CHECK(writes==media.writes);
+    unsigned first_event=media.events;
     OK(storage_floppy_image(s,&c,image,true));
     CHECK(s->vfs.volumes[0] && !s->volumes[0].unformatted);
+    unsigned zero_writes=0; uint64_t previous=0;
+    for (unsigned i=first_event;i<media.events;i++) if (media.trace[i].kind=='W') {
+        uint64_t lba=media.trace[i].lba;
+        if (!lba) { zero_writes++; if (zero_writes==2) CHECK(previous==c.sectors-1); }
+        previous=lba;
+    }
+    CHECK(zero_writes==2); /* invalidate first, publish only after every data sector */
+    uint8_t boot[512]; OK(fake_raw_read(&media,0,boot)); CHECK(!memcmp(boot,image,512));
+    OK(vfs_table_init(&s->vfs,&table,0));
+    for (unsigned i=0;i<3;i++) {
+        int fd=vfs_open(&table,files[i],VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+        char bytes[sizeof(payload)]; size_t done=0;
+        OK(vfs_read(&table,fd,bytes,sizeof(bytes),&done)); CHECK(done==sizeof(payload) && !memcmp(bytes,payload,sizeof(payload))); OK(vfs_close(&table,fd));
+    }
+    vfs_table_destroy(&table);
     media.fail_write=20; CHECK(storage_floppy_image(s,&c,image,true)<0);
     CHECK(!s->vfs.volumes[0] && s->volumes[0].unformatted);
+    OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
+    fake_power_loss(&media); OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
     free(image); stop(s);
+}
+static void floppy_publication_failure(void)
+{
+    struct storage *s=start(0);
+    uint8_t *image=malloc((size_t)media.dev.capacity*512); CHECK(image);
+    struct ciuki_floppy_image r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=0,
+        .generation=media.dev.media_generation,.sectors=(uint32_t)media.dev.capacity};
+    OK(storage_floppy_image(s,&r,image,false));
+    /* The final single-sector publication fails once. Cleanup must leave a
+     * durable invalid boot sector while retaining the original error. */
+    media.fail_write_call=media.writes+r.sectors+1;
+    CHECK(storage_floppy_image(s,&r,image,true)<0);
+    uint8_t boot[512]; OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
+    CHECK(!s->vfs.volumes[0] && s->volumes[0].unformatted);
+    fake_power_loss(&media); OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
+    free(image); stop(s);
+    puts("PASS floppy boot publication: sector zero last, failed data/final writes unpublish the disk and retain an invalid boot signature after power loss");
 }
 static void low_level_format(void)
 {
@@ -305,7 +351,7 @@ int main(int argc, char **argv)
         unsigned family=i==0 ? 12 : i==1 ? 16 : 32;
         success(family,i==0 ? 0 : 4,true);
         success(family,i==0 ? 0 : 4,false);
-        if (!i) { editor_lease(); readonly_copy(); blank_and_copy(); low_level_format(); bad_clusters(); refusals(); failures(); }
+        if (!i) { editor_lease(); readonly_copy(); blank_and_copy(); floppy_publication_failure(); low_level_format(); bad_clusters(); refusals(); failures(); }
         if (i==1) partition_and_family();
         fake_close(&media);
     }

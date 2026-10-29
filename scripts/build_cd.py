@@ -781,6 +781,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         licence_count = licence_tree(config, present, {p: files[p] for p in files}, iso_tree_dir / "LICENSES",
                                      archives, assignment, epoch, identity)
         (iso_tree_dir / SAMPLE).write_text(ANSWER_SAMPLE)
+        optional_components = module("cd_setup_components", ROOT / "scripts/setup_components.py")
+        optional_components.stage_cd(config, payloads, files, iso_tree_dir)
         iso_files = {p.relative_to(iso_tree_dir).as_posix(): p for p in iso_tree_dir.rglob("*") if p.is_file()}
         digest, listed = content_digest(files, iso_files)
         release = {"schema_version": 1, "version": manifest["version"], "git_revision": manifest["git_revision"],

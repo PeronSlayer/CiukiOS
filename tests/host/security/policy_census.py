@@ -107,7 +107,9 @@ def derive(root):
     access, kinds = vfs(root)
     return {'syscall': syscalls(root), 'call101': call101(root), 'call99': call99(root),
             'call99-action': call99_actions(root), 'channel': channel(root), 'devctl': devctl(root),
-            'vfs-access': access, 'vfs-kind': kinds}
+            'vfs-access': access, 'vfs-kind': kinds,
+            'component-action': re.findall(r'(CP_COMPONENT_(?:REMOVE|ADD))=\d+',
+                _read(root, 'apps/control/components.h'))}
 
 # ---- policy classes ---------------------------------------------------------
 ANY = 'anyone'                         # public or own-process data, bounded copies
@@ -136,6 +138,12 @@ POL = 'tests/host/security/owner_policy_test.c'
 
 LWIP = 'tests/host/lwip/'
 MAP = {
+    'component-action': {
+        'CP_COMPONENT_REMOVE': (ADMIN + '; live query before mutation and every file, plus VFS object policy',
+                                'tests/host/desktop/components_test.c::CP_COMPONENT_REMOVE'),
+        'CP_COMPONENT_ADD': (ADMIN + '; matching catalogue, checked CD hashes and VFS object policy',
+                             'tests/host/desktop/components_test.c::CP_COMPONENT_ADD'),
+    },
     'syscall': {
         'CIUKI_SYS_EXIT': (OWN + ' (F0)', PROC + '::task_exit'),
         'CIUKI_SYS_YIELD': (OWN + ' (F0)', 'tests/host/proc/report_routing_test.c::task_yield'),

@@ -915,8 +915,14 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     int e=!v->present || !v->removable || v->formatting ? -FS_EBUSY :
         !dev || dev->capacity!=r->sectors || v->partition ? -FS_EINVAL : format_live(v,r->generation);
     if (!e && write && !blkdev_durable(dev)) e=-FS_EROFS;
-    uint8_t *check=0,*buffer=0;
-    if (!e) { check=fs_page_alloc(); buffer=fs_page_alloc(); if (!check || !buffer) e=-FS_ENOMEM; }
+    uint8_t *check=0,*buffer=0,*boot=0;
+    if (!e) {
+        check=fs_page_alloc(); buffer=fs_page_alloc(); if (write) boot=fs_page_alloc();
+        if (!check || !buffer || (write && !boot)) e=-FS_ENOMEM;
+    }
+    /* Retain the complete source boot sector before touching the medium.
+     * A failed user copy must not invalidate an otherwise usable disk. */
+    if (!e && write) e=copy(ctx,0,boot,512,false);
     bool held=false,claimed=false,blank=v->unformatted,readonly=v->fat.readonly;
     if (!e) {
         v->formatting=true; claimed=true;
@@ -930,7 +936,15 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
             if (!e) e=VFS_IO(&s->vfs,floppy_format_track(dev,track/2,track%2));
         }
     }
-    for (uint32_t lba=0;!e && lba<r->sectors;) {
+    bool boot_touched=false;
+    if (!e && write) {
+        memset(buffer,0,512); boot_touched=true;
+        e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,buffer,true));
+        if (!e) e=VFS_IO(&s->vfs,format_flush(v,r->generation));
+        if (!e) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,check,false));
+        if (!e && memcmp(check,buffer,512)) e=-FS_EIO;
+    }
+    for (uint32_t lba=write ? 1 : 0;!e && lba<r->sectors;) {
         unsigned n=r->sectors-lba<8 ? r->sectors-lba : 8;
         if (write) e=copy(ctx,lba*512,buffer,n*512,false);
         if (!e) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,lba,n,buffer,write));
@@ -939,6 +953,14 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
         if (!e && write) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,lba,n,check,false));
         if (!e && write && memcmp(check,buffer,n*512)) e=-FS_EIO;
         lba+=n;
+    }
+    /* Only verified, durable data may become bootable. Publish sector zero
+     * as a single sector, then verify it like every other transfer. */
+    if (!e && write) {
+        e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,boot,true));
+        if (!e) e=VFS_IO(&s->vfs,format_flush(v,r->generation));
+        if (!e) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,check,false));
+        if (!e && memcmp(check,boot,512)) e=-FS_EIO;
     }
     /* Failed writes leave an unpublished raw identity for an explicit
      * retry/format; never remount a partially copied FAT as usable. */
@@ -953,10 +975,22 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
         if (!e) e=vfs_attach_locked(&s->vfs,d,&v->fat);
         if (!e) { v->present=true; v->unformatted=false; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE; }
     }
-    if (held && e) { v->present=true; v->unformatted=true; v->fat.mounted=false; cache_invalidate(&s->cache,&v->io,true); }
+    if (held && e) {
+        if (write && boot_touched) {
+            /* Also undo publication when readback or FAT remount fails. The
+             * generation gate prevents touching a replacement diskette. A
+             * device that refuses writes/flushes cannot promise durability;
+             * preserve the original error and keep the volume unpublished. */
+            memset(buffer,0,512);
+            if (!VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,buffer,true)))
+                (void)VFS_IO(&s->vfs,format_flush(v,r->generation));
+        }
+        v->present=true; v->unformatted=true; v->fat.mounted=false; cache_invalidate(&s->cache,&v->io,true);
+    }
     if (claimed) v->formatting=false;
     if (check) fs_page_free(check);
     if (buffer) fs_page_free(buffer);
+    if (boot) fs_page_free(boot);
     vfs_unlock(&s->vfs);
     return e;
 }

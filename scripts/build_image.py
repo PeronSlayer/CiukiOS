@@ -1109,6 +1109,10 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         identity_spec.loader.exec_module(identity_module)
         identity_module.stage_identity(kernel, scratch / "identity", sources, metadata,
                        revision, source_dirty, wanted, installed_kernel=installed_kernel)
+        component_spec = importlib.util.spec_from_file_location("image_setup_components", ROOT / "scripts/setup_components.py")
+        optional_components = importlib.util.module_from_spec(component_spec)
+        component_spec.loader.exec_module(optional_components)
+        optional_components.stage(json.loads((ROOT / "config/cd-components.json").read_text()), sources, scratch / "components")
         payloads = payload_records(sources)
         # f3-06: owner-local game files never enter the canonical image; only
         # files pinned in the vendored shareware packages may equal one.

@@ -61,6 +61,10 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct cp_job assets; int assets_requested, assets_ready;
     char wall_cache[CP_WALLPAPERS][CFG_PATH_MAX]; unsigned wall_count;
     char *pci_cache,*usb_cache; int portrait_ready;
+    struct cp_job setup_job; struct cp_setup_result setup_next;
+    const char *setup_root; /* private host fixture prefix; NULL in production */
+    struct ciuki_settings *setup_cfg; int setup_saved;
+    char setup_id[32], setup_cd[32]; int setup_action; unsigned setup_progress;
     struct cp_job program_scan; int programs_requested,programs_ready,program_count,next_program_count;
     struct desk_uninstall_entry program_cache[CP_PROGRAM_MAX], *program_next;
     pthread_mutex_t completion_lock;
@@ -979,7 +983,7 @@ static void programs_poll(struct cp_main *m)
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
-    } else if (m->programs_requested && !m->program_scan.started && !m->ui.dirty) {
+    } else if (m->programs_requested && !m->program_scan.started && !m->setup_job.started && !m->ui.dirty) {
         m->program_next=calloc(CP_PROGRAM_MAX,sizeof(*m->program_next));
         int error=m->program_next ? cp_job_start(&m->program_scan,scan_programs,m,notify_completion,m) : -ENOMEM;
         if (error) { free(m->program_next); m->program_next=NULL; m->programs_ready=1; m->program_count=error; m->programs_requested=0; }
@@ -1017,6 +1021,7 @@ static int program_install(void *ctx,const char *path)
     int result=du_window_queue(&m->window,&request);if(!result)m->install_serial=m->serial;return result;
 }
 #include "start_menu_io.inc"
+#include "setup_io.inc"
 static uint64_t control_deadline(struct cp_main *m)
 {
     uint64_t next=du_next_deadline(&m->ui);
@@ -1104,6 +1109,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove;
     h->program_install=program_install;h->programs_changed=programs_changed;
+    h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
     h->sound_validate=sound_validate; h->sound_schemes=sound_schemes; h->sound_scheme=sound_scheme;
     h->load_sounds = load_sounds; h->save_sounds = save_sounds; h->load = load; h->save = save; h->wallpapers = wallpapers; h->decode_begin = decode_begin; h->decode_poll = decode_poll; h->decode_cancel = decode_cancel; h->mixer = mixer; h->apply = apply; h->now = now; h->time_zone = time_zone; h->ctx = m;
     h->display = display_query;
@@ -1160,6 +1166,8 @@ static void control_destroy(struct cp_main *m)
     lgn_client_close(&accounts_link);
     cp_job_finish(&m->menu_job);
     cp_job_finish(&m->game_job);
+    cp_job_finish(&m->setup_job);
+    free(m->setup_cfg);
     cp_job_finish(&m->program_scan); free(m->program_next);
     cp_job_finish(&m->assets);
     if (!m->assets_ready) { free(m->pci_cache); free(m->usb_cache); }

@@ -1739,6 +1739,17 @@ checks, including accesses through poll, mmap/sections, dup and inheritance.
 
 ### Display/accelerator actions (call 77)
 
+The fx-cp-setup application-action census adds `CP_COMPONENT_REMOVE` and
+`CP_COMPONENT_ADD` (private Control Panel API). Both require a live administrator
+query before preflight and before each file operation, plus the existing VFS
+rights on every destination. The catalogue is public inventory, never a grant.
+`tests/host/desktop/components_test.c` bypasses the UI and checks Standard-user
+refusal for both operations. `tests/host/desktop/control_test.c` also sends a
+forged Apply event to the disabled Standard-user controls. Startup Disk's
+Create Disk control remains disabled until the rescue payload prerequisite is
+resolved; it introduces no new raw-write authorization. Existing
+`MEDIA_FORMAT`/`MEDIA_FLOPPY_WRITE` administrator checks remain in force.
+
 All rows currently require the owned writable display grant, including
 queries (proc/syscalls_desktop.c:13–67). All proposed rows are own-session
 compositor/grant operations, or SYSTEM for the secure UI, with retained
