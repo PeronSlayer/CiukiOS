@@ -564,20 +564,32 @@ static void scenario_ready(void)
     st = ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL); CHECK(st.message == LGN_MSG_NONE);
     puts("H10 Welcome: list hides disabled Guest/500, typed Guest/500/unknown names and uid 501 refused, wrong password bounded retry, typed name case-insensitive logon, desktop crash ends the session with a notice PASS");
 
-    /* Logon-screen power: fixed request, orderly path, once. */
-    power_result = -EBUSY;
+    /* Logon-screen power: fixed request, orderly path. A refusal returns to
+     * Welcome with a notice; EBUSY (a storage flush in progress, nothing
+     * changed) is retried every 250 ms for up to 5 s, as the desktop does
+     * (acc-installshield5, 2026-10-29: startup-log EBUSY left the PC on). */
+    power_result = -EPERM;
     CHECK(ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console + 1, &p) == -EAGAIN);
     CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console, &p) && !p.status);
     RUN_UNTIL(power_calls == 1, 100);
     CHECK(power_last == LGN_EVENT_SHUTDOWN);
     RUN_UNTIL(logon.mode == LGN_MODE_WELCOME, 100);
     CHECK(state().message == LGN_MSG_POWER_FAILED && power_calls == 1);
-    power_result = 0;
+    power_result = -EBUSY;                   /* busy for the whole window: gives up with the notice */
     st = state();
+    CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console, &p) && !p.status);
+    RUN_UNTIL(logon.mode == LGN_MODE_WELCOME, 1300);
+    CHECK(power_calls >= 1 + 20 && power_calls <= 1 + 22 && state().message == LGN_MSG_POWER_FAILED);
+    unsigned before = power_calls;
+    st = state();                            /* busy twice, then the restart goes through */
     CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_RESTART, 0, st.console, &p) && !p.status);
-    for (unsigned i = 0; i < 50; i++) world();
-    CHECK(power_calls == 2 && power_last == LGN_EVENT_RESTART && logon.mode == LGN_MODE_POWER);
-    puts("H10 logon-screen power: Shut Down/Restart through LOGON's orderly call, refused call returns to Welcome with a notice, stale console refused PASS");
+    RUN_UNTIL(power_calls == before + 2, 200);
+    CHECK(logon.mode == LGN_MODE_POWER);
+    power_result = 0;
+    RUN_UNTIL(power_calls == before + 3, 100);
+    for (unsigned i = 0; i < 100; i++) world();
+    CHECK(power_calls == before + 3 && power_last == LGN_EVENT_RESTART && logon.mode == LGN_MODE_POWER);
+    puts("H10 logon-screen power: Shut Down/Restart through LOGON's orderly call, refused call returns to Welcome with a notice, EBUSY retried for 5 s, stale console refused PASS");
 }
 
 static void scenario_setup(void)

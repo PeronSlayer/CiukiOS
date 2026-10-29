@@ -965,13 +965,21 @@ void lgn_pass(struct lgn *g)
     lgn_auth_poll(g);
     advance(g);
     lgn_auth_poll(g);
-    if (g->power_action && !g->power_issued && !g->session.phase) {
+    uint64_t now=g->sys->now_ms(g->sys->ctx);
+    if (g->power_action && !g->power_issued && !g->session.phase && now>=g->power_next) {
         /* Once: REBOOT does not return; OFF returns after storage stopped
-         * only when the machine stayed on (the screen then stays POWER). */
+         * only when the machine stayed on (the screen then stays POWER).
+         * EBUSY means the kernel changed nothing (call 73, a storage flush
+         * still in progress): retry as the desktop does (250 ms, up to 5 s). */
         unsigned action=g->power_action;
         g->power_issued=1;
-        lgn_note(g,"[logon] %s requested at the logon screen",action==LGN_EVENT_RESTART ? "restart" : "shutdown");
+        if (!g->power_deadline) {
+            g->power_deadline=now+LGN_POWER_RETRY_TOTAL_MS;
+            lgn_note(g,"[logon] %s requested at the logon screen",action==LGN_EVENT_RESTART ? "restart" : "shutdown");
+        }
         int e=g->sys->power ? g->sys->power(g->sys->ctx,action) : -ENOSYS;
+        if (e==-EBUSY && now<g->power_deadline) { g->power_issued=0; g->power_next=now+LGN_POWER_RETRY_MS; return; }
+        g->power_next=g->power_deadline=0;
         if (e && e!=-EIO && e!=-ENOTSUP) {
             lgn_note(g,"[logon] power request refused: %d",e);
             g->power_action=0; g->power_issued=0; set_message(g,LGN_MSG_POWER_FAILED,e); set_screen(g,LGN_MODE_WELCOME);
@@ -991,6 +999,7 @@ void lgn_step(struct lgn *g, unsigned idle_ms)
     else if (phase==LGN_ENDING) wait=LGN_COLLECT_MS;
     else if (phase==LGN_ACTIVE && wait>WATCH_MS) wait=WATCH_MS;
     if ((!g->accounts_ready || !g->boot_valid) && wait>LGN_LIST_RETRY_MS) wait=LGN_LIST_RETRY_MS;
+    if (g->power_action && !g->power_issued && wait>LGN_POWER_RETRY_MS) wait=LGN_POWER_RETRY_MS;
     if (wait) (void)g->sys->wait(g->sys->ctx,fds,n,wait);
 }
 void lgn_close(struct lgn *g)
