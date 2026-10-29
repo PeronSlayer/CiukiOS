@@ -2664,7 +2664,7 @@
       "^\\[power\\] stage=reset fallback=8042-triple-fault$"
      ],
      "fail": [
-      "^\\[power\\] (?:native quiesce failed|reboot request by pid \\d+ refused)"
+      "^\\[power\\] native quiesce failed"
      ]
     },
     {
@@ -2733,7 +2733,7 @@
       "^\\[power\\] stage=reset fallback=8042-triple-fault$"
      ],
      "fail": [
-      "^\\[power\\] (?:native quiesce failed|reboot request by pid \\d+ refused)"
+      "^\\[power\\] native quiesce failed"
      ]
     },
     {
@@ -2792,7 +2792,7 @@
      ],
      "fail": [
       "^\\[power\\] no qualified soft-off provider",
-      "^\\[power\\] (?:native quiesce failed|power off request by pid \\d+ refused)"
+      "^\\[power\\] native quiesce failed"
      ]
     },
     {
@@ -3095,7 +3095,7 @@
      ],
      "fail": [
       "^\\[power\\] no qualified soft-off provider",
-      "^\\[power\\] (?:native quiesce failed|power off request by pid \\d+ refused)"
+      "^\\[power\\] native quiesce failed"
      ]
     },
     {

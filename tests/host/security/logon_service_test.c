@@ -137,6 +137,8 @@ static uint64_t b_now(void *ctx) { (void)ctx; return g_ticks; }
 static struct bind logon_bind;
 static uint32_t boot_flags_value;
 static unsigned power_calls; static unsigned power_last; static int power_result;
+static int power_progress;
+static int l_power_query(void *ctx) { (void)ctx; return power_progress; }
 static int l_wait(void *ctx, const int *fds, unsigned count, unsigned ms) { (void)ctx; (void)fds; (void)ms; return (int)count; }
 static int l_boot_flags(void *ctx, uint32_t *flags) { (void)ctx; *flags = boot_flags_value; return 0; }
 static int l_power(void *ctx, unsigned action) { (void)ctx; power_calls++; power_last = action; return power_result; }
@@ -155,7 +157,7 @@ static void l_log(void *ctx, const char *line) { (void)ctx; logon_logs++; if (ve
 static uint32_t fw_resumes;
 static int l_resumes(void *ctx, uint32_t *count) { (void)ctx; *count = fw_resumes; return 0; }
 static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
-                                          l_boot_flags, l_power, l_pids, l_log, l_resumes };
+                                          l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -592,6 +594,26 @@ static void scenario_ready(void)
     puts("H10 logon-screen power: Shut Down/Restart through LOGON's orderly call, refused call returns to Welcome with a notice, EBUSY retried for 5 s, stale console refused PASS");
 }
 
+static void scenario_power_terminal(int progress, unsigned action)
+{
+    boot(0); welcome();
+    struct lgn_state st=state();
+    struct lgn_progress p;
+    power_result=-EBUSY; power_progress=progress;
+    CHECK(!ui_event(LGN_OP_POWER_EVENT,action,0,st.console,&p) && !p.status);
+    RUN_UNTIL(power_calls==1,100);
+    for (unsigned j=0;j<1300;j++) world();
+    st=state();
+    CHECK(power_calls==1 && st.mode==LGN_MODE_POWER && st.error==-EBUSY);
+    CHECK(st.flags&(progress==CIUKI_POWER_STOPPED ? LGN_STATE_POWER_STOPPED : LGN_STATE_POWER_UNCERTAIN));
+    st=ui_state(LGN_CMD_ACKNOWLEDGE,0,0,NULL);
+    CHECK(st.error==-EBUSY && st.mode==LGN_MODE_POWER);
+    CHECK(ui_event(LGN_OP_POWER_EVENT,action,0,st.console,&p)==-EBUSY);
+    p=authenticate(2,0,"Alice","password");
+    CHECK(p.disposition==LGN_FAILED && !logon.session.phase);
+    puts("H10 terminal power: QUERY progress retained, no retry or logon after irreversible progress PASS");
+}
+
 static void scenario_setup(void)
 {
     boot(0);
@@ -781,6 +803,14 @@ int main(int argc, char **argv)
 #endif
     if (!strcmp(argv[1], "ready")) scenario_ready();
     else if (!strcmp(argv[1], "setup")) scenario_setup();
+    else if (!strcmp(argv[1], "power-stopped-off")) scenario_power_terminal(CIUKI_POWER_STOPPED, LGN_EVENT_SHUTDOWN);
+    else if (!strcmp(argv[1], "power-stopped-restart")) scenario_power_terminal(CIUKI_POWER_STOPPED, LGN_EVENT_RESTART);
+    else if (!strcmp(argv[1], "power-uncertain-off")) scenario_power_terminal(CIUKI_POWER_UNCERTAIN, LGN_EVENT_SHUTDOWN);
+    else if (!strcmp(argv[1], "power-uncertain-restart")) scenario_power_terminal(CIUKI_POWER_UNCERTAIN, LGN_EVENT_RESTART);
+    else if (!strcmp(argv[1], "power-both-off")) scenario_power_terminal(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN, LGN_EVENT_SHUTDOWN);
+    else if (!strcmp(argv[1], "power-both-restart")) scenario_power_terminal(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN, LGN_EVENT_RESTART);
+    else if (!strcmp(argv[1], "power-query-failed-off")) scenario_power_terminal(-EIO, LGN_EVENT_SHUTDOWN);
+    else if (!strcmp(argv[1], "power-query-failed-restart")) scenario_power_terminal(-EIO, LGN_EVENT_RESTART);
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
     else if (!strcmp(argv[1], "safe-ready-restart")) scenario_safe_power(1, LGN_NOTICE_RESTART);

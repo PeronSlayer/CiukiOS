@@ -424,14 +424,50 @@ static int is_system_path(const char *p)
  * latch, then ACPI S5 or APM Off). During the copy the dialog warns that the
  * installation is incomplete, defaults to continuing, and a confirmed power
  * off first cancels libsetup at its next safe boundary. */
+static void power_tick(struct st_app *a)
+{
+    if (!a->power_action || now_ns(a)<a->power_next) return;
+    int action=a->power_action;
+    int (*request)(void *)=action==CIUKI_POWER_OFF ? a->h.power_off : a->h.reboot;
+    int e=request ? request(a->h.ctx) : -ENOSYS;
+    if (!e) { a->power_action=0; a->quit=1; return; }
+    int progress=a->h.power_query ? a->h.power_query(a->h.ctx) : -ENOSYS;
+    uint64_t now=now_ns(a);
+    if (progress>=0 && !(progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN)) &&
+        e==-EBUSY && now<a->power_deadline) {
+        a->power_next=now+250000000ull;
+        return;
+    }
+    a->power_action=0;
+    a->power_terminal=progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN));
+    st_record(a,"[setup] %s request refused: %d progress=%d",action==CIUKI_POWER_OFF ? "power off" : "restart",e,progress);
+    char text[384];
+    if (progress<0 || (progress&CIUKI_POWER_UNCERTAIN))
+        snprintf(text,sizeof(text),"Shutdown could not complete (error %d).\nA device or disk could not be stopped safely.\nIts resources remain reserved.\nUse the computer's reset button to restart CiukiOS.",-e);
+    else if (progress&CIUKI_POWER_STOPPED) {
+        if (e==-ENOTSUP) snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.");
+        else snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d.",-e);
+    } else {
+        a->power_requested=0; a->restart_requested=0;
+        if (action==CIUKI_POWER_REBOOT) { a->restart_state=0; a->countdown_deadline=UINT64_MAX; }
+        snprintf(text,sizeof(text),"%s failed (error %d): %s. Try again in a moment.",
+                 action==CIUKI_POWER_OFF ? "Shut down" : "Restart",-e,strerror(-e));
+    }
+    st_message(a,action==CIUKI_POWER_OFF ? "Shut down" : "Restart",text,DU_DLG_ICON_WARNING);
+}
+static void power_begin(struct st_app *a, int action)
+{
+    if (a->power_action || a->power_terminal || a->quit) return;
+    a->power_action=action;
+    a->power_next=now_ns(a); a->power_deadline=a->power_next+5000000000ull;
+    power_tick(a);
+}
 static void power_off_now(struct st_app *a, const char *source)
 {
     if (source) st_record(a, "[setup] power off source=%s page=%s", source, st_page_name(a->page));
     else st_record(a, "[setup] power off");
     a->power_requested = 1;
-    if (!a->h.power_off || a->h.power_off(a->h.ctx)) {
-        st_message(a, "Shut down", "Shut down is unavailable. Remove the CD and turn off the computer after Setup has stopped.", DU_DLG_ICON_INFO);
-    } else a->quit = 1;
+    power_begin(a,CIUKI_POWER_OFF);
 }
 
 static void power_dialog(struct st_app *a)
@@ -613,13 +649,7 @@ static void reboot(struct st_app *a)
     st_record(a, "[setup] restart policy=%s", a->answers.restart == SETUP_RESTART_WAIT ? "wait" :
               a->answers.restart == SETUP_RESTART_FORCE ? "force" : "eject");
     a->restart_requested = 1;
-    int r = a->h.reboot ? a->h.reboot(a->h.ctx) : -ENOSYS;
-    if (r) {
-        a->restart_state = 0; a->countdown_deadline = UINT64_MAX;
-        st_message(a, "Restart", "Remove the CD and restart the computer manually.", DU_DLG_ICON_WARNING);
-        return;
-    }
-    a->quit = 1;
+    power_begin(a,CIUKI_POWER_REBOOT);
 }
 
 static void begin_restart(struct st_app *a)
@@ -840,6 +870,7 @@ static void exit_request(struct st_app *a)
 
 void st_action(struct st_app *a, int id)
 {
+    if (a->power_action || a->power_terminal || a->quit) return;
     if (a->executing && id != ST_ID_CANCEL) return;
     switch (id) {
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }
@@ -944,6 +975,7 @@ static void on_event(struct du_ui *u, const struct du_event *e, void *user)
 
 void st_input_event(struct st_app *a, const struct ciuki_input_event *ev)
 {
+    if (a->power_action || a->power_terminal || a->quit) return;
     struct du_ui *u = a->ui;
     u->event = on_event; u->user = a;
     if (ev->type == CIUKI_INPUT_WHEEL && !u->dialog.kind && du_get(u, ST_ID_VIEW) && du_contains(a->view.box, u->mouse_x, u->mouse_y)) {
@@ -1013,6 +1045,8 @@ static void unattended_tick(struct st_app *a)
 static void tick(struct st_app *a)
 {
     a->now = now_ns(a);
+    power_tick(a);
+    if (a->power_action || a->power_terminal || a->quit) return;
     power_poll(a);
     /* The restart countdown waits while the power dialog asks. */
     if (a->page == ST_PAGE_RESTART && !(a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER)) restart_tick(a);
@@ -1035,7 +1069,11 @@ int st_turn(struct st_app *a)
         st_render(a);
         a->h.present(a->h.ctx, a->ui->canvas.pixels, a->ui->canvas.width, a->ui->canvas.height);
     }
-    if (n < 0 && !a->unattended) return -1;
+    if (a->power_terminal) {
+        if (a->h.idle) a->h.idle(a->h.ctx,10000000u);
+        return 0;
+    }
+    if (n < 0 && !a->unattended && !a->power_action) return -1;
     if (n == 0 && !a->quit && a->h.idle) a->h.idle(a->h.ctx, 10000000u);
     return a->quit;
 }

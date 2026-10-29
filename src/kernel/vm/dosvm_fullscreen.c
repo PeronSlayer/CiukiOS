@@ -344,7 +344,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     for (unsigned i=0;i<32;i++) as_lookup(&v->as,0xA0000+i*PAGE_SIZE,&fullscreen_ptes[i]);
     if (!fullscreen_linear && !fullscreen_mapping) fullscreen_mapping=vmm_map_mmio(0xA0000,0x20000,true);
     if (!fullscreen_linear && !fullscreen_mapping) { e=-ENOMEM; goto resume; }
-    hardware=(struct vga_hardware_bus){fullscreen_mapping,fs_in,fs_out,fs_read,fs_write};
+    hardware=(struct vga_hardware_bus){fullscreen_mapping,fs_in,fs_out,fs_read,fs_write,false};
     if ((e=display_fullscreen_begin(mode))) {
         recovery_failed=e<0;
         goto resume;

@@ -34,7 +34,7 @@ static uint8_t fx22_in(void *a,uint16_t p) { return fs_access() ? card_in(a,p) :
 static void fx22_out(void *a,uint16_t p,uint8_t b) { if (fs_access()) card_out(a,p,b); }
 static uint8_t fx22_read(void *a,unsigned o) { if (!fs_access()) return 0xFF; fx22_access(); return card_read(a,o); }
 static void fx22_write(void *a,unsigned o,uint8_t b) { if (fs_access()) { fx22_access(); card_write(a,o,b); } }
-static struct vga_hardware_bus fx22_bus={&fs_card,fx22_in,fx22_out,fx22_read,fx22_write};
+static struct vga_hardware_bus fx22_bus={&fs_card,fx22_in,fx22_out,fx22_read,fx22_write,true};
 
 static void fx22_switch(ucontext_t *from, ucontext_t *to, struct task *next)
 {

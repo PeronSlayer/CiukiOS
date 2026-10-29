@@ -500,7 +500,7 @@ void lgn_state(const struct lgn *g, struct lgn_state *st)
     st->mode=g->mode ? g->mode : LGN_MODE_STARTING;
     st->flags=(s->blank ? LGN_STATE_BLANK : 0)|(g->safe ? LGN_STATE_SAFE : 0)|(s->phase ? LGN_STATE_SESSION : 0)|
               (g->power_action==LGN_EVENT_RESTART ? LGN_STATE_RESTART : 0)|
-              (g->override && g->mode==LGN_MODE_LOCKED ? LGN_STATE_OVERRIDE : 0);   /* sec-user-04 */
+              (g->override && g->mode==LGN_MODE_LOCKED ? LGN_STATE_OVERRIDE : 0)|g->power_progress;   /* sec-user-04 */
     for (unsigned i=0;i<LGN_LINKS;i++)
         if (g->links[i].occupied && !g->links[i].retiring && g->links[i].peer_role==LGN_ROLE_DESKTOP &&
             s->phase && g->links[i].session_id==s->id) st->flags|=LGN_STATE_DESKTOP;
@@ -680,7 +680,7 @@ static void ui_state(struct lgn *g, unsigned i)
     switch (c.command) {
     case LGN_CMD_QUERY: break;
     case LGN_CMD_ATTENTION: attention(g); break;
-    case LGN_CMD_ACKNOWLEDGE: set_message(g,LGN_MSG_NONE,0); break;
+    case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) set_message(g,LGN_MSG_NONE,0); break;
     case LGN_CMD_OVERRIDE:   /* sec-user-04: armed on the current locked console only */
         e=security_target(g,c.session,c.console);
         if (!e && (g->mode!=LGN_MODE_LOCKED || g->enter_reason)) e=-EBUSY;
@@ -967,10 +967,8 @@ void lgn_pass(struct lgn *g)
     lgn_auth_poll(g);
     uint64_t now=g->sys->now_ms(g->sys->ctx);
     if (g->power_action && !g->power_issued && !g->session.phase && now>=g->power_next) {
-        /* Once: REBOOT does not return; OFF returns after storage stopped
-         * only when the machine stayed on (the screen then stays POWER).
-         * EBUSY means the kernel changed nothing (call 73, a storage flush
-         * still in progress): retry as the desktop does (250 ms, up to 5 s). */
+        /* Call 73 can return EBUSY after irreversible progress as well as
+         * before it. QUERY, rather than errno, decides whether retry is safe. */
         unsigned action=g->power_action;
         g->power_issued=1;
         if (!g->power_deadline) {
@@ -978,12 +976,22 @@ void lgn_pass(struct lgn *g)
             lgn_note(g,"[logon] %s requested at the logon screen",action==LGN_EVENT_RESTART ? "restart" : "shutdown");
         }
         int e=g->sys->power ? g->sys->power(g->sys->ctx,action) : -ENOSYS;
+        int progress=e ? (g->sys->power_query ? g->sys->power_query(g->sys->ctx) : -ENOSYS) : 0;
+        now=now_of(g);
+        if (e && (progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN)))) {
+            g->power_progress=progress<0 || (progress&CIUKI_POWER_UNCERTAIN) ?
+                LGN_STATE_POWER_UNCERTAIN : LGN_STATE_POWER_STOPPED;
+            g->power_next=g->power_deadline=0;
+            lgn_note(g,"[logon] power request refused: %d progress=%d",e,progress);
+            set_message(g,LGN_MSG_NONE,e);
+            return;
+        }
         if (e==-EBUSY && now<g->power_deadline) { g->power_issued=0; g->power_next=now+LGN_POWER_RETRY_MS; return; }
         g->power_next=g->power_deadline=0;
-        if (e && e!=-EIO && e!=-ENOTSUP) {
+        if (e) {
             lgn_note(g,"[logon] power request refused: %d",e);
             g->power_action=0; g->power_issued=0; set_message(g,LGN_MSG_POWER_FAILED,e); set_screen(g,LGN_MODE_WELCOME);
-        } else if (e) { lgn_note(g,"[logon] power off did not complete: %d",e); set_message(g,LGN_MSG_POWER_FAILED,e); }
+        }
     }
 }
 void lgn_step(struct lgn *g, unsigned idle_ms)

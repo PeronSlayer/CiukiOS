@@ -33,6 +33,7 @@ struct fixture {
      * how the scripted user answers Setup's power dialog. */
     uint32_t power_requests; int power_off, power_fail, power_on_copy, power_confirm, power_moved, hold_power, hold_dialogs;
     unsigned power_dialogs, copy_power_dialogs, power_kept; int no_error_frame;
+    int power_busy, power_error, power_progress, power_queries;
     uint64_t now;
     /* report_app fake: result and reason to return, the text it produces, calls. */
     int report_result, no_report_hook; unsigned report_calls; const char *report_reason, *report_text;
@@ -78,8 +79,10 @@ static int report_app(void *c,char *buffer,size_t cap,size_t *length,char reason
 static void record(void *c,const char *line){(void)c;size_t k=strlen(f.records);snprintf(f.records+k,sizeof(f.records)-k,"%s\n",line);}
 static int eject(void *c){(void)c;f.eject++;return 0;}
 static int media(void *c){(void)c;return f.media;}
-static int reboot(void *c){(void)c;f.reboot++;return 0;}
-static int power_off(void *c){(void)c;f.power_off++;return f.power_fail?-EIO:0;}
+static int power_result(void){if(f.power_busy){f.power_busy--;return -EBUSY;}return f.power_error;}
+static int reboot(void *c){(void)c;f.reboot++;return power_result();}
+static int power_off(void *c){(void)c;f.power_off++;return f.power_fail?-EIO:power_result();}
+static int power_query(void *c){(void)c;f.power_queries++;return f.power_progress;}
 static int power_status(void *c,struct ciuki_power_status *s){
     (void)c;assert(s->version==CIUKI_POWER_VERSION&&s->size==sizeof(*s));
     s->provider=CIUKI_POWER_PROVIDER_ACPI;s->shutdown_requests=f.power_requests;return 0;
@@ -144,7 +147,7 @@ static void fixture(void){
     setup_fake.entered=entered;
 }
 static void init(void){
-    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io};
+    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io};
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
@@ -317,6 +320,50 @@ static void errors(void){
     puts("PASS retry exhaustion, matching media, nonretryable errors, cancel");
 }
 static void copy_steps(unsigned n){for(unsigned i=0;i<n;i++)setup_fake_progress(SETUP_PHASE_COPY,"SYSTEM/test",4096*(i+1),4096*n,1000*(i+1));setup_fake_progress(SETUP_PHASE_COMPLETE,"Complete",4096*n,4096*n,1000*(n+1));}
+static void power_retries(void)
+{
+    for (unsigned restart=0;restart<2;restart++) {
+        int id=restart ? ST_ID_RESTART : ST_ID_SHUTDOWN;
+        for (unsigned persistent=0;persistent<2;persistent++) {
+            fixture();init();f.hold_dialogs=1;a.h.input=NULL;
+            f.power_busy=persistent ? 100 : 2;
+            st_action(&a,id);
+            assert(f.reboot+f.power_off==1 && a.power_action && !a.quit);
+            /* No early retry; clicks cannot enter installation while waiting. */
+            st_action(&a,ST_ID_NEXT);assert(a.page==ST_PAGE_WELCOME);
+            f.now+=249000000ull;st_turn(&a);assert(f.reboot+f.power_off==1);
+            f.now+=1000000ull;st_turn(&a);assert(f.reboot+f.power_off==2);
+            for (unsigned i=0;i<22;i++) { f.now+=250000000ull;st_turn(&a); }
+            assert(!a.power_action && !a.power_terminal);
+            if (persistent) {
+                assert(!a.quit && !a.power_requested && !a.restart_requested);
+                assert(f.reboot+f.power_off==21 && f.power_queries==21);
+                assert(strstr(ui.dialog.text,"error 16") && strstr(f.records,"refused: -16 progress=0"));
+                tap(DU_KEY_ENTER);f.power_busy=0;st_action(&a,id);
+                assert(a.quit && f.reboot+f.power_off==22);
+            } else assert(a.quit && f.reboot+f.power_off==3 && f.power_queries==2);
+            st_free(&a);
+        }
+        const int progress[]={CIUKI_POWER_STOPPED,CIUKI_POWER_UNCERTAIN,
+                              CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN,-EIO};
+        for (unsigned i=0;i<sizeof(progress)/sizeof(progress[0]);i++) {
+            fixture();init();f.power_busy=100;f.power_progress=progress[i];
+            st_action(&a,id);
+            assert(a.power_terminal && !a.power_action && !a.quit && f.power_queries==1);
+            assert(strstr(ui.dialog.text,i==0 ? "safe to turn off" : "reset button"));
+            for (unsigned j=0;j<24;j++) { f.now+=250000000ull;st_turn(&a); }
+            tap(DU_KEY_ENTER);st_action(&a,ST_ID_NEXT);st_action(&a,id);
+            assert(a.page==ST_PAGE_WELCOME && ui.dialog.kind && f.reboot+f.power_off==1);
+            st_free(&a);
+        }
+        fixture();init();f.power_error=-ENOTSUP;f.power_progress=CIUKI_POWER_STOPPED;
+        st_action(&a,id);
+        assert(a.power_terminal && strstr(ui.dialog.text,"safe to turn off") && !strstr(ui.dialog.text,"error"));
+        st_free(&a);
+    }
+    puts("PASS Setup OFF/REBOOT: no-progress retry, busy then success, persistent busy recovers, STOPPED/UNCERTAIN/query failure terminal");
+}
+
 static void power_button(void){
     /* Before the copy: Setup's own dialog; Resume keeps Setup, the default
      * powers off through call 73 OFF. Nothing is written to the disk. */
@@ -335,7 +382,7 @@ static void power_button(void){
     fixture();init();tap(0x3d);assert(ui.dialog.id==ST_DLG_EXIT);
     f.power_requests=7;f.hold_dialogs=1;f.now+=ST_POWER_POLL_NS;st_turn(&a);assert(ui.dialog.id==ST_DLG_EXIT&&a.power_pending);
     tap(DU_KEY_ESC);f.now+=ST_POWER_POLL_NS;st_turn(&a);assert(ui.dialog.id==ST_DLG_POWER&&!a.power_pending);
-    f.power_fail=1;tap(DU_KEY_ENTER);assert(f.power_off==1&&!a.quit&&ui.dialog.kind&&strstr(ui.dialog.text,"Shut down is unavailable"));
+    f.power_fail=1;tap(DU_KEY_ENTER);assert(f.power_off==1&&!a.quit&&!a.power_requested&&ui.dialog.kind&&strstr(ui.dialog.text,"Shut down failed (error 5)"));
     no_writes();st_free(&a);
 
     /* During the copy: an incomplete-installation warning that defaults to
@@ -519,4 +566,4 @@ static void repair(void){
     tap(DU_KEY_ESC);assert(a.page==ST_PAGE_RESCUE);no_writes();st_free(&a);
     puts("PASS confirmed account repair: identified installation, backup warning, confirmation, decline/mismatch write nothing, local intent only, pending change refused, secrets wiped and never logged");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();interactive();errors();power_button();rescue_report();memory_failures();unattended();account_page();repair();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();native_tests(portrait);link_tests();return 0;}

@@ -47,6 +47,7 @@ int __real_waitpid(pid_t,int *,int);
 int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==WNOHANG);*status=0;return pid;}
 static uint32_t removable;
 static unsigned power_calls, presents;
+static int power_errno, power_query_result;
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
@@ -55,7 +56,7 @@ int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap){(void)e;as
 int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
 int ciuki_net_status(struct ciuki_net_state *s){s->present=0;return 0;}
-int ciuki_power(uint32_t action){assert(action==CIUKI_POWER_REBOOT||action==CIUKI_POWER_OFF);power_calls++;return 0;}
+int ciuki_power(uint32_t action){if(action==CIUKI_POWER_QUERY)return power_query_result;assert(action==CIUKI_POWER_REBOOT||action==CIUKI_POWER_OFF);power_calls++;if(power_errno){errno=power_errno;return -1;}return 0;}
 int ciuki_power_status(struct ciuki_power_status *s){s->version=CIUKI_POWER_VERSION;s->size=sizeof(*s);s->shutdown_requests=5;return 0;}
 int ciuki_proc_list(void *b,uint32_t cap){assert(cap==sizeof(struct ciuki_proc_system));((struct ciuki_proc_system *)b)->usable_pages=32768;return 0;}
 int ciuki_devctl(int fd,uint32_t op,void *b,uint32_t cap){
@@ -118,7 +119,11 @@ void native_tests(const uint32_t *portrait)
     uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);h.present(NULL,pixels,ST_W,ST_H);free(pixels);assert(presents==1);
     assert(!h.reboot(NULL)&&power_calls==1);
     struct ciuki_power_status ps={0};assert(!h.power_status(NULL,&ps)&&ps.shutdown_requests==5&&ps.size==sizeof(ps));
-    assert(!h.power_off(NULL)&&power_calls==2);st_native_close();
+    assert(!h.power_off(NULL)&&power_calls==2);
+    power_errno=EBUSY;assert(h.power_off(NULL)==-EBUSY && h.reboot(NULL)==-EBUSY);
+    power_query_result=CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN;
+    assert(h.power_query(NULL)==power_query_result);
+    power_errno=0;power_query_result=0;st_native_close();
     const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");

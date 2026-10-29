@@ -199,7 +199,7 @@ static void display_main(void *arg)
     guest.fullscreen_hold=true; kwait_wake_all(&guest.wake);
     while (!guest.fullscreen_parked && g_ticks-t0<FS_PARK_MS) task_sleep_ms(1);
     uint64_t parked=g_ticks;
-    struct vga_hardware_bus bus={0,bus_in,bus_out,bus_read,bus_write};
+    struct vga_hardware_bus bus={0,bus_in,bus_out,bus_read,bus_write,true};
     (void)vga_hardware_capture_pages(&model,&bus,VGA_HARDWARE_ALL_PAGES,0,0);
     uint64_t captured=g_ticks;
     for (unsigned i=0;i<RESTORE_STEPS;i++) { cpu(1000); kpreempt_point(); }

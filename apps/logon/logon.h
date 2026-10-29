@@ -51,6 +51,7 @@ struct lgn_sys {
     /* sec-k08 (lead decision U4-3): call 73 EVENTS resume and critical
      * suspend counts (firmware power events); NULL: none known. */
     int (*resumes)(void *, uint32_t *count);
+    int (*power_query)(void *);                           /* call 73 QUERY bits, or -errno */
 };
 
 /* Accepted LOGON endpoint (service 5), one exchange at a time. */
@@ -112,9 +113,10 @@ struct lgn {
     uint32_t own_generation, serial, mode, message, enter_reason, power_action;
     int32_t error;
     uint64_t state_generation, accounts_generation, started, next_list, next_auth_connect, next_enter, unavailable_since;
-    /* A power request answered EBUSY (storage busy, nothing changed) is
+    /* EBUSY with QUERY confirming no shutdown progress is
      * retried every LGN_POWER_RETRY_MS until power_deadline, as the desktop. */
     uint64_t power_next, power_deadline;
+    uint32_t power_progress;             /* terminal LGN_STATE_POWER_* flags */
     char log_line[160];
     /* sec-user-04: the armed administrator log-off of the locked session
      * (UI_STATE OVERRIDE), the G32 enrollment workflow (LIST ENOENT or a

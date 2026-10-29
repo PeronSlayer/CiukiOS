@@ -42,6 +42,7 @@ static struct {
     uint32_t generation;
     uint64_t time_ms,removed_at;
     unsigned tray_opens,restarts,configure_calls;
+    int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
     unsigned publication_cut; bool publishing_mbr;
     enum setup_phase fail_flush_phase;
@@ -154,8 +155,9 @@ static int s_media(void *ctx,bool tray,bool *removed,uint32_t *generation)
 }
 static uint64_t s_ms(void *ctx) { (void)ctx; return S.time_ms; }
 static void s_sleep(void *ctx,unsigned ms) { (void)ctx; S.time_ms+=ms; }
-static int s_restart(void *ctx) { (void)ctx; S.restarts++; return 0; }
-static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart};
+static int s_restart(void *ctx) { (void)ctx; S.restarts++; if(S.restart_busy){S.restart_busy--;return -EBUSY;}return 0; }
+static int s_power_query(void *ctx) { (void)ctx; S.power_queries++; return S.power_progress; }
+static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart,s_power_query};
 /* Production native.c is compiled with only its POSIX entry points renamed.
  * These translate native names/descriptors to the production file-backed VFS
  * fixture. The transaction uses st_native_platform unchanged. */
@@ -637,6 +639,21 @@ static void test_restart(void)
     S.time_ms=0; S.removed=false; S.removed_at=70000; OK(setup_restart(SETUP_RESTART_WAIT)); CHECK(S.time_ms==70000);
     S.time_ms=0; S.removed=false; S.removed_at=0; OK(setup_restart(SETUP_RESTART_FORCE)); CHECK(S.time_ms==60000);
     S.time_ms=0; S.removed=false; OK(setup_restart(SETUP_RESTART_EJECT)); CHECK(S.time_ms==60000);
+    memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=2;
+    OK(setup_restart(SETUP_RESTART_EJECT));CHECK(S.restarts==3 && S.time_ms==500 && S.power_queries==2);
+    memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=100;
+    CHECK(setup_restart(SETUP_RESTART_EJECT)==-SETUP_ERR_INTERNAL);
+    CHECK(S.restarts==21 && S.time_ms==5000 && S.power_queries==21);
+    struct setup_error error;OK(setup_txn_last_error(&error));
+    CHECK(error.err==EBUSY && error.attempt==21 && !strcmp(error.path,"restart"));
+    const int progress[]={CIUKI_POWER_STOPPED,CIUKI_POWER_UNCERTAIN,
+                          CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN,-EIO};
+    for(unsigned i=0;i<sizeof(progress)/sizeof(progress[0]);i++) {
+        memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=100;S.power_progress=progress[i];
+        CHECK(setup_restart(SETUP_RESTART_EJECT)==-SETUP_ERR_INTERNAL);
+        CHECK(S.restarts==1 && !S.time_ms && S.power_queries==1);
+    }
+    puts("PASS libsetup restart: busy then success, persistent busy, STOPPED/UNCERTAIN/query failure never retried");
 }
 int main(int argc,char **argv)
 {

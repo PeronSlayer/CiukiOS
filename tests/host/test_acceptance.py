@@ -255,6 +255,42 @@ class SessionTests(Base):
         drive(s, qmp, lines=[(0.0, 'SELECT_READY')])
         self.assertIn('failure line', s.failed)
 
+    def test_power_transient_refusal_still_requires_completion(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        power_steps = [step for scenario in suite['cases'] for step in scenario.get('steps', [])
+                       if step.get('name') in ('s1-power', 'b2-power', 'b3-power', 'is5-power')]
+        self.assertEqual(len(power_steps), 4)
+        for step in power_steps:
+            reboot = step['check'] == 'restart'
+            action = 'reboot' if reboot else 'power off'
+            refusal = f'[power] {action} request by pid 5 refused'
+            records = [f'[power] {action} requested by pid 5 attempt=2 progress=1 storage=ready',
+                       '[storage] completion drive=C kind=durable result=0 generation=1',
+                       '[power] stage=reset fallback=8042-triple-fault' if reboot else
+                       '[power] stage=acpi-off state=quiescent']
+            for outcome in ('complete', 'missing', 'native-failure'):
+                with self.subTest(step=step['name'], outcome=outcome):
+                    s, qmp = self.session(case(steps=[copy.deepcopy(step)], timeout=300))
+                    lines = [(0.0, refusal)]
+                    if outcome == 'complete':
+                        lines += [(0.5 + i * 0.1, record) for i, record in enumerate(records)]
+                    elif outcome == 'native-failure':
+                        lines.append((0.5, '[power] native quiesce failed error=-16'))
+                    drive(s, qmp, until=301, lines=lines)
+                    if outcome == 'complete':
+                        self.assertTrue(s.done, s.state)
+                        self.assertFalse(s.failed)
+                    else:
+                        self.assertIn('failure line' if outcome == 'native-failure' else step['name'], s.failed)
+        logon_steps = [step for scenario in suite['cases'] for step in scenario.get('steps', [])
+                       if step.get('name') in ('wprestart-power', 'wpoff-power')]
+        self.assertEqual(len(logon_steps), 2)
+        for step in logon_steps:
+            with self.subTest(terminal_logon=step['name']):
+                s, qmp = self.session(case(steps=[copy.deepcopy(step)], timeout=300))
+                drive(s, qmp, lines=[(0.0, '[user 5] [logon] power request refused: -16 progress=128')])
+                self.assertIn('failure line', s.failed)
+
     def test_safe_restart_follows_display_then_activation(self):
         # Reduced replay of 80285757, preserving production record order.
         # Use the actual case's Restart actions and power/reset predicates.

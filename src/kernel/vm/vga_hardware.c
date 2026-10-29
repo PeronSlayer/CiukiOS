@@ -54,7 +54,8 @@ static void planar(const struct vga_hardware_bus *b)
 }
 void vga_hardware_read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool dac8)
 {
-    v->misc=hw_rd(b,0x3CC); v->feature=hw_rd(b,0x3CA); v->enable=hw_rd(b,0x3C3);
+    v->misc=hw_rd(b,0x3CC); v->feature=hw_rd(b,0x3CA);
+    if (b->readable_enable) v->enable=hw_rd(b,0x3C3);
     v->seq_index=hw_rd(b,0x3C4); v->gc_index=hw_rd(b,0x3CE); v->crtc_index=hw_rd(b,crport(v));
     v->attr_index=hw_rd(b,0x3C0); v->attr_data_phase=0;
     v->dac_mask=hw_rd(b,0x3C6); v->dac_index=hw_rd(b,0x3C8); v->dac_component=0; v->dac_read_mode=0;

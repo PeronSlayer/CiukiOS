@@ -107,6 +107,7 @@ struct st_host {
      * identified installed volume for the confirmed account repair only. */
     int (*entropy)(void *, void *, size_t);
     int (*repair_io)(void *, char letter, struct acct_io *out);
+    int (*power_query)(void *);                                         /* QUERY bits or -errno */
 };
 
 /* sec-user-02 accounts (user-security-contract.md 3.6, 5.1-5.3). Secrets
@@ -140,6 +141,8 @@ struct st_app {
     enum st_page page, back_page, rescue_return;   /* where Text and Rescue return */
     enum st_stop stop;
     int quit, restart_requested, power_requested;
+    int power_action, power_terminal;  /* pending OFF/REBOOT, terminal after progress */
+    uint64_t power_next, power_deadline;
     /* ACPI power button with no desktop (lead decision 2026-10-23): the
      * coalesced request count last seen, a request waiting for a free dialog
      * slot, and a confirmed power off that waits for the copy to stop. */
