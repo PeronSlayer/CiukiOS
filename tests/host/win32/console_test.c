@@ -18,24 +18,66 @@ _Thread_local struct w32_teb *w32_model_teb = &teb;
 static uint32_t pid = 10, error, console_id, terminated, redirect_writes;
 static jmp_buf terminate_return;
 static int control_on_sleep, fail_thread;
+static unsigned fail_enroll, fail_resume, cancelled_workers;
 static DWORD spawn_flags, spawn_pid = 11, resumed, live_threads = 2,
                           snapshot_closes;
-DWORD W32API GetCurrentProcessId(void) { return pid; }
-HANDLE W32API CreateToolhelp32Snapshot(DWORD flags, DWORD target) {
-  assert(flags == 2 && !target);
-  return (HANDLE)(uintptr_t)0x904;
+static DWORD(W32API *worker_entry)(void *);
+static uint32_t latch[4], notices, requests, waits, simulated_ms, event_mode,
+                worker_scenario, snapshot_cursor;
+static unsigned fail_open_once, app_tid=8, watched_tid;
+static struct {int signalled, used;} events[64];
+static void inject(uint16_t, uint16_t, uint32_t);
+extern DWORD k32_console_wait_control(HANDLE);
+extern void k32_console_thread_cleanup(DWORD);
+DWORD W32API GetCurrentThreadId(void) {return 8;}
+static void notify(uint32_t target, uint32_t tid) {
+  assert(tid == 7);
+  notices++;
+  if (target >= 10 && target < 14) latch[target-10] = 1;
 }
-BOOL W32API Process32First(HANDLE h, struct process_entry *e) {
-  assert((uintptr_t)h == 0x904 && e->size == sizeof(*e));
-  e->pid = pid;
-  e->threads = live_threads;
+HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *sa, BOOL manual, BOOL set,
+                           const char *name) {
+  assert(!sa && !manual && !set && !name);
+  for (unsigned i=0;i<64;i++) if (!events[i].used) {
+    events[i].used=1; events[i].signalled=0; return &events[i];
+  }
+  abort();
+}
+BOOL W32API SetEvent(HANDLE h) {
+  for (unsigned i=0;i<64;i++) if (h==&events[i]) {
+    assert(events[i].used); events[i].signalled=1; return 1;
+  }
+  abort();
+}
+DWORD W32API ResumeThread(HANDLE h) {
+  assert((uintptr_t)h==0x900);
+  if(fail_resume){fail_resume=0;SetLastError(8);return W32_WAIT_FAILED;}
   return 1;
 }
-BOOL W32API Process32Next(HANDLE h, struct process_entry *e) {
-  (void)h;
-  (void)e;
-  return 0;
+DWORD W32API WaitForSingleObject(HANDLE h,DWORD timeout) {
+  if(h==(HANDLE)(uintptr_t)0x90c && !timeout)
+    return live_threads==1 ? 0 : W32_WAIT_TIMEOUT;
+  assert(timeout==W32_INFINITE);
+  if(event_mode==3){event_mode=0;k32_console_thread_cleanup(8);SetLastError(995);return W32_WAIT_FAILED;}
+  if (event_mode==1) {
+    unsigned n=notices,r=requests,w=waits;
+    for (unsigned ms=0;ms<60000;ms++) assert(!wr_tick(&server,ms));
+    assert(notices==n && requests==r && waits==w);
+    simulated_ms+=60000;
+    event_mode=0;
+    inject('I','I',0);
+    assert(k32_console_wait_control(0)==W32_WAIT_SERVICE);
+  } else if (control_on_sleep==2) {
+    control_on_sleep=0; inject(3,'C',8);
+    assert(k32_console_wait_control(0)==W32_WAIT_SERVICE);
+  }
+  for (unsigned i=0;i<64;i++) if (h==&events[i]) {
+    assert(events[i].used && events[i].signalled);
+    events[i].signalled=0; return 0;
+  }
+  abort();
 }
+DWORD W32API GetCurrentProcessId(void) { return pid; }
 struct startup_a {
   DWORD size;
   char *reserved, *desktop, *title;
@@ -62,7 +104,6 @@ BOOL W32API FreeEnvironmentStringsA(char *p) {
 }
 
 extern int k32_console_poll(void);
-extern int k32_console_reap_threads(void);
 extern void k32_console_note_thread_exit(DWORD);
 extern BOOL k32_console_child(DWORD);
 extern BOOL k32_console_close(HANDLE);
@@ -103,9 +144,9 @@ HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack,
                            DWORD *tid) {
   (void)sa;
   (void)stack;
-  (void)entry;
+  worker_entry=entry;
   (void)arg;
-  (void)flags;
+  assert(flags==4);
   if (fail_thread) {
     fail_thread = 0;
     SetLastError(8);
@@ -116,7 +157,10 @@ HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack,
   return (HANDLE)(uintptr_t)0x900;
 }
 BOOL W32API CloseHandle(HANDLE h) {
-  if ((uintptr_t)h == 0x904)
+  for (unsigned i=0;i<64;i++) if (h==&events[i]) {
+    assert(events[i].used);events[i].used=0;return 1;
+  }
+  if ((uintptr_t)h == 0x908)
     snapshot_closes++;
   if ((uintptr_t)h == W32C_INPUT_HANDLE || (uintptr_t)h == W32C_OUTPUT_HANDLE)
     return k32_console_close(h);
@@ -129,6 +173,46 @@ void w32_terminate(uint32_t code) {
 void W32API ExitProcess(DWORD code) { w32_terminate(code); }
 int32_t w32_ciuki_call(void *args, uint32_t size) {
   struct ciuki_w32_header *header = args;
+  if (header->operation==W32_SERVICE) {
+    struct ciuki_w32_service_args *a=args;
+    assert(a->action==W32_SVC_SESSION);
+    a->result=latch[pid-10];latch[pid-10]=0;return 0;
+  }
+  if (header->operation==W32_SNAPSHOT) {
+    struct ciuki_w32_snapshot_args *a=args;
+    if (a->action==1) {assert(a->flags==4);snapshot_cursor=0;a->result=0x908;return 0;}
+    assert(a->handle==0x908 && a->flags==1);
+    if (a->action==2)snapshot_cursor=0;
+    if (snapshot_cursor++>=live_threads) {a->error=18;return 0;}
+    /* Copied records use 32-bit addresses. These two locals are in the
+     * same production helper's stack frame in the 64-bit host replay. */
+    struct ciuki_w32_snapshot_entry *row=(void *)
+        (((uintptr_t)args & ~(uintptr_t)UINT32_MAX) | a->buffer);
+    *row=(struct ciuki_w32_snapshot_entry){.owner=pid,.id=snapshot_cursor==1?7:app_tid};
+    return 0;
+  }
+  if (header->operation==W32_OBJECT) {
+    struct ciuki_w32_object_args *a=args;
+    assert(a->action==W32_OBJ_OPEN && a->type==W32_OBJ_THREAD && a->value==app_tid);
+    if(fail_open_once){fail_open_once=0;app_tid=9;a->error=6;return 0;}
+    watched_tid=a->value;
+    a->result=0x90c;return 0;
+  }
+  if (header->operation==W32_WAIT) {
+    struct ciuki_w32_wait_args *a=args;
+    assert(a->timeout==W32_INFINITE && a->reserved==W32_WAIT_SESSION);
+    waits++;
+    if (!latch[pid-10] && worker_scenario==1) {
+      unsigned n=notices,r=requests;
+      for (unsigned ms=0;ms<60000;ms++) assert(!wr_tick(&server,ms));
+      assert(notices==n && requests==r);
+      simulated_ms+=60000;
+      inject('W','W',0);worker_scenario=2;
+    }
+    if (latch[pid-10]) a->result=W32_WAIT_SERVICE;
+    else { assert(worker_scenario==2 && a->count==1);live_threads=1;a->result=0; }
+    return 0;
+  }
   if (header->operation == W32_PROCESS) {
     struct ciuki_w32_spawn_args *a = args;
     assert(size == sizeof(*a));
@@ -145,8 +229,10 @@ int32_t w32_ciuki_call(void *args, uint32_t size) {
     resumed++;
     return 0;
   }
-  if (header->operation == W32_SYSTEM)
+  if (header->operation == W32_SYSTEM) {
+    if(((struct ciuki_w32_system_args *)args)->action==W32_S_TERMINATE_THREAD)cancelled_workers++;
     return 0;
+  }
   struct ciuki_w32_file_args *a = args;
   assert(size == sizeof(*a));
   assert(a->handle == 0xabc);
@@ -167,8 +253,17 @@ static void select_process(unsigned n) {
 }
 uint32_t w32_server_exchange(const void *input, uint32_t n, void *output,
                              uint32_t cap, uint32_t *used) {
+  requests++;
+  const struct w32r_request *a=input;
+  if(fail_enroll && a->op==W32C_OP && a->index==W32C_CONTROL && a->flags==1){
+    fail_enroll=0;*used=0;return 8;
+  }
   size_t count = 0;
   uint32_t e = wr_dispatch(&server, pid, input, n, output, cap, &count);
+  if(event_mode==2 && ((struct w32r_reply *)output)->error==232){
+    event_mode=0;inject('B','B',0);
+    assert(k32_console_wait_control(0)==W32_WAIT_SERVICE);
+  }
   *used = (uint32_t)count;
   return e;
 }
@@ -433,10 +528,17 @@ int main(int argc, char **argv) {
   assert(wr_init(&server, &io, 0));
   server.compat_writer_pid = 1;
   server.console_parent = parent;
+  server.session_notify = notify;
   select_process(0);
   fail_thread = 1;
   assert(!AllocConsole() && GetLastError() == 8 &&
          !parameters[0].ConsoleHandle && !GetStdHandle(STD_OUTPUT_HANDLE));
+  fail_enroll=1;
+  assert(!AllocConsole() && GetLastError()==8 && !parameters[0].ConsoleHandle &&
+         !GetStdHandle(STD_OUTPUT_HANDLE));
+  fail_resume=1;
+  assert(!AllocConsole() && GetLastError()==8 && !parameters[0].ConsoleHandle &&
+         !GetStdHandle(STD_OUTPUT_HANDLE) && cancelled_workers==2);
   if (!AllocConsole()) {
     fprintf(stderr, "AllocConsole error=%u\n", GetLastError());
     abort();
@@ -453,16 +555,35 @@ int main(int argc, char **argv) {
   screen_tests();
   input_tests();
   sharing_security_tests();
-  assert(!k32_console_reap_threads());
+  select_process(0);
+  assert(AllocConsole());
+  console_id=(uint32_t)(uintptr_t)parameters[0].ConsoleHandle;
+  HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+  assert(SetConsoleMode(input,0));
+  INPUT_RECORD raw;DWORD count;
+  event_mode=1;
+  unsigned start=simulated_ms;
+  assert(ReadConsoleInputW(input,&raw,1,&count) && count==1 &&
+         raw.Event.KeyEvent.uChar.UnicodeChar=='I');
+  assert(simulated_ms-start==60000);
+  puts("PASS blocked ReadConsoleInput: 60 s idle, zero timer wakes/RPC; key-to-read 0 simulated ms");
+  event_mode=2;
+  assert(ReadConsoleInputW(input,&raw,1,&count) && count==1 &&
+         raw.Event.KeyEvent.uChar.UnicodeChar=='B');
+  puts("PASS input arriving between empty RPC and wait retains its signal");
+  event_mode=3;
+  assert(!ReadConsoleInputW(input,&raw,1,&count) && GetLastError()==995);
+  for (unsigned i=0;i<64;i++)assert(!events[i].used);
+  puts("PASS terminated reader registration closes its event without retaining a dead stack");
+  live_threads=1;latch[pid-10]=1;
+  assert(k32_console_wait_control((HANDLE)(uintptr_t)0x90c)==W32_WAIT_OBJECT_0);
+  puts("PASS service readiness cannot hide a simultaneously signalled application thread");
   k32_console_note_thread_exit(37);
-  live_threads = 1;
-  if (!setjmp(terminate_return)) {
-    k32_console_reap_threads();
-    assert(0);
-  }
-  assert(terminated == 37 && snapshot_closes == 2);
-  puts("PASS private console control thread does not keep the process alive "
-       "after its last application thread exits");
+  worker_scenario=1;live_threads=2;start=simulated_ms;fail_open_once=1;
+  if (!setjmp(terminate_return)) {worker_entry(NULL);assert(0);}
+  assert(terminated==37 && snapshot_closes==3 && watched_tid==9 && simulated_ms-start==60000);
+  puts("PASS production control loop: 60 s idle, zero wakes/RPC; thread-object exit closes last application thread");
+  for (unsigned i=0;i<64;i++)assert(!events[i].used);
   wr_destroy(&server);
   puts("PASS interactive CUI production client/server");
   return 0;

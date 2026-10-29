@@ -314,6 +314,13 @@ static void test_services(struct proc_thread *client)
     proc_stop(server, 0, 0);
     proc_collect();
     CHECK(client->process->state == PROC_LIVE && !client->process->fds[endpoint].object);
+    gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SESSION,.timeout=W32_INFINITE};
+    g_current=client->task;
+    CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
+    consume=(struct ciuki_w32_service_args){.action=W32_SVC_SESSION,.service=2};
+    CHECK(!w32_service_call(client,&consume) && !consume.error && consume.result);
+    CHECK(!w32_service_ready(client,false));
+    g_current=saved;
     service = (struct ciuki_w32_service_args) { .action = W32_SVC_CONNECT, .service = 2 };
     CHECK(!w32_service_call(client, &service) && service.error == 1062);
     st = make_process(desktop, &server);

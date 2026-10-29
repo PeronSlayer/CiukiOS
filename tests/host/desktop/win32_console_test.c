@@ -12,7 +12,8 @@
 #define SH_FACE DU_FACE
 #define SH_INK DU_INK
 static struct wr_server server;
-static unsigned measure_allocations, measured_allocations;
+static unsigned measure_allocations, measured_allocations, changed, exchanges;
+static void notify(void) {changed=1;}
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void *__wrap_malloc(size_t bytes) {
@@ -34,8 +35,10 @@ static unsigned keymap_mods(const struct desktop *d) {
   return d->sh.modifiers & DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0;
 }
 #include "../../../apps/desktop/win32_console_impl.h"
+int desk_w32_console_ready(void) {int ready=changed;changed=0;return ready;}
 uint32_t desk_w32_exchange(const void *input, uint32_t n, void *output,
                            uint32_t cap, uint32_t *used) {
+  exchanges++;
   size_t size = 0;
   uint32_t e = wr_dispatch(&server, 1, input, n, output, cap, &size);
   *used = (uint32_t)size;
@@ -107,6 +110,7 @@ int main(int argc, char **argv) {
   wr_posix_io(&io, argv[1]);
   assert(wr_init(&server, &io, 0));
   server.compat_writer_pid = 1;
+  server.console_notify = notify;
   struct w32r_reply reply;
   assert(!client(10, W32C_ALLOC, 0, 0, NULL, 0, NULL, 0, &reply));
   uint32_t id = reply.key;
@@ -144,7 +148,14 @@ int main(int argc, char **argv) {
   desk_console_poll(d);
   measure_allocations = 0;
   assert(measured_allocations == 0);
-  puts("PASS unchanged console poll: zero heap allocations");
+  unsigned idle=exchanges;
+  for (unsigned ms=0;ms<60000;ms++) {
+    d->now_ns+=1000000;
+    desk_console_poll(d);
+    assert(!wr_tick(&server,ms));
+  }
+  assert(exchanges==idle && !changed);
+  puts("PASS idle desktop console: 60 s, zero console wakeups, RPC or allocations");
   dc_click(d, i, body.x + 10, body.y + 10);
   assert(v->mark);
   dc_click(d, i, body.x + 1, body.y + 30);

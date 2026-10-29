@@ -1,17 +1,20 @@
 /* Interactive session console client. Original CiukiOS implementation.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../apps/w32srv/console_protocol.h"
-#include "toolhelp_types.h"
 #include <w32/kernel32.h>
 static struct w32_process_parameters *parameters(void) {
   return NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
 }
 extern W32_NORETURN void W32API ExitProcess(DWORD);
-extern HANDLE W32API CreateToolhelp32Snapshot(DWORD, DWORD);
-extern BOOL W32API Process32First(HANDLE, struct process_entry *);
-extern BOOL W32API Process32Next(HANDLE, struct process_entry *);
 extern DWORD W32API GetCurrentProcessId(void);
-static DWORD handler_lock, worker_started, ignore_ctrl_c, thread_exit_code;
+static DWORD handler_lock, worker_started, worker_tid, ignore_ctrl_c, thread_exit_code;
+/* Registration must outlive a stack discarded by TerminateThread. */
+struct console_reader { HANDLE event; DWORD tid; };
+static struct console_reader readers[W32_WAIT_MAX];
+extern HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *, BOOL, BOOL, const char *);
+extern BOOL W32API SetEvent(HANDLE);
+extern DWORD W32API ResumeThread(HANDLE);
+extern DWORD W32API GetCurrentThreadId(void);
 static BOOL(W32API *handlers[64])(DWORD);
 static DWORD handler_count;
 static void lock_handlers(void) {
@@ -20,6 +23,42 @@ static void lock_handlers(void) {
 }
 static void unlock_handlers(void) {
   __atomic_store_n(&handler_lock, 0, __ATOMIC_RELEASE);
+}
+static void wake_readers(void) {
+  lock_handlers();
+  for (unsigned i=0;i<W32_WAIT_MAX;i++)
+    if (readers[i].event) SetEvent(readers[i].event);
+  unlock_handlers();
+}
+static BOOL reader_open(struct console_reader *r) {
+  r->event = CreateEventA(0, 0, 0, 0);
+  if (!r->event) return 0;
+  r->tid=GetCurrentThreadId();
+  lock_handlers();
+  for (unsigned i=0;i<W32_WAIT_MAX;i++) if (!readers[i].event) {
+    readers[i]=*r;
+    unlock_handlers();
+    return 1;
+  }
+  unlock_handlers();
+  CloseHandle(r->event);SetLastError(8);return 0;
+}
+static void reader_close(struct console_reader *r) {
+  lock_handlers();
+  for (unsigned i=0;i<W32_WAIT_MAX;i++) if (readers[i].event==r->event) {
+    readers[i]=(struct console_reader){0};
+    CloseHandle(r->event);
+    break;
+  }
+  unlock_handlers();
+}
+void k32_console_thread_cleanup(DWORD tid) {
+  lock_handlers();
+  for (unsigned i=0;i<W32_WAIT_MAX;i++) if (readers[i].event && readers[i].tid==tid) {
+    CloseHandle(readers[i].event);
+    readers[i]=(struct console_reader){0};
+  }
+  unlock_handlers();
 }
 static DWORD call(DWORD action, DWORD key, DWORD type, DWORD flags,
                   DWORD access, const char *title, const void *data,
@@ -114,7 +153,7 @@ BOOL W32API SetStdHandle(DWORD which, HANDLE h) {
  * then invoke user code outside both the handler lock and the RPC lock. */
 int k32_console_poll(void) {
   struct w32r_reply r = {0};
-  DWORD e = call(W32C_CONTROL, 0, 0, 0, 0, 0, 0, 0, 0, 0, &r);
+  DWORD e = call(W32C_CONTROL, 0, worker_tid, 0, 0, 0, 0, 0, 0, 0, &r);
   if (e || !r.count)
     return 0;
   BOOL(W32API * copy[64])(DWORD);
@@ -135,56 +174,97 @@ int k32_console_poll(void) {
   ExitProcess(0xc000013au);
 }
 void k32_console_note_thread_exit(DWORD code) {
+  k32_console_thread_cleanup(GetCurrentThreadId());
   __atomic_store_n(&thread_exit_code, code, __ATOMIC_RELEASE);
 }
-int k32_console_reap_threads(void) {
-  if (!__atomic_load_n(&worker_started, __ATOMIC_ACQUIRE))
-    return 0;
-  HANDLE snapshot = CreateToolhelp32Snapshot(2, 0);
-  if (snapshot == K32_INVALID)
-    return 0;
-  struct process_entry entry = {.size = sizeof(entry)};
-  DWORD self = GetCurrentProcessId();
-  BOOL alone = 0;
-  for (BOOL ok = Process32First(snapshot, &entry); ok;
-       ok = Process32Next(snapshot, &entry))
-    if (entry.pid == self) {
-      alone = entry.threads == 1;
-      break;
+/* Retain one application thread object. New threads need no notification:
+ * while this thread lives the application is live; after its exit rescan the
+ * immutable snapshot. This also observes TerminateThread, without a timer. */
+static HANDLE application_thread(void) {
+retry:
+  ;
+  struct ciuki_w32_snapshot_args s = {.header=K32_HEADER(W32_SNAPSHOT,s),.action=1,.flags=4};
+  if (w32_ciuki_call(&s,sizeof(s)) || s.error) return K32_INVALID;
+  HANDLE snapshot=(HANDLE)(uintptr_t)s.result, found=0;
+  BOOL raced=0;
+  struct ciuki_w32_snapshot_entry row;
+  for (DWORD action=2;;action=3) {
+    s=(struct ciuki_w32_snapshot_args){.header=K32_HEADER(W32_SNAPSHOT,s),
+        .action=action,.flags=1,.handle=(DWORD)(uintptr_t)snapshot,
+        .buffer=K32_PTR(&row),.bytes=sizeof(row)};
+    if (w32_ciuki_call(&s,sizeof(s))) {found=K32_INVALID;break;}
+    if (s.error) {if(s.error!=18)found=K32_INVALID;break;}
+    if (row.owner!=GetCurrentProcessId() || row.id==worker_tid) continue;
+    struct ciuki_w32_object_args a={.header=K32_HEADER(W32_OBJECT,a),
+        .action=W32_OBJ_OPEN,.type=W32_OBJ_THREAD,.value=row.id,.access=0x100000};
+    if (!w32_ciuki_call(&a,sizeof(a)) && !a.error) {
+      found=(HANDLE)(uintptr_t)a.result; break;
     }
+    if (a.error!=6) { found=K32_INVALID; break; }
+    raced=1;
+  }
   CloseHandle(snapshot);
-  if (alone)
-    ExitProcess(__atomic_load_n(&thread_exit_code, __ATOMIC_ACQUIRE));
-  return 0;
+  if (!found && raced) goto retry;
+  return found;
+}
+/* One infinite, race-free fx-w32idle wait. Only this private thread consumes
+ * its latch; GUI input readers wait on their own event objects instead. */
+DWORD k32_console_wait_control(HANDLE watched) {
+  DWORD handle=(DWORD)(uintptr_t)watched;
+  struct ciuki_w32_wait_args a={.header=K32_HEADER(W32_WAIT,a),
+      .handles=watched ? K32_PTR(&handle) : 0,.count=!!watched,
+      .timeout=W32_INFINITE,.reserved=W32_WAIT_SESSION};
+  if (w32_ciuki_call(&a,sizeof(a)) || a.error) return W32_WAIT_FAILED;
+  if (a.result==W32_WAIT_SERVICE) {
+    struct ciuki_w32_service_args wake={.header=K32_HEADER(W32_SERVICE,wake),
+        .action=W32_SVC_SESSION,.service=W32_SERVICE_W32SRV};
+    w32_ciuki_call(&wake,sizeof(wake));
+    wake_readers();
+    if (parameters()->ConsoleHandle)
+      while (k32_console_poll()) {}
+    /* As in USER's internal-wake path, ready service input must not hide
+     * an application object that signalled during the same turn. */
+    if (watched) {
+      DWORD ready=WaitForSingleObject(watched,0);
+      if (ready!=W32_WAIT_TIMEOUT) return ready;
+    }
+  }
+  return a.result;
 }
 static DWORD W32API control_thread(void *unused) {
   (void)unused;
-  unsigned ticks = 0;
+  if (parameters()->ConsoleHandle) while (k32_console_poll()) {}
+  wake_readers();
   for (;;) {
-    if (parameters()->ConsoleHandle)
-      k32_console_poll();
-    if (++ticks == 25) {
-      ticks = 0;
-      k32_console_reap_threads();
-    }
-    Sleep(20);
+    HANDLE watched=application_thread();
+    if (watched==K32_INVALID) ExitProcess(8);
+    if (!watched)
+      ExitProcess(__atomic_load_n(&thread_exit_code,__ATOMIC_ACQUIRE));
+    DWORD status;
+    do { status=k32_console_wait_control(watched); }
+    while (status==W32_WAIT_SERVICE);
+    CloseHandle(watched);
+    if (status==W32_WAIT_FAILED) ExitProcess(995);
   }
 }
 static BOOL attached(struct w32r_reply *r) {
+  HANDLE worker=0;
   DWORD expected = 0;
   if (__atomic_compare_exchange_n(&worker_started, &expected, 1, 0,
                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
     DWORD id;
-    HANDLE worker = CreateThread(0, 0, control_thread, 0, 0, &id);
+    worker = CreateThread(0, 0, control_thread, 0, 4, &id);
     if (!worker) {
       struct w32r_reply ignored = {0};
       call(W32C_FREE, 0, 0, 0, 0, 0, 0, 0, 0, 0, &ignored);
       __atomic_store_n(&worker_started, 0, __ATOMIC_RELEASE);
       return 0;
     }
-    CloseHandle(worker);
+    worker_tid=id;
   }
   struct w32_process_parameters *p = parameters();
+  HANDLE prior_input=p->StandardInput, prior_output=p->StandardOutput,
+         prior_error=p->StandardError;
   p->ConsoleHandle = (HANDLE)(uintptr_t)r->key;
   if (!(p->WindowFlags & 0x100u)) {
     p->StandardInput = (HANDLE)(uintptr_t)W32C_INPUT_HANDLE;
@@ -195,6 +275,31 @@ static BOOL attached(struct w32r_reply *r) {
   handler_count = 0;
   ignore_ctrl_c = r->disposition;
   unlock_handlers();
+  /* Publish attachment and handler state before the worker can run. On a
+   * reattachment the existing worker may already be blocked on its latch. */
+  struct w32r_reply ignored={0};
+  DWORD e=call(W32C_CONTROL,0,worker_tid,1,0,0,0,0,0,0,&ignored);
+  if (!e && worker && ResumeThread(worker)==W32_WAIT_FAILED)
+    e=GetLastError();
+  if (e) {
+    if (worker) {
+      struct ciuki_w32_system_args stop={.header=K32_HEADER(W32_SYSTEM,stop),
+          .action=W32_S_TERMINATE_THREAD,.handle=K32_PTR(worker),.value=e};
+      w32_ciuki_call(&stop,sizeof(stop));
+      CloseHandle(worker);
+      __atomic_store_n(&worker_started,0,__ATOMIC_RELEASE);
+      worker_tid=0;
+    }
+    FreeConsole();
+    p->ConsoleHandle=0;
+    p->StandardInput=prior_input;
+    p->StandardOutput=prior_output;
+    p->StandardError=prior_error;
+    wake_readers();
+    return result(e);
+  }
+  if (worker) CloseHandle(worker);
+  wake_readers();
   return 1;
 }
 BOOL W32API AllocConsole(void) {
@@ -353,6 +458,8 @@ static BOOL input_records(HANDLE h, void *records, DWORD n, DWORD *done,
     return result(87);
   if (n > W32R_DATA / sizeof(INPUT_RECORD))
     n = W32R_DATA / sizeof(INPUT_RECORD);
+  struct console_reader reader={0};
+  if (!peek && !reader_open(&reader)) return 0;
   for (;;) {
     struct w32r_reply r = {0};
     DWORD e = call(peek ? W32C_PEEK : W32C_EVENTS, handle_value(h), n, 0, 0, 0,
@@ -360,9 +467,12 @@ static BOOL input_records(HANDLE h, void *records, DWORD n, DWORD *done,
     if (e != 232) {
       if (!e)
         *done = r.count;
+      if (!peek) reader_close(&reader);
       return result(e);
     }
-    Sleep(10);
+    if (WaitForSingleObject(reader.event,W32_INFINITE)==W32_WAIT_FAILED) {
+      reader_close(&reader); return 0;
+    }
   }
 }
 BOOL W32API ReadConsoleInputW(HANDLE h, void *records, DWORD n, DWORD *done) {
@@ -400,6 +510,8 @@ BOOL W32API ReadConsoleW(HANDLE h, void *buffer, DWORD n, DWORD *done,
     return result(87);
   if (n > W32R_DATA / 2)
     n = W32R_DATA / 2;
+  struct console_reader reader={0};
+  if (!reader_open(&reader)) return 0;
   for (;;) {
     struct w32r_reply r = {0};
     DWORD e =
@@ -407,9 +519,12 @@ BOOL W32API ReadConsoleW(HANDLE h, void *buffer, DWORD n, DWORD *done,
     if (e != 232) {
       if (!e)
         *done = r.count;
+      reader_close(&reader);
       return result(e);
     }
-    Sleep(10);
+    if (WaitForSingleObject(reader.event,W32_INFINITE)==W32_WAIT_FAILED) {
+      reader_close(&reader); return 0;
+    }
   }
 }
 BOOL W32API ReadConsoleA(HANDLE h, void *buffer, DWORD n, DWORD *done,

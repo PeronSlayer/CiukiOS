@@ -5,6 +5,9 @@
 #include "../../sdk/win32/include/w32/console.h"
 #include "../../sdk/win32/include/w32/server.h"
 #define W32C_OP 0x1d0u
+/* Native desktop enrollment: two words {magic, version=1}, one channel FD.
+ * Only the kernel-attested desktop PID may replace the notification sink. */
+#define W32C_WATCH_MAGIC 0x57433332u
 enum {
   W32C_ALLOC = 1,
   W32C_ATTACH,
@@ -50,6 +53,8 @@ enum {
  * Reply count=items, key=console ID; type=mode (GETMODE) or revision (ENUM),
  * disposition=inherited Ctrl+C ignore flag (ALLOC/ATTACH).
  * Empty READ/EVENTS gives error 232; clients wait outside the RPC lock.
+ * CONTROL type=private worker TID enrolls/rearms its W32SRV latch. Input
+ * changes notify that worker, which signals the process's waiting readers.
  * ATTACH key=0 claims an already reserved inherited attachment, -1 uses
  * attested parent, otherwise it is a target process ID. CHILD key=child PID.
  * SNAPSHOT: type=first row; reply state followed by <=25 rows of CHAR_INFO.

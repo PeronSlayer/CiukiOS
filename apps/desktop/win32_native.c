@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -19,6 +20,7 @@
 #include <stdlib.h>
 #include "win32_crash.h"
 #include "profile.h" /* sec-user-05 */
+#include "../w32srv/console_protocol.h"
 #if defined(__CIUKIOS__) && !defined(__linux__)
 #include "../../sdk/libreg/transport.h"
 static struct reg_remote registry_broker={.fd=-1};
@@ -80,6 +82,15 @@ uint32_t desk_w32_record(void *,uint32_t);
 static uint64_t clock_ns(void)
 {struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+(uint32_t)t.tv_nsec;}
 static void pause_io(void){struct timespec t={.tv_sec=0,.tv_nsec=1000000};nanosleep(&t,NULL);}
+static int packet_wait(int fd,short events,uint64_t deadline)
+{
+    uint64_t time=clock_ns();
+    if(time>=deadline)return -1;
+    struct pollfd watch={fd,events,0};
+    int ms=(int)((deadline-time+999999)/1000000);
+    int n=poll(&watch,1,ms);
+    return n<0 && errno==EINTR ? 0 : n>0 && !(watch.revents&(POLLHUP|POLLERR|POLLNVAL)) ? 0 : -1;
+}
 static uint32_t service(unsigned action,unsigned role,struct w32r_service *a)
 {
     *a=(struct w32r_service){.version=1,.size=sizeof(*a),.operation=0x200,.action=action,.service=role};
@@ -94,13 +105,14 @@ static uint32_t packet(int fd,uint32_t pid,const struct w32r_packet *in,struct w
         if(ciuki_channel_send(fd,&m,DONTWAIT)>=0)break;
         if(errno!=EAGAIN && errno!=EINTR)return 1062;
         if(clock_ns()>=deadline)return 1062;
-        pause_io();
+        if(packet_wait(fd,POLLOUT,deadline))return 1062;
     }
     for(;;){
         int n=ciuki_channel_recv(fd,&m,DONTWAIT);
         if(n<0 && (errno==EAGAIN || errno==EINTR)){
             if(clock_ns()>=deadline)return 1062;
-            pause_io();continue;
+            if(packet_wait(fd,POLLIN,deadline))return 1062;
+            continue;
         }
         if(n!=1)return 1062;
         if(m.fd_count){for(unsigned i=0;i<m.fd_count && i<4;i++)close(m.fds[i]);return 13;}
@@ -116,6 +128,38 @@ static uint32_t packet(int fd,uint32_t pid,const struct w32r_packet *in,struct w
 }
 static pthread_mutex_t rpc_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t serial;
+static int console_watch=-1;
+/* Enroll a channel through the established authenticated W32SRV connection.
+ * Descriptor transfer is checked against compat_writer_pid by the server. */
+int desk_w32_console_fd(void)
+{
+    if(console_watch>=0)return console_watch;
+    pthread_mutex_lock(&rpc_lock);
+    struct w32r_service a;int pair[2];
+    if(!service(2,2,&a) && a.result && !ciuki_channel_pair(pair)){
+        struct ciuki_message m={.length=8,.fd_count=1};
+        uint32_t words[2]={W32C_WATCH_MAGIC,1};memcpy(m.data,words,8);m.fds[0]=pair[1];
+        if(ciuki_channel_send((int)a.endpoint,&m,DONTWAIT)>=0)console_watch=pair[0];
+        else close(pair[0]);
+        close(pair[1]);
+    }
+    pthread_mutex_unlock(&rpc_lock);
+    return console_watch;
+}
+int desk_w32_console_ready(void)
+{
+    int fd=desk_w32_console_fd(),changed=0;
+    if(fd<0)return 0;
+    for(unsigned i=0;i<64;i++){
+        struct ciuki_message m;int n=ciuki_channel_recv(fd,&m,DONTWAIT);
+        if(n<0 && (errno==EAGAIN || errno==EINTR))break;
+        if(n<=0){close(fd);console_watch=-1;return 1;}
+        for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);
+        uint32_t magic=0;if(m.length==4)memcpy(&magic,m.data,4);
+        if(magic==W32C_WATCH_MAGIC)changed=1;
+    }
+    return changed;
+}
 static int service_registered_once;
 uint32_t desk_w32_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
 {

@@ -274,7 +274,7 @@ static void application_focus(void)
 #ifdef DESK_CONSOLE_WINDOWS
 static void console_shortcuts(void)
 {
-    setup();console_live=1;console_key_count=0;desk_console_poll(&d);
+    setup();console_live=1;console_key_count=0;d.console_dirty=1;desk_console_poll(&d);
     int i=d.focus;assert(i>=0&&d.clients[i].internal==DESK_INTERNAL_CONSOLE);
     chord(DU_KEY_ENTER);
     assert(console_key_count==2&&console_keys[0].Event.KeyEvent.wVirtualKeyCode==18&&

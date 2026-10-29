@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "console_protocol.h"
 struct wr_console_member {
-  uint32_t pid, controls, closed, ignore, reading, interrupted;
+  uint32_t pid, controls, closed, ignore, reading, interrupted, worker;
 };
 struct wr_console {
   struct wr_console *next;
@@ -42,9 +42,13 @@ static void wc_exit(struct wr_server *s, uint32_t pid) {
     struct wr_console *c = *at;
     struct wr_console_member *m = wc_member(c, pid);
     if (m) {
+      if (m->worker && s->session_notify)
+        s->session_notify(m->pid, m->worker);
       memset(m, 0, sizeof(*m));
       c->state.processes--;
       c->state.revision++;
+      if (s->console_notify)
+        s->console_notify();
     }
     if (!c->state.processes) {
       *at = c->next;
@@ -53,19 +57,6 @@ static void wc_exit(struct wr_server *s, uint32_t pid) {
     } else
       at = &c->next;
   }
-}
-static void wc_reap(struct wr_server *s) {
-  if (!s->console_parent || s->now < s->console_reap_at)
-    return;
-  s->console_reap_at = s->now + 1000;
-  uint32_t dead[WR_LIVE * 16];
-  unsigned count = 0;
-  for (struct wr_console *c = s->consoles; c; c = c->next)
-    for (unsigned i = 0; i < WR_LIVE; i++)
-      if (c->members[i].pid && !s->console_parent(c->members[i].pid))
-        dead[count++] = c->members[i].pid;
-  for (unsigned i = 0; i < count; i++)
-    wc_exit(s, dead[i]);
 }
 static uint32_t wc_join(struct wr_console *c, uint32_t pid, uint32_t ignore) {
   if (wc_member(c, pid))
@@ -300,7 +291,7 @@ static int wc_control_event(const struct wr_console *c,
     return CTRL_C_EVENT;
   return -1;
 }
-static uint32_t wc_call(struct wr_server *s, uint32_t pid,
+static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
                         const struct w32r_request *a, const char *title,
                         const void *data, struct w32r_reply *r, uint8_t *out,
                         size_t cap) {
@@ -414,6 +405,13 @@ static uint32_t wc_call(struct wr_server *s, uint32_t pid,
   case W32C_CONTROL:
     if (a->flags == 2) {
       member->ignore = !!a->type;
+      return 0;
+    }
+    if (a->type)
+      member->worker = a->type;
+    if (a->flags == 1) {
+      if (member->worker && s->session_notify)
+        s->session_notify(pid, member->worker);
       return 0;
     }
     if (member->controls) {
@@ -691,4 +689,35 @@ static uint32_t wc_call(struct wr_server *s, uint32_t pid,
   default:
     return 87;
   }
+}
+
+/* The server is single threaded: enrollment, mutation and notification are
+ * ordered before the next wait. A worker latch coalesces input bursts. */
+static uint32_t wc_call(struct wr_server *s, uint32_t pid,
+                        const struct w32r_request *a, const char *title,
+                        const void *data, struct w32r_reply *r, uint8_t *out,
+                        size_t cap) {
+  struct wr_console *before = wc_for_pid(s, pid);
+  uint32_t revision = before ? before->state.revision : 0;
+  uint32_t queued = before ? before->queued : 0;
+  uint32_t e = wc_dispatch(s, pid, a, title, data, r, out, cap);
+  struct wr_console *c = wc_for_pid(s, pid);
+  int changed = c && (!before || c->state.revision != revision || c->queued != queued);
+  int input = !e && (a->index == W32C_INJECT || a->index == W32C_CLOSE ||
+              a->index == W32C_SETMODE || a->index == W32C_HANDLE_CLOSE ||
+              a->index == W32C_FLUSH);
+  if (input) {
+    if (pid == s->compat_writer_pid) {
+      c = s->consoles;
+      while (c && c->state.id != a->key) c = c->next;
+    }
+    if (c && s->session_notify)
+      for (unsigned i = 0; i < WR_LIVE; i++)
+        if (c->members[i].worker)
+          s->session_notify(c->members[i].pid, c->members[i].worker);
+  }
+  if (s->console_notify && (changed || input || (!e &&
+      (a->index == W32C_CHILD || a->index == W32C_PROPERTIES))))
+    s->console_notify();
+  return e;
 }

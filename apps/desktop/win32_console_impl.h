@@ -5,6 +5,7 @@
 #include "input_vk.h"
 extern uint32_t desk_w32_exchange(const void *, uint32_t, void *, uint32_t,
                                   uint32_t *) __attribute__((weak));
+extern int desk_w32_console_ready(void) __attribute__((weak));
 extern int du_system_clipboard_text_set(const char *, size_t)
     __attribute__((weak));
 extern const char *du_system_clipboard_text_get(void) __attribute__((weak));
@@ -160,9 +161,10 @@ static void dc_paste_tick(struct desk_console_view *v) {
   }
 }
 void desk_console_poll(struct desktop *d) {
-  if (d->console_poll_ns && d->now_ns < d->console_poll_ns)
+  int changed=desk_w32_console_ready ? desk_w32_console_ready() : 0;
+  if (!changed && !d->console_dirty)
     return;
-  d->console_poll_ns = d->now_ns + 100000000ull;
+  d->console_dirty = 0;
   uint32_t ids[16], revisions[16];
   unsigned count = 0;
   for (; count < 16; count++) {
@@ -389,7 +391,7 @@ static int dc_click(struct desktop *d, int index, int x, int y) {
                     NULL, 0))
         dc_notice(v, "Cannot apply console properties.");
       v->revision = ~0u;
-      d->console_poll_ns = 0;
+      d->console_dirty = 1;
       desk_console_poll(d);
     }
   } else if (y < 28) {
@@ -425,6 +427,7 @@ static int dc_click(struct desktop *d, int index, int x, int y) {
       v->selected = v->selecting = 1;
     }
   }
+  d->console_dirty = 1;
   damage(d, desk_outer(&d->clients[index]));
   return 1;
 }
@@ -480,6 +483,7 @@ static int dc_key(struct desktop *d, int index, int code, int value) {
           return 1;
       }
       v->properties = v->mark = v->selecting = v->selected = 0;
+      d->console_dirty = 1;
       damage(d, desk_outer(&d->clients[index]));
     }
     return 1;

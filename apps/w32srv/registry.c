@@ -199,7 +199,6 @@ uint32_t wr_flush(struct wr_server *s)
 uint32_t wr_tick(struct wr_server *s, uint64_t now)
 {
     s->now = now;
-    wc_reap(s);
     if(s->session_only)return 0;
     for (unsigned h = 0; h < 2; h++) if (s->hive[h].dirty && now >= s->hive[h].dirty_since && now - s->hive[h].dirty_since >= 2000) {
         uint32_t e = wr_commit(s, h); if (e) return e;

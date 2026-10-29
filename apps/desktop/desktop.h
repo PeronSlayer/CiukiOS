@@ -413,7 +413,7 @@ struct desk_access {
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
-    uint64_t console_poll_ns;
+    int console_dirty;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);

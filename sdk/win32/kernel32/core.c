@@ -590,6 +590,8 @@ static void W32API thread_entry(void *argument) {
 HANDLE W32API GetModuleHandleA(const char *);
 void *W32API GetProcAddress(HANDLE, const char *);
 static void user_thread_cleanup(DWORD tid) {
+  extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
+  if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);
   HANDLE user = GetModuleHandleA("user32.dll");
   void(W32API * cleanup)(DWORD) =
       user ? GetProcAddress(user, "w32_user_thread_cleanup") : 0;
