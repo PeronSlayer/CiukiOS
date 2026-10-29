@@ -110,9 +110,15 @@ def load(root=ROOT):
 def installation_plans(root=ROOT, titles=None):
     """Cited proposals; unresolved screens cannot silently become runnable keys."""
     data = json.loads((Path(root) / INSTALL_PLANS).read_text())
-    require(set(data) == {'schema_version', 'titles'} and type(data['schema_version']) is int and data['schema_version'] == 1, 'install plan schema')
     if titles is None:
         titles = json.loads((Path(root) / CATALOG).read_text())['titles']
+    return check_installation_plans(data, titles)
+
+
+def check_installation_plans(data, titles):
+    """Validate an install20 document in memory (dos_calibrate.py promote
+    checks its edited copy here before replacing the tracked file)."""
+    require(isinstance(data, dict) and set(data) == {'schema_version', 'titles'} and type(data['schema_version']) is int and data['schema_version'] == 1, 'install plan schema')
     require(isinstance(data['titles'], list) and len(data['titles']) == len(titles), 'install plan census')
     plans = {}
     for plan in data['titles']:
@@ -147,12 +153,17 @@ def installation_plans(root=ROOT, titles=None):
         steps = plan['steps']
         require(isinstance(steps, list) and [s.get('name') for s in steps] == ['desktop-dosvm', 'direct-zip' if plan['id'] in ('hexen', 'jazz') else 'original-installer', 'sound-setup', 'installed-return'], 'original installer/sound/return steps')
         for step in steps:
-            require(set(step) == {'name', 'command', 'status', 'screen', 'goal'}, 'install step fields')
-            require(step['status'] == 'needs-lead-calibration', 'unreviewed install recipe must stay pending')
+            # fx-calibrate-tool: dos_calibrate.py promote adds the lead-reviewed
+            # keys of one exploration run; nothing else may mark a step calibrated.
+            require(isinstance(step, dict) and step.get('status') in ('needs-lead-calibration', 'calibrated'), 'install step status')
+            calibrated = step['status'] == 'calibrated'
+            require(set(step) == {'name', 'command', 'status', 'screen', 'goal'} | ({'calibration'} if calibrated else set()), 'install step fields')
             require(all(isinstance(step[k], str) and step[k].strip() for k in ('screen', 'goal')), 'calibration screen/goal')
             if step['command'] is not None:
                 require(isinstance(step['command'], str) and step['command'].startswith(('C:\\MEDIA\\' + title['target'] + '\\', plan['target'] + '\\')), 'install command directory')
                 dos_titles.dos_path(step['command'][3:].replace('\\', '/'))
+            if calibrated:
+                validate_install_calibration(step['calibration'])
         policy = plan['comparison']
         require(isinstance(policy, dict) and set(policy) == {'reference_only', 'installer_only', 'config'}, 'comparison fields')
         used = set()
@@ -164,6 +175,14 @@ def installation_plans(root=ROOT, titles=None):
                 used.add(name)
         plans[plan['id']] = plan
     return plans
+
+
+def validate_install_calibration(calibration):
+    """A promoted calibration (schema owned by dos_calibrate.py); keys only.
+    It records the reviewed installer input; it never certifies gameplay or
+    unblocks the separate acc-install-ID case by itself."""
+    import dos_calibrate
+    dos_calibrate.validate_promoted(calibration)
 
 
 def validate_keys(keys):

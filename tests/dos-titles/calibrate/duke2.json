@@ -1,0 +1,384 @@
+{
+  "schema_version": 1,
+  "title": "duke2",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\DUKE2\\INSTALL.EXE",
+      "source_line": 290,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
+      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 294,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or any key).",
+      "instruction": "- Action / Keys: Press `Enter` (or any key).",
+      "source_line": 302,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
+      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 303,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter`.",
+      "instruction": "- Action / Keys: Press `Enter`.",
+      "source_line": 309,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
+      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
+      "source_line": 310,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\DUKE2`, press `Enter`.",
+      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\DUKE2`, press `Enter`.",
+      "source_line": 313,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
+      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 314,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Action: Renames `dn2sw10.shr` to `dn2sw10.exe`, self-extracts into destination, renames back.",
+      "instruction": "- Action: Renames `dn2sw10.shr` to `dn2sw10.exe`, self-extracts into destination, renames back.",
+      "source_line": 315,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-10",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "source_line": 322,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-11",
+      "group": "original-installer",
+      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
+      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 323,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-12",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press any key to exit to DOS.",
+      "instruction": "- Action / Keys: Press any key to exit to DOS.",
+      "source_line": 332,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start NUKEM2.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\DUKE2\\NUKEM2.EXE",
+      "source_line": 334,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "NUKEM2.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE2 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}
