@@ -117,6 +117,19 @@ def inputs(host=False):
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None}
 
 
+def merge_messages(messages, supplement):
+    """Add the supplement's keys that the upstream (gzip) Messages file lacks, deterministically (fx-shotfix1)."""
+    import gzip
+    raw = messages.read_bytes()
+    text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    have = {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
+    extra = [line for line in supplement.read_text(encoding="utf-8").splitlines()
+             if line and not line.startswith("#") and ":" in line and line.split(":", 1)[0] not in have]
+    if extra:
+        text = text.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
+    messages.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0) if raw[:2] == b"\x1f\x8b" else text.encode("utf-8"))
+
+
 def flags(folder):
     return ["-O2", "-ffunction-sections", "-fdata-sections", "-Wno-error", "-Wno-unknown-warning-option",
             f"-ffile-prefix-map={ROOT}=.", f"-fdebug-prefix-map={ROOT}=.",
@@ -524,6 +537,7 @@ def build(host=False, clean=False, directory=None):
     for name in ("welcome.html", "credits.html", "licence.html"):
         shutil.copy2(browser / "resources/en" / name, resource / name)
     shutil.copy2(browser / "frontends/framebuffer/res/en/Messages", resource / "Messages")
+    merge_messages(resource / "Messages", HERE / "port/messages_ciuki.txt")
     (resource / "Resources").mkdir()
     for path in list(resource.iterdir()):
         if path.is_file():shutil.copy2(path,resource / "Resources" / path.name)

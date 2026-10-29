@@ -34,6 +34,7 @@ TESTS = {
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
     "quickview": [ACC + "quickview_model.c", ACC + "quickview_view.c", ACC + "quickview_version.c", ACC + "viewer_model.c", ACC + "viewer_stb.c"],
     "mixer": [ACC + "mixer_view.c"],
+    "mplayer": ["apps/mplayer/model.c"],
     "mixer_queue": ["apps/desktop/settings_io.c"],
     "recorder": [ACC + "recorder.c"],
     "cdplayer": [],
@@ -132,6 +133,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_help(self): self.check_renders(self.run_native("help"))
     def test_logview(self): self.check_renders(self.run_native("logview"))
     def test_quickview(self): self.check_renders(self.run_native("quickview"))
+    def test_mplayer(self): self.run_native("mplayer")   # fx-shotfix1 item 3: keyboard menu access
     def test_mixer(self): self.check_renders(self.run_native("mixer"))
     def test_mixer_queue(self): self.run_native("mixer_queue")
     def test_recorder(self): self.check_renders(self.run_native("recorder"))
@@ -149,7 +151,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)
@@ -171,7 +173,7 @@ class AccessoriesTests(unittest.TestCase):
                 self.assertRegex(listing, rf"/32x32/[a-z]+/{re.escape(icon)}\.png")
         # File-taking accessories are exactly the ones the desktop passes LAUNCH arguments to.
         # G14: ScanDisk takes a drive root (Check Now on the drive's Tools tab). FM-32: Quick View takes the file it previews.
-        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"clipbrd", "help", "music", "paint", "quickview", "scandisk", "viewer", "wordpad"})
+        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"clipbrd", "help", "mplayer", "music", "paint", "quickview", "scandisk", "viewer", "wordpad"})
 
     def test_stb_provenance(self):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()

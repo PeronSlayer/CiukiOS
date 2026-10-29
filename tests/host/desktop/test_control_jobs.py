@@ -31,7 +31,14 @@ class ControlJobsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="control-jobs-", dir=parent) as tmp:
             work = Path(tmp)
             (work / "include").mkdir()
-            (work / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+            (work / "include/ciuki").mkdir()
+            # runtime.h pulls in the target libc's reent.h; the host harness supplies a stand-in
+            # (the other host harnesses do the same) and links every other SDK header unchanged.
+            for header in (ROOT / "sdk/sysroot-overlay/include/ciuki").iterdir():
+                if header.name != "runtime.h":
+                    (work / "include/ciuki" / header.name).symlink_to(header)
+            (work / "include/ciuki/runtime.h").write_text("/* supplied by host harness */\n#include <stdint.h>\n"
+                                                           "uint32_t ciuki_syscall(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);\n")
             binary = work / "control-jobs"
             subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-ffunction-sections", "-fdata-sections", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",

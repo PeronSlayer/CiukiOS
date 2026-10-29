@@ -306,7 +306,8 @@ void du_cursor(struct du_ui *u, unsigned shape)
 { if (shape < DESK_CURSOR_COUNT) u->cursor = shape; }
 static unsigned widget_cursor(const struct du_widget *w, const struct du_ui *u)
 {
-    if (w->disabled) return DESK_CURSOR_FORBIDDEN;
+    /* Windows 98 shows the ordinary arrow over a disabled control; the slashed circle is for drag and drop only. */
+    if (w->disabled) return w->kind == DU_EDIT || w->kind == DU_TEXTAREA ? DESK_CURSOR_TEXT : DESK_CURSOR_ARROW;
     if (w->pointer_cursor && w->pointer_cursor < DESK_CURSOR_COUNT)
         return !w->cursor_box.w || du_contains(w->cursor_box, u->mouse_x, u->mouse_y) ? w->pointer_cursor : DESK_CURSOR_ARROW;
     if (w->kind == DU_EDIT) return DESK_CURSOR_TEXT;
@@ -332,7 +333,7 @@ unsigned du_cursor_at(const struct du_ui *u)
         if (d->dragging) return DESK_CURSOR_MOVE;
         for (unsigned n = d->count; n > 0; --n)
             if (!d->items[n-1].hidden && du_contains(d->items[n-1].box,u->mouse_x,u->mouse_y)) return widget_cursor(&d->items[n-1],u);
-        return du_contains(d->box,u->mouse_x,u->mouse_y) ? DESK_CURSOR_ARROW : DESK_CURSOR_FORBIDDEN;
+        return DESK_CURSOR_ARROW;   /* outside a modal dialog Windows only beeps and flashes it: no slashed circle */
     }
     if (u->menu >= 0 || u->popup) return DESK_CURSOR_ARROW;
     int i = u->capture >= 0 ? u->capture : du_hit(u,u->mouse_x,u->mouse_y);

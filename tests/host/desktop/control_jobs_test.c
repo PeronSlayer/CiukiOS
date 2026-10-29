@@ -80,6 +80,16 @@ int ciuki_channel_recv(int fd,struct ciuki_message *msg,uint32_t flags)
     return n==(ssize_t)sizeof(*msg) ? 1 : -1;
 }
 /* Native services are outside the fixture; program inventory has one record. */
+/* The font service's recovery syscall (fx-fontinstall) has no kernel on the host. */
+uint32_t ciuki_syscall(uint32_t n,uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,uint32_t f)
+{ (void)n;(void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return (uint32_t)-ENOSYS; }
+/* Win32 adapter seams used by the font install service: nothing on the host answers them. */
+uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{ (void)in;(void)n;(void)out;(void)cap; if (used) *used=0; return (uint32_t)-ENOSYS; }
+int desk_w32_native_path(const char *path,char *out,size_t cap)
+{ (void)path;(void)out;(void)cap; return -ENOSYS; }
+int desk_w32_windows_path(const char *path,char *out,size_t cap)
+{ (void)path;(void)out;(void)cap; return -ENOSYS; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 { (void)op; (void)c; return -1; }
 /* fx-uaccounts: a machine without network adapters; IPX setting refused. */
@@ -336,7 +346,7 @@ static void input_properties(void)
     du_post(&m.ui,DU_EV_ACTIVATE,4304,0); assert(!input_saved.pointer_saved[0].name[0]);
     cp_open(&m.app,CP_KEYBOARD);
     du_post(&m.ui,DU_EV_CHANGE,1500,3);du_post(&m.ui,DU_EV_CHANGE,1501,0);
-    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_CHANGE,1507,0);
+    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_SELECT,1507,0);
     assert(input_saved.repeat_delay==3 && !input_saved.repeat_speed && !input_saved.cursor_blink_ms && !input_saved.layout_switch);
     assert(input_saved.mouse_swap && input_saved.mouse_trails==7 && strstr(input_saved.extra,"foreign=preserved") && input_applied==11);
     puts("PASS WM-21 Mouse Pointers page, scheme list, Browse one role, Save As/Delete and reopen persistence");

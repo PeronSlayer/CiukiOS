@@ -176,6 +176,22 @@ int main(int argc, char **argv)
     assert(qv_open(&app, song) == -ENOEXEC && app.content == QV_EMPTY && strstr(app.error, "no viewer for this type"));
     assert(qv_open(&app, missing) == -ENOENT && app.content == QV_EMPTY && strstr(app.error, "not found"));
     assert(qv_open(&app, root) != 0 && app.content == QV_EMPTY);
+    /* fx-shotfix1: each failure names its own kind of file, a program is never "not a supported picture". */
+    char gone_exe[768]; snprintf(gone_exe, sizeof(gone_exe), "%s/GONE.EXE", root);
+    assert(qv_open(&app, gone_exe) == -ENOENT && strstr(app.error, "GONE.EXE: the file was not found") && !strstr(app.error, "picture"));
+    const char *bad_picture = put("BAD.PNG", "not a png at all", 16);
+    assert(qv_open(&app, bad_picture) != 0 && strstr(app.error, "BAD.PNG: ") && strstr(app.error, "supported picture"));
+    char folder_exe[768]; snprintf(folder_exe, sizeof(folder_exe), "%s/FOLDER.EXE", root); assert(!mkdir(folder_exe, 0700));
+    assert(qv_open(&app, folder_exe) == -EISDIR && strstr(app.error, "this is a folder") && !strstr(app.error, "picture"));
+    /* DOS-style names from Start > Run map to the native paths the other programs open. */
+    char native[64];
+    assert(acc_native_path("C:\\WINDOWS\\CDPLAYER.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/WINDOWS/CDPLAYER.EXE"));
+    assert(acc_native_path("d:/Games//Doom/DOOM.EXE", native, sizeof(native)) == 1 && !strcmp(native, "/mnt/d/Games/Doom/DOOM.EXE"));
+    assert(acc_native_path("C:", native, sizeof(native)) == 1 && !strcmp(native, "/"));
+    assert(acc_native_path("/WINDOWS/CDPLAYER.EXE", native, sizeof(native)) == 0 && !strcmp(native, "/WINDOWS/CDPLAYER.EXE"));
+    assert(acc_native_path("C:\\" "0123456789012345678901234567890123456789012345678901234567890123456789", native, sizeof(native)) < 0);
+    {   char *argv[] = {"quickview", "C:\\WINDOWS\\CDPLAYER.EXE"}; int channel, test; const char *path;
+        assert(!acc_args(2, argv, "quickview", &channel, &test, &path) && !strcmp(path, "/WINDOWS/CDPLAYER.EXE")); }
     du_render(&ui);
 
     /* A file dropped onto the window replaces the preview. */

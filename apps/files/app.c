@@ -3305,7 +3305,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     du_add(u, DU_TREE, W_TREE, zero, "")->selection_external = 1;
     du_add(u, DU_SPLITTER, W_SPLIT, zero, "");
     struct du_widget *list = du_add(u, DU_LISTVIEW, W_LIST, zero, "");
-    list->selection_external = 1;
+    list->selection_external = 1; list->own_find = 1;
     list->view = DU_DETAILS; list->inactive_selection = 1;
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     struct du_widget *rename = du_add(u, DU_EDIT, W_RENAME, zero, "");

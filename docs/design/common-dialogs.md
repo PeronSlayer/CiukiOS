@@ -679,3 +679,18 @@ No file-dialog PE was executed here: the directive assigns execution to the
 lead because of sandbox SIGSYS. **CD-8 stays partial**, pending the eighteen
 cases, zero-failure upstream unit, fresh load evidence and guest qualification.
 Exact commands and handoff: `build/codex/fx-comdlg2-report.md`.
+
+## fx-shotfix1 items 2 and 7: pointer over disabled controls, list box keyboard
+
+Item 2. The toolkit returned the slashed circle (`DESK_CURSOR_FORBIDDEN`) over any disabled widget and over everything
+outside a modal dialog, and the desktop returned it over a disabled owner window. Windows 98 shows the ordinary arrow in
+those places (the I-beam over a disabled edit); a click on the owner only beeps and flashes the dialog. The slashed circle
+stays for drag and drop no-drop feedback only. `widget_cursor`/`du_cursor_at` (apps/libdeskui/widgets.c) and
+`desk_cursor_update` (apps/desktop/input.c) now follow this; inside the dialog's own frame the dialog's cursor applies.
+Item 7. A click already focused a list, but Control Panel's `build()` rebuilt the page on every selection and moved the
+focus to the Back button. A rebuild on the same page and tab keeps the focused control. Lists gain Windows 98 type-ahead
+in `du_list_key`: a typed character selects the next item starting with it (case-insensitive); letters typed within one
+second form a prefix; one repeated letter cycles. `du_widget.own_find` leaves the keys to programs with their own search
+(Files' list). Tests: `deskui_test.c` (`test_list_find`), `control_test.c` (`list_focus`), `interaction_test.c`.
+Sources consulted: Windows list box keyboard behaviour as described by the Microsoft Win32 list box and the ARIA listbox
+pattern (type-ahead with a short timeout); no Microsoft text was available offline (the Resource Kit is not in this tree).
