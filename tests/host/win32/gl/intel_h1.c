@@ -10,7 +10,6 @@ static struct render3d_service service;
 static unsigned mode_w=640,mode_h=480,synthetic_owner,scope,draw_class;
 static uint64_t gpu,cpu,world,entities,world_gpu,entities_gpu;
 static unsigned previous,switches;
-int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void gl_kernel_mode(unsigned w,unsigned h) { mode_w=w; mode_h=h; }
 void gl_kernel_setup(int unused)
 {
@@ -30,6 +29,16 @@ void gl_kernel_teardown(void)
 }
 unsigned gl_kernel_draws(void) { return device.triangles; }
 uint64_t gl_kernel_fragments(void) { return model.fragments; }
+unsigned gl_kernel_writes(void) { return model.writes; }
+/* Savage-only transport/lease workloads are linked by the common harness.
+ * Refuse accidental selection instead of claiming their evidence for gen2. */
+void gl_kernel_revoke(void) { assert(false); }
+void gl_kernel_process_exit(void) { assert(false); }
+unsigned gl_kernel_copies(void) { assert(false); return 0; }
+unsigned gl_kernel_presents(void) { assert(false); return 0; }
+const uint32_t *gl_kernel_pixels(void) { assert(false); return 0; }
+void gl_kernel_work_reset(void) { assert(false); }
+void gl_kernel_work_check(unsigned w,unsigned h) { (void)w; (void)h; assert(false); }
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 {
     struct ciuki_w32_render3d_args copy=*a;
@@ -99,12 +108,11 @@ static void context_fallback(void)
     gl_kernel_teardown(); gl_hardware_native(0);
     puts("PASS Intel GL context: engine draw, unsupported fog migration, software remains pinned after fog is disabled");
 }
-int main(int argc,char **argv)
+void gl_i830_replay(int synthetic)
 {
-    extern void gl_quake3_savage(void);
-    synthetic_owner=argc==2 && !strcmp(argv[1],"synthetic");
-    gl_quake3_savage(); test_reset();
+    extern void gl_quake3_savage(int);
+    synthetic_owner=synthetic;
+    gl_quake3_savage(0); test_reset();
     if (synthetic_owner) { context_fallback(); test_reset(); }
     puts("PASS Intel H1 production GL/GDI/wire, engine/CPU accounting and context fallback; no silicon admission");
-    return 0;
 }

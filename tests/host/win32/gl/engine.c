@@ -318,6 +318,16 @@ int main(int argc, char **argv) {
     extern void gl_quake3_i810(void); gl_quake3_i810(); test_reset(); return 0;
   }
 #endif
+#ifdef GL_KERNEL_FAMILY_I830
+  if (argc > 1 && (!strcmp(argv[1], "--i830-unqualified") || !strcmp(argv[1], "--i830-synthetic"))) {
+    extern void gl_i830_replay(int); gl_i830_replay(!strcmp(argv[1], "--i830-synthetic")); test_reset(); return 0;
+  }
+#endif
+#ifdef GL_KERNEL_FAMILY_RAGE128
+  if (argc > 1 && !strcmp(argv[1], "--rage128-fallback")) {
+    extern void gl_quake3_rage128(void); gl_quake3_rage128(); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }

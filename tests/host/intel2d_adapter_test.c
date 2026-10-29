@@ -18,14 +18,29 @@ static void cpuid(uint32_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 static void cpu_write_drain(void) { }
 static unsigned wbinvd_calls;
 static void wbinvd(void) { wbinvd_calls++; }
-static uint32_t dma_memory[256*4096/4];
+static uint32_t dma_memory[4096*4096/4];
 #define P2V(p) ((void *)((uint8_t *)dma_memory+(uint32_t)(p)-0x01000000u))
 #define V2P(p) ((uint32_t)0x01000000)
 #include "../../src/kernel/fs/vfs.h"
 #include "../../src/kernel/drivers/video/intel2d/driver.c"
 
-void *kmalloc(size_t n) { return malloc(n); }
+void *(kmalloc)(size_t n) { return n<=KHEAP_MAX_REQUEST ? malloc(n) : 0; }
 void kfree(void *p) { free(p); }
+static void *pte_allocation;
+static uint32_t pte_allocation_bytes;
+static bool pte_alloc_fail;
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
+{
+    CHECK(bytes && owner==MM_IO_REQUEST && !pte_allocation);
+    if (pte_alloc_fail) return 0;
+    pte_allocation=malloc(bytes); CHECK(pte_allocation);
+    pte_allocation_bytes=bytes; return pte_allocation;
+}
+void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
+{
+    CHECK(p && p==pte_allocation && bytes==pte_allocation_bytes && owner==MM_IO_REQUEST);
+    free(p); pte_allocation=0; pte_allocation_bytes=0;
+}
 uint32_t pmm_free_count(void) { return 16384; }
 uint32_t pmm_total_usable(void) { return 32768; }
 struct ciuki_boot_info g_boot;
@@ -35,7 +50,7 @@ bool g_cpu_tsc;
 static struct pci_func functions[4];
 static unsigned count;
 static struct fb_device fb;
-static uint8_t pixels[2560];
+static uint8_t pixels[1024*768*4];
 static uint32_t mmio[MMIO_BYTES/4], table[GTT_BYTES/4], flush_page[1024];
 static struct resource resources[8];
 static unsigned claims, releases, allocations, frees, pins, unpins, maps, revokes, owner_pages;
@@ -195,6 +210,8 @@ int vfs_close(struct vfs_table *t, int fd)
 { CHECK(t==&marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
+    CHECK(!pte_allocation && !pte_allocation_bytes && !heap_ptes && !heap_pte_bytes);
+    pte_alloc_fail=false;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true;
     memset(&g_boot,0,sizeof(g_boot));
     g_boot.e820_count=1; g_boot.e820[0]=(struct ciuki_e820){0x100000,0x07f00000,CBI_E820_RAM,0};
@@ -380,6 +397,23 @@ int main(void)
         CHECK(probe_calls==(fault==0 || fault==3 ? 1u : 0u));
         CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
     }
-    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, 3D heap producer/alias/refusal/allocation rollback)\n");
+    for (unsigned mode=0;mode<2;mode++) for (unsigned fault=0;fault<4;fault++) {
+        gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
+        fb.width=mode ? 1024 : 640; fb.height=mode ? 768 : 480;
+        fb.pitch=fb.width*4; fb.size=fb.pitch*fb.height;
+        resources[0].end=fb.phys+fb.size; mmio[0x70188/4]=fb.pitch;
+        for (unsigned i=0;i<(fb.size+4095u)/4096u;i++) table[i]=0x09700001u+i*4096u;
+        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=4096);
+        CHECK((wanted-25)*4u>KHEAP_MAX_REQUEST);
+        CHECK(!attempt_begin(&filesystem));
+        pte_alloc_fail=fault==1; heap_alloc_fail=fault==2; pin_fail=fault==3;
+        CHECK(!start(&fb,&filesystem)); /* preparation only; presenter still refuses */
+        CHECK(!dma_phys && !heap_ptes && !heap_pte_bytes && !owner_pages && !pte_allocation);
+        CHECK(frees==(fault==1 || fault==2 ? 25u : wanted));
+        CHECK(probe_calls==(fault==3 ? 0u : 1u));
+        CHECK(pins==(fault==3 ? 0u : 1u) && unpins==(fault==3 ? 0u : 1u));
+        CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
+    }
+    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, full-mode 3D heap producer/PTE snapshot/alias/refusal/allocation rollback)\n");
     return 0;
 }

@@ -5,6 +5,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/desktop.h>
 #include "intel2d.h"
 #include "intel3d.h"
 
@@ -61,15 +62,38 @@ struct scratch {
     struct intel3d_probe probe;
     struct render3d_resource hw[R3D_REFS],scalar[R3D_REFS];
 };
+/* Probe requests/surfaces exceed the class-heap limit. Match the shared
+ * owner's page-backed allocator and keep the existing total RAM ceiling. */
+static uint32_t probe_resident_bytes;
+static void *probe_alloc(size_t bytes)
+{
+    if (!bytes || bytes>R3D_RAM_LIMIT-8) return 0;
+    uint32_t extent=(uint32_t)bytes+8;
+    uint32_t charge=(extent+PAGE_SIZE-1)&~(PAGE_SIZE-1);
+    uint32_t backend=intel3d_backend()->resident_bytes;
+    if (backend>R3D_RAM_LIMIT-probe_resident_bytes ||
+        charge>R3D_RAM_LIMIT-probe_resident_bytes-backend) return 0;
+    probe_resident_bytes+=charge;
+    uint32_t *p=desktop_buffer_alloc(extent,MM_IO_REQUEST);
+    if (!p) { probe_resident_bytes-=charge; return 0; }
+    p[0]=extent; p[1]=charge; return p+2;
+}
+static void probe_free(void *data)
+{
+    if (!data) return;
+    uint32_t *p=(uint32_t *)data-2,charge=p[1];
+    desktop_buffer_free(p,p[0],MM_IO_REQUEST);
+    probe_resident_bytes-=charge;
+}
 static void scratch_free(struct scratch *s)
 {
     if (!s) return;
-    for (unsigned i=0;i<R3D_REFS;i++) { kfree(s->hw[i].shadow); kfree(s->scalar[i].shadow); }
-    kfree(s);
+    for (unsigned i=0;i<R3D_REFS;i++) { probe_free(s->hw[i].shadow); probe_free(s->scalar[i].shadow); }
+    probe_free(s);
 }
 static struct scratch *scratch_create(enum intel3d_probe_phase phase,struct render3d_request *q)
 {
-    struct scratch *s=kmalloc(sizeof(*s)); if (!s) return 0;
+    struct scratch *s=probe_alloc(sizeof(*s)); if (!s) return 0;
     memset(s,0,sizeof(*s)); s->probe.phase=phase; s->probe.request=q;
     unsigned width=phase==INTEL3D_MINIMUM ? 64 : device.mode_width;
     unsigned height=phase==INTEL3D_MINIMUM ? 64 : device.mode_height;
@@ -93,7 +117,7 @@ static struct scratch *scratch_create(enum intel3d_probe_phase phase,struct rend
         if (at>device.heap.first+device.heap.bytes-device.texture_bytes ||
             tex>device.heap.first+device.heap.bytes) goto failed;
         s->scalar[i]=*r; s->scalar[i].hardware=false;
-        r->shadow=kmalloc(r->bytes); s->scalar[i].shadow=kmalloc(r->bytes);
+        r->shadow=probe_alloc(r->bytes); s->scalar[i].shadow=probe_alloc(r->bytes);
         if (!r->shadow || !s->scalar[i].shadow) goto failed;
         s->probe.hw[i]=r; s->probe.scalar[i]=&s->scalar[i];
     }
@@ -141,7 +165,7 @@ void intel3d_boot_diagnostic(void)
         .shadow_baseline=true,.io={.owns=owns,.enter=enter,.leave=leave,.now=now,.idle=idle,
             .read=read_memory,.write=write_memory,.submit=submit,.quarantine=quarantine,
             .selfcheck2d=selfcheck,.yield=yield_reference}};
-    struct render3d_request *q=kmalloc(sizeof(*q));
+    struct render3d_request *q=probe_alloc(sizeof(*q));
     int e=q ? baseline(q) : -ENOMEM;
     bool previous=false;
     if (!e) {
@@ -164,7 +188,7 @@ void intel3d_boot_diagnostic(void)
          * subset. Texture capabilities stay zero; engine failures quarantine. */
         if (phase==INTEL3D_PRECISION && !device.lost) e=0;
     }
-    kfree(q);
+    probe_free(q);
     if (marker_fresh && !intel2d_3d_live(device.generation,device.heap)) {
         device.lost=true; e=-EIO; /* never clear an attempt after owner loss */
     }

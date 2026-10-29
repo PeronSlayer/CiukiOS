@@ -1,5 +1,9 @@
 #if defined(GL_KERNEL_FAMILY_I810)
 #include "i810_engine.c"
+#elif defined(GL_KERNEL_FAMILY_I830)
+#include "intel_h1.c"
+#elif defined(GL_KERNEL_FAMILY_RAGE128)
+#include "rage128_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MATROX)
 #include "matrox_kernel_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MACH64)

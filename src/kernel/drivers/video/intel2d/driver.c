@@ -6,6 +6,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/desktop.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
@@ -33,6 +34,7 @@ static struct mm_pin dma_pin;
 static uint32_t dma_phys, aperture, stolen_start, stolen_end;
 static unsigned dma_pages=INTEL_DMA_PAGES;
 static uint32_t *heap_ptes;
+static uint32_t heap_pte_bytes;
 static uint32_t original_pgtbl, plane_control, original_bsm, original_ggc, original_msac, original_ifp;
 static uint32_t original_drb, original_tseg;
 static unsigned gtt_bytes;
@@ -206,6 +208,11 @@ static bool release_proof(int h, gen_t generation)
     }
     return false;
 }
+static void release_heap_ptes(void)
+{
+    if (heap_ptes) desktop_buffer_free(heap_ptes,heap_pte_bytes,MM_IO_REQUEST);
+    heap_ptes=0; heap_pte_bytes=0;
+}
 static int release_all(void)
 {
     if (engine.mapped || engine.touched || !engine.cpu_safe) return -EIO;
@@ -222,7 +229,7 @@ static int release_all(void)
     }
     if (dma_phys) for (unsigned i=0;i<dma_pages;i++) mm_free(dma_phys+i*4096u,MM_DMA);
     dma_phys=0; dma_pages=INTEL_DMA_PAGES;
-    kfree(heap_ptes); heap_ptes=0; return 0;
+    release_heap_ptes(); return 0;
 }
 static int runtime_stop(void *ctx)
 {
@@ -363,13 +370,16 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
     if (heap_bytes) {
         klog("[3d] heap required=%u host_free_pages=%u host_reserved_pages=%u",
              heap_bytes,pmm_free_count(),pmm_total_usable()-pmm_free_count());
-        heap_ptes=kmalloc(heap_bytes/1024u);
-        if (!heap_ptes) heap_bytes=0;
+        /* The full-mode PTE snapshot exceeds the small class heap. Its
+         * lifetime still follows the pinned renderer backing and claim. */
+        heap_pte_bytes=heap_bytes/1024u;
+        heap_ptes=desktop_buffer_alloc(heap_pte_bytes,MM_IO_REQUEST);
+        if (!heap_ptes) { heap_bytes=0; heap_pte_bytes=0; }
     }
     dma_pages=INTEL_DMA_PAGES+heap_bytes/4096u;
     dma_phys=pmm_alloc_contig(dma_pages);
     if (!dma_phys && heap_bytes) {
-        kfree(heap_ptes); heap_ptes=0; heap_bytes=0; dma_pages=INTEL_DMA_PAGES;
+        release_heap_ptes(); heap_bytes=0; dma_pages=INTEL_DMA_PAGES;
         dma_phys=pmm_alloc_contig(dma_pages);
     }
     if (!dma_phys) { e=-ENOMEM; goto refused; }

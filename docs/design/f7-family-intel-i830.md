@@ -294,3 +294,51 @@ Read-only ancillary sources (no proprietary text is copied):
 | Resource Kit `wrkc24_3.htm` | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
 | Resource Kit `wrkc26_5.htm` | `4e115ceba3762aeceefe86bd40b6a242f3be0d52e35f11c44020197244f04a64` |
 | Driver-pack `# Description.txt` | `202ab47270dd336b37fe80ffbe38a2471323b90b9e29ffc1591c9abe537c1171` |
+
+## Unified harness integration audit (f7-unify2, round 2)
+
+The auto-merged backend, owner and probe retain their existing gates. The
+integration moves the old standalone H1 build into `KERNEL_FAMILIES['i830']`
+and the `GL_KERNEL_FAMILY_I830` engine/replay branches. Unqualified and synthetic
+precision runs remain distinct. The contract/status map now reflects gen2
+UNQUALIFIED and gen3 NOT_IMPLEMENTED; application texturing remains software.
+No register programming, public header or precision tolerance changes.
+
+Primary bytes rechecked before editing (URLs and decisions in the contract):
+
+| File / range | SHA-256 |
+| --- | --- |
+| Mesa 7.11.2 `i915/i830_vtbl.c:300-327` | `61ea29f81cbb8d58b0b40dbefebd3bae5509c581d16254f44e45417843be43d7` |
+| Linux v6.1 `gt/gen2_engine_cs.c:17-43` | `66b78fe894e6f4d957e197633235fee19df8a1508975cc5a29d7b574832f7241` |
+| X.Org Intel 2.21.15 `src/uxa/i830_render.c:574-585` | `6b2bc2884fd2f439873ae2cf35d491b3714bfffe2ca8c3afb4246f6c14d1eb6b` |
+| Read-only Resource Kit `wrkc24_3.htm:204-212` | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
+
+The invariant-state/flush sources confirm retaining the current baseline and
+publication recipe; Resource Kit fallback is policy context, not gen2 register
+evidence. No private material or upstream C implementation is copied.
+
+The target/owner host checks exposed one additional stale-layout dependency:
+`intel3d_owner.c` allocated its large request and full-mode shadows with the
+class heap. Main's compile-time `KHEAP_MAX_REQUEST` check correctly rejected
+the request. The integration uses the same charged page-backed probe allocation
+recipe as `s3savage/savage3d_owner.c` and `mach64/mach64_3d_owner.c`, including
+allocation prefixes, page rounding, backend residency and `R3D_RAM_LIMIT`.
+Every probe buffer is freed through that allocator on success and failure;
+no heap limit or memory reservation is enlarged. Owner fixtures validate the
+allocation size/owner at free and inject request, scratch and partial-shadow
+allocation failures. The existing precision refusal remains unchanged.
+
+The adapter host fixture also defines the real `(kmalloc)` symbol with a
+parenthesized name, retaining the production size-check macro at callers and
+refusing runtime requests beyond `KHEAP_MAX_REQUEST`. This only adapts the
+old fixture to main's existing heap contract.
+
+The same audit found that the 2D owner's GTT snapshot is larger than the class
+heap at full modes (`intel3d_heap_bytes(width,height)/1024` bytes). Its storage
+now uses `desktop_buffer_alloc/free` charged to MM_IO_REQUEST; the exact byte
+count follows it through safe release, DMA-allocation fallback and pin/claim
+rollback. GPU backing, PTE contents, chipset flushes and unsafe-retention
+rules do not change. Adapter fixtures exercise 640x480 and 1024x768 heap
+preparation, snapshot/DMA allocation refusal and pin failure, and verify
+snapshot bytes/owner and complete release. Their larger synthetic backing
+models these modes; no production RAM, VRAM or heap limit is enlarged.

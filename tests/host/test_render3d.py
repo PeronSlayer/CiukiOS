@@ -245,7 +245,7 @@ class RenderTests(unittest.TestCase):
             'matrox': 'R3D_UNQUALIFIED',
             'i740': 'R3D_NOT_IMPLEMENTED',
             'i810': 'R3D_UNQUALIFIED',
-            'intel2d': 'R3D_NOT_IMPLEMENTED',
+            'intel2d': 'R3D_UNQUALIFIED',
             's3savage': 'R3D_UNQUALIFIED',
             's3virge': 'R3D_NOT_IMPLEMENTED',
             'sis': 'R3D_NOT_IMPLEMENTED',
@@ -262,7 +262,14 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
-            self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
+            if folder=='intel2d':
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')
+                self.assertIn('.render3d=&family,',source)
+                self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
+                self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
+            else:
+                self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
         for folder in ('cirrus','chipshiqv','neomagic','s3trio64'):

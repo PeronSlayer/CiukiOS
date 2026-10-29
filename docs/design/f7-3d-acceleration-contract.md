@@ -131,10 +131,10 @@ blend and alpha test. All unimplemented entries select software. The existing
 | 1 s3savage | Mesa 7.7 / 7.11.2 `savage`; Linux `savage`; final DRI1 release 7.11.2 | Savage4+: 2 units, 2048 textures, D16/D24S8, B/A; earlier Savage: 1 unit | CPU BCI, optional DMA excluded; first backend, boot-probe gated |
 | 2 vmwaresvga | [Gallium svga](https://docs.mesa3d.org/drivers/svga.html), Linux `vmwgfx`; maintained Gallium, no final release | SVGA3D host caps determine units/size/depth/B/A | shared FIFO/fences; not implemented, requires SVGA3D capability |
 | 3 tdfx | Mesa 7.11 `tdfx`, Linux `tdfx`; [Glide3 upstream](https://github.com/sezero/glide) | Banshee 1 / Voodoo3–5 2 units, 256 / VSA-100 2048 textures, D16 (VSA-100 D24S8), B/A | MMIO/FIFO; not implemented |
-| 4 rage128 | Mesa 7.11 `r128`, Linux `r128` | 2 units, 1024 textures, D16/D24, B/A | PIO/CCE DMA ring; not implemented |
+| 4 rage128 | Mesa 7.11 `r128`, Linux `r128` | 2 units, 1024 textures, D16/D24, B/A | Software-only under D-F4; descriptor NOT_IMPLEMENTED, PIO lifecycle unproven; DMA helper host-only ([design](f7-family-ati-rage128.md)) |
 | 5 radeon2d | Mesa classic `radeon`/`r200`, Linux `radeon`; 21.3 mainline then Amber | R100 3 / R200 6 units, 2048 textures, D16/D24S8, B/A | CP command ring; not implemented; R300/R4xx need separate descriptors |
 | 6 matrox | Mesa 7.11 `mga`, Linux `mga` | G200 1 / G400–450 2 units, 2048 textures, D16/D24/D32, B/A | MMIO/DMA; not implemented |
-| 7 intel2d | Mesa classic `i830` (historical), `i915`, Linux `i915`; 21.3 mainline then Amber for classic i915 | i830–855/865 4 units, 2048 textures, D16/D24S8, B/A | batch/ring/GTT; not implemented |
+| 7 intel2d | Mesa classic `i830` (historical), `i915`, Linux `i915`; 21.3 mainline then Amber for classic i915 | i830–855/865 4 units, 2048 textures, D16/D24S8, B/A | Gen2 implemented, UNQUALIFIED ARGB8888/D16 subset; application texturing stays software; 830M/865G publication refused; gen3 NOT_IMPLEMENTED ([design](f7-family-intel-i830.md)) |
 | 8 i810 | Mesa 7.11 `i810`, Linux `i810` | 2 units, 2048 textures, D16, B/A | Implemented, unqualified RGB565/D16 subset; BIOS-backed GTT heap and bounded LP ring; varying sampling remains software ([design](f7-family-intel-i810.md)) |
 | 9 mach64 | Mesa 7.11.2 `mach64`, historical out-of-tree DRM `mach64`, [Utah-GLX](https://utah-glx.sourceforge.net/) | Rage Pro: Mesa exposes 2 stages, 1024 textures, D16, B/A; one uploaded mip level | MMIO/GUI FIFO/DMA; not implemented; chips without triangle setup stay software |
 | 10 unichrome | Mesa 7.11.2 `unichrome`, Linux `via` | 2 units, default 512 textures (1024 with excess_mipmap), D16/D24S8/D32, B/A | MMIO/AGP command regulator; not implemented |
@@ -1030,7 +1030,65 @@ oracles for unqualified ARGB8888 and qualified RGB565. A positive RGB565
 scene separately exercises two GPU triangles and lossless textured REPLACE.
 These host results establish model behavior, never silicon qualification.
 
-## 11. ATI Radeon R100/R200 family (f7-24)
+## 11. Intel 830–865 family integration (f7-22, f7-unify2)
+
+The [gen2 family design](f7-family-intel-i830.md) remains authoritative for
+source hashes, reservations, boot phases and numerical refusals. The gen2
+family is `R3D_UNQUALIFIED`; gen3 remains `R3D_NOT_IMPLEMENTED`. Ordinary boot
+reserves no 3D heap. Explicit probing uses the shared 2D owner, source-backed
+GTT publication, shadow-baseline restoration and a real 2D self-check.
+830M/865G chipset-publication refusals remain. No production precision token
+is issued: all application texturing stays software, with constant per-triangle
+depth and alpha restrictions in the admitted untextured subset.
+
+The unified GL table selects `GL_KERNEL_FAMILY_I830`, the independent gen2
+packet interpreter and only its backend/probe units. Its unqualified H1 run
+checks whole-context software rendering. Its separate **synthetic** owner run
+exercises textured packets and fog migration; those fixture flags do not
+qualify a device or publish production capabilities. Both use the same H1
+stream, GL/GDI provider and copied-wire service as the other table families.
+Savage/T23 lease and scanout assertions remain confined to their own family.
+The family host suite now delegates its H1 build to this same table.
+
+Integration source recheck: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2)
+`i915/i830_vtbl.c:300-327` emits the invariant state;
+[Linux v6.1 gen2_engine_cs.c](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/i915/gt/gen2_engine_cs.c):17-43
+retains twelve store/flush operations, and
+[X.Org Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2)
+`src/uxa/i830_render.c:574-585` re-emits invariant state before rendering.
+Integration changes no register programming, ABI or admission tolerance.
+Exact file hashes are in the family design's integration audit.
+
+## 12. ATI Rage 128 family integration (f7-23, f7-unify2)
+
+The [Rage 128 family design](f7-family-ati-rage128.md), including Review round 1,
+keeps D-F4's software-only fallback: the descriptor is `R3D_NOT_IMPLEMENTED`,
+and even a fabricated `R3D_UNQUALIFIED` nomination produces zero hardware
+capabilities. No boot probe, MMIO write, VRAM claim or firmware upload runs.
+The compiler is linked in production; its bus-master ring research helper
+stays exclusively in host tests. Firmware and notices remain image payloads,
+without implying device upload or transport qualification.
+
+The unified table selects `GL_KERNEL_FAMILY_RAGE128` and a separate copied-wire
+fixture. Complete and multipass H1 frames at 640x480 and 1024x768 run for both
+nomination statuses, checking stable software checksums and zero GPU work.
+No Savage packet engine, T23 lease or positive Rage 128 raster claim is linked
+into that fixture. Compiler, host-only ring differential/fuzz and firmware
+payload checks remain separate evidence.
+
+The integration rechecked [Linux v2.6.12 r128_cce.c](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/r128_cce.c):386-419:
+the initializer rejects non-bus-master modes before its FIFO-size switch.
+[X.Org r128 6.12.1](https://www.x.org/releases/individual/driver/xf86-video-r128-6.12.1.tar.xz)
+`src/r128_driver.c:1271-1277` selects a mode named PIO, but
+`src/r128_dri.h:44` still enables vertex/indirect bus mastering. Those sources
+do not close the pure-PIO lifecycle gate. A verified primary PIO source and
+another implementation directive are required before changing that status.
+The Resource Kit `wrkc12_1.htm:15-23` distinguishes 2D and 3D acceleration;
+`wrkc24_3.htm:204-212` supports incremental acceleration with DIB fallback.
+Neither supplies a hardware programming recipe. Source hashes remain in the
+family design's integration audit.
+
+## 13. ATI Radeon R100/R200 family (f7-24)
 
 The `radeon2d` descriptor nominates the R100/R200 backend as
 `R3D_UNQUALIFIED`: hardware admission requires the boot minimum, full-size and
@@ -1046,7 +1104,7 @@ Savage format/scanout qualification for this family. Integration 8's Savage
 implementation, precision checkpoints, RGB565/D24 tests and T23 lease fixture
 remain authoritative and unchanged in the default host build.
 
-## 12. Matrox G family integration (f7-25, integration 8)
+## 14. Matrox G family integration (f7-25, integration 8)
 
 The Matrox descriptor is `R3D_UNQUALIFIED` until its per-boot qualification
 succeeds. The family implementation and its independent MMIO model are
@@ -1083,7 +1141,7 @@ were also checked online. No register sequence, precision envelope or
 qualification predicate changes. Matrox format diagnostics use their own
 family name; T23 scanout and lease-flow assertions compile only for Savage.
 
-## 13. ATI Mach64 family integration (f7-27, integration 8)
+## 15. ATI Mach64 family integration (f7-27, integration 8)
 
 The [Mach64 family design](f7-family-ati-mach64.md) records the existing
 Rage Pro/Mobility backend, register sources, Q1–Q4 probes and containment
@@ -1122,7 +1180,7 @@ chapter 30 `wrkc30_3.htm:426–436`, distinguishes local VRAM from AGP/GART
 heaps; this integration keeps the family's local-only allocation policy.
 No register programming or public ABI changes are introduced by the harness.
 
-## 14. VMware SVGA3D family integration (f7-31, integration 8)
+## 16. VMware SVGA3D family integration (f7-31, integration 8)
 
 Research and repository comparison: 2026-10-28 (`date` checked). The
 [f7-31 family design](f7-family-vmware-svga3d.md) records the pinned protocol,

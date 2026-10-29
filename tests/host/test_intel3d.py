@@ -49,50 +49,26 @@ class Intel3DTests(unittest.TestCase):
                         '-Wno-unused-function', '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host'), '-I', str(OUT),
                         *[str(ROOT / n) for n in sources], '-lm', '-o', str(binary)], check=True)
-        for variant in range(9):
+        for variant in range(11):
             subprocess.run([str(binary), str(variant)], check=True)
         names = [line.split()[-1] for line in subprocess.check_output(
             ['nm', '--defined-only', '--extern-only', str(binary)], text=True).splitlines()]
         self.assertEqual(len(names), len(set(names)))
 
     def test_h1_replay(self):
-        # Reuse the exact existing H1 stream and production GL/GDI provider;
-        # replace only its engine/owner seam. No Savage engine is linked.
         import sys
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
-        from scripts.win32 import gdi32
-        spec = importlib.util.spec_from_file_location('intel_h1_gl', ROOT / 'sdk/libgl/build.py')
-        gl = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gl)
-        library = gl.host(sanitize=bool(os.environ.get('CIUKI_DISPLAY_ASAN')))
-        fixture = (ROOT / 'tests/host/intel3d_test.c').read_text()
-        (OUT / 'intel3d_fixture.inc').write_text(fixture.replace(
-            'int main(int argc,char **argv)', 'int intel3d_fixture_main(int argc,char **argv)'))
-        here = ROOT / 'tests/host/win32/gl'
-        units = [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
-        units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c']
-        units += [here / n for n in ('intel_h1.c', 'quake3.c', 'hardware.c', 'transport.c', 'census.c')]
-        units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
-        units += [ROOT / 'sdk/libgl/software/renderer.c']
-        units += [ROOT / 'src/kernel/drivers/video' / n for n in
-                  ('render3d.c', 'render3d_scalar.c', 'render3d_transport.c', 'intel2d/intel3d.c', 'intel2d/intel3d_probe.c')]
-        sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
-        binary = OUT / 'h1'
-        flags = ['-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-DSW_PROFILE', '-O2', '-g',
-                 '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                 '-fno-vectorize', '-fno-slp-vectorize', '-ffunction-sections', '-fdata-sections',
-                 '-Wl,--gc-sections', '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all']
-        for folder in (ROOT / 'sdk/win32/include', ROOT / 'sdk/libgl/vendor/include',
-                       ROOT / 'src/kernel/include', ROOT / 'tests/host', OUT):
-            flags += ['-I', str(folder)]
-        subprocess.run(['clang', *flags, *map(str, units), str(library), '-lm', '-pthread', '-o', str(binary)], check=True)
-        symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(binary)], text=True)
-        names = [line.split()[-1] for line in symbols.splitlines()]
-        self.assertEqual(len(names), len(set(names)))
-        self.assertFalse(any(name.startswith('savage3d_') for name in names))
-        for mode in ('unqualified', 'synthetic'):
-            subprocess.run([str(binary), mode], check=True, timeout=600)
+        from tests.host.win32.gl.test_gl import I830GLTests, check_i830_h1
+        I830GLTests.build(sanitize=bool(os.environ.get('CIUKI_DISPLAY_ASAN')),
+                         kernel_family='i830', ubsan=True)
+        for synthetic in (False, True):
+            result = subprocess.run([str(I830GLTests.binary),
+                                     '--i830-synthetic' if synthetic else '--i830-unqualified'],
+                                    capture_output=True, text=True, timeout=600)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            check_i830_h1(result.stdout, synthetic)
 
     def test_target(self):
         spec = importlib.util.spec_from_file_location('intel3d_flags', ROOT / 'scripts/build_kernel.py')

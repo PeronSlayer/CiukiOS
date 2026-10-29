@@ -2,16 +2,33 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "intel3d_fixture.inc"
 #include "../../src/kernel/drivers/video/intel2d/intel2d.h"
+#include <ciuki/desktop.h>
 static struct intel_engine shared;
 static const struct intel_chip shared_chip={0x3582,0x3580,true,0x01ffffc0u,0};
 static unsigned variant,begin_calls,clear_calls,prepared,blocks;
 static uint64_t max_blocks;
-void *kmalloc(size_t n)
+static unsigned allocation_calls;
+static void *allocated[16];
+static uint32_t allocated_bytes[16];
+void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner)
 {
-    if (variant==8 && !blocks) return 0;
-    void *p=malloc(n); if (p) { blocks++; if (blocks>max_blocks) max_blocks=blocks; } return p;
+    assert(n && owner==MM_IO_REQUEST && !model.lock);
+    unsigned call=allocation_calls++;
+    if ((variant==8 && call==0) || (variant==9 && call==1) || (variant==10 && call==6)) return 0;
+    void *p=malloc(n);
+    if (p) {
+        unsigned i=0; while (i<16 && allocated[i]) i++; assert(i<16);
+        allocated[i]=p; allocated_bytes[i]=n;
+        blocks++; if (blocks>max_blocks) max_blocks=blocks;
+    }
+    return p;
 }
-void kfree(void *p) { if (p) { assert(blocks); blocks--; free(p); } }
+void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)
+{
+    assert(p && blocks && owner==MM_IO_REQUEST && !model.lock);
+    unsigned i=0; while (i<16 && allocated[i]!=p) i++; assert(i<16 && allocated_bytes[i]==n);
+    allocated[i]=0; blocks--; free(p);
+}
 void kpreempt_point(void) { assert(!model.lock); }
 void klog(const char *fmt,...) { (void)fmt; }
 int fbdev_render3d_prepare(uint32_t generation)
@@ -76,7 +93,8 @@ int main(int argc,char **argv)
         assert(e==-ENODEV);
         if (variant==1 || variant==2 || variant==8) assert(!model.submits && !model.writes && !model.enters);
         if (variant>=4 && variant<=7) assert(shared.quarantined);
-        if (variant==1 || variant==2 || variant>=4) assert(!clear_calls);
+        if (variant==1 || variant==2 || (variant>=4 && variant<=8)) assert(!clear_calls);
+        if (variant==9 || variant==10) assert(begin_calls==1 && clear_calls==1 && !shared.quarantined);
         if (variant==3) assert(begin_calls==1 && clear_calls==1 && !shared.quarantined);
     }
     unsigned writes=model.writes,submits=model.submits;
