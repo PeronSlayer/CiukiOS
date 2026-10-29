@@ -3395,6 +3395,7 @@ void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *
 }
 void desk_preferences_changed(struct desktop *d)
 {
+    d->text_dead=0;
     d->shell_caret_hidden=0;d->shell_caret_next=0;
     d->cursor_dirty=1;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);

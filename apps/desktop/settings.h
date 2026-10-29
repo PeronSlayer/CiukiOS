@@ -12,6 +12,7 @@
 #include "access.h"
 #include "appearance.h"
 #include "sounds.h"
+#include "layout_catalog.h"
 #define CFG_DIR "/system/settings"
 #define CFG_FILE "/system/settings/desktop.cfg"
 #define CFG_WALLPAPER_DIR "/system/wallpapers"
@@ -28,7 +29,10 @@ enum { CFG_BAR_BOTTOM, CFG_BAR_TOP, CFG_BAR_LEFT, CFG_BAR_RIGHT };
  * Fill: uniform scale that covers the area, centred crop of the overflow. */
 enum { CFG_WALL_CENTER, CFG_WALL_STRETCH, CFG_WALL_TILE, CFG_WALL_FIT, CFG_WALL_FILL, CFG_WALL_MODES };
 /* Keyboard layouts (keyboard). */
-enum { CFG_KEYS_US, CFG_KEYS_IT, CFG_KEYS_COUNT };
+#define CFG_KEY_ENUM(id, code, name, language, klid, hkl) CFG_KEYS_##id,
+enum { CIUKI_LAYOUTS(CFG_KEY_ENUM) CFG_KEYS_COUNT };
+#undef CFG_KEY_ENUM
+enum { CFG_SWITCH_NONE, CFG_SWITCH_ALT_SHIFT, CFG_SWITCH_CTRL_SHIFT };
 #define CFG_THEMES 2
 #define CFG_ICON_SPACING_MIN 60
 #define CFG_ICON_SPACING_MAX 256
@@ -77,7 +81,8 @@ struct ciuki_settings {
     int mouse_swap, mouse_trails;   /* boolean, 0/1 (off) or 2..7 */
     int wheel_lines;                /* 0..100, 101 = one page */
     int pointer_scheme;             /* 0 Ciuki, 1 large, 2 inverted */
-    int layout_switch;              /* Left Alt+Shift and tray indicator */
+    int layout_switch;              /* CFG_SWITCH_* */
+    int keyboard_mask, keyboard_default, language_indicator;
     struct access_settings access;  /* G25: access_* keys (access.h) */
     char recent[CFG_RECENT_MAX][CFG_PATH_MAX];
     unsigned recent_count;          /* newest first */
@@ -85,10 +90,15 @@ struct ciuki_settings {
 };
 extern const char *const cfg_theme_names[CFG_THEMES];
 extern const char *const cfg_mode_names[CFG_WALL_MODES];
-extern const char *const cfg_keyboard_names[CFG_KEYS_COUNT];     /* "us", "it" */
-extern const char *const cfg_keyboard_labels[CFG_KEYS_COUNT];    /* "English (US)", "Italian" */
+extern const char *const cfg_keyboard_names[CFG_KEYS_COUNT];     /* Catalog codes. */
+extern const char *const cfg_keyboard_labels[CFG_KEYS_COUNT];    /* English display names. */
 int *cfg_input_field(struct ciuki_settings *, unsigned key);
 int cfg_input_set(struct ciuki_settings *, unsigned key, unsigned value);
+int cfg_keyboard_next(const struct ciuki_settings *, int direction);
+int cfg_keyboard_add(struct ciuki_settings *, int layout);
+int cfg_keyboard_remove(struct ciuki_settings *, int layout);
+int cfg_keyboard_replace(struct ciuki_settings *, int old_layout, int layout);
+void cfg_keyboard_sanitize(struct ciuki_settings *);
 void cfg_defaults(struct ciuki_settings *);
 /* Parses text over the defaults already in *s; returns the number of lines
  * that were rejected (bad value or overlong); those keep their defaults. */

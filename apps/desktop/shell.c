@@ -2203,7 +2203,7 @@ static int language_bold(const char *code)
 { return bold_width(code) <= SH_TRAY_ICON_SIZE - 2; }
 const char *desk_shell_language_label(const struct desktop *d, int *x, int *y)
 {
-    const char *code = d->sh.cfg.keyboard==CFG_KEYS_IT ? "It" : "En";
+    const char *code = ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->language;
     struct desk_box b = desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE);
     *x = b.x + (b.w - (language_bold(code) ? bold_width(code) : du_text_width(code))) / 2;
     *y = b.y + (b.h - text_h()) / 2;
@@ -2212,7 +2212,7 @@ const char *desk_shell_language_label(const struct desktop *d, int *x, int *y)
 static void draw_tray(struct desktop *d, struct du_canvas *canvas)
 {
     struct du_canvas c = *canvas;
-    if(d->sh.cfg.layout_switch) {
+    if(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) {
         struct desk_box li=desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE);
         int lx,ly; const char *code=desk_shell_language_label(d,&lx,&ly);
         du_fill(&c,R(li),SH_LANG_BOX);
@@ -5007,8 +5007,8 @@ int desk_shell_button(struct desktop *d, int button, int down)
         }
         desk_menu_close(d);
     }
-    if(button==CIUKI_BUTTON_LEFT && d->sh.cfg.layout_switch && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) {
-        d->sh.cfg.keyboard^=1;d->text_dead=0;desk_preferences_changed(d);return 1;
+    if(button==CIUKI_BUTTON_LEFT && d->sh.cfg.language_indicator && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) {
+        d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;desk_preferences_changed(d);return 1;
     }
     /* G22: handle the second click before the popup's outside-click path. */
     if (button==CIUKI_BUTTON_LEFT && desk_contains(volume_icon_box(d),x,y)) {
@@ -5529,7 +5529,7 @@ static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
 {
     unsigned mods=keymap_mods(d)|(d->text_caps ? CIUKI_KEYMAP_CAPS : 0), chars[2];
     unsigned ch=ciuki_input_char(d->sh.cfg.keyboard,code,mods),n=0;
-    unsigned count=ciuki_input_compose(&d->text_dead,ch,d->sh.cfg.keyboard==CFG_KEYS_IT && code==0x0d && (mods&CIUKI_KEYMAP_SHIFT),chars);
+    unsigned count=ciuki_input_compose_layout(d->sh.cfg.keyboard,&d->text_dead,ch,ciuki_input_dead(d->sh.cfg.keyboard,code,mods),chars);
     for(unsigned k=0;k<count;k++)if(chars[k]>=32)n+=ciuki_input_utf8(chars[k],text+n);
     text[n]=0;return n;
 }

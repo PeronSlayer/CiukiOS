@@ -3,6 +3,7 @@
 #ifndef CIUKI_INPUT_VK_H
 #define CIUKI_INPUT_VK_H
 #include <stdint.h>
+#include "input_text.h"
 static const uint8_t scan_vk[0x59] = {
     [1] = 27,    [2] = '1',   [3] = '2',   [4] = '3',   [5] = '4',
     [6] = '5',   [7] = '6',   [8] = '7',   [9] = '8',   [10] = '9',
@@ -71,7 +72,33 @@ static inline unsigned ciuki_input_vk(unsigned layout, unsigned code) {
       return 0;
     }
   }
-  if (layout) {
+  /* Numeric AZERTY scan/VK facts: Wine winex11.drv/keyboard.c,
+   * main_key_vkey_azerty, LGPL-2.1-or-later. */
+  if (layout==CIUKI_LAYOUT_FR || layout==CIUKI_LAYOUT_BE) {
+    switch (code) {
+    case 0x0c:return 0xdb;
+    case 0x0d:return 0xbb;
+    case 0x1a:return 0xdd;
+    case 0x1b:return 0xba;
+    case 0x27:return 'M';
+    case 0x28:return 0xc0;
+    case 0x29:return 0xde;
+    case 0x2b:return 0xdc;
+    case 0x32:return 0xbc;
+    case 0x33:return 0xbe;
+    case 0x34:return 0xbf;
+    case 0x35:return 0xdf;
+    default:break;
+    }
+  }
+  if (layout>=2 && layout<CIUKI_LAYOUT_COUNT && code<0x74) {
+    unsigned ch=ciuki_input_char((int)layout,code,0);
+    if (ch>='a' && ch<='z') return ch-32;
+    ch=ciuki_input_char((int)layout,code,CIUKI_KEYMAP_SHIFT);
+    if (ch>='0' && ch<='9') return ch;
+    if (code==0x73 && layout==CIUKI_LAYOUT_BR) return 0xc1; /* VK_ABNT_C1 */
+  }
+  if (layout==1) {
     switch (code) {
     case 0x0c:
       return 0xdb;

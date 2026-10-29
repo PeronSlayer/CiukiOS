@@ -1817,6 +1817,25 @@ static void row_input_preferences(unsigned m)
     key(0x138,1);tap(0x2a);key(0x138,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("AltGr does not switch layout");
     key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)layout);key(0x38,0);key(0x2a,0);
     assert(!d.sh.levels);step("Shift then Left Alt switches without opening a menu");
+    assert(!cfg_keyboard_add(&d.sh.cfg,CFG_KEYS_DE));d.sh.cfg.keyboard=CFG_KEYS_IT;
+    d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;
+    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);key(0x36,0);key(0x1d,0);
+    step("Ctrl+Shift selects the next installed layout once");
+    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x11d,0);key(0x2a,0);step("Shift then right Ctrl switches");
+    d.sh.cfg.layout_switch=CFG_SWITCH_NONE;
+    key(0x1d,1);tap(0x2a);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x38,1);tap(0x2a);key(0x38,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    assert(desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);step("None retains the independently selected indicator");
+    d.sh.cfg.language_indicator=0;desk_preferences_changed(&d);assert(!desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);
+    step("indicator hidden independently of switch choice");
+    d.sh.cfg.language_indicator=1;d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;desk_preferences_changed(&d);
+    key(0x138,1);key(0x1d,1);tap(0x2a);key(0x1d,0);key(0x138,0);
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("AltGr with Ctrl and Shift never switches");
+    d.sh.cfg.keyboard=CFG_KEYS_DE;desk_preferences_changed(&d);
+    int label_x,label_y;assert(!strcmp(desk_shell_language_label(&d,&label_x,&label_y),"DE"));
+    step("additional layout language indicator");
     d.sh.cfg.mouse_swap=1;desk_preferences_changed(&d);
     pointer_to(300,360);press(CIUKI_BUTTON_RIGHT,1);assert(d.buttons&1);press(CIUKI_BUTTON_RIGHT,0);step("left handed button release");
     desk_put32(setting.data+4,DESK_INPUT_DELAY);desk_put32(setting.data+8,3);desk_put32(setting.data+12,0);
@@ -1832,6 +1851,24 @@ static void row_input_preferences(unsigned m)
     request.sender_pid=d.clients[peer].pid;desk_put32(request.data+16,DESK_INPUT_WHEEL);desk_put32(request.data+20,7);desk_put32(request.data+24,3);
     assert(!desk_v3_receive(&d,peer,&request) && d.sh.cfg.wheel_lines==7);step("Win32 global session setter");
     desk_put32(request.data+20,102);assert(desk_v3_receive(&d,peer,&request)==-EINVAL && d.sh.cfg.wheel_lines==7);step("Win32 invalid value refused");
+    d.sh.cfg.keyboard=CFG_KEYS_US;desk_preferences_changed(&d);desk_focus(&d,v);
+    key(0x138,1);key(0x12,1);assert(d.text_routed);
+    desk_flush(&d,peer);unsigned sent=fake_sent;
+    struct ciuki_input_event text_event={.type=CIUKI_INPUT_TEXT,.code='e',.source=3,.monotonic_ns=d.now_ns};
+    desk_input(&d,&text_event);desk_flush(&d,peer);
+    int translated=0;
+    for(unsigned n=sent;n<fake_sent && n<2048;n++)
+        if(fake_messages[n].data[0]==DESK_V3_VERSION && fake_messages[n].data[1]==DESK_KEY &&
+           desk_get32(fake_messages[n].data+28)==CIUKI_INPUT_TEXT) {
+            assert(desk_get32(fake_messages[n].data+40)==0);translated++;
+        }
+    assert(translated==1);key(0x12,0);key(0x138,0);
+    step("Win32 receives a translation trigger for its thread-local HKL");
+    desk_focus(&d,a->slot);key(0x138,1);key(0x12,1);
+    desk_flush(&d,a->slot);sent=fake_sent;
+    desk_input(&d,&text_event);desk_flush(&d,a->slot);
+    assert(fake_sent==sent);key(0x12,0);key(0x138,0);
+    step("native input suppresses an unmapped AltGr key");
     wm_end();
 }
 static void dos_controls_frame(struct fake_app *a,struct dosbox_window *w,const uint32_t *guest,const char *what)

@@ -581,7 +581,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* Window size hint for graphical clients; the protocol has no query. */
     snprintf(job->display,sizeof(job->display),"CIUKI_DISPLAY=%ux%u",(unsigned)d->width,(unsigned)d->height);
     /* The Control Panel's keyboard layout, for libdeskui programs. */
-    snprintf(job->keymap,sizeof(job->keymap),"CIUKI_KEYMAP=%s",cfg_keyboard_names[d->sh.cfg.keyboard==CFG_KEYS_IT ? CFG_KEYS_IT : CFG_KEYS_US]);
+    snprintf(job->keymap,sizeof(job->keymap),"CIUKI_KEYMAP=%s",cfg_keyboard_names[(unsigned)d->sh.cfg.keyboard<CFG_KEYS_COUNT ? d->sh.cfg.keyboard : CFG_KEYS_US]);
     snprintf(job->tz,sizeof(job->tz),"%s",d->tz_env[0] ? d->tz_env : "TZ=UTC0");
     snprintf(job->language,sizeof(job->language),"LANG=%s",reg_locale(&d->sh.cfg.regional));
     char home[160], user[64], settings[160], profile[160];
@@ -2352,6 +2352,8 @@ static void user_service(struct desktop *d)
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
+    s->cfg.keyboard=s->cfg.keyboard_default;
+    d->text_dead=d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=0;
     settings_snapshot_loaded=1; settings_snapshot_error=0;
     d->pictures_exists=!!s->profile.root[0] || d->pictures_exists;
     s->icon_count=0; desk_shell_apply(d);
@@ -3203,7 +3205,7 @@ static void shell_setup(struct desktop *d, int gate)
     else users_profile(&d->sh.profile,"",0,0);
     if (!gate) session_folders(&d->sh.profile);   /* sec-user-05: XP per-user and common shell folders */
     d->logoff=user_logoff;
-    if (!gate) settings_load(d);
+    if (!gate) {settings_load(d);d->sh.cfg.keyboard=d->sh.cfg.keyboard_default;}
     if (!gate) startup_stage("settings_read");
     struct stat pictures;
     d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);

@@ -317,7 +317,7 @@ void u32_event(const struct desk_packet *p) {
     if(changed && (p->flags&2)) {
       static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,actions[p->index],0);
+        SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
     return;
   }

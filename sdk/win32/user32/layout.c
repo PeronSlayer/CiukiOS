@@ -2,7 +2,9 @@
 #include "../../../apps/desktop/input_text.h"
 #include "internal.h"
 #include "../../../apps/desktop/input_vk.h"
-UINT u32_scan_vk(UINT layout,UINT code){return ciuki_input_vk(layout,code);}
+UINT u32_scan_vk(UINT layout, UINT code) {
+  return ciuki_input_vk(layout, code);
+}
 
 UINT u32_dik(UINT code) {
   if (code == 0x200)
@@ -33,54 +35,78 @@ static UINT scan_code(UINT code) {
   return (code & 0xff00) == 0xe000 ? 0x100 | (code & 255) : code;
 }
 static int layout_id(uintptr_t h) {
-  return h == 0x04100410 ? 1 : h == 0x04090409 ? 0 : -1;
+  if (!h) return (int)u32_thread_layout(u32_thread());
+  return h<=0xffffffffu ? ciuki_keymap_hkl((unsigned)h) : -1;
+}
+static UINT installed_layouts(void) {
+  UINT mask=u32_input_value(DESK_INPUT_INSTALLED)&CIUKI_LAYOUT_ALL;
+  return mask ? mask : 3;
 }
 uintptr_t W32API GetKeyboardLayout(DWORD tid) {
   U32_GUARD;
   u32_settings();
-  (void)tid;
-  return u32_layout ? 0x04100410 : 0x04090409;
+  struct u32_thread *t=tid ? u32_existing_thread(tid) : u32_thread();
+  if (!t) return 0;
+  const struct ciuki_layout_info *info=ciuki_keymap_info(u32_thread_layout(t));
+  return info ? info->hkl : 0;
 }
 int W32API GetKeyboardLayoutList(int count, uintptr_t *list) {
   U32_GUARD;
-  if (count < 0)
-    return u32_fail(87), 0;
-  if (!count)
-    return 2;
-  if (!list)
-    return u32_fail(87), 0;
-  list[0] = GetKeyboardLayout(0);
-  if (count > 1)
-    list[1] = list[0] == 0x04090409 ? 0x04100410 : 0x04090409;
-  return count > 1 ? 2 : 1;
+  if (count<0 || (count && !list)) return u32_fail(87),0;
+  u32_settings();
+  UINT mask=installed_layouts(), total=0, active=u32_thread_layout(u32_thread());
+  for (UINT k=0;k<CIUKI_LAYOUT_COUNT;k++) {
+    UINT id=(active+k)%CIUKI_LAYOUT_COUNT;
+    if (!(mask&(1u<<id))) continue;
+    if (list && total<(UINT)count) list[total]=ciuki_keymap_info(id)->hkl;
+    total++;
+  }
+  return count && total>(UINT)count ? count : (int)total;
 }
 BOOL W32API GetKeyboardLayoutNameA(char *out) {
   U32_GUARD;
-  if (!out)
-    return u32_fail(87);
-  w32_copy(out, GetKeyboardLayout(0) == 0x04100410 ? "00000410" : "00000409",
-           9);
-  return 1;
+  if (!out) return u32_fail(87);
+  uintptr_t active=GetKeyboardLayout(0);
+  const struct ciuki_layout_info *info=ciuki_keymap_info((unsigned)layout_id(active));
+  if (!info) return 0;
+  static const char hex[]="0123456789ABCDEF";
+  for (UINT k=0;k<8;k++) out[k]=hex[(info->klid>>((7-k)*4))&15];
+  out[8]=0;return 1;
 }
 BOOL W32API GetKeyboardLayoutNameW(WCHAR *out) {
   char name[9];
-  if (!out || !GetKeyboardLayoutNameA(name))
-    return 0;
-  for (UINT i = 0; i < 9; i++)
-    out[i] = (uint8_t)name[i];
+  if (!out || !GetKeyboardLayoutNameA(name)) return 0;
+  for (UINT i=0;i<9;i++) out[i]=(uint8_t)name[i];
   return 1;
 }
 uintptr_t W32API ActivateKeyboardLayout(uintptr_t h, UINT flags) {
   U32_GUARD;
-  (void)flags;
-  uintptr_t old = GetKeyboardLayout(0);
-  if (h == 0 || h == 1)
-    h = old == 0x04090409 ? 0x04100410 : 0x04090409;
-  int id = layout_id(h);
-  if (id < 0)
-    return u32_fail(87), 0;
-  u32_layout =
-      id; /* Recorded until a subsequent desktop configuration refresh. */
+  uintptr_t old=GetKeyboardLayout(0);
+  UINT mask=installed_layouts();
+  int id;
+  if (h==0 || h==1) {
+    id=layout_id(old);
+    for (UINT k=0;k<CIUKI_LAYOUT_COUNT;k++) {
+      id=(id+CIUKI_LAYOUT_COUNT+(h==0 ? -1 : 1))%CIUKI_LAYOUT_COUNT;
+      if (mask&(1u<<id)) break;
+    }
+  } else {
+    id=layout_id(h);
+    if (h<=0xffffu) for (UINT k=0;k<CIUKI_LAYOUT_COUNT;k++)
+      if ((mask&(1u<<k)) && (ciuki_keymap_info(k)->hkl&65535)==h) {id=(int)k;break;}
+  }
+  if (id<0 || !(mask&(1u<<id))) return u32_fail(87),0;
+  struct u32_thread *t=u32_thread();
+  if (!t) return 0;
+  BOOL changed=u32_thread_layout(t)!=(UINT)id;
+  if (flags&0x100) {u32_keyboard_reset();u32_layout=(UINT)id;}
+  else t->keyboard_layout=(UINT)id+1;
+  if (changed || (flags&0x100)) {
+    t->dead_accent=0;t->dead_layout=0;
+    for (UINT i=0;i<U32_WINDOWS;i++) if (u32_windows[i].handle && !u32_windows[i].parent &&
+        ((flags&0x100) || GetWindowThreadProcessId(u32_windows[i].handle,0)==t->id))
+      SendNotifyMessageA(u32_windows[i].handle,0x51,0,ciuki_keymap_info((unsigned)id)->hkl);
+  }
   return old;
 }
 int W32API GetKeyboardType(int type) {
@@ -121,7 +147,8 @@ UINT W32API MapVirtualKeyExA(UINT code, UINT type, uintptr_t h) {
       return code;
     UINT scan = MapVirtualKeyExA(code, 0, h);
     unsigned c = ciuki_keymap_char(layout, scan, 0);
-    return c >= 'a' && c <= 'z' ? c - 32 : c;
+    return (c >= 'a' && c <= 'z' ? c-32 : c) |
+        (ciuki_input_dead(layout,scan,0) ? 0x80000000u : 0);
   }
   return 0;
 }
@@ -158,64 +185,68 @@ int16_t W32API VkKeyScanExA(char c, uintptr_t h) {
 int16_t W32API VkKeyScanA(char c) {
   return VkKeyScanExA(c, GetKeyboardLayout(0));
 }
-int W32API ToAsciiEx(UINT v, UINT scan, const uint8_t *keys, uint16_t *out,
-                     UINT flags, uintptr_t h) {
-  U32_GUARD;
+static int translate_key(UINT v, UINT scan, const uint8_t *keys,
+                         unsigned out[2], UINT flags, uintptr_t h) {
   (void)flags;
-  int layout = layout_id(h);
-  if (!keys || !out || layout < 0 || scan & 0x8000)
-    return 0;
-  unsigned c = 0;
-  if (v >= 0x60 && v <= 0x69)
-    c = '0' + v - 0x60;
-  else if (v == 0x6a)
-    c = '*';
-  else if (v == 0x6b)
-    c = '+';
-  else if (v == 0x6d)
-    c = '-';
-  else if (v == 0x6e)
-    c = '.';
-  else if (v == 0x6f)
-    c = '/';
-  else if (v == 8 || v == 9 || v == 13 || v == 27)
-    c = v;
+  int layout=layout_id(h);
+  if (!keys || layout<0 || (scan&0x8000)) return 0;
+  unsigned c=0, mods=(keys[16]&128 ? CIUKI_KEYMAP_SHIFT : 0) |
+      (keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0) |
+      ((keys[165]&128) || ((keys[17]&128) && (keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0);
+  if (v>=0x60 && v<=0x69) c='0'+v-0x60;
+  else if (v==0x6a) c='*';
+  else if (v==0x6b) c='+';
+  else if (v==0x6d) c='-';
+  else if (v==0x6e) c='.';
+  else if (v==0x6f) c='/';
+  else if (v==8 || v==9 || v==13 || v==27) c=v;
   else {
-    if (v >= 0x21 && v <= 0x2e)
-      return 0;
-    if (!scan)
-      scan = MapVirtualKeyExA(v, 0, h);
-    unsigned mods = (keys[16] & 128 ? CIUKI_KEYMAP_SHIFT : 0) |
-                    (keys[20] & 1 ? CIUKI_KEYMAP_CAPS : 0) |
-                    ((keys[165] & 128) || ((keys[17] & 128) && (keys[18] & 128))
-                         ? CIUKI_KEYMAP_ALTGR
-                         : 0);
-    c = ciuki_keymap_char(layout, scan & 255, mods);
-    if ((keys[17] & 128) && !(mods & CIUKI_KEYMAP_ALTGR)) {
-      if (c >= 'a' && c <= 'z')
-        c -= 32;
-      if (c >= '@' && c <= '_')
-        c &= 31;
-      else
-        return 0;
-      *out = (uint16_t)c;
-      return 1;
+    if (v>=0x21 && v<=0x2e) return 0;
+    if (!scan) scan=MapVirtualKeyExA(v,0,h);
+    c=ciuki_keymap_char(layout,scan&255,mods);
+    if ((keys[17]&128) && !(mods&CIUKI_KEYMAP_ALTGR)) {
+      if (c>='a' && c<='z') c-=32;
+      if (c>='@' && c<='_') c&=31; else return 0;
+      out[0]=c;return 1;
     }
   }
-  if (!c)
-    return 0;
+  if (!c) return 0;
   struct u32_thread *thread=u32_thread();
-  unsigned chars[2], pending=thread ? thread->dead_accent : 0;
-  unsigned count=ciuki_input_compose(&pending,c,layout==1 && (scan&255)==0x0d && (keys[16]&128),chars);
+  if (thread && thread->dead_layout!=(UINT)layout+1) {
+    thread->dead_accent=0;thread->dead_layout=(UINT)layout+1;
+  }
+  unsigned pending=thread ? thread->dead_accent : 0;
+  unsigned count=ciuki_input_compose_layout(layout,&pending,c,ciuki_input_dead(layout,scan&255,mods),out);
   if(thread)thread->dead_accent=pending;
-  if(!count) {*out=(uint16_t)u32_ansi(c);return -1;}
-  *out=(uint16_t)u32_ansi(chars[0]);
-  if(count==2)*out|=(uint16_t)((uint8_t)u32_ansi(chars[1]))<<8;
+  if(!count) {out[0]=c;return -1;}
   return (int)count;
 }
-int W32API ToAscii(UINT v, UINT scan, const uint8_t *keys, uint16_t *out,
-                   UINT flags) {
-  return ToAsciiEx(v, scan, keys, out, flags, GetKeyboardLayout(0));
+int W32API ToUnicodeEx(UINT v, UINT scan, const uint8_t *keys, WCHAR *out,
+                      int capacity, UINT flags, uintptr_t h) {
+  U32_GUARD;
+  if(!out || capacity<=0) return 0;
+  unsigned chars[2];int count=translate_key(v,scan,keys,chars,flags,h);
+  int written=count<0 ? 1 : count;
+  if(written>capacity)written=capacity;
+  for(int k=0;k<written;k++)out[k]=(WCHAR)chars[k];
+  return count<0 ? -1 : written;
+}
+int W32API ToUnicode(UINT v, UINT scan, const uint8_t *keys, WCHAR *out,
+                    int capacity, UINT flags) {
+  return ToUnicodeEx(v,scan,keys,out,capacity,flags,GetKeyboardLayout(0));
+}
+int W32API ToAsciiEx(UINT v, UINT scan, const uint8_t *keys, uint16_t *out,
+                    UINT flags, uintptr_t h) {
+  U32_GUARD;
+  if(!out)return 0;
+  unsigned chars[2];int count=translate_key(v,scan,keys,chars,flags,h);
+  if(!count)return 0;
+  *out=(uint16_t)u32_ansi(chars[0]);
+  if(count==2)*out|=(uint16_t)(uint8_t)u32_ansi(chars[1])<<8;
+  return count;
+}
+int W32API ToAscii(UINT v, UINT scan, const uint8_t *keys, uint16_t *out, UINT flags) {
+  return ToAsciiEx(v,scan,keys,out,flags,GetKeyboardLayout(0));
 }
 DWORD W32API OemKeyScan(uint16_t ch) {
   if (ch > 255)
@@ -240,7 +271,7 @@ int W32API GetKeyNameTextA(LONG lp, char *out, int count) {
   const char *name = 0;
   char tmp[16] = {0};
   UINT key = scan == 0x45 ? (ext ? 144 : 19)
-                          : u32_scan_vk(u32_layout, scan | (ext ? 0x100 : 0));
+                          : u32_scan_vk(u32_thread_layout(u32_thread()), scan | (ext ? 0x100 : 0));
   if ((DWORD)lp & (1u << 25)) {
     if (key == 16)
       name = "Shift";
@@ -337,7 +368,7 @@ int W32API GetKeyNameTextA(LONG lp, char *out, int count) {
       w32_copy(tmp, "Num ", 4);
       tmp[4] = '0' + key - 0x60;
     } else {
-      unsigned c = ciuki_keymap_char(u32_layout, scan, 0);
+      unsigned c = ciuki_keymap_char((int)u32_thread_layout(u32_thread()), scan, 0);
       if (c >= 'a' && c <= 'z')
         c -= 32;
       tmp[0] = (char)u32_ansi(c);
