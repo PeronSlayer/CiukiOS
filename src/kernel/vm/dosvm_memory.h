@@ -71,6 +71,10 @@ struct vm_ems_handle {
 struct vm_ems_call { struct vm_map restore[4]; uint16_t ss, sp; };
 struct vm_memory {
     uint32_t quota, used_pages, ems_bytes, serial;
+    /* fx-pif CREATE limits as given (KB; 0 Auto, a zeroed VM has no caps;
+     * CIUKI_DOSVM_LIMIT_NONE) and the XMS and DPMI bytes held; EMS bytes
+     * are ems_bytes. The pool stays shared. */
+    uint32_t ems_kb, xms_kb, dpmi_kb, xms_bytes, dpmi_bytes;
     uint8_t occupied[VM_POOL_PAGES];
     struct vm_pool pool;
     struct vm_block xms[VM_MEM_HANDLES];
@@ -117,6 +121,10 @@ void dosvm_pool_free(struct dosvm *, struct vm_block *);
 void dosvm_pool_query(struct dosvm *, uint32_t *, uint32_t *);
 int dosvm_copy_region(struct dosvm *, uint32_t, uint32_t, uint32_t, bool);
 int dosvm_xms(struct dosvm *, struct v86_frame *);
+/* fx-pif: bytes a kind may still take under its KB limit (UINT32_MAX:
+ * Auto, no cap of its own) and the limit in bytes (UINT32_MAX: Auto). */
+uint32_t dosvm_limit_room(uint32_t limit_kb, uint32_t used);
+uint32_t dosvm_limit_bytes(uint32_t limit_kb);
 int dosvm_xms_multiplex(struct dosvm *, struct v86_frame *); /* 2Fh/4300h, 4310h; else -ENOSYS */
 uint8_t dosvm_umb(struct dosvm *, struct v86_frame *, unsigned);
 void dosvm_umb_range(struct dosvm *, uint32_t *first, uint32_t *end);

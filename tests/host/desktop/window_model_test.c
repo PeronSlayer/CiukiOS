@@ -1817,6 +1817,25 @@ static void row_input_preferences(unsigned m)
     key(0x138,1);tap(0x2a);key(0x138,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("AltGr does not switch layout");
     key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)layout);key(0x38,0);key(0x2a,0);
     assert(!d.sh.levels);step("Shift then Left Alt switches without opening a menu");
+    assert(!cfg_keyboard_add(&d.sh.cfg,CFG_KEYS_DE));d.sh.cfg.keyboard=CFG_KEYS_IT;
+    d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;
+    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);key(0x36,0);key(0x1d,0);
+    step("Ctrl+Shift selects the next installed layout once");
+    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x11d,0);key(0x2a,0);step("Shift then right Ctrl switches");
+    d.sh.cfg.layout_switch=CFG_SWITCH_NONE;
+    key(0x1d,1);tap(0x2a);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x38,1);tap(0x2a);key(0x38,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    assert(desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);step("None retains the independently selected indicator");
+    d.sh.cfg.language_indicator=0;desk_preferences_changed(&d);assert(!desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);
+    step("indicator hidden independently of switch choice");
+    d.sh.cfg.language_indicator=1;d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;desk_preferences_changed(&d);
+    key(0x138,1);key(0x1d,1);tap(0x2a);key(0x1d,0);key(0x138,0);
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("AltGr with Ctrl and Shift never switches");
+    d.sh.cfg.keyboard=CFG_KEYS_DE;desk_preferences_changed(&d);
+    int label_x,label_y;assert(!strcmp(desk_shell_language_label(&d,&label_x,&label_y),"DE"));
+    step("additional layout language indicator");
     d.sh.cfg.mouse_swap=1;desk_preferences_changed(&d);
     pointer_to(300,360);press(CIUKI_BUTTON_RIGHT,1);assert(d.buttons&1);press(CIUKI_BUTTON_RIGHT,0);step("left handed button release");
     desk_put32(setting.data+4,DESK_INPUT_DELAY);desk_put32(setting.data+8,3);desk_put32(setting.data+12,0);
@@ -1832,6 +1851,24 @@ static void row_input_preferences(unsigned m)
     request.sender_pid=d.clients[peer].pid;desk_put32(request.data+16,DESK_INPUT_WHEEL);desk_put32(request.data+20,7);desk_put32(request.data+24,3);
     assert(!desk_v3_receive(&d,peer,&request) && d.sh.cfg.wheel_lines==7);step("Win32 global session setter");
     desk_put32(request.data+20,102);assert(desk_v3_receive(&d,peer,&request)==-EINVAL && d.sh.cfg.wheel_lines==7);step("Win32 invalid value refused");
+    d.sh.cfg.keyboard=CFG_KEYS_US;desk_preferences_changed(&d);desk_focus(&d,v);
+    key(0x138,1);key(0x12,1);assert(d.text_routed);
+    desk_flush(&d,peer);unsigned sent=fake_sent;
+    struct ciuki_input_event text_event={.type=CIUKI_INPUT_TEXT,.code='e',.source=3,.monotonic_ns=d.now_ns};
+    desk_input(&d,&text_event);desk_flush(&d,peer);
+    int translated=0;
+    for(unsigned n=sent;n<fake_sent && n<2048;n++)
+        if(fake_messages[n].data[0]==DESK_V3_VERSION && fake_messages[n].data[1]==DESK_KEY &&
+           desk_get32(fake_messages[n].data+28)==CIUKI_INPUT_TEXT) {
+            assert(desk_get32(fake_messages[n].data+40)==0);translated++;
+        }
+    assert(translated==1);key(0x12,0);key(0x138,0);
+    step("Win32 receives a translation trigger for its thread-local HKL");
+    desk_focus(&d,a->slot);key(0x138,1);key(0x12,1);
+    desk_flush(&d,a->slot);sent=fake_sent;
+    desk_input(&d,&text_event);desk_flush(&d,a->slot);
+    assert(fake_sent==sent);key(0x12,0);key(0x138,0);
+    step("native input suppresses an unmapped AltGr key");
     wm_end();
 }
 static void dos_controls_frame(struct fake_app *a,struct dosbox_window *w,const uint32_t *guest,const char *what)
@@ -2443,6 +2480,19 @@ static void row_g26b_network_ui(unsigned mode)
 static unsigned access_tones[ACC_TONES];
 static void access_tone_seen(struct desktop *dd, unsigned tone) { (void)dd; assert(tone<ACC_TONES); access_tones[tone]++; }
 static void access_settings(void) { desk_access_settings_changed(&d); }
+static void high_contrast_notice(int peer,int on)
+{
+    struct desk_client *c=&d.clients[peer]; unsigned count=0;
+    for(unsigned k=0;k<c->tx_count;k++) {
+        struct desk_packet state;
+        assert(desk_parse(&c->tx[(c->tx_head+k)%DESK_TX_MAX],0,NULL,&state));
+        if(state.opcode==DESK_V3_CONTRAST) {
+            assert(!!(state.flags&ACC_ON)==on && state.flags==d.sh.cfg.access.contrast);
+            count++;
+        }
+    }
+    assert(count==1 && d.sh.want_save);
+}
 static void row_access(unsigned m)
 {
     /* G25: the screen-changing events of the accessibility features: the tray status indicator (StickyKeys latch and
@@ -2523,11 +2573,16 @@ static void row_access(unsigned m)
     desk_focus(&d,source);
     d.sh.cfg.access.sentry&=~ACC_ON; d.sh.cfg.access.show_sounds=0; access_settings();
     /* High contrast by its hot key, and back. */
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast hot key");
-    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named("High Contrast Black"));
+    int fd=127; while(fd>=0 && !fake_fd_free(fd)) fd--; assert(fd>=0);
+    fake_channel(fd); int observer=desk_add_client(&d,fd); assert(observer>=0);
+    struct ciuki_message hello; desk_v3_message(&hello,DESK_HELLO,0,0,0,0); hello.sender_pid=4242;
+    assert(!desk_v3_receive(&d,observer,&hello));
+    d.clients[observer].tx_head=d.clients[observer].tx_count=0;
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,1); step("High Contrast hot key");
+    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && !strcmp(desk_theme->name,"High Contrast Black"));
     tap(DU_KEY_ENTER); step("High Contrast kept");
     d.sh.cfg.access.contrast|=ACC_ON; strcpy(d.sh.cfg.access.scheme,"High Contrast White"); access_settings(); step("another scheme");
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast off");
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,0); desk_drop_client(&d,observer); step("High Contrast off");
     assert(!access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named(d.sh.cfg.theme));
     /* Pointer schemes. */
     for (unsigned scheme=1;scheme<ACC_POINTERS;scheme++) { d.sh.cfg.access.pointer=scheme; access_settings(); pointer_to(300,200+(int)scheme*20); step("pointer scheme"); }

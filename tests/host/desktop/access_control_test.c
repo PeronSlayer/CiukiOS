@@ -145,8 +145,14 @@ int main(int argc, char **argv)
     click(HC_ON); assert(file().access.contrast & ACC_ON);
     { char name[32]; assert(!desk_settings_theme(saved, saved_n, name, sizeof(name)) && !strcmp(name, "High Contrast Black")); }
     click(HC_SET);
-    assert(widget(SCHEMES)->count == 4 && widget(HOTKEY)->value);
+    assert(widget(SCHEMES)->count == HC_COUNT && widget(HOTKEY)->value);
     render("access-contrast");
+    for(unsigned k=0;k<HC_COUNT;k++) {
+        du_post(&ui,DU_EV_SELECT,SCHEMES,(int)k);
+        char name[ACC_SCHEME_MAX];
+        assert(!strcmp(file().access.scheme,acc_high_contrast_names[k]));
+        assert(!desk_settings_theme(saved,saved_n,name,sizeof(name)) && !strcmp(name,acc_high_contrast_names[k]));
+    }
     du_post(&ui, DU_EV_SELECT, SCHEMES, 1);
     { char name[32]; assert(!strcmp(file().access.scheme, "High Contrast White") && !desk_settings_theme(saved, saved_n, name, sizeof(name)) && !strcmp(name, "High Contrast White")); }
     click(OK);

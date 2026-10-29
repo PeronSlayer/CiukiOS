@@ -30,7 +30,10 @@ static BOOL bar_visible(struct u32_window *w, int bar) {
   return bar == SB_CTL ||
          (w->style & (bar == SB_VERT ? WS_VSCROLL : WS_HSCROLL));
 }
-/* Showing or hiding a window bar changes the client area. */
+/* Showing or hiding a window bar changes the client area: a frame change
+ * (fx-winpos: SetWindowPos with SWP_FRAMECHANGED as ShowScrollBar does on
+ * Windows, so WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and DefWindowProc's
+ * WM_SIZE). */
 static void bar_style(struct u32_window *w, DWORD mask, BOOL show) {
   DWORD style = show ? w->style | mask : w->style & ~mask;
   if (style == w->style)
@@ -39,9 +42,8 @@ static void bar_style(struct u32_window *w, DWORD mask, BOOL show) {
   w->style = style;
   if (!(style & WS_CHILD))
     u32_resize(w);
-  RECT r;
-  GetClientRect(h, &r);
-  SendMessageA(h, WM_SIZE, 0, (LPARAM)((r.right & 0xffff) | (r.bottom << 16)));
+  SetWindowPos(h, 0, 0, 0, 0, 0,
+               SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   if (IsWindow(h)) {
     InvalidateRect(h, 0, 1);
     struct u32_window *parent = u32_window(GetParent(h));

@@ -493,6 +493,7 @@ int du_ta_key(struct du_textarea *ta, unsigned code, unsigned modifiers)
     if (modifiers & DU_ALT) return 0;
     ta->selection.ns = 0;
     if (ctrl) {
+        if (code == 0x2c) return du_ta_undo(ta)==0;
         if (code == 0x1e) { du_ta_select_all(ta); return 1; }
         if (code == 0x2e || code == 0x2d) {
             size_t a, b; du_ta_selection(ta, &a, &b);

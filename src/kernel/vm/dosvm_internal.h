@@ -221,6 +221,11 @@ struct dosvm {
     bool fullscreen_suspended;
     bool window_marking;
     uint8_t window_idle; /* zero: default; otherwise sensitivity + 1 */
+    /* fx-pif: POLICY guest_keys (CIUKI_DOSVM_KEY_*), the Windows shortcut keys
+     * this program receives; and the CREATE conventional total in KB (640
+     * unless limited), reported by INT 12h and 0040:0013. */
+    uint16_t guest_keys;
+    uint16_t conventional_kb;
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;

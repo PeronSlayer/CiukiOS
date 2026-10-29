@@ -15,7 +15,7 @@ static void test_dos_properties(void)
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.idle_sensitivity=101;
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
-    c=command_for(w.id,w.generation); c.policy.reserved[7]=1;
+    c=command_for(w.id,w.generation); c.policy.reserved[6]=1;   /* fx-pif: guest_keys took reserved[0] */
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); fake_current=&fake_proc[1];
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-ESRCH);

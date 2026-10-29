@@ -31,12 +31,16 @@
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/framebuffer.h"
+#include "framebuffer/schedule.h"
 #include "apps/libdeskui/deskui.h"
 #include "apps/libdeskui/internal.h"
 #include "apps/libdeskui/keymap.h"
 #include "apps/libprint/dialog.h"
 #include "printing.h"
 #include "apps/desktop/browser_launch.h"
+#include "apps/desktop/profile.h"
+#include "apps/desktop/wallpaper.h"
+#include "apps/desktop/settings.h"
 #include "surface.h"
 void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "profile.h"
@@ -45,8 +49,9 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "budget.h"
 #include "logline.h"
 #include "pointer.h"
+#include "navigation.h"
 
-enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD };
+enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD,PICTURE_WALLPAPER };
 static const int buttons[]={BACK,FORWARD,RELOAD,STOP,HOME,BOOKMARK,NEW_WINDOW,WALLPAPER};
 static struct du_ui ui;
 static struct cp_ui printing;
@@ -59,14 +64,68 @@ static char saved_download[128];
 static uint32_t launch_request;
 static unsigned input_records;
 static unsigned bookmarks;
+static struct ciuki_navigation blocked_window;
+static bool user_activation,proxy_prompt_pending;
+static char window_token[32],proxy_user[96];
+static unsigned proxy_prompt;
+#ifdef CIUKI_HOST
+static const char *print_sink;
+#endif
+static const char *profile_path="/Documents/NetSurf";
+enum { POPUP_ALLOW=40,PROXY_USER,PROXY_PASSWORD };
 struct gui_download_window { struct download_context *context; struct ciuki_download_store store; bool failed;uint64_t total; };
 static struct gui_download_window *downloads[4], *saving_download,*progress_download;
 static void downloads_poll(void);
 static void downloads_finish(void);
 static void download_release(struct gui_download_window *);
+static void layout(void);
+static nsurl *shown_url;
+void ciuki_chrome_proxy_prompt(const char *host,unsigned port)
+{
+    if(!proxy_prompt && !strcmp(host,browser_internet.proxy) && port==browser_internet.port)proxy_prompt_pending=true;
+}
+static void proxy_dialog(void)
+{
+    if(!active || ui.dialog.kind || !proxy_prompt_pending)return;
+    proxy_prompt_pending=false;
+    du_input_box(&ui,PROXY_USER,"Proxy authentication","Proxy user name:",browser_internet.proxy_user);
+    proxy_prompt=PROXY_USER;
+}
+static void chrome_ui_render(void)
+{
+    /* Password presentation stays private to this dialog; the toolkit still
+     * edits the actual bytes. ASCII credentials have equal-length masks. */
+    char secret[DU_TEXT_MAX];struct du_widget *edit=NULL;
+    if(ui.dialog.kind==DU_DLG_INPUT && ui.dialog.id==PROXY_PASSWORD && ui.dialog.count>2) {
+        edit=&ui.dialog.items[2];strcpy(secret,edit->text);memset(edit->text,'*',strlen(secret));
+    }
+    du_render(&ui);
+    if(edit) { strcpy(edit->text,secret);memset(secret,0,sizeof(secret)); }
+}
 static unsigned content_cursor=DESK_CURSOR_ARROW;
 static struct form_control *file_gadget;
 static struct gui_window *file_window;
+static struct hlcache_handle *wallpaper_picture;
+static uint32_t *wallpaper_underlay;
+static struct du_rect wallpaper_box;
+static void wallpaper_restore(void)
+{
+    if(!wallpaper_underlay)return;
+    for(int y=0;y<wallpaper_box.h;y++)
+        memcpy(ui.canvas.pixels+(wallpaper_box.y+y)*ui.canvas.width+wallpaper_box.x,
+            wallpaper_underlay+y*wallpaper_box.w,(size_t)wallpaper_box.w*4);
+    ciuki_browser_damage(surface,(nsfb_bbox_t){wallpaper_box.x,wallpaper_box.y,
+        wallpaper_box.x+wallpaper_box.w,wallpaper_box.y+wallpaper_box.h});
+}
+static void wallpaper_menu_end(void)
+{
+    wallpaper_restore();free(wallpaper_underlay);wallpaper_underlay=NULL;
+}
+static void wallpaper_release(void)
+{
+    if(wallpaper_picture)hlcache_handle_release(wallpaper_picture);
+    wallpaper_picture=NULL;
+}
 const char *ciuki_resource_path="/system/netsurf";
 const char *ciuki_capture_path;
 /* f6-22: NETSURF.LOG keeps one line per browser exit. Host runs write it only
@@ -82,7 +141,6 @@ const char *ciuki_netsurf_log_path="/system/logs/NETSURF.LOG";
 static bool netsurf_log_named;
 #endif
 #define CIUKI_NETSURF_LOG_MAX (64u*1024u)
-static const char *profile_path="/Documents/NetSurf";
 #ifndef CIUKI_HOST
 /* sec-user-05 (user-security-contract.md 8.2, A1-10): in a profile session
  * the browser's choices, bookmarks and history live in the user's
@@ -159,6 +217,7 @@ static int save_choices(const char *path,void *unused)
 bool ciuki_chrome_new_window(struct nsurl *url)
 {
     if(!active || !url)return false;
+    if(launch_request) { ciuki_chrome_status("A new window is still opening. Try again.");return false; }
     const char *address=nsurl_access(url);size_t n=strlen(address);
     if(n>DESK_ARG_MAX) { ciuki_chrome_status("The address is too long for a new window.");return false; }
     uint8_t payload[4+DESK_ARG_MAX];desk_put32(payload,(uint32_t)n);memcpy(payload+4,address,n);
@@ -168,11 +227,59 @@ bool ciuki_chrome_new_window(struct nsurl *url)
     }
     ciuki_chrome_status("Opening a new browser window...");return true;
 }
+void ciuki_chrome_activation(bool active_click) { user_activation=active_click; }
+static bool launch_navigation(struct ciuki_navigation *n)
+{
+    /* Only one outstanding launch owns the cleanup token. Backpressure is
+     * explicit; never overwrite a pending request or replay a submitted form. */
+    if(launch_request) { ciuki_chrome_status("A new window is still opening. Try again.");return false; }
+    if(ciuki_navigation_write(profile_path,n,window_token)) {
+        ciuki_chrome_status("Unable to prepare the new window.");return false;
+    }
+    char address[64];snprintf(address,sizeof(address),"about:ciuki-window/%s",window_token);
+    nsurl *handoff=NULL;
+    bool ok=nsurl_create(address,&handoff)==NSERROR_OK && ciuki_chrome_new_window(handoff);
+    if(handoff)nsurl_unref(handoff);
+    if(!ok) { ciuki_navigation_remove(profile_path,window_token);window_token[0]=0; }
+    return ok;
+}
+bool ciuki_chrome_target(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi)
+{
+    struct ciuki_navigation n;
+    if(!ciuki_navigation_copy(&n,url,ref,post,multi))return false;
+    if(!user_activation) {
+        ciuki_navigation_free(&blocked_window);blocked_window=n;
+        if(active) { du_get(&ui,POPUP_ALLOW)->hidden=0;layout();ui.dirty=1; }
+        ciuki_chrome_status("Pop-up blocked. Choose Allow pop-up to open it.");return true;
+    }
+    bool ok=launch_navigation(&n);ciuki_navigation_free(&n);return ok;
+}
+bool ciuki_chrome_script_open(struct nsurl *base,const char *relative)
+{
+    nsurl *url=NULL;
+    if(nsurl_join(base,relative && *relative?relative:"about:blank",&url)!=NSERROR_OK)return false;
+    bool ok=ciuki_chrome_target(url,base,NULL,NULL);nsurl_unref(url);return ok;
+}
+int ciuki_chrome_handoff(struct browser_window *bw,struct nsurl *url)
+{
+    const char *address=nsurl_access(url),*prefix="about:ciuki-window/";
+    if(strncmp(address,prefix,strlen(prefix)))return -1;
+    struct ciuki_navigation n;
+    if(ciuki_navigation_read(profile_path,address+strlen(prefix),&n))return NSERROR_BAD_PARAMETER;
+    /* A record cannot redirect into another handoff and consume unrelated data. */
+    nserror result=strncmp(nsurl_access(n.url),prefix,strlen(prefix))?
+        browser_window_navigate(bw,n.url,n.referrer,BW_NAVIGATE_HISTORY,n.post,n.multipart,NULL):NSERROR_BAD_PARAMETER;
+    ciuki_navigation_free(&n);return result;
+}
 void ciuki_chrome_launch_result(const struct desk_packet *p)
 {
     if(p->request==launch_request && (p->index==DESK_LAUNCH || p->index==DESK_V3_LAUNCH)) {
         launch_request=0;
-        if(p->result)ciuki_chrome_status("The desktop could not open the requested window.");
+        if(p->result) {
+            if(window_token[0])ciuki_navigation_remove(profile_path,window_token);
+            ciuki_chrome_status("The desktop could not open the requested window.");
+        }
+        window_token[0]=0;
     }
 }
 static bool open_download(int with)
@@ -186,10 +293,105 @@ static bool open_download(int with)
     launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
     ciuki_chrome_status(launch_request?"Opening the saved file in Files...":"Unable to request Files.");return launch_request!=0;
 }
+/* Snapshot loaded picture bytes, never refetch a remote URL. Two slots per
+ * format avoid overwriting the active file and bound retained browser images.
+ * The existing Control Panel command owns settings persistence and reload. */
+static bool wallpaper_publish(struct hlcache_handle *picture)
+{
+    size_t length=0;
+    if(!profile_ready || !picture || content_get_type(picture)!=CONTENT_IMAGE ||
+       content_get_status(picture)!=CONTENT_STATUS_DONE) {
+        ciuki_chrome_status("Choose a fully loaded BMP, PNG, JPEG or GIF picture.");return false;
+    }
+    const uint8_t *bytes=content_get_source_data(picture,&length);
+    const char *ext=NULL;
+    if(bytes && length>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8))ext="png";
+    else if(bytes && length>=3 && bytes[0]==255 && bytes[1]==216 && bytes[2]==255)ext="jpg";
+    else if(bytes && length>=6 && (!memcmp(bytes,"GIF87a",6) || !memcmp(bytes,"GIF89a",6)))ext="gif";
+    else if(bytes && length>=2 && bytes[0]=='B' && bytes[1]=='M')ext="bmp";
+    if(!ext || length>DESK_IMAGE_FILE_MAX) {
+        ciuki_chrome_status("This picture cannot be used as wallpaper (format or size).");return false;
+    }
+    struct internet_profile_lock lock;
+    if(internet_profile_lock(profile_path,&lock)) {
+        ciuki_chrome_status("The picture folder is busy. Try again.");return false;
+    }
+    char path[CFG_PATH_MAX],temp[CFG_PATH_MAX+8],arg[DESK_ARG_MAX+1];
+    bool success=false;int slot=0;
+    int n=snprintf(path,sizeof(path),"%s/Wallpaper-0.%s",profile_path,ext);
+    if(n<0 || (size_t)n>=sizeof(path))goto done;
+    FILE *cfg=fopen(profile_settings(),"rb");
+    if(cfg) {
+        char line[CFG_PATH_MAX+16];
+        while(fgets(line,sizeof(line),cfg)) {
+            line[strcspn(line,"\r\n")]=0;
+            if(!strncmp(line,"wallpaper=",10) && !strcmp(line+10,path))slot=1;
+        }
+        int bad=ferror(cfg);if(fclose(cfg))bad=1;if(bad)goto done;
+    } else if(errno!=ENOENT)goto done;
+    snprintf(path,sizeof(path),"%s/Wallpaper-%d.%s",profile_path,slot,ext);
+    n=snprintf(arg,sizeof(arg),"--set-wallpaper=%s",path);
+    /* v3 launch has two lengths and the seven-byte program name. */
+    if(n<0 || (size_t)n>=sizeof(arg))goto done;
+    snprintf(temp,sizeof(temp),"%s.tmp",path);
+    FILE *f=fopen(temp,"wb");if(!f)goto done;
+    int failed=fwrite(bytes,1,length,f)!=length;
+    if(fflush(f))failed=1;
+    if(!failed && fsync(fileno(f)))failed=1;
+    if(fclose(f))failed=1;
+    if(!failed && rename(temp,path))failed=1;
+    if(failed) { unlink(temp);goto done; }
+    uint8_t payload[240];
+    desk_put32(payload,7);memcpy(payload+4,"control",7);
+    desk_put32(payload+11,(unsigned)n);memcpy(payload+15,arg,(unsigned)n);
+    launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,
+        surface->generation,payload,15+(unsigned)n,-1);
+    success=launch_request!=0;
+done:
+    internet_profile_unlock(&lock);
+    ciuki_chrome_status(success ? "Wallpaper sent to Display Properties." : "The wallpaper could not be saved or sent.");
+    return success;
+}
+/* Called by the framebuffer click handler with scrolled coordinates. The
+ * core applies zoom and resolves frames and embedded image objects. Retain
+ * the object while the menu is open, even if the page navigates meanwhile. */
+bool ciuki_chrome_context(struct gui_window *window,int x,int y)
+{
+    struct browser_window_features features;
+    if(!active || !window || browser_window_get_features(window->bw,x,y,&features)!=NSERROR_OK)return false;
+    struct hlcache_handle *picture=features.object ? features.object : features.main;
+    if(!picture || content_get_type(picture)!=CONTENT_IMAGE)return false;
+    wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();
+    if(hlcache_handle_clone(picture,&wallpaper_picture)!=NSERROR_OK)return false;
+    static const struct du_menu_item menu[]={ {"Set as &Wallpaper",PICTURE_WALLPAPER,0,0,0} };
+    du_popup(&ui,menu,1,ui.mouse_x,ui.mouse_y,-1);
+    ui.menu_opened=0; /* browser chrome has no toolkit animation timer */
+    struct du_rect box=du_menu_box(&ui,menu,1,ui.mouse_x,ui.mouse_y);
+    box.x-=3;box.y-=2;box.w+=8;box.h+=8;
+    wallpaper_box=du_intersection(box,(struct du_rect){0,0,ui.canvas.width,ui.canvas.height});
+    if(wallpaper_box.w<=0 || wallpaper_box.h<=0 ||
+       !(wallpaper_underlay=malloc((size_t)wallpaper_box.w*wallpaper_box.h*4))) {
+        du_menu_close(&ui);wallpaper_release();return false;
+    }
+    for(int row=0;row<wallpaper_box.h;row++)
+        memcpy(wallpaper_underlay+row*wallpaper_box.w,
+            ui.canvas.pixels+(wallpaper_box.y+row)*ui.canvas.width+wallpaper_box.x,(size_t)wallpaper_box.w*4);
+    fbtk_request_redraw(fbtk);return true;
+}
+static void wallpaper_activate(void)
+{
+    wallpaper_publish(wallpaper_picture);wallpaper_release();
+}
 static void action(int id)
 {
     struct browser_window *bw=browser();if(!bw)return;
     switch(id) {
+    case POPUP_ALLOW:
+        if(!blocked_window.url || launch_navigation(&blocked_window)) {
+            ciuki_navigation_free(&blocked_window);
+            du_get(&ui,POPUP_ALLOW)->hidden=1;layout();ui.dirty=1;
+        }
+        break;
     case BACK: if(browser_window_back_available(bw))browser_window_history_back(bw,false);break;
     case FORWARD:if(browser_window_forward_available(bw))browser_window_history_forward(bw,false);break;
     case RELOAD:ciuki_chrome_reload();break;
@@ -210,37 +412,11 @@ static void action(int id)
         }
         if(!error)error=ciuki_profile_replace("Bookmarks.html",save_hotlist,NULL);
         internet_profile_unlock(&lock);
-        ciuki_chrome_status(error?"Unable to save bookmarks; the previous file was kept.":"Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History.");
+        ciuki_chrome_status(error?"Unable to finish saving bookmarks. Reload before retrying.":"Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History.");
         break;
-    case WALLPAPER: {
-        nsurl *current=browser_window_access_url(bw);
-        const char *url=current?nsurl_access(current):NULL;
-        if(!url || strncmp(url,"file:///",8)) { ciuki_chrome_status("Open a local PNG, JPEG or BMP image first.");break; }
-        char path[512];size_t at=0;
-        for(const char *p=url+7;*p && *p!='?' && *p!='#';p++) {
-            unsigned ch=(unsigned char)*p;
-            if(ch=='%') {
-                int hi=p[1]>='0'&&p[1]<='9'?p[1]-'0':p[1]>='a'&&p[1]<='f'?p[1]-'a'+10:p[1]>='A'&&p[1]<='F'?p[1]-'A'+10:-1;
-                int lo=p[2]>='0'&&p[2]<='9'?p[2]-'0':p[2]>='a'&&p[2]<='f'?p[2]-'a'+10:p[2]>='A'&&p[2]<='F'?p[2]-'A'+10:-1;
-                if(hi<0||lo<0){ciuki_chrome_status("The local image path is invalid.");return;}ch=(unsigned)(hi*16+lo);p+=2;
-            }
-            if(ch<32||ch==127||at+1>=sizeof(path)){ciuki_chrome_status("The local image path is too long or invalid.");return;}
-            path[at++]=(char)ch;
-        }
-        path[at]=0;const char *dot=strrchr(path,'.');
-        if(!dot || (strcasecmp(dot,".png")&&strcasecmp(dot,".jpg")&&strcasecmp(dot,".jpeg")&&strcasecmp(dot,".bmp"))) {
-            ciuki_chrome_status("The current local page is not a supported wallpaper image.");break;
-        }
-        char arg[160];int n=snprintf(arg,sizeof(arg),"--set-wallpaper=%s",path);
-        if(n<=0||(size_t)n>=sizeof(arg)){ciuki_chrome_status("The wallpaper path is too long.");break;}
-        unsigned name_n=7,arg_n=(unsigned)n;uint8_t payload[240];
-        desk_put32(payload,name_n);memcpy(payload+4,"control",name_n);
-        desk_put32(payload+4+name_n,arg_n);memcpy(payload+8+name_n,arg,arg_n);
-        ciuki_chrome_status(du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,
-            surface->generation,payload,8+name_n+arg_n,-1) ?
-            "Control Panel opened to apply this image." : "The wallpaper request could not be sent.");
+    case WALLPAPER:
+        wallpaper_publish(browser_window_get_content(bw));
         break;
-    }
     }
     }
 }
@@ -250,7 +426,32 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
     if(cp_ui_event(&printing,u,e)) { fbtk_request_redraw(fbtk);return; }
     if(e->type==DU_EV_ACTIVATE || e->type==DU_EV_COMMIT) {
         if(e->id==URL) { u->focus=-1;toolbar_keys=false;navigate(du_get(u,URL)->text); }
+        else if(e->id==PICTURE_WALLPAPER)wallpaper_activate();
         else action(e->id);
+    } else if(e->type==DU_EV_DIALOG && (e->id==PROXY_USER || e->id==PROXY_PASSWORD)) {
+        char value[96];size_t length=strlen(u->dialog.text);
+        bool accepted=e->index==0 && length<sizeof(value);
+        if(accepted)memcpy(value,u->dialog.text,length+1);else value[0]=0;
+        memset(u->dialog.text,0,sizeof(u->dialog.text));
+        if(u->dialog.count>2)memset(u->dialog.items[2].text,0,sizeof(u->dialog.items[2].text));
+        du_dialog_close(u);
+        if(accepted && e->id==PROXY_USER && value[0]) {
+            strcpy(proxy_user,value);proxy_prompt=PROXY_PASSWORD;
+            du_input_box(u,PROXY_PASSWORD,"Proxy authentication","Proxy password:","");
+        } else {
+            if(accepted && e->id==PROXY_PASSWORD) {
+                struct cp_internet_options next=browser_internet;
+                strcpy(next.proxy_user,proxy_user);strcpy(next.proxy_password,value);
+                char path[600];snprintf(path,sizeof(path),"%s/Proxy.cfg",profile_path);
+                if(internet_valid(&next) && !internet_save(path,&next)) {
+                    browser_internet=next;
+                    ciuki_chrome_status("Proxy credentials saved. Retry the page to continue.");
+                } else ciuki_chrome_status("Unable to save proxy credentials.");
+                memset(&next,0,sizeof(next));
+            }
+            proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));
+        }
+        memset(value,0,sizeof(value));fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;progress_download=NULL;
         du_dialog_close(u);
@@ -297,6 +498,11 @@ static void layout(void)
     int url_x=8+(int)(sizeof(buttons)/sizeof(*buttons))*30;   /* the address box follows the toolbar buttons */
     du_get(&ui,URL)->box=(struct du_rect){url_x,6,w-url_x-6,24};
     du_get(&ui,STATUS)->box=(struct du_rect){0,h-CIUKI_BROWSER_STATUS,w,CIUKI_BROWSER_STATUS};
+    struct du_widget *allow=du_get(&ui,POPUP_ALLOW);
+    if(allow) {
+        allow->box=(struct du_rect){w-142,h-CIUKI_BROWSER_STATUS,140,CIUKI_BROWSER_STATUS};
+        if(!allow->hidden)du_get(&ui,STATUS)->box.w-=144;
+    }
 }
 void ciuki_chrome_init(struct ciuki_browser_surface *s)
 {
@@ -313,10 +519,14 @@ void ciuki_chrome_init(struct ciuki_browser_surface *s)
     }
     du_add(&ui,DU_EDIT,URL,(struct du_rect){0},"");
     du_add(&ui,DU_STATUS,STATUS,(struct du_rect){0},"Ready");
+    du_add(&ui,DU_BUTTON,POPUP_ALLOW,(struct du_rect){0},"Allow pop-up")->hidden=blocked_window.url==NULL;
     layout();
 }
 void ciuki_chrome_resize(void)
 {
+    /* The surface may already have unmapped the old canvas. Its popup
+     * underlay must be discarded rather than restored into that canvas. */
+    free(wallpaper_underlay);wallpaper_underlay=NULL;du_menu_close(&ui);wallpaper_release();
     if(!active)return;
     du_resize(&ui,surface->current.back,surface->current.info.width,surface->current.info.height);layout();
     status_dirty=true;
@@ -324,7 +534,7 @@ void ciuki_chrome_resize(void)
 static void chrome_cursor(void)
 {
     if(!active)return;
-    int chrome=ui.dialog.kind || ui.capture>=0 || ui.mouse_y<CIUKI_BROWSER_TOP ||
+    int chrome=ui.dialog.kind || ui.popup || ui.capture>=0 || ui.mouse_y<CIUKI_BROWSER_TOP ||
         ui.mouse_y>=(int)surface->current.info.height-CIUKI_BROWSER_STATUS;
     unsigned shape=chrome ? du_cursor_at(&ui) : content_cursor;
     if(!chrome && loading && shape==DESK_CURSOR_ARROW)shape=DESK_CURSOR_ARROW_BUSY;
@@ -332,9 +542,49 @@ static void chrome_cursor(void)
 }
 void ciuki_chrome_pointer(unsigned shape)
 { content_cursor=ciuki_pointer_shape(shape);chrome_cursor(); }
+static bool profile_page(nsurl *url)
+{
+    if(!profile_ready || !url || nsurl_get_scheme_type(url)!=NSURL_SCHEME_FILE)return false;
+    char *path=NULL;bool matches=false;
+    if(netsurf_nsurl_to_path(url,&path)==NSERROR_OK) {
+        matches=!strcmp(path,ciuki_profile_path("Bookmarks.html")) || !strcmp(path,ciuki_profile_path("History.html"));
+        free(path);
+    }
+    return matches;
+}
+static void profile_poll(void)
+{
+    static time_t checked;
+    static bool refresh;
+    time_t now=time(NULL);
+    if(!active || !profile_ready || now==checked)return;
+    checked=now;
+    int changed=ciuki_profile_changed();if(changed>0)refresh=true;
+    if(!refresh)return;
+    struct internet_profile_lock lock;
+    if(ciuki_profile_transaction_begin(&lock))return;
+    if(hotlist_ready)hotlist_fini();
+    hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
+    bookmarks=0;
+    bool ok=hotlist_ready && hotlist_iterate(NULL,NULL,count_bookmark,NULL)==NSERROR_OK;
+    internet_profile_unlock(&lock);
+    if(!ok || ciuki_profile_history_reload())return;
+    refresh=false;
+    struct browser_window *bw=browser();nsurl *url=bw?browser_window_access_url(bw):NULL;
+    if(profile_page(url))browser_window_reload(bw,true);
+}
+static void profile_tick(void *unused)
+{
+    (void)unused;
+    if(!profile_ready)return;
+    profile_poll();
+    (void)framebuffer_schedule(1000,profile_tick,NULL);
+}
 void ciuki_chrome_render(void)
 {
+    profile_poll();
     if(active)cp_ui_poll(&printing,&ui);
+    proxy_dialog();
     downloads_poll();
     chrome_cursor(); /* also retry a refused cursor send on an otherwise idle UI turn */
     if(!active || (!ui.dirty && !status_dirty))return;
@@ -342,16 +592,21 @@ void ciuki_chrome_render(void)
     du_get(&ui,BACK)->disabled=!bw || !browser_window_back_available(bw);
     du_get(&ui,FORWARD)->disabled=!bw || !browser_window_forward_available(bw);
     du_get(&ui,RELOAD)->disabled=!bw || loading;du_get(&ui,STOP)->disabled=!bw || !loading;
+    if(ui.popup) {
+        wallpaper_restore();ui.canvas.clip=(struct du_rect){0,0,ui.canvas.width,ui.canvas.height};
+        du_draw_menus(&ui);ui.dirty=0;ui.update_count=0;return;
+    }
+    ui.update_count=0; /* strip rendering owns its exact invalid rectangles */
     if(ui.dialog.kind) {
-        du_render(&ui);ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});status_dirty=false;return;
+        chrome_ui_render();ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});status_dirty=false;return;
     }
     /* Render only chrome strips, preserving the framebuffer's owned content. */
     if(ui.dirty) {
-        ui.dirty=3;ui.invalid=(struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP};du_render(&ui);
+        ui.dirty=3;ui.invalid=(struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP};chrome_ui_render();
         ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,CIUKI_BROWSER_TOP});
     }
     if(status_dirty) {
-        ui.dirty=3;ui.invalid=(struct du_rect){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,CIUKI_BROWSER_STATUS};du_render(&ui);
+        ui.dirty=3;ui.invalid=(struct du_rect){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,CIUKI_BROWSER_STATUS};chrome_ui_render();
         ciuki_browser_damage(surface,(nsfb_bbox_t){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,ui.canvas.height});status_dirty=false;
     }
 }
@@ -365,7 +620,6 @@ void ciuki_chrome_status(const char *text)
 { if(active) { du_set_text(du_get(&ui,STATUS),text?text:"");status_dirty=true; } }
 /* The URL the core last displayed: for its internal query pages this is the
  * site being loaded (the core's loading parameters), not the about: page. */
-static nsurl *shown_url;
 void ciuki_chrome_url(nsurl *url)
 {
     if(url) { if(shown_url)nsurl_unref(shown_url);shown_url=nsurl_ref(url); }
@@ -397,6 +651,9 @@ void ciuki_chrome_complete(struct gui_window *window)
     /* READY may have scheduled a layout error that has not broadcast yet. */
     if(!content || content_is_layout_rejected(content))return;
     nsurl *url=browser_window_access_url(window->bw);
+    /* Store views are not visits: otherwise a notification reload would
+     * save another visit and notify every window again, once per second. */
+    if(profile_page(url))return;
     if(url && (ciuki_profile_visit(nsurl_access(url)) || ciuki_profile_history_save()))
         ciuki_chrome_status("Unable to record this page in history.");
 }
@@ -420,7 +677,7 @@ void ciuki_chrome_title(struct gui_window *window,const char *title)
 }
 void ciuki_chrome_release(void)
 { if(active)du_release(&ui); }
-bool ciuki_chrome_modal(void) { return active && ui.dialog.kind; }
+bool ciuki_chrome_modal(void) { return active && (ui.dialog.kind || ui.popup); }
 static void open_profile_page(const char *name)
 {
     const char *path=ciuki_profile_path(name);nsurl *url=NULL;
@@ -446,7 +703,12 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
     if(!active)return false;
     struct ciuki_input_event e=*input;
-    if(e.type==CIUKI_INPUT_RESYNC) { ciuki_chrome_release();return false; }
+    if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
+    if(ui.popup) {
+        du_input(&ui,&e);
+        if(!ui.popup) { wallpaper_menu_end();wallpaper_release();fbtk_request_redraw(fbtk); }
+        chrome_cursor();return true;
+    }
     if(e.type==CIUKI_INPUT_KEY && e.code>=0 && e.code<=0x200) {
         /* Keep toolkit modifiers current even while content owns keyboard. */
         if(e.code==DU_KEY_LCTRL || e.code==DU_KEY_RCTRL || e.code==DU_KEY_LSHIFT || e.code==DU_KEY_RSHIFT || e.code==DU_KEY_LALT || e.code==DU_KEY_RALT) {
@@ -646,6 +908,7 @@ void ciuki_chrome_defaults(void)
      * docs/design/netsurf-port-plan.md). A profile Choices file with
      * enable_javascript:0 turns it off. */
     nsoption_set_bool(enable_javascript,true);
+    nsoption_set_bool(target_blank,true);
     nsoption_set_uint(disc_cache_size,0);
     nsoption_set_charp(disc_cache_path,NULL);nsoption_set_charp(cookie_file,NULL);nsoption_set_charp(cookie_jar,NULL);
     nsoption_set_int(max_fetchers,8);nsoption_set_int(max_fetchers_per_host,2);
@@ -673,6 +936,7 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         else if(!strncmp(a,"--ciuki-resources=",18)) { ciuki_resource_path=a+18;consumed=true; }
         else if(!strncmp(a,"--ciuki-profile=",16)) { profile_path=a+16;profile_requested=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture=",16)) { ciuki_capture_path=a+16;consumed=true; }
+        else if(!strncmp(a,"--ciuki-print-sink=",19)) { print_sink=a+19;consumed=true; }
         else if(!strcmp(a,"--ciuki-frame-bench")) { ciuki_frame_bench=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-log=",12)) {
             ciuki_netsurf_log_path=a+12;consumed=true;
@@ -703,21 +967,41 @@ int ciuki_chrome_start(void)
     if((ciuki_capture_path || ciuki_frame_bench) && !profile_requested)return 0;
     profile_ready=ciuki_profile_init(profile_path)==0;
     if(!profile_ready)return -1;
+    char proxy_path[600];snprintf(proxy_path,sizeof(proxy_path),"%s/Proxy.cfg",profile_path);
+    struct cp_internet_options credentials;
+    /* Credentials from a global configuration are never used by the browser. */
+    browser_internet.proxy_user[0]=browser_internet.proxy_password[0]=0;
+    if(!internet_load(proxy_path,&credentials) && !strcmp(credentials.proxy,browser_internet.proxy) && credentials.port==browser_internet.port) {
+        strcpy(browser_internet.proxy_user,credentials.proxy_user);
+        strcpy(browser_internet.proxy_password,credentials.proxy_password);
+    }
+    memset(&credentials,0,sizeof(credentials));
     const char *bookmarks_path=ciuki_profile_path("Bookmarks.html");
     if(ciuki_profile_admit(bookmarks_path,512*1024,500) && errno!=ENOENT)return -1;
     hotlist_ready=hotlist_init(bookmarks_path,NULL)==NSERROR_OK;
     if(hotlist_ready && hotlist_iterate(NULL,NULL,count_bookmark,NULL)!=NSERROR_OK) {
         hotlist_fini();hotlist_ready=false;return -1;
     }
+    if(hotlist_ready)(void)framebuffer_schedule(1000,profile_tick,NULL);
     return hotlist_ready?0:-1;
 }
 void ciuki_chrome_finish(void)
 {
+    wallpaper_menu_end();wallpaper_release();
+    (void)framebuffer_schedule(-1,profile_tick,NULL);
+    ciuki_navigation_free(&blocked_window);
     cp_ui_destroy(&printing);
     downloads_finish();
     if(profile_ready) {
-        if(ciuki_profile_history_save() || ciuki_profile_replace("Choices",save_choices,NULL))
-            fprintf(stderr,"NetSurf: unable to save profile; previous files retained.\n");
+        int error=ciuki_profile_history_save();
+        struct internet_profile_lock lock;
+        if(ciuki_profile_transaction_begin(&lock))error=-1;
+        else {
+            if(ciuki_profile_replace("Choices",save_choices,NULL))error=-1;
+            internet_profile_unlock(&lock);
+        }
+        if(error)
+            fprintf(stderr,"NetSurf: unable to finish saving the profile.\n");
     }
     if(hotlist_ready)hotlist_fini();
     if(shown_url) { nsurl_unref(shown_url);shown_url=NULL; }
@@ -813,6 +1097,13 @@ void ciuki_chrome_capture(void *context)
 {
 #ifdef CIUKI_HOST
     if(!ciuki_capture_path)return;
+    if(print_sink) {
+        struct cp_page page={144,216,0,12,18,12,18,2,0,0};
+        FILE *sink=fopen(print_sink,"wb");
+        int result=sink?ciuki_print_render(browser(),sink,CP_POSTSCRIPT,&page):-1;
+        if(sink && fclose(sink))result=-1;
+        fprintf(stderr,"NetSurf print sink: result=%d\n",result);
+    }
     extern unsigned ciuki_file_slices;
     fprintf(stderr,"NetSurf local capture: layout_max_ns=%llu local_max_ns=%llu remote_max_ns=%llu clock_scale=%u file_slices=%u\n",
             (unsigned long long)ciuki_layout_max_ns,(unsigned long long)ciuki_layout_local_max_ns,

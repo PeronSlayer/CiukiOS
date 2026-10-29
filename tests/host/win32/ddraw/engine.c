@@ -41,6 +41,22 @@ void host_shim_mask(DWORD);
 #define ATTACHED(o, cap, out)                                                  \
   METHOD(o, 12, DDRESULT (*)(DD *, const DWORD *, DD **))(o, cap, out)
 #define SETPAL(o, p) METHOD(o, 31, DDRESULT (*)(DD *, DD *))(o, p)
+#undef CLOCKS_PER_SEC
+#undef WIFEXITED
+#undef WEXITSTATUS
+#undef WIFSIGNALED
+#undef WTERMSIG
+#include "../../../../apps/desktop/clipboard.h"
+#include "../../../../apps/libdeskui/clipstore.h"
+static BOOL capture_enabled;
+static uint32_t capture_rgb[640*480];
+static unsigned capture_calls;
+struct desk_box desk_outer(const struct desk_client *c) { return c->frame; }
+int desk_w32_capture(struct desktop *d,uint32_t **out,unsigned *w,unsigned *h) {
+  assert(d->v3_lease_state==1 && capture_enabled);
+  *out=malloc(sizeof(capture_rgb));assert(*out);
+  memcpy(*out,capture_rgb,sizeof(capture_rgb));*w=640;*h=480;capture_calls++;return 0;
+}
 static uint64_t now;
 static DWORD frame_count, window_count, palette_count, gamma_count;
 static BOOL benchmark_enabled;
@@ -86,6 +102,11 @@ static DDRESULT frame(const struct dd_lease *l, const struct w32_dib *d) {
   assert(l->active && l->token == current.token &&
          l->generation == current.generation);
   frame_count++;
+  if (capture_enabled) {
+    assert(d->width==640 && d->height==480);
+    for (unsigned y=0;y<480;y++) for(unsigned x=0;x<640;x++)
+      capture_rgb[y*640+x]=w32_dib_rgb(d,x,y);
+  }
   if (benchmark_enabled) {
     assert(d->size == sizeof(benchmark_sink));
     w32_copy(benchmark_sink, d->bits, d->size);
@@ -733,10 +754,43 @@ static void benchmark(void) {
   clean(d);
   puts("PASS benchmark");
 }
+static void clipboard_capture(void) {
+  DD *d=device();
+  assert(!COOP(d,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));assert(!SETMODE(d,640,480,32));
+  DD *p=primary(d,2),*back=0;DWORD caps=DDSCAPS_BACKBUFFER;
+  assert(!ATTACHED(p,&caps,&back));
+  DDDESC2 lock={.old.size=sizeof(lock)};
+  assert(!LOCK(back,0,&lock.old,DDLOCK_WAIT));
+  for(unsigned y=0;y<480;y++)for(unsigned x=0;x<640;x++)
+    *(uint32_t *)((uint8_t *)lock.old.pixels+y*lock.old.pitch+x*4)=(x*37+y*61)&0xffffff;
+  assert(!UNLOCK(back,0));capture_enabled=1;assert(!FLIP(p,0,DDFLIP_WAIT));
+  /* An unpresented back buffer must not leak into the screenshot. */
+  lock.old.size=sizeof(lock);assert(!LOCK(back,0,&lock.old,DDLOCK_WAIT));
+  memset(lock.old.pixels,0xff,lock.old.pitch*480);assert(!UNLOCK(back,0));
+  struct desktop *desk=calloc(1,sizeof(*desk));assert(desk);desk->v3_lease_state=1;
+  for(int i=0;i<DESK_CLIENTS;i++)desk->clients[i].channel=-1;
+  for(int alt=0;alt<2;alt++) {
+    unsigned before=frame_count,copies=capture_calls;
+    assert(desk_clip_key(desk,CIUKI_KEY_PRINTSCREEN,1,alt)==1);
+    assert(desk_clip_key(desk,CIUKI_KEY_PRINTSCREEN,2,alt)==1);
+    assert(desk_clip_key(desk,CIUKI_KEY_PRINTSCREEN,0,alt)==1);
+    assert(frame_count==before && capture_calls==copies+1);
+    struct desk_clip_wire w={.serial=1,.op=DESK_CLIP_OPEN},r;void *data=0;
+    assert(!desk_clip_local(desk,&w,0,&r,&data));w.op=DESK_CLIP_GET;w.format=DESK_CF_DIB;
+    assert(!desk_clip_local(desk,&w,0,&r,&data));
+    uint32_t *pixels;unsigned width,height;
+    assert(!clip_dib_decode(data,r.bytes,&pixels,&width,&height) && width==640 && height==480);
+    for(unsigned y=0;y<480;y++)for(unsigned x=0;x<640;x++)assert(pixels[y*640+x]==((x*37+y*61)&0xffffff));
+    free(data);free(pixels);data=0;w.op=DESK_CLIP_CLOSE;assert(!desk_clip_local(desk,&w,0,&r,&data));
+  }
+  desk_clip_destroy(desk);free(desk);capture_enabled=0;RELEASE(back);RELEASE(p);clean(d);
+  puts("PASS fx-keys2 exclusive DirectDraw Flip -> Print Screen/Alt+Print Screen -> system CF_DIB exact pixels, unpresented back buffer and repeat isolation");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   w32_ddraw_set_backend(&backend);
-  if (!strcmp(argv[1], "games")) {
+  if (!strcmp(argv[1], "clipboard")) clipboard_capture();
+  else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);
     game_scenes(argv[2]);
   } else if (!strcmp(argv[1], "callback-lifetime"))

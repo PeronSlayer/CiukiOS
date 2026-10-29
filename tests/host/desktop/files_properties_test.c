@@ -44,6 +44,10 @@ static int set_dos_usage(const char *path,unsigned usage)
     if (refuse) return -EROFS;
     dos_value=usage; return 0;
 }
+/* fx-pif: the Screen page's button to the program's other PIF pages. */
+static unsigned dos_settings_calls; static char dos_settings_path[256];
+static int dos_settings(struct files_app *a,const char *path)
+{ (void)a; dos_settings_calls++; snprintf(dos_settings_path,sizeof(dos_settings_path),"%s",path); return 0; }
 static int attributes(const char *path,uint32_t bits)
 {
     sets++; if (refuse) return -EROFS;
@@ -98,7 +102,7 @@ int main(int argc,char **argv)
     fake_nodes[hidden].meta.allocated=4096; fake_nodes[hidden].meta.allocated_known=1;
     du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
     app.file_info=info; app.set_attributes=attributes; app.media_space=space; app.media_label=get_label; app.set_label=set_label; app.version_info=version_info;
-    app.dos_usage=dos_usage; app.set_dos_usage=set_dos_usage;
+    app.dos_usage=dos_usage; app.set_dos_usage=set_dos_usage; app.dos_settings=dos_settings;
     files_test_wait(&app);app.show_folder_options=1;assert(ui.service);ui.service(&ui,ui.user);
     assert(!app.show_folder_options && ui.dialog.sheet && app.property_options);cancel();
     sheet("/Documents/Long name.txt");
@@ -176,6 +180,9 @@ int main(int argc,char **argv)
     assert(ui.dialog.items[4].hidden && !ui.dialog.items[8].hidden && ui.dialog.items[8].kind==DU_GROUP);
     assert(ui.dialog.items[9].kind==DU_RADIO && ui.dialog.items[9].value==1 && !ui.dialog.items[10].value && !ui.dialog.items[12].value);
     assert(!strcmp(ui.dialog.items[12].text,"&Window") && strstr(ui.dialog.text,"Alt+Enter"));
+    /* fx-pif: the Program, Memory and Misc pages open in the DOS Box sheet. */
+    assert(ui.dialog.items[13].kind==DU_BUTTON && !ui.dialog.items[13].hidden && !ui.dialog.items[13].disabled &&
+           strstr(ui.dialog.items[13].text,"Program, Memory and Misc"));
     same_as_full("DOS program sheet, Screen page");
     dump(argv[1],"g6-dos-screen");
     apply(); assert(!dos_sets);
@@ -187,6 +194,11 @@ int main(int argc,char **argv)
     assert(ui.dialog.items[12].value==1 && !ui.dialog.items[9].value);
     refuse=1; ui.dialog.items[12].value=0; ui.dialog.items[10].value=1; apply();
     assert(dos_sets==2 && dos_value==0 && app.property_dos_usage==0 && strstr(ui.dialog.text,"Cannot apply changes:")); cancel(); refuse=0;
+    /* fx-pif: General hides the button; on Screen it opens the sheet and closes this one. */
+    sheet("/Documents/GAME.EXE"); assert(ui.dialog.items[13].hidden);
+    ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app); assert(!ui.dialog.items[13].hidden);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=ui.dialog.items[13].id},&app);
+    assert(dos_settings_calls==1 && !strcmp(dos_settings_path,"/Documents/GAME.EXE") && !ui.dialog.sheet && dos_sets==2);
     struct fm_model *fresh=calloc(1,sizeof(*fresh)); assert(fresh); fm_init(fresh,&fake_vfs);
     int columns=0; assert(!fm_view_load(fresh,&columns) && fresh->show_hidden && fresh->hide_system && fresh->hide_extensions && columns);
     struct du_event failure_options={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&failure_options,&app);

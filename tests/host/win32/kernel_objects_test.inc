@@ -314,6 +314,13 @@ static void test_services(struct proc_thread *client)
     proc_stop(server, 0, 0);
     proc_collect();
     CHECK(client->process->state == PROC_LIVE && !client->process->fds[endpoint].object);
+    gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SESSION,.timeout=W32_INFINITE};
+    g_current=client->task;
+    CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
+    consume=(struct ciuki_w32_service_args){.action=W32_SVC_SESSION,.service=2};
+    CHECK(!w32_service_call(client,&consume) && !consume.error && consume.result);
+    CHECK(!w32_service_ready(client,false));
+    g_current=saved;
     service = (struct ciuki_w32_service_args) { .action = W32_SVC_CONNECT, .service = 2 };
     CHECK(!w32_service_call(client, &service) && service.error == 1062);
     st = make_process(desktop, &server);
@@ -700,6 +707,22 @@ static void test_objects_sections(void)
         .action = W32_MSG_POST, .tid = peer->tid, .message = { .message = 0xc }
     };
     CHECK(!w32_message_call(peer, &m) && m.error == 87);
+    /* fx-winpos review, finding 2: another process cannot post real input.
+     * WM_LBUTTONDOWN posted from T's process with QS_MOUSEBUTTON is reported
+     * as posted; the target's own process (its USER's input path) keeps the
+     * class, and an unknown class is a posted message too. */
+    for (unsigned k = 0; k < 3; k++) {
+        struct proc_thread *from = k == 0 ? t : peer;
+        uint32_t asked = k == 2 ? W32_QS_MOUSEBUTTON | W32_QS_TIMER : W32_QS_MOUSEBUTTON;
+        m = (struct ciuki_w32_message_args) { .action = W32_MSG_POST, .tid = peer->tid, .bits = asked,
+            .message = { .message = 0x201, .wparam = 1, .lparam = 0x50005 } };
+        CHECK(!w32_message_call(from, &m) && !m.error && m.result);
+        struct ciuki_w32_message_args select = { .action = W32_MSG_SELECT, .token = W32_SELECT_REMOVE,
+            .message = { .message = 0x201, .wparam = 0x201 } };
+        CHECK(!w32_message_call(peer, &select) && !select.error && select.result &&
+              select.message.message == 0x201 && select.message.lparam == 0x50005 &&
+              select.bits == (k == 1 ? W32_QS_MOUSEBUTTON : W32_QS_POSTMESSAGE));
+    }
     g_current = t->task;
     relay_peer = peer;
     on_schedule = relay_interleave;

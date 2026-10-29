@@ -206,26 +206,37 @@ BOOL u32_resize(struct u32_window *w) {
   InvalidateRect(w->handle, 0, 1);
   return 1;
 }
-/* WM_GETMINMAXINFO: the window procedure may set the smallest and largest
- * track size (outer sizes, zero keeps the default); the desktop holds the
- * window to them as client-area sizes (DESK_V3_LIMITS) and maximises within
- * the largest. Sent only when they changed. */
+/* WM_GETMINMAXINFO: the window procedure may change the smallest and
+ * largest track size (outer sizes); the desktop holds the window to them as
+ * client-area sizes (DESK_V3_LIMITS) and maximises within the largest. A
+ * size the window left at its default (fx-winpos: the window now gets the
+ * Windows defaults, u32_minmax) is not sent, as a zero was before. The
+ * answer the same SetWindowPos already got is reused. Sent only when they
+ * changed. */
 static BOOL u32_limits(struct u32_window *w) {
   if (w->parent || !w->wire || !w->proc)
     return 1;
-  MINMAXINFO mmi;
-  w32_fill(&mmi, 0, sizeof(mmi));
-  u32_invoke(w->handle, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+  MINMAXINFO mmi, defaults;
+  if (w->mmi_round) {
+    mmi = w->mmi;
+    defaults = w->mmi_default;
+  } else {
+    HWND h = w->handle;
+    u32_minmax(w, &mmi, &defaults);
+    if (u32_window(h) != w)
+      return 0;
+  }
   int bx, by;
   u32_frame(w->style, w->exstyle, &bx, &by);
   uint32_t limits[4] = {0, 0, 0, 0};
-  const POINT *track[2] = {&mmi.ptMinTrackSize, &mmi.ptMaxTrackSize};
+  const POINT *track[2] = {&mmi.ptMinTrackSize, &mmi.ptMaxTrackSize},
+              *base[2] = {&defaults.ptMinTrackSize, &defaults.ptMaxTrackSize};
   for (UINT k = 0; k < 2; k++) {
-    if (track[k]->x > 0) {
+    if (track[k]->x > 0 && track[k]->x != base[k]->x) {
       int c = track[k]->x - 2 * bx;
       limits[k * 2] = (uint32_t)(c < 1 ? 1 : c > 2048 ? 2048 : c);
     }
-    if (track[k]->y > 0) {
+    if (track[k]->y > 0 && track[k]->y != base[k]->y) {
       int c = track[k]->y - by - bx;
       limits[k * 2 + 1] = (uint32_t)(c < 1 ? 1 : c > 2048 ? 2048 : c);
     }
@@ -297,6 +308,7 @@ BOOL u32_order_wire(struct u32_window *w, HWND after, HWND owner, UINT flags) {
   return u32_wire(w, DESK_V3_WINDOW_ORDER, b, sizeof(b), -1);
 }
 void u32_event(const struct desk_packet *p) {
+  if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
@@ -305,7 +317,7 @@ void u32_event(const struct desk_packet *p) {
     if(changed && (p->flags&2)) {
       static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,actions[p->index],0);
+        SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
     return;
   }
@@ -423,55 +435,9 @@ void u32_event(const struct desk_packet *p) {
       SendMessageA(old, WM_CAPTURECHANGED, 0, 0);
     }
     break;
-  case DESK_CONFIGURE: {
-    BOOL minimized = !!(w->style & WS_MINIMIZE),
-         shown = !!(w->style & WS_VISIBLE);
-    RECT old = w->rect;
-    int bx, by;
-    u32_frame(w->style, w->exstyle, &bx, &by);
-    w->rect = (RECT){p->x - bx, p->y - by, p->x + (LONG)p->width + bx,
-                     p->y + (LONG)p->height + bx};
-    BOOL zoomed = !!(w->style & WS_MAXIMIZE);
-    /* 3: maximised by the desktop (title button, double click). Minimising or
-     * hiding keeps the maximised state, only the normal state clears it. */
-    if (p->flags == 1)
-      w->style |= WS_MINIMIZE;
-    else
-      w->style &= ~WS_MINIMIZE;
-    if (p->flags == 3)
-      w->style |= WS_MAXIMIZE;
-    else if (p->flags == 0)
-      w->style &= ~WS_MAXIMIZE;
-    if (p->flags == 2)
-      w->style &= ~WS_VISIBLE;
-    else
-      w->style |= WS_VISIBLE;
-    w->serial = p->serial;
-    u32_resize(w);
-    u32_sync_window(w);
-    if(u32_input_exclusive==h)u32_input_focus();
-    if (old.left != w->rect.left || old.top != w->rect.top)
-      SendMessageA(h, WM_MOVE, 0,
-                   (uint16_t)w->rect.left |
-                       ((uint32_t)(uint16_t)w->rect.top << 16));
-    if (minimized != IsIconic(h) || zoomed != IsZoomed(h) ||
-        old.right - old.left != w->rect.right - w->rect.left ||
-        old.bottom - old.top != w->rect.bottom - w->rect.top)
-      SendMessageA(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
-                   IsIconic(h) ? 0 : ((uint16_t)p->width | (p->height << 16)));
-    BOOL resized = old.right - old.left != w->rect.right - w->rect.left ||
-                   old.bottom - old.top != w->rect.bottom - w->rect.top;
-    if (shown != IsWindowVisible(h))
-      SendMessageA(h, WM_SHOWWINDOW, IsWindowVisible(h), 0);
-    /* fx-hlrun: the window repaints when it was resized, restored or became
-     * visible; a placement that only confirms, moves or keeps it hidden
-     * keeps its pixels (the surface is the client's), as SetWindowPos
-     * without a size or state change does not repaint on Windows.
-     * Half-Life's menu re-places its window several times a second. */
-    if (!IsIconic(h) && (resized || minimized || (!shown && IsWindowVisible(h))))
-      InvalidateRect(h, 0, 1);
+  case DESK_CONFIGURE:
+    u32_configure(w, p); /* fx-winpos: windows.c */
     break;
-  }
   case DESK_V3_RELATIVE_EVENT:
     u32_input_notify(w->handle, &p->event, 1);
     break;

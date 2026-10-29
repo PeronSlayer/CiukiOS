@@ -4,10 +4,13 @@
 #define CIUKI_DOSBOX_PROGRAM_H
 #include "settings.h"
 #include "autorun.h"
+#include <dirent.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <fcntl.h>
 
-#define DOSBOX_PROFILE_MAGIC 0x32504644u /* DFP2 (fx-dosfull: screen usage 3) */
+#define DOSBOX_PROFILE_MAGIC 0x33504644u /* DFP3 (fx-pif: the remaining PIF settings) */
+#define DOSBOX_PROFILE_MAGIC_V2 0x32504644u /* DFP2 (fx-dosfull: screen usage 3), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V1 0x31504644u /* DFP1, migrated on load */
 /* fx-dosfull: Screen usage (Windows 98 Screen tab, "Usage"; Resource Kit
  * ch. 25 "Running Games"). GRAPHICS is the default of every DOS program, as
@@ -17,12 +20,109 @@
  * in the background (the MS-DOS mode equivalent, G17). */
 enum { DOSBOX_SCREEN_WINDOW, DOSBOX_SCREEN_FULL, DOSBOX_SCREEN_EXCLUSIVE, DOSBOX_SCREEN_GRAPHICS };
 #define DOSBOX_SCREEN_MAX DOSBOX_SCREEN_GRAPHICS
+/* fx-pif (docs/design/dos-program-properties.md "PIF settings"): Program
+ * "Run", Font, and the Windows 98 PIF memory choices. Memory values are KB;
+ * 0 is Auto, DOSBOX_MEMORY_NONE the EMS/XMS "None" (ciuki/abi.h limits). */
+enum { DOSBOX_RUN_NORMAL, DOSBOX_RUN_MINIMIZED, DOSBOX_RUN_MAXIMIZED };
+#define DOSBOX_RUN_MAX DOSBOX_RUN_MAXIMIZED
+enum { DOSBOX_FONT_RASTER, DOSBOX_FONT_TRUETYPE };
+#define DOSBOX_FONT_MAX DOSBOX_FONT_TRUETYPE
+#define DOSBOX_MEMORY_NONE CIUKI_DOSVM_LIMIT_NONE
+/* Misc "Windows shortcut keys": the keys the system keeps (checked); a
+ * cleared key reaches the program. The PIF option bits (ciuki/abi.h). */
+#define DOSBOX_WINDOWS_KEYS CIUKI_DOSVM_KEYS
+static const uint32_t dosbox_conventional_choices[]={0,160,200,240,280,320,360,400,440,480,520,560,600};
+static const uint32_t dosbox_ems_choices[]={0,DOSBOX_MEMORY_NONE,1024,2048,4096,8192,16384};
+static const uint32_t dosbox_xms_choices[]={0,DOSBOX_MEMORY_NONE,1024,2048,4096,8192,16384};
+static const uint32_t dosbox_dpmi_choices[]={0,1024,2048,4096,8192,16384};
+#define DOSBOX_CHOICES(list) ((unsigned)(sizeof(list)/sizeof(*(list))))
+static inline int dosbox_choice(const uint32_t *list, unsigned count, uint32_t value)
+{ for (unsigned i=0;i<count;i++) if (list[i]==value) return (int)i; return -1; }
 struct dosbox_profile {
     uint32_t magic;
     char key[97], command[97], directory[97], batch[97];
     uint32_t close_on_exit, zoom, memory, screen, background;
     uint32_t quickedit, fast_paste, warn, idle;
+    /* DFP3 (fx-pif). hotkey: Program "Shortcut key", Windows HOTKEYF form
+     * (virtual key | modifiers << 8, as .lnk records), 0 none. */
+    uint32_t hotkey, run, conventional, ems, xms, dpmi, font;
+    uint32_t screen_saver, mouse_exclusive, windows_keys;
 };
+/* A DFP1/DFP2 record ends before the DFP3 fields. */
+#define DOSBOX_PROFILE_V2_BYTES ((size_t)offsetof(struct dosbox_profile,hotkey))
+
+/* fx-pif shortcut keys: the HOTKEYF modifier bits and US key positions the
+ * desktop's shortcut hotkeys use (apps/desktop/shell_g18.h shortcut_vk). As
+ * in Windows, Esc, Enter, Tab, Print Screen and Backspace are not shortcut
+ * keys, a key pressed without Ctrl or Alt gets Ctrl+Alt, and Ctrl+Alt+Del
+ * stays the system's. */
+#define DOSBOX_HOTKEY_SHIFT 1u
+#define DOSBOX_HOTKEY_CONTROL 2u
+#define DOSBOX_HOTKEY_ALT 4u
+#define DOSBOX_HOTKEY_EXT 8u
+static inline unsigned dosbox_hotkey_vk(unsigned code)
+{
+    static const char letters[]="ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (unsigned i=0;i<26;i++) { int shift; if (dosbox_key_for((char)(letters[i]-'A'+'a'),&shift)==code) return (unsigned)letters[i]; }
+    if (code>=CIUKI_KEY_1 && code<=CIUKI_KEY_9) return '1'+code-CIUKI_KEY_1;
+    if (code==CIUKI_KEY_0) return '0';
+    if (code==CIUKI_KEY_SPACE) return ' ';
+    if (code>=CIUKI_KEY_F1 && code<=CIUKI_KEY_F10) return 0x70u+code-CIUKI_KEY_F1;
+    if (code==CIUKI_KEY_F11 || code==CIUKI_KEY_F12) return 0x7Au+code-CIUKI_KEY_F11;
+    switch (code) {
+    case CIUKI_KEY_PAGEUP: return 0x21; case CIUKI_KEY_PAGEDOWN: return 0x22;
+    case CIUKI_KEY_END: return 0x23; case CIUKI_KEY_HOME: return 0x24;
+    case CIUKI_KEY_LEFT: return 0x25; case CIUKI_KEY_UP: return 0x26;
+    case CIUKI_KEY_RIGHT: return 0x27; case CIUKI_KEY_DOWN: return 0x28;
+    case CIUKI_KEY_INSERT: return 0x2D; case CIUKI_KEY_DELETE: return 0x2E;
+    default: return 0;
+    }
+}
+/* The set-1 key of a hotkey's virtual key (0x100 marks an E0 key); 0: none. */
+static inline unsigned dosbox_hotkey_code(unsigned vk)
+{
+    static const uint16_t codes[]={CIUKI_KEY_PAGEUP,CIUKI_KEY_PAGEDOWN,CIUKI_KEY_END,CIUKI_KEY_HOME,CIUKI_KEY_LEFT,
+        CIUKI_KEY_UP,CIUKI_KEY_RIGHT,CIUKI_KEY_DOWN,CIUKI_KEY_INSERT,CIUKI_KEY_DELETE,CIUKI_KEY_F1,CIUKI_KEY_F2,
+        CIUKI_KEY_F3,CIUKI_KEY_F4,CIUKI_KEY_F5,CIUKI_KEY_F6,CIUKI_KEY_F7,CIUKI_KEY_F8,CIUKI_KEY_F9,CIUKI_KEY_F10,
+        CIUKI_KEY_F11,CIUKI_KEY_F12,CIUKI_KEY_0,CIUKI_KEY_1,CIUKI_KEY_2,CIUKI_KEY_3,CIUKI_KEY_4,CIUKI_KEY_5,
+        CIUKI_KEY_6,CIUKI_KEY_7,CIUKI_KEY_8,CIUKI_KEY_9,CIUKI_KEY_SPACE};
+    if (vk>='A' && vk<='Z') { int shift; return dosbox_key_for((char)(vk-'A'+'a'),&shift); }
+    for (unsigned i=0;i<sizeof(codes)/sizeof(*codes);i++) if (dosbox_hotkey_vk(codes[i])==vk) return codes[i];
+    return 0;
+}
+static inline int dosbox_hotkey_valid(uint32_t hotkey)
+{
+    if (!hotkey) return 1;
+    unsigned vk=hotkey&255u, mods=(hotkey>>8)&255u, code=dosbox_hotkey_code(vk);
+    if (hotkey>0xFFFu || !code || !(mods&(DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT))) return 0;
+    if (!!(mods&DOSBOX_HOTKEY_EXT)!=(code>=0x100)) return 0;
+    return !(vk==0x2E && (mods&(DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT))==(DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT));
+}
+/* The shortcut key a key press sets in the Shortcut key box; 0: not one. */
+static inline uint32_t dosbox_hotkey_make(unsigned code, int shift, int ctrl, int alt)
+{
+    unsigned vk=dosbox_hotkey_vk(code);
+    if (!vk) return 0;
+    unsigned mods=(shift ? DOSBOX_HOTKEY_SHIFT : 0u)|(ctrl ? DOSBOX_HOTKEY_CONTROL : 0u)|
+        (alt ? DOSBOX_HOTKEY_ALT : 0u)|(code>=0x100 ? DOSBOX_HOTKEY_EXT : 0u);
+    if (!(mods&(DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT))) mods|=DOSBOX_HOTKEY_CONTROL|DOSBOX_HOTKEY_ALT;
+    uint32_t hotkey=vk|(mods<<8);
+    return dosbox_hotkey_valid(hotkey) ? hotkey : 0;
+}
+static inline void dosbox_hotkey_text(uint32_t hotkey, char *out, size_t size)
+{
+    unsigned vk=hotkey&255u, mods=hotkey>>8;
+    if (!hotkey) { snprintf(out,size,"None"); return; }
+    static const char *const nav[]={"Page Up","Page Down","End","Home","Left","Up","Right","Down"};
+    char name[16];
+    if (vk>=0x70 && vk<=0x7B) snprintf(name,sizeof(name),"F%u",vk-0x6F);
+    else if (vk>=0x21 && vk<=0x28) snprintf(name,sizeof(name),"%s",nav[vk-0x21]);
+    else if (vk==0x2D || vk==0x2E) snprintf(name,sizeof(name),"%s",vk==0x2D ? "Insert" : "Delete");
+    else if (vk==' ') snprintf(name,sizeof(name),"Space");
+    else snprintf(name,sizeof(name),"%c",(char)vk);
+    snprintf(out,size,"%s%s%s%s",mods&DOSBOX_HOTKEY_CONTROL ? "Ctrl+" : "",mods&DOSBOX_HOTKEY_ALT ? "Alt+" : "",
+             mods&DOSBOX_HOTKEY_SHIFT ? "Shift+" : "",name);
+}
 
 /* DOS executable names are case-insensitive. Arguments deliberately do not
  * identify another program. Quoted paths are not yet accepted by the typist. */
@@ -46,6 +146,7 @@ static inline void dosbox_profile_default(struct dosbox_profile *p, const char *
     snprintf(p->command,sizeof(p->command),"%s",command);
     p->close_on_exit=1; p->background=1; p->warn=1; p->idle=50;
     p->screen=strcmp(p->key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
+    p->screen_saver=1; p->windows_keys=DOSBOX_WINDOWS_KEYS;   /* Windows 98 Misc defaults */
 }
 static inline int dosbox_profile_path(const char *key, char *path, size_t size)
 {
@@ -76,7 +177,13 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
     }
     if (p->directory[0] && strlen(p->directory)>DOSBOX_COMMAND_MAX-3) return 0;
     return p->close_on_exit<=1 && p->zoom<=2 && p->memory<=1 && p->screen<=DOSBOX_SCREEN_MAX &&
-           p->background<=1 && p->quickedit<=1 && p->fast_paste<=1 && p->warn<=1 && p->idle<=100;
+           p->background<=1 && p->quickedit<=1 && p->fast_paste<=1 && p->warn<=1 && p->idle<=100 &&
+           dosbox_hotkey_valid(p->hotkey) && p->run<=DOSBOX_RUN_MAX && p->font<=DOSBOX_FONT_MAX &&
+           dosbox_choice(dosbox_conventional_choices,DOSBOX_CHOICES(dosbox_conventional_choices),p->conventional)>=0 &&
+           dosbox_choice(dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),p->ems)>=0 &&
+           dosbox_choice(dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),p->xms)>=0 &&
+           dosbox_choice(dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),p->dpmi)>=0 &&
+           p->screen_saver<=1 && p->mouse_exclusive<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS);
 }
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
 static inline int dosbox_profile_load(struct dosbox_profile *p)
@@ -84,15 +191,21 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     char path[192]; struct dosbox_profile next;
     if (dosbox_profile_path(p->key,path,sizeof(path))) return -1;
     FILE *f=fopen(path,"rb"); if (!f) return errno==ENOENT ? 0 : -1;
+    memset(&next,0,sizeof(next));
     size_t n=fread(&next,1,sizeof(next),f);
     int extra=fgetc(f), error=ferror(f), close_error=fclose(f);
     /* fx-dosfull: a DFP1 record had no usage of its own: "Window" was its
      * default, so a program's Window becomes the new default; an explicit
      * full-screen choice (1, 2) is kept. The prompt keeps its window. */
-    if (n==sizeof(next) && next.magic==DOSBOX_PROFILE_MAGIC_V1 && next.screen<=DOSBOX_SCREEN_EXCLUSIVE) {
-        next.magic=DOSBOX_PROFILE_MAGIC;
+    if (n==DOSBOX_PROFILE_V2_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V1 && next.screen<=DOSBOX_SCREEN_EXCLUSIVE) {
+        next.magic=DOSBOX_PROFILE_MAGIC_V2;
         if (next.screen==DOSBOX_SCREEN_WINDOW && memchr(next.key,0,sizeof(next.key)) && strcmp(next.key,"@PROMPT"))
             next.screen=DOSBOX_SCREEN_GRAPHICS;
+    }
+    /* fx-pif: a DFP2 record gets the Windows 98 defaults of the new fields. */
+    if (n==DOSBOX_PROFILE_V2_BYTES && next.magic==DOSBOX_PROFILE_MAGIC_V2) {
+        next.magic=DOSBOX_PROFILE_MAGIC; next.screen_saver=1; next.windows_keys=DOSBOX_WINDOWS_KEYS;
+        n=sizeof(next);
     }
     if (n!=sizeof(next) || extra!=EOF || error || close_error || !dosbox_profile_valid(&next) || strcmp(next.key,p->key)) {
         errno=EINVAL; return -1;
@@ -110,7 +223,7 @@ static inline int dosbox_profile_save(const struct dosbox_profile *p)
         struct dosbox_profile previous;
         size_t n=fread(&previous,1,sizeof(previous),old); int error=ferror(old); fclose(old);
         if (error) { errno=EIO; return -1; }
-        if (n==sizeof(previous) && memchr(previous.key,0,sizeof(previous.key)) && strcmp(previous.key,p->key)) {
+        if (n>=DOSBOX_PROFILE_V2_BYTES && memchr(previous.key,0,sizeof(previous.key)) && strcmp(previous.key,p->key)) {
             errno=EEXIST; return -1;
         }
     } else if (errno!=ENOENT) return -1;
@@ -128,6 +241,19 @@ static inline int dosbox_profile_save(const struct dosbox_profile *p)
     if (close(fd)) { int e=errno; unlink(temp); errno=e; return -1; }
     if (rename(temp,path)) { int e=errno; unlink(temp); errno=e; return -1; }
     return 0;
+}
+/* fx-pif: store only the mouse settings the window menu toggles (QuickEdit,
+ * Exclusive mode), as dosbox_profile_usage_save stores the usage: a program
+ * without a profile keeps its launcher's command. */
+static inline int dosbox_profile_mouse_save(const char *key, uint32_t quickedit, uint32_t exclusive)
+{
+    struct dosbox_profile p;
+    if (quickedit>1 || exclusive>1) { errno=EINVAL; return -1; }
+    dosbox_profile_default(&p,key);
+    if (strcmp(p.key,key)) { errno=EINVAL; return -1; }
+    if (dosbox_profile_load(&p)<1) { dosbox_profile_default(&p,key); p.command[0]=0; }
+    p.quickedit=quickedit; p.mouse_exclusive=exclusive;
+    return dosbox_profile_save(&p);
 }
 /* fx-dosfull: the usage after the user's own switch (Alt+Enter, the toolbar
  * or the window menu), as Windows 98 remembers the mode a program last used.
@@ -159,6 +285,35 @@ static inline int dosbox_profile_usage_save(const char *key, uint32_t usage)
     if (dosbox_profile_load(&p)<1) { dosbox_profile_default(&p,key); p.command[0]=0; }
     p.screen=usage;
     return dosbox_profile_save(&p);
+}
+/* fx-pif: the stored programs with a Program "Shortcut key", for the
+ * desktop's shortcut keys (the PIF hotkey starts the program, or switches
+ * to its window when it runs). command is what to type (the stored command
+ * line, else the program); name its window title. At most cap entries. */
+struct dosbox_hotkey_entry { uint32_t hotkey; char command[97], name[16]; };
+static inline unsigned dosbox_profile_hotkeys(struct dosbox_hotkey_entry *out, unsigned cap)
+{
+    DIR *dir=opendir(DOSBOX_SETTINGS_DIR); if (!dir) return 0;
+    unsigned n=0; struct dirent *e;
+    while (n<cap && (e=readdir(dir))) {
+        if (strncmp(e->d_name,"dos-program-",12) || strlen(e->d_name)!=32 || strcmp(e->d_name+28,".cfg")) continue;
+        char path[192], expect[192]; struct dosbox_profile p;
+        int len=snprintf(path,sizeof(path),DOSBOX_SETTINGS_DIR "/%s",e->d_name);
+        if (len<0 || (size_t)len>=sizeof(path)) continue;
+        FILE *f=fopen(path,"rb"); if (!f) continue;
+        size_t got=fread(&p,1,sizeof(p),f); int extra=fgetc(f), error=ferror(f); fclose(f);
+        if (error || got!=sizeof(p) || extra!=EOF || p.magic!=DOSBOX_PROFILE_MAGIC || !dosbox_profile_valid(&p) ||
+            !p.hotkey || !strcmp(p.key,"@PROMPT") || dosbox_profile_path(p.key,expect,sizeof(expect)) || strcmp(expect,path)) continue;
+        int taken=0; for (unsigned k=0;k<n;k++) taken|=out[k].hotkey==p.hotkey;
+        if (taken) continue;
+        out[n].hotkey=p.hotkey;
+        snprintf(out[n].command,sizeof(out[n].command),"%s",p.command[0] ? p.command : p.key);
+        const char *base=strrchr(p.key,'\\'); base=base ? base+1 : strchr(p.key,':') ? strchr(p.key,':')+1 : p.key;
+        snprintf(out[n].name,sizeof(out[n].name),"%.15s",base);
+        char *dot=strrchr(out[n].name,'.'); if (dot && dot!=out[n].name) *dot=0;
+        n++;
+    }
+    closedir(dir); return n;
 }
 /* The profile key of a DOS program opened by its native path (Files, desktop
  * icons): the command the desktop types for it (apps/desktop/win32_launch.c

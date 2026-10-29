@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #include "diag_record.h"
 #include <string.h>
 #include <errno.h>
@@ -205,6 +206,7 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,i);
     }
     desk_v3_restack(d);
+    desk_dos_pointer(d);   /* fx-pif: an exclusive-mouse DOS window takes the pointer */
 }
 int desk_contains(struct desk_box b, int32_t x, int32_t y)
 { return x >= b.x && y >= b.y && (int64_t)x < (int64_t)b.x+b.w && (int64_t)y < (int64_t)b.y+b.h; }
@@ -284,7 +286,7 @@ void desk_cursor_update(struct desktop *d)
         if (vc->version==DESK_V3_VERSION && (d->v3_pointer_window || desk_contains(desk_content(vc),d->mouse_x,d->mouse_y))) {
             d->v3_cursor_id=vc->v3_cursor; d->v3_cursor_slot=(unsigned)vi;
             d->v3_cursor_hidden=vc->v3_visibility<0 || (vc->v3_pointer&DESK_V3_HIDDEN);
-        }
+        } else if (vc->dosbox && d->v3_pointer_window==vi+1) d->v3_cursor_hidden=(vc->v3_pointer&DESK_V3_HIDDEN)!=0;
     }
     /* Startup feedback decorates only the system's default arrow. Client
      * shapes and visibility, interactive operations and full-screen ownership
@@ -443,7 +445,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
             for (unsigned k=0;k<sizeof(modifiers)/sizeof(modifiers[0]);k++) desk_shell_key(d,modifiers[k],0);
             d->sh.logo_down=0; d->sh.logo_keys=0; memset(d->sh.chord,0,sizeof(d->sh.chord));
         }
-        d->layout_alt=d->layout_shift=d->layout_chord=d->text_dead=0;
+        d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=d->text_dead=0;
         d->buttons = (uint32_t)e.value & 7u;
         if(d->shell && d->sh.cfg.mouse_swap)d->buttons=(d->buttons&~3u)|((d->buttons&1)<<1)|((d->buttons&2)>>1);
         route(d, d->focus, DESK_KEY, &e);
@@ -452,14 +454,23 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
         d->text_routed=0;
         if(e.value==1 && e.code==0x3a)d->text_caps^=1;
-        if(d->shell && (e.code==0x38 || e.code==0x2a || e.code==0x36)) {
+        if(d->shell && (e.code==0x38 || e.code==0x138 || e.code==0x1d || e.code==0x11d || e.code==0x2a || e.code==0x36)) {
             if(e.code==0x38)d->layout_alt=e.value!=0;
-            else {unsigned bit=e.code==0x2a ? 1u : 2u;if(e.value)d->layout_shift|=bit;else d->layout_shift&=~bit;}
-            if(!d->layout_alt || !d->layout_shift)d->layout_chord=0;
-            else if(e.value==1 && !d->layout_chord && d->sh.cfg.layout_switch) {
-                d->layout_chord=1;d->sh.cfg.keyboard^=1;d->text_dead=0;
+            else if(e.code==0x138)d->layout_right_alt=e.value!=0;
+            else if(e.code==0x1d || e.code==0x11d) {
+                unsigned bit=e.code==0x1d ? 1u : 2u;
+                if(e.value)d->layout_ctrl|=bit;else d->layout_ctrl&=~bit;
+            } else {
+                unsigned bit=e.code==0x2a ? 1u : 2u;
+                if(e.value)d->layout_shift|=bit;else d->layout_shift&=~bit;
+            }
+            int chord=d->layout_shift && !d->layout_right_alt &&
+                (d->sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT ? d->layout_alt && !d->layout_ctrl :
+                 d->sh.cfg.layout_switch==CFG_SWITCH_CTRL_SHIFT ? d->layout_ctrl && !d->layout_alt : 0);
+            if(!chord)d->layout_chord=0;
+            else if(e.value==1 && !d->layout_chord) {
+                d->layout_chord=1;d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;
                 d->sh.alt_used=1;desk_preferences_changed(d);
-                /* Keep balanced modifier events at the focused client. */
             }
         }
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
@@ -499,7 +510,8 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
             unsigned mods=(d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) |
                 (d->sh.alt_code==0x138 ? CIUKI_KEYMAP_ALTGR : 0) | (d->text_caps ? CIUKI_KEYMAP_CAPS : 0);
             unsigned ch=ciuki_input_char(d->sh.cfg.keyboard,d->text_scan,mods);
-            if(ch)e.code=(int)ch;
+            if(!ch && (d->focus<0 || !d->clients[d->focus].v3_peer))break;
+            e.code=(int)ch; /* USER may have a different thread-local HKL. */
         }
         route(d,d->focus,DESK_KEY,&e);break;
     case CIUKI_INPUT_WHEEL:
@@ -547,6 +559,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->mouse_y>=b.y+b.h) d->mouse_y=b.y+b.h-1;
             }
         }
+        if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */
         if (d->shell && d->sh.dnd.active && !d->sh.dnd.menu) break;
@@ -584,12 +597,17 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 1 || e.code > 3 || (e.value != 0 && e.value != 1)) break;
         uint32_t mask = 1u << (e.code-1);
         if (e.value) d->buttons |= mask; else d->buttons &= ~mask;
+        if (!e.value && desk_console_pointer && desk_console_pointer(d)) break;
         if (!e.value && e.code == CIUKI_BUTTON_LEFT) title_press(d, 0);
         if (!e.value && d->drag >= 0 && !d->keyboard_geometry && e.code == CIUKI_BUTTON_LEFT) {
             desk_geometry_end(d,0); break;
         }
         if (e.value && d->keyboard_geometry && e.code==CIUKI_BUTTON_LEFT) { desk_geometry_end(d,0); break; }
         int i = desk_hit(d,d->mouse_x,d->mouse_y);
+        /* fx-pif: a click in an active exclusive-mouse DOS window takes the
+         * pointer back after Alt+Tab or a menu released it. */
+        if (e.value && i>=0 && i==d->focus && !d->v3_pointer_window && d->clients[i].dosbox &&
+            desk_contains(desk_content(&d->clients[i]),d->mouse_x,d->mouse_y)) desk_dos_pointer(d);
         if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE)) {
             int vi=d->v3_pointer_window-1;
             e.value2=0; route(d,vi,DESK_BUTTON,&e); break;
@@ -609,7 +627,11 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                 struct desk_client *c = &d->clients[i];
                 title_press(d, desk_title_code(d, d->mouse_x, d->mouse_y));
                 if (desk_contains(desk_close_box(c), d->mouse_x, d->mouse_y)) {
-                    if (d->shell) { desk_user_close(d,i); break; }
+                    if (d->shell) {
+                        if (d->sh.modifiers&DU_SHIFT) desk_close_folder_parents(d,i);
+                        else desk_user_close(d,i);
+                        break;
+                    }
                     struct ciuki_message m;
                     desk_message(&m, DESK_CLOSED, 4);
                     m.data[0] = (uint8_t)c->version; m.data[2] = (uint8_t)c->minor;

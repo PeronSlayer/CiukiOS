@@ -43,12 +43,15 @@ static int netsurf_wallpaper_request(const struct desk_client *c, const struct d
     path=p->argument+sizeof(prefix)-1;
     size_t length=strlen(path);
     if (path[0]!='/' || strstr(path,"/../") || strstr(path,"/./") || !path[1] ||
-        (length>=3 && !strcmp(path+length-3,"/..")) || (length>=2 && !strcmp(path+length-2,"/.")) || length>=128) return 0;
+        (length>=3 && !strcmp(path+length-3,"/..")) || (length>=2 && !strcmp(path+length-2,"/.")) || length>DESK_ARG_MAX-(sizeof(prefix)-1)) return 0;
+    for (const unsigned char *q=(const unsigned char *)path;*q;q++) if (*q<32 || *q==127) return 0;
     n=length;
     return (n>=4 && !strcasecmp(path+n-4,".png")) ||
            (n>=4 && !strcasecmp(path+n-4,".bmp")) ||
            (n>=4 && !strcasecmp(path+n-4,".jpg")) ||
-           (n>=5 && !strcasecmp(path+n-5,".jpeg"));
+           (n>=5 && !strcasecmp(path+n-5,".jpeg")) ||
+           (n>=4 && !strcasecmp(path+n-4,".jpe")) ||
+           (n>=4 && !strcasecmp(path+n-4,".gif"));
 }
 int desk_ignore_sigpipe(void)
 { return signal(SIGPIPE,SIG_IGN)==SIG_ERR ? -1 : 0; }
@@ -68,8 +71,26 @@ void desk_init(struct desktop *d, const struct desk_ops *ops, uint32_t w, uint32
         d->clients[i].channel = d->clients[i].surface = -1;
     desk_damage_add(&d->damage, (struct desk_box){0, 0, (int32_t)w, (int32_t)h}, w, h);
 }
+static void contrast_state(struct desktop *d,int i)
+{
+    int scheme=hc_index(d->sh.cfg.access.scheme);
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(m.data+16,d->sh.cfg.access.contrast&0x7f);
+    desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
+    desk_queue(d,i,&m);
+}
 void desk_theme_changed(struct desktop *d)
-{ desk_render_release(d); d->sh.background_valid=0; desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height); }
+{
+    desk_render_release(d); d->sh.background_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
+    /* Only connection anchors: one snapshot per v3 program, including idle
+     * clients. The state is carried directly; saving desktop.cfg is deferred. */
+    if(d->shell) for(int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) contrast_state(d,i);
+    }
+}
 int desk_free_slots(const struct desktop *d)
 {
     int n=0;
@@ -918,9 +939,14 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->order=++d->order; d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
         } else desk_focus(d, i);
-        if (c->initial_show==3) desk_zoom(d,i);
+        if (c->initial_show==3 && !c->resizable && c->dosbox) {
+            /* fx-pif: an MS-DOS window is already its largest (Windows 98
+             * limits it to its screen); maximised, it goes to the top left. */
+            struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y);
+        } else if (c->initial_show==3) desk_zoom(d,i);
         else if (c->initial_show==7) desk_minimize(d,i);
         c->initial_show=0;
+        if (c->dosbox) desk_dos_pointer(d);   /* fx-pif: the capture follows the placed window */
         if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
         if (d->shell_test && c->pid == d->shell_pid && d->shell_stage == 2) d->shell_stage = 3;
         if (d->tasks_test && d->tasks_stage == 1 && c->pid == d->tasks_pid) d->tasks_stage = 2;
@@ -969,8 +995,68 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
+    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
+        if (c->program!=DESK_APP_FILES || !c->window) break;
+        int opening=p.opcode==DESK_FOLDER_OPEN;
+        unsigned bytes=(unsigned)strlen(p.argument);
+        if (!p.index) {
+            if (!opening) c->folder_valid=0;
+            c->folder_bytes=0; c->folder_total=p.count; c->folder_opcode=p.opcode;
+            c->folder_serial=p.flags; c->folder_pending[0]=0;
+        }
+        if (!opening && !p.flags) break;
+        if (p.count>=sizeof(c->folder_pending) || p.index!=c->folder_bytes || p.count!=c->folder_total ||
+            p.opcode!=c->folder_opcode || p.flags!=c->folder_serial || bytes>p.count-p.index) {
+            if (!opening) c->folder_valid=0;
+            c->folder_bytes=0; c->folder_total=0; c->folder_opcode=0; break;
+        }
+        memcpy(c->folder_pending+p.index,p.argument,bytes+1); c->folder_bytes+=bytes;
+        if (c->folder_bytes!=p.count) break;
+        char canonical[FM_PATH];
+        int valid=!p.count || (c->folder_pending[0]=='/' &&
+            desk_utf8_valid((const uint8_t *)c->folder_pending,p.count) &&
+            !fm_posix_path(canonical,c->folder_pending) && !strcmp(canonical,c->folder_pending) &&
+            !fm_is_recycle(canonical));
+        c->folder_opcode=0;
+        if (!opening) {
+            c->folder_valid=valid;
+            if (valid) strcpy(c->folder_path,c->folder_pending);
+            break;
+        }
+        /* The normal launcher copies arguments before returning, and keeps
+         * deferred TASK_RESULT ownership on the ordinary launch job. */
+        d->launch_deferred=0;
+        desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+        struct desk_launch_request *r=&d->launch_request;
+        r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.flags; r->opcode=DESK_LAUNCH;
+        int result=valid ? desk_task_launch(d,"files",c->folder_pending) : -EINVAL;
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (!deferred) {
+            desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.flags);
+            desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
+            desk_queue(d,i,&reply);
+        }
+        break;
+    }
     case DESK_SET_CURSOR:
         c->cursor=p.flags; desk_cursor_update(d); break;
+    case DESK_DOS_POLICY:
+        /* fx-pif: only a desktop-launched DOS Box states its PIF settings.
+         * Run applies before its window exists, unless the launch (a
+         * shortcut's Run) named a state. */
+        if (!c->dosbox) break;
+        c->dos_flags=p.flags; c->dos_keys=p.values[0]; c->dos_hotkey=p.values[1];
+        if (!c->window) { if (c->initial_show<=1) c->initial_show=p.values[2]==1 ? 7 : p.values[2]==2 ? 3 : c->initial_show; }
+        else if (c->dos_policy && p.values[2]!=c->dos_run && !c->minimized) {
+            /* The DOS Box minimises after typing its program's command
+             * (the VM takes typed keys only with the focus). */
+            if (p.values[2]==1) desk_minimize(d,i);
+            else if (p.values[2]==2 && !c->resizable) { struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y); }
+        }
+        c->dos_policy=1; c->dos_run=p.values[2];
+        desk_dos_pointer(d);
+        break;
     case DESK_LEASE: {
         /* f7-14: native full screen through the common present lease. A
          * refused request is answered by an event with state 0 and the error. */
@@ -1044,9 +1130,17 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                          (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
         int shell_open = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
+        /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
+         * (the DOS Box sheet alone, "--settings=<absolute path>"). */
+        int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
+                           !strcmp(p.title,"dosbox") && !strncmp(p.argument,"--settings=/",12);
         /* G28: CiukNote hands a document above its limit to WordPad (one absolute path argument). */
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
+        /* FM-32: Quick View's Open File for Editing starts the file's registered program
+         * (CiukNote or a file-taking catalog program) with one absolute path, as Files does. */
+        int quickview_edit = p.opcode == DESK_LAUNCH && c->program == DESK_APP_QUICKVIEW && !c->taskman &&
+                             (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
         int ide_run = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&
                       !strcmp(p.title,"ciukide-run");
         int ide_guide = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&
@@ -1078,7 +1172,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !shell_open && !note_wordpad && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !shell_open && !dos_settings && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
@@ -1223,6 +1317,9 @@ static int saver_suppressed(const struct desktop *d)
         const struct desk_client *c=&d->clients[d->focus];
         if (c->window && !c->minimized && c->frame.x<=0 && c->frame.y<=0 &&
             c->frame.w>=(int)d->width && c->frame.h>=(int)d->height) return 1;
+        /* fx-pif: Misc "Allow screen saver" cleared (Windows 98: no saver
+         * while that MS-DOS program is in the foreground). */
+        if (c->window && !c->minimized && c->dosbox && c->dos_policy && !(c->dos_flags&DESK_DOS_SAVER)) return 1;
     }
     return 0;
 }
@@ -1506,7 +1603,7 @@ int desk_arrangeable(const struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS) return 0;
     const struct desk_client *c=&d->clients[i];
-    if (!c->window || c->minimized || c->internal || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
+    if (!c->window || c->minimized || (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
     if (c->version==DESK_V3_VERSION && ((c->v3_style&3)!=DESK_V3_OVERLAPPED || (c->v3_style&DESK_V3_TOPMOST))) return 0;
     for (int k=0;k<DESK_CLIENTS;k++)
         if (k!=i && d->clients[k].window && d->clients[k].owner_id==c->window_id) return 0;
@@ -1738,6 +1835,22 @@ int desk_show_desktop(struct desktop *d)
     if (n) return desk_minimize_all(d);
     if (desk_arrange_undo_kind(d)==DESK_ARRANGE_MINIMIZE_ALL) return desk_arrange_undo(d);
     return 0;
+}
+
+void desk_close_folder_parents(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    const struct desk_client *c=&d->clients[i];
+    if (!c->window || c->program!=DESK_APP_FILES || !c->folder_valid) { desk_user_close(d,i); return; }
+    /* Snapshot before ordinary close requests can change focus or modal state. */
+    char path[FM_PATH]; strcpy(path,c->folder_path);
+    for (int j=0;j<DESK_CLIENTS;j++) {
+        const struct desk_client *p=&d->clients[j];
+        if (j==i || !p->window || p->program!=DESK_APP_FILES || !p->folder_valid) continue;
+        size_t n=strlen(p->folder_path);
+        if (n<strlen(path) && (!n || (fm_volume(path)==fm_volume(p->folder_path) && fm_beneath(path,p->folder_path)))) desk_request_close(d,j);
+    }
+    desk_user_close(d,i);
 }
 
 void desk_request_close(struct desktop *d, int i)
@@ -2962,8 +3075,8 @@ void desk_v3_restack(struct desktop *d)
     }
     for (int a=0;a<n;a++) for (int b=0;b+1<n;b++) {
         struct desk_client *lo=&d->clients[list[b]], *hi=&d->clients[list[b+1]];
-        unsigned lp=lo->internal ? 2u : (lo->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
-        unsigned hp=hi->internal ? 2u : (hi->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
+        unsigned lp=lo->internal && lo->internal!=DESK_INTERNAL_CONSOLE ? 2u : (lo->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
+        unsigned hp=hi->internal && hi->internal!=DESK_INTERNAL_CONSOLE ? 2u : (hi->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
         if (lp>hp) {
             int t=list[b]; list[b]=list[b+1]; list[b+1]=t;
         }
@@ -2980,10 +3093,36 @@ void desk_v3_pointer_release(struct desktop *d)
 {
     if (d->v3_pointer_window>0) {
         int i=d->v3_pointer_window-1; struct desk_client *c=&d->clients[i]; struct ciuki_message m;
-        desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m);
+        /* fx-pif: a DOS window's exclusive mouse is the desktop's own capture. */
+        if (c->version==DESK_V3_VERSION) { desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m); }
         c->v3_pointer=0;
     }
     d->v3_pointer_window=0; d->v3_cursor_hidden=0; d->cursor_dirty=1;
+}
+/* fx-pif: Misc "Exclusive mode" (Windows 98: the mouse belongs to the MS-DOS
+ * program; the Windows pointer is unavailable while it is active). The
+ * focused DOS window with that policy holds a capture, clipped to its client
+ * area and hidden; Alt+Tab, Ctrl+Esc, a menu or another focus release it,
+ * and it returns when the window is active again. */
+void desk_dos_pointer(struct desktop *d)
+{
+    int f=d->focus;
+    struct desk_client *c=f>=0 ? &d->clients[f] : NULL;
+    int want=c && c->window && c->dosbox && c->dos_policy && (c->dos_flags&DESK_DOS_EXCLUSIVE) && !c->minimized &&
+             !d->sh.levels && !d->sh.switcher && !d->power.state && !d->sh.user_gate && d->drag<0;
+    if (!want) {
+        if (d->v3_pointer_window>0 && d->clients[d->v3_pointer_window-1].version!=DESK_V3_VERSION) desk_v3_pointer_release(d);
+        return;
+    }
+    struct desk_box clip=desk_content(c);
+    if (d->v3_pointer_window==f+1) { c->v3_clip=clip; return; }   /* placed again (Run maximised) */
+    desk_v3_pointer_release(d);
+    c->v3_pointer=DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_HIDDEN; c->v3_clip=clip; d->v3_pointer_window=f+1;
+    if (d->mouse_x<clip.x) d->mouse_x=clip.x;
+    if (d->mouse_x>=clip.x+clip.w) d->mouse_x=clip.x+clip.w-1;
+    if (d->mouse_y<clip.y) d->mouse_y=clip.y;
+    if (d->mouse_y>=clip.y+clip.h) d->mouse_y=clip.y+clip.h-1;
+    d->v3_cursor_hidden=1; d->cursor_dirty=1;
 }
 /* The lease event goes in the client's own envelope: v3 personality bridge
  * windows or, since f7-14, native v2 clients (DESK_LEASE_EVENT). */
@@ -3256,6 +3395,7 @@ void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *
 }
 void desk_preferences_changed(struct desktop *d)
 {
+    d->text_dead=0;
     d->shell_caret_hidden=0;d->shell_caret_next=0;
     d->cursor_dirty=1;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -3364,7 +3504,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         close_attachments(d,m,-1); desk_drop_client(d,peer); return -EINVAL;
     }
     if (p.opcode==DESK_HELLO) {
-        anchor->pid=m->sender_pid; anchor->hello=1; anchor->version=DESK_V3_VERSION; return 0;
+        anchor->pid=m->sender_pid; anchor->hello=1; anchor->version=DESK_V3_VERSION;
+        contrast_state(d,peer); return 0;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,&p);

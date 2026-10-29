@@ -510,7 +510,7 @@ static void script_coordinates(void)
     struct du_widget *places = du_get(&ui, 103);
     struct du_rect system = du_list_label(places, 3);
     printf("SCRIPT view_title=%d,%d list_item=%d,%d places_system=%d,%d file_title=%d,%d new_folder=%d,%d\n",
-           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,
+           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,   /* List, after Large and Small Icons (FM-1) */
            system.x + system.w / 2, system.y + system.h / 2, file.x + file.w / 2, file.y + file.h / 2,
            fbox.x + 40, fbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);
 }
@@ -542,7 +542,11 @@ static void drag_data(unsigned count, const char *first)
 }
 /* A drag over (x, y) answered with keys; returns the effect reported. */
 static unsigned over(uint32_t serial, int x, int y, unsigned keys)
-{ int before=statuses; files_drag_over(&app,serial,0,x,y,keys); assert(statuses==before+1 && status_serial==serial); return status_effect; }
+{
+    int before=statuses; files_drag_over(&app,serial,0,x,y,keys);
+    if (clock_ns<ui.now) clock_ns=ui.now;
+    assert(statuses==before+1 && status_serial==serial); return status_effect;
+}
 static void save_drag(const char *path, char type)
 { char *paths[]={(char *)path}; assert(!fm_drag_save(&fake_vfs,paths,&type,1)); }
 static void band(int x0, int y0, int x1, int y1, int mod)
@@ -551,6 +555,10 @@ static void band(int x0, int y0, int x1, int y1, int mod)
     motion(x0,y0); press(1); motion((x0+x1)/2,(y0+y1)/2); motion(x1,y1);
     if (mod) event(CIUKI_INPUT_KEY,mod,0,0);
 }
+static int folder_opened, folder_open_error;
+static char folder_open_path[FM_PATH];
+static int open_folder_window(struct files_app *a,const char *path)
+{ (void)a; folder_opened++; strcpy(folder_open_path,path); return folder_open_error; }
 static void file_drag_tests(void)
 {
     fake_image_tree();
@@ -669,16 +677,71 @@ static void file_drag_tests(void)
         /* A plain click in empty space clears the selection. */
         clock_ns+=600000000ull; click(sx,sy); assert(fm_selected(&app.model,NULL)==0);
     }
+    /* FM-1: Small Icons (C_SMALL_ICONS = 372 of apps/files/app.c): List's 16 px cells laid out row by row and
+     * scrolled vertically; arrows move in the grid; the Views button (C_VIEWS = 9) cycles Large, Small, List, Details. */
+    activate(372); assert(LIST()->view==DU_SMALL);
+    {
+        int a0=list_find("Band0.txt"),a1=list_find("Band1.txt"); assert(a0>=0 && a1==a0+1);
+        struct du_rect r0=du_list_row(LIST(),(unsigned)a0),r1=du_list_row(LIST(),(unsigned)a1);
+        assert(r0.h==DU_ROW && r1.h==DU_ROW && ((r1.y==r0.y && r1.x>r0.x) || (r1.x<r0.x && r1.y==r0.y+DU_ROW)));
+        unsigned cols=0; for (unsigned i=0;i<LIST()->count;i++) if (du_list_row(LIST(),i).y==du_list_row(LIST(),0).y) cols++;
+        assert(cols>=2);
+        fm_select(&app.model,0,0); files_update(&app);
+        key(DU_KEY_RIGHT); assert(app.model.active==1);
+        key(DU_KEY_DOWN); assert(app.model.active==1+cols);
+        key(DU_KEY_LEFT); assert(app.model.active==cols);
+        struct du_rect lab=du_list_label(LIST(),1); clock_ns+=600000000ull; click(lab.x+2,lab.y+2); assert(app.model.active==1);
+        dump("small-icons");
+        activate(9); assert(LIST()->view==DU_LIST);
+        activate(9); assert(LIST()->view==DU_DETAILS);
+        activate(9); assert(LIST()->view==DU_THUMBS);
+        activate(9); assert(LIST()->view==DU_ICONS);
+        activate(9); assert(LIST()->view==DU_SMALL);
+    }
+    puts("PASS FM-1 Files Small Icons: row-major 16 px cells, grid arrows, label hit, Views button cycle");
     LIST()->view=DU_DETAILS; files_update(&app);
     /* The band auto-scrolls past the bottom edge. */
-    for (int k=0;k<30;k++) { char name[32]; snprintf(name,sizeof(name),"/Documents/More%02d.txt",k); fake_file(name,1,1); }
+    for (int k=0;k<90;k++) { char name[64]; snprintf(name,sizeof(name),"/Documents/More%03d-long-name.txt",k); fake_file(name,1,1); }
     assert(!files_navigate(&app,"/Documents"));
     body=du_list_body(LIST()); clock_ns+=600000000ull;
     motion(body.x+body.w-8,body.y+4); press(1); motion(body.x+30,body.y+body.h+20);
     int before=LIST()->scroll; clock_ns+=60000000ull; du_tick(&ui,clock_ns); clock_ns+=60000000ull; du_tick(&ui,clock_ns);
     assert(LIST()->scroll>before && LIST()->band); release(1);
     assert(fm_selected(&app.model,NULL)>(unsigned)(body.h/DU_ROW));
+    LIST()->view=DU_ICONS; LIST()->scroll=0; files_update(&app);
+    body=du_list_body(LIST()); clock_ns+=600000000ull;
+    motion(body.x+body.w-2,body.y+body.h-2); press(1); assert(LIST()->band);
+    before=LIST()->scroll; motion(body.x+20,body.y+body.h+20);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns); assert(LIST()->scroll>before); release(1);
+    LIST()->view=DU_LIST; LIST()->hscroll=0; files_update(&app);
+    body=du_list_body(LIST()); struct du_rect first_label=du_list_label(LIST(),0);
+    clock_ns+=600000000ull; motion(first_label.x+first_label.w+6,first_label.y+2); press(1); assert(LIST()->band);
+    before=LIST()->hscroll; motion(body.x+body.w+20,body.y+body.h-2);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns);
+    assert(LIST()->hscroll>before); release(1);
+    LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
     puts("PASS fx-19 Files rubber band: details/list/icons, plain/Ctrl toggle/Shift add, empty click clears, auto-scroll past the edge, dotted band frames");
+
+    /* DragOver repeats scroll each view while the pointer rests at an
+     * edge, including list view's horizontal columns; the reverse edge
+     * scrolls back. Leave clears the highlighted target. */
+    struct du_rect saved_box=LIST()->box;
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        LIST()->view=modes[v]; LIST()->box.w=220; LIST()->box.h=150;
+        LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+        save_drag("/mnt/e/Other.txt",'F'); body=du_list_body(LIST());
+        int ex=modes[v]==DU_LIST ? body.x+body.w-2 : body.x+body.w/2;
+        int ey=modes[v]==DU_LIST ? body.y+body.h/2 : body.y+body.h-2;
+        for (unsigned k=0;k<3;k++) { ui.now+=100000000ull; over(80+v,ex,ey,0); }
+        int offset=modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll; assert(offset>=3);
+        ex=modes[v]==DU_LIST ? body.x+2 : ex; ey=modes[v]==DU_LIST ? ey : body.y+2;
+        over(80+v,ex,ey,0);
+        assert((modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll)<offset);
+        files_drag_over(&app,80+v,1,0,0,0); assert(!LIST()->drop_hot);
+    }
+    LIST()->box=saved_box; LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files edge scrolling: stationary repeated DragOver scrolls icons/details vertically and list horizontally, reverse edge and leave");
 
     /* Keyboard selection: Ctrl+A, Shift+arrows extend from the anchor, Ctrl+arrows move the focus, Ctrl+Space toggles. */
     du_focus(&ui,107); clock_ns+=600000000ull;
@@ -689,6 +752,88 @@ static void file_drag_tests(void)
     event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_SPACE); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
     assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected && !app.model.entries[3].selected);
     puts("PASS fx-19 Files keyboard selection: Ctrl+A, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==3 && !app.model.entries[4].selected);
+    assert(app.model.active==4 && app.model.anchor==4);
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected);
+    /* Ctrl+Shift extends, preserving a disjoint selected item and the anchor. */
+    fm_select(&app.model,8,0); fm_select(&app.model,1,2); files_update(&app);
+    LIST()->scroll=0; du_list_ensure(LIST(),4);
+    struct du_rect range=du_list_label(LIST(),4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+    click(range.x+4,range.y+4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(app.model.anchor==1 && app.model.active==4 && fm_selected(&app.model,NULL)==5 && app.model.entries[8].selected);
+    chord(DU_KEY_LSHIFT,DU_KEY_DOWN);
+    assert(app.model.anchor==1 && app.model.active==5 && fm_selected(&app.model,NULL)==5 && !app.model.entries[8].selected);
+
+    /* FM-38: real Ctrl+double-click, unchanged current folder, launch errors. */
+    assert(!files_navigate(&app,"/Documents")); LIST()->scroll=0; files_update(&app);
+    app.folder_open=open_folder_window; label_point("Target",&x,&y);
+    for (int failure=0;failure<2;failure++) {
+        folder_open_error=failure ? -EACCES : 0;
+        clock_ns+=1000000000ull; ui.last_click_widget=-1;
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); motion(x,y); press(1); release(1); press(1); release(1);
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+        assert(folder_opened==failure+1 && !strcmp(folder_open_path,"/Documents/Target") && !strcmp(app.model.path,"/Documents"));
+        if (failure) { assert(du_dialog_id(&ui)); du_dialog_close(&ui); }
+    }
+    clock_ns+=1000000000ull; ui.last_click_widget=-1;
+    motion(x,y); press(1); release(1); press(1); release(1);
+    assert(!strcmp(app.model.path,"/Documents/Target") && folder_opened==2);
+    puts("PASS fx-select Files: Space, Ctrl+Shift mouse range/anchor, Shift keyboard replacement, Ctrl+double-click new window/error and ordinary navigation");
+
+    /* Folder hover navigation works in each list view; moving away resets
+     * the deadline and a refused recursive folder never opens. */
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        assert(!files_navigate(&app,"/Documents")); LIST()->view=modes[v]; files_update(&app);
+        save_drag("/Documents/Desktop/Third.txt",'F'); label_point("Target",&tx,&ty);
+        unsigned serial=40+v;
+        assert(over(serial,tx,ty,0)==FM_EFFECT_MOVE);
+        ui.now+=900000000ull; over(serial,tx,ty,0); assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial,1,0,0,0);
+        ui.now+=200000000ull; over(serial,tx,ty,0); assert(!app.loading);
+        ui.now+=1100000000ull; over(serial,tx,ty,0); files_test_wait(&app);
+        assert(!strcmp(app.model.path,"/Documents/Target") && app.drag_count==1);
+        files_drag_over(&app,serial,1,0,0,0);
+        assert(!files_navigate(&app,"/Documents")); label_point("Target",&tx,&ty);
+        save_drag("/Documents/Target",'D'); assert(over(serial+10,tx,ty,0)==FM_EFFECT_NONE);
+        ui.now+=2000000000ull; over(serial+10,tx,ty,0);
+        assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial+10,1,0,0,0);
+    }
+    LIST()->view=DU_DETAILS; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files folder hover: icons/list/details navigate after one second, leave resets delay, recursive target refused, drag data retained");
+
+    /* Places folder targets share the hover path without selecting a row. */
+    assert(!files_navigate(&app,"/Documents/Target"));
+    save_drag("/mnt/e/Other.txt",'F');
+    int place=-1;
+    for (unsigned i=0;i<app.place_count;i++) if (!strcmp(app.places[i].path,"/Documents")) place=(int)i;
+    assert(place>=0);
+    struct du_widget *places=du_get(&ui,103);
+    struct du_rect place_label=du_list_label(places,(unsigned)place);
+    assert(over(95,place_label.x+4,place_label.y+place_label.h/2,0)==FM_EFFECT_COPY && places->drop_hot==place+1);
+    ui.now+=1100000000ull; over(95,place_label.x+4,place_label.y+place_label.h/2,0); files_test_wait(&app);
+    assert(!strcmp(app.model.path,"/Documents")); files_drag_over(&app,95,1,0,0,0);
+    puts("PASS fx-dnd2 DD-4 Places: folder target highlight and timed navigation");
+
+    /* A failed delete after a move's copy keeps both copies. Acknowledging
+     * the summary exposes every retained name through the real dialog path. */
+    fake_file("/mnt/e/KeepOne.txt",12,1); fake_file("/mnt/e/KeepTwo.txt",18,2);
+    char *kept_paths[]={"/mnt/e/KeepOne.txt","/mnt/e/KeepTwo.txt"}; char kept_types[]={'F','F'};
+    assert(!fm_drag_save(&fake_vfs,kept_paths,kept_types,2));
+    assert(!files_navigate(&app,"/Documents/Target"));
+    snprintf(fake_readonly,sizeof(fake_readonly),"/mnt/e"); body=du_list_body(LIST());
+    files_drag_drop(&app,97,body.x+body.w-30,body.y+body.h-30,FM_EFFECT_MOVE); tick(); files_test_wait(&app);
+    assert(!app.job_active && app.job.state==FM_DONE && app.job.kept==2);
+    assert(fake_lookup(kept_paths[0])>=0 && fake_lookup(kept_paths[1])>=0 &&
+           fake_lookup("/Documents/Target/KeepOne.txt")>=0 && fake_lookup("/Documents/Target/KeepTwo.txt")>=0);
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"Both copies are kept"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepOne.txt"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepTwo.txt"));
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui)); fake_readonly[0]=0;
+    puts("PASS fx-dnd2 DD-7 Files drop: both copies retained, summary followed by each named warning on acknowledgement");
     files_destroy(&app); fake_assert_clean();
 }
 
@@ -774,6 +919,9 @@ static void system_name_tests(void)
     files_destroy(&app); fake_assert_clean(); assert(!unsetenv("CIUKI_SETTINGS"));
     puts("PASS fx-desk-arrange Files names: shared persisted labels in Places/tree/Go/address/title formatter, live worker reload, per-user isolation");
 }
+
+#include "files_thumbnails_test.inc"
+
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
@@ -794,7 +942,7 @@ int main(int argc, char **argv)
     assert(ui.menu == 2);
     dump("menu-view");
     struct du_rect vbox = du_menu_box(&ui, app.view_items, 10, view.x, view.y + view.h);
-    click(vbox.x + 40, vbox.y + 3 + 17 + 8);
+    click(vbox.x + 40, vbox.y + 3 + 2 * 17 + 8);   /* List, the third row since FM-1 Small Icons */
     assert(ui.menu < 0 && du_get(&ui, 107)->view == DU_LIST);
 
     /* Places > System: checkpoint 1. */
@@ -866,6 +1014,8 @@ int main(int argc, char **argv)
     event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 1, 0); click(list->box.x + 40, list_row_y(list, (unsigned)vmm)); event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 0, 0);
     assert(fm_selected(&app.model, NULL) == 4 && app.model.entries[vmm].selected);
     dump("multi-select");
+    click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
+    assert(list->view == DU_THUMBS);
     click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
     assert(list->view == DU_ICONS);
     dump("system-icons");
@@ -1001,6 +1151,7 @@ int main(int argc, char **argv)
     files_destroy(&app); fake_assert_clean();
     file_drag_tests();
     system_name_tests();
+    thumbnail_tests(argc>3 ? argv[3] : NULL);
     free(pixels);
     puts("PASS Files UI: script checkpoints 1-5, views, sorting, selection, context menus, properties, replace, Copy of, rename errors, tree, address, open, help/about");
     return 0;

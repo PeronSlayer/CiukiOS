@@ -1,3 +1,4 @@
+#include "../desktop/low_resources.h"
 /* SPDX-License-Identifier: MIT
  * Included after recycle.inc to share G2's bin lock and INFO2 transaction. */
 #include "cleanup.h"
@@ -217,10 +218,7 @@ void fm_cleanup_destroy(struct fm_cleanup *p)
 }
 uint64_t fm_cleanup_low_threshold(uint64_t capacity)
 {
-    const uint64_t mib = 1024ull * 1024;
-    if (capacity <= 512 * mib) return 25 * mib;
-    if (capacity >= 2048 * mib) return 65 * mib;
-    return 25 * mib + (capacity - 512 * mib) * 40 / 1536;
+    return lr_disk_threshold(capacity);
 }
 int fm_cleanup_space_warning(uint32_t *seen, char drive, uint64_t capacity, uint64_t free_bytes)
 {

@@ -38,6 +38,11 @@ struct dosvm_config {
      * Resource Kit table 25.2 xml/eml): the pool is backed eagerly at
      * creation and stays resident. Default: demand-zero, pageable pool. */
     bool memory_locked;
+    /* fx-pif (Windows 98 PIF Memory page, CREATE limits): the conventional
+     * total in KB (0: 640), and EMS/XMS/DPMI caps in KB (0: automatic, the
+     * shared pool; CIUKI_DOSVM_LIMIT_NONE: no EMS/XMS memory). They only
+     * lower what the existing pool and quotas provide. */
+    uint32_t conventional_kb, ems_kb, xms_kb, dpmi_kb;
     void (*record_observer)(struct dosvm *,const char *,unsigned,void *);
     void *record_arg; /* selected controller only, lifetime through destroy */
     uint8_t serial[4]; /* trusted launch: 0=null, 1..8=native COM1..8 */

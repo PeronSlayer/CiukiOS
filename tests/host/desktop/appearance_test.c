@@ -58,6 +58,8 @@ int main(void)
     assert(!memcmp(&a.appearance,&b.appearance,sizeof(a.appearance)));
     assert(!cfg_desktop_theme_delete(&b,"My Desktop") && cfg_desktop_theme_use(&b,"My Desktop",&restored));
     assert(!cfg_scheme_use(&a,"Windows Standard"));
+    assert(a.appearance.dpi==120); /* selecting a scheme preserves global DPI */
+    a.appearance.dpi=96;
     assert(!desk_theme_use("Ciuki Blue")); desk_appearance_apply(&a.appearance);
     assert(desk_theme->title[0]==0x000080 && desk_theme->title[1]==0x1084d0);
     assert(desk_metric(AP_SCROLLBAR,0)==16);

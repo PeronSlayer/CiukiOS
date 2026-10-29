@@ -83,3 +83,38 @@ These are host results. Physical PS/2/USB devices and real desktop operation
 remain unqualified; the lead owns that evidence. Leak detection stays enabled
 in scripts that enable it: their assertion-complete runs cannot exit cleanly
 in the current ptrace-restricted sandbox because LeakSanitizer requires ptrace.
+
+## fx-layouts extension
+
+The append-only catalog now contains 19 layouts (the original US/Italian and
+17 additional European/American layouts, including US-International). The
+source table snapshot records all Shift/Caps/AltGr states and the explicit
+composition pairs from Microsoft's published diagrams. See
+[fx-layouts evidence](../validation/fx-layouts.md) for source links and the
+outstanding Windows 98 historical qualification.
+
+The Keyboard page has an installed-language list. Add installs the chosen
+layout; Properties replaces the selected entry with the layout choice; Remove
+keeps at least one entry; Set as Default also activates that entry. Selection
+of a list row alone does not change the active layout. The saved default is
+used at session startup and user switches. Older files with only `keyboard=`
+use that layout as their default.
+
+`keyboard_mask` identifies installed catalog entries, `keyboard_default` is
+the default index, `layout_switch` is 0=None, 1=Left Alt+Shift, 2=Ctrl+Shift,
+and `language_indicator` independently controls the tray icon. All use the
+existing per-user profile settings file and durable writer. A hotkey cycles
+installed entries once per chord, in either modifier order; AltGr does not
+trigger switching. The tray is hidden for a single installed entry.
+
+The existing input snapshot now carries 14 values: the original 11 followed
+by installed mask, default index and indicator flag. Native and Win32 clients
+receive the active index through that session snapshot. USER reports distinct
+opaque HKLs, separately retains the Microsoft KLID (including `00020409`),
+and emits WM_INPUTLANGCHANGE for activation/snapshot changes. ToUnicode and
+ToUnicodeEx share composition state with ToAscii/ToAsciiEx. Focus/layout reset
+clears a pending accent. The established Italian circumflex extension remains.
+
+These desktop layouts do not install a DOS KEYB table. DOS VMs retain their
+scan-code/BIOS/DOS behavior; a DOS program does not inherit the desktop's
+AltGr/dead-key translator.

@@ -555,6 +555,57 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     return 1;
 }
 
+/* The popup owns no text: commands reuse the editor's undo/clipboard paths. */
+int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int y)
+{
+    if (!w || w->disabled || w->hidden || (w->kind!=DU_EDIT && w->kind!=DU_TEXTAREA)) return 0;
+    struct du_textarea *ta=w->kind==DU_TEXTAREA ? w->data : NULL;
+    if (w->kind==DU_TEXTAREA && !ta) return 0;
+    if (keyboard) {
+        if (ta) { du_ta_fit(ta,w->box); struct du_rect r=du_ta_caret(ta,w->box); x=r.x; y=r.y+r.h; }
+        else {
+            size_t start=char_at(w->text,w->offset),end=w->cursor;
+            x=text_x(w);
+            for (size_t at=start;at<end && w->text[at];) {
+                size_t used; unsigned ch=desk_utf8_decode(w->text+at,&used);
+                x+=desk_text_advance(desk_theme->font_ui,ch); at+=used;
+            }
+            if (x>w->box.x+w->box.w-4) x=w->box.x+w->box.w-4;
+            y=w->box.y+(w->box.h+DU_GLYPH_H)/2;
+        }
+    }
+    /* Applications with an existing edit menu retain their commands and
+     * accelerator labels; the toolkit supplies the standard default. */
+    du_emit(u,(struct du_event){.type=DU_EV_CONTEXT,.id=w->id,.index=-1,.x=x,.y=y,.keyboard=keyboard});
+    if (u->popup || u->menu>=0) return 1;
+    int selected=ta ? du_ta_has_selection(ta) : w->cursor!=w->anchor;
+    int readonly=ta && ta->readonly;
+    int undo=ta ? du_ta_can_undo(ta) : u->undo.w==w;
+    static const char *const labels[]={"&Undo","Cu&t","&Copy","&Paste","&Delete","Select &All"};
+    int enabled[]={undo && !readonly,selected && !readonly,selected,
+                   !readonly && du_clipboard_get()[0],selected && !readonly,
+                   ta ? ta->len!=0 : w->text[0]!=0};
+    for (unsigned i=0;i<6;i++) u->text_menu[i]=(struct du_menu_item){.label=labels[i],.id=(int)i,
+        .flags=enabled[i] ? 0 : DU_ITEM_DISABLED};
+    u->text_menu_owner=w;
+    du_popup(u,u->text_menu,6,x,y,w->id);
+    u->menu_keyboard=keyboard;
+    return 1;
+}
+void du_text_menu_command(struct du_ui *u, unsigned command)
+{
+    struct du_widget *w=u->text_menu_owner;
+    u->text_menu_owner=NULL;
+    if (!w || command>=6 || (u->text_menu[command].flags&DU_ITEM_DISABLED)) return;
+    static const unsigned keys[]={0x2c,0x2d,0x2e,0x2f,DU_KEY_DELETE,0x1e};
+    unsigned saved=u->modifiers; int ready=u->input_text_ready;
+    u->modifiers=command==4 ? 0 : DU_CTRL; u->input_text_ready=0;
+    if (u->dialog.kind) du_dialog_key(u,keys[command]);
+    else du_widget_key(u,w,keys[command]);
+    u->modifiers=saved; u->input_text_ready=ready;
+    if (u->dialog.kind) du_invalidate(u,u->dialog.box);
+}
+
 static int draw_caret_visible=1;
 void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
 {
@@ -1130,6 +1181,7 @@ void du_render(struct du_ui *u)
         if (u->paint) u->paint(u,u->user);
         c->clip=repaint; du_draw_menus(u);
         c->clip=repaint; du_draw_dialog(u);
+        if (u->dialog.kind && u->popup) { c->clip=repaint; du_draw_menus(u); }
         c->clip=repaint; du_draw_overlays(u);
     }
     u->rendered=(struct du_rect){0};
@@ -1234,6 +1286,8 @@ int du_widget_wheel(struct du_ui *u, struct du_widget *w, int detents)
 int du_widget_key(struct du_ui *u, struct du_widget *w, unsigned code)
 {
     if (w->disabled) return 0;
+    if ((code==DU_KEY_MENU || (code==DU_KEY_F10 && u->modifiers==DU_SHIFT)) &&
+        du_text_menu(u,w,1,0,0)) return 1;
     switch (w->kind) {
     case DU_EDIT: return du_edit_key(u, w, code);
     case DU_LISTVIEW: case DU_TREE: return du_list_key(u, w, code);
@@ -1271,6 +1325,7 @@ int du_widget_key(struct du_ui *u, struct du_widget *w, unsigned code)
 int du_widget_press(struct du_ui *u, struct du_widget *w, int button, int x, int y)
 {
     if (w->disabled) return 1;
+    if (button==2 && du_text_menu(u,w,0,x,y)) return 1;
     switch (w->kind) {
     case DU_CANVAS:
         if (w->drag) return 1;
@@ -1460,8 +1515,8 @@ static void key_down(struct du_ui *u, unsigned code)
         if (help_key(u)) return;
     }
     if (u->combo_open) { du_combo_overlay_key(u, code); return; }
-    if (u->dialog.kind) { du_dialog_key(u, code); return; }
     if (u->menu >= 0 || u->popup) { du_menu_key(u, code); return; }
+    if (u->dialog.kind) { du_dialog_key(u, code); return; }
     if (code == DU_KEY_F10 && !(u->modifiers & ~DU_SHIFT)) {
         if (u->modifiers & DU_SHIFT) { /* Shift+F10: context menu of the focus */ }
         else { du_menu_open(u, 0, 1); return; }
@@ -1485,6 +1540,7 @@ static void key_down(struct du_ui *u, unsigned code)
     }
     struct du_widget *f = u->focus >= 0 && (unsigned)u->focus < u->count ? &u->widgets[u->focus] : NULL;
     if (f && (f->hidden || f->disabled)) f = NULL;
+    if (f && (code==DU_KEY_MENU || (code==DU_KEY_F10 && u->modifiers==DU_SHIFT)) && du_text_menu(u,f,1,0,0)) return;
     if (f && f->kind==DU_EDIT && du_edit_key(u,f,code)) return;
     if (f && f->kind==DU_COMBO && f->editable && du_combo_key(u,f,code)) return;
     if (f && f->kind == DU_TEXTAREA && f->data && ((struct du_textarea *)f->data)->readonly &&
@@ -1544,7 +1600,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (code == DU_KEY_CAPS && e->value == 1) { u->caps = !u->caps; return; }
         if (code == DU_KEY_LSHIFT || code == DU_KEY_RSHIFT || code == DU_KEY_LCTRL || code == DU_KEY_RCTRL) return;
         unsigned ch=du_key_char(u,code);
-        u->input_text_count=ciuki_input_compose(&u->input_dead,ch,u->input_layout==1 && code==0x0d && (u->modifiers&DU_SHIFT),u->input_text);
+        u->input_text_count=ciuki_input_compose_layout((int)u->input_layout,&u->input_dead,ch,ciuki_input_dead((int)u->input_layout,code,(u->modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) | (u->keys[0x138] ? CIUKI_KEYMAP_ALTGR : 0) | (u->caps ? CIUKI_KEYMAP_CAPS : 0)),u->input_text);
         if(ch && !u->input_text_count)return;
         u->input_text_ready=ch!=0;
         u->input_caret_on=1;u->input_caret_deadline=u->now+(uint64_t)u->input_blink_ms*1000000;
@@ -1592,6 +1648,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
     du_tip_hide(u);
     if (e->value) { du_help_tip_hide(u); if (u->whats_this) { context_click(u); return; } }
     if (u->combo_open) { du_combo_overlay_button(u, button, e->value != 0); return; }
+    if (u->popup && u->dialog.kind) { if (e->value) du_menu_press(u,button); else du_menu_release(u,button); return; }
     if (u->dialog.kind) { if (e->value) du_dialog_press(u, button); else du_dialog_release(u, button); return; }
     if (e->value) {
         /* A second button cannot steal an application's drawing capture. */

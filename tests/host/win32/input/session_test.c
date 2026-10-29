@@ -4,9 +4,18 @@
 #include "../user32/user32_test.c"
 #undef main
 #include "input_tables.h"
+#include "layout_vectors.h"
+#include "../../../../apps/desktop/keymap.h"
+#include "../../../../apps/desktop/input_vk.h"
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
 static unsigned notifications;
+static unsigned language_changes;
+static uintptr_t language_hkl;
+static LRESULT W32API layout_procedure(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if(m==0x51) {language_changes++;language_hkl=(uintptr_t)lp;}
+  return procedure(h,m,wp,lp);
+}
 BOOL W32API SetEvent(HANDLE h) {
   CHECK(h == (HANDLE)77);
   notifications++;
@@ -92,10 +101,132 @@ static void layouts(void) {
   puts("PASS pinned US/Italian scan VK DIK lParam characters; spacing accents "
        "and dead-key composition");
 }
+static void extended_layouts(void) {
+  uintptr_t list[CIUKI_LAYOUT_COUNT];WCHAR out[2];uint16_t ansi;uint8_t keys[256]={0};
+  shared_input[DESK_INPUT_INSTALLED-1]=CIUKI_LAYOUT_ALL;
+  u32_input_snapshot(shared_input);
+  ActivateKeyboardLayout(0x04090409,0x100);
+  CHECK(GetKeyboardLayoutList(0,0)==CIUKI_LAYOUT_COUNT);
+  CHECK(GetKeyboardLayoutList(CIUKI_LAYOUT_COUNT,list)==CIUKI_LAYOUT_COUNT);
+  for(UINT k=0;k<sizeof(source_layouts)/sizeof(source_layouts[0]);k++) {
+    const struct layout_identity *r=&source_layouts[k];
+    const struct ciuki_layout_info *info=ciuki_keymap_info(r->layout);
+    CHECK(info->klid==r->klid && info->hkl==r->hkl);
+    BOOL found=0;
+    for(UINT i=0;i<CIUKI_LAYOUT_COUNT;i++)if(list[i]==r->hkl)found=1;
+    CHECK(found);
+  }
+  CHECK(GetKeyboardLayoutList(1,list)==1 && !GetKeyboardLayoutList(-1,list));
+  for(UINT k=0;k<CIUKI_LAYOUT_COUNT;k++) {
+    uintptr_t old=GetKeyboardLayout(0),h=ciuki_keymap_info(k)->hkl;
+    for (UINT scan=0;scan<=0x200;scan++)
+      CHECK(u32_scan_vk(k,scan)==ciuki_input_vk(k,scan));
+    unsigned before=language_changes;
+    CHECK(ActivateKeyboardLayout(h,0)==old && GetKeyboardLayout(0)==h);
+    CHECK(old==h || (language_changes>before && language_hkl==h));
+    char name[9],expected[9];snprintf(expected,sizeof(expected),"%08X",ciuki_keymap_info(k)->klid);
+    CHECK(GetKeyboardLayoutNameA(name) && !strcmp(name,expected));
+  }
+  CHECK(ActivateKeyboardLayout(1,0)==ciuki_keymap_info(CIUKI_LAYOUT_COUNT-1)->hkl);
+  CHECK(GetKeyboardLayout(0)==ciuki_keymap_info(0)->hkl);
+  CHECK(ActivateKeyboardLayout(0,0)==ciuki_keymap_info(0)->hkl);
+  CHECK(GetKeyboardLayout(0)==ciuki_keymap_info(CIUKI_LAYOUT_COUNT-1)->hkl);
+  CHECK(!ActivateKeyboardLayout(0xdeadbeef,0));
+  CHECK(MapVirtualKeyExA(0x15,1,0x04070407)=='Z');
+  CHECK(MapVirtualKeyExA(0x10,1,0x040c040c)=='A');
+  CHECK(MapVirtualKeyExA('M',0,0x040c040c)==0x27);
+  CHECK(MapVirtualKeyExA(0x32,1,0x040c040c)==0xbc);
+  CHECK(ToUnicodeEx(0xdd,0,keys,out,2,0,0x040c040c)==-1 && out[0]=='^');
+  CHECK(ToUnicodeEx(32,0x39,keys,out,2,0,0x040c040c)==1);
+  for(UINT k=0;k<sizeof(source_chars)/sizeof(source_chars[0]);k++) {
+    const struct layout_character *r=&source_chars[k];uintptr_t h=ciuki_keymap_info(r->layout)->hkl;
+    memset(keys,0,sizeof(keys));keys[16]=r->mods&1 ? 128 : 0;
+    keys[165]=r->mods&2 ? 128 : 0;keys[20]=r->mods&4 ? 1 : 0;
+    /* Non-character scan positions have separate VK/control semantics. */
+    if(!r->cp)continue;
+    UINT vk=u32_scan_vk(r->layout,r->scan);
+    CHECK(ToUnicodeEx(vk,r->scan,keys,out,2,0,h)==(r->dead ? -1 : 1) && out[0]==r->cp);
+    if(r->dead) {
+      uint8_t plain[256]={0};CHECK(ToUnicodeEx(32,0x39,plain,out,2,0,h)==1 && out[0]==r->cp);
+    }
+    CHECK(ToAsciiEx(vk,r->scan,keys,&ansi,0,h)==(r->dead ? -1 : 1) && ansi==u32_ansi(r->cp));
+    if(r->dead) {uint8_t plain[256]={0};CHECK(ToUnicodeEx(32,0x39,plain,out,2,0,h)==1);}
+  }
+  for(UINT k=0;k<sizeof(source_pairs)/sizeof(source_pairs[0]);k++) {
+    const struct layout_pair *r=&source_pairs[k];
+    u32_thread()->dead_accent=r->accent;u32_thread()->dead_layout=r->layout+1;
+    memset(keys,0,sizeof(keys));uintptr_t h=ciuki_keymap_info(r->layout)->hkl;
+    BOOL found=0;
+    for(UINT mods=0;mods<8 && !found;mods++)for(UINT scan=1;scan<0x74;scan++) {
+      if(ciuki_keymap_char((int)r->layout,scan,mods)!=r->base)continue;
+      keys[16]=mods&1 ? 128 : 0;keys[165]=mods&2 ? 128 : 0;keys[20]=mods&4 ? 1 : 0;
+      CHECK(ToUnicodeEx(u32_scan_vk(r->layout,scan),scan,keys,out,2,0,h)==1 && out[0]==r->result);
+      found=1;break;
+    }
+    CHECK(found);
+  }
+  memset(keys,0,sizeof(keys));ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_US_INTL)->hkl,0);
+  CHECK(ToUnicode(0xde,0x28,keys,out,2,0)==-1 && out[0]==0x27);
+  CHECK(ToUnicode('X',0x2d,keys,out,2,0)==2 && out[0]==0x27 && out[1]=='x');
+  CHECK(ToUnicode('A',0x1e,keys,out,0,0)==0);
+  CHECK(ToUnicode('A',0x801e,keys,out,2,0)==0);
+  unsigned owner=ui_kernel_current();DWORD tid=ui_kernel_tid();
+  uintptr_t main_layout=GetKeyboardLayout(0);
+  ui_kernel_switch(1);DWORD other=ui_kernel_tid();
+  CHECK(GetKeyboardLayout(0)==0x04090409 && GetKeyboardLayout(tid)==main_layout);
+  CHECK(ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_DE)->hkl,0)==0x04090409);
+  CHECK(GetKeyboardLayout(tid)==main_layout);
+  ui_kernel_switch(owner);
+  CHECK(GetKeyboardLayout(0)==main_layout && GetKeyboardLayout(other)==0x04070407);
+  CHECK(!GetKeyboardLayout(0xffffffffu));
+  ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_FR)->hkl,0x100);
+  CHECK(GetKeyboardLayout(0)==0x040c040c && GetKeyboardLayout(other)==0x040c040c);
+  ActivateKeyboardLayout(0x04090409,0x100);
+  ActivateKeyboardLayout(0x409,0);CHECK(GetKeyboardLayout(0)==0x04090409);
+  shared_input[0]=0;shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);u32_layout=0;
+  CHECK(!ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_DE)->hkl,0));
+  puts("PASS fx-layouts: installed HKL list, activation, KLIDs, all source characters, ANSI, Unicode and dead compositions");
+  puts("PASS fx-layouts independent thread HKLs, TID query and process activation");
+}
 static MSG next_key(HWND h) {
   MSG m;
   CHECK(PeekMessageA(&m, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE));
   return m;
+}
+static void extended_messages(HWND h) {
+  shared_input[0]=CIUKI_LAYOUT_DE;shared_input[DESK_INPUT_INSTALLED-1]=3|(1u<<CIUKI_LAYOUT_DE)|(1u<<CIUKI_LAYOUT_US_INTL);
+  u32_input_snapshot(shared_input);
+  CHECK(language_hkl==0x04070407);
+  u32_clear_input();MSG msg;
+  while(PeekMessageA(&msg,0,WM_KEYDOWN,WM_SYSKEYUP,PM_REMOVE)) {}
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x29,1,0,190);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'^',0,0,190);
+  msg=next_key(h);CHECK(msg.message==WM_KEYDOWN && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,0x103,0x103,PM_REMOVE) && msg.wParam=='^');
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x29,0,0,191);(void)next_key(h);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,192);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'a',0,0,192);
+  msg=next_key(h);CHECK(msg.message==WM_KEYDOWN && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.wParam==0xe2);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,193);(void)next_key(h);
+  ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_US_INTL)->hkl,0);
+  /* The desktop supplies German ä, but this thread selected US-International. */
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x28,1,0,194);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,0xe4,0,0,194);
+  msg=next_key(h);CHECK(TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,0x103,0x103,PM_REMOVE) && msg.wParam==0x27);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x28,0,0,195);(void)next_key(h);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,196);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'a',0,0,196);
+  msg=next_key(h);CHECK(TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.wParam==0xe1);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,197);(void)next_key(h);
+  shared_input[DESK_INPUT_INSTALLED-1]&=~(1u<<CIUKI_LAYOUT_US_INTL);
+  u32_input_snapshot(shared_input);CHECK(GetKeyboardLayout(0)==0x04070407);
+  CHECK(language_hkl==0x04070407);
+  shared_input[0]=0;shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);
+  puts("PASS fx-layouts WM_INPUTLANGCHANGE, German WM_DEADCHAR and composed WM_CHAR");
+  puts("PASS fx-layouts thread-local text translation and removal of an activated layout");
 }
 static void message_edges(HWND h) {
   MSG msg;
@@ -507,7 +638,7 @@ static void input_run(void) {
                                 surface,        drop,          ui_kernel_pause};
   u32_set_backend(&backend);
   u32_set_gdi(&test_gdi);
-  WNDCLASSA cls = {.lpfnWndProc = procedure, .lpszClassName = "input fixture"};
+  WNDCLASSA cls = {.lpfnWndProc = layout_procedure, .lpszClassName = "input fixture"};
   CHECK(RegisterClassA(&cls));
   HWND h = CreateWindowExA(0, "input fixture", "Input", WS_VISIBLE | WS_CAPTION,
                            10, 10, 100, 100, 0, 0, 0, 0);
@@ -516,6 +647,8 @@ static void input_run(void) {
   event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
   u32_pump();
   layouts();
+  extended_layouts();
+  extended_messages(h);
   message_edges(h);
   versions(h);
   stream(h);

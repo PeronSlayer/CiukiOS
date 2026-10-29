@@ -46,12 +46,12 @@ struct device {
   uint32_t dirty;
 };
 struct buffer {
-  struct com com, notify, spatial, ks;
+  struct com com, notify, spatial, ks, listener;
   uint32_t refs;
   struct device *device;
   struct wa_source source;
   struct spatial live, deferred;
-  uint32_t dirty, locked;
+  uint32_t dirty, locked, frequency;
   void *lock1, *lock2;
   uint32_t bytes1, bytes2;
 };
@@ -99,7 +99,9 @@ static int equal(const struct guid *a, const struct guid *b) {
   return 1;
 }
 static struct buffer *buf(struct com *c) { return c ? c->owner : 0; }
-static struct device *dev(struct com *c) { return c ? c->owner : 0; }
+static struct device *dev(struct com *c) {
+  return c ? c->kind == 7 ? buf(c)->device : c->owner : 0;
+}
 static uint32_t API add(struct com *c) {
   CiukiAudioLock();
   uint32_t r = c->kind == 1 || c->kind == 2 ? ++dev(c)->refs : ++buf(c)->refs;
@@ -141,8 +143,6 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
     struct device *d = dev(c);
     if (equal(id, &iid_unknown) || equal(id, &iid_ds) || equal(id, &iid_ds8))
       *out = &d->com;
-    else if (equal(id, &iid_listener))
-      *out = &d->listener;
   } else {
     struct buffer *b = buf(c);
     if (equal(id, &iid_unknown) || equal(id, &iid_buf) ||
@@ -150,10 +150,12 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
       *out = &b->com;
     else if (equal(id, &iid_notify) && (b->source.flags & 0x100))
       *out = &b->notify;
-    else if (equal(id, &iid_spatial) && (b->source.flags & 0x10))
+    else if (equal(id, &iid_spatial) && (b->source.flags & 0x10) &&
+             !(b->source.flags & 1))
       *out = &b->spatial;
-    else if (equal(id, &iid_listener) && (b->source.flags & 1))
-      *out = &b->device->listener;
+    else if (equal(id, &iid_listener) && (b->source.flags & 1) &&
+             (b->source.flags & 0x10))
+      *out = &b->listener;
     else if (equal(id, &iid_ks))
       *out = &b->ks;
   }
@@ -175,10 +177,44 @@ static float square_root(float x) {
     r = (r + x / r) * 0.5f;
   return r;
 }
+static float dot(struct vector a, struct vector b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+static struct vector cross(struct vector a, struct vector b) {
+  return (struct vector){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+                         a.x * b.y - a.y * b.x};
+}
+static float clamp(float n, float low, float high) {
+  return n < low ? low : n > high ? high : n;
+}
+static struct vector unit(struct vector v) {
+  float ax = v.x < 0 ? -v.x : v.x, ay = v.y < 0 ? -v.y : v.y,
+        az = v.z < 0 ? -v.z : v.z;
+  float scale = ax > ay ? ax : ay;
+  if (az > scale)
+    scale = az;
+  if (!scale)
+    return (struct vector){0};
+  v.x /= scale;
+  v.y /= scale;
+  v.z /= scale;
+  float length = square_root(dot(v, v));
+  return (struct vector){v.x / length, v.y / length, v.z / length};
+}
+/* acos approximation, maximum error <0.004 degrees; bounded work only on a
+ * parameter change, no libm dependency on the Pentium Pro PE32 baseline. */
+static float angle_degrees(float cosine) {
+  float x = clamp(cosine, -1, 1), a = x < 0 ? -x : x;
+  float r =
+      (((-0.0187293f * a + 0.0742610f) * a - 0.2121144f) * a + 1.5707288f) *
+      square_root(1 - a) * 57.295779513f;
+  return x < 0 ? 180 - r : r;
+}
 static void spatial_gain(struct buffer *b) {
   struct wa_source *s = &b->source;
+  s->frequency = b->frequency;
   wa_source_gain(s);
-  if (!(s->flags & 0x10) || b->live.mode == 2)
+  if (!(s->flags & 0x10) || (s->flags & 1) || b->live.mode == 2)
     return;
   struct listener *l = &b->device->live;
   float x = b->live.position.x, y = b->live.position.y, z = b->live.position.z;
@@ -196,17 +232,34 @@ static void spatial_gain(struct buffer *b) {
   if (d > b->live.minimum)
     gain = b->live.minimum /
            (b->live.minimum + l->rolloff * (d - b->live.minimum));
+  if ((s->flags & 0x20000) && distance >= b->live.maximum)
+    gain = 0;
+  struct vector relative = {x, y, z};
+  struct vector direction = unit(relative), cone = unit(b->live.cone);
+  if (distance && dot(cone, cone) && b->live.cone_volume) {
+    float angle = angle_degrees(-dot(direction, cone));
+    float inner = b->live.inside * 0.5f, outer = b->live.outside * 0.5f;
+    float fraction = angle <= inner   ? 0
+                     : angle >= outer ? 1
+                                      : (angle - inner) / (outer - inner);
+    gain *= wa_db_gain((int32_t)(b->live.cone_volume * fraction)) / 32768.0f;
+  }
   float right_x = 1, right_y = 0, right_z = 0;
   if (!b->live.mode) {
-    right_x = l->top.y * l->front.z - l->top.z * l->front.y;
-    right_y = l->top.z * l->front.x - l->top.x * l->front.z;
-    right_z = l->top.x * l->front.y - l->top.y * l->front.x;
+    struct vector right = cross(unit(l->top), unit(l->front));
+    right_x = right.x;
+    right_y = right.y;
+    right_z = right.z;
   }
   float length =
       square_root(right_x * right_x + right_y * right_y + right_z * right_z);
-  float pan = distance && length ? (x * right_x + y * right_y + z * right_z) /
-                                       (distance * length)
-                                 : 0;
+  struct vector front =
+      b->live.mode ? (struct vector){0, 0, 1} : unit(l->front);
+  float front_length = square_root(dot(front, front));
+  float side = length ? (x * right_x + y * right_y + z * right_z) / length : 0;
+  float forward = front_length ? dot(relative, front) / front_length : 0;
+  float horizontal = square_root(side * side + forward * forward);
+  float pan = horizontal ? side / horizontal : 0;
   if (pan > 1)
     pan = 1;
   if (pan < -1)
@@ -214,6 +267,16 @@ static void spatial_gain(struct buffer *b) {
   for (unsigned c = 0; c < 2; c++) {
     float g = gain * (c ? (pan < 0 ? 1 + pan : 1) : (pan > 0 ? 1 - pan : 1));
     s->gain[c] = (uint32_t)(s->gain[c] * g);
+  }
+  if (distance && l->doppler) {
+    struct vector velocity = b->live.velocity;
+    float scale = l->distance * l->doppler;
+    float source = clamp(dot(direction, velocity) * scale, -356.4f, 356.4f);
+    float listener = b->live.mode ? 0
+                                  : clamp(dot(direction, l->velocity) * scale,
+                                          -356.4f, 356.4f);
+    float frequency = b->frequency * (360 + listener) / (360 + source);
+    s->frequency = (uint32_t)clamp(frequency, 100, 200000);
   }
 }
 static int32_t allocate_buffer(struct com *c, const struct desc *a,
@@ -238,7 +301,21 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
     f = *a->format;
   }
   if ((a->flags & 0x10) && f.channels != 1)
+    if (!(a->flags & 1))
+      return DSERR_INVALIDPARAM;
+  if ((a->flags & 0x10) && (a->flags & 0x40))
     return DSERR_INVALIDPARAM;
+  if ((a->flags & 0x10) && a->size >= sizeof(*a)) {
+    static const struct guid no_virtualization = {
+        0xc241333f,
+        0x1c1b,
+        0x11d2,
+        {0x94, 0xf5, 0, 0xc0, 0x4f, 0xc2, 0x8a, 0xca}};
+    static const struct guid default_algorithm = {0};
+    if (!equal(&a->algorithm, &default_algorithm) &&
+        !equal(&a->algorithm, &no_virtualization))
+      return DSERR_CONTROLUNAVAIL;
+  }
   CiukiAudioLock();
   unsigned slot;
   for (slot = 0; slot < WA_SOURCES && buffers[slot]; slot++) {
@@ -265,9 +342,11 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   b->notify = (struct com){notify_vt, b, 4};
   b->spatial = (struct com){spatial_vt, b, 5};
   b->ks = (struct com){ks_vt, b, 6};
+  b->listener = (struct com){listener_vt, b, 7};
   b->refs = 1;
   b->device = d;
   wa_source_init(&b->source, &f);
+  b->frequency = f.rate;
   b->source.samples = m;
   b->source.flags = a->flags | 0x8;
   b->source.handle = (uintptr_t)b;
@@ -277,6 +356,7 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   b->live.cone.z = 1;
   b->live.maximum = 1e9f;
   b->deferred = b->live;
+  spatial_gain(b);
   uint32_t r = wa_register(d->engine, &b->source);
   if (r) {
     if (!shared)
@@ -317,8 +397,9 @@ static int32_t API duplicate(struct com *c, struct com *original,
   struct buffer *b = buf(*out);
   b->source.volume = a->source.volume;
   b->source.pan = a->source.pan;
-  b->source.frequency = a->source.frequency;
-  b->live = a->live;
+  b->frequency = a->frequency;
+  w32_copy(&b->live, &a->live, sizeof(b->live));
+  w32_copy(&b->deferred, &b->live, sizeof(b->live));
   spatial_gain(b);
   CiukiAudioUnlock();
   return 0;
@@ -418,7 +499,7 @@ static int32_t API get_pan(struct com *c, int32_t *p) {
 static int32_t API get_frequency(struct com *c, uint32_t *p) {
   if (!p)
     return DSERR_INVALIDPARAM;
-  *p = buf(c)->source.frequency;
+  *p = buf(c)->frequency;
   return 0;
 }
 static int32_t API status(struct com *c, uint32_t *p) {
@@ -517,7 +598,8 @@ static int32_t API set_format(struct com *c, const struct wa_format *f) {
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
   b->source.format = *f;
-  b->source.frequency = f->rate;
+  b->frequency = f->rate;
+  spatial_gain(b);
   wa_position(&b->source, 0);
   CiukiAudioUnlock();
   return 0;
@@ -550,10 +632,11 @@ static int32_t API set_frequency(struct com *c, uint32_t v) {
   struct buffer *b = buf(c);
   if (!(b->source.flags & 0x20))
     return DSERR_CONTROLUNAVAIL;
-  if (v && (v < 100 || v > 100000))
+  if (v && (v < 100 || v > 200000))
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
-  b->source.frequency = v ? v : b->source.format.rate;
+  b->frequency = v ? v : b->source.format.rate;
+  spatial_gain(b);
   CiukiAudioUnlock();
   return 0;
 }
@@ -646,8 +729,7 @@ static int32_t API ks_support(struct com *c, const struct guid *g, uint32_t id,
     *support = 0;
   return (int32_t)0x80070490;
 }
-/* 3D compatibility is distance/pan only; orientation/cones/velocity are
- * retained for round-trips. Deferred state is committed atomically. */
+/* Bounded default stereo algorithm; see docs/design/directx.md. */
 static int finite(float x) { return x == x && x >= -1e15f && x <= 1e15f; }
 static int valid_vec(struct vector v) {
   return finite(v.x) && finite(v.y) && finite(v.z);
@@ -655,65 +737,47 @@ static int valid_vec(struct vector v) {
 static int32_t API s_get_all(struct com *c, struct spatial *p) {
   if (!p || p->size != sizeof(*p))
     return DSERR_INVALIDPARAM;
-  *p = buf(c)->live;
+  CiukiAudioLock();
+  *p = buf(c)->deferred;
+  CiukiAudioUnlock();
   return 0;
 }
-static int32_t API s_get_cones(struct com *c, uint32_t *a, uint32_t *b) {
-  if (!a || !b)
+static int32_t API s_get_cones(struct com *c, uint32_t *inside,
+                               uint32_t *outside) {
+  if (!inside || !outside)
     return DSERR_INVALIDPARAM;
-  *a = buf(c)->live.inside;
-  *b = buf(c)->live.outside;
+  CiukiAudioLock();
+  *inside = buf(c)->deferred.inside;
+  *outside = buf(c)->deferred.outside;
+  CiukiAudioUnlock();
   return 0;
 }
-static int32_t API s_get_cone(struct com *c, struct vector *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.cone;
-  return 0;
-}
-static int32_t API s_get_conevol(struct com *c, int32_t *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.cone_volume;
-  return 0;
-}
-static int32_t API s_get_max(struct com *c, float *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.maximum;
-  return 0;
-}
-static int32_t API s_get_min(struct com *c, float *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.minimum;
-  return 0;
-}
-static int32_t API s_get_mode(struct com *c, uint32_t *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.mode;
-  return 0;
-}
-static int32_t API s_get_pos(struct com *c, struct vector *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.position;
-  return 0;
-}
-static int32_t API s_get_vel(struct com *c, struct vector *p) {
-  if (!p)
-    return DSERR_INVALIDPARAM;
-  *p = buf(c)->live.velocity;
-  return 0;
+#define SPATIAL_GET(name, type, field)                                         \
+  static int32_t API name(struct com *c, type *p) {                            \
+    if (!p)                                                                    \
+      return DSERR_INVALIDPARAM;                                               \
+    CiukiAudioLock();                                                          \
+    *p = buf(c)->deferred.field;                                               \
+    CiukiAudioUnlock();                                                        \
+    return 0;                                                                  \
+  }
+SPATIAL_GET(s_get_cone, struct vector, cone)
+SPATIAL_GET(s_get_conevol, int32_t, cone_volume)
+SPATIAL_GET(s_get_max, float, maximum)
+SPATIAL_GET(s_get_min, float, minimum)
+SPATIAL_GET(s_get_mode, uint32_t, mode)
+SPATIAL_GET(s_get_pos, struct vector, position)
+SPATIAL_GET(s_get_vel, struct vector, velocity)
+static int s_valid(const struct spatial *p) {
+  return p && p->size == sizeof(*p) && valid_vec(p->position) &&
+         valid_vec(p->velocity) && valid_vec(p->cone) && finite(p->minimum) &&
+         finite(p->maximum) && p->minimum > 0 && p->maximum >= p->minimum &&
+         p->mode <= 2 && p->inside <= p->outside && p->outside <= 360 &&
+         p->cone_volume <= 0 && p->cone_volume >= -10000;
 }
 static int32_t API s_set_all(struct com *c, const struct spatial *p,
                              uint32_t apply) {
-  if (!p || p->size != sizeof(*p) || apply > 1 || !valid_vec(p->position) ||
-      !valid_vec(p->velocity) || !valid_vec(p->cone) || !finite(p->minimum) ||
-      !finite(p->maximum) || p->minimum <= 0 || p->maximum < p->minimum ||
-      p->mode > 2 || p->inside > 360 || p->outside > 360 ||
-      p->cone_volume > 0 || p->cone_volume < -10000)
+  if (apply > 1 || !s_valid(p))
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
   struct buffer *b = buf(c);
@@ -727,11 +791,31 @@ static int32_t API s_set_all(struct com *c, const struct spatial *p,
   CiukiAudioUnlock();
   return 0;
 }
+/* Patch one field in both snapshots for IMMEDIATE. Other deferred fields
+ * survive until CommitDeferredSettings; setters validate both snapshots. */
+static int32_t s_field(struct com *c, const void *value, uint32_t offset,
+                       uint32_t bytes, uint32_t apply) {
+  if (apply > 1)
+    return DSERR_INVALIDPARAM;
+  CiukiAudioLock();
+  struct buffer *b = buf(c);
+  struct spatial pending = b->deferred, current = b->live;
+  uint32_t dirty = b->dirty;
+  w32_copy((uint8_t *)&pending + offset, value, bytes);
+  w32_copy((uint8_t *)&current + offset, value, bytes);
+  int32_t r = !s_valid(&pending)
+                  ? DSERR_INVALIDPARAM
+                  : s_set_all(c, apply ? &pending : &current, apply);
+  if (!r && !apply) {
+    b->deferred = pending;
+    b->dirty = dirty;
+  }
+  CiukiAudioUnlock();
+  return r;
+}
 #define SPATIAL_VALUE(name, type, field)                                       \
   static int32_t API name(struct com *c, type v, uint32_t apply) {             \
-    struct spatial p = apply ? buf(c)->deferred : buf(c)->live;                \
-    p.field = v;                                                               \
-    return s_set_all(c, &p, apply);                                            \
+    return s_field(c, &v, offsetof(struct spatial, field), sizeof(v), apply);  \
   }
 SPATIAL_VALUE(s_set_max, float, maximum)
 SPATIAL_VALUE(s_set_min, float, minimum)
@@ -740,31 +824,33 @@ SPATIAL_VALUE(s_set_conevol, int32_t, cone_volume)
 #define SPATIAL_VECTOR(name, field)                                            \
   static int32_t API name(struct com *c, float x, float y, float z,            \
                           uint32_t apply) {                                    \
-    struct spatial p = apply ? buf(c)->deferred : buf(c)->live;                \
-    p.field = (struct vector){x, y, z};                                        \
-    return s_set_all(c, &p, apply);                                            \
+    struct vector v = {x, y, z};                                               \
+    return s_field(c, &v, offsetof(struct spatial, field), sizeof(v), apply);  \
   }
 SPATIAL_VECTOR(s_set_pos, position)
 SPATIAL_VECTOR(s_set_vel, velocity)
 SPATIAL_VECTOR(s_set_cone, cone)
 static int32_t API s_set_cones(struct com *c, uint32_t a, uint32_t b,
                                uint32_t apply) {
-  struct spatial p = apply ? buf(c)->deferred : buf(c)->live;
-  p.inside = a;
-  p.outside = b;
-  return s_set_all(c, &p, apply);
+  uint32_t angles[2] = {a, b};
+  return s_field(c, angles, offsetof(struct spatial, inside), sizeof(angles),
+                 apply);
 }
 static int32_t API l_get_all(struct com *c, struct listener *p) {
   if (!p || p->size != sizeof(*p))
     return DSERR_INVALIDPARAM;
-  *p = dev(c)->live;
+  CiukiAudioLock();
+  *p = dev(c)->deferred;
+  CiukiAudioUnlock();
   return 0;
 }
 #define LISTENER_GET(name, type, field)                                        \
   static int32_t API name(struct com *c, type *p) {                            \
     if (!p)                                                                    \
       return DSERR_INVALIDPARAM;                                               \
-    *p = dev(c)->live.field;                                                   \
+    CiukiAudioLock();                                                          \
+    *p = dev(c)->deferred.field;                                               \
+    CiukiAudioUnlock();                                                        \
     return 0;                                                                  \
   }
 LISTENER_GET(l_get_distance, float, distance)
@@ -776,8 +862,10 @@ static int32_t API l_get_orientation(struct com *c, struct vector *a,
                                      struct vector *b) {
   if (!a || !b)
     return DSERR_INVALIDPARAM;
-  *a = dev(c)->live.front;
-  *b = dev(c)->live.top;
+  CiukiAudioLock();
+  *a = dev(c)->deferred.front;
+  *b = dev(c)->deferred.top;
+  CiukiAudioUnlock();
   return 0;
 }
 static void update(struct device *d) {
@@ -785,13 +873,19 @@ static void update(struct device *d) {
     if (buffers[i] && buffers[i]->device == d)
       spatial_gain(buffers[i]);
 }
-static int32_t API l_set_all(struct com *c, const struct listener *p,
-                             uint32_t apply) {
-  if (!p || p->size != sizeof(*p) || apply > 1 || !valid_vec(p->position) ||
+static int l_valid(const struct listener *p) {
+  if (!p || p->size != sizeof(*p) || !valid_vec(p->position) ||
       !valid_vec(p->velocity) || !valid_vec(p->front) || !valid_vec(p->top) ||
       !finite(p->distance) || !finite(p->rolloff) || !finite(p->doppler) ||
       p->distance <= 0 || p->rolloff < 0 || p->rolloff > 10 || p->doppler < 0 ||
       p->doppler > 10)
+    return 0;
+  struct vector right = cross(unit(p->top), unit(p->front));
+  return dot(right, right) > 0;
+}
+static int32_t API l_set_all(struct com *c, const struct listener *p,
+                             uint32_t apply) {
+  if (apply > 1 || !l_valid(p))
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
   struct device *d = dev(c);
@@ -805,11 +899,29 @@ static int32_t API l_set_all(struct com *c, const struct listener *p,
   CiukiAudioUnlock();
   return 0;
 }
+static int32_t l_field(struct com *c, const void *value, uint32_t offset,
+                       uint32_t bytes, uint32_t apply) {
+  if (apply > 1)
+    return DSERR_INVALIDPARAM;
+  CiukiAudioLock();
+  struct device *d = dev(c);
+  struct listener pending = d->deferred, current = d->live;
+  uint32_t dirty = d->dirty;
+  w32_copy((uint8_t *)&pending + offset, value, bytes);
+  w32_copy((uint8_t *)&current + offset, value, bytes);
+  int32_t r = !l_valid(&pending)
+                  ? DSERR_INVALIDPARAM
+                  : l_set_all(c, apply ? &pending : &current, apply);
+  if (!r && !apply) {
+    d->deferred = pending;
+    d->dirty = dirty;
+  }
+  CiukiAudioUnlock();
+  return r;
+}
 #define LISTENER_VALUE(name, field)                                            \
   static int32_t API name(struct com *c, float v, uint32_t apply) {            \
-    struct listener p = apply ? dev(c)->deferred : dev(c)->live;               \
-    p.field = v;                                                               \
-    return l_set_all(c, &p, apply);                                            \
+    return l_field(c, &v, offsetof(struct listener, field), sizeof(v), apply); \
   }
 LISTENER_VALUE(l_set_distance, distance)
 LISTENER_VALUE(l_set_rolloff, rolloff)
@@ -817,19 +929,17 @@ LISTENER_VALUE(l_set_doppler, doppler)
 #define LISTENER_VECTOR(name, field)                                           \
   static int32_t API name(struct com *c, float x, float y, float z,            \
                           uint32_t apply) {                                    \
-    struct listener p = apply ? dev(c)->deferred : dev(c)->live;               \
-    p.field = (struct vector){x, y, z};                                        \
-    return l_set_all(c, &p, apply);                                            \
+    struct vector v = {x, y, z};                                               \
+    return l_field(c, &v, offsetof(struct listener, field), sizeof(v), apply); \
   }
 LISTENER_VECTOR(l_set_pos, position)
 LISTENER_VECTOR(l_set_vel, velocity)
 static int32_t API l_set_orientation(struct com *c, float x, float y, float z,
                                      float a, float b, float d,
                                      uint32_t apply) {
-  struct listener p = apply ? dev(c)->deferred : dev(c)->live;
-  p.front = (struct vector){x, y, z};
-  p.top = (struct vector){a, b, d};
-  return l_set_all(c, &p, apply);
+  struct vector orientation[2] = {{x, y, z}, {a, b, d}};
+  return l_field(c, orientation, offsetof(struct listener, front),
+                 sizeof(orientation), apply);
 }
 static int32_t API commit(struct com *c) {
   CiukiAudioLock();
@@ -963,21 +1073,15 @@ int32_t API DirectSoundEnumerateW(int(API *callback)(const struct guid *,
 }
 int32_t API DirectSoundCaptureCreate(const struct guid *id, void **out,
                                      void *outer) {
-  (void)id;
-  (void)outer;
-  if (out)
-    *out = 0;
-  return DSERR_NODRIVER;
+  return CiukiCaptureCreate(id, out, outer, 0);
 }
 int32_t API DirectSoundCaptureCreate8(const struct guid *id, void **out,
                                       void *outer) {
-  return DirectSoundCaptureCreate(id, out, outer);
+  return CiukiCaptureCreate(id, out, outer, 1);
 }
 int32_t API DirectSoundCaptureEnumerateA(void *callback, void *context) {
-  (void)callback;
-  (void)context;
-  return DSERR_NODRIVER;
+  return CiukiCaptureEnumerate(callback, context, 0);
 }
 int32_t API DirectSoundCaptureEnumerateW(void *callback, void *context) {
-  return DirectSoundCaptureEnumerateA(callback, context);
+  return CiukiCaptureEnumerate(callback, context, 1);
 }

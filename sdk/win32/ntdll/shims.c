@@ -173,8 +173,14 @@ void w32_shim_version(struct ciuki_w32_identity *a){
     const uint32_t *v=versions[w32_shims.version-1];a->major=v[0];a->minor=v[1];a->build=v[2];a->platform=v[3];
     a->get_version=v[0]|v[1]<<8|(v[3]==1?0x80000000u:0)|(v[2]&0x7fff)<<16;w32_fill(a->csd,0,sizeof(a->csd));
 }
+/* A typed W21 failure: one diagnostic per export, the last error of
+ * CONVENTION (5 ERROR_ACCESS_DENIED; fx-winpos: 7 keeps it, as the Windows
+ * function fails without setting it, 8 E_PROP_ID_UNSUPPORTED and 9 E_HANDLE,
+ * UXTHEME's answers without an active theme; otherwise
+ * ERROR_CALL_NOT_IMPLEMENTED) and its return value. */
 uint32_t w32_shim_stub(volatile uint32_t *once,const char *dll,const char *name,uint32_t convention){
     if(!__atomic_exchange_n(once,1,__ATOMIC_RELAXED))w32_diag("stub",dll,name);
-    NtCurrentTeb()->LastErrorValue=convention==5?5:120;
+    if(convention!=7)
+        NtCurrentTeb()->LastErrorValue=convention==5?5:convention==8?0x80070490u:convention==9?0x80070006u:120;
     return convention==1?0x80004001u:convention==2?8:convention==3?120:convention==4?UINT32_MAX:convention==6?0x7fffffffu:0;
 }

@@ -216,8 +216,10 @@ static void activate(struct du_ui *u, const struct du_menu_item *items, int inde
     if (it->flags & (DU_ITEM_DISABLED | DU_ITEM_SEPARATOR)) return;
     if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_SELECT);
     int id = it->id, owner = u->popup ? u->popup_owner : -1;
+    int text = items == u->text_menu;
     du_menu_close(u);
-    du_emit(u, (struct du_event){.type = DU_EV_ACTIVATE, .id = id, .index = owner});
+    if (text) du_text_menu_command(u, (unsigned)id);
+    else du_emit(u, (struct du_event){.type = DU_EV_ACTIVATE, .id = id, .index = owner});
 }
 
 static int title_at(const struct du_ui *u, int x, int y)
