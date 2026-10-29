@@ -107,10 +107,14 @@ void W32API entry(void)
     if (!RegisterClassA(&wc)) ExitProcess(1);
     HWND h=CreateWindowExA(0,wc.lpszClassName,"CD Player",0x00ca0000u,100,100,480,470,0,0,instance,0);
     if (!h) ExitProcess(1);
+    /* Without --slot=N the first CD drive, as Windows CD Player opens; slot 0
+     * is not always a CD (acc-accounts 2026-10-29: the drive was slot 2 and
+     * "cdaudio!@0" failed with MCIERR_DEVICE_NOT_INSTALLED). */
     char open[]="open cdaudio!@0 alias cd";
+    int slot=0;
     const char *s=GetCommandLineA();
-    for (;*s;s++) if (s[0]=='-' && s[1]=='-' && s[2]=='s' && s[3]=='l' && s[4]=='o' && s[5]=='t' && s[6]=='=' && s[7]>='0' && s[7]<='3') { open[14]=s[7]; break; }
-    uint32_t e=mciSendStringA(open,0,0,0);
+    for (;*s;s++) if (s[0]=='-' && s[1]=='-' && s[2]=='s' && s[3]=='l' && s[4]=='o' && s[5]=='t' && s[6]=='=' && s[7]>='0' && s[7]<='3') { open[14]=s[7]; slot=1; break; }
+    uint32_t e=mciSendStringA(slot ? open : "open cdaudio alias cd",0,0,0);
     if (e) { error(h,e); ExitProcess(e); }
     command(h,"set cd time format tmsf");
     cd.command=send; cd.ctx=h; cd.seed=1;
