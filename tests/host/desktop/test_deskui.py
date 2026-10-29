@@ -57,7 +57,10 @@ HELP_TOOLKIT_FRAMES = {
 # fx-files-nav: Undo toolbar, Back/Forward arrows, address combo and Arrange Icons menu.
 # FM-1: Small Icons in the View menu, the background context menu and its own frame.
 # Host frames inspected; the lead reviews these intentional changes at integration.
-FILES_FRAMES = {'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02c9b83c71cfd87828d171d8dac58',
+FILES_FRAMES = {'files-thumbnails-pending.xrgb': '56e1310900e3f415367e24ee44b0b766ea5c3bcc5af86e7dd425fc6890e599f5',
+ 'files-thumbnails-ready.xrgb': '8ce23d6aca600a460e399804e16bbb05867bfccce8bd42e46b30f84b0c53d8ee',
+ 'files-thumbnails-band.xrgb': 'e5157ef24a5744d34cae03d3f935c8a3244f17da580c900c886335fdd92cfd76',
+ 'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02c9b83c71cfd87828d171d8dac58',
  'files-about.xrgb': '800b18f40ad8ed47ae8a908a2e753472d032f88f7f84aac7b37cfb17d74ffce5',
  'files-band-details.xrgb': 'b01c11dc8f7e2767be34a3722b8dfc21d7fba4ce8a7cff509584421f2183f183',
  'files-band-icons.xrgb': '519b24c0041ef52919de4e43dbdd59a379bed57dc0d6585ac9f1a9b89383131a',
@@ -65,7 +68,7 @@ FILES_FRAMES = {'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02
  'files-c-drive.xrgb': 'fcc338ecb7a0d333d67bd2125c3b509c2e40cd8deafe9406e9b8199a78ce0794',
  'files-computer.xrgb': '86ba274a1b231ddade925ca28395c0c504660ec6d0777918f78e2a35f301eac3',
  'files-confirm-delete.xrgb': '044157eb3315d069753f03d790a96e7a85a9751239c1aee7a978e23e9f32d03f',
- 'files-context-background.xrgb': '9a0ebe51a24902cdf8830c4bc90de3156771493d82da0247cc927df39bbd8f53',
+ 'files-context-background.xrgb': '81e9d51bd03a08f145f05b2d40d4bce86d0cbf0e9c7bb9f6ab4a3b978733b1e0',
  'files-context-item.xrgb': '6b046025a8f56afb9ccf6be5408c0f779b6bcc37e8ff2af15765e0c8772ba056',
  'files-copy-progress.xrgb': '8142be483a0821a2f2947d655cda4aa1863a2c84ab7c362e2fefb486302b45fb',
  'files-cp1-system.xrgb': '7591c577be3a291263ffd1a0f225878b7b56587c6d37961b44506cc114d677f7',
@@ -78,7 +81,7 @@ FILES_FRAMES = {'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02
  'files-empty-cd-insert.xrgb': 'd6326f5f435dddd76b334373e90633aadc86d83bfa69907e0205126468f95d60',
  'files-help.xrgb': '7bc8962fa02a2d72ca713fbfad11c71fe84fad46ff9e4c631016bf8bc2800692',
  'files-menu-file.xrgb': '5f27384dd725fa1cef90ba2ae0bda7cb678bd2f46e12af753a1828a915accb7b',
- 'files-menu-view.xrgb': '3203dbb595a6a81740143ec32e0ece82fe7c59178aa4cb2331587a2006ac1d95',
+ 'files-menu-view.xrgb': 'bf1aa796c667530bdfde5c1191030cfdbd0b92cdf2d00d1d4f42f4e0083c23da',
  'files-multi-select.xrgb': '9fc0d3182b6ec0c94a2c97cff3e5a28c6e28c22271fc78d479e1ac920abfa06d',
  'files-programs-icons.xrgb': '50bb38083cef65c335a271d47be8674bf04124f4eb52d58d478a394644034169',
  'files-properties.xrgb': '768898a8b4b6c7e54419c4e68c4dd01f90c4bf036159376c2a34cd683d31de34',
@@ -310,13 +313,21 @@ class DeskuiTests(unittest.TestCase):
             path = folder / "ciuki-portrait.xrgb"
             path.write_bytes(DeskuiTests.portrait)
             return path
+        def pictures(folder):
+            from PIL import Image
+            fixture = folder / "pictures"
+            fixture.mkdir()
+            for ext in ("BMP", "PNG", "JPG", "GIF"):
+                Image.new("RGB", (32, 16), (220, 80, 40)).save(fixture / ("Landscape." + ext))
+            Image.new("RGB", (2048, 1024), (10, 20, 30)).save(fixture / "Oversized.PNG")
+            return fixture
         return self.run_harness("files-ui", ["tests/host/desktop/files_ui_test.c", "tests/host/desktop/fake_vfs.c",
-                                             "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], portrait, frames=True)
+                                             "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], portrait, pictures, frames=True)
 
     def test_files_ui_script_and_frames(self):
         stdout, digests = self.files_ui()
         self.assertIn("PASS Files UI", stdout)
-        self.assertEqual(len(digests), 32)   # FM-1 adds files-small-icons
+        self.assertEqual(len(digests), 35)   # FM-1: Small Icons plus three thumbnail frames
         self.check_frames(digests, FILES_FRAMES, "FILES")
 
     def test_files_qemu_script_targets(self):

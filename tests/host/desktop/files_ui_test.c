@@ -694,6 +694,7 @@ static void file_drag_tests(void)
         dump("small-icons");
         activate(9); assert(LIST()->view==DU_LIST);
         activate(9); assert(LIST()->view==DU_DETAILS);
+        activate(9); assert(LIST()->view==DU_THUMBS);
         activate(9); assert(LIST()->view==DU_ICONS);
         activate(9); assert(LIST()->view==DU_SMALL);
     }
@@ -918,6 +919,9 @@ static void system_name_tests(void)
     files_destroy(&app); fake_assert_clean(); assert(!unsetenv("CIUKI_SETTINGS"));
     puts("PASS fx-desk-arrange Files names: shared persisted labels in Places/tree/Go/address/title formatter, live worker reload, per-user isolation");
 }
+
+#include "files_thumbnails_test.inc"
+
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
@@ -1010,6 +1014,8 @@ int main(int argc, char **argv)
     event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 1, 0); click(list->box.x + 40, list_row_y(list, (unsigned)vmm)); event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 0, 0);
     assert(fm_selected(&app.model, NULL) == 4 && app.model.entries[vmm].selected);
     dump("multi-select");
+    click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
+    assert(list->view == DU_THUMBS);
     click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
     assert(list->view == DU_ICONS);
     dump("system-icons");
@@ -1145,6 +1151,7 @@ int main(int argc, char **argv)
     files_destroy(&app); fake_assert_clean();
     file_drag_tests();
     system_name_tests();
+    thumbnail_tests(argc>3 ? argv[3] : NULL);
     free(pixels);
     puts("PASS Files UI: script checkpoints 1-5, views, sorting, selection, context menus, properties, replace, Copy of, rename errors, tree, address, open, help/about");
     return 0;
