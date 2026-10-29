@@ -384,12 +384,23 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 15); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 27); self.assertEqual(len(record["files"]), 12)
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
                 self.assertEqual(metadata["files"]["/System/fonts/" + filename], record["files"][filename])
+        fallback = ROOT / "assets/fonts/fallback"
+        extra = json.loads((fallback / "UPSTREAM.json").read_text())
+        for name, expected in extra["files"].items():
+            self.assertEqual(hashlib.sha256(sources["/System/fonts/" + name].read_bytes()).hexdigest(), expected)
+        self.assertEqual({name for name in extra["files"] if name.endswith(".ttf")},
+                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"})
+        self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
+        self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
+        self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
+        windows = {"/WINDOWS/FONTS/" + source.name: source for name, source in sources.items() if name.endswith(".ttf")}
+        for entry in image.payload_records(windows): self.assertEqual(entry["attributes"], 33)
         payloads = image.payload_records(sources)
         for entry in payloads: self.assertEqual(entry["sha256"], metadata["files"][entry["path"]])
         contract = (ROOT / "docs/design/fonts-contract.md").read_text()
