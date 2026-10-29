@@ -14,6 +14,9 @@ bool w32_service_desktop_client(struct process *p,uint32_t pid)
 bool channel_connected(const struct process *a,const struct process *b)
 { (void)a;(void)b; return false; }
 gen_t gen_alloc(void) { return ++generation; }
+uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; return 0; }
+int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n)
+{ (void)u;(void)dst;(void)src;(void)n;return -EFAULT; }
 uint32_t pmm_alloc(void) { return 0; }
 void pmm_free(uint32_t page) { assert(!page); }
 void kpreempt_point(void) {}
@@ -38,6 +41,17 @@ static void lease(uint16_t mode)
         assert(!switches && native_begins==1 && native_publishes==1 && a.generation!=before);
         assert(fbdev_get()->mode_id==0x111 && fbdev_get()->pitch==1280);
     }
+    /* Real fbdev readback snapshots the current primary, including pitched
+     * RGB565 modes; querying/copying never changes the lease or video mode. */
+    static uint32_t captured[1024*768];
+    const struct fb_device *fb=fbdev_get();
+    uint32_t rgb[]={0x123456,0xfedcba};uint16_t rgb565[]={0xf800,0x07e0};
+    assert(!fbdev_present_native(fb->generation,0,0,fb->bpp==16 ? (void *)rgb565 : (void *)rgb,2));
+    assert(!fbdev_capture(fb->generation,captured,sizeof(captured)));
+    assert((fb->bpp==16 ? ((uint16_t *)captured)[0] : captured[0])==(fb->bpp==16 ? 0xf800u : 0x123456u));
+    assert((fb->bpp==16 ? ((uint16_t *)captured)[1] : captured[1])==(fb->bpp==16 ? 0x07e0u : 0xfedcbau));
+    assert(fbdev_capture(fb->generation+1,captured,sizeof(captured))==-EIO);
+    assert(fbdev_capture(fb->generation,captured,4)==-EINVAL);
     a.action=W32_DISPLAY_REVOKE;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result);
     assert(!display_present_active() && !suspended && !switches && fbdev_get()->present);

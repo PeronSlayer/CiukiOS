@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 uint32_t desk_w32_record(void *,uint32_t);
 int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int mode,
     uint32_t w,uint32_t h,uint32_t bpp,uint32_t generation)
@@ -55,4 +56,25 @@ void desk_w32_presenter_poll(struct desktop *d)
         int error=d->now_ns-d->v3_lease_started>=10000000000ull ? -ETIMEDOUT : -EIO;
         desk_v3_lease_failed(d,error);
     }
+}
+
+int desk_w32_capture(struct desktop *d, uint32_t **pixels, unsigned *width, unsigned *height)
+{
+    *pixels=NULL;
+    if (d->v3_lease_state!=1) return -EACCES;
+    struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},
+        .action=W32_DISPLAY_CAPTURE,.pid=d->v3_lease_pid,
+        .token=d->v3_lease_tuple.token,.generation=d->v3_lease_tuple.generation};
+    uint32_t status=desk_w32_record(&a,sizeof(a));
+    if (status || a.error || !a.result) return a.error ? -(int)a.error : -EIO;
+    if (!a.surface.width || !a.surface.height || a.surface.width>2048 || a.surface.height>2048 ||
+        a.surface.size!=a.surface.width*a.surface.height*4) return -EIO;
+    unsigned w=a.surface.width,h=a.surface.height,bytes=a.surface.size;
+    uint32_t *copy=malloc(bytes); if (!copy) return -ENOMEM;
+    a.surface=(struct ciuki_present_surface){0}; a.count=bytes;
+    a.address=(uint32_t)(uintptr_t)copy; a.result=a.error=0;
+    status=desk_w32_record(&a,sizeof(a));
+    if (status || a.error || !a.result) { free(copy); return a.error ? -(int)a.error : -EIO; }
+    *pixels=copy; *width=w; *height=h;
+    return 0;
 }
