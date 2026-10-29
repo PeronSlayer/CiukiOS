@@ -99,6 +99,7 @@ struct desk_vram_entry {
     uint64_t dirty_ns, order;
 };
 #define DESK_LATENCY_BUCKETS 256
+#define DESK_DOS_HOTKEYS 32u
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
@@ -144,6 +145,11 @@ struct desk_client {
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
+    /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one
+     * arrived; flags DESK_DOS_*, the Windows shortcut keys the desktop keeps,
+     * the window's shortcut key (HOTKEYF), its program key for switching. */
+    int dos_policy;
+    uint32_t dos_flags, dos_keys, dos_hotkey, dos_run;
     int mixer;                    /* launched Volume Control or Music Player; may send MIXER_SET */
     int awaiting_frame;           /* launched graphical program that has not sent its first DAMAGE yet */
     int launch_frame_pending;    /* first DAMAGE accepted, awaiting successful desktop present */
@@ -567,6 +573,10 @@ struct desktop {
     char build_identity[65], version[65], notice[64];
     struct desk_link_entry *v3_links;
     unsigned v3_link_count;
+    /* fx-pif: stored MS-DOS programs with a PIF "Shortcut key" (the links
+     * worker scans the DOS Box profiles); the key starts the program. */
+    struct desk_dos_hotkey { uint32_t hotkey; char command[97], name[16]; } dos_hotkeys[DESK_DOS_HOTKEYS];
+    unsigned dos_hotkey_count;
     int launch_show;              /* scoped by the shortcut launcher */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
@@ -874,6 +884,7 @@ struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
 void desk_links_refresh(struct desktop *);
 int desk_link_launch(struct desktop *, unsigned);
+void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive mouse */
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);

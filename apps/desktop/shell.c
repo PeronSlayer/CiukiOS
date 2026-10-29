@@ -5715,8 +5715,24 @@ int desk_shell_consumer(struct desktop *d, unsigned action, int value)
     if (action<CIUKI_CONSUMER_VOLUME_UP || action>CIUKI_CONSUMER_MUTE) return 0;
     (void)volume_action(d,action,value,1); return 1;
 }
+/* fx-pif: a Windows shortcut key the focused MS-DOS window's PIF gives to
+ * the program (Misc "Windows shortcut keys" cleared): routed to it, with a
+ * held Alt, instead of the desktop's own action. */
+static int dos_key_passes(struct desktop *d, uint32_t key)
+{
+    if (d->focus<0) return 0;
+    const struct desk_client *c=&d->clients[d->focus];
+    return c->window && !c->minimized && c->dosbox && c->dos_policy && !(c->dos_keys&key);
+}
+static int dos_key_route(struct desktop *d, int value)
+{
+    if (value && (d->sh.modifiers&DU_ALT) && !d->sh.alt_routed) { desk_route_key(d,d->sh.alt_code,1); d->sh.alt_routed=1; }
+    return 0;
+}
 int desk_shell_key(struct desktop *d, int code, int value)
 {
+    if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
+        dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
     if (code==CIUKI_KEY_PRINTSCREEN || code==0x54) {
         extern int desk_clip_key(struct desktop *, int, int, int) __attribute__((weak));
         if (desk_clip_key && desk_clip_key(d,code,value,!!(d->sh.modifiers&DU_ALT))<0)
@@ -5801,6 +5817,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->sh.alt_used=1; return 1;
     }
     if (d->sh.modifiers & DU_ALT) {
+        if ((code==DU_KEY_SPACE && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_SPACE)) ||
+            (code==DU_KEY_TAB && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_TAB)) ||
+            (code==DU_KEY_ESC && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_ESC))) return dos_key_route(d,value);
         if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && !d->sh.run->browser &&
             (code==0x30 || code==DU_KEY_UP || code==DU_KEY_DOWN)) {
             d->sh.alt_used=1; return internal_key(d,d->focus,code,value);
@@ -5901,7 +5920,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!value && d->sh.alt_used && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
     }
     if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used) return 1;
-    if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC) { if (value == 1) toggle_start(d); return 1; }
+    if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC && !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) { if (value == 1) toggle_start(d); return 1; }
     /* G15: F1 with no window focused (the desktop) opens its Help topic; a focused program gets the key. */
     if (code == DU_KEY_F1 && !(d->sh.modifiers & (DU_CTRL | DU_ALT | DU_SHIFT)) && d->focus < 0 && !d->sh.levels && !d->session.state) {
         if (value == 1) launch_named(d, "help", "topic:desktop");

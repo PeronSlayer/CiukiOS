@@ -32,10 +32,29 @@ static int shortcut_hotkey(struct desktop *d,int code,int value)
     unsigned vk=shortcut_vk(code), mods=shortcut_modifiers(d,code);
     if (code==0x153 && (mods&6u)==6u) return 0; /* system Ctrl+Alt+Del */
     if (!vk || !(mods&7u)) return 0;
-    for (unsigned k=0;k<d->v3_link_count;k++) if (d->v3_links[k].launch.hotkey==(vk|(mods<<8))) {
+    uint32_t key=vk|(mods<<8);
+    /* fx-pif: a running MS-DOS program's PIF shortcut key brings its window
+     * to the front (Windows 98 "Shortcut key"), restoring it if minimised. */
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!c->window || !c->dosbox || !c->dos_policy || c->dos_hotkey!=key) continue;
+        if (value==1) { d->sh.alt_used=1; if (c->minimized) desk_minimize(d,k); else desk_focus(d,k); }
+        return 1;
+    }
+    for (unsigned k=0;k<d->v3_link_count;k++) if (d->v3_links[k].launch.hotkey==key) {
         if (value==1) {
             d->sh.alt_used=1;
             if (desk_link_launch(d,k)<0) desk_shortcut_properties(d,k,1);
+        }
+        return 1;
+    }
+    /* fx-pif: otherwise a stored DOS program profile with that key starts it. */
+    for (unsigned k=0;k<d->dos_hotkey_count;k++) if (d->dos_hotkeys[k].hotkey==key) {
+        if (value==1) {
+            char name[24]; snprintf(name,sizeof(name),"--name=%s",d->dos_hotkeys[k].name);
+            d->sh.alt_used=1;
+            if (desk_task_launch_args(d,"dosbox",(const char *const[]){name,d->dos_hotkeys[k].command},2)<0)
+                desk_shell_message(d,"Shortcut key","The MS-DOS program could not be started.",1);
         }
         return 1;
     }

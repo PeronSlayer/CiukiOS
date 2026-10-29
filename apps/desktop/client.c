@@ -918,9 +918,14 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->order=++d->order; d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
         } else desk_focus(d, i);
-        if (c->initial_show==3) desk_zoom(d,i);
+        if (c->initial_show==3 && !c->resizable && c->dosbox) {
+            /* fx-pif: an MS-DOS window is already its largest (Windows 98
+             * limits it to its screen); maximised, it goes to the top left. */
+            struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y);
+        } else if (c->initial_show==3) desk_zoom(d,i);
         else if (c->initial_show==7) desk_minimize(d,i);
         c->initial_show=0;
+        if (c->dosbox) desk_dos_pointer(d);   /* fx-pif: the capture follows the placed window */
         if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
         if (d->shell_test && c->pid == d->shell_pid && d->shell_stage == 2) d->shell_stage = 3;
         if (d->tasks_test && d->tasks_stage == 1 && c->pid == d->tasks_pid) d->tasks_stage = 2;
@@ -971,6 +976,22 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->accept_files=(int)p.flags; break;
     case DESK_SET_CURSOR:
         c->cursor=p.flags; desk_cursor_update(d); break;
+    case DESK_DOS_POLICY:
+        /* fx-pif: only a desktop-launched DOS Box states its PIF settings.
+         * Run applies before its window exists, unless the launch (a
+         * shortcut's Run) named a state. */
+        if (!c->dosbox) break;
+        c->dos_flags=p.flags; c->dos_keys=p.values[0]; c->dos_hotkey=p.values[1];
+        if (!c->window) { if (c->initial_show<=1) c->initial_show=p.values[2]==1 ? 7 : p.values[2]==2 ? 3 : c->initial_show; }
+        else if (c->dos_policy && p.values[2]!=c->dos_run && !c->minimized) {
+            /* The DOS Box minimises after typing its program's command
+             * (the VM takes typed keys only with the focus). */
+            if (p.values[2]==1) desk_minimize(d,i);
+            else if (p.values[2]==2 && !c->resizable) { struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y); }
+        }
+        c->dos_policy=1; c->dos_run=p.values[2];
+        desk_dos_pointer(d);
+        break;
     case DESK_LEASE: {
         /* f7-14: native full screen through the common present lease. A
          * refused request is answered by an event with state 0 and the error. */
@@ -1044,6 +1065,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                          (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
         int shell_open = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
+        /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
+         * (the DOS Box sheet alone, "--settings=<absolute path>"). */
+        int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
+                           !strcmp(p.title,"dosbox") && !strncmp(p.argument,"--settings=/",12);
         /* G28: CiukNote hands a document above its limit to WordPad (one absolute path argument). */
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
@@ -1078,7 +1103,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !shell_open && !note_wordpad && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !shell_open && !dos_settings && !note_wordpad && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
@@ -1223,6 +1248,9 @@ static int saver_suppressed(const struct desktop *d)
         const struct desk_client *c=&d->clients[d->focus];
         if (c->window && !c->minimized && c->frame.x<=0 && c->frame.y<=0 &&
             c->frame.w>=(int)d->width && c->frame.h>=(int)d->height) return 1;
+        /* fx-pif: Misc "Allow screen saver" cleared (Windows 98: no saver
+         * while that MS-DOS program is in the foreground). */
+        if (c->window && !c->minimized && c->dosbox && c->dos_policy && !(c->dos_flags&DESK_DOS_SAVER)) return 1;
     }
     return 0;
 }
@@ -2980,10 +3008,36 @@ void desk_v3_pointer_release(struct desktop *d)
 {
     if (d->v3_pointer_window>0) {
         int i=d->v3_pointer_window-1; struct desk_client *c=&d->clients[i]; struct ciuki_message m;
-        desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m);
+        /* fx-pif: a DOS window's exclusive mouse is the desktop's own capture. */
+        if (c->version==DESK_V3_VERSION) { desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m); }
         c->v3_pointer=0;
     }
     d->v3_pointer_window=0; d->v3_cursor_hidden=0; d->cursor_dirty=1;
+}
+/* fx-pif: Misc "Exclusive mode" (Windows 98: the mouse belongs to the MS-DOS
+ * program; the Windows pointer is unavailable while it is active). The
+ * focused DOS window with that policy holds a capture, clipped to its client
+ * area and hidden; Alt+Tab, Ctrl+Esc, a menu or another focus release it,
+ * and it returns when the window is active again. */
+void desk_dos_pointer(struct desktop *d)
+{
+    int f=d->focus;
+    struct desk_client *c=f>=0 ? &d->clients[f] : NULL;
+    int want=c && c->window && c->dosbox && c->dos_policy && (c->dos_flags&DESK_DOS_EXCLUSIVE) && !c->minimized &&
+             !d->sh.levels && !d->sh.switcher && !d->power.state && !d->sh.user_gate && d->drag<0;
+    if (!want) {
+        if (d->v3_pointer_window>0 && d->clients[d->v3_pointer_window-1].version!=DESK_V3_VERSION) desk_v3_pointer_release(d);
+        return;
+    }
+    struct desk_box clip=desk_content(c);
+    if (d->v3_pointer_window==f+1) { c->v3_clip=clip; return; }   /* placed again (Run maximised) */
+    desk_v3_pointer_release(d);
+    c->v3_pointer=DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_HIDDEN; c->v3_clip=clip; d->v3_pointer_window=f+1;
+    if (d->mouse_x<clip.x) d->mouse_x=clip.x;
+    if (d->mouse_x>=clip.x+clip.w) d->mouse_x=clip.x+clip.w-1;
+    if (d->mouse_y<clip.y) d->mouse_y=clip.y;
+    if (d->mouse_y>=clip.y+clip.h) d->mouse_y=clip.y+clip.h-1;
+    d->v3_cursor_hidden=1; d->cursor_dirty=1;
 }
 /* The lease event goes in the client's own envelope: v3 personality bridge
  * windows or, since f7-14, native v2 clients (DESK_LEASE_EVENT). */

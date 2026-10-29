@@ -1649,6 +1649,8 @@ static const struct du_item screen_pages[] = {{.text={"General"}}, {.text={"Scre
  * graphics full screen (the default), whole session, exclusive, window. */
 #define PROPERTY_USAGE 420
 #define PROPERTY_USAGE_SLOT 8u
+/* fx-pif: the button to the program's other PIF pages (slot 13). */
+#define PROPERTY_DOS_SETTINGS (PROPERTY_USAGE+5)
 static const unsigned property_usages[4] = {3, 1, 2, 0};
 static const char property_screen_text[] = "How this MS-DOS program uses the screen in its DOS window.\n"
     "Alt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program.";
@@ -1697,7 +1699,7 @@ static void property_page(struct files_app *a)
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
-        int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_USAGE+4;
+        int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
         d->items[i].hidden=(uint8_t)(usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen);
     }
     if (a->property_drive>=0) {
@@ -1722,6 +1724,13 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     if (e->type==DU_EV_ACTIVATE && e->id==C_BACKUP && a->property_drive>=0) {
         char source[16]; snprintf(source,sizeof(source),a->property_drive==2 ? "/" : "/mnt/%c",'a'+a->property_drive);
         du_dialog_close(u); (void)files_backup_open(a,source,NULL,0); return;
+    }
+    if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_DOS_SETTINGS && a->property_have_dos && a->dos_settings) {
+        /* The DOS Box sheet edits the same profile: this sheet closes first. */
+        int r=a->dos_settings(a,a->job.sources[0]);
+        du_dialog_close(u);
+        if (r<0) files_launch_failed(a,r);
+        return;
     }
     if (e->type==DU_EV_SELECT && !a->property_options) property_page(a);
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_CHECK_NOW && a->property_drive>=0) {
@@ -1954,6 +1963,11 @@ static void properties_dialog(struct files_app *a)
                 w->total=PROPERTY_USAGE; w->value=property_usages[k]==a->property_dos_usage;
                 w->disabled=!a->set_dos_usage;
             }
+            /* fx-pif: Windows 98 shows the PIF's Program, Font, Memory and
+             * Misc pages here too; CiukiOS opens them in the DOS Box sheet. */
+            struct du_widget *w=du_property_control(a->ui,PROPERTY_USAGE_SLOT+5,DU_BUTTON,PROPERTY_DOS_SETTINGS,
+                                                    (struct du_rect){24,252,300,25},"&Program, Memory and Misc settings...");
+            w->disabled=!a->dos_settings;
         }
     }
     property_page(a);

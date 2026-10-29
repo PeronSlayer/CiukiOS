@@ -454,6 +454,13 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             uint32_t jf=irq_save(); int je=joystick_route_validate(&route); irq_restore(jf);
             if (je) return je;
         } else if (route.generation || route.second_device || route.second_generation || route.mode || c.launch.reserved[6]) return -EINVAL;
+        /* fx-pif: the program's PIF memory limits (zero: Auto). */
+        const struct ciuki_dosvm_limits *l=&c.limits;
+        if ((l->conventional_kb && (l->conventional_kb<CIUKI_DOSVM_CONVENTIONAL_MIN || l->conventional_kb>CIUKI_DOSVM_CONVENTIONAL_MAX)) ||
+            (l->ems_kb>CIUKI_DOSVM_LIMIT_MAX && l->ems_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+            (l->xms_kb>CIUKI_DOSVM_LIMIT_MAX && l->xms_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+            l->dpmi_kb>CIUKI_DOSVM_LIMIT_MAX) return -EINVAL;
+        allowed.limits=c.limits;
         unsigned n = 0;
         while (n < sizeof(c.name) && c.name[n]) {
             if (c.name[n] < 32 || c.name[n] > 126) return -EINVAL;
@@ -488,9 +495,10 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         allowed.text_chunk.column=c.text_chunk.column;
     }
     if (op == CIUKI_DOSVM_POLICY) {
-        if (c.policy.marking>1 || c.policy.idle_sensitivity>100) return -EINVAL;
+        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || (c.policy.guest_keys&~CIUKI_DOSVM_KEYS)) return -EINVAL;
         allowed.policy.marking=c.policy.marking;
         allowed.policy.idle_sensitivity=c.policy.idle_sensitivity;
+        allowed.policy.guest_keys=c.policy.guest_keys;
     }
     if (op == CIUKI_DOSVM_WAIT_PRESENT) {
         if (!c.wait.timeout_ms || c.wait.timeout_ms > CIUKI_DOSVM_WAIT_MAX_MS) return -EINVAL;
@@ -541,6 +549,8 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         const struct dosvm_config config = {.probe = window_probe(), .base = workload, .dpmi = true,
             .game=(uint8_t)c.launch.game,.kernel=(uint8_t)c.launch.kernel,
             .memory_locked=c.launch.memory==CIUKI_DOSVM_MEMORY_LOCKED,
+            .conventional_kb=c.limits.conventional_kb,.ems_kb=c.limits.ems_kb,
+            .xms_kb=c.limits.xms_kb,.dpmi_kb=c.limits.dpmi_kb,
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};
         e = dosvm_create(&config, &v);
         dos_identity_release(&identity); /* the VM holds its own reference */
@@ -642,6 +652,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         } else if (op == CIUKI_DOSVM_POLICY) {
             v->window_marking=c.policy.marking!=0;
             v->window_idle=(uint8_t)(c.policy.idle_sensitivity+1);
+            v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
         } else if (op == CIUKI_DOSVM_TEXT_CHUNK) {

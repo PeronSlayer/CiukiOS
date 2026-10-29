@@ -238,8 +238,25 @@ enum desk_opcode {
      *   w/h/pitch/size/format, native w/h/bpp, signed error. The holder
      *   presents through W32_DISPLAY_FRAME or the render3d GPU copy with
      *   the token and fb-generation (ciuki_gl_present). */
-    DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+    DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+    /* fx-pif DOS_POLICY (v2, a DOS window to the desktop, 20 bytes, no fds):
+     * the program's Windows 98 PIF settings the desktop applies. u32 flags
+     * (DESK_DOS_SAVER: the screen saver may start while the window has the
+     * focus; DESK_DOS_EXCLUSIVE: Misc mouse "Exclusive mode", the pointer is
+     * captured, clipped and hidden while it has the focus), the Windows
+     * shortcut keys the desktop keeps (CIUKI_DOSVM_KEY_*; a cleared one is
+     * routed to the window), the Program shortcut key (HOTKEYF virtual key |
+     * modifiers << 8, 0 none: it switches to this window), and Run (0 normal,
+     * 1 minimised, 2 maximised): before CREATE_WINDOW the window's first
+     * state unless the launch named one; a later change minimises (1) or
+     * places (2) the window once (the DOS Box states Minimised only after
+     * typing its program's command). Sent before CREATE_WINDOW and after
+     * every change. Only a desktop-launched DOS Box may send it. */
+    DESK_DOS_POLICY = 98
 };
+#define DESK_DOS_SAVER 1u
+#define DESK_DOS_EXCLUSIVE 2u
+#define DESK_DOS_FLAGS 3u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

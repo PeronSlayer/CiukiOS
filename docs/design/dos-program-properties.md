@@ -72,14 +72,14 @@ game launch "exit" mode quits after 11 s.
 
 ## Remaining PIF compatibility
 
-Native private profiles are not binary Windows PIF import/export. Shortcut
-hotkeys, Run minimised/maximised, custom CONFIG.SYS drivers, numeric
-conventional/EMS/XMS/DPMI limits, per-program screen-saver permission,
-exclusive mouse capture and reserved Windows shortcut keys need further
-desktop/kernel interfaces. Screen restore and fast ROM/dynamic video memory
-are managed by the existing VGA/VMM implementation, without user toggles.
-Host tests establish source behaviour only; the lead owns integration and
-runtime qualification.
+Superseded on 2026-10-29 by "PIF settings (fx-pif)" below, which adds the
+shortcut key, Run, the numeric memory limits, the TrueType font, the screen
+saver, exclusive mouse and Windows shortcut-key controls, `.PIF` import and
+export, and the Files integration. Still not offered: the MS-DOS mode with its
+own CONFIG.SYS/AUTOEXEC.BAT (DOS-9), and, as G17 decided, user toggles for
+Protected memory, screen restore and fast ROM/dynamic video memory, which the
+VMM and VGA model manage. Host tests establish source behaviour only; the lead
+owns integration and runtime qualification.
 
 ## Integration with the G5 system clipboard
 
@@ -212,3 +212,78 @@ profile defaults, migration and the usage-only save
 frame `g6-dos-screen`); and the acceptance case `acc-dos-games`, whose steps
 accept either outcome: full screen at the first graphics mode on a display
 that accepts it, or the window after QEMU's refusal.
+
+## PIF settings (fx-pif, 2026-10-29)
+
+Inventory row DOS-3: the program properties G17 left out. Sources:
+
+* The owner's Windows 98 Resource Kit, ch. 25 (`wrkc25_3.htm`): Apps.inf
+  `[PIF95]` and Table 25.2 (`ems`, `xml`, `eml`, `hma`, `aen`, `ata`, `aes`,
+  `ces`, `psc`, `aps`, `asp`, `dos`...), "Changing PIF Files" (the PIF in the
+  program's folder is searched first, then `\Windows\PIF`, the PATH, then
+  Apps.inf), "Changing Memory Settings" (MS-DOS mode with its own
+  Config.sys/Autoexec.bat; "Windows cannot provide this memory" with
+  `EMM386 noems`).
+* Microsoft's Windows 95 Resource Kit text, [Setting Properties for MS-DOS-Based Applications](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65BF.HTM):
+  Shortcut Key "for quickly switching to the application"; Run "normal-sized,
+  maximized, or minimized"; Advanced: Prevent MS-DOS-based programs from
+  detecting Windows, Suggest MS-DOS mode as necessary ("Windows 95 checks
+  whether the program runs best in MS-DOS Mode. If so, a wizard sets up a
+  custom command"), MS-DOS mode and its configuration; the Windows 95 help
+  pages "Advanced program properties sheet" and "Program properties sheet:
+  memory" (mirrored on discmaster.textfiles.com, Extra Strength Realhelp).
+* Microsoft's [PROPPRG](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-propprg)
+  (PIF manager properties: `PRGINIT_MINIMIZED`/`MAXIMIZED`, `wHotKey`,
+  `RMOPT_*` for MS-DOS mode).
+* Geoff Chappell, [Interrupt 2Fh Function 1600h](https://geoffchappell.com/notes/dos/interrupts/2Fh/16h/00h.htm):
+  with `PRGINIT_WINLIE` (from `fWinLie`, 01000000h of `PfW386Flags`,
+  "typically at offset 01C9h in the PIF") the Windows 95 VMM leaves 1600h's
+  registers unchanged, so the program sees no Windows.
+* The PIF layout: Wine `programs/winevdm/winevdm.c` (`pifhead_t`,
+  `recordhead_t`, `pif386rec_t`; mirror github.com/wine-mirror/wine) and
+  Sergey Merzlikin, "The PIF file format in various Windows versions"
+  (smsoft.ru/en/pifdoc.htm, 2000; read from the Internet Archive), which
+  measured every offset of the basic section, "WINDOWS 386 3.0" (68h bytes:
+  conventional/EMS/XMS limits, option flags, hotkey scan code, modifiers,
+  E0 flag) and "WINDOWS VMM 4.0" (1ACh: background/warning/screen-saver
+  flags, idle priority, video, fast paste and shortcut-key bits, mouse,
+  fonts, batch file, environment and DPMI KB).
+* FreeDOS kernel `initoem.c` (`init_oem`: INT 12h is the top of the arena).
+
+Decisions (`apps/dosbox/program.h` DFP3, `pif.h`, `window.h`, `textfont.h`,
+`dosbox.c`; `apps/desktop` DOS_POLICY; kernel CREATE limits and POLICY
+`guest_keys`):
+
+| Setting | Windows 98 | CiukiOS |
+| --- | --- | --- |
+| Shortcut key (Program) | A key pressed in the box, Ctrl+Alt added to a plain key; Esc, Enter, Tab, Print Screen and Backspace are not shortcut keys; Backspace clears. The key switches to the running program or starts it from its shortcut. | `hotkey` in HOTKEYF form (as `.lnk`: virtual key, Shift 1, Ctrl 2, Alt 4, E0 8). The running window states it in DOS_POLICY and the desktop switches to it (restoring a minimised one); the links worker scans the stored profiles (`dosbox_profile_hotkeys`) and the key starts the program (`dosbox --name=X <command>`); a running window wins, then `.lnk` shortcuts, then profiles. Ctrl+Alt+Del stays the system's. |
+| Run (Program) | Normal, Minimised, Maximised. | `run`, applied at the next launch: DOS_POLICY before CREATE_WINDOW (a shortcut's own Run wins). Maximised: the fixed-size DOS window goes to the work area's top-left corner (a Windows 98 DOS window is already as large as its screen). Minimised: the VM accepts typed keys only from the focused window (`dosvm_client.c` INPUT), so the DOS Box types the program's command first and then states Minimised; the desktop minimises once. Without a command the window starts minimised. |
+| Prevent MS-DOS-based programs from detecting Windows (Advanced) | Windows 95/98 report Windows through INT 2Fh 1600h unless this is set. | Always so: no CiukiOS VM answers 1600h (the ROM default leaves AL=0). Shown checked and fixed; exported PIFs set `fWinLie`. |
+| Suggest MS-DOS mode as necessary (Advanced) | A wizard offers an MS-DOS mode shortcut for programs known (Apps.inf `dos`) to need it. | Not offered: there is no MS-DOS mode (DOS-9; the VMM stays resident) and no database of real-mode-only programs. Exported PIFs keep Windows' default (suggest). |
+| MS-DOS mode, its CONFIG.SYS/AUTOEXEC.BAT | Windows unloads and reboots into the configuration. | Out of scope (DOS-9). The "CONFIG  SYS 4.0"/"AUTOEXECBAT 4.0" records of an imported PIF are ignored. |
+| Conventional memory Total (Memory) | Auto, 40...640 KB. | `conventional`: Auto (640) or 160...600 in 40 KB steps, the VM's INT 12h and 0040:0013 size (CREATE `limits.conventional_kb`), which the DOS kernel reads at boot (`init_oem`). The floor is CiukiDOS's own: DOSMEM (`tests/host/dos/dos_memory.py`) boots the unified guest at 160 KB with a 91 KiB block at the prompt (583 KiB at 640). |
+| Expanded (EMS) and Extended (XMS) memory | Auto, None, 1024...16384 KB. | `ems`, `xms`: Auto (the shared 24 MiB pool), None, or 1024...16384 KB; CREATE limits cap EMS pages (42h/43h/51h; the VMM's 8 MiB EMS window still bounds 16384), XMS handles, resizes and both queries (08h/88h/09h/89h/0Fh/8Fh/0Ah). None leaves no memory; the EMMXXXX0 device of `CIUKIEMM.SYS` stays (hiding it would change the unified DOS configuration). Limits never raise anything. |
+| MS-DOS protected-mode (DPMI) memory | Auto, 1024...16384 KB. | `dpmi`: Auto or 1024...16384 KB; 0500h reports the cap, 0501h/0503h keep to it, 0502h and client exit give it back. |
+| Initial environment, Protected, Uses HMA | Memory page check boxes and sizes. | Not offered: the environment belongs to the CiukiDOS shell's own configuration; protection and the HMA are the VMM's (G17). |
+| Font | Bitmap only / TrueType only / both, then a size. | `font`: the VGA raster (the program's own glyphs) or TrueType Liberation Mono (shipped, metric-compatible with Courier New). Text screens are redrawn from the VM's visible cells (CIUKI_DOSVM_TEXT) at the cell size the VM rasters; each cell's colours, the blinking state and the cursor come from the VM's raster; 40-column cells centre the face; graphics modes, marking and a missing face keep the raster. The size stays the window's Fit/100%/125%. |
+| Allow screen saver (Misc) | No saver while the program is in the foreground when cleared. | `screen_saver`: DOS_POLICY; the desktop suppresses its saver while that window has the focus. |
+| Mouse Exclusive mode (Misc) | The mouse belongs to the program; the Windows pointer is unavailable while the window is active. | `mouse_exclusive`, also the window menu's "Exclusive mode" (G5, now stored in the profile): the desktop captures, clips and hides the pointer while the window has the focus; Alt+Tab, Ctrl+Esc or a menu release it, a click in the window takes it again; QuickEdit is off. |
+| Windows shortcut keys (Misc) | Alt+Tab, Ctrl+Esc, Alt+PrtSc, Alt+Space, Alt+Esc, PrtSc, Alt+Enter: a cleared key goes to the program. | `windows_keys` (the PIF option bits): the desktop routes a cleared Alt+Tab, Alt+Esc, Alt+Space, Ctrl+Esc, PrtSc or Alt+PrtSc to the window; the kernel (POLICY `guest_keys`) gives a cleared Alt+Enter to a windowed or full-screen program and a cleared Alt+Tab, PrtSc or Alt+PrtSc to a full-screen one. In full screen Ctrl+Esc, Alt+Esc and Alt+Space already reach the program (no Start menu there). |
+| The PIF file | Properties are stored in the PIF. | The CiukiOS profile stays the storage. A program without a profile adopts `BASE.PIF` beside it (case-insensitive) at its first launch or when Files opens its sheet, and keeps it as its profile; "Write .PIF file" (Program page) writes the 995-byte Windows 95/98 layout (basic section, PIFEX, 286, 386, VMM 4.0) beside the program, atomically. A PIF's usage "Window" imports as the CiukiOS default (graphics full screen, owner decision 2026-10-27): it is also the Windows default every automatically created PIF carries, so it does not record a user's choice; "Full-screen" imports as full screen. |
+| Files | Properties of an MS-DOS program shows every PIF page. | The Screen page has "Program, Memory and Misc settings...": Files closes its sheet and the desktop starts `dosbox --settings=<path>`, the DOS Box sheet alone (no VM). The desktop now passes the DOS Box its argument, so a DOS program opened from Files, Run or a shortcut types its own command and gets its profile. |
+
+The PIF record chain is read with bounds on every offset and size, at most
+16 records and 8 KiB; text fields must be NUL-terminated within their field;
+any field the profile cannot hold keeps its default, and an invalid result is
+refused as a whole. Evidence (host): `tests/host/desktop/test_dosbox_properties.py`
+(profile, PIF codec and files, sheet, TrueType with a synthetic face, and
+Liberation Mono through the production libfont and FreeType),
+`tests/host/dosvm_pif_test.inc` in `dosvm_test` (CREATE bounds, INT 12h,
+EMS/XMS/DPMI caps, guest keys in the kernel input path), the game launch
+mode `pif` (`scripts/test/host_kernel_tests.sh`: a stored profile's limits in
+CREATE before boot, POLICY keys, DOS_POLICY before CREATE_WINDOW and
+Minimised after the typed command), `tests/host/desktop/dos_pif_desktop_test.h`
+in the shell launcher test (DOS_POLICY, Run, exclusive mouse, keys, screen
+saver, shortcut keys, the DOS Box argument, the Files launch), the Files
+Screen page (`files_properties_test.c`, frame `g6-dos-screen`, reviewed),
+DOSMEM at 160 KB, and the ABI oracle rows (`tests/host/abi_layout_test.c`).

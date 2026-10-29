@@ -135,6 +135,9 @@ struct files_app {
      * other file; set_dos_usage stores only the usage. */
     int (*dos_usage)(const char *, unsigned *);
     int (*set_dos_usage)(const char *, unsigned);
+    /* fx-pif: open the program's other PIF pages (Program, Font, Memory,
+     * Misc) in the DOS Box sheet: protocol LAUNCH "dosbox --settings=<path>". */
+    int (*dos_settings)(struct files_app *, const char *);
     unsigned property_dos_usage;
     int property_have_dos;
     int (*volume_label)(unsigned, char out[33]);
