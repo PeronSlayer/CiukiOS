@@ -4,16 +4,59 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 static uint32_t now, opened, closed, thread_created, priority, callback_count;
 static uint64_t native_consumed, native_accepted;
 static int unavailable;
 static uint32_t waits, lock_entries, stop_at, device_rate, device_periods, underruns;
 static int signalled, event_failure, thread_failure, priority_failure;
+static int target_failure;
 static int write_blocked;
 static uint32_t write_limit, callback_cost;
 static void (*before_wait)(void);
 static unsigned capture_available=1, capture_running, capture_frames, capture_reads;
 static int capture_failure, reservation_failure;
+static uint64_t clock_us;
+static uint32_t device_phase_us, resample_phase, dispatch_us, processing_us;
+static uint32_t input_fraction, input_peak, first_write_ms;
+static struct wa_header *completion_header;
+static uint64_t completion_due;
+static unsigned completions;
+/* The device clock is 48 kHz OUTPUT, independent of the engine/source rate.
+ * Retire source frames with the production mixer's rational phase and its
+ * final interpolation tap rule. Time continues during work and preemption. */
+static void advance_us(uint32_t us) {
+  uint64_t old=clock_us;
+  clock_us+=us;
+  now+=(uint32_t)(clock_us/1000-old/1000);
+  if (capture_running) {
+    input_fraction+=us*48;
+    capture_frames+=input_fraction/1000;
+    input_fraction%=1000;
+    if (capture_frames>input_peak) input_peak=capture_frames;
+  }
+  if (!device_rate) return;
+  uint32_t periods=(uint32_t)((clock_us+device_phase_us)*48/1000/256);
+  while (device_periods<periods) {
+    if (!native_accepted) { device_periods++; continue; } /* stream not started */
+    unsigned gap=0;
+    for (unsigned i=0;i<256;i++) {
+      while (resample_phase>=48000 && native_consumed<native_accepted) {
+        resample_phase-=48000; native_consumed++;
+      }
+      uint64_t available=native_accepted-native_consumed;
+      if (!available || (resample_phase && available==1)) { gap=1; continue; }
+      resample_phase+=device_rate;
+      while (resample_phase>=48000 && native_consumed<native_accepted) {
+        resample_phase-=48000; native_consumed++;
+      }
+    }
+    underruns+=gap;
+    device_periods++;
+  }
+  if (completion_header && native_consumed<completion_due)
+    assert(!(completion_header->flags&WA_DONE));
+}
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
 void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
   (void)h;
@@ -37,7 +80,7 @@ void W32API LeaveCriticalSection(RTL_CRITICAL_SECTION *s) {
   assert(s->RecursionCount);
   s->RecursionCount--;
 }
-void W32API Sleep(DWORD n) { now += n; }
+void W32API Sleep(DWORD n) { advance_us(n*1000); }
 DWORD W32API GetTickCount(void) { return now; }
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *s, DWORD stack,
                            DWORD(W32API *fn)(void *), void *arg, DWORD flags,
@@ -72,7 +115,11 @@ BOOL W32API SetEvent(HANDLE h) {
   assert(h);
   if (h == (HANDLE)13) { signalled=1; return 1; }
   callback_count++;
-  now+=callback_cost;
+  if (completion_header && (completion_header->flags&WA_DONE)) {
+    assert(native_consumed>=completion_due);
+    completions++;
+  }
+  advance_us(callback_cost*1000);
   return 1;
 }
 BOOL W32API PulseEvent(HANDLE h) { return SetEvent(h); }
@@ -92,16 +139,7 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
   waits++;
   if (before_wait) { void (*fn)(void)=before_wait; before_wait=0; fn(); }
   if (signalled) { signalled=0; return 0; }
-  now+=ms;
-  if (device_rate) {
-    uint32_t periods=(uint32_t)((uint64_t)now*device_rate/1000/256);
-    while (device_periods<periods) {
-      uint64_t available=native_accepted-native_consumed;
-      if (available<256) underruns++;
-      native_consumed+=available<256 ? available : 256;
-      device_periods++;
-    }
-  }
+  advance_us(ms*1000+dispatch_us);
   if (stop_at && now>=stop_at) quitting=1;
   return 258;
 }
@@ -172,13 +210,22 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
       struct ciuki_audio_format *f = (void *)c;
       assert(d == sizeof(*f) && f->version == 1 && f->channels == 2 &&
              f->format == 2);
+      f->output_rate=48000;
+      device_rate=f->rate;
       return 0;
+    }
+    if (b==AUDIO_SET_PRODUCER_TARGET) {
+      struct ciuki_audio_producer_target *p=(void *)c;
+      assert(d==sizeof(*p) && p->version==1 && !p->reserved);
+      assert(p->output_frames==512*48000/device_rate);
+      return target_failure;
     }
     if (b==AUDIO_SET_SOURCE) {
       struct ciuki_audio_route *p=(void *)c;
       assert(d==sizeof(*p) && p->source==CIUKI_AUDIO_MIXED); return 0;
     }
     assert(b == AUDIO_GET_STATUS);
+    advance_us(processing_us);
     struct ciuki_audio_status *s = (void *)c;
     assert(d == sizeof(*s));
     s->consumed_frames = native_consumed;
@@ -188,6 +235,9 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
   assert(n == CIUKI_SYS_WRITE && a == 17 && c % 4 == 0);
   if (write_blocked) return -EAGAIN;
   if (write_limit && c/4>write_limit) c=write_limit*4;
+  /* Price actual rendering and submission before the samples reach the ring. */
+  advance_us(processing_us ? processing_us+(uint32_t)c/4*2 : 0);
+  if (!native_accepted) first_write_ms=now;
   native_accepted += c / 4;
   assert(native_accepted - native_consumed <= 512);
   return (int)c;
@@ -266,7 +316,9 @@ static void reset_worker(uint32_t rate) {
   struct wa_transport transport=engine.transport;
   wa_init(&engine,&transport);
   now=waits=lock_entries=device_periods=underruns=0;
-  device_rate=rate;
+  clock_us=0; resample_phase=0; device_rate=0;
+  device_phase_us=dispatch_us=processing_us=0;
+  completion_header=0; completions=0;
   native_consumed=native_accepted=0;
   lines_have=0; quitting=0; stop_at=1000;
   if (rate) assert(!wa_open(&engine,rate));
@@ -289,8 +341,108 @@ static void W32API reentrant_timer(uintptr_t id, uint32_t msg, uintptr_t user,
   assert(!guard.RecursionCount && !timeKillEvent(cancel_timer));
   assert(timeSetEvent(2,0,(uintptr_t)timer_callback,0,0));
 }
+static void looping_source(struct wa_source *s, unsigned rate) {
+  struct wa_format f={1,2,rate,rate*4,4,16,0};
+  wa_source_init(s,&f);
+  s->samples=wa_alloc(sizeof(*s->samples)+8); assert(s->samples);
+  s->samples->bytes=8; s->samples->refs=1;
+  s->playing=s->looping=1;
+  assert(!wa_register(&engine,s));
+}
+static void drop_source(struct wa_source *s) {
+  wa_unregister(&engine,s); wa_free(s->samples);
+}
+static void test_output_clock(void) {
+  static const unsigned rates[]={11025,22050,44100,48000};
+  static const unsigned delays[]={0,500,1000,2000};
+  unsigned cases=0;
+  for (unsigned n=0;n<4;n++) for (unsigned phase=0;phase<5333;phase+=333)
+    for (unsigned d=0;d<4;d++) {
+      reset_worker(rates[n]); stop_at=200;
+      device_phase_us=phase; dispatch_us=delays[d]; processing_us=30;
+      struct wa_source s; looping_source(&s,rates[n]);
+      mixer_thread(0);
+      if (underruns) fprintf(stderr,"sweep rate=%u phase=%u delay=%u gaps=%u\n",rates[n],phase,delays[d],underruns);
+      assert(!underruns && native_consumed && native_consumed<=native_accepted);
+      assert(engine.rate==(rates[n]==11025 ? 44100 : rates[n]));
+      drop_source(&s); cases++;
+    }
+  printf("PASS output-clock sweep cases=%u rates=11025/22050/44100/48000 "
+         "output=48000 phase=0..5328us dispatch=0/500/1000/2000us work=30us+2us/frame gaps=0\n",cases);
+}
+static uintptr_t late_wave;
+static struct wa_header late_header;
+static int16_t late_pcm[64*2];
+static unsigned late_rate;
+static void start_during_sleep(void) {
+  struct wa_format f={1,2,late_rate,late_rate*4,4,16,0};
+  assert(!waveOutOpen(&late_wave,0,&f,123,0,WA_CALLBACK_EVENT));
+  late_header=(struct wa_header){.data=(void *)late_pcm,.bytes=sizeof(late_pcm)};
+  assert(!waveOutPrepareHeader(late_wave,&late_header,sizeof(late_header)));
+  assert(!waveOutWrite(late_wave,&late_header,sizeof(late_header)));
+  completion_header=&late_header;
+  completion_due=64*engine.rate/late_rate;
+}
+static void test_sleep_start_and_completion(void) {
+  static const unsigned rates[]={11025,22050,44100,48000};
+  for (unsigned i=0;i<4;i++) {
+    reset_worker(0); stop_at=40; late_rate=rates[i];
+    processing_us=30; dispatch_us=1000; before_wait=start_during_sleep;
+    mixer_thread(0);
+    assert(first_write_ms<2 && (late_header.flags&WA_DONE) && completions==1);
+    assert(!underruns);
+    completion_header=0;
+    assert(!waveOutClose(late_wave));
+  }
+  puts("PASS buffer started during 100ms sleep interrupts wait; completion after consumed clock, exactly once at all rates");
+}
+static void test_capture_and_short_timers(void) {
+  reset_worker(0); stop_at=20; fire_count=0;
+  dispatch_us=1000;
+  unsigned timer=timeSetEvent(2,0,(uintptr_t)timer_callback,0,1);
+  assert(timer); mixer_thread(0);
+  assert(fire_count==9);
+  for (unsigned i=0;i<fire_count;i++)
+    assert(fired[i]>=2*(i+1) && fired[i]<=2*(i+1)+1);
+  assert(!timeKillEvent(timer) && !engine.opened);
+  reset_worker(0); stop_at=40; dispatch_us=1000;
+  input_fraction=input_peak=capture_frames=capture_reads=0;
+  struct wa_format f={1,2,48000,192000,4,16,0};
+  uintptr_t h;
+  int16_t data[4096];
+  struct wa_header hdr={.data=(void *)data,.bytes=sizeof(data)};
+  assert(!waveInOpen(&h,0,&f,0,0,0));
+  assert(!waveInPrepareHeader(h,&hdr,sizeof(hdr)));
+  assert(!waveInAddBuffer(h,&hdr,sizeof(hdr)) && !waveInStart(h));
+  mixer_thread(0);
+  assert(!engine.opened && input_peak<=288 && capture_reads && hdr.recorded>=6000);
+  assert(!waveInReset(h) && !waveInUnprepareHeader(h,&hdr,sizeof(hdr)) && !waveInClose(h));
+  puts("PASS timer-only 2ms deadlines and capture-only 5ms service with 1ms dispatch delay, peak=288/512 frames");
+}
+static void test_pass_cpu_bound(void) {
+  reset_worker(48000); stop_at=0;
+  struct wa_source sources[WA_SOURCES];
+  for (unsigned i=0;i<WA_SOURCES;i++) looping_source(&sources[i],48000);
+  clock_t maximum=0,total=0;
+  for (unsigned i=0;i<400;i++) {
+    uint64_t accepted=native_accepted;
+    clock_t begin=clock();
+    (void)worker_pass();
+    clock_t cost=clock()-begin;
+    assert(native_accepted-accepted<=512);
+    total+=cost; if (cost>maximum) maximum=cost;
+    advance_us(5000);
+  }
+  double max_us=maximum*1000000.0/CLOCKS_PER_SEC;
+  assert(max_us<5000); /* host CPU regression ceiling; not a physical T23 claim */
+  printf("PASS host pass CPU: 64 looping PCM sources, 400 passes mean=%.1fus max=%.1fus ceiling=5000us (host only)\n",
+         total*1000000.0/CLOCKS_PER_SEC/400,max_us);
+  for (unsigned i=0;i<WA_SOURCES;i++) drop_source(&sources[i]);
+}
 static void test_worker(void) {
-  for (unsigned rate=22050;rate<=48000;rate=rate==22050 ? 44100 : rate==44100 ? 48000 : 48001) {
+  static const unsigned rates[]={11025,22050,44100,48000};
+  for (unsigned n=0;n<4;n++) {
+    unsigned rate=rates[n];
     reset_worker(rate);
     struct wa_format format={1,2,rate,rate*4,4,16,0};
     struct wa_source source;
@@ -340,7 +492,17 @@ static void test_worker(void) {
   write_limit=0;
   assert(worker_pass()==5 && native_accepted==512);
   puts("PASS worker idle=10Hz timers=7ms exact API wake race callback lock release/reentry EAGAIN/short-write");
+  test_output_clock();
+  test_sleep_start_and_completion();
+  test_capture_and_short_timers();
+  test_pass_cpu_bound();
   wa_close(&engine);
+  unsigned close_before=closed;
+  uint32_t target_error=0;
+  target_failure=-EINVAL;
+  assert(!CiukiAudioAcquire(48000,&target_error) && target_error==6 && audio_fd==-1);
+  assert(closed==close_before+1 && !engine.opened);
+  target_failure=0;
   worker=0; changed=0;
   for (unsigned i=0;i<3;i++) {
     event_failure=i==0; thread_failure=i==1; priority_failure=i==2;
@@ -358,7 +520,7 @@ int main(void) {
   assert(waveOutOpen(&wave, 0, &f, 0, 0, 0) == 4 && !wave && !thread_created);
   unavailable = 0;
   assert(!waveOutOpen(&wave, 0, &f, 123, 0, WA_CALLBACK_EVENT));
-  assert(opened == 1 && thread_created == 1 && priority == 2);
+  assert(opened == 1 && thread_created == 1 && priority == 15);
   uintptr_t other;
   assert(!waveOutOpen(&other, 0, &f, 0, 0, 0) && opened == 1);
   int16_t pcm[20] = {1, 2, 3};

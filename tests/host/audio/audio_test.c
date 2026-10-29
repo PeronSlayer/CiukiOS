@@ -1411,8 +1411,38 @@ static void test_producer_lead(void)
     audio_fail(-EIO); CHECK(!producer_fake[slot].behind); audio.ready=true; audio.error=0;
     ends=producer_fake[slot].ends;
     CHECK(!file_close(client,fd)); CHECK(producer_fake[slot].ends==ends+1 && !producer_fake[slot].source);
+    static const unsigned rates[]={11025,22050,44100,48000};
+    for (unsigned i=0;i<4;i++) {
+        fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0); CHECK(fd>=0);
+        s=file_fd(client,fd)->audio;
+        CHECK(!s->producer_target);
+        f=(struct ciuki_audio_format){.version=1,.size=sizeof(f),.rate=rates[i],
+            .format=CIUKI_AUDIO_S16LE,.channels=2};
+        CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f)));
+        struct ciuki_audio_producer_target target={.version=1,.size=sizeof(target),.output_frames=256};
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.output_frames=AUDIO_RING*48000/rates[i]+1;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.output_frames=512*48000/rates[i]; target.reserved=1;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.reserved=0; target.version=2;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EOPNOTSUPP);
+        target.version=1;
+        CHECK(!ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target)));
+        CHECK(s->producer_target==target.output_frames);
+        CHECK(call(CIUKI_SYS_WRITE,fd,USER,4,0,0)==4 && s->producer_behind);
+        slot=producer_fake_slot(s);
+        CHECK(producer_fake[slot].task[SCHED_PRODUCER_WRITER]==g_current);
+        CHECK(audio_stream_enqueue(s,bytes,511*4)==511*4 && !s->producer_behind);
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EBUSY);
+        audio_mix(out,256); audio_mix(out,256); CHECK(s->producer_behind);
+        CHECK(!ctl(fd,AUDIO_RESET,&cmd,sizeof(cmd)) && s->producer_target==target.output_frames);
+        f.output_rate=0;
+        CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f)) && !s->producer_target);
+        CHECK(!file_close(client,fd));
+    }
     audio.running=false;
-    puts("F1-101 producer lead: writer and refill-reader registration, mixer-reported lead 1536/1792 with rate conversion, AUDIO_GET_PRODUCER, reset/failure/close end the source PASS");
+    puts("F1-101 producer lead: native 1536/1792 unchanged; declared output targets recover at 11025/22050/44100/48000; copied validation/reset/format/close PASS");
 }
 static void test_midi_syscalls(void)
 {

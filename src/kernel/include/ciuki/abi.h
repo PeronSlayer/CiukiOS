@@ -1848,6 +1848,19 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
 #define AUDIO_MIDI_WRITE 0x4110u
+#define AUDIO_SET_PRODUCER_TARGET 0x4111u /* declare this stream's refill target before producing */
+/* Output frames after resampling, not source frames. A target must be more
+ * than one output period and fit the source ring at its configured rate.
+ * Omitted declarations retain the native 1792-frame target. The mixer enters
+ * behind below target - 256 and recovers at target. RESET retains the target;
+ * changing format restores the default and requires a new declaration. */
+struct ciuki_audio_producer_target {
+    uint32_t version;
+    uint32_t size;
+    uint32_t output_frames;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_audio_producer_target) == 16, "audio producer target");
 #define CIUKI_MIDI_BYTES 128u
 /* Open /dev/audio O_WRONLY. The first MIDI batch selects the per-fd FM
  * output port; PCM writes then fail with EBUSY until AUDIO_RESET. Partial
@@ -1960,9 +1973,9 @@ struct ciuki_audio_command {
     uint32_t size;
     uint32_t reserved[2];
 };
-/* f1-101: the mixer reports a native stream behind its target lead (more
- * than one 256-frame period below ring_frames - period_frames, in output
- * frames) and the scheduler raises the stream's writer and its refill-read
+/* f1-101: the mixer reports a native stream behind its declared target lead
+ * (default ring_frames - period_frames), more than one output period below it,
+ * and the scheduler raises the stream's writer and its refill-read
  * thread above every ordinary level until the lead is refilled, within one
  * CPU budget shared by all producers (20 % over any 100 ms). The record is a
  * read-only observation; no flag of it can be set by the application. */
