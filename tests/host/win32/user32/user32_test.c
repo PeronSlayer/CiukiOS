@@ -3366,6 +3366,7 @@ static void run(void) {
   test_idle_timer_race();
   test_idle_nested_session();
   test_idle_service_retries();
+  test_idle_desktop_ping();
   puts("STEP send");
   test_send();
   puts("STEP queues");

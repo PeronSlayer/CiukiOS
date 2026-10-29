@@ -862,6 +862,13 @@ static const char *const desktop_stages[]={"idle","input","ipc","display",
     "theme","launch","shell","render","report"};
 static void desktop_wait(const char *name)
 { __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); }
+static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
+{
+    desktop_wait("ipc-recv");
+    int r=ciuki_channel_recv(fd,m,flags);
+    if (r==1) desktop_wait("ipc-message");
+    return r;
+}
 static void desktop_stage(unsigned stage)
 {
     desktop_wait(stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown");
@@ -3332,13 +3339,11 @@ int main(int argc, char **argv)
     uint64_t shift_base=0, shift_release=0, mixer_poll_next=0;
     for (;;) {
         uint64_t now = monotonic();
+        d->now_ns=now;
         desktop_stage(STALL_SHELL);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
         if (!gate || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
-        /* Test pacing suppresses unsolicited heartbeat PINGs only. */
-        if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
-        desktop_wait("heartbeat"); desk_heartbeat(d,now);
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;
@@ -3483,17 +3488,14 @@ int main(int argc, char **argv)
          * drains again before rendering if a full FIFO left anything queued. */
         desktop_stage(STALL_IPC);
         for (int i=0; i<DESK_CLIENTS; i++) {
-            struct desk_client *c=&d->clients[i];
-            for (unsigned n=0; n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending; n++) {
-                struct ciuki_message m;
-                desktop_wait("ipc-recv");
-                int r=ciuki_channel_recv(c->channel,&m,DONTWAIT);
-                if (r==1) { desktop_wait("ipc-message"); desk_receive(d,i,&m); }
-                else { if (!r || (errno!=EAGAIN && errno!=EINTR)) desk_drop_client(d,i); break; }
-            }
-            desktop_wait("ipc-flush"); desk_flush(d,i);
+            desk_receive_turn(d,i,desktop_receive);
         }
-        d->drain_ns=monotonic();
+        /* Read queued replies before deciding that a delivered PING expired.
+         * Each transport's current turn must reach EAGAIN; the 16-packet
+         * budget and an unrelated client's empty queue are not that proof. */
+        /* Test pacing suppresses unsolicited heartbeat PINGs only. */
+        if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
+        now=monotonic(); desktop_wait("heartbeat"); desk_heartbeat(d,now);
         if (!gate && fifo_count==0) {
             (void)desk_drain_input(d,ciuki_input_read);
         }
