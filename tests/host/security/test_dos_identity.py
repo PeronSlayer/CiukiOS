@@ -7,6 +7,9 @@ per-user private C: data and the sector APIs (user-security-contract.md 8.4).
 - VM lifecycle and BIOS INT 13h: the production dosvm/client/disk/BIOS code
   of the RK DOS VM harness (tests/host/dosvm_test.c, CIUKI_VM_IDENTITY);
 - per-user title stores through the production manager (persistent saves);
+- fx-dosc: each user's desktop DOS Box C: (namespace 0) in that user's own
+  profile, one writer, other users and titles separate (persistent saves and
+  the dosvm harness);
 - INT 25h/26h and INT 21h/7305h: the real CiukiDOS fork on libx86emu over the
   production IFS (H57 guest test absolute-sectors; heavy, needs the pinned
   Open Watcom/NASM tools and libx86emu, so it is opt-in: CIUKI_H06_FORK=1,
@@ -67,6 +70,7 @@ class DosIdentityTests(unittest.TestCase):
         result = run(['bash', 'tests/host/dos/run_persistent_saves.sh'])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS sec-k05 profile stores', result.stdout)
+        self.assertIn('PASS fx-dosc desktop C:', result.stdout)
 
     def test_vm_lifecycle_and_int13(self):
         out = ROOT / 'build/host'
@@ -101,6 +105,7 @@ class DosIdentityTests(unittest.TestCase):
         result = run([str(program)], env=dict(env, CIUKI_VM_IDENTITY='1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H06 VM identity: PASS', result.stdout)
+        self.assertIn('PASS fx-dosc desktop C:', result.stdout)
         self.assertIn('H06 VM identity checks=', result.stdout)
 
     @unittest.skipUnless(os.environ.get('CIUKI_H06_FORK') == '1',

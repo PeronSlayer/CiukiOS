@@ -7,6 +7,13 @@
 #define DOS_SAVE_QUOTA (64u * 1024u * 1024u)
 #define DOS_SAVE_SECTORS 262144u
 #define DOS_SAVE_MISMATCH 1
+/* fx-dosc: namespace 0 is a user's desktop DOS Box C: (a window started
+ * without a Programs > Games title), persistent like the disk of a Windows 98
+ * MS-DOS Prompt. Titles are 1..CIUKI_DOSVM_GAME_COUNT. Its journal may hold
+ * one 1 KiB record for every sector of the private disk: installs measured
+ * 3.1-5.0 journal bytes per installed byte (unified-dos-contract.md, fx-dosc). */
+#define DOS_SAVE_DESKTOP 0u
+#define DOS_SAVE_DESKTOP_QUOTA (DOS_SAVE_SECTORS * 1024u)
 struct dos_save_identity {
     uint32_t game, kernel;
     char base[65]; /* full base content SHA-256; includes kernel and filesystem */

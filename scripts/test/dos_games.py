@@ -301,6 +301,134 @@ def nested_extent(volume):
         return offset + start * 512, sectors * 512
 
 
+# fx-dosc: a desktop DOS Box (a window without a Games title) keeps its C: in
+# a sector journal in the user's profile, namespace 0 of src/kernel/vm/dos_save.c:
+# C:\Windows\Profiles\<root>\Settings\DOS\G0K2<UNIFIED.SHA>.COW. The guest's
+# FAT16 is UNIFIED.IMG with every committed record applied; writes never reach
+# UNIFIED.IMG itself. Formats: docs/validation/f3-64-persistent-dos-saves.md.
+JOURNAL_SECTORS = 262144                     # DOS_SAVE_SECTORS = DOSVM_SECTORS
+JOURNAL_QUOTA = JOURNAL_SECTORS * 1024       # DOS_SAVE_DESKTOP_QUOTA
+
+
+def journal_name(base_sha, game=0, kernel=2):
+    require(re.fullmatch(r'[0-9a-f]{64}', base_sha or '') is not None, 'journal base SHA-256')
+    return 'G%dK%d%s.COW' % (game, kernel, base_sha)
+
+
+def replay_journal(data, base_sha, game=0, kernel=2):
+    """The committed sectors of a dos_save journal, validated as dos_save_open
+    does: the exact header identity, every record checksum and sector hash, and
+    the chain digest of each commit. A tail after the last valid commit (a
+    forced session end) is ignored. Returns ({lba: 512 bytes}, facts)."""
+    sha = lambda b: hashlib.sha256(b).digest()
+    header = bytearray(512)
+    header[0:8] = b'CSAVE01\0'
+    struct.pack_into('<IIII', header, 8, 1, game, kernel, JOURNAL_SECTORS)
+    header[24:36] = b'DFV2-FAT16-1'
+    header[64:129] = base_sha.encode('ascii') + b'\0'
+    header[480:512] = sha(bytes(header[:480]))
+    require(len(data) >= 1024 and data[:512] == bytes(header), 'journal header: another base, kernel or namespace')
+    chain = hashlib.sha256(bytes(header))
+    committed, sealed, at, size = 0, False, 512, len(data)
+    while at <= size - 512:
+        block = data[at:at + 512]
+        if sha(block[:480]) != block[480:] or struct.unpack_from('<I', block, 8)[0] != at:
+            break
+        if block[:8] == b'CSDAT01\0':
+            if size - at < 1024 or struct.unpack_from('<I', block, 12)[0] >= JOURNAL_SECTORS:
+                break
+            sector = data[at + 512:at + 1024]
+            if sha(sector) != block[32:64]:
+                break
+            chain.update(block); chain.update(sector); at += 1024
+        elif block[:8] == b'CSCOM01\0':
+            if (struct.unpack_from('<I', block, 12)[0] != committed or struct.unpack_from('<I', block, 16)[0] > 1
+                    or chain.copy().digest() != block[32:64]):
+                break
+            chain.update(block); at += 512
+            committed, sealed = at, struct.unpack_from('<I', block, 16)[0] != 0
+        else:
+            break
+    require(committed, 'journal without a valid commit')
+    sectors, at = {}, 512
+    while at < committed:
+        if data[at:at + 8] == b'CSDAT01\0':
+            sectors[struct.unpack_from('<I', data, at + 12)[0]] = bytes(data[at + 512:at + 1024]); at += 1024
+        else:
+            at += 512
+    return sectors, {'committed': committed, 'sealed': sealed, 'tail': size - committed, 'rows': len(sectors)}
+
+
+class MergedDisk:
+    """Read-only stream of the desktop DOS Box's private disk: the base image
+    region of an outer stream, the replayed sectors over it, zeros past a cut
+    base (dosvm_disk.c read_sector_uncached)."""
+
+    def __init__(self, stream, offset, size, sectors):
+        self.stream, self.offset, self.size, self.sectors, self.pos = stream, offset, size, sectors, 0
+
+    def seek(self, at, whence=0):
+        self.pos = at if whence == 0 else self.pos + at if whence == 1 else JOURNAL_SECTORS * 512 + at
+        return self.pos
+
+    def tell(self):
+        return self.pos
+
+    def read(self, length=-1):
+        end = JOURNAL_SECTORS * 512 if length < 0 else min(self.pos + length, JOURNAL_SECTORS * 512)
+        out = bytearray()
+        while self.pos < end:
+            lba, skip = divmod(self.pos, 512)
+            sector = self.sectors.get(lba)
+            if sector is None:
+                sector = bytes(512)
+                if lba * 512 < self.size:
+                    self.stream.seek(self.offset + lba * 512)
+                    sector = self.stream.read(min(512, self.size - lba * 512)).ljust(512, b'\0')
+            take = sector[skip:skip + end - self.pos]
+            out += take; self.pos += len(take)
+        return bytes(out)
+
+
+def desktop_c(stream, base_sha=None, profile=None):
+    """The C: a desktop DOS Box left in the outer system volume (a FAT stream:
+    the run overlay's read-only partition slice): (MergedDisk, partition byte
+    offset, facts) for win32_inventory.FatVolume, or None when no profile holds
+    a journal for this base. base_sha defaults to C:\\SYSTEM\\DOS\\UNIFIED.SHA;
+    profile ('U000003E8') selects one user when several have one."""
+    from win32_inventory import FatVolume
+    fat = FatVolume(stream)
+    entries = fat.walk()
+    image = entries.get('C:\\SYSTEM\\DOS\\UNIFIED.IMG')
+    require(image is not None and not image['directory'], 'nested DOS base path')
+    chain = fat.chain(image['first'])
+    require(chain == list(range(chain[0], chain[0] + len(chain))) and image['size'] <= len(chain) * fat.cluster_bytes,
+            'nested DOS base must be contiguous')
+    if base_sha is None:
+        sidecar = entries.get('C:\\SYSTEM\\DOS\\UNIFIED.SHA')
+        require(sidecar is not None, 'UNIFIED.SHA')
+        base_sha = fat.content(sidecar)[:64].decode('ascii')
+    name = journal_name(base_sha).upper()
+    found = sorted(path for path in entries if path.startswith('C:\\WINDOWS\\PROFILES\\')
+                   and path.endswith('\\SETTINGS\\DOS\\' + name) and path.count('\\') == 6
+                   and (profile is None or path.split('\\')[3] == profile.upper()))
+    if not found:
+        return None
+    require(len(found) == 1, 'several profiles hold a desktop C: for this base: ' + ', '.join(found))
+    record = entries[found[0]]
+    require(record['size'] <= JOURNAL_QUOTA, 'journal larger than the desktop quota')
+    sectors, facts = replay_journal(fat.content(record), base_sha)
+    disk = MergedDisk(stream, fat.cluster_offset(image['first']), image['size'], sectors)
+    disk.seek(0)
+    mbr = disk.read(512)
+    start = 0
+    if mbr[510:] == b'\x55\xaa' and mbr[450] in (4, 6, 14):  # partition_dos_primary, as dosvm_disk/fx-4
+        start, count = struct.unpack_from('<II', mbr, 454)
+        require(start and count and start + count <= JOURNAL_SECTORS, 'nested partition bounds')
+    facts.update(journal=record['path'], base_sha256=base_sha, journal_bytes=record['size'])
+    return disk, start * 512, facts
+
+
 def copy_files(volume, files, scratch, cancel_event=None):
     """mtools on an offline overlay slice. Verify every resulting byte."""
     dirs = set()

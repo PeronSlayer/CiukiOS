@@ -1,0 +1,120 @@
+# fx-dosc: a desktop DOS Box keeps its C: across sessions
+
+Directive: `docs/directives/fx-dosc.md`. Decision, Windows 98 sources and limits:
+[unified-dos-contract.md, "Persistent managed C: of a desktop DOS Box"](../design/unified-dos-contract.md#persistent-managed-c-of-a-desktop-dos-box-fx-dosc-2026-10-29).
+This is host evidence only. No QEMU run, image or hardware result is claimed.
+
+## Facts before the change (main a2c1d1b3c)
+
+| Question | Answer and evidence |
+| --- | --- |
+| Which VM is a "desktop DOS Box"? | `dosbox` sets `game=dosbox_game(typed)`. This is nonzero only for the exact Programs > Games commands (`apps/dosbox/dosbox.c:326`, `apps/dosbox/settings.h:17`). CREATE always uses `C:\SYSTEM\DOS\UNIFIED.IMG` with kernel 2 and that game (`src/kernel/vm/dosvm_client.c:535–542`). A Run/Start window, or the Games "Trial" shortcut of `dos_games.stage` (`G20RUN.BAT`), has game 0. |
+| Where do C: reads and writes land after activation? | One store, two routes. INT 21h file I/O goes through the DFV2 redirector to the VMM's private FAT mount (`dos_file_vm.c:195–197`), whose provider is `dosvm_disk_provider_init` (`dosvm_disk.c:713`). Guest INT 13h goes through `dosvm_file_disk` → `dos_file_volume_raw` (`dos_file_vm.c:432–443`) to the same provider. Both end in `disk_read_locked`/`disk_write_locked`: base `UNIFIED.IMG` opened read-only, plus the overlay. Nothing reaches `UNIFIED.IMG`. |
+| Which overlay? | A title gets the persistent journal only when `v->game` is set (`dosvm_disk.c:398`). Game 0 took the transient step (`:427–445`). Because kernel is 2, the file was `PROFILE(uid)\Settings\DOS\G0K2<sha>V<gen>.COW` (`:436`), not `VM<gen>.COW` as the calibration report says. Both `DOS_ROOT_STORE` and `DOS_ROOT_SCRATCH` are `PROFILE\Settings\DOS` (`dos_identity.c:173`). |
+| Size limit | The index is in memory, `sectors[DOSVM_OVERLAY_SECTORS]` = 1024 (`dosvm_internal.h:30,321`). The 1025th distinct sector returns `-ENOSPC` (`dosvm_disk.c:636`), so at most 512 KiB of distinct sectors. |
+| Does it survive the session or a reboot? | No. The overlay is deleted at close (`dosvm_disk.c:746`). After a power cut a file remains, but its index is gone, so it cannot be reused. |
+| How do Files and Win32 reach it? | They cannot. The data never leaves the VM: D: and E: are read-only host views inside the DOS session (`dos_file_vm.c:198–215`), and title SAVE_EXPORT takes titles 1..N only (`dosvm_client.c:393`). |
+
+## Change
+
+| File | Change |
+| --- | --- |
+| `src/kernel/vm/dos_save.h`, `dos_save.c` | Namespace 0 (`DOS_SAVE_DESKTOP`) is accepted. Its default and maximum quota is `DOS_SAVE_DESKTOP_QUOTA` = 256 MiB; titles keep 64 MiB. |
+| `src/kernel/vm/dosvm_disk.c` | A VM with a user identity, game 0 and kernel 2 on the unified base opens the journal of namespace 0 under `PROFILE(uid)\Settings\DOS` (`G0K2<sha>.COW`) and logs `[dosvm] desktop-c vm= generation= action=open rows= bytes= quota= writable=`. If another window holds that journal (share conflict `EACCES`/`EBUSY`), the VM logs `action=transient reason=in-use` and keeps a transient overlay. Transient names are `VM<gen>.COW` unless a title owns the VM. |
+| `src/kernel/vm/dos_identity.h` | Comments on the two roots. |
+| `apps/dosbox/dosbox.c` | When the store is full, a window without a title says "Drive C: is full (256 MiB limit or disk space)…". Title windows keep their notice. |
+| `scripts/test/dos_games.py` | Host reader: `journal_name`, `replay_journal` (validation as `dos_save_open`), `MergedDisk`, `desktop_c`. |
+| Tests | `tests/host/dosvm_desktop_c_test.inc` (with a `dosvm_test.c` transport for the store), `persistent_saves_test.c` `desktop_store_tests`, `tests/host/dos/journal_writer.c`, `tests/host/test_dos_desktop_c.py`, loading scenario 6, H06 assertions. |
+
+The calibration tool (`scripts/test/dos_calibrate.py`, branch
+`wt/fx-calibrate-tool`) reads the tree through `dos_games.desktop_c` with the
+patch `build/codex/fx-dosc-calibrate-tool.patch`, which also updates
+`docs/validation/fx-calibrate-tool.md`.
+
+## Journal cost of an installation (host measurement, 2026-10-29)
+
+The scratch harness used the production `fat.c`/`vfs.c`/`cache.c`,
+`dos_file_volume.c` and `dos_save.c` on the unified C: geometry
+(`scripts/build_dos_image.py`: 262144 sectors, 8 sectors per cluster,
+73 reserved, 2×128 FAT sectors, 512 root entries). The provider was the
+`dosvm_disk.c` one: write = `dos_save_write`, flush = `dos_save_commit`. The
+cache was 8 MiB, the native default. Files were written through
+`vfs_write`/`vfs_close` into `C:\GAME`. Host: AMD Ryzen 7 7800X3D,
+clang 23.1.4, -O2, journal in memory. The harness was not committed.
+
+| Install | Write size | Payload bytes | Journal bytes | Ratio | Rows | Commits |
+| --- | --- | --- | --- | --- | --- | --- |
+| Duke Nukem 3D 1.3d shareware (11.0 MB GRP + 15 files) | 4 KiB | 12,835,779 | 48,297,472 | 3.76 | 25,115 | 12,624 |
+| same | 32 KiB | 12,835,779 | 39,855,616 | 3.11 | 25,115 | 1,632 |
+| Shadow Warrior 1.2 shareware (26 MB + 30 files) | 4 KiB | 29,600,000 | 111,291,904 | 3.76 | 57,899 | 29,066 |
+| same | 32 KiB | 29,600,000 | 91,833,856 | 3.10 | 57,899 | 3,730 |
+| Descent-sized (4.9 MB + 20 files) | 4 KiB | 6,100,000 | 23,035,392 | 3.78 | 11,952 | 6,042 |
+| same | 32 KiB | 6,100,000 | 19,020,288 | 3.12 | 11,952 | 814 |
+| 2000 files × 6000 bytes | 4 KiB | 12,000,000 | 59,811,840 | 4.98 | 24,289 | 20,105 |
+| same | 32 KiB | 12,000,000 | 53,667,840 | 4.47 | 24,289 | 12,105 |
+
+The installed sizes are the installers' own "Hard Drive Space Required" lines
+(`fx-games20-playbook-A.md`, `-B.md`): 12.8 MB and 29.6 MB. Each sector
+record costs 1 KiB. FAT and directory rewrites add about 60% more sector
+writes than distinct rows, and every flush adds a 512-byte commit. The 64 MiB
+title quota fits Duke Nukem 3D once and refuses Shadow Warrior.
+
+Replaying a journal (`dos_save_open`, both passes) took 265 ms for 48.3 MB and
+613 ms for 111.3 MB on this host, with in-memory I/O. Disk reads come on top
+of that. The time on the T23 is a lead measurement.
+
+The system volume of the canonical 512 MiB QEMU image has 34,797 free
+clusters (about 136 MiB, from `minfo` of `build/f0/ciukios.img`, FSInfo). A
+Shadow Warrior installation fits once per run overlay.
+
+## Host evidence (this worktree, sequential, nice 19)
+
+| Command | Result |
+| --- | --- |
+| `bash tests/host/dos/run_persistent_saves.sh` | PASS, including `fx-dosc desktop C:` (1 MiB install over 2048 data sectors persists across close and reboot, one writer, isolation, archives, 64/256 MiB bounds) |
+| `dosvm_test` built as `scripts/test/host_kernel_tests.sh` builds it, default sequence | `dosvm host tests: PASS (62424865 checks)`, including `PASS fx-dosc desktop C:` |
+| same with `CIUKI_VM_DISK_TRACE`, `CIUKI_VM_FX4`, `CIUKI_VM_PROGRAMS`, `CIUKI_VM_KERNEL_CHOICE`, `CIUKI_VM_IDENTITY` | PASS |
+| game-launch harness (`frame exit close fullscreen`) | PASS |
+| `python3 -B -m unittest discover -s tests/host/security -p test_dos_identity.py` | 4 tests OK (fork case skipped by design), H06 lines and both fx-dosc lines |
+| `python3 -B -m unittest discover -s tests/host/security -p test_policy_coverage.py` | 9 tests OK |
+| `bash tests/host/dos/run_file_api.sh` | PASS |
+| `python3 -B -m unittest tests.host.test_dos_desktop_c` | 5 tests OK |
+| `tests.host.desktop.test_desktop.DesktopTests`: `test_dosbox_loading` (scenarios 0–37 and the event cases; 6 now checks "Drive C: is full"), `test_dosbox_save_quota`, `test_dosbox_network_shortcut` | 3 tests OK |
+| `tests/host/desktop/test_native_event_wait.py` | 2 tests OK |
+| Changed kernel units with the canonical i686 flags (`scripts/build_kernel.py` CFLAGS) | compile clean |
+| `wt/fx-calibrate-tool` plus this branch's `dos_games.py`/`dos_save` plus the patch: `tests.host.test_dos_calibrate` | 33 tests OK |
+
+## Lead runtime checklist (not run here)
+
+1. Open a DOS Box from Run and create files larger than 512 KiB on C:, for
+   example `COPY` a staged archive. Expect
+   `[dosvm] desktop-c ... action=open rows=0` on the first open.
+2. Close the window (an orderly EXIT). Reopen it: the files are there and the
+   record shows `rows>0`.
+3. Reboot and check again.
+4. Open a second window while the first is open. Expect `action=transient
+   reason=in-use`; that window starts from the base.
+5. Run a calibration with the patch: `run.json` reports `extraction.desktop_c`
+   with `sealed: true`.
+6. On the T23, measure how long a window takes to open with a 40 MB and a
+   100 MB journal.
+
+## Open decisions for the lead
+
+- **Base change.** A system update or a bundled-title removal changes
+  `UNIFIED.IMG`. The user's C: is then archived (`G0-<date>.BAK`) and starts
+  empty, as for titles. Without its old base the archive cannot be mounted. A
+  file-level migration (export the changed files of the old view, import them
+  into the new one) would keep installed DOS programs.
+- **Explorer access.** Windows 98 shows these files in Explorer at once. The
+  options are: SAVE_EXPORT for namespace 0 (DOS Box Properties > Export; the
+  kernel export already works on any merged view); a read-only view in Files;
+  or a writable host mapping, which needs its own contract (8.4).
+- **Concurrent windows** are transient, not shared. A shared single FAT
+  owner for C: would be a larger design.
+- **No compaction.** Long use reaches 256 MiB and C: becomes read-only. A
+  sealed-journal compaction, or a reset entry for namespace 0, is open.
+- **Replay time** grows with the journal and needs the T23 figure.
+- **Stale overlays.** Transient files from a crash are never cleaned
+  (pre-existing). The namespace-0 scan now archives stale pre-fx-dosc
+  `G0K2<sha>V<gen>.COW` files of the same base.

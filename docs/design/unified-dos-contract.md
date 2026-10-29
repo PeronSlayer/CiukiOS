@@ -276,6 +276,97 @@ invalidation rules. It grants no access to native physical disks and cannot
 reactivate local FAT. DOS absolute APIs above deliberately reject managed
 drives even though the BIOS provider exists; warm file reads use neither path.
 
+### Persistent managed C: of a desktop DOS Box (fx-dosc, 2026-10-29)
+
+**Finding.** Managed C: is one store with two routes. After activation,
+INT 21h file I/O reaches the VMM's private FAT mount
+(`dos_file_vm.c:195–197`), whose provider is `dosvm_disk_provider_init`.
+Guest INT 13h reaches the same provider through `dosvm_file_disk`
+(`dos_file_vm.c:432–443`). Both end in `disk_read_locked` and
+`disk_write_locked` over the read-only `UNIFIED.IMG`. Before fx-dosc, only a
+Programs > Games title wrote a persistent journal there
+(`dosvm_disk.c:398`, f3-64). A desktop DOS Box (Run or Start, no title,
+`apps/dosbox/dosbox.c:326`) has game 0 and kernel 2
+(`dosvm_client.c:535–542`), so it took the transient path. That path is a
+`G0K2<sha>V<gen>.COW` file in `PROFILE(uid)\Settings\DOS`
+(`dosvm_disk.c:433–437`) with an in-memory index of 1024 sectors
+(`dosvm_internal.h:30,321`). The 1025th distinct sector failed with
+`-ENOSPC` (`dosvm_disk.c:636`), and the file was deleted at the end of the
+session (`dosvm_disk.c:746`). Nothing the guest installed outlived the
+window.
+
+**Windows 98.** Each MS-DOS-based application runs in its own VM (Resource
+Kit `build/rskt/wrkc25_5.htm:89–91`, `wrkc25_1.htm:30`). Its file calls are
+not private to that VM. "The Installable File System Manager (IFSMGR)
+receives all INT 21 calls and determines which file system driver should
+receive the call" (`wrkc10_7.htm:47`; architecture in `wrkc28_5.htm:18–85`).
+An MS-DOS application is installed "by running its Setup.exe file"
+(`wrkc25_2.htm:56–58`), and the result stays on the disk. Microsoft's
+[The Old New Thing, "What was the role of MS-DOS in Windows 95?"](https://devblogs.microsoft.com/oldnewthing/20071224-00/?p=24063)
+says the same: a program's INT 21h goes first to the 32-bit file system
+manager, which does the work itself. Interface context:
+[Win95 DDK IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM).
+The Resource Kit is research-only and is not copied into the repository.
+
+**Decision.** A user's desktop DOS Box keeps its managed C: in the existing
+f3-64 journal. No new store or format is added:
+
+- It uses namespace 0, `DOS_SAVE_DESKTOP`, at
+  `PROFILE(uid)\Settings\DOS\G0K2<base-sha256>.COW` (`dos_save.h`,
+  `dosvm_disk.c`). Root, binding and per-user isolation are the sec-k05 rules
+  (user-security-contract.md 8.4).
+- The header, validation, commit frontiers, seal at an orderly close,
+  forced-end recovery and identity archive are the f3-64 rules.
+- The journal limit is 256 MiB (`DOS_SAVE_DESKTOP_QUOTA` = 262144 sectors ×
+  1 KiB): room for one record per sector of the private disk. Titles keep
+  64 MiB.
+- At the limit, or when the system volume is full, C: becomes read-only for
+  the rest of the session. The window then says "Drive C: is full" instead
+  of the title's game-data notice.
+- **One writer.** The journal is opened deny-all. A second desktop window of
+  the same user, opened while the first holds it, gets the share conflict
+  (`-FS_EACCES`) and keeps a transient overlay. That overlay is now named
+  `VM<gen>.COW`, because the namespace-0 pattern `G0K*.COW` archives every
+  other name it finds. The kernel logs
+  `[dosvm] desktop-c ... action=transient reason=in-use`, and the window
+  never reads the held journal.
+- Kernel-internal VMs (probes, conformance) stay transient, also as
+  `VM<gen>.COW`. Title windows are unchanged.
+- A read-only system volume leaves C: read-only, as for titles.
+
+**Sizing.** The figures were measured on the host with the production
+FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).
+An install costs 3.1–3.8 journal bytes per installed byte with 32 KiB or
+4 KiB writes, and 4.5–5.0 with many small files.
+
+| Install (size) | Journal |
+| --- | --- |
+| Descent-sized (6.1 MB) | 19–23 MB |
+| Duke Nukem 3D 1.3d shareware (12.8 MB) | 40–48 MB |
+| Shadow Warrior 1.2 shareware (29.6 MB) | 92–111 MB |
+
+The 64 MiB title bound would refuse the last of these. The index costs 4 KiB
+per populated 1024-sector range, at most 1 MiB, inside the VM commitment.
+The host harness checks that a full index still passes the creation resident
+bound.
+
+**Limits (open, lead).**
+
+- A changed `UNIFIED.IMG` archives the user's C: as `G0-<date>.BAK` and starts
+  an empty one, as for titles. Bundled-title removal and system updates both
+  change it. Without its old base the archive cannot be mounted, so a
+  file-level migration is needed before such a change.
+- Opening a window replays the whole journal. Host CPU cost is about
+  5.5 ms/MB; the time on the T23 is unmeasured.
+- Native programs cannot read the files: the journal is a sector log. Title
+  SAVE_EXPORT accepts titles 1..N only (`dosvm_client.c:393`), and D:/E: are
+  read-only in the DOS session (`dos_file_vm.c:198–215`). Windows 98 shows
+  these files in Explorer at once.
+- A second concurrent window is transient, not shared.
+- There is no compaction.
+
+These items are recorded in `docs/validation/fx-dosc.md`.
+
 ## Ownership and the DFVM adaptation
 
 The native VMM registry remains authoritative for VFS identity, position,

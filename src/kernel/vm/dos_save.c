@@ -55,8 +55,9 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
     s->index_pages=0;
     s->readonly=s->failed=s->sealed=s->full=false;
-    if (!s->quota) s->quota=DOS_SAVE_QUOTA;
-    if (s->quota<2048 || s->quota>DOS_SAVE_QUOTA || !id->game || id->kernel>2) return -FS_EINVAL;
+    uint32_t bound=id->game==DOS_SAVE_DESKTOP ? DOS_SAVE_DESKTOP_QUOTA : DOS_SAVE_QUOTA;
+    if (!s->quota) s->quota=bound;
+    if (s->quota<2048 || s->quota>bound || id->kernel>2) return -FS_EINVAL;
     uint8_t header[512]={0},block[512],data[512];
     memcpy(header,"CSAVE01",8); fs_wr32(header+8,1); fs_wr32(header+12,id->game);
     fs_wr32(header+16,id->kernel); fs_wr32(header+20,DOS_SAVE_SECTORS);

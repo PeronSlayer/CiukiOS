@@ -395,8 +395,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
                 dosvm_image_publish(&v->disk_table, &version, v->base_sha256);
         }
     }
-    if (v->game && !strncmp(base,DOSVM_DEFAULT_BASE,sizeof(DOSVM_DEFAULT_BASE))) {
-        *step = "game-data";
+    /* fx-dosc: a user's desktop DOS Box (no Games-menu title) keeps its C:
+     * across sessions, as a Windows 98 MS-DOS Prompt writes the real disk:
+     * the same journal, namespace DOS_SAVE_DESKTOP under PROFILE(uid).
+     * Kernel-internal VMs (probes, conformance) stay transient. */
+    bool desktop = !v->game && v->kernel==2 && !v->identity.system;
+    if ((v->game || desktop) && !strncmp(base,DOSVM_DEFAULT_BASE,sizeof(DOSVM_DEFAULT_BASE))) {
+        *step = desktop ? "desktop-c" : "game-data";
         v->persistent=true;
         v->save.alloc=save_index_alloc; v->save.release=save_index_release; v->save.memory=v;
         v->save_file.table=&v->disk_table;
@@ -415,14 +420,26 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         if (archived) klog("[dosvm] game-data game=%u action=archive reason=identity-mismatch count=%u base=%s error=%d",
                           v->game,archived,v->base_sha256,e);
         if (e==-FS_EROFS && v->save_file.fd<0 && v->save_file.absent) return 0;
-        if (e) return e;
-        v->overlay=v->save_file.fd; v->overlay_open=true;
-        v->sector_count=v->save.rows;
-        if (v->save.recovered_bytes || !v->save.sealed)
-            klog("[dosvm] game-data game=%u reason=forced-session-end lost_bytes=%u committed_bytes=%u volatile_loss=unknown",
-                 v->game,v->save.recovered_bytes,v->save.committed);
-        *step = "none";
-        return 0;
+        /* fx-dosc: one writer per namespace (the journal is opened deny-all).
+         * Another desktop window of the same user, while the first holds it,
+         * keeps the transient overlay below; it never reads the held journal. */
+        if (desktop && (e==-FS_EACCES || e==-FS_EBUSY) && v->save_file.fd<0) {
+            klog("[dosvm] desktop-c vm=%u generation=%u action=transient reason=in-use error=%d",
+                 v->info.key.id,v->info.key.generation,e);
+            v->persistent=false;
+        } else {
+            if (e) return e;
+            v->overlay=v->save_file.fd; v->overlay_open=true;
+            v->sector_count=v->save.rows;
+            if (v->save.recovered_bytes || !v->save.sealed)
+                klog("[dosvm] game-data game=%u reason=forced-session-end lost_bytes=%u committed_bytes=%u volatile_loss=unknown",
+                     v->game,v->save.recovered_bytes,v->save.committed);
+            if (desktop) klog("[dosvm] desktop-c vm=%u generation=%u action=open rows=%u bytes=%u quota=%u writable=%u",
+                              v->info.key.id,v->info.key.generation,v->save.rows,v->save.committed,v->save.quota,
+                              v->save_file.writable && !v->save.readonly);
+            *step = "none";
+            return 0;
+        }
     }
     *step = "overlay";
     /* sec-k05: a transient overlay lives with the owner's private data. */
@@ -432,7 +449,10 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
     if (e) return e;
     int written = ksnprintf(v->overlay_path, sizeof(v->overlay_path), "%s\\VM%08x.COW",
               scratch, v->info.key.generation);
-    if (v->game || v->kernel)
+    /* fx-dosc: only a title's transient file carries a G<title>K name; a
+     * desktop or internal one must never match the desktop namespace
+     * pattern G0K*.COW, which archives every other name it finds. */
+    if (v->game)
         written = ksnprintf(v->overlay_path,sizeof(v->overlay_path),"%s\\G%uK%u%sV%08x.COW",
                   scratch,v->game,v->kernel,v->base_sha256,v->info.key.generation);
     if (written < 0 || (unsigned)written >= sizeof(v->overlay_path)) return -FS_ENAMETOOLONG;
