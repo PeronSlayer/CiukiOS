@@ -92,7 +92,10 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
         }
         return 0;
     }
-    if (msg==WM_CLOSE) { command(h,"close cd"); DestroyWindow(h); return 0; }
+    /* Closing never reports: a device already gone (media change, ejected
+     * drive) is no error for the user, as Windows CD Player exits silently.
+     * acc-accounts 2026-10-29: the late box took the focus from the next program. */
+    if (msg==WM_CLOSE) { (void)send(h,"close cd",0,0); DestroyWindow(h); return 0; }
     if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcA(h,msg,wp,lp);
 }
