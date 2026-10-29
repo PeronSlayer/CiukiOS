@@ -70,3 +70,21 @@ Research it in the Resource Kit (`build/rskt/`: file system, IOS and VCACHE chap
   - `discover -s tests/host -p test_dos_desktop_c.py`;
   - the dosvm section of `scripts/test/host_kernel_tests.sh`.
 - Append to `build/codex/fx-wgate-report.md`.
+
+## Amendment 1 (2026-10-29 23:12, lead)
+
+**The failure does not depend on load.** duke2 ran alone, with no other QEMU guest on the host (image `89c2f278…`, started 23:08). The 1 MB `COPY` failed with the same sequence: `transaction_durability` on `G0K2…COW`, then `tango.cis`, then `write_error` on `DN2SW10.SHR`. One file copy to the desktop C: is therefore enough to cross the 2 s request deadline on an otherwise idle guest. Two consequences:
+
+1. **Find out why.** Find out why one ordinary DOS write burst needs a barrier slower than 2 s.
+   - Candidates: a barrier per DOS write, through the C: journal file on the outer FAT32; the write-back of the whole outer cache inside the DOS request; or the journal's own flush (`dos_save_commit`) running inside the DOS request scope.
+   - Measure it in the host models: barriers per MiB copied, and bytes flushed per barrier.
+   - Fix it so that a COPY of several MiB costs a bounded number of barriers. Coordinate with fx-dosc-commit (`wt/fx-dosc`), which adds lazy and close commits: the journal commit must run outside the DOS request's deadline, or with its own deadline, never under the INT 21h 2 s budget.
+2. **The journal fails permanently on one timeout.** `src/kernel/vm/dos_save.c`:
+   - `save_io()` (line 17) calls `save_failed()` on any write error;
+   - `dos_save_commit()` calls it on a flush error.
+
+   So one `VFS_ETIMEOUT` or `VFS_ECANCELLED` inside the DOS request scope fails the journal for the whole session: `s->failed` is set, and every later commit returns EIO. This is independent of the FAT write gate. Apply the same rule as scope 1: a request-scoped timeout leaves the journal retriable, and only a device error fails it.
+
+   Host tests:
+   - a timed-out journal write or commit is retried and later commits succeed;
+   - a device error still fails the journal.
