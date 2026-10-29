@@ -164,9 +164,17 @@ def preflight(root, wait_seconds=1200):
     return memory
 
 
-def prune(suite_root, keep=5):
+def prune(suite_root, keep=5, active_seconds=1800):
+    """Keep the newest runs; never remove a run another slot is still writing
+    (owner 2026-10-29: parallel calibrations; a directory's own mtime does not
+    move while its serial log grows, so the newest file inside decides)."""
+    def newest(p):
+        return max([p.stat().st_mtime]+[f.stat().st_mtime for f in p.rglob('*') if f.is_file() and not f.is_symlink()])
+    now=time.time()
     runs=sorted((p for p in Path(suite_root).iterdir() if p.is_dir()),key=lambda p:p.stat().st_mtime_ns,reverse=True)
-    for p in runs[keep:]: shutil.rmtree(p)
+    for p in runs[keep:]:
+        if now-newest(p) < active_seconds: continue
+        shutil.rmtree(p)
 
 
 def scope_properties(unit):

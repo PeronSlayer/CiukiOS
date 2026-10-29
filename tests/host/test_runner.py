@@ -423,6 +423,9 @@ class RunnerTests(unittest.TestCase):
         for i in range(7):
             d=runs/str(i);d.mkdir();os.utime(d,(100+i,100+i))
         res.prune(runs);self.assertEqual(sorted(p.name for p in runs.iterdir()),['2','3','4','5','6'])
+        # A parallel slot still writing its run keeps it, whatever the directory's own mtime.
+        live=runs/'1';live.mkdir();(live/'serial.log').write_text('x');os.utime(live,(50,50))
+        res.prune(runs);self.assertIn('1',[p.name for p in runs.iterdir()])
     def test_serial_cap(self):
         result,directory=self.run_fake(records=[],flood=True)
         self.assertEqual(result['outcome'],'fail');self.assertIn('cap',result['reason'])
