@@ -115,9 +115,13 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS USER windows messages input paint clipboard',output)
         # fx-mdi (WM-15, KB-5, KB-9): mdi_test.inc
         for part in ('creation','activation','keyboard','maximize','arrangement','window menu',
-                     'mouse','Alt+Hyphen','misc','conformance'):
+                     'mouse','Alt+Hyphen','misc','conformance','review'):
             self.assertIn('TRACE fx-mdi '+part+':',output)
         self.assertIn('PASS fx-mdi MDICLIENT, DefFrameProc, DefMDIChildProc, CreateMDIWindow, TranslateMDISysAccel',output)
+        # fx-winpos: winpos_test.inc
+        for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
+            self.assertIn('TRACE fx-winpos '+part+':',output)
+        self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
         for line in ('idle requests=0 elapsed_ms=1000 wait_enrollments=1',
                      'timer=10 latency_ms=0', 'timer=55 latency_ms=0',
                      'timer=1000 latency_ms=0', 'PostMessage latency_ms=0',

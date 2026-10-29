@@ -2156,6 +2156,14 @@ static const struct ciuki_message *last_sent(UINT opcode) {
       return &outgoing[i];
   return 0;
 }
+/* fx-winpos: the desktop's zoom of zoom_window answers its PLACE state 3 */
+static struct u32_window *zoom_window;
+static void zoom_answer(const struct ciuki_message *sent, BOOL after_result) {
+  if (after_result || sent->data[1] != DESK_V3_PLACE || desk_get32(sent->data + 16 + 20) != 3)
+    return;
+  UINT zoomed[] = {700, 500, 1, 9, 0, 32, 3, 0};
+  event(zoom_window, DESK_CONFIGURE, zoomed, 8);
+}
 static void test_zoom_limits(void) {
   HWND h = CreateWindowExA(0, "USER fixture", "zoom", WS_VISIBLE | WS_CAPTION,
                            30, 40, 220, 160, 0, 0, 0, 0);
@@ -2175,20 +2183,32 @@ static void test_zoom_limits(void) {
   CHECK(SetWindowPos(h, 0, 33, 41, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
   CHECK(sent_count(DESK_V3_LIMITS) == 1);   /* unchanged */
   minmax_set = 0;
-  /* ShowWindow(SW_MAXIMIZE): the placement asks for state 3 */
+  /* ShowWindow(SW_MAXIMIZE): the placement asks for state 3. The desktop
+   * answers it with its zoom before the RESULT (apps/desktop v3_place), and
+   * fx-winpos makes that answer part of the same ShowWindow: one
+   * WM_WINDOWPOSCHANGED, one WM_SIZE SIZE_MAXIMIZED with the desktop's size. */
   traces = 0;
+  zoom_window = w;
+  desk_reply_hook = zoom_answer;
   ShowWindow(h, 3);
+  desk_reply_hook = 0;
   const struct ciuki_message *pl = last_sent(DESK_V3_PLACE);
   CHECK(IsZoomed(h) && pl && desk_get32(pl->data + 16 + 20) == 3);
-  /* the desktop zoomed the window: WM_SIZE with SIZE_MAXIMIZED */
+  UINT size_zoom = 0, changed = 0;
+  for (UINT i = 0; i < traces; i++) {
+    if (trace[i].h == h && trace[i].m == WM_SIZE && trace[i].wp == SIZE_MAXIMIZED &&
+        trace[i].lp == (700 | (500 << 16)))
+      size_zoom++;
+    changed += trace[i].h == h && trace[i].m == WM_WINDOWPOSCHANGED;
+  }
+  CHECK(size_zoom == 1 && changed == 1 && IsZoomed(h) && !IsIconic(h));
+  /* the same geometry again later (a fresh serial): no message */
+  traces = 0;
   UINT zoomed[] = {700, 500, 1, 9, 0, 32, 3, 0};
   event(w, DESK_CONFIGURE, zoomed, 8);
   u32_pump();
-  UINT size_zoom = 0;
   for (UINT i = 0; i < traces; i++)
-    if (trace[i].h == h && trace[i].m == WM_SIZE && trace[i].wp == SIZE_MAXIMIZED)
-      size_zoom++;
-  CHECK(size_zoom == 1 && IsZoomed(h) && !IsIconic(h));
+    CHECK(trace[i].h != h || (trace[i].m != WM_SIZE && trace[i].m != WM_WINDOWPOSCHANGED));
   /* fx-is5boot: GetWindowPlacement reports the state USER holds. */
   extern BOOL W32API GetWindowPlacement(HWND, void *);
   struct { UINT length, flags, show; POINT minimum, maximum; RECT normal; } place;
@@ -3287,6 +3307,7 @@ static void test_production_gdi(void) {
 #include "g18_test.inc"
 #endif
 #include "mdi_test.inc"
+#include "winpos_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -3402,6 +3423,7 @@ static void run(void) {
 #endif
   test_g23_appearance();
   test_mdi();
+  test_winpos();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

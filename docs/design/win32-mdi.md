@@ -214,9 +214,26 @@ child window gets them.
   move the pointer to the caption.
 - Minimized children are Windows 95-style caption bars; there are no icon
   title windows.
-- WM_MOVE sent by the new creation/first-show path carries the client
-  origin as documented; the existing SetWindowPos and DESK_CONFIGURE paths
-  still send the window origin.
+- (Closed by fx-winpos, 2026-10-29: WM_MOVE carries the client origin on
+  every path, derived from WM_WINDOWPOSCHANGED by DefWindowProc; see
+  `docs/design/f5-user32-continuation.md`, fx-winpos.)
+
+## fx-winpos follow-up (2026-10-29)
+
+The window manager services above now run through USER's window-position
+core (`docs/design/f5-user32-continuation.md`, fx-winpos): every move,
+size, stacking, show and state change of an MDI child, of the client and
+of the frame sends WM_WINDOWPOSCHANGING/WM_WINDOWPOSCHANGED, and
+DefWindowProc derives WM_MOVE/WM_SIZE; maximize asks WM_GETMINMAXINFO,
+which DefMDIChildProc answers. The design-conformance review of the MDI
+branch (seven findings) is closed there: the client record is looked up
+again after WM_SETREDRAW, SWP_NOREDRAW repaints nothing, only real input
+sends WM_PARENTNOTIFY, a child created minimized or maximized reports
+SIZE_RESTORED first, MNC_EXECUTE runs a command item of an active bar,
+DrawMenuBar's frame change resizes MDICLIENT when the merged bar wraps, and
+a child destroyed during its activation is not made active. Each has a
+regression in `mdi_test.inc` (`TRACE fx-mdi review`) or `winpos_test.inc`
+that fails with the fix reverted.
 
 ## Evidence
 

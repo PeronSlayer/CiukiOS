@@ -533,10 +533,38 @@ record (`comdlg32.dll` `88dc12a9…f160`); upstream conformance PE
 
 - Guest run (`w32-upper-dlls-qemu-t23` or a T23 trial): not done here.
 - Resizable Explorer boxes (`OFN_ENABLESIZING`): needs USER's
-  `WM_WINDOWPOSCHANGING`/`WM_WINDOWPOSCHANGED` and min/max track limits.
+  `WM_WINDOWPOSCHANGING`/`WM_WINDOWPOSCHANGED` and min/max track limits
+  (closed by fx-winpos, below).
 - Old-style `OFN_ALLOWMULTISELECT`: Wine 10.0 `filedlg31.c` does not
   implement it (single selection works); fixing it means a comdlg32 patch
   and a new reused-PE record.
-- MRU of the Explorer box; the 120 last error leaking out of the stubs.
+- MRU of the Explorer box; the 120 last error leaking out of the stubs
+  (the last error closed by fx-winpos, below).
 - `EnumThreadWindows` is not exported by USER32 (the fixture uses
-  `EnumWindows` and `GetWindowThreadProcessId`).
+  `EnumWindows` and `GetWindowThreadProcessId`; exported by fx-winpos).
+
+## fx-winpos: resizable boxes and the last error (2026-10-29)
+
+USER now sends WM_WINDOWPOSCHANGING/WM_WINDOWPOSCHANGED around every
+position change, derives WM_MOVE/WM_SIZE in DefWindowProc and holds sizable
+windows to their WM_GETMINMAXINFO tracking sizes; UXTHEME's W21 stubs answer
+as Windows without an active theme and kernel32's activation-context
+lookups answer ERROR_SXS_KEY_NOT_FOUND, so no error 120 is left behind; and
+USER32 exports EnumThreadWindows. Sources, decisions and limits:
+`docs/design/f5-user32-continuation.md`, fx-winpos.
+
+Host evidence (this worktree, not a guest run; production DLLs from
+`scripts/win32/builtins.py`, the upstream conformance PE `353bc450…7209`
+rebuilt as above): `tests.host.win32.wine.test_filedlg` passes both tests;
+the upstream `filedlg` unit with `WINETEST_PLATFORM=wine` gives **283
+checks, 11 todo, 1 failure, 1 skipped, clean exit**. The twelve
+window-position checks of fx-filedlg pass (`filedlg.c:399`/`402`, test ids 2
+to 7: the `OFN_ENABLESIZING` box keeps its initial size as its smallest
+tracking size, grows by the requested amounts and moves its controls, the
+plain box follows MoveWindow; `510`: the template's WM_WINDOWPOSCHANGING
+with HWND_BOTTOM comes before its WM_SHOWWINDOW), and so do `143`/`153`
+(GetOpenFileNameW/GetSaveFileNameW no longer look unimplemented). The one
+failure left is `filedlg.c:1007` (the MRU of the Explorer box).
+
+Remaining: the MRU (`1007`); old-style `OFN_ALLOWMULTISELECT` (Wine
+`filedlg31.c`); a guest run.

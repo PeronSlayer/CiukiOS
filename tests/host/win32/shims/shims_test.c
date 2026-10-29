@@ -90,22 +90,24 @@ int main(void){
     memset(p,0x5a,24);CHECK(RtlValidateHeap(heap,0,p));CHECK(RtlFreeHeap(heap,0,p));
     p=RtlAllocateHeap(heap,0,8);for(unsigned i=0;i<8;i++)CHECK(!p[i]);
     p[0]=0x33;p=RtlReAllocateHeap(heap,0,p,32);CHECK(p&&p[0]==0x33);for(unsigned i=8;i<32;i++)CHECK(!p[i]);CHECK(RtlFreeHeap(heap,0,p));CHECK(!RtlDestroyHeap(heap));
-    volatile uint32_t once[7]={0};const uint32_t values[]={0,0x80004001,8,120,UINT32_MAX,0,0x7fffffff};
-    for(unsigned i=0;i<7;i++)for(unsigned j=0;j<2;j++){CHECK(w32_shim_stub(once+i,"fixture.dll","Missing",i)==values[i]);CHECK(teb.LastErrorValue==(i==5?5u:120u));}
-    CHECK(stub_records==7);
+    volatile uint32_t once[10]={0};const uint32_t values[]={0,0x80004001,8,120,UINT32_MAX,0,0x7fffffff,0,0,0};
+    /* fx-winpos: 7 keeps the last error, 8 E_PROP_ID_UNSUPPORTED, 9 E_HANDLE */
+    const uint32_t errors[]={120,120,120,120,120,5,120,0x1234,0x80070490u,0x80070006u};
+    for(unsigned i=0;i<10;i++)for(unsigned j=0;j<2;j++){teb.LastErrorValue=0x1234;CHECK(w32_shim_stub(once+i,"fixture.dll","Missing",i)==values[i]);CHECK(teb.LastErrorValue==errors[i]);}
+    CHECK(stub_records==10);
     CHECK(w32_shim_list("w-stubs@1(RegOpenKeyExW|VerQueryValueW|LZOpenFileW)",&w32_shims));
     for(unsigned i=0;i<2;i++){
         CHECK(RegOpenKeyExW(UINT32_MAX,UINT32_MAX,0,0,UINT32_MAX)==120&&GetLastError()==120);
         CHECK(!VerQueryValueW(UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX)&&GetLastError()==120);
         CHECK(LZOpenFileW(UINT32_MAX,UINT32_MAX,0)==UINT32_MAX&&GetLastError()==120);
     }
-    CHECK(stub_records==10&&!wide_real_calls);
+    CHECK(stub_records==13&&!wide_real_calls);
     CHECK(w32_shim_list("w-stubs@1(GetMessageW|TextOutW)",&w32_shims));
     for(unsigned i=0;i<2;i++){
         CHECK(GetMessageW(UINT32_MAX,0,0,0)==UINT32_MAX&&GetLastError()==120);
         CHECK(!TextOutW(UINT32_MAX,0,0,UINT32_MAX,5)&&GetLastError()==120);
     }
-    CHECK(stub_records==12&&!wide_real_calls&&RegOpenKeyExW(0,0,0,0,0)==17&&wide_real_calls==1);
+    CHECK(stub_records==15&&!wide_real_calls&&RegOpenKeyExW(0,0,0,0,0)==17&&wide_real_calls==1);
     CHECK(w32_shim_list("",&w32_shims));wide_real_calls=0;
     CHECK(RegOpenKeyExW(0,0,0,0,0)==17&&VerQueryValueW(0,0,0,0)==17&&LZOpenFileW(0,0,0)==17&&wide_real_calls==3);
     CHECK(GetMessageW(0,0,0,0)==17&&TextOutW(0,0,0,0,0)==17&&wide_real_calls==5);

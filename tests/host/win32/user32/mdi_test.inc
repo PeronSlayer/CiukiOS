@@ -760,10 +760,18 @@ static void mdi_conformance(void) {
                                MDI_DEFAULT, MDI_DEFAULT, MDI_DEFAULT, mdi_client, 0, 0, 0);
   CHECK(popup && !(GetWindowLongA(popup, GWL_STYLE) & WS_POPUP) && GetParent(popup) == mdi_client);
   SendMessageA(mdi_client, WM_MDIDESTROY, (WPARAM)popup, 0);
+  UINT from = mdi_logged;
   HWND zoomed = CreateWindowExA(WS_EX_MDICHILD, "MDI doc", "Zoomed", WS_MAXIMIZE, MDI_DEFAULT,
                                 MDI_DEFAULT, MDI_DEFAULT, MDI_DEFAULT, mdi_client, 0, 0, 0);
   mdi_pump();
   CHECK(zoomed && IsZoomed(zoomed) && mdi_active(0) == zoomed && GetMenuItemCount(mdi_bar) == 6);
+  /* MDI review, finding 4: the creation's WM_SIZE is SIZE_RESTORED; the
+   * maximized state follows with its own WM_SIZE (Wine's
+   * WmCreateMaximizedChildSeq), which merges the frame's menu */
+  int first_size = mdi_at(zoomed, WM_SIZE, (int)from);
+  CHECK(first_size >= 0 && mdi_log[first_size].wp == SIZE_RESTORED);
+  int zoom_size = mdi_at(zoomed, WM_SIZE, first_size + 1);
+  CHECK(zoom_size > first_size && mdi_log[zoom_size].wp == SIZE_MAXIMIZED);
   mdi_frame_title("Editor - [Zoomed]");
   SendMessageA(mdi_client, WM_MDIDESTROY, (WPARAM)zoomed, 0);
   mdi_pump();
@@ -787,6 +795,101 @@ static void mdi_conformance(void) {
        "WS_MAXIMIZE at creation, maximized state kept by WM_MDIDESTROY");
 }
 
+/* fx-winpos: the MDI review findings 1, 6 and 7. */
+static HWND mdi_kill_client, mdi_kill_target;
+static BOOL mdi_kill_on_redraw, mdi_kill_on_deactivate;
+static LRESULT W32API mdi_kill_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  /* finding 1: the previous maximized child destroys the client in its
+   * WM_SETREDRAW(FALSE) */
+  if (m == WM_SETREDRAW && !wp && mdi_kill_on_redraw) {
+    mdi_kill_on_redraw = 0;
+    DestroyWindow(mdi_kill_client);
+    return 0;
+  }
+  /* finding 7: the child being deactivated destroys the one proposed */
+  if (m == WM_MDIACTIVATE && (HWND)wp == h && mdi_kill_on_deactivate) {
+    mdi_kill_on_deactivate = 0;
+    DestroyWindow(mdi_kill_target);
+  }
+  return DefMDIChildProcA(h, m, wp, lp);
+}
+static HWND mdi_kill_setup(HWND frame, HWND kids[2]) {
+  CLIENTCREATESTRUCT ccs = {0, 6000};
+  mdi_kill_client = CreateWindowExA(0, "MDICLIENT", 0, WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, frame, 0, 0, &ccs);
+  CHECK(mdi_kill_client);
+  for (UINT i = 0; i < 2; i++) {
+    kids[i] = CreateWindowExA(WS_EX_MDICHILD, "MDI kill", "kill", 0, MDI_DEFAULT, MDI_DEFAULT, MDI_DEFAULT,
+                              MDI_DEFAULT, mdi_kill_client, 0, 0, 0);
+    CHECK(kids[i]);
+  }
+  mdi_pump();
+  return mdi_kill_client;
+}
+static void mdi_review(HWND kid[3]) {
+  /* finding 6: a merged menu bar that wraps onto a second row shrinks the
+   * frame's client area; DrawMenuBar's frame change resizes MDICLIENT */
+  RECT saved;
+  GetWindowRect(mdi_frame, &saved);
+  RECT one, two;
+  CHECK(GetMenuItemRect(mdi_frame, mdi_bar, 0, &one) && GetMenuItemRect(mdi_frame, mdi_bar, 1, &two));
+  int items = two.right - one.left, width = items + 30 + 6;
+  if (width < GetSystemMetrics(34))
+    width = GetSystemMetrics(34);
+  CHECK(MoveWindow(mdi_frame, saved.left, saved.top, width, saved.bottom - saved.top, 1));
+  mdi_pump();
+  RECT before, frame_client, client;
+  GetClientRect(mdi_frame, &before);
+  SendMessageA(mdi_client, WM_MDIMAXIMIZE, (WPARAM)kid[0], 0);
+  mdi_pump();
+  CHECK(IsZoomed(kid[0]) && GetMenuItemCount(mdi_bar) == 6);
+  RECT first, last;
+  CHECK(GetMenuItemRect(mdi_frame, mdi_bar, 0, &first) && GetMenuItemRect(mdi_frame, mdi_bar, 5, &last) &&
+        last.top > first.top); /* two rows */
+  GetClientRect(mdi_frame, &frame_client);
+  client = local_rect(mdi_client);
+  CHECK(frame_client.bottom < before.bottom && client.bottom - client.top == frame_client.bottom &&
+        client.right - client.left == frame_client.right);
+  SendMessageA(mdi_client, WM_MDIRESTORE, (WPARAM)kid[0], 0);
+  mdi_pump();
+  GetClientRect(mdi_frame, &frame_client);
+  client = local_rect(mdi_client);
+  CHECK(GetMenuItemCount(mdi_bar) == 2 && frame_client.bottom == before.bottom &&
+        client.bottom - client.top == frame_client.bottom);
+  CHECK(MoveWindow(mdi_frame, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top, 1));
+  SendMessageA(mdi_client, WM_MDITILE, MDITILE_VERTICAL, 0);
+  mdi_pump();
+
+  traces = 0;
+  WNDCLASSA kill = {.lpfnWndProc = mdi_kill_proc, .lpszClassName = "MDI kill"};
+  CHECK(RegisterClassA(&kill));
+  HWND frame = CreateWindowExA(0, "USER fixture", "kill frame", WS_CAPTION | WS_THICKFRAME, 0, 0, 400, 300,
+                               0, 0, 0, 0);
+  CHECK(frame);
+  /* finding 1: the record is not used after the client is gone */
+  HWND kids[2];
+  mdi_kill_setup(frame, kids);
+  ShowWindow(kids[0], 3);
+  CHECK(IsZoomed(kids[0]));
+  /* a disabled child ignores WM_CHILDACTIVATE: its maximize reaches the
+   * WM_SIZE switch of DefMDIChildProc with the other child maximized */
+  EnableWindow(kids[1], 0);
+  mdi_kill_on_redraw = 1;
+  ShowWindow(kids[1], 3);
+  CHECK(!mdi_kill_on_redraw && !IsWindow(mdi_kill_client) && !IsWindow(kids[0]) && !IsWindow(kids[1]));
+  /* finding 7: a child destroyed by the deactivation is not made active */
+  mdi_kill_setup(frame, kids);
+  CHECK((HWND)SendMessageA(mdi_kill_client, WM_MDIGETACTIVE, 0, 0) == kids[1]);
+  mdi_kill_target = kids[0];
+  mdi_kill_on_deactivate = 1;
+  SendMessageA(mdi_kill_client, WM_MDIACTIVATE, (WPARAM)kids[0], 0);
+  HWND active = (HWND)SendMessageA(mdi_kill_client, WM_MDIGETACTIVE, 0, 0);
+  CHECK(!mdi_kill_on_deactivate && !IsWindow(kids[0]) && (!active || IsWindow(active)));
+  CHECK(DestroyWindow(frame));
+  mdi_pump();
+  CHECK(UnregisterClassA("MDI kill", 0));
+  puts("TRACE fx-mdi review: wrapped merged bar resizes MDICLIENT, client destroyed in WM_SETREDRAW, "
+       "activation of a destroyed child, creation SIZE_RESTORED");
+}
 static void test_mdi(void) {
   UINT saved_layout = u32_layout;
   shared_input[0] = 0;
@@ -810,6 +913,7 @@ static void test_mdi(void) {
   mdi_window_menu_keys(kid);
   mdi_misc(kid);
   mdi_conformance();
+  mdi_review(kid);
   CHECK(DestroyWindow(mdi_frame) && !IsWindow(kid[0]) && !IsWindow(mdi_client));
   mdi_frame = mdi_client = 0;
   mdi_pump();

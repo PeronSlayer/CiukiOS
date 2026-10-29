@@ -357,6 +357,7 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
   u32_pump();
   u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
+  BOOL hardware = 0;
   if (h && h != (HWND)(intptr_t)-1)
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle &&
@@ -374,6 +375,9 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
       return 0;
     if (a.result) {
       msg_from(out, &a.message);
+      /* MDI review, finding 3: only real input (the kernel's queue class,
+       * not QS_POSTMESSAGE) is a hardware message. */
+      hardware = !(a.bits & (QS_POSTMESSAGE | QS_HOTKEY)) && (a.bits & QS_INPUT);
       goto found;
     }
   }
@@ -430,7 +434,7 @@ found:
     u32_key_state(t->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
 
   }
-  if (flags & PM_REMOVE)
+  if ((flags & PM_REMOVE) && hardware)
     u32_mouse_notify(out); /* fx-mdi: WM_PARENTNOTIFY for a button press */
   u32_hooks(3, 0, flags & 1, (LPARAM)out);
   u32_mark();

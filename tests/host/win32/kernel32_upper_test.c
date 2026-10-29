@@ -1531,8 +1531,10 @@ static void console_and_w21(void) {
   CHECK(!ActivateActCtx(0, &cookie) && last_error == 120 && cookie == 0xfeed);
   CHECK(CreateActCtxW(0) == K32_INVALID && last_error == 120);
   CHECK(!DeactivateActCtx(0, cookie) && last_error == 120);
-  CHECK(!FindActCtxSectionGuid(0, 0, 2, 0, 0) && last_error == 120);
-  CHECK(!FindActCtxSectionStringW(0, 0, 2, W("x"), 0) && last_error == 120);
+  /* fx-winpos: the lookups find no key, as Windows without the activation
+   * context data (ERROR_SXS_KEY_NOT_FOUND) */
+  CHECK(!FindActCtxSectionGuid(0, 0, 2, 0, 0) && last_error == 14007);
+  CHECK(!FindActCtxSectionStringW(0, 0, 2, W("x"), 0) && last_error == 14007);
   CHECK(!GetCurrentActCtx(&ctx) && ctx == (HANDLE)(uintptr_t)0xfeed && last_error == 120);
   last_error = 0;
   ReleaseActCtx(ctx);
