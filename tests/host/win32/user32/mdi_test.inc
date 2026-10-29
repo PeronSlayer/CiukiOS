@@ -813,6 +813,16 @@ static LRESULT W32API mdi_kill_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   return DefMDIChildProcA(h, m, wp, lp);
 }
+/* fx-winpos review, finding 1: the frame destroys the client in the
+ * WM_WINDOWPOSCHANGING of DrawMenuBar's frame change */
+static BOOL mdi_kill_on_frame;
+static LRESULT W32API mdi_kill_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_WINDOWPOSCHANGING && mdi_kill_on_frame) {
+    mdi_kill_on_frame = 0;
+    DestroyWindow(mdi_kill_client);
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
 static HWND mdi_kill_setup(HWND frame, HWND kids[2]) {
   CLIENTCREATESTRUCT ccs = {0, 6000};
   mdi_kill_client = CreateWindowExA(0, "MDICLIENT", 0, WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, frame, 0, 0, &ccs);
@@ -886,9 +896,36 @@ static void mdi_review(HWND kid[3]) {
   CHECK(!mdi_kill_on_deactivate && !IsWindow(kids[0]) && (!active || IsWindow(active)));
   CHECK(DestroyWindow(frame));
   mdi_pump();
+  /* fx-winpos review, finding 1: the frame's procedure destroys the client
+   * while the merged menu bar changes (augment on maximize, restore on
+   * WM_MDIDESTROY of the maximized child); the record is not used after */
+  WNDCLASSA killframe = {.lpfnWndProc = mdi_kill_frame_proc, .lpszClassName = "MDI killframe"};
+  CHECK(RegisterClassA(&killframe));
+  HMENU bar = CreateMenu();
+  CHECK(bar && AppendMenuA(bar, MF_STRING, 1, "&File"));
+  frame = CreateWindowExA(0, "MDI killframe", "kill bar", WS_CAPTION | WS_THICKFRAME, 0, 0, 400, 300, 0,
+                          bar, 0, 0);
+  CHECK(frame);
+  mdi_kill_setup(frame, kids);
+  mdi_kill_on_frame = 1;
+  ShowWindow(kids[0], 3);
+  CHECK(!mdi_kill_on_frame && !IsWindow(mdi_kill_client) && !IsWindow(kids[0]) && !IsWindow(kids[1]));
+  mdi_kill_setup(frame, kids);
+  ShowWindow(kids[0], 3);
+  CHECK(IsZoomed(kids[0]) && GetMenuItemCount(bar) == 5);
+  EnableWindow(kids[1], 0); /* no next child: the maximized one leaves the bar */
+  mdi_kill_on_frame = 1;
+  SendMessageA(mdi_kill_client, WM_MDIDESTROY, (WPARAM)kids[0], 0);
+  CHECK(!mdi_kill_on_frame && !IsWindow(mdi_kill_client) && !IsWindow(kids[0]));
+  CHECK(DestroyWindow(frame));
+  if (IsMenu(bar))
+    DestroyMenu(bar);
+  mdi_pump();
+  CHECK(UnregisterClassA("MDI killframe", 0));
   CHECK(UnregisterClassA("MDI kill", 0));
   puts("TRACE fx-mdi review: wrapped merged bar resizes MDICLIENT, client destroyed in WM_SETREDRAW, "
-       "activation of a destroyed child, creation SIZE_RESTORED");
+       "activation of a destroyed child, creation SIZE_RESTORED, client destroyed by the frame during "
+       "the merged bar's frame change");
 }
 static void test_mdi(void) {
   UINT saved_layout = u32_layout;

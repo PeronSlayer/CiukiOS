@@ -369,6 +369,56 @@ applied WM_GETMINMAXINFO only through the desktop's limits.
    deactivation callbacks and after the restacking; a destroyed one is not
    made active.
 
+### fx-winpos design-conformance review (2026-10-29) findings
+
+Review `build/lead-scratch/fx-winpos-review-1415.md` of the lead tree
+(commit 88590a7dd); each fix has a regression that fails with the fix
+reverted.
+
+1. P1, `mdi.c`: the merged menu bar's DrawMenuBar (augment and restore) and
+   the frame title now reach the frame's procedure (WM_WINDOWPOSCHANGING, a
+   desktop round trip), which may destroy MDICLIENT and its record. Every MDI
+   path looks the record up again after a menu, frame or title change and
+   stops when it is gone (DefMDIChildProc WM_SIZE and WM_SETTEXT, the
+   WM_MDIDESTROY/WM_PARENTNOTIFY child removal through `leave_maximized`,
+   WM_MDISETMENU, the teardown of a maximized child); the other paths were
+   audited (activation, arrangement, scroll bars, creation and "More
+   Windows" already look it up again or do not use it after a callback).
+   Regression: `mdi_test.inc` `mdi_review`, a frame that destroys the client
+   in WM_WINDOWPOSCHANGING while a child is maximized and while the maximized
+   child is destroyed (reverted: AddressSanitizer SEGV, use after free).
+2. P2, `src/kernel/proc/win32/message.c`: W32_MSG_POST keeps an input queue
+   class (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY) only for a post
+   from the target's own process, whose USER turns its desktop events into
+   input messages (CiukiOS has no input path in the kernel: the desktop
+   sends the events to the program's USER); another process's post, or a
+   class that is not a single posted/input class, is queued as
+   QS_POSTMESSAGE, so WM_PARENTNOTIFY cannot be forged from outside.
+   Regression: `tests/host/win32/kernel_objects_test.inc` (WM_LBUTTONDOWN
+   posted with QS_MOUSEBUTTON from another process is reported as posted,
+   from the own process as input, a mixed class as posted).
+3. P2, `windows.c` `u32_set_window_pos`: the WM_GETMINMAXINFO answer kept
+   for the placement belongs to one call; a nested SetWindowPos starts
+   without it and gives the outer call its own answer back. Regression:
+   `winpos_test.inc` `winpos_track` (a WM_WINDOWPOSCHANGING handler calls
+   DefWindowProc, changes its tracking sizes and nests a SetWindowPos; the
+   outer placement tells the desktop the outer answer).
+4. P2, `system.c`: SM_CXMAXTRACK/SM_CYMAXTRACK are the screen plus 4 and
+   twice SM_CXFRAME/SM_CYFRAME (Wine `sysparams.c`), no longer the screen, so
+   a framed window whose client area is as wide as the screen keeps it. A
+   client area as tall as the screen is still held to SM_CYMAXTRACK by the
+   caption, as on Windows. Regression: `winpos_track` on an 800x600 and a
+   1024x768 screen.
+5. P3, `scripts/win32/upper_dlls.py`: `STUB_LAST_ERROR` takes C expressions
+   over the arguments; GetWindowTheme passes E_HANDLE for a NULL window and
+   keeps the last error for a window (the stub, which imports only
+   `w32_shim_stub`, cannot tell other invalid windows apart; Windows answers
+   E_HANDLE for them too). `config/wine-upper.json` refreshed
+   (`refresh-audit`: that binding's status). Regression:
+   `tests/host/win32/wine/test_wine_upper.py`
+   `test_uxtheme_stubs_answer_as_windows_without_a_theme` (the generated
+   stubs run on the host and report their conventions).
+
 ### Last error 120 after the comdlg32 boxes
 
 A temporary trace of every typed W21 failure (one run of the upstream unit
@@ -462,7 +512,10 @@ Host evidence on this worktree (not a guest run), each module alone under
   `tests.host.win32.test_kernel_loader`, `tests.host.win32.shims.test_shims`,
   `tests.host.win32.test_kernel32`, `tests.host.win32.test_kernel_core`:
   all OK (20, 3, 14, 23 with 1 skipped, 16, 2, 16 and 6 tests); the pinned
-  dialog frames did not change. `test_kernel32` checks the
+  dialog frames did not change. After the review fixes (below) the same list
+  with `test_user32` and `test_filedlg` passes again (`test_wine_upper` 24
+  tests, 1 skipped; the upstream filedlg unit unchanged: 283 checks, 1
+  failure, `1007`). `test_kernel32` checks the
   ERROR_SXS_KEY_NOT_FOUND lookups, `test_shims` the three new stub
   conventions.
 - `scripts/win32/wine_upper.py refresh-audit` updated the W21 statuses of

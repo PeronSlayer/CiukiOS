@@ -108,8 +108,10 @@ struct u32_window {
    * which SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE compare against (Wine keeps it
    * as the window's client rect); PLACING counts the desktop placements in
    * progress whose DESK_CONFIGURE answer belongs to the current
-   * SetWindowPos; MMI is the last WM_GETMINMAXINFO answer and its defaults,
-   * reused by the placement of the same SetWindowPos (MMI_ROUND). */
+   * SetWindowPos; MMI is the WM_GETMINMAXINFO answer and its defaults of
+   * the SetWindowPos in progress (MMI_ROUND), reused by its placement;
+   * ROUNDS counts the calls in progress (u32_set_window_pos saves and
+   * restores the answer around a nested call). */
   RECT client;
   UINT placing, rounds;
   BOOL mmi_round;

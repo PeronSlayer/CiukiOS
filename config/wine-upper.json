@@ -2411,8 +2411,8 @@
     "shdocvw.dll": "de1116e8180170a606224ebc09af5d904590776c1479d4dbb401254d55c41271",
     "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
     "urlmon.dll": "ae69686792be89f38acae6777b066222ce31574f6b1a641b47aae414328a6a72",
-    "user32.dll": "82ba052d66ac7050a4386ecd91b19dfebdbc6610ffae08d73a16de77065ff4fe",
-    "uxtheme.dll": "a79b41e0a5a8b5cc4266abb999978094c100fc6b4abf728d25fd58c09d8b9589",
+    "user32.dll": "091b9dcc9599284a8184ef599eedb9026027ef92e19929bf0e2d8560c75de6b7",
+    "uxtheme.dll": "4ec9ed88b0b8ee95720ab0f905167ce7b01ad2965a12b59b5c1a2c2fcb0d5c68",
     "version.dll": "2178a19894de306582014714c1dcf5e058d3553838ed3e6393551f9e6b1d6996",
     "windowscodecs.dll": "f57e67cc697eaf57ce9c4e67bd8663f2685874e8c94b91e6f1fdf39b368b1cc0",
     "winmm.dll": "92c9f383ee6b6e9ba56e6b3b6508c1d951c8d43b481bedcf074cbba56e1d93a2",
@@ -29358,7 +29358,7 @@
       "linked": "uxtheme.dll",
       "name": "GetWindowTheme",
       "provider": "uxtheme.dll",
-      "status": "W21 typed failure (NULL keep)",
+      "status": "W21 typed failure (NULL keep, E_HANDLE without a window)",
       "symbol": "GetWindowTheme"
     },
     {
