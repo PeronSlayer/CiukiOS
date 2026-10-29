@@ -89,6 +89,19 @@ static int dev_open(void *o, uint32_t rate) {
   }
   return r;
 }
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
+  /* Resolve USER identity before taking the audio guard (USER can call audio). */
+  if (!hwnd) {
+    typedef HANDLE(W32API *active_fn)(void);
+    active_fn active=(active_fn)GetProcAddress(GetModuleHandleA("user32.dll"),"GetActiveWindow");
+    if (active) hwnd=(uintptr_t)active();
+  }
+  struct ciuki_sound_event e={.version=1,.size=sizeof(e),.window=(uint32_t)hwnd,
+                             .kind=kind,.flags=CIUKI_SOUND_HWND};
+  CiukiAudioLock();
+  if (audio_fd>=0) native(CIUKI_SYS_DEVCTL,audio_fd,AUDIO_NOTIFY_SOUND,(uintptr_t)&e,sizeof(e));
+  CiukiAudioUnlock();
+}
 static int dev_status(void *o, uint64_t *n, uint32_t *g) {
   (void)o;
   struct ciuki_audio_status s = {.version = 1, .size = sizeof(s)};
@@ -184,9 +197,14 @@ static void lines_poll(void) {
 static DWORD W32API mixer_thread(void *p) {
   (void)p;
   while (!quitting) {
+#ifndef W32_HOST_MODEL
+    extern void wa_media_wait(void);
+    wa_media_wait();
+#endif
     CiukiAudioLock();
     lines_poll();
     wa_input_tick();
+    wa_capture_tick();
     uint32_t r = wa_pump(&engine);
     wa_dispatch(&engine);
     CiukiAudioUnlock();

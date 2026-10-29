@@ -61,6 +61,7 @@ def call99_actions(root):
     out |= set(re.findall(r'r\.action [!=]= (CIUKI_SYSTEM_SETTING_\w+)', sysvc))
     out |= set(re.findall(r'case (CIUKI_SYSTEM_SETTING_\w+)', jobs))
     out |= set(re.findall(r'job [!=]= (CIUKI_SYSTEM_JOB_\w+)', jobs))
+    out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_SYSTEM_FONT_\w+)', sysvc))
     return sorted(out)
 
 
@@ -256,8 +257,15 @@ MAP = {
         'CIUKI_RECOVERY_SFC_RESTORE': (ADMIN, SVC),
         'CIUKI_RECOVERY_JOB': ('any live session subject or SYSTEM', SVC),
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
+        'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
     },
     'call99-action': {
+        'CIUKI_SYSTEM_FONT_INSTALL': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_CHECK': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_REMOVE': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_NOTIFY': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_AUTHORIZE': (ADMIN, SVC + '::test_fonts'),
+
         'CIUKI_BOOT_CONFIG_SET': (ADMIN, SVC),
         'CIUKI_SYSTEM_LOG_LIST': ('MACHINE administrator; USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_READ': ('MACHINE administrator; USER own profile', SVC),

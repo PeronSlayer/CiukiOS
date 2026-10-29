@@ -54,8 +54,17 @@ enum { CP_SAVER_KIND=1980, CP_SAVER_ENABLE, CP_SAVER_WAIT, CP_SAVER_PREVIEW, CP_
 #define CP_LOG_FILE "/system/logs/BOOT.LOG"
 #define CP_FONTS_MAX 32
 #define CP_FONT_LIST 900
+#define CP_FONT_VIEW 901
+#define CP_FONT_HIDE_VARIATIONS 902
+#define CP_FONT_SIMILARITY 903
+#define CP_FONT_REFERENCE 904
+#define CP_FONT_REFERENCE_LABEL 905
+enum { CP_FONT_INSTALL=906, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
 struct cp_font_entry {
     char family[CIUKI_FONT_NAME_MAX], style[CIUKI_FONT_NAME_MAX], file[128];
+    struct ciuki_font_classification classification;
+    char path[260], registration[160];
+    int installed;
 };
 #define CP_TREE_MAX (1 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX)
 #define CP_BOOT_MAX 128
@@ -64,7 +73,7 @@ enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE
 enum { CP_MODE_IDLE, CP_MODE_WAIT, CP_MODE_CONFIRM, CP_MODE_REVERT, CP_MODE_SAVE };
 /* f2-88b: one preview job. image is moved to the worker (NULL: decode path first). */
 struct cp_preview_req {
-    char path[128]; int mode, pattern; uint32_t colour, bar; int font; uint32_t label; int aa;
+    char path[CFG_PATH_MAX]; int mode, pattern; uint32_t colour, bar; int font; uint32_t label; int aa;
     const uint32_t *portrait; struct desk_image image;
 };
 struct cp_preview_done {
@@ -213,6 +222,9 @@ struct cp_host {
     int fonts_async;
     void (*job_notify)(void *); /* completion notification; uses host.ctx */
     const char *fonts_path;                                          /* trusted installed store; NULL = /System/fonts */
+    int (*font_catalog)(void *, struct cp_font_entry *, unsigned);
+    int (*font_install)(void *, const char *, int copy);
+    int (*font_remove)(void *, const struct cp_font_entry *);
 };
 struct cp_app {
     struct users_view users;
@@ -323,9 +335,12 @@ struct cp_app {
     char monitor_line[160];
     int appearance_item, appearance_scheme;
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
-    char appearance_names[AP_BUILTINS+AP_SCHEMES][32];
+    char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
     struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 16], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];
+    struct du_item layout_items[CFG_KEYS_COUNT], switch_items[3];
+    char key_labels[CFG_KEYS_COUNT][80];
+    int key_ids[CFG_KEYS_COUNT], key_count, key_selected, layout_choice;
     char wall_labels[CP_WALLPAPERS + 16][48];
     uint32_t preview[192 * 144];
     int preview_valid;
@@ -335,8 +350,8 @@ struct cp_app {
     int decode_cancelled;
     unsigned decode_ms, render_ms, decode_done;
     struct cp_preview_req wait_req; /* snapshot of the running job (image field unused) */
-    char decode_path[128], decode_failed[128];
-    char image_path[128];           /* path of the wallpaper decoded into image (preview_build cache) */
+    char decode_path[CFG_PATH_MAX], decode_failed[CFG_PATH_MAX];
+    char image_path[CFG_PATH_MAX];           /* path of the wallpaper decoded into image (preview_build cache) */
     char status[96], clock_line[64], date_line[64];
     struct ciuki_devices_info devices;
     struct ciuki_firmware_page firmware;
@@ -369,11 +384,19 @@ struct cp_app {
     char adapter_lines[10][160];
     struct cp_font_entry fonts[CP_FONTS_MAX];
     struct du_item font_items[CP_FONTS_MAX];
-    unsigned font_count, font_selected;
+    unsigned font_count, font_selected, font_skipped;
+    unsigned font_visible, font_order[CP_FONTS_MAX], font_reference;
+    int font_hide_variations, font_similarity;
+    struct du_menu_item font_view_items[2];
+    struct du_item font_reference_items[CP_FONTS_MAX];
+    char font_reference_labels[CP_FONTS_MAX][CIUKI_FONT_NAME_MAX * 2 + 132];
     int fonts_loaded;
     struct cp_font_job *font_job;
     struct ciuki_font_face *font_face;
     char font_status[96];
+    struct cp_font_entry font_delete;
+    struct du_menu font_menu;
+    struct du_menu_item font_commands[2];
     /* G1 Date/Time Properties (datetime.inc). */
 #define CP_TZ_MAX 64u
     struct ciuki_time_zone time;
@@ -401,7 +424,7 @@ struct cp_app {
     /* G25 Accessibility Options (access.inc): settings as last read, the sub-view's entry state, tab and view. */
     struct access_settings access_loaded, ac_backup;
     int ac_tab, ac_view;
-    struct du_item ac_tabs[5], ac_items[8];
+    struct du_item ac_tabs[5], ac_items[HC_COUNT];
 };
 void cp_game_open(struct cp_app *, unsigned);
 void cp_joystick_result(struct cp_app *, const struct ciuki_joystick_control *, int);

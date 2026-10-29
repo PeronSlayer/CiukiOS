@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include <ciuki/font.h>
+#include "../sysroot-overlay/include/ciuki/registry.h"
+/* libfont also serves small SDK programs without libreg. Toolkit applications
+ * already use libreg; optional weak imports keep that dependency optional. */
+#pragma weak reg_open_root
+#pragma weak reg_get_binary
+#pragma weak reg_close_root
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -47,12 +53,18 @@ struct ciuki_font_face {
     int allocation_failed;
     unsigned size;
     struct ciuki_font_metrics metrics;
+    struct ciuki_font_classification classification;
     struct ciuki_font_cache_stats stats;
     uint64_t clock;
     struct cache_entry cache[CIUKI_FONT_CACHE_GLYPHS];
     int bucket[BITMAP_BUCKETS];                   /* first cache index, -1 empty */
     struct metric_entry metric[METRIC_SLOTS];     /* size 0: empty */
     uint32_t latin[256];                          /* glyph+1 for U+0000..U+00FF, 0 unknown */
+    char fallback_path[512];
+    struct ciuki_font_face *fallback;
+    int fallback_tried;
+    unsigned fallback_count, fallback_slot, fallback_absent;
+    char fallback_files[16][128];
     int kerning;                                  /* FT_HAS_KERNING */
 };
 static unsigned bucket_of(unsigned glyph, unsigned size) { return (glyph * 31u + size) % BITMAP_BUCKETS; }
@@ -118,7 +130,7 @@ static void font_name(struct ciuki_font_face *f, unsigned id, char *out)
     for (unsigned i = 0; i < be16(t + 2); i++) {
         const uint8_t *r = t + 6 + i * 12;
         unsigned platform = be16(r), encoding = be16(r + 2), language = be16(r + 4);
-        if (be16(r + 6) != id || !(platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10)))) continue;
+        if (be16(r + 6) != id || !(platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10)))) continue;
         int score = platform == 3 ? (language == 0x409 ? 3 : 2) : 1;
         size_t off = strings + be16(r + 10), n = be16(r + 8), used = 0;
         if (score <= best || (n & 1) || !range(length, off, n)) continue;
@@ -164,10 +176,24 @@ static int initialise(struct ciuki_font_face *f)
     if (!error) error = FT_New_Memory_Face(f->library, f->data, (FT_Long)f->length, 0, &f->ft);
     /* Optional setup allocations can fail while face creation still succeeds. */
     if (f->allocation_failed) return fail(ENOMEM);
-    if (!error) error = FT_Select_Charmap(f->ft, FT_ENCODING_UNICODE);
+    if (!error && FT_Select_Charmap(f->ft, FT_ENCODING_MS_SYMBOL))
+        error = FT_Select_Charmap(f->ft, FT_ENCODING_UNICODE);
     if (error) return face_error(f, error);
     f->metrics.units_per_em = upem; f->metrics.glyph_count = glyphs;
     f->metrics.ascent = signed16(hhea + 4); f->metrics.descent = signed16(hhea + 6); f->metrics.line_gap = signed16(hhea + 8);
+    struct ciuki_font_classification *classification = &f->classification;
+    classification->weight = f->ft->style_flags & FT_STYLE_FLAG_BOLD ? 700 : 400;
+    classification->selection = (f->ft->style_flags & FT_STYLE_FLAG_ITALIC ? 1 : 0) |
+                                (f->ft->style_flags & FT_STYLE_FLAG_BOLD ? 32 : 0);
+    const uint8_t *class_os2 = table(f, "OS/2", 42, NULL);
+    if (class_os2) {
+        classification->family_class = be16(class_os2 + 30);
+        memcpy(classification->panose, class_os2 + 32, sizeof(classification->panose));
+        unsigned weight = be16(class_os2 + 4);
+        if (weight >= 1 && weight <= 1000) classification->weight = (uint16_t)weight;
+    }
+    class_os2 = table(f, "OS/2", 64, NULL);
+    if (class_os2) classification->selection = be16(class_os2 + 62);
     const uint8_t *os2 = table(f, "OS/2", 78, NULL);
     if (os2) {
         f->metrics.has_os2 = 1;
@@ -217,6 +243,12 @@ int ciuki_font_open(const char *path, struct ciuki_font_face **out)
     if (initialise(f)) { int e = errno; if (f->ft) FT_Done_Face(f->ft); if (f->library) FT_Done_Library(f->library); free(f->data); free(f); return fail(e); }
     int e = pthread_mutex_init(&f->mutex, NULL);
     if (e) { FT_Done_Face(f->ft); FT_Done_Library(f->library); free(f->data); free(f); return fail(e); }
+    const char *slash = strrchr(path, '/');
+    size_t prefix = slash ? (size_t)(slash - path + 1) : 0;
+    if (prefix + sizeof("DejaVuSans.ttf") <= sizeof(f->fallback_path)) {
+        memcpy(f->fallback_path, path, prefix);
+        memcpy(f->fallback_path + prefix, "DejaVuSans.ttf", sizeof("DejaVuSans.ttf"));
+    }
     f->kerning = FT_HAS_KERNING(f->ft) ? 1 : 0;
     index_reset(f);
     *out = f; return 0;
@@ -230,6 +262,7 @@ static void clear_locked(struct ciuki_font_face *f)
 void ciuki_font_close(struct ciuki_font_face *f)
 {
     if (!f) return;
+    ciuki_font_close(f->fallback);
     clear_locked(f); pthread_mutex_destroy(&f->mutex); FT_Done_Face(f->ft); FT_Done_Library(f->library); free(f->data); free(f);
 }
 int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics *out)
@@ -237,11 +270,26 @@ int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics 
     if (!f || !out) return fail(EINVAL);
     pthread_mutex_lock(&f->mutex); *out = f->metrics; pthread_mutex_unlock(&f->mutex); return 0;
 }
+int ciuki_font_get_classification(struct ciuki_font_face *f, struct ciuki_font_classification *out)
+{
+    if (!f || !out) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex); *out = f->classification; pthread_mutex_unlock(&f->mutex); return 0;
+}
 static int scalar(uint32_t cp) { return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff); }
+static unsigned lookup(struct ciuki_font_face *f, uint32_t cp)
+{
+    if (f->ft->charmap && f->ft->charmap->encoding == FT_ENCODING_MS_SYMBOL) {
+        if (cp < 256) cp += 0xf000;
+        unsigned g = FT_Get_Char_Index(f->ft, cp);
+        if (g || cp < 0xf000 || cp > 0xf0ff) return g;
+        cp -= 0xf000;
+    }
+    return FT_Get_Char_Index(f->ft, cp);
+}
 int ciuki_font_lookup(struct ciuki_font_face *f, uint32_t cp, unsigned *out)
 {
     if (!f || !out || !scalar(cp)) return fail(EINVAL);
-    pthread_mutex_lock(&f->mutex); *out = FT_Get_Char_Index(f->ft, cp); pthread_mutex_unlock(&f->mutex); return 0;
+    pthread_mutex_lock(&f->mutex); *out = lookup(f, cp); pthread_mutex_unlock(&f->mutex); return 0;
 }
 int ciuki_font_hmetrics(struct ciuki_font_face *f, unsigned glyph, int *advance, int *bearing)
 {
@@ -341,8 +389,8 @@ static int metrics(struct ciuki_font_face *f, unsigned glyph, unsigned size, int
 }
 static unsigned char_index(struct ciuki_font_face *f, uint32_t cp)
 {
-    if (cp >= 256) return FT_Get_Char_Index(f->ft, cp);
-    if (!f->latin[cp]) f->latin[cp] = FT_Get_Char_Index(f->ft, cp) + 1u;
+    if (cp >= 256) return lookup(f, cp);
+    if (!f->latin[cp]) f->latin[cp] = lookup(f, cp) + 1u;
     return f->latin[cp] - 1u;
 }
 int ciuki_font_raster(struct ciuki_font_face *f, unsigned glyph, unsigned size, struct ciuki_font_bitmap *out)
@@ -374,6 +422,75 @@ static uint32_t decode(const unsigned char **p, size_t *left)
     if (!valid || !scalar(cp) || (n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000)) { n = 1; cp = 0xfffd; }
     *p += n; *left -= n; return cp;
 }
+/* Called under the base face lock. The native registry's binary value is an
+ * ordered UTF-8 MULTI_SZ of filename,family entries, like GDI SystemLink.
+ * Names must be plain files in the base face's store or /System/fonts.
+ * Keep only one linked engine resident, independent of the list length. */
+static void fallback_config(struct ciuki_font_face *f)
+{
+    if (f->fallback_tried) return;
+    f->fallback_tried = 1;
+    char list[4096]; size_t bytes = sizeof(list) - 2;
+    int configured = 0;
+    if (reg_open_root && reg_get_binary && reg_close_root) {
+        struct reg_root *root = reg_open_root("System");
+        if (root) {
+            configured = !reg_get_binary(root, "System\\Fonts\\SystemLink", f->metrics.family, list, &bytes) && bytes <= sizeof(list) - 2;
+            reg_close_root(root);
+        }
+    }
+    if (!configured) {
+        if (!strcmp(f->metrics.family, "DejaVu Sans")) return;
+        memcpy(list, "DejaVuSans.ttf", 15); bytes = 15;
+    }
+    list[bytes] = list[bytes + 1] = 0;
+    for (size_t at = 0; at < bytes && list[at] && f->fallback_count < 16;) {
+        size_t end = at;
+        while (end < bytes && list[end]) end++;
+        if (end == bytes) break;
+        size_t len = 0;
+        while (at + len < end && list[at + len] != ',') len++;
+        if (len && len < sizeof(f->fallback_files[0])) {
+            int valid = list[at] != '.';
+            for (size_t i = 0; i < len; i++) {
+                unsigned c = (unsigned char)list[at + i];
+                if (c < 32 || c == '/' || c == '\\' || c == ':') valid = 0;
+            }
+            if (valid) { memcpy(f->fallback_files[f->fallback_count], list + at, len); f->fallback_count++; }
+        }
+        at = end + 1;
+    }
+}
+static struct ciuki_font_face *fallback(struct ciuki_font_face *f, uint32_t cp, unsigned *glyph)
+{
+    fallback_config(f);
+    int saved = errno;
+    for (unsigned i = 0; i < f->fallback_count; i++) {
+        if (f->fallback_absent & (1u << i)) continue;
+        if (!f->fallback || f->fallback_slot != i) {
+            ciuki_font_close(f->fallback); f->fallback = NULL;
+            char path[512];
+            const char *slash = strrchr(f->fallback_path, '/');
+            size_t prefix = slash ? (size_t)(slash - f->fallback_path + 1) : 0;
+            size_t len = strlen(f->fallback_files[i]);
+            if (prefix + len >= sizeof(path)) continue;
+            memcpy(path, f->fallback_path, prefix); memcpy(path + prefix, f->fallback_files[i], len + 1);
+            if (ciuki_font_open(path, &f->fallback) && errno == ENOMEM) return NULL;
+            if (!f->fallback) {
+                snprintf(path, sizeof(path), "/System/fonts/%s", f->fallback_files[i]);
+                if (ciuki_font_open(path, &f->fallback) && errno == ENOMEM) return NULL;
+            }
+            f->fallback_slot = i;
+            if (f->fallback) f->fallback->fallback_tried = 1;
+        }
+        if (!f->fallback) { f->fallback_absent |= 1u << i; continue; }
+        pthread_mutex_lock(&f->fallback->mutex);
+        *glyph = char_index(f->fallback, cp);
+        if (*glyph) { errno = saved; return f->fallback; }
+        pthread_mutex_unlock(&f->fallback->mutex);
+    }
+    errno = saved; return NULL;
+}
 static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_t length,
                int x, int baseline, ciuki_font_painter painter, void *ctx, int32_t *out)
 {
@@ -382,33 +499,48 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
     if (set_size(f, size)) { pthread_mutex_unlock(&f->mutex); return -1; }
     const unsigned char *s = (const unsigned char *)text;
     int64_t pen = 0; FT_Pos previous_rsb = 0; int previous = -1, result = 0;
+    int previous_source = -1;
     while (length) {
-        unsigned glyph = char_index(f, decode(&s, &length));
+        uint32_t cp = decode(&s, &length);
+        struct ciuki_font_face *face = f;
+        unsigned glyph = char_index(f, cp);
+        if (!glyph && cp >= 32 && !(f->ft->charmap && f->ft->charmap->encoding == FT_ENCODING_MS_SYMBOL)) {
+            errno = 0;
+            struct ciuki_font_face *linked = fallback(f, cp, &glyph);
+            if (!linked && errno == ENOMEM) { result = -1; break; }
+            if (linked) face = linked;
+        }
+        if (face != f && set_size(face, size)) { pthread_mutex_unlock(&face->mutex); result = -1; break; }
+        int source = face == f ? 0 : (int)f->fallback_slot + 1;
+        if (source != previous_source) { previous = -1; previous_rsb = 0; }
         /* A face without a kern table returns a zero vector; skip the call. */
-        if (previous >= 0 && f->kerning) {
+        if (previous >= 0 && face->kerning) {
             FT_Vector kern;
-            FT_Error error = FT_Get_Kerning(f->ft, (unsigned)previous, glyph, FT_KERNING_UNFITTED, &kern);
-            if (error) { result = ft_fail(error); break; }
+            FT_Error error = FT_Get_Kerning(face->ft, (unsigned)previous, glyph, FT_KERNING_UNFITTED, &kern);
+            if (error) { result = ft_fail(error); goto glyph_done; }
             pen += kern.x;
         }
         struct ciuki_font_bitmap *b = NULL;
         int32_t advance; FT_Pos lsb_delta, rsb_delta;
         if (painter) {
-            struct cache_entry *entry = cached(f, glyph, size);
-            if (!entry) { result = -1; break; }
+            struct cache_entry *entry = cached(face, glyph, size);
+            if (!entry) { result = -1; goto glyph_done; }
             b = &entry->bitmap; advance = b->advance; lsb_delta = entry->lsb_delta; rsb_delta = entry->rsb_delta;
-        } else if (metrics(f, glyph, size, &advance, &lsb_delta, &rsb_delta)) { result = -1; break; }
+        } else if (metrics(face, glyph, size, &advance, &lsb_delta, &rsb_delta)) { result = -1; goto glyph_done; }
         FT_Pos delta = previous_rsb - lsb_delta;
         if (delta > 32) pen -= 64;
         else if (delta < -31) pen += 64;
         previous_rsb = rsb_delta;
-        if (pen < INT32_MIN || pen > INT32_MAX) { result = fail(EOVERFLOW); break; }
+        if (pen < INT32_MIN || pen > INT32_MAX) { result = fail(EOVERFLOW); goto glyph_done; }
         if (painter) {
             int64_t gx = x + (pen < 0 ? pen - 32 : pen + 32) / 64 + b->left, gy = (int64_t)baseline + b->top;
-            if (gx < INT_MIN || gx > INT_MAX || gy < INT_MIN || gy > INT_MAX) { result = fail(EOVERFLOW); break; }
-            if (b->width && b->height) { result = painter(ctx, (int)gx, (int)gy, b); if (result) break; }
+            if (gx < INT_MIN || gx > INT_MAX || gy < INT_MIN || gy > INT_MAX) { result = fail(EOVERFLOW); goto glyph_done; }
+            if (b->width && b->height) { result = painter(ctx, (int)gx, (int)gy, b); if (result) goto glyph_done; }
         }
-        pen += advance; previous = (int)glyph;
+        pen += advance; previous = (int)glyph; previous_source = source;
+    glyph_done:
+        if (face != f) pthread_mutex_unlock(&face->mutex);
+        if (result) break;
     }
     if (!result && (pen < INT32_MIN || pen > INT32_MAX)) result = fail(EOVERFLOW);
     if (!result) *out = (int32_t)pen;

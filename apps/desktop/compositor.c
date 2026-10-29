@@ -265,7 +265,7 @@ int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 }
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
-    unsigned icons = 3 + (d->sh.cfg.layout_switch != 0) +
+    unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
         ((d->sh.media.removable_mask & ~7u) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
@@ -290,7 +290,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
     if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||
-        (icon == SH_TRAY_LANGUAGE && !d->sh.cfg.layout_switch) ||
+        (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
         (icon == SH_TRAY_ACCESS && !d->acc.shown_visible) ||
@@ -300,7 +300,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
         icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_POWER ? 3 + has_media :
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
-        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.layout_switch != 0) :
+        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
         (int)icon + 1;
     return (struct desk_box){c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP),
                             c.y + (c.h - SH_TRAY_ICON_SIZE) / 2, SH_TRAY_ICON_SIZE, SH_TRAY_ICON_SIZE};
@@ -852,7 +852,8 @@ int desk_catalog_takes_file(const char *name)
 const char *desk_app_program(int kind) { return kind==DESK_APP_NOTE ? "ciuknote" : "files"; }
 int desk_program_kind(const char *name)
 { return !strcmp(name,"files") ? DESK_APP_FILES : !strcmp(name,"ciuknote") ? DESK_APP_NOTE : !strcmp(name,"control") ? DESK_APP_CONTROL :
-         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL : 0; }
+         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL :
+         !strcmp(name,"quickview") ? DESK_APP_QUICKVIEW : 0; }
 void desk_shell_draw(struct desktop *d, struct desk_box clip)
 {
     /* Shared shaded surface; the

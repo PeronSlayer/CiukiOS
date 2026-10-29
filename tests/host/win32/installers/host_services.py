@@ -25,6 +25,9 @@ import time
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 LIMIT = 1024 * 1024
+# sdk/win32/include/w32/server.h W32R_MAX: the reply buffer apps/w32srv/protocol.c
+# dispatches every request into, whatever the client's own capacity.
+W32R_MAX = 65536 + 4096 + 1021 + 64
 MAGIC = 0x32494643
 REQUEST_TIMEOUT = 30
 FILE, SYSTEM, PROCESS = 0x109, 0x10a, 0x10b
@@ -98,12 +101,22 @@ class Registry:
         if not 0 <= cap <= LIMIT or len(raw) > LIMIT:
             return 87, b''
         with self.lock:
-            out, used = C.create_string_buffer(max(cap, 1)), C.c_uint32()
-            error = self._exchange(self.ctx, pid, raw, len(raw), out, cap, C.byref(used))
-            if used.value > cap:
+            # fx-filedlg: as the production service (protocol.c wr_packet)
+            # the request is dispatched into a W32R_MAX reply; a reply larger
+            # than the client's buffer is the client's ERROR_INVALID_DATA
+            # (sdk/win32/ntdll/server.c exchange). With the client's capacity
+            # here, every atom request (which needs W32R_DATA + W32R_NAME of
+            # room) failed with 87, unlike the guest: GlobalAddAtom, and with
+            # it COMCTL32's SetWindowSubclass, never worked on this host.
+            room = max(cap, W32R_MAX)
+            out, used = C.create_string_buffer(room), C.c_uint32()
+            error = self._exchange(self.ctx, pid, raw, len(raw), out, room, C.byref(used))
+            if used.value > room:
                 raise RuntimeError('registry reply exceeds copied buffer')
             if len(raw) >= 40 and struct.unpack_from('<I', raw, 4)[0] in (2, 4, 6, 7):
                 self.trace.append(bytes(raw))
+            if not error and used.value > cap:
+                return 13, b''
             return error, out.raw[:used.value]
 
     def observe(self, stage):

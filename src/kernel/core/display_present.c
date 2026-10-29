@@ -328,6 +328,72 @@ complete:
     if (page) pmm_free(page);
     return e;
 }
+struct capture_operation { struct uaddr *memory; struct ua_pin pin; uint32_t base, pages; bool pinned; };
+static void capture_cleanup(void *arg)
+{
+    struct capture_operation *op=arg;
+    if (op->pinned) ua_unpin(op->memory,&op->pin);
+    for (unsigned i=0;i<op->pages;i++) pmm_free(op->base+i*PAGE_SIZE);
+}
+static int capture_valid(struct process *p, const struct ciuki_w32_display_args *a)
+{
+    if (p->pid!=supervisor_desktop_pid() || p->pid!=desktop_pid || !grants_display_owner(p)) return -EPERM;
+    if (!active || transfer || a->pid!=holder || a->token!=token || a->generation!=fb_generation ||
+        !valid(proc_find(holder),a) || !present_client(p,holder)) return -EACCES;
+    return frame_running || awaiting_first_frame ? -EAGAIN : 0;
+}
+static unsigned capture_component(uint32_t value, unsigned bits)
+{
+    if (bits==5) return (value<<3)|(value>>2);
+    if (bits==6) return (value<<2)|(value>>4);
+    return value*255/((1u<<bits)-1);
+}
+static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
+{
+    kmutex_lock(&lease_lock);
+    int e=capture_valid(t->process,a);
+    struct fb_device f=*fbdev_get();
+    if (!e && (!f.width || !f.height || f.width>2048 || f.height>2048 ||
+        !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
+        f.red_pos+f.red_size>f.bpp || f.green_pos+f.green_size>f.bpp || f.blue_pos+f.blue_size>f.bpp)) e=-EINVAL;
+    uint32_t bytes=!e ? f.width*f.height*4 : 0;
+    if (!e) a->surface=(struct ciuki_present_surface){f.width,f.height,f.width*4,bytes,CIUKI_PRESENT_XRGB8888};
+    kmutex_unlock(&lease_lock);
+    if (e || !a->address) return e;
+    if (a->count<bytes) return -ENOSPC;
+    struct capture_operation op={.memory=t->process->memory};
+    t->cleanup=capture_cleanup; t->operation=&op;
+    e=ua_pin(op.memory,&op.pin,a->address,bytes,true); op.pinned=!e;
+    if (!e) {
+        unsigned pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE;
+        op.base=pmm_alloc_contig(pages);
+        if (!op.base) e=-ENOMEM;
+        else op.pages=pages;
+    }
+    kmutex_lock(&lease_lock);
+    if (!e) e=capture_valid(t->process,a);
+    if (!e) e=fbdev_capture(a->generation,P2V(op.base),bytes);
+    kmutex_unlock(&lease_lock);
+    /* Expand the immutable native snapshot outside both display locks.
+     * Backwards traversal lets RGB565 expand in place without a second copy. */
+    if (!e) {
+        uint8_t *raw=P2V(op.base); uint32_t *rgb=(void *)raw;
+        for (unsigned i=f.width*f.height;i--;) {
+            uint32_t v=0;
+            for (unsigned b=0;b<f.bpp/8;b++) v|=(uint32_t)raw[i*(f.bpp/8)+b]<<(b*8);
+            unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
+            unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
+            unsigned b=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
+            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);b=capture_component(b,f.blue_size);
+            rgb[i]=(r<<16)|(g<<8)|b;
+            if (!(i&4095)) kpreempt_point();
+        }
+    }
+    /* User copies may fault/yield: all display locks have been released. */
+    if (!e) e=ua_write(op.memory,a->address,P2V(op.base),bytes);
+    t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    return e;
+}
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
@@ -340,7 +406,8 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             e=a->token ? revoke(a->token,a->generation,a->pid) : -EACCES;
             if (e>0) e=0;
         }
-    } else if (a->action==W32_DISPLAY_FRAME) e=frame(t,a);
+    } else if (a->action==W32_DISPLAY_CAPTURE) e=capture(t,a);
+    else if (a->action==W32_DISPLAY_FRAME) e=frame(t,a);
     else if (a->action==W32_DISPLAY_PALETTE || a->action==W32_DISPLAY_GAMMA) {
         /* One page is larger than either LUT; copy user bytes outside the lock. */
         unsigned bytes=a->action==W32_DISPLAY_GAMMA ? sizeof(gamma) : a->count*4;

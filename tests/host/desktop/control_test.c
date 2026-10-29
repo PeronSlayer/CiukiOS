@@ -605,9 +605,14 @@ static void internet_page(void)
     attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;a.host.internet_default=internet_default_program;
     a.host.internet_programs=internet_programs_open;a.host.internet_clear_history=internet_clear;cp_open(&a,CP_INTERNET);
     assert(cp_page_index("internet")==CP_INTERNET && du_get(&u,1700) && du_get(&u,1704));
+    assert(du_get(&u,1718) && !strcmp(du_get(&u,1718)->text,INTERNET_SEARCH_DEFAULT));
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1700),"https://example.test/home");du_set_text(du_get(&u,1701),"proxy.example.test");
     du_set_text(du_get(&u,1702),"3128");du_set_text(du_get(&u,1703),"4");at_click_widget(&u,1704);
     assert(internet_saves==1 && internet_saved.port==3128 && internet_saved.cache_mb==4 && !strcmp(internet_saved.home,"https://example.test/home"));
+    assert(!strcmp(internet_saved.search,"https://example.test/search?mode=lite"));
+    du_set_text(du_get(&u,1718),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1703),"17");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1703),"2");du_set_text(du_get(&u,1700),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1700),"https://example.test/home");
@@ -753,7 +758,35 @@ int main(int argc, char **argv)
     }
     render_settled(&u); at_save(renders, "control-mouse", &u);
     cp_detach(&a);
-    attach(CP_KEYBOARD); render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
+    attach(CP_KEYBOARD);
+    {
+        struct du_widget *choice=NULL,*switches=NULL;
+        for(unsigned i=0;i<u.count;i++)if(u.widgets[i].kind==DU_COMBO) {
+            if(u.widgets[i].count==CFG_KEYS_COUNT)choice=&u.widgets[i];
+            if(u.widgets[i].count==3)switches=&u.widgets[i];
+        }
+        assert(choice && switches);
+        struct du_event e={.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_DE};
+        u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Add")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==3 && (a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e.id=find(DU_BUTTON,"Set as &Default")->id;u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_DE && a.cfg.keyboard_default==CFG_KEYS_DE);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_US_INTL};u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Properties")->id};u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_US_INTL && a.cfg.keyboard_default==CFG_KEYS_US_INTL);
+        assert(!(a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_CTRL_SHIFT};u.event(&u,&e,u.user);
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        assert(parsed.layout_switch==CFG_SWITCH_CTRL_SHIFT && parsed.keyboard_default==CFG_KEYS_US_INTL);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_NONE};u.event(&u,&e,u.user);
+        assert(!a.cfg.layout_switch && a.cfg.language_indicator);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Remove")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==2 && a.cfg.keyboard_default!=CFG_KEYS_US_INTL);
+        assert(a.cfg.keyboard_mask==3);
+        puts("PASS fx-layouts Language page: Add, Remove, Properties, Set as Default, switch and persisted preferences");
+    }
+    render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
     attach(CP_TASKBAR);
     {
         unsigned tabs = 0, visible = 0;
@@ -866,21 +899,57 @@ int main(int argc, char **argv)
     attach(CP_DISPLAY);
     struct du_widget *browse=find(DU_BUTTON,"Browse..."); assert(browse);
     struct du_event choose={.type=DU_EV_ACTIVATE,.id=browse->id}; u.event(&u,&choose,u.user);
+    assert(u.dialog.kind==DU_DLG_OPEN);
+    int filter_seen=0;
+    for(unsigned i=0;i<u.dialog.count;i++) {
+        struct du_widget *w=&u.dialog.items[i];
+        if(w->kind==DU_COMBO && w->count==5 && strstr(w->items[0].text[0],"Pictures")) {
+            assert(strstr(w->items[0].text[0],"BMP") && strstr(w->items[0].text[0],"GIF"));filter_seen=1;
+        }
+    }
+    assert(filter_seen);du_dialog_close(&u);
     struct du_event selected_wall={.type=DU_EV_DIALOG,.id=browse->id+1,.index=0,.text="/Documents/Desktop/Scene.png"};
     u.event(&u,&selected_wall,u.user);
     assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png") && a.display_dirty);
+    unsigned browsed_count=a.wall_count;
+    assert(browsed_count==4 && !strcmp(a.wall_names[3],selected_wall.text));
+    struct du_widget *pictures=find(DU_LISTVIEW,"");
+    /* The active row is the new external picture, after built-ins. */
+    assert(pictures && pictures->active==2+DESK_BUILTIN_WALLPAPERS+3);
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==browsed_count);
+    unsigned old_saves=saves,old_applies=applies;
+    u.event(&u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=CP_OK},u.user);
+    assert(saves==old_saves+1 && applies==old_applies+1);
+    cp_detach(&a);attach(CP_DISPLAY);
+    assert(!strcmp(a.cfg.wallpaper,selected_wall.text) && a.wall_count==4);
+    assert(!strcmp(a.wall_names[3],selected_wall.text));
     a.display_dirty=0;
     static const char *const invalid_wall[]={"/Documents/Desktop/not-an-image.txt","/Documents/../Scene.png",
                                            "/Documents/./Scene.png","Scene.png"};
     for (unsigned k=0;k<sizeof(invalid_wall)/sizeof(*invalid_wall);k++) {
         selected_wall.text=invalid_wall[k]; u.event(&u,&selected_wall,u.user);
         assert(!a.display_dirty && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png"));
-        assert(strstr(du_get(&u,3)->text,"Choose a PNG, JPEG or BMP"));
+        assert(strstr(du_get(&u,3)->text,"Choose a BMP, PNG, JPEG or GIF"));
     }
+    selected_wall.index=1;selected_wall.text="/Documents/Desktop/Cancelled.gif";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==4 && !a.display_dirty);
+    selected_wall.index=0;selected_wall.text="/Documents/Desktop/Scene.GIF";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==5 && a.display_dirty);
     selected_wall.text="/Documents/Desktop/Scene.JPG"; u.event(&u,&selected_wall,u.user);
     assert(a.display_dirty && !strcmp(a.cfg.wallpaper,selected_wall.text));
     assert(!cp_wallpaper_set(&a,"/Documents/Desktop/Paint.bmp") && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp"));
     assert(cp_wallpaper_set(&a,"/Documents/Desktop/not-an-image.txt")==-EINVAL);
+    old_saves=saves;old_applies=applies;save_error=1;
+    assert(cp_wallpaper_set(&a,"/Documents/Desktop/Failed.bmp")==-EIO);
+    assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp") && saves==old_saves && applies==old_applies);
+    save_error=0;
+    for(unsigned i=0;i<CP_WALLPAPERS+3;i++) {
+        char next[CFG_PATH_MAX];snprintf(next,sizeof(next),"/Pictures/Browsed-%u.png",i);
+        selected_wall.text=next;u.event(&u,&selected_wall,u.user);
+    }
+    assert(a.wall_count==CP_WALLPAPERS && !strcmp(a.wall_names[CP_WALLPAPERS-1],a.cfg.wallpaper));
+    cp_assets_ready(&a);
+    assert(a.wall_count==4 && !strcmp(a.wall_names[3],a.cfg.wallpaper));
     cp_close(&a); cp_detach(&a);
     cfg_defaults(&parsed); strcpy(parsed.wallpaper,"none"); saved_n=cfg_format(&parsed,saved,sizeof(saved));
     attach(CP_DISPLAY); assert(du_get(&u,CP_WALL_PATTERN)->count==DESK_WALL_PATTERNS);

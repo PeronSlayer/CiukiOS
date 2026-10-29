@@ -69,6 +69,7 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
     if (!e) cfg_parse(cfg,text,n); else if (e==-ENOENT) e=0;
     if (!e) {
         cfg->keyboard=!strcmp(a->keyboard,"it") ? CFG_KEYS_IT : CFG_KEYS_US;
+        cfg->keyboard_default=cfg->keyboard;cfg->keyboard_mask|=1u<<cfg->keyboard;
         size_t bytes=cfg_format(cfg,text,CFG_TEXT_MAX);
         e=bytes ? s->write(s->ctx,"system/settings/desktop.cfg",text,(unsigned)bytes) : -E2BIG;
     }

@@ -5,10 +5,13 @@
  * gives the euro sign on E, [ ] { } on the egrave/plus keys, @ and # on the
  * ograve/agrave keys. */
 #include "keymap.h"
+#include "../desktop/input_text.h"
 #include <string.h>
 #include <strings.h>
 
-const struct du_layout_info du_layouts[DU_LAYOUT_COUNT] = { {"us", "English (United States)"}, {"it", "Italian"} };
+#define DU_INFO(id, code, name, language, klid, hkl) {code,name},
+const struct du_layout_info du_layouts[DU_LAYOUT_COUNT] = {CIUKI_LAYOUTS(DU_INFO)};
+#undef DU_INFO
 #define KEYS 0x59
 struct layer { const char *k[KEYS]; };
 /* Unlisted scan codes produce no character. Space is handled in every layer. */
@@ -55,7 +58,8 @@ static uint32_t decode(const char *s)
 }
 uint32_t du_keymap(enum du_layout layout, unsigned code, unsigned state)
 {
-    if ((unsigned)layout >= DU_LAYOUT_COUNT || code >= KEYS) return 0;
+    if ((unsigned)layout>=2) return ciuki_input_char((int)layout,code,state);
+    if (code>=KEYS) return 0;
     int shift = (state & DU_KEYMAP_SHIFT) != 0, altgr = (state & DU_KEYMAP_ALTGR) != 0;
     /* Caps Lock inverts Shift for the letter keys a-z only (Windows behaviour for these layouts). */
     uint32_t base = decode(layers[layout][0]->k[code]);

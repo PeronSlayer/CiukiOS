@@ -121,7 +121,10 @@ static int object(struct ciuki_w32_object_args *a) {
   }
   return 1;
 }
+extern int k32_console_handle(HANDLE) __attribute__((weak));
+extern BOOL k32_console_close(HANDLE) __attribute__((weak));
 BOOL W32API CloseHandle(HANDLE h) {
+  if(k32_console_handle && k32_console_handle(h))return k32_console_close(h);
   struct ciuki_w32_object_args a = {.action = W32_OBJ_CLOSE,
                                     .handle = K32_PTR(h)};
   return object(&a);
@@ -527,7 +530,9 @@ BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
 }
 extern void W32API CiukiThreadDetach(void);
 extern void W32API CiukiProcessDetach(void);
+extern void k32_console_note_thread_exit(DWORD) __attribute__((weak));
 void W32API ExitThread(DWORD code) {
+  if(k32_console_note_thread_exit)k32_console_note_thread_exit(code);
   CiukiThreadDetach();
   struct ciuki_w32_system_args a = {.action = W32_S_THREAD_EXIT, .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
@@ -585,6 +590,8 @@ static void W32API thread_entry(void *argument) {
 HANDLE W32API GetModuleHandleA(const char *);
 void *W32API GetProcAddress(HANDLE, const char *);
 static void user_thread_cleanup(DWORD tid) {
+  extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
+  if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);
   HANDLE user = GetModuleHandleA("user32.dll");
   void(W32API * cleanup)(DWORD) =
       user ? GetProcAddress(user, "w32_user_thread_cleanup") : 0;

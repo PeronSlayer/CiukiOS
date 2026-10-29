@@ -62,6 +62,7 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CONTROL 3          /* /Programs/control: may send DESK_SETTINGS */
 #define DESK_APP_TERMINAL 5         /* launcher-authorized terminal requests */
 #define DESK_APP_IDE 4              /* /Programs/ciukide: project LAUNCH only */
+#define DESK_APP_QUICKVIEW 6        /* /Programs/quickview: Open File for Editing only */
 #define DESK_FILES_CHECKPOINT 0xf2310000u
 #define DESK_FILES_CHECKPOINTS 5
 #define DESK_NOTE_CHECKPOINT 0xf2320000u
@@ -99,6 +100,7 @@ struct desk_vram_entry {
     uint64_t dirty_ns, order;
 };
 #define DESK_LATENCY_BUCKETS 256
+#define DESK_DOS_HOTKEYS 32u
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
@@ -137,13 +139,23 @@ struct desk_client {
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
+    void *console_view; /* private desktop-owned Win32 console presentation */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
     int collapsed;                /* retained shade state, independent of maximize */
+    char folder_path[FM_PATH];    /* completed Files identity, never the caption */
+    char folder_pending[FM_PATH]; /* ordered identity/open request assembly */
+    unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
+    int folder_valid;
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
+    /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one
+     * arrived; flags DESK_DOS_*, the Windows shortcut keys the desktop keeps,
+     * the window's shortcut key (HOTKEYF), its program key for switching. */
+    int dos_policy;
+    uint32_t dos_flags, dos_keys, dos_hotkey, dos_run;
     int mixer;                    /* launched Volume Control or Music Player; may send MIXER_SET */
     int awaiting_frame;           /* launched graphical program that has not sent its first DAMAGE yet */
     int launch_frame_pending;    /* first DAMAGE accepted, awaiting successful desktop present */
@@ -409,9 +421,28 @@ struct desk_access {
     uint64_t mouse_stamp, focus_stamp; int focus_cx, focus_cy;
     int mag_side;
 };
+/* fx-dosmode (DOS-9, SD-1): Restart in MS-DOS mode and the per-program MS-DOS
+ * mode. Windows 98 ended every task, unloaded itself and ran real-mode MS-DOS
+ * with that program's CONFIG.SYS/AUTOEXEC.BAT, then restarted Windows. Here
+ * the VMM and this desktop stay resident: the session's programs are asked
+ * and closed as at Log Off (action DESK_ACTION_DOSMODE), one exclusive
+ * full-screen DOS Box runs with the user's own credential and the desktop
+ * starts nothing until it ends; then it returns as Windows restarted: the
+ * owner's logon (LOGON lock when the account has a password) and the
+ * Startup programs again (docs/design/dos-program-properties.md). */
+#define DESK_ACTION_DOSMODE 4
+enum { DESK_DOSMODE_IDLE, DESK_DOSMODE_CONFIRM, DESK_DOSMODE_PENDING, DESK_DOSMODE_ACTIVE, DESK_DOSMODE_RETURNING };
+struct desk_dosmode {
+    int state, client, failed;   /* client: slot + 1 of the session's DOS Box, 0 none */
+    uint32_t pid;
+    uint64_t since;
+    unsigned sessions;
+    char command[97];            /* empty: Restart in MS-DOS mode (the prompt) */
+};
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
+    int console_dirty;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
@@ -513,7 +544,7 @@ struct desktop {
     struct desk_box band_shown;  /* fx-15b: the rubber band as last composed (zero: none) */
     struct { int x, y; uint64_t until; } pointer_trail[7];
     unsigned pointer_trail_count;
-    unsigned layout_alt, layout_shift, layout_chord, text_dead;
+    unsigned layout_alt, layout_shift, layout_ctrl, layout_right_alt, layout_chord, text_dead;
     unsigned text_scan, text_caps, text_routed;
     uint32_t input_saved[DESK_INPUT_VALUES], input_volatile_mask;
     unsigned input_change_key,input_change_flags;
@@ -568,6 +599,10 @@ struct desktop {
     char build_identity[65], version[65], notice[64];
     struct desk_link_entry *v3_links;
     unsigned v3_link_count;
+    /* fx-pif: stored MS-DOS programs with a PIF "Shortcut key" (the links
+     * worker scans the DOS Box profiles); the key starts the program. */
+    struct desk_dos_hotkey { uint32_t hotkey; char command[97], name[16]; } dos_hotkeys[DESK_DOS_HOTKEYS];
+    unsigned dos_hotkey_count;
     int launch_show;              /* scoped by the shortcut launcher */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
@@ -602,6 +637,11 @@ struct desktop {
     struct desk_access acc;
     struct desk_power_sequence power;
     struct desk_session session;   /* G3: the end-of-session queries before power */
+    struct desk_dosmode dosmode;   /* fx-dosmode: the MS-DOS mode session */
+    /* fx-dosmode: Windows 98's "Disable single-mode MS-DOS applications"
+     * policy (NoRealMode), applied to Guest: no Restart in MS-DOS mode and
+     * no per-program MS-DOS mode. Set from the kernel credential. */
+    int dosmode_restricted;
     struct desk_end_task end_task;
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
@@ -803,7 +843,14 @@ int desk_power_cancelable(const struct desktop *);   /* 0 while call 73 runs: it
 void desk_close_timeouts(struct desktop *);
 void desk_child_exited(struct desktop *, uint32_t pid, int status);
 void desk_client_invalid(struct desktop *, int slot);   /* POLLNVAL on a client channel */
-void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off */
+void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off, 4 MS-DOS mode (fx-dosmode) */
+/* fx-dosmode: command empty for Restart in MS-DOS mode, else a DOS Box
+ * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,
+ * the user is told), -EBUSY, -EINVAL, -ENOENT (no /Programs/dosbox). */
+int desk_dosmode_request(struct desktop *, const char *command, int warn);
+void desk_dosmode_confirm(struct desktop *, int yes);   /* the warning's Yes/No */
+int desk_dosmode_available(const struct desktop *);     /* Shut Down lists Restart in MS-DOS mode */
+void desk_dosmode_tick(struct desktop *);
 /* G11: queue a WM_POWERBROADCAST to every Win32 window (coalesces status
  * changes); desk_power_policy_tick drives the queue, the Stand by sequence
  * and the idle standby timer (shell.c, from desk_shell_tick). */
@@ -829,6 +876,7 @@ int desk_help_argument(const char *argument);   /* G15: LAUNCH help from any cli
 /* Launch results: a PID, -errno, or 0 when d->launch_async queued the spawn
  * (fx-8); desk_launch_completed reports the late result to its origin. */
 int desk_task_launch(struct desktop *, const char *name, const char *argument);
+void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);
 void desk_recovery_start(struct desktop *);
@@ -859,6 +907,8 @@ void desk_access_tick(struct desktop *);                   /* every service turn
 uint64_t desk_access_wake(const struct desktop *, uint64_t now_ns);   /* next deadline, 0 none */
 void desk_access_settings_changed(struct desktop *);       /* desktop.cfg was reloaded or edited */
 void desk_access_sound_cue(struct desktop *, unsigned event) __attribute__((weak));
+void desk_access_program_sound(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
+int desk_sound_report(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
 static inline void desk_sound(struct desktop *d, unsigned e)
 { if (d->sound_event) d->sound_event(d,e); if (desk_access_sound_cue) desk_access_sound_cue(d,e); }
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
@@ -878,6 +928,7 @@ struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
 void desk_links_refresh(struct desktop *);
 int desk_link_launch(struct desktop *, unsigned);
+void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive mouse */
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);

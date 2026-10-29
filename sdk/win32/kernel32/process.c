@@ -13,6 +13,9 @@ struct process_info {
   HANDLE process, thread;
   DWORD pid, tid;
 };
+extern BOOL k32_console_child(DWORD) __attribute__((weak));
+extern BOOL k32_console_active(void) __attribute__((weak));
+extern HANDLE W32API GetStdHandle(DWORD) __attribute__((weak));
 extern char *W32API GetCommandLineA(void);
 extern char *W32API GetEnvironmentStringsA(void);
 extern BOOL W32API FreeEnvironmentStringsA(char *);
@@ -113,6 +116,13 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                                    .output = K32_PTR(startup->output),
                                    .error = K32_PTR(startup->error),
                                    .title = K32_PTR(startup->title)};
+  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x10u);
+  if(console_inherit && inherit && !(wire.flags&0x100u) && GetStdHandle){
+    wire.flags|=0x100u;
+    wire.input=K32_PTR(GetStdHandle(STD_INPUT_HANDLE));
+    wire.output=K32_PTR(GetStdHandle(STD_OUTPUT_HANDLE));
+    wire.error=K32_PTR(GetStdHandle(STD_ERROR_HANDLE));
+  }
   struct ciuki_w32_spawn_args a = {
       .image = K32_PTR(path),
       .startup = K32_PTR(&wire),
@@ -122,11 +132,12 @@ BOOL W32API CreateProcessA(const char *application, char *command,
       .environment = K32_PTR(env),
       .environment_bytes = bytes,
       .inherit = !!inherit,
-      .flags = flags};
+      .flags = flags | (console_inherit ? 4u : 0u)};
   a.header = K32_HEADER(W32_PROCESS, a);
   int32_t status;
   for (;;) {
     status = w32_ciuki_call(&a, sizeof(a));
+    if(!status && a.error==120 && console_inherit && !(flags&4u)){console_inherit=0;a.flags=flags;a.error=0;continue;}
     if (status || (a.error != 2 && a.error != 3) || !module_start)
       break;
     const char *q = module_end;
@@ -156,6 +167,19 @@ BOOL W32API CreateProcessA(const char *application, char *command,
   if (a.error) {
     SetLastError(a.error);
     return 0;
+  }
+  if(console_inherit){
+    BOOL attached=k32_console_child(a.pid);
+    if(attached && !(flags&4u)){
+      struct ciuki_w32_context_args resume={.header={1,sizeof(resume),W32_CONTEXT,0},.action=W32_CTX_RESUME,.thread=a.thread_handle};
+      attached=k32_status(w32_ciuki_call(&resume,sizeof(resume)));
+      if(attached&&resume.error){SetLastError(resume.error);attached=0;}
+    }
+    if(!attached){
+      DWORD error=GetLastError();
+      struct ciuki_w32_system_args stop={.header={1,sizeof(stop),W32_SYSTEM,0},.action=W32_S_TERMINATE_PROCESS,.handle=a.process_handle,.value=0xc0000142u};
+      w32_ciuki_call(&stop,sizeof(stop));CloseHandle((HANDLE)(uintptr_t)a.process_handle);CloseHandle((HANDLE)(uintptr_t)a.thread_handle);SetLastError(error);return 0;
+    }
   }
   *out =
       (struct process_info){(HANDLE)(uintptr_t)a.process_handle,

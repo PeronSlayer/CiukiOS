@@ -476,7 +476,94 @@ static void type(HWND e, const char *s) {
   for (; *s; s++)
     SendMessageA(e, WM_CHAR, (uint8_t)*s, 1);
 }
+static unsigned context_count, context_idle, context_command, context_disabled;
+static LPARAM context_position;
+static WPARAM context_target;
+static WNDPROC context_edit_previous;
+static HMENU context_active_menu;
+static LRESULT W32API context_probe(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_CONTEXTMENU) { context_count++; context_position=lp; context_target=wp; return 0; }
+  return DefWindowProcA(h,m,wp,lp);
+}
+static LRESULT W32API context_edit_probe(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_CONTEXTMENU) { context_count++; context_position=lp; context_target=wp; }
+  if (m==WM_INITMENU) context_active_menu=(HMENU)wp;
+  if (m==WM_ENTERIDLE) {
+    CHECK(context_idle++==0);
+    HMENU menu=context_active_menu;
+    CHECK(menu && GetMenuItemCount(menu)==6);
+    for (unsigned i=1;i<=6;i++) if(context_disabled&(1u<<i))
+      CHECK(GetMenuState(menu,i,MF_BYCOMMAND)&MF_GRAYED);
+    if (context_command) {
+      MENUITEMINFOA item={.cbSize=sizeof(item),.fMask=MIIM_STATE};
+      CHECK(GetMenuItemInfoA(menu,context_command,0,&item));
+      if (item.fState&MF_GRAYED) fprintf(stderr,"context command disabled: %u state=%u\n",context_command,item.fState);
+      CHECK(!(item.fState&MF_GRAYED));
+      /* Mnemonics select the command through the real modal menu loop. */
+      static const char mnemonic[]={'u','t','c','p','d','a'};
+      PostMessageA(h,WM_CHAR,mnemonic[context_command-1],1);
+    } else PostMessageA(h,WM_KEYDOWN,VK_ESCAPE,1);
+    return 0;
+  }
+  return CallWindowProcA(context_edit_previous,h,m,wp,lp);
+}
+static void context_key(HWND h,unsigned scan,int down,UINT message,UINT vk) {
+  struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)scan,.value=down,.monotonic_ns=9000000000ull};
+  u32_input(u32_window(h),&e);
+  MSG msg; CHECK(PeekMessageA(&msg,h,WM_KEYDOWN,WM_SYSKEYUP,PM_REMOVE));
+  CHECK(msg.message==message && msg.wParam==vk);
+  CHECK(((msg.lParam>>16)&255)==(scan&255));
+  CHECK(!!(msg.lParam&(1u<<24))==!!(scan&0x100));
+  DispatchMessageA(&msg);
+}
+static void test_context_keys(void) {
+  WNDCLASSA wc={.lpfnWndProc=context_probe,.lpszClassName="Context probe"};
+  CHECK(RegisterClassA(&wc));
+  HWND h=CreateWindowExA(0,wc.lpszClassName,"Context",WS_VISIBLE|WS_CAPTION,0,0,300,200,0,0,FIXTURE,0);
+  CHECK(h);SetFocus(h);discard();u32_clear_input();context_count=0;
+  /* Reused Wine comctl32 EDIT loads USER's EDITMENU with these positions
+   * and dispatches these six message IDs from TrackPopupMenu's return. */
+  HMENU edit_resource=LoadMenuA(FIXTURE,"EDITMENU");
+  HMENU edit_popup=GetSubMenu(edit_resource,0);CHECK(edit_popup && GetMenuItemCount(edit_popup)==8);
+  static const UINT positions[]={0,2,3,4,5,7},ids[]={EM_UNDO,0x300,0x301,0x302,0x303,EM_SETSEL};
+  for(unsigned i=0;i<6;i++) CHECK(GetMenuItemID(edit_popup,positions[i])==ids[i]);
+  CHECK(DestroyMenu(edit_resource));
+  context_key(h,0x15d,1,WM_KEYDOWN,VK_APPS);CHECK(!context_count);
+  context_key(h,0x15d,0,WM_KEYUP,VK_APPS);
+  CHECK(context_count==1 && context_position==(LPARAM)-1 && context_target==(WPARAM)h);
+  context_key(h,0x2a,1,WM_KEYDOWN,VK_SHIFT);
+  context_key(h,0x44,1,WM_SYSKEYDOWN,VK_F10);
+  CHECK(context_count==2 && context_position==(LPARAM)-1);
+  context_key(h,0x44,0,WM_SYSKEYUP,VK_F10);context_key(h,0x2a,0,WM_KEYUP,VK_SHIFT);
+  HWND e=make_edit(h,ES_AUTOHSCROLL,1,200,24);
+  context_edit_previous=(WNDPROC)(uintptr_t)(DWORD)SetWindowLongA(e,GWL_WNDPROC,(LONG)(uintptr_t)context_edit_probe);
+  CHECK(context_edit_previous);SetFocus(e);discard();
+  const unsigned commands[]={6,3,2,1,5,1,4};
+  SetWindowTextA(e,"alpha");
+  for (unsigned k=0;k<sizeof(commands)/sizeof(commands[0]);k++) {
+    context_command=commands[k];context_idle=0;
+    if (context_command==4 || context_command==5) SendMessageA(e,EM_SETSEL,0,-1);
+    context_key(e,0x15d,1,WM_KEYDOWN,VK_APPS);
+    context_key(e,0x15d,0,WM_KEYUP,VK_APPS);
+    CHECK(context_position==(LPARAM)-1 && context_target==(WPARAM)e && context_idle==1);
+    char text[32];GetWindowTextA(e,text,sizeof(text));
+    CHECK(!strcmp(text,context_command==2 || context_command==5 ? "" : "alpha"));
+  }
+  context_command=0;context_idle=0;
+  SendMessageA(e,WM_RBUTTONUP,0,5|(7<<16));CHECK(context_idle==1 && context_position!=(LPARAM)-1);
+  SendMessageA(e,EM_SETREADONLY,1,0);SendMessageA(e,EM_SETSEL,0,-1);
+  context_disabled=(1u<<1)|(1u<<2)|(1u<<4)|(1u<<5);context_idle=0;
+  SendMessageA(e,WM_CONTEXTMENU,(WPARAM)e,-1);CHECK(context_idle==1);
+  SendMessageA(e,EM_SETREADONLY,0,0);SendMessageA(e,EM_SETPASSWORDCHAR,'*',0);
+  context_disabled=(1u<<2)|(1u<<3);context_idle=0;
+  SendMessageA(e,WM_CONTEXTMENU,(WPARAM)e,-1);CHECK(context_idle==1);
+  context_disabled=0;EnableWindow(e,0);context_idle=0;
+  SendMessageA(e,WM_CONTEXTMENU,(WPARAM)e,-1);CHECK(!context_idle);
+  DestroyWindow(h);u32_clear_input();discard();
+  puts("PASS fx-keys2 VK_APPS scan/down/up, Shift+F10 context sequence, EDIT six commands and right-click menu");
+}
 static void test_edit(void) {
+  test_context_keys();
   WNDCLASSA c = {.lpfnWndProc = edit_parent,
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
                  .lpszClassName = "Edit Parent"};

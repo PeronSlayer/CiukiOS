@@ -18,8 +18,8 @@
  *  - BMP: BITMAPFILEHEADER + DIB, only as an explicit icon location;
  *  - images: BITMAPINFOHEADER/BITMAPCOREHEADER DIBs with 1/4/8/16/24/32 bpp,
  *    XOR image then AND mask; 32 bpp alpha when any alpha byte is set (the
- *    Windows XP rule), the AND mask otherwise. PNG images (Windows Vista)
- *    are skipped, as Windows 98 cannot show them.
+ *    Windows XP rule), the AND mask otherwise. Native callers may install
+ *    the bounded PNG callback for the Vista format extension.
  *
  * Group choice (ExtractIcon/ExtractIconEx semantics): index >= 0 counts
  * RT_GROUP_ICON resources in resource order (PE: named entries first, then
@@ -64,6 +64,7 @@ struct iconx_image { unsigned width, height, depth, index; uint32_t id; };
 
 struct iconx {
     iconx_read_fn read; void *ctx;
+    int (*png)(struct iconx *, uint32_t, uint32_t, unsigned, uint32_t *);
     uint32_t size;                  /* bytes of the whole source */
     uint32_t base, limit;           /* the window [base, base+limit) being parsed */
     uint32_t budget, loaded, calls; /* read accounting */
@@ -80,6 +81,8 @@ struct iconx {
 };
 
 void iconx_init(struct iconx *, iconx_read_fn, void *ctx, uint32_t size);
+/* Decoder callbacks must use this budgeted, window-relative reader. */
+int iconx_read(struct iconx *, uint32_t offset, void *, uint32_t bytes);
 /* Memory source helper: ctx is a struct iconx_memory. */
 struct iconx_memory { const uint8_t *bytes; uint32_t size; };
 int iconx_memory_read(void *ctx, uint32_t offset, void *buffer, uint32_t bytes);
@@ -90,7 +93,7 @@ int iconx_kind(struct iconx *);
 int iconx_count(struct iconx *);
 /* One icon at size x size (1..ICONX_SIZE_MAX) into argb. */
 int iconx_extract(struct iconx *, int index, unsigned size, uint32_t *argb);
-/* One RT_ICON/ICO image (a DIB at [offset, offset+bytes) of the source). */
+/* One RT_ICON/ICO image at [offset, offset+bytes): DIB or installed PNG. */
 int iconx_decode(struct iconx *, uint32_t offset, uint32_t bytes, unsigned size, uint32_t *argb);
 /* Rank the images of an in-memory icon directory (GRPICONDIR when entry ==
  * 14, ICONDIR when entry == 16) for a size: order[] receives up to max

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
+#include "../../../apps/files/folder_window.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -988,8 +989,14 @@ static void test_note_wordpad(void)
     WP_LAUNCH("wordpad","big.txt"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==1);   /* absolute paths only */
     WP_LAUNCH("paint",path); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==1);          /* nothing else */
     d.clients[i].program=DESK_APP_FILES; WP_LAUNCH("wordpad",path); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==2);
+    /* FM-32: Quick View's Open File for Editing may start a file-taking program with an absolute path, nothing else. */
+    assert(desk_program_kind("quickview")==DESK_APP_QUICKVIEW && desk_catalog_takes_file("quickview"));
+    d.clients[i].program=DESK_APP_QUICKVIEW; WP_LAUNCH("wordpad",path); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==3);
+    WP_LAUNCH("paint","/Documents/Scene.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==3);
+    WP_LAUNCH("wordpad","big.txt"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==3);
+    WP_LAUNCH("files",path); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==3);
     #undef WP_LAUNCH
-    cleanup(); puts("PASS WordPad launch: CiukNote and Files hand over a document, nothing else");
+    cleanup(); puts("PASS WordPad launch: CiukNote, Files and Quick View hand over a document, nothing else");
 }
 static void test_terminal(void)
 {
@@ -1429,10 +1436,116 @@ static void test_native_power(void)
     msg.fd_count=1;msg.fds[0]=1;assert(!desk_parse(&msg,0,NULL,&packet));
     cleanup(); puts("PASS G11B native power: opt-in, query/veto, handler delivery, late reply isolation, agreement-only failure, status notices, strict wire validation");
 }
+struct folder_publish_test { int client, stop, chunks; };
+static int folder_publish_queue(void *ctx,const struct ciuki_message *msg)
+{
+    struct folder_publish_test *t=ctx;
+    struct ciuki_message m=*msg; struct desk_packet p;
+    assert(desk_parse(&m,1,NULL,&p) && (p.opcode==DESK_FOLDER_PATH || p.opcode==DESK_FOLDER_OPEN));
+    assert(!desk_parse(&m,0,NULL,&p));
+    m.sender_pid=42; desk_receive(&d,t->client,&m); t->chunks++;
+    return t->stop && t->chunks==t->stop ? -EAGAIN : 0;
+}
+static char folder_launched[FM_PATH];
+static int folder_launches, folder_launch_mode;
+static struct desk_launch_request folder_launch_request;
+static int folder_launch(struct desktop *desktop,const struct desk_program *program)
+{
+    assert(!strcmp(program->name,"files") && desktop->launch_arg);
+    strcpy(folder_launched,desktop->launch_arg); folder_launches++; folder_launch_request=desktop->launch_request;
+    if (folder_launch_mode==1) { errno=EACCES; return -1; }
+    if (folder_launch_mode==2) { desktop->launch_deferred=1; return 0; }
+    return 701;
+}
+static void test_folder_windows(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    const char *paths[]={"", "/", "/Documents", "/Documents/Child", "/Documents/Child/Grandchild",
+                         "/Documents2", "/Documents/Child", "/Other"};
+    int indices[8]; struct ciuki_message m,bad; struct desk_packet packet;
+    for (int k=0;k<8;k++) {
+        fake_channel(10+k); int i=indices[k]=desk_add_client(&d,10+k); assert(i>=0);
+        request(&m,DESK_HELLO,4); m.data[0]=DESK_SHELL_VERSION; desk_receive(&d,i,&m);
+        fake_surface(30+k,120,80,0x123456); create_message(&m,30+k,120,80); m.data[0]=DESK_SHELL_VERSION; desk_receive(&d,i,&m);
+        d.clients[i].program=DESK_APP_FILES;
+        struct folder_publish_test t={.client=i};
+        assert(!files_folder_publish(paths[k],1,folder_publish_queue,&t));
+        assert(d.clients[i].folder_valid && !strcmp(d.clients[i].folder_path,paths[k]));
+    }
+    int i=indices[7]; struct folder_publish_test t={.client=i,.stop=1};
+    char longpath[FM_PATH]; memset(longpath,'a',sizeof(longpath)-1); longpath[0]='/'; longpath[sizeof(longpath)-1]=0;
+    for (unsigned k=15;k<sizeof(longpath)-1;k+=16) longpath[k]='/';
+    /* Split one UTF-8 sequence across the wire chunk boundary. */
+    longpath[159]=(char)0xc3; longpath[160]=(char)0xa9;
+    assert(files_folder_publish(longpath,1,folder_publish_queue,&t)==-EAGAIN && !d.clients[i].folder_valid);
+    t.stop=0; t.chunks=0;
+    assert(!files_folder_publish(longpath,1,folder_publish_queue,&t) && t.chunks==7);
+    assert(d.clients[i].folder_valid && !strcmp(d.clients[i].folder_path,longpath));
+    /* Incomplete, out-of-order, noncanonical and non-Files publication. */
+    request(&m,DESK_FOLDER_PATH,17); m.data[0]=DESK_SHELL_VERSION;
+    desk_put32(m.data+4,1); desk_put32(m.data+8,2); desk_put32(m.data+12,1); m.data[16]='x';
+    desk_receive(&d,i,&m); assert(!d.clients[i].folder_valid);
+    bad=m; desk_put32(bad.data+4,3); assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; bad.fd_count=1; bad.fds[0]=99; assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; bad.data[0]=DESK_VERSION; assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; bad.data[16]=0; assert(!desk_parse(&bad,1,NULL,&packet));
+    assert(!files_folder_publish("/Documents//Child",1,folder_publish_queue,&t) && !d.clients[i].folder_valid);
+    assert(!files_folder_publish(FM_RECYCLE,1,folder_publish_queue,&t) && !d.clients[i].folder_valid);
+    d.clients[i].program=DESK_APP_NOTE;
+    assert(!files_folder_publish("/Documents",1,folder_publish_queue,&t) && !d.clients[i].folder_valid);
+    d.clients[i].program=DESK_APP_FILES;
+    assert(!files_folder_publish("/Other",1,folder_publish_queue,&t));
+    assert(!files_folder_publish("/Other/\n",1,folder_publish_queue,&t) && !d.clients[i].folder_valid);
+    assert(files_folder_send("/Other/\n",DESK_FOLDER_OPEN,122,folder_publish_queue,&t)==-EINVAL);
+    assert(!files_folder_publish("/Other",1,folder_publish_queue,&t));
+    assert(!files_folder_publish("",0,folder_publish_queue,&t) && !d.clients[i].folder_valid);
+    /* New-window opening bypasses the old LAUNCH's 160-byte argument limit,
+     * retaining the source identity and the normal immediate/deferred reply. */
+    assert(!files_folder_publish("/Other",1,folder_publish_queue,&t));
+    strcpy(d.programs[0].name,"files"); strcpy(d.programs[0].path,"/Programs/files"); d.program_count=1; d.launch=folder_launch;
+    for (int mode=0;mode<3;mode++) {
+        folder_launch_mode=mode;
+        assert(!files_folder_send(longpath,DESK_FOLDER_OPEN,123u+(unsigned)mode,folder_publish_queue,&t));
+        assert(folder_launches==mode+1 && !strcmp(folder_launched,longpath));
+        assert(d.clients[i].folder_valid && !strcmp(d.clients[i].folder_path,"/Other"));
+        if (mode==2) desk_launch_completed(&d,&folder_launch_request,"files",-ENOENT);
+        assert(terminal_result(i)==(mode==0 ? 701 : mode==1 ? -EACCES : -ENOENT));
+    }
+    assert(!files_folder_send("/Documents//Child",DESK_FOLDER_OPEN,126,folder_publish_queue,&t));
+    assert(terminal_result(i)==-EINVAL && folder_launches==3 && d.clients[i].folder_valid);
+    d.power.state=1;
+    assert(!files_folder_send("/Documents",DESK_FOLDER_OPEN,127,folder_publish_queue,&t));
+    assert(terminal_result(i)==-EBUSY && folder_launches==3); d.power.state=0;
+    bad=m; bad.data[1]=DESK_FOLDER_OPEN; desk_put32(bad.data+12,0); assert(!desk_parse(&bad,1,NULL,&packet));
+    /* Search and Bin views clear identity rather than joining the ancestors. */
+    assert(!files_folder_publish("",0,folder_publish_queue,&t));
+    /* A plain caption close affects only its window. */
+    i=indices[6]; desk_focus(&d,i); struct desk_box box=desk_close_box(&d.clients[i]);
+    pointer(box.x+box.w/2,box.y+box.h/2); event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0);
+    assert(d.clients[i].closing && !d.clients[indices[2]].closing);
+    d.clients[i].closing=0;
+    /* Shift+caption-close crosses only actual path boundaries. */
+    i=indices[3]; desk_focus(&d,i); box=desk_close_box(&d.clients[i]);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0); pointer(box.x+box.w/2,box.y+box.h/2);
+    event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0); event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0);
+    for (int k=0;k<8;k++) assert(d.clients[indices[k]].closing==(k<4));
+    /* Normal deferred/declined acknowledgements remain authoritative. */
+    request(&m,DESK_CLOSE_ACK,8); m.data[0]=DESK_SHELL_VERSION; desk_put32(m.data+4,DESK_CLOSE_LATER);
+    desk_receive(&d,indices[2],&m); assert(d.clients[indices[2]].close_later);
+    desk_put32(m.data+4,DESK_CLOSE_DECLINED); desk_receive(&d,indices[2],&m); assert(!d.clients[indices[2]].closing);
+    for (int k=0;k<8;k++) d.clients[indices[k]].closing=0;
+    t.client=indices[3]; assert(!files_folder_publish("/mnt/e/Folder",1,folder_publish_queue,&t));
+    t.client=indices[2]; assert(!files_folder_publish("/mnt/e",1,folder_publish_queue,&t));
+    desk_close_folder_parents(&d,indices[3]);
+    assert(d.clients[indices[0]].closing && d.clients[indices[2]].closing && d.clients[indices[3]].closing);
+    assert(!d.clients[indices[1]].closing); /* C:\ is not a parent of E:\Folder. */
+    cleanup(); puts("PASS fx-select folder windows: bounded full-length UTF-8 publication/retry/authorization, plain and Shift caption closes, strict ancestors, close deferral/cancellation");
+}
+
 int main(void)
 {
     test_joystick_broker();
-    test_protocol(); test_titles(); test_cursor_requests(); test_resize_protocol(); test_damage();
+    test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle();
     test_compositor(); test_shell(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_terminal();
