@@ -41,3 +41,37 @@ Round 3 fixed several things that change what this round sees:
   - the desktop and Win32 user32 modules;
   - `scripts/test/host_kernel_tests.sh` sections for dosvm, if you touch the kernel.
 - Write the report to `build/codex/fx-acc4-report.md`. State, for each item, what the lead must verify on QEMU.
+
+## Amendment 1 (2026-10-29 23:13, lead): from the Codex review of `5ec00bf56`
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`, in the same worktree. The full review is `build/lead-scratch/fx-acc4-review-2305.md` on the lead's tree. It is quoted here.
+
+1. **P1: a failed lifecycle flush does not block teardown.**
+   - **Where:** `apps/desktop/desktop.c:2243` logs a failed `desk_w32_flush()` and ends the session anyway. `apps/registry/main.c:73` destroys the dirty registry and returns success after a failed stop flush.
+   - **Required:** keep the dirty state and keep an orderly teardown pending until a flush succeeds, with a bounded retry. Report a persistent failure through the shutdown state machine, as the logon coordinator already does with power-request progress. Data loss happens only on an explicit forced transition.
+   - **Tests:** flush failure, then recovery, at Log Off, Restart, Shut Down and on broker SIGTERM.
+2. **P2: lazy window changes can exceed the checkpoint size.**
+   - **Where:** `apps/w32srv/directory.c:196` and `:216` publish ALLOC and SET without the size check that `save()` used to make.
+   - **Required:** keep a running count of the serialized size and refuse an oversized change before it is published.
+   - **Tests:** boundary tests for both operations; after a refused change, the directory can still be flushed.
+3. **P2: the production `RegFlushKey` routing.**
+   - **Where:** `sdk/win32/ntdll/server.c:64` sends `W32R_FLUSH` only to REGISTRY, and the session server rejects it (`apps/w32srv/registry.c:402`). The amended guarantee (RegFlushKey also checkpoints the window directory) does not hold in production.
+   - **Required:** limit the documented `RegFlushKey` guarantee to registry hives, as Microsoft documents it. The window directory keeps its 2 s policy and its exit, switch and stop flushes.
+   - **Documents:** update `execution-abi.md`. Fix the test that bypasses routing.
+4. **P2: the present wait counts sleeps, not elapsed time.**
+   - **Where:** `src/kernel/core/display.c:818` counts 250 `task_sleep_ms(1)` calls.
+   - **Required:** use `deadline_after_ms(250)` and `deadline_passed()`, keeping the refusal conditions.
+   - **Tests:** an oversleeping clock and irregular wake-ups.
+5. **P2: matching Programs groups are not merged.**
+   - **Where:** `apps/desktop/shell.c:543`.
+   - **Required:** merge groups recursively by case-insensitive relative name, as Windows 98 shows All Users and personal entries in one tree. The personal shortcut wins on a duplicate name.
+   - **Tests:** matching groups, nested groups and shortcut collisions.
+6. **P2: overflow hides personal entries.**
+   - **Where:** `apps/desktop/shell.c:551` and `:560`. "More…" opens only the common folder.
+   - **Required:** the fallback shows the merged contents. Use the existing menu paging if there is one; otherwise open both physical folders.
+   - **Tests:** a mixed-root overflow.
+
+**Rules:**
+- Do not commit or stage.
+- Run the w32srv lazy-directory, lifecycle, users and faults tests, the desktop shell and Programs tests, the display kernel test and the registry broker tests, sequentially with `nice -n 19`.
+- Append to `build/codex/fx-acc4-report.md`.
