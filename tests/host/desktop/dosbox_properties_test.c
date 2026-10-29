@@ -234,6 +234,24 @@ static int event(unsigned type,int code,int value,int value2)
     struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2};
     int action=-1; assert(db_input(&window,&e,&action)); return action;
 }
+/* Independent reference in unreduced 452/480 coverage units. */
+static uint32_t fit_reference(const uint32_t *guest, unsigned x, unsigned y)
+{
+    unsigned begin=y*480, end=(y+1)*480, sums[3]={0};
+    for (unsigned sy=begin/452;sy*452<end;sy++) {
+        unsigned lo=sy*452>begin ? sy*452 : begin;
+        unsigned hi=(sy+1)*452<end ? (sy+1)*452 : end;
+        uint32_t p=guest[sy*640+x];
+        for (unsigned c=0;c<3;c++) sums[c]+=((p>>(c*8))&255u)*(hi-lo);
+    }
+    return ((sums[0]+240)/480)|(((sums[1]+240)/480)<<8)|(((sums[2]+240)/480)<<16);
+}
+static int fit_dirty(const uint32_t *source, unsigned y)
+{
+    for (unsigned sy=y*480/452;sy*452<(y+1)*480;sy++)
+        if (source[sy/32]&(1u<<(sy%32))) return 1;
+    return 0;
+}
 static void ui_tests(void)
 {
     dosbox_profile_default(&window.profile,"CUSTOM.EXE"); db_properties(&window);
@@ -268,10 +286,10 @@ static void ui_tests(void)
     struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
     for (unsigned page=0;page<5;page++) { db_properties(&window); db_page(&window,(int)page); db_paint(&window,&canvas,guest); assert(!window.dirty); }
     assert(labels>100); window.properties=0; window.notice[0]=0; window.profile.zoom=0;
-    db_paint(&window,&canvas,guest); assert(pixels[28*640]==guest[0] && pixels[479*640+639]==guest[(451*480/452)*640+639]);
+    db_paint(&window,&canvas,guest); assert(pixels[28*640]==fit_reference(guest,0,0) && pixels[479*640+639]==fit_reference(guest,639,451));
     uint32_t src[15]={0},damage[15]={0}; src[17/32]|=1u<<(17%32);
     guest[17*640]=0xabcdef; db_paint_rows(&window,&canvas,guest,src,damage);
-    for (unsigned y=28;y<480;y++) assert(!!(damage[y/32]&(1u<<(y%32)))==((y-28)*480/452==17));
+    for (unsigned y=28;y<480;y++) assert(!!(damage[y/32]&(1u<<(y%32)))==fit_dirty(src,y-28));
     window.properties=1; memset(damage,0,sizeof(damage)); db_paint_rows(&window,&canvas,guest,src,damage);
     for (unsigned i=0;i<15;i++) assert(!damage[i]);
     /* 101-b: compare every viewport pixel with the scalar coordinate rule,
@@ -285,12 +303,12 @@ static void ui_tests(void)
         for (unsigned y=0;y<480;y+=3) src[y/32]|=1u<<(y%32);
         db_paint_rows(&window,&canvas,guest,src,damage);
         for (int y=28;y<480;y++) {
-            int sy=db_source_y(&window,y), changed=!!(src[sy/32]&(1u<<(sy%32)));
+            int sy=db_source_y(&window,y), changed=zoom ? !!(src[sy/32]&(1u<<(sy%32))) : fit_dirty(src,(unsigned)y-28);
             assert(!!(damage[y/32]&(1u<<(y%32)))==changed);
             for (int x=0;x<640;x++) {
                 int sx=db_source_x(&window,x); uint32_t expected=0xa5a5a5a5;
                 if (changed) {
-                    expected=guest[sy*640+sx];
+                    expected=zoom ? guest[sy*640+sx] : fit_reference(guest,(unsigned)sx,(unsigned)y-28);
                     if (selected && sx*80/640>=12 && sx*80/640<=43 && sy*25/480>=4 && sy*25/480<=21)
                         expected^=0xffffff;
                 }
@@ -1000,13 +1018,15 @@ static void textfont_tests(void)
     free(g);
     puts("PASS fx-pif TrueType text: VM cells redrawn with the face, cell colours and cursor from the raster, glyph cache per cell size, raster for graphics/marking/no face");
 }
-int main(void)
+#include "dosbox_fit_tests.h"
+int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
     merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests();
+    fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));
     puts("PASS G17 DOS program properties and window controls"); return 0;

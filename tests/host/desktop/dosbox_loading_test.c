@@ -162,13 +162,17 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
             assert(x==80 && y==120); settings_damage++;
         } else if (fs_panel_seen && h==480) { assert(!y); full_damage++; }
         else if (presents && h!=480) {
-            /* G17 scales the intact guest into the area below the toolbar.
-             * Every incremental row must sample a changed guest row. */
+            /* Every incremental Fit row must cover a changed guest row,
+             * including a changed second/third contributor (fx-dosfit). */
             assert(y>=DOSBOX_TOOLBAR && y+h<=480);
             for (unsigned row=y;row<y+h;row++) {
-                unsigned source=row==480 ? 479u : (row-DOSBOX_TOOLBAR)*480u/DOSBOX_VIEW_HEIGHT;
-                if (scenario==0) assert(source<8 || (source>=16 && source<24) || (source>=264 && source<272));
-                else assert(source==1 || source==17 || source==265);
+                unsigned begin=(row-DOSBOX_TOOLBAR)*480u, end=begin+480u;
+                int changed=0;
+                for (unsigned source=begin/DOSBOX_VIEW_HEIGHT;source*DOSBOX_VIEW_HEIGHT<end;source++) {
+                    if (scenario==0) changed|=source<8 || (source>=16 && source<24) || (source>=264 && source<272);
+                    else changed|=source==1 || source==17 || source==265;
+                }
+                assert(changed);
             }
         } else { assert(screen[0] == replay_theme.face); full_damage++; }
     }
