@@ -50,6 +50,7 @@ struct rb_broker {
     struct rb_link links[RB_LINK_MAX];
     uint32_t high_id;
     int busy, faulted;
+    int maintenance; /* fx-acc4: rb_tick/rb_flush/rb_disconnect commit scope */
     /* sec-sysvc2: Registry Checker (checker.h); NULL refuses RB_CHECKER_*. */
     struct rb_checker *checker;
 };
@@ -59,6 +60,11 @@ void rb_destroy(struct rb_broker *);
 int rb_connect(struct rb_broker *,uintptr_t retained,unsigned *slot);
 void rb_disconnect(struct rb_broker *,unsigned slot);
 int rb_exchange(struct rb_broker *,unsigned slot,unsigned op,const void *,size_t,void *,size_t,size_t *);
+/* fx-acc4: Win32 requests leave the hives dirty; rb_tick commits a hive
+ * dirty for 2000 ms (the service loop calls it every pass), rb_flush commits
+ * now (orderly stop). 0 or the wr_commit error; both no-ops when faulted. */
+uint32_t rb_tick(struct rb_broker *,uint64_t now);
+uint32_t rb_flush(struct rb_broker *);
 /* Single active interactive session, as frozen by the security contract.
  * The caller provides an already broker-loaded private hive. No path or uid
  * can be chosen by request bytes. Bind only while no client links exist. */

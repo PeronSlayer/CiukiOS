@@ -2291,9 +2291,33 @@ server serializes operations from all accepted channels. Disconnect flushes dirt
 hives and closes the PID's registry handles/local atoms/windows. A reconnect
 does not replay mutations with ambiguous completion. Deleted key handles return
 1018 until close; registry handles belong to one PID and never alias a stale
-handle after restart. The directory checkpoints atoms and HWND metadata before
-publication; a persisted high-water reservation prevents handle reuse across
-server lifetimes. Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
+handle after restart. The directory checkpoints atoms and the HWND high-water
+reservation before publication; the persisted reservation prevents handle reuse
+across server lifetimes. Window records (HWND metadata: alloc, set, free and the
+removals at a client's exit) are checkpointed lazily since fx-acc4: a change
+marks the directory dirty, and it commits once dirty for 2000 ms (`wr_tick`,
+the hive interval, in session-only servers too), at `wr_flush` (disconnect,
+orderly exit, profile switch, RegFlushKey) or with any atom or reservation
+save, which writes the whole directory. A failed lazy commit is logged and
+retried 2000 ms later. Windows 98 keeps window state in memory only; in
+acc-quake3 the per-window commits (a write and two whole-drive fsyncs for
+every dialog control) left the VISE installer waiting long enough to be
+reported not responding. A w32srv crash may therefore lose the window records
+changed in its last 2 s (reconciliation drops records of dead processes
+anyway); it never loses an atom, and an issued HWND or atom id is never
+reused. The SYSTEM registry broker (sec-k06) applies the same lazy hive rule
+since fx-acc4: requests leave hives dirty, and they commit after 2000 ms, on
+RegFlushKey, when a client link closes, on a profile switch, before a Registry
+Checker backup, on an orderly stop and when the desktop ends the session (Log
+Off, Restart, Shut Down: `desk_w32_flush` in `apps/desktop/desktop.c`
+`logon_end`, before LOGON's power call), never after every request. Windows 98
+does the same: "data is written to the registry when a flush occurs, that is,
+after changed data has aged more than a few seconds, or when an application
+intentionally flushes the data" (Windows 98 Resource Kit, chapter 31,
+local extraction `build/rskt/wrkc31_4.htm`); Microsoft's
+[RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+notes that the registry is flushed lazily and that a flush is expensive.
+Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
 exhaustion fails rather than wrapping. Global atoms survive a client's exit;
 local atoms are scoped to the accepted PID.
 

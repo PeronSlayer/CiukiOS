@@ -10,6 +10,7 @@
 #include "checker.h"
 #include <ciuki/recovery.h>
 #include <ciuki/timezone.h>
+#include <signal.h>
 #include <time.h>
 static int checker_started(void *p)
 { (void)p; struct ciuki_recovery_status s; return !ciuki_recovery_status(&s) && (s.flags & CIUKI_RECOVERY_COMPLETE) ? 1 : 0; }
@@ -24,6 +25,9 @@ static struct rb_checker checker={.root="",.started=checker_started,.now=checker
 /* ---- end sec-sysvc2 ---- */
 static struct rb_server server;
 static struct wr_server registry;
+/* fx-acc4: an orderly stop (SIGTERM/SIGINT) commits the lazily held hives. */
+static volatile sig_atomic_t stopping;
+static void stop(int signo){(void)signo;stopping=1;}
 int main(void)
 {
     const char *dirs[]={"/System/Security/Registry","/System/Security/Registry/Machine","/System/Security/Restart"};
@@ -37,7 +41,8 @@ int main(void)
     }
     server.broker.checker=&checker; /* sec-sysvc2 */
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;
-    for(;;){
+    signal(SIGTERM,stop);signal(SIGINT,stop);
+    while(!stopping){
         if(!quarantined&&acct_sys_monotonic_ms()>=retry){
             struct rb_identity install;retry=acct_sys_monotonic_ms()+1000;
             if(!rb_installation_identity(&install)&&
@@ -47,6 +52,14 @@ int main(void)
             }
         }
         rb_server_step(&server,20);
+        /* fx-acc4: the lazy hive commit (dirty for 2000 ms). A failure is
+         * logged once and retried at the interval, never a zero-time loop;
+         * the hives stay dirty and a later tick, exit or flush commits them. */
+        uint64_t now=acct_sys_monotonic_ms();
+        if(rb_tick(&server.broker,now)){
+            acct_sys_log("[registry] periodic-commit-failed");
+            for(unsigned h=0;h<2;h++)if(registry.hive[h].dirty)registry.hive[h].dirty_since=now;
+        }
         if(server.broker.faulted){
             rb_server_destroy(&server);wr_destroy(&registry);
             for(;;){acct_sys_wait_readable(NULL,0,1000);
@@ -57,4 +70,6 @@ int main(void)
             server.broker.checker=&checker; /* sec-sysvc2 */
         }
     }
+    if(rb_flush(&server.broker))acct_sys_log("[registry] stop-commit-failed");
+    rb_server_destroy(&server);wr_destroy(&registry);return 0;
 }

@@ -430,6 +430,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
      * recovery. A blocked device owner cannot be killed or forcibly unlocked.
      * Revoke its physical lease and suspend it at its next VM checkpoint. */
     bool transfer=transfer_vm==v;
+    uint16_t transfer_ax=transfer ? v->fullscreen_transfer_ax : 0; /* fx-acc4: which INT 10h was in flight */
     int parked=park(v,FS_PARK_MS);
     if (parked) fullscreen_park_timeout=true;
     uint64_t park_ms=g_ticks-began;
@@ -471,6 +472,12 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     fullscreen_dirty=0;
     v->fullscreen_model=false;
     v->video_presented=false; v->video_lut_valid=false; v->video_read_window=false;
+    /* fx-acc4 (acc-dos-games war2, e66ad0a4): the window states its layout
+     * again after every return, as after a mode change, even when it equals
+     * the record before the switch: the full screen may have changed it (the
+     * guest's own mode sets ran on the adapter), and the record is the
+     * evidence of what the window shows (dosvm_vga.c window_video_record). */
+    v->window_video_key=0;
     dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0); v->pointer_known=false; v->mouse_captured=false;
     uint64_t restore_began=g_ticks;
     int restored=display_fullscreen_end();
@@ -485,8 +492,8 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     v->fullscreen_suspended=(fullscreen_park_timeout || capture_lost || (background && v->fullscreen_pause)) && dosvm_valid(key);
     fullscreen_park_timeout=false;
     unhold(v);
-    klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d",
-        key.id,key.generation,park_ms,parked ? "timeout" : "parked",(unsigned)transfer,capture,
+    klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u transfer_ax=%04x capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d",
+        key.id,key.generation,park_ms,parked ? "timeout" : "parked",(unsigned)transfer,(unsigned)transfer_ax,capture,
         page_count(captured),page_count(wanted),capture_ms,restore_ms,
         g_ticks-began,e);
     klog("[dosvm] fullscreen=0 vm=%u generation=%u result=%d suspended=%u revoke_result=%d restore_result=%d cause=%s",

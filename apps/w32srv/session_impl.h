@@ -204,7 +204,7 @@ void wr_session_wake(struct wr_server *s)
 }
 uint64_t wr_deadline(struct wr_server *s)
 {
-    uint64_t deadline=UINT64_MAX;
+    uint64_t deadline=wr_directory_deadline(s);   /* fx-acc4: the lazy window checkpoint, every mode */
     if (!s->session_only)
         for (unsigned h=0;h<2;h++)
             if (s->hive[h].dirty && s->hive[h].dirty_since+2000<deadline)

@@ -175,4 +175,52 @@ static void g20_toolbars(void)
     point(W-5,H-10);assert(g->kind==SH_DROP_TOOLBAR);event(CIUKI_INPUT_BUTTON,1,0,0);assert(d.sh.edit.operation==SH_EDIT_TOOLBAR);frame_matches("G20 folder drag creates a toolbar");
     free(d.sh.custom);d.sh.custom=NULL;clean();
 }
-static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_toolbars();puts("PASS G20 taskbar and Start menu customization"); }
+/* fx-acc4 (acc-quake3 game-start, b5a0666e): VISE created its group in the
+ * session's own Start Menu\Programs (CSIDL_PROGRAMS); the seeded Programs
+ * menu listed only All Users, so Start > Programs > Q > Enter launched
+ * Accessories > Calculator. The snapshot now scans the user's Programs as
+ * its own root and the Programs menu merges it by name. */
+__attribute__((noinline)) static void g20_user_programs(void)
+{
+    static char cwd[1024],dir[1200],group[1300];assert(getcwd(cwd,sizeof(cwd)));
+    snprintf(dir,sizeof(dir),"%s/build/host/g20-user-XXXXXX",cwd);assert(mkdtemp(dir));
+    snprintf(group,sizeof(group),"%s/Quake 3 Arena Demo",dir);assert(!sh_mkdirs(group));
+    assert(!sh_shortcut_add(group,"C:\\Q3Ademo\\quake3.exe","quake3",NULL));
+    struct ciuki_settings *cfg=calloc(1,sizeof(*cfg));assert(cfg);cfg_defaults(cfg);
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s));assert(s);
+    sh_snapshot_load_user(s,cfg,dir);
+    assert(!strcmp(s->folders[SH_ROOT_USER_PROGRAMS],dir));
+    int folder=-1,item=-1;
+    for (unsigned k=0;k<s->count;k++) {
+        if (s->entries[k].parent==SH_ROOT_USER_PROGRAMS && !strcmp(s->entries[k].label,"Quake 3 Arena Demo")) folder=s->entries[k].folder;
+        if (folder>=0 && s->entries[k].parent==folder && !strcmp(s->entries[k].label,"quake3")) item=(int)k;
+    }
+    assert(folder>=SH_ROOTS && item>=0);
+    sh_snapshot_load_user(s,cfg,SH_PROGRAMS_FOLDER);assert(!s->folders[SH_ROOT_USER_PROGRAMS][0]);   /* never twice */
+    sh_snapshot_load_user(s,cfg,"relative/Programs");assert(!s->folders[SH_ROOT_USER_PROGRAMS][0]);
+    sh_snapshot_load(s,cfg);assert(!s->folders[SH_ROOT_USER_PROGRAMS][0]);
+    free(s);free(cfg);assert(!sh_menu_remove(dir,0));
+    /* The menu: All Users order kept, the user's entries merged by name. */
+    setup();g20_snapshot();s=d.sh.custom;
+    strcpy(s->folders[SH_ROOT_USER_PROGRAMS],"/Windows/Profiles/u000003e8/Start Menu/Programs");
+    static const char *const labels[]={"Accessories","Games","Quake 3 Arena Demo","Zeta","quake3"};
+    const int parents[]={SH_ROOT_PROGRAMS,SH_ROOT_PROGRAMS,SH_ROOT_USER_PROGRAMS,SH_ROOT_USER_PROGRAMS,SH_ROOTS};
+    s->count=5;s->folders_count=SH_ROOTS+1;
+    snprintf(s->folders[SH_ROOTS],CFG_PATH_MAX,"%s/Quake 3 Arena Demo",s->folders[SH_ROOT_USER_PROGRAMS]);
+    for (unsigned k=0;k<5;k++) {
+        s->entries[k]=(struct sh_folder_item){.parent=parents[k],.folder=k==2 ? SH_ROOTS : -1};
+        snprintf(s->entries[k].label,64,"%s",labels[k]);
+        snprintf(s->entries[k].path,CFG_PATH_MAX,"%s/%s%s",k<2 ? SH_PROGRAMS_FOLDER : k==4 ? s->folders[SH_ROOTS] :
+                 s->folders[SH_ROOT_USER_PROGRAMS],labels[k],k==2 ? "" : ".lnk");
+    }
+    desk_menu_open(&d,SH_MENU_PROGRAMS,100,60);
+    struct sh_menu *m=&d.sh.menus[0];
+    assert(g20_menu_index(m,"Accessories")==0 && g20_menu_index(m,"Games")==1 &&
+           g20_menu_index(m,"Quake 3 Arena Demo")==2 && g20_menu_index(m,"Zeta")==3 && m->count==4);
+    assert(m->items[2].action==SH_ACT_SUBMENU);
+    g20_menu_click("Quake 3 Arena Demo");g20_menu_click("quake3");
+    assert(!strcmp(d.sh.custom_open,s->entries[4].path));d.sh.custom_open[0]=0;
+    desk_menu_close(&d);free(d.sh.custom);d.sh.custom=NULL;clean();
+    puts("PASS fx-acc4 seeded Programs menu merges the session's own Start Menu\\Programs");
+}
+static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_toolbars();g20_user_programs();puts("PASS G20 taskbar and Start menu customization"); }
