@@ -118,3 +118,32 @@ clears a pending accent. The established Italian circumflex extension remains.
 These desktop layouts do not install a DOS KEYB table. DOS VMs retain their
 scan-code/BIOS/DOS behavior; a DOS program does not inherit the desktop's
 AltGr/dead-key translator.
+
+## Layout chords during mouse drags (integ12-glue1)
+
+[Microsoft IDropTarget::DragEnter](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-dragenter)
+specifies Ctrl+Shift as the link effect and Ctrl as copy, using the current
+modifier state. The owner's Windows 98 Resource Kit, Appendix A,
+`wrkappa_4.htm`, “Using Alternate Keyboards”, makes the language-switch
+chord a user choice. Microsoft's Windows 98
+[Intl.txt / KB189136](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/189/136.HTM)
+documents Left Alt+Shift for switching keyboards (the link is an archive of
+Microsoft's original text).
+
+Repository comparison: first-parent merge bisection identifies `bda306f4a`
+(fx-dnd2) as the first G19 failure after passing merge `b285c1ab2`.
+Its `dnd_keys()` clears every right-drag modifier, preventing Link feedback.
+Independently, the layout handler runs before shell drag-effect updates and
+can activate the selected chord while a mouse button is held.
+Decision: retain Left Alt+Shift as the default and Ctrl+Shift as an explicit
+choice. During a mouse gesture or an active shell drag (including its drop
+menu), track and latch the chord without changing layout. Continue routing
+modifier events to the shell so drop feedback sees every change. Releasing
+a suppressed chord must not defer a language switch until after the drag.
+This priority is the directive's compatibility policy; the cited API defines
+the drop modifiers, rather than documenting shell hotkey arbitration itself.
+Both drag buttons therefore forward their current modifiers. On right-button
+release, shell-owned destinations still select their unmodified menu default;
+Files retains its target-negotiated effect and allowed choices, without a
+desktop-volume guess. The earlier host expectation that a right drag sends
+zero modifiers to Files is superseded by the current modifier contract.

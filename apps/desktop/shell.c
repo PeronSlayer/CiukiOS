@@ -830,7 +830,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item(m, "Properties", "document-properties", SH_ACT_ICON_PROPERTIES, d->sh.menu_owner, 0);
         break;
     case SH_MENU_DRAG: {
-        /* Windows 98 right-drag menu; the default is the plain-drag effect. */
+        /* Right-drag menu: the shell or target supplies its default effect. */
         unsigned allowed=d->sh.dnd.allowed, def=d->sh.dnd.effect;
         item(m,"Move Here",NULL,SH_ACT_DRAG,FM_EFFECT_MOVE,!(allowed&FM_EFFECT_MOVE) ? SH_ITEM_DISABLED : def==FM_EFFECT_MOVE ? SH_ITEM_DEFAULT : 0);
         item(m,"Copy Here",NULL,SH_ACT_DRAG,FM_EFFECT_COPY,!(allowed&FM_EFFECT_COPY) ? SH_ITEM_DISABLED : def==FM_EFFECT_COPY ? SH_ITEM_DEFAULT : 0);
@@ -3188,9 +3188,9 @@ static void band_scroll(struct desktop *d)
 static uint32_t dnd_counter;
 static unsigned dnd_keys(const struct desktop *d)
 {
-    /* The right-drag menu offers explicit choices. Negotiate its default
-     * with the real target, which alone knows the destination volume. */
-    unsigned m = d->sh.dnd.button == CIUKI_BUTTON_RIGHT ? 0 : d->sh.modifiers;
+    /* Feedback follows the modifiers for either drag button. The right-drag
+     * menu's default is selected separately when the button is released. */
+    unsigned m = d->sh.modifiers;
     return (m & DU_SHIFT ? FM_KEY_SHIFT : 0) | (m & DU_CTRL ? FM_KEY_CTRL : 0) | (m & DU_ALT ? FM_KEY_ALT : 0);
 }
 static int volume_optical(const struct desktop *d, int volume)
@@ -3612,10 +3612,16 @@ int desk_shell_drag_button(struct desktop *d, int button, int down)
     if (down) return 1;                  /* no chords during a drag */
     if ((unsigned)button != g->button) return 1;
     if (g->button == CIUKI_BUTTON_RIGHT && g->kind != SH_DROP_NONE && g->kind != SH_DROP_TASK && g->allowed) {
-        /* The menu's default is the effect without modifier keys. */
-        if (g->kind != SH_DROP_FILES) dnd_evaluate(d);
-        /* Files already answered the unmodified DragOver. Do not replace
-         * that answer with a guess based on the desktop's volume. */
+        /* Shell-owned destinations use the plain-drag menu default, while
+         * feedback up to this release uses the actual modifiers. */
+        if (g->kind != SH_DROP_FILES) {
+            unsigned modifiers=d->sh.modifiers;
+            d->sh.modifiers &= ~(unsigned)(DU_CTRL | DU_SHIFT | DU_ALT);
+            dnd_evaluate(d);
+            d->sh.modifiers=modifiers;
+        }
+        /* Files owns its negotiated effect and allowed choices. Do not
+         * replace its answer with a guess based on the desktop's volume. */
         if (g->image.w) damage(d, g->image);
         g->image = (struct desk_box){0, 0, 0, 0};
         g->menu = 1; g->menu_x = d->mouse_x; g->menu_y = d->mouse_y;

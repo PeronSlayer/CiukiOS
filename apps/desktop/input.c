@@ -469,8 +469,14 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                  d->sh.cfg.layout_switch==CFG_SWITCH_CTRL_SHIFT ? d->layout_ctrl && !d->layout_alt : 0);
             if(!chord)d->layout_chord=0;
             else if(e.value==1 && !d->layout_chord) {
-                d->layout_chord=1;d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;
-                d->sh.alt_used=1;desk_preferences_changed(d);
+                /* Mouse gestures own the modifiers (Ctrl+Shift means link).
+                 * Latch even a suppressed chord: ending the drag must not
+                 * turn a still-held chord into a deferred layout switch. */
+                d->layout_chord=1;
+                if(!d->buttons && d->drag<0 && !d->sh.dnd.active) {
+                    d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;
+                    d->sh.alt_used=1;desk_preferences_changed(d);
+                }
             }
         }
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;

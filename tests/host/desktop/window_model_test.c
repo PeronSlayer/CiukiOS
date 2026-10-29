@@ -2780,6 +2780,47 @@ static void row_wallpaper_pattern(unsigned m)
     d.sh.cfg.wallpaper_pattern=0; d.sh.wall_valid=0;
     assert(!desk_shell_wallpaper_update(&d)); step("None restores solid desktop background"); wm_end();
 }
+static void row_drag_layout_chords(unsigned m)
+{
+    row_name="drag modifiers and layout chords"; wm_begin(m,1);
+    assert(d.sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT);
+    struct fake_app *files=app_open("files",220,160,300,220);
+    for (int choice=CFG_SWITCH_NONE;choice<=CFG_SWITCH_CTRL_SHIFT;choice++) {
+        d.sh.cfg.layout_switch=choice;
+        for (unsigned button=1;button<=2;button++) for (unsigned order=0;order<2;order++) for (unsigned side=0;side<2;side++) {
+            int ctrl=side ? 0x11d : 0x1d, shift=side ? 0x36 : 0x2a;
+            int first=order ? shift : ctrl, second=order ? ctrl : shift;
+            int layout=d.sh.cfg.keyboard;
+            assert(files_drag_begin(files,button)); pointer_to(200,180);
+            key(first,1); key(second,1);
+            assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            assert(d.sh.dnd.keys==(FM_KEY_CTRL|FM_KEY_SHIFT));
+            step("either drag button and modifier order shows Link without switching layout");
+            key(second,2); assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            key(first,0); assert(d.sh.dnd.effect==(order ? FM_EFFECT_COPY : FM_EFFECT_MOVE));
+            key(first,1); assert(d.sh.dnd.effect==FM_EFFECT_LINK && d.sh.cfg.keyboard==layout);
+            tap(DU_KEY_ESC); assert(!d.sh.dnd.active);
+            press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0);
+            key(second,2); assert(d.sh.cfg.keyboard==layout);
+            key(second,0); key(first,0);
+            assert(!d.sh.modifiers && !d.layout_chord && !d.layout_ctrl && !d.layout_shift);
+            step("modifier releases restore feedback and cancelled chords never switch later");
+        }
+        int layout=d.sh.cfg.keyboard;
+        assert(files_drag_begin(files,1)); pointer_to(200,180);
+        key(0x38,1); key(0x2a,1);
+        assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+        step("Left Alt+Shift belongs to the active drag");
+        tap(DU_KEY_ESC); press(CIUKI_BUTTON_LEFT,0); key(0x2a,0); key(0x38,0);
+        int modifier=choice==CFG_SWITCH_CTRL_SHIFT ? 0x1d : 0x38;
+        int next=choice==CFG_SWITCH_NONE ? layout : cfg_keyboard_next(&d.sh.cfg,1);
+        key(modifier,1); key(0x2a,1); assert(d.sh.cfg.keyboard==next);
+        key(0x2a,0); key(modifier,0);
+        assert(!d.sh.levels && !d.sh.modifiers);
+        step("a fresh chord after the drag obeys the selected layout policy");
+    }
+    wm_end();
+}
 static void row_recovery(unsigned m)
 {
     /* G14: Safe mode labels the background's four corners; a Command prompt
@@ -3067,7 +3108,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_g27b_serial, row_protected_saver, row_resume_password,
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
-    row_logon_locks /* sec-user-04 */};
+    row_logon_locks /* sec-user-04 */, row_drag_layout_chords};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).
