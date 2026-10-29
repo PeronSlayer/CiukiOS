@@ -15,7 +15,7 @@ struct clip_data { struct clip_data *next; uint32_t format,bytes; uint8_t data[]
  * acc-quake3. Atoms and the HWND high-water reservation stay synchronous, so
  * an atom id or HWND is never reused after a crash; any save writes the
  * whole directory and so also commits pending window records. */
-struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, dirty_since; unsigned slot, dirty; };
+struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, dirty_since; unsigned slot, dirty; size_t bytes; };
 static uint32_t rd(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
 void wr_directory_free(struct wr_server *s)
@@ -58,7 +58,7 @@ uint64_t wr_directory_deadline(struct wr_server *s)
 {struct directory *d=s->directory;return d&&d->dirty?d->dirty_since+2000:UINT64_MAX;}
 static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 {
-    if(n<56||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)!=n-40||rd(b+32)!=0x43524731||
+    if(n<56||n>W32R_TEXT||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)!=n-40||rd(b+32)!=0x43524731||
        rd(b+24)!=wr_crc(b+40,n-40)||rd(b+28)!=wr_crc(b,28))return 0;
     uint64_t seq=(uint64_t)rd(b+12)|((uint64_t)rd(b+16)<<32);if(!seq||seq==UINT64_MAX)return 0;
     uint32_t reserved=rd(b+40),next=rd(b+44),ac=rd(b+48),wc=rd(b+52);
@@ -81,7 +81,7 @@ static int parse(struct wr_server *s,const uint8_t *b,size_t n)
         for(struct window *q=d->windows;q;q=q->next)if(q->value.hwnd==w->value.hwnd){free(w);return 0;}
         w->title=strdup((const char *)p+28);if(!w->title){free(w);return 0;}w->next=d->windows;d->windows=w;p+=28+len;
     }
-    if(p!=end)return 0;s->reserved_id=reserved;s->next_id=reserved;return 1;
+    if(p!=end)return 0;d->bytes=n;s->reserved_id=reserved;s->next_id=reserved;return 1;
 }
 int wr_directory_init(struct wr_server *s)
 {
@@ -95,7 +95,7 @@ int wr_directory_init(struct wr_server *s)
     if((status[0]&&!ok[0])||(status[1]&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry directory-invalid-slot fallback");
     if(chosen<0){
         wr_directory_free(&c[0]);wr_directory_free(&c[1]);if(status[0]||status[1])return 0;
-        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;s->next_id=s->reserved_id=1;return 1;
+        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;return 1;
     }
     s->directory=c[chosen].directory;c[chosen].directory=NULL;s->reserved_id=c[chosen].reserved_id;s->next_id=s->reserved_id;
     ((struct directory *)s->directory)->slot=(unsigned)chosen;wr_directory_free(&c[0]);wr_directory_free(&c[1]);return 1;
@@ -177,23 +177,26 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         if(r->op==W32R_ATOM_ADD){
             if(!*name)return 87;
             if(a){if(a->refs==UINT32_MAX)return 8;a->refs++;uint32_t e=save(s);if(e)a->refs--;else out->key=a->id;return e;}
-            if(d->next_atom>65535)return 8;a=calloc(1,sizeof(*a));if(!a)return 8;a->name=strdup(name);if(!a->name){free(a);return 8;}
-            a->id=d->next_atom++;a->pid=scope;a->refs=1;a->next=d->atoms;d->atoms=a;
-            uint32_t e=save(s);if(e){d->atoms=a->next;d->next_atom--;free(a->name);free(a);}else out->key=a->id;return e;
+            size_t cost=16+strlen(name)+1;
+            if(d->next_atom>65535||cost>W32R_TEXT-d->bytes)return 8;a=calloc(1,sizeof(*a));if(!a)return 8;a->name=strdup(name);if(!a->name){free(a);return 8;}
+            a->id=d->next_atom++;a->pid=scope;a->refs=1;a->next=d->atoms;d->atoms=a;d->bytes+=cost;
+            uint32_t e=save(s);if(e){d->bytes-=cost;d->atoms=a->next;d->next_atom--;free(a->name);free(a);}else out->key=a->id;return e;
         }
         if(!a)return 6;
         if(r->op==W32R_ATOM_DELETE){
-            a->refs--;if(!a->refs)*at=a->next;uint32_t e=save(s);
-            if(e){a->refs++;if(a->refs==1)*at=a;}else if(!a->refs){free(a->name);free(a);}return e;
+            size_t cost=16+strlen(a->name)+1;
+            a->refs--;if(!a->refs){*at=a->next;d->bytes-=cost;}uint32_t e=save(s);
+            if(e){a->refs++;if(a->refs==1){*at=a;d->bytes+=cost;}}else if(!a->refs){free(a->name);free(a);}return e;
         }
         out->key=a->id;if(r->op==W32R_ATOM_NAME){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);}return 0;
     }
     if(r->op==W32R_WINDOW_ALLOC){
         if(!r->index)return 87;
+        size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
         w->value=(struct w32r_window){wr_new_id(s),pid,r->index,0,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
-        w->next=d->windows;d->windows=w;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
+        w->next=d->windows;d->windows=w;d->bytes+=cost;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;
     if(r->op==W32R_WINDOW_ENUM){uint32_t i=0;while(*at){if((r->flags&1||!(*at)->value.parent)&&i++==r->index)break;at=&(*at)->next;}}
@@ -206,14 +209,15 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         for(struct atom *a=d->atoms;a;a=a->next)if(a->id==w->value.class_atom&&(!a->pid||a->pid==w->value.pid)){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);return 0;}return 1411;
     }
     if(w->value.pid!=pid)return 5;
-    if(r->op==W32R_WINDOW_FREE){if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;*at=w->next;free(w->title);free(w);touch(s);return 0;}
+    if(r->op==W32R_WINDOW_FREE){if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;*at=w->next;d->bytes-=28+strlen(w->title)+1;free(w->title);free(w);touch(s);return 0;}
     if(r->op==W32R_WINDOW_SET){
         if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
         struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
         if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-25]||memchr(title,0,r->data_bytes-25)||!wr_name(title)||v.parent==v.hwnd)return 87;
         if(v.parent){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
-        char *copy=strdup(title);if(!copy)return 8;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
+        size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
+        char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
     }
     return 120;
 }
@@ -250,12 +254,12 @@ uint32_t wr_reconcile(struct wr_server *s,int (*alive)(void *,uint32_t),void *op
     struct directory *d=s->directory;
     struct atom *removed_atoms=NULL,**a=&d->atoms;
     struct window *removed_windows=NULL,**w=&d->windows;
-    uint32_t error=0;
+    uint32_t error=0;size_t old_bytes=d->bytes;
     uint32_t live[WR_LIVE];unsigned count=0;
     while(*a){
         int state=!(*a)->pid?1:alive?alive(opaque,(*a)->pid):0;
         if(state<0){error=1016;goto rollback;}
-        if(!state){struct atom *old=*a;*a=old->next;old->next=removed_atoms;removed_atoms=old;}
+        if(!state){struct atom *old=*a;*a=old->next;old->next=removed_atoms;removed_atoms=old;d->bytes-=16+strlen(old->name)+1;}
         else{
             if((*a)->pid && wr_equal((*a)->name,WR_CLIENT_MARKER)){
                 unsigned i=0;while(i<count && live[i]!=(*a)->pid)i++;
@@ -267,7 +271,7 @@ uint32_t wr_reconcile(struct wr_server *s,int (*alive)(void *,uint32_t),void *op
     while(*w){
         int state=alive?alive(opaque,(*w)->value.pid):0;
         if(state<0){error=1016;goto rollback;}
-        if(!state){struct window *old=*w;*w=old->next;old->next=removed_windows;removed_windows=old;}
+        if(!state){struct window *old=*w;*w=old->next;old->next=removed_windows;removed_windows=old;d->bytes-=28+strlen(old->title)+1;}
         else w=&(*w)->next;
     }
     if(removed_atoms || removed_windows){error=save(s);if(error)goto rollback;}
@@ -286,6 +290,7 @@ uint32_t wr_reconcile(struct wr_server *s,int (*alive)(void *,uint32_t),void *op
     memcpy(s->live,live,count*sizeof(*live));s->live_count=count;
     return 0;
 rollback:
+    d->bytes=old_bytes;
     /* Startup aborts on failure; retain ownership so destroy frees everything. */
     while(removed_atoms){struct atom *old=removed_atoms;removed_atoms=old->next;old->next=d->atoms;d->atoms=old;}
     while(removed_windows){struct window *old=removed_windows;removed_windows=old->next;old->next=d->windows;d->windows=old;}

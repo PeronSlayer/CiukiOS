@@ -118,8 +118,77 @@ static int es_intact(const int *slots, unsigned n)
     for (unsigned k=0; k<n; k++) if (!d->clients[slots[k]].window || d->clients[slots[k]].closing) return 0;
     return 1;
 }
+static int es_flush_collect(struct desktop *d)
+{
+    for(unsigned i=0;i<2000;i++) {
+        pthread_mutex_lock(&session_flush_lock);int done=session_flush_done;pthread_mutex_unlock(&session_flush_lock);
+        if(done)return session_flush(d);
+        struct timespec pause={.tv_nsec=1000000L};nanosleep(&pause,NULL);
+    }
+    assert(!"flush worker did not finish");return -ETIMEDOUT;
+}
+static void es_flush_worker(void)
+{
+    struct desktop d={0};d.logon_session=1;d.power.serial=1;
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_error=-EIO;flush_fixture_block=1;pthread_mutex_unlock(&flush_fixture_lock);
+    assert(session_flush(&d)==-EAGAIN);
+    /* A blocked RPC never stalls the input thread or creates another worker. */
+    assert(session_flush(&d)==-EAGAIN&&session_flush_running);
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_block=0;pthread_cond_signal(&flush_fixture_changed);pthread_mutex_unlock(&flush_fixture_lock);
+    assert(es_flush_collect(&d)==-EIO);
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_error=0;pthread_mutex_unlock(&flush_fixture_lock);
+    assert(session_flush(&d)==-EAGAIN&&es_flush_collect(&d)==0);
+    assert(session_flush(&d)==-EAGAIN);d.power.serial++;
+    assert(es_flush_collect(&d)==-EAGAIN); /* canceled request's success cannot end a new session */
+    assert(session_flush(&d)==-EAGAIN&&es_flush_collect(&d)==0);
+    puts("PASS production session flush worker: blocked RPC stays off UI, failure/recovery, stale result discarded");
+}
+static int es_flush_error,es_sound_ready;static unsigned es_flush_calls;
+static int es_sound_wait(struct desktop *desktop){(void)desktop;return es_sound_ready;}
+static int es_flush(struct desktop *desktop)
+{ (void)desktop;es_flush_calls++;return es_flush_error; }
+static void es_flush_lifecycle(void)
+{
+    for(int action=1;action<=3;action++) {
+        es_setup();struct desktop *d=&shutdown_desktop;
+        d->session_flush=es_flush;d->logoff=es_logoff;es_logoffs=0;es_flush_calls=0;es_flush_error=-EIO;
+        desk_session_begin(d,action);shutdown_at(d->now_ns);
+        assert(es_flush_calls==1&&!shutdown_calls&&!es_logoffs&&d->power.state==DESK_POWER_RETRY);
+        uint64_t next=d->power.next_try;shutdown_at(next-1);assert(es_flush_calls==1);
+        es_flush_error=0;shutdown_at(next);
+        assert(es_flush_calls==2);
+        if(action==3)assert(es_logoffs==1&&!shutdown_calls);
+        else assert(shutdown_calls==1&&d->power.state==DESK_POWER_DONE);
+        shutdown_cleanup();
+        /* Persistent failure reaches the existing busy dialog; never ends silently. */
+        es_setup();d->session_flush=es_flush;d->logoff=es_logoff;es_logoffs=es_flush_calls=0;es_flush_error=-EIO;
+        desk_session_begin(d,action);shutdown_at(d->now_ns);
+        shutdown_at(d->power.flush_deadline);
+        assert(d->power.state==DESK_POWER_BUSY&&d->power.flush_error==EIO&&!es_logoffs&&!shutdown_calls);
+        assert(strstr(d->power.text,"Registry changes could not be saved"));
+        desk_power_cancel(d);assert(!d->power.state&&!es_logoffs&&!shutdown_calls);
+        shutdown_cleanup();
+    }
+    /* The flush gets its own full budget after an earlier auxiliary wait. */
+    es_setup();shutdown_desktop.session_flush=es_flush;shutdown_desktop.sound_shutdown=es_sound_wait;
+    es_sound_ready=0;es_flush_calls=0;es_flush_error=-EIO;
+    desk_session_begin(&shutdown_desktop,1);shutdown_at(shutdown_desktop.now_ns);
+    shutdown_at(shutdown_desktop.now_ns+UINT64_C(6000000000));assert(!es_flush_calls);
+    es_sound_ready=1;shutdown_at(shutdown_desktop.now_ns);
+    assert(es_flush_calls==1&&shutdown_desktop.power.state==DESK_POWER_RETRY);
+    es_flush_error=0;shutdown_at(shutdown_desktop.power.next_try);assert(shutdown_calls==1);
+    shutdown_cleanup();
+    es_setup();shutdown_desktop.session_flush=es_flush;shutdown_desktop.logoff=es_logoff;
+    es_logoffs=0;es_flush_error=-EIO;
+    desk_session_begin(&shutdown_desktop,3);shutdown_at(shutdown_desktop.now_ns);
+    shutdown_at(shutdown_desktop.power.flush_deadline);desk_power_force(&shutdown_desktop);
+    shutdown_at(shutdown_desktop.power.next_try);assert(es_logoffs==1);
+    shutdown_cleanup();
+    puts("PASS lifecycle flush: Log Off/Restart/Shut Down fail then recover, bounded retry, persistent failure keeps session, Cancel, explicit forced logoff");
+}
 static void test_end_session(void)
 {
+    es_flush_worker();es_flush_lifecycle();
     struct desktop *d=&shutdown_desktop;
     /* 1. Topmost first; an unregistered v2 and a v1 window agree as DefWindowProc
      * does; a program shows its save prompt and the session waits a minute for

@@ -42,7 +42,15 @@ int main(void)
     server.broker.checker=&checker; /* sec-sysvc2 */
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;
     signal(SIGTERM,stop);signal(SIGINT,stop);
-    while(!stopping){
+    struct rb_stop stop_state={0};int stop_reported=0;
+    for(;;){
+        if(stopping){
+            int done=rb_stop_step(&server.broker,&stop_state,acct_sys_monotonic_ms());
+            if(done==1)break;
+            if(done<0&&!stop_reported){acct_sys_log("[registry] stop-commit-failed; teardown pending");stop_reported=1;}
+            acct_sys_wait_readable(NULL,0,1000);
+            continue; /* Never destroy dirty state or report a successful stop. */
+        }
         if(!quarantined&&acct_sys_monotonic_ms()>=retry){
             struct rb_identity install;retry=acct_sys_monotonic_ms()+1000;
             if(!rb_installation_identity(&install)&&
@@ -70,6 +78,5 @@ int main(void)
             server.broker.checker=&checker; /* sec-sysvc2 */
         }
     }
-    if(rb_flush(&server.broker))acct_sys_log("[registry] stop-commit-failed");
     rb_server_destroy(&server);wr_destroy(&registry);return 0;
 }

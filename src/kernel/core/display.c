@@ -815,8 +815,9 @@ int display_fullscreen_begin(uint16_t mode)
      * and the game stayed in its window. Wait for that copy to end, bounded
      * as the VM park is, then apply the busy rule unchanged. Windows 98
      * switches a DOS VM to full screen whatever the desktop is drawing. */
-    for (unsigned waited=0;waited<FULLSCREEN_PRESENT_WAIT_MS && grants_display_busy() && !switching &&
-         !fullscreen_display && !present_provider && !(awaiting_frame && !reclaimed);waited++) task_sleep_ms(1);
+    uint64_t present_deadline=deadline_after_ms(FULLSCREEN_PRESENT_WAIT_MS);
+    while (!deadline_passed(present_deadline) && grants_display_busy() && !switching &&
+           !fullscreen_display && !present_provider && !(awaiting_frame && !reclaimed)) task_sleep_ms(1);
     if (switching || fullscreen_display || present_provider || (awaiting_frame && !reclaimed) || grants_display_busy()) {
         klog("[display] fullscreen_refused reason=busy switching=%u active=%u awaiting_frame=%u presenting=%u",
             (unsigned)switching,(unsigned)fullscreen_display,(unsigned)awaiting_frame,(unsigned)grants_display_busy());

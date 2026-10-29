@@ -2230,17 +2230,47 @@ static void power_prepare(struct desktop *d)
 /* sec-user-03: settings are saved by G3 (want_power) or the power state;
  * wait (bounded) for the writer, then end the LOGON session. */
 extern int desk_w32_flush(void) __attribute__((weak));
+static pthread_mutex_t session_flush_lock=PTHREAD_MUTEX_INITIALIZER;
+static int session_flush_running, session_flush_done, session_flush_result;
+static uint32_t session_flush_serial;
+static void *session_flush_worker(void *arg)
+{
+    (void)arg;
+    int result=desk_w32_flush ? desk_w32_flush() : 0;
+    pthread_mutex_lock(&session_flush_lock);
+    session_flush_result=result;session_flush_done=1;session_flush_running=0;
+    pthread_mutex_unlock(&session_flush_lock);
+    return NULL;
+}
+/* One attempt per shutdown tick. Refusal keeps the dirty broker and session
+ * alive; client.c bounds retries and offers Cancel or an explicit Force. */
+static int session_flush(struct desktop *d)
+{
+    if (!d->logon_session) return 0;
+    if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
+    pthread_mutex_lock(&session_flush_lock);
+    if (session_flush_done) {
+        int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
+        session_flush_done=0;
+        pthread_mutex_unlock(&session_flush_lock);
+        if (!stale) return result;
+        return -EAGAIN;
+    }
+    if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
+    session_flush_running=1;session_flush_serial=d->power.serial;
+    pthread_mutex_unlock(&session_flush_lock);
+    pthread_t thread;pthread_attr_t attr;
+    pthread_attr_init(&attr);pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    int error=pthread_create(&thread,&attr,session_flush_worker,NULL);
+    pthread_attr_destroy(&attr);
+    if (error) {
+        pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
+        return -error;
+    }
+    return -EAGAIN;
+}
 static void logon_end(struct desktop *d, unsigned notice)
 {
-    uint64_t until=monotonic()+UINT64_C(3000000000);
-    while (settings_writer_started && cfg_writer_busy(&settings_writer) && monotonic()<until) {
-        struct timespec pause={.tv_sec=0,.tv_nsec=10000000L}; nanosleep(&pause,NULL);
-    }
-    /* fx-acc4: the registry broker commits Win32 hives lazily (dirty for
-     * 2 s, apps/registry/main.c); Log Off, Restart and Shut Down commit them
-     * before LOGON ends the session and makes the power call, as Windows 98
-     * flushes the registry when the session ends. */
-    if (desk_w32_flush && desk_w32_flush()<0) fprintf(stderr,"[desktop] registry flush at session end failed\n");
     desk_logon_end(d,notice);
 }
 static void user_logoff(struct desktop *d)
@@ -3163,7 +3193,7 @@ static void shell_setup(struct desktop *d, int gate)
     }
     scan_programs(d);
     /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
-    d->logoff=user_logoff;
+    d->session_flush=session_flush; d->logoff=user_logoff;
     if (!gate) settings_load(d);
     if (!gate) startup_stage("settings_read");
     struct stat pictures;

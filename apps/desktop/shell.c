@@ -527,23 +527,52 @@ static void bar_autohide(struct desktop *);
 static int address_key(struct desktop *,int,int);
 static const char *custom_basename(const char *path)
 { const char *p=strrchr(path,'/'); return p ? p+1 : path; }
+/* Map a personal Programs group to its common peer by relative name.
+ * Walking parents also merges nested groups; snapshot paths stay physical. */
+static int custom_folder_merged(const struct sh_folder_snapshot *s,int folder,unsigned depth)
+{
+    if (folder==SH_ROOT_USER_PROGRAMS) return SH_ROOT_PROGRAMS;
+    if (folder<SH_ROOTS || depth>=SH_FOLDERS) return folder;
+    for (unsigned k=0;k<s->count;k++) if (s->entries[k].folder==folder) {
+        const struct sh_folder_item *e=&s->entries[k];
+        int parent=custom_folder_merged(s,e->parent,depth+1);
+        if (parent==e->parent) return folder;
+        for (unsigned j=0;j<s->count;j++) if (s->entries[j].parent==parent && s->entries[j].folder>=0 &&
+            !strcasecmp(s->entries[j].label,e->label)) return s->entries[j].folder;
+        return folder;
+    }
+    return folder;
+}
+static int custom_folder_personal(const struct sh_folder_snapshot *s,int folder)
+{
+    for (unsigned depth=0;depth<SH_FOLDERS;depth++) {
+        if (folder<SH_ROOTS) return folder==SH_ROOT_USER_PROGRAMS;
+        unsigned k=0;while(k<s->count && s->entries[k].folder!=folder)k++;
+        if(k==s->count)return 0;
+        folder=s->entries[k].parent;
+    }
+    return 0;
+}
 static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
 {
     const struct sh_folder_snapshot *s=d->sh.custom;
     if (!s) return;
+    folder=custom_folder_merged(s,folder,0);
     unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_FOLDER_ITEMS;
-    /* fx-acc4 (acc-quake3 game-start): Programs lists the All Users folder
-     * in its own (sorted or user-arranged) order with the session's own
-     * Programs merged in by name, as the Windows XP-class Start menu shows
-     * both folders. Before, a seeded menu showed only All Users, so the
-     * Quake III demo group VISE created in the profile (CSIDL_PROGRAMS) was
-     * missing and Start > Programs > Q found nothing. */
     unsigned order[SH_ENTRIES],count=0;
-    for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) if (s->entries[k].parent==folder) order[count++]=k;
-    if (folder==SH_ROOT_PROGRAMS) for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) {
-        if (s->entries[k].parent!=SH_ROOT_USER_PROGRAMS) continue;
+    /* Keep common ordering, merge personal entries by case-insensitive name.
+     * A personal shortcut replaces a common shortcut at the same position. */
+    for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) {
+        const struct sh_folder_item *e=&s->entries[k];
+        int personal=custom_folder_personal(s,e->parent);
+        if (personal!=(int)pass || custom_folder_merged(s,e->parent,0)!=folder) continue;
         unsigned at=count;
-        for (unsigned j=0;j<count;j++) if (strcasecmp(s->entries[order[j]].label,s->entries[k].label)>0) { at=j;break; }
+        if (personal) for (unsigned j=0;j<count;j++) if (!strcasecmp(s->entries[order[j]].label,e->label)) {at=j;break;}
+        if (at<count) {
+            if (e->folder<0 || s->entries[order[at]].folder<0) order[at]=k;
+            continue;
+        }
+        if (personal) for (unsigned j=0;j<count;j++) if (strcasecmp(s->entries[order[j]].label,e->label)>0) {at=j;break;}
         memmove(order+at+1,order+at,(count-at)*sizeof(*order));order[at]=k;count++;
     }
     for (unsigned j=0;j<count;j++) {
@@ -552,7 +581,7 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
         const struct sh_folder_item *e=&s->entries[k];
         item(m,e->label,e->folder>=0 ? "folder" : e->icon[0] ? du_icon_name(e->icon) : "application-x-executable",   /* program groups use the folder icon, as in Windows 98 */
              
-             e->folder>=0 ? SH_ACT_SUBMENU : SH_ACT_SHELL_ITEM,e->folder>=0 ? SH_MENU_FOLDER_BASE+e->folder : (int)k,0);
+             e->folder>=0 ? SH_ACT_SUBMENU : SH_ACT_SHELL_ITEM,e->folder>=0 ? SH_MENU_FOLDER_BASE+custom_folder_merged(s,e->folder,0) : (int)k,0);
         /* fx-exeicons: a shortcut with an own icon (installer-created ones
          * name the program's), resolved by the Start menu worker. */
         if (e->folder<0 && e->own_icon && m->count && m->items[m->count-1].arg==(int16_t)k) m->items[m->count-1].file_icon=e->path;
@@ -1164,7 +1193,13 @@ static void act(struct desktop *d, const struct sh_item *it)
     switch (it->action) {
     case SH_ACT_FIND: desk_shell_find(d, 0); break;
     case SH_ACT_FOLDER_EXPLORE:
-        if (d->sh.custom && it->arg>=0 && (unsigned)it->arg<d->sh.custom->folders_count) launch_named(d,"files",d->sh.custom->folders[it->arg]);
+        if (d->sh.custom && it->arg>=0 && (unsigned)it->arg<d->sh.custom->folders_count) {
+            const struct sh_folder_snapshot *s=d->sh.custom;
+            /* A truncated merged menu must expose both physical folders. */
+            int folder=custom_folder_merged(s,it->arg,0);
+            for (unsigned k=0;k<s->folders_count;k++) if (s->folders[k][0] && custom_folder_merged(s,(int)k,0)==folder)
+                launch_named(d,"files",s->folders[k]);
+        }
         break;
     case SH_ACT_FOLDER_OPTIONS: launch_named(d,"files","--folder-options"); break;
     case SH_ACT_SHELL_ITEM:

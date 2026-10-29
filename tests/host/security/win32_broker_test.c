@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 struct boundary {
     struct rb_identity peer[3];int live[3];unsigned refs[3];
     char *roots[2];size_t lengths[2];unsigned writes,reads;
@@ -81,13 +82,15 @@ static void native_cases(void){
     reg_remote_close(&stale);reg_tree_free(candidate);
     puts("H07 native: no backing access, rights, generation, staged >8192 root, revoke, cleanup PASS");
 }
-static unsigned hive_writes;
+static unsigned hive_writes;static int hive_fail;
+static volatile sig_atomic_t stop_requested;
+static void stop_signal(int signal_number){(void)signal_number;stop_requested=1;}
 static struct {char path[160];uint8_t *bytes;size_t size;} hive_files[8];
 static unsigned hive_file(const char *name,int create){for(unsigned i=0;i<8;i++)if(!strcmp(hive_files[i].path,name))return i;
     if(create)for(unsigned i=0;i<8;i++)if(!hive_files[i].path[0]){assert(strlen(name)<160);strcpy(hive_files[i].path,name);return i;}return 8;}
 static int hive_read(void *p,const char *name,uint8_t **out,size_t *n){(void)p;unsigned i=hive_file(name,0);if(i==8)return 0;
     *n=hive_files[i].size;*out=malloc(*n);assert(*out);memcpy(*out,hive_files[i].bytes,*n);return 1;}
-static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;
+static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;if(hive_fail)return -EIO;
     assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45));
     unsigned i=hive_file(name,1);assert(i<8);uint8_t *copy=malloc(n);assert(copy);memcpy(copy,v,n);free(hive_files[i].bytes);
     hive_files[i].bytes=copy;hive_files[i].size=n;hive_writes++;return 0;}
@@ -198,6 +201,18 @@ static void win32_cases(void)
     r=w32_call(closing,W32R_CREATE,W32R_HKLM,"Allowed\\Exit",0xf003f,NULL,0);assert(!r.error&&hive_writes==lazy+2&&s.hive[0].dirty);
     rb_disconnect(&broker,closing);assert(hive_writes==lazy+3&&!s.hive[0].dirty);
     puts("H07 fx-acc4: Win32 writes commit lazily (2000 ms tick), on W32R_FLUSH and on a link's exit, never per request PASS");
+    /* SIGTERM is a request to stop, never permission to lose dirty hives. */
+    signal(SIGTERM,stop_signal);raise(SIGTERM);assert(stop_requested);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"stop",5);assert(!r.error&&s.hive[0].dirty);
+    struct rb_stop stop={0};hive_fail=1;before=hive_writes;
+    assert(!rb_stop_step(&broker,&stop,20000)&&stop.error==1016&&s.hive[0].dirty);
+    assert(!rb_stop_step(&broker,&stop,20999)&&hive_writes==before);
+    for(uint64_t now=21000;now<25000;now+=1000)assert(!rb_stop_step(&broker,&stop,now)&&s.hive[0].dirty);
+    assert(rb_stop_step(&broker,&stop,25000)==-1&&s.hive[0].dirty);
+    hive_fail=0;assert(!rb_stop_step(&broker,&stop,25999));
+    assert(rb_stop_step(&broker,&stop,26000)==1&&!s.hive[0].dirty);
+    broker.faulted=1;assert(rb_flush(&broker)==1016);broker.faulted=0;
+    puts("H07 SIGTERM: bounded stop retries, persistent failure preserves dirty state, later recovery permits teardown PASS");
     transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");

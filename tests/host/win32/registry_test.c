@@ -363,6 +363,7 @@ static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *titl
     memcpy(set,&v,24);memcpy(set+24,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(24+n),0));
     return h;
 }
+static void directory_boundary(void);
 static void lazy_directory(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -416,7 +417,52 @@ static void lazy_directory(void)
     CHECK(wr_deadline(&s)==2100&&!wr_tick(&s,2099)&&d.event==0&&!wr_tick(&s,2100)&&d.event==4);
     wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,later,"","",0,NULL,0,0));
     wr_destroy(&s);clear(&d);
+    directory_boundary();
     puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit at 2000 ms, retry at the interval, atoms and reservation synchronous, crash loses only unflushed records, no HWND reuse");
+}
+/* UTF-8 titles of an exact byte length, within 255 Unicode scalars. */
+static void sized_title(char *title,size_t n)
+{
+    size_t at=0;while(n-at>=4){memcpy(title+at,"\xf0\x9f\x90\xb6",4);at+=4;}
+    if(n-at==3){memcpy(title+at,"\xe2\x82\xac",3);at+=3;}
+    else if(n-at==2){memcpy(title+at,"\xc2\xa3",2);at+=2;}
+    else if(n-at==1)title[at++]='x';
+    title[n]=0;
+}
+static void directory_boundary(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    char title[W32R_NAME];sized_title(title,1020);
+    size_t bytes=56;
+    while(W32R_TEXT-bytes>=1049+29){
+        CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));bytes+=1049;
+    }
+    /* Leave exactly one empty record's worth, then allocate up to the limit. */
+    size_t tail=W32R_TEXT-bytes-29;
+    sized_title(title,tail-29);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7));uint32_t empty=r.key;
+    uint32_t next=s.next_id;
+    CHECK(rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7)==8&&s.next_id==next);
+    CHECK(!wr_flush(&s)); /* A refused ALLOC leaves a flushable checkpoint. */
+    uint8_t set[26];struct w32r_window v={empty,10,7,0,0,0};memcpy(set,&v,24);memcpy(set+24,"x",2);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[64]==0);
+    CHECK(!wr_flush(&s)); /* A refused SET leaves the old record intact. */
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8); /* parsed byte count */
+    /* Shrink another record by one byte, then SET exactly to the boundary. */
+    CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,1));
+    uint32_t other=r.key;struct w32r_window w;memcpy(&w,result+40,24);
+    size_t len=strlen((char *)result+64);CHECK(len>4);
+    uint8_t smaller[24+W32R_NAME];memcpy(smaller,&w,24);sized_title((char *)smaller+24,len-1);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,other,"","",0,smaller,(uint32_t)(24+len),0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0));
+    CHECK(!wr_flush(&s));
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,empty,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","x",0,NULL,0,7));
+    CHECK(!wr_flush(&s));wr_destroy(&s);clear(&d);
+    puts("PASS directory serialized boundary: exact ALLOC/SET limit, refusals publish nothing, flush/reload/shrink/free preserve accounting");
 }
 static void concurrent(void)
 {

@@ -144,6 +144,18 @@ static inline uint32_t shell_screen_unavailable(uintptr_t a,uintptr_t b,uintptr_
 #define CU_CALL(n,a,b,c,d,e,f) shell_screen_unavailable(a,b,c,d,e,f)
 #endif
 #include "../../../apps/desktop/desktop.c"
+/* Lifecycle flush uses the real desktop worker; only the broker RPC is faked. */
+static pthread_mutex_t flush_fixture_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flush_fixture_changed=PTHREAD_COND_INITIALIZER;
+static int flush_fixture_error,flush_fixture_block;
+int desk_w32_flush(void)
+{
+    pthread_mutex_lock(&flush_fixture_lock);
+    while(flush_fixture_block)pthread_cond_wait(&flush_fixture_changed,&flush_fixture_lock);
+    int error=flush_fixture_error;
+    pthread_mutex_unlock(&flush_fixture_lock);
+    return error;
+}
 #undef cfg_read_at
 #undef CU_CALL
 #undef write

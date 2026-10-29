@@ -2297,7 +2297,7 @@ across server lifetimes. Window records (HWND metadata: alloc, set, free and the
 removals at a client's exit) are checkpointed lazily since fx-acc4: a change
 marks the directory dirty, and it commits once dirty for 2000 ms (`wr_tick`,
 the hive interval, in session-only servers too), at `wr_flush` (disconnect,
-orderly exit, profile switch, RegFlushKey) or with any atom or reservation
+orderly exit, profile switch and server stop) or with any atom or reservation
 save, which writes the whole directory. A failed lazy commit is logged and
 retried 2000 ms later. Windows 98 keeps window state in memory only; in
 acc-quake3 the per-window commits (a write and two whole-drive fsyncs for
@@ -2316,7 +2316,20 @@ after changed data has aged more than a few seconds, or when an application
 intentionally flushes the data" (Windows 98 Resource Kit, chapter 31,
 local extraction `build/rskt/wrkc31_4.htm`); Microsoft's
 [RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+limits its guarantee to registry hives: production ntdll routes W32R_FLUSH
+only to REGISTRY, and the session-only window server rejects that request.
+RegFlushKey does not checkpoint the window directory. The same documentation
 notes that the registry is flushed lazily and that a flush is expensive.
+Orderly session end retains the session on a failed hive flush. The desktop
+runs the RPC on a worker, retries at its 250 ms shutdown cadence, and after
+5 s uses the existing busy dialog with Cancel and Force. A completed flush
+from a canceled request cannot satisfy a new request. Only an explicit forced
+transition bypasses this barrier. Registry broker SIGTERM/SIGINT retries at
+1 s intervals; after 5 s it reports teardown pending and retains dirty state,
+continuing paced recovery attempts until a flush succeeds.
+Window ALLOC and SET reject a mutation before publication when its serialized
+checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
+reconciliation maintain the same running byte count.
 Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
 exhaustion fails rather than wrapping. Global atoms survive a client's exit;
 local atoms are scoped to the accepted PID.

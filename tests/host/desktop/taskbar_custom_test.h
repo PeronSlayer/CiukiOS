@@ -223,4 +223,41 @@ __attribute__((noinline)) static void g20_user_programs(void)
     desk_menu_close(&d);free(d.sh.custom);d.sh.custom=NULL;clean();
     puts("PASS fx-acc4 seeded Programs menu merges the session's own Start Menu\\Programs");
 }
-static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_toolbars();g20_user_programs();puts("PASS G20 taskbar and Start menu customization"); }
+static void g20_merged_programs(void)
+{
+    setup();g20_snapshot();struct sh_folder_snapshot *s=d.sh.custom;
+    strcpy(s->folders[SH_ROOT_USER_PROGRAMS],"/Personal/Programs");
+    const char *labels[]={"Games","gAMES","Tools","tOOLS","Common","Personal","Same","sAME"};
+    const int folders[]={SH_ROOTS,SH_ROOTS+1,SH_ROOTS+2,SH_ROOTS+3,-1,-1,-1,-1};
+    const int parents[]={SH_ROOT_PROGRAMS,SH_ROOT_USER_PROGRAMS,SH_ROOTS,SH_ROOTS+1,SH_ROOTS+2,SH_ROOTS+3,SH_ROOTS+2,SH_ROOTS+3};
+    s->count=8;s->folders_count=SH_ROOTS+4;
+    for(unsigned k=0;k<8;k++) {
+        struct sh_folder_item *e=s->entries+k;
+        *e=(struct sh_folder_item){.folder=folders[k],.parent=parents[k]};
+        snprintf(e->label,64,"%s",labels[k]);snprintf(e->path,CFG_PATH_MAX,"/fixture/%u.lnk",k);
+    }
+    desk_menu_open(&d,SH_MENU_PROGRAMS,100,60);
+    assert(d.sh.menus[0].count==1);g20_menu_click("Games");
+    assert(d.sh.menus[1].count==1);g20_menu_click("Tools");
+    struct sh_menu *m=d.sh.menus+2;
+    assert(m->count==3&&g20_menu_index(m,"Common")>=0&&g20_menu_index(m,"Personal")>=0);
+    assert(g20_menu_index(m,"Same")==-1&&g20_menu_index(m,"sAME")>=0);
+    g20_menu_click("sAME");assert(!strcmp(d.sh.custom_open,"/fixture/7.lnk"));
+    desk_menu_close(&d);
+    /* Overflow across both roots opens both physical folders. */
+    s->count=SH_FOLDER_ITEMS+4;s->folders_count=SH_ROOTS;
+    for(unsigned k=0;k<s->count;k++) {
+        s->entries[k]=(struct sh_folder_item){.folder=-1,.parent=k%2 ? SH_ROOT_PROGRAMS : SH_ROOT_USER_PROGRAMS};
+        snprintf(s->entries[k].label,64,"Entry %02u",k);
+        snprintf(s->entries[k].path,CFG_PATH_MAX,"/fixture/%u.lnk",k);
+    }
+    desk_menu_open(&d,SH_MENU_PROGRAMS,100,60);m=d.sh.menus;
+    assert(m->count==SH_FOLDER_ITEMS+1&&g20_menu_index(m,"More... Open Folder")>=0);
+    unsigned before=launch_count;g20_menu_click("More... Open Folder");
+    assert(launch_count==before+2);
+    assert(!strcmp(last_launch_args[before%2],SH_PROGRAMS_FOLDER));
+    assert(!strcmp(last_launch_args[(before+1)%2],"/Personal/Programs"));
+    free(d.sh.custom);d.sh.custom=NULL;clean();
+    puts("PASS merged Programs: case-insensitive groups and nested groups, personal shortcut wins, mixed-root overflow opens both folders");
+}
+static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_toolbars();g20_user_programs();g20_merged_programs();puts("PASS G20 taskbar and Start menu customization"); }

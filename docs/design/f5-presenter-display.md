@@ -143,3 +143,16 @@ The actual copied-record transport is the public `CIUKI_SYS_W32 = 96`;
 older call-101 prose above does not renumber that frozen enum.
 
 A follow-up comparison with [Wine 10.0 environment expansion](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/env.c) confirms that unknown percent-delimited spans are copied and consumed as a whole. The adapter retains empty pairs and unmatched percent signs, handles adjacent references, and never rescans substituted values.
+
+## DOS full-screen present wait (fx-acc-round4 Amendment 1)
+
+The shared display transaction waits for a desktop present already in flight
+using `deadline_after_ms(250)` and `deadline_passed()`. Scheduler wake-ups do
+not measure elapsed milliseconds: Microsoft's
+[Sleep documentation](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep)
+explains that expiry only makes a thread ready and scheduling can occur later.
+The 250 ms deadline is CiukiOS policy from the directive, not a Windows timing
+guarantee. Switching, active full-screen ownership, a delegated presenter and
+an unreclaimed pending frame retain their refusal conditions. The host display
+fixture covers a 300 ms oversleep, irregular 3/17/90/4/136 ms wake-ups and a
+present that completes within the deadline.
