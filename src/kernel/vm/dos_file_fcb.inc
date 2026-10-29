@@ -159,6 +159,7 @@ static __attribute__((noinline)) int fcb_service(struct dos_file *d,struct dos_f
     if (s->table) { s->table->owner=owner(d,p->psp); s->table->request=&d->request; }
     if (ah==0x10) {
         if (s->kind==DOS_FILE_REGULAR) e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+        if (!e && s->kind==DOS_FILE_REGULAR) e=vfs_commit(s->table,s->handle);
         if (!e) e=fcb_release(d,m); if (e) goto fail; goto done;
     }
     bool block=ah==0x27 || ah==0x28,random=block || ah==0x21 || ah==0x22;

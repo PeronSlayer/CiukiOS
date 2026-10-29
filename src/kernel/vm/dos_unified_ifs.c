@@ -185,7 +185,8 @@ static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
         (void)vfs_close(t,h); if (object) gate->release(gate,t,object); return e;
     }
     *r=(struct dfv2_ifs_file){.used=true,.guest=(uint8_t)g,.handle=h,.nonce=++s->nonce,
-        .generation=t->vfs->generation[s->view[g].drive],.table=t,.object=object};
+        .generation=t->vfs->generation[s->view[g].drive],.table=t,.object=object,
+        .dirty=(flags&(VFS_CREATE|VFS_TRUNCATE))!=0};
     f.b[4]=ent.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w32(f.b+7,0); w16(f.b+0x0b,0); w16(f.b+0x0d,ent.times.write_time); w16(f.b+0x0f,ent.times.write_date);
     w32(f.b+0x11,ent.size); w32(f.b+0x15,0); w16(f.b+0x19,0); w32(f.b+0x1b,r->nonce); f.b[0x1f]=0;
@@ -200,12 +201,22 @@ static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
 static int apply_times(struct dfv2_ifs *s,struct dfv2_ifs_file *r,const struct sft *f) {
     if (!(u16(f->b+5)&SFT_FDATE)) return 0;
     if (s->view[r->guest].readonly) return -FS_EACCES;
-    return vfs_handle_times(r->table,r->handle,u16(f->b+0x0f),u16(f->b+0x0d));
+    int e=vfs_handle_times(r->table,r->handle,u16(f->b+0x0f),u16(f->b+0x0d));
+    if (!e) r->dirty=true;
+    return e;
 }
 static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
     struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
     int e=apply_times(s,r,&f);
-    if (commit_only) return e ? e : vfs_commit(r->table,r->handle);
+    /* Native close retires a description, not its FAT buffers. Commit even
+     * a non-final DOS close, and never trust guest SFT_FCLEAN for durability.
+     * Preserve the description on failure so DOS can retry the commit. */
+    if (!e && (commit_only || r->dirty)) {
+        e=vfs_commit(r->table,r->handle);
+        if (e) return e;
+        r->dirty=false;
+    }
+    if (commit_only) return e;
     unsigned count=u16(f.b);
     if (count>1) { w16(f.b,count-1); return sft_write(s,i,&f) ? e : IFS_BAD_POINTER; }
     /* Last reference (RBIL 2F/1106h: the redirector decrements the count;
@@ -228,6 +239,7 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     uint64_t position; int e=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position); if (e) return e;
     size_t total=0;
     if (writing && !want) e=vfs_truncate(r->table,r->handle,pos);
+    if (writing && !want && !e) r->dirty=true;
     while (!e && total<want) {
         if ((e=vfs_request_check(&s->request))) break;
         size_t n=want-total,done=0; if (n>sizeof(s->io)) n=sizeof(s->io);
@@ -236,6 +248,7 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
             if (done && !vfs_request_check(&s->request)) s->ops.write(s->ops.arg,lin(plus(data,(unsigned)total)),s->io,done); }
         total+=done; if (done<n) break;
     }
+    if (writing && total) r->dirty=true;
     if (e && !(writing && total)) return e;      /* a partial write reports its count */
     struct fat_entry ent; uint64_t now_pos;
     int st=vfs_handle_stat(r->table,r->handle,&ent,&now_pos);
@@ -244,7 +257,10 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     if (writing) w16(f.b+5,u16(f.b+5)&~SFT_FCLEAN);
     if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
     if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
-    if (writing && (u16(f.b+2)&O_SYNC) && (e=vfs_commit(r->table,r->handle))) return e;
+    if (writing && (u16(f.b+2)&O_SYNC)) {
+        e=vfs_commit(r->table,r->handle); if (e) return e;
+        r->dirty=false;
+    }
     k->cx=(uint16_t)total; return 0;
 }
 static int do_lock(struct dfv2_ifs *s,struct dfv2_call *k) {

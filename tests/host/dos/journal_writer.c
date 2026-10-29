@@ -4,7 +4,9 @@
  * own format. Every sector that differs between two images of the private
  * disk becomes a record, in commits of 64 records, then the orderly seal;
  * an optional LBA adds one uncommitted record after it (a forced end).
- * Usage: journal_writer BASE AFTER SHA256 OUT [TAIL_LBA]
+ * Usage: journal_writer BASE AFTER SHA256 OUT [TAIL_LBA|lazy-before|lazy-after]
+ * lazy-before/after capture the journal frontiers around a periodic flush;
+ * production scheduling is tested by dosvm_test, without a guest or sleep.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../../src/kernel/vm/dos_save.h"
 #include <stdio.h>
@@ -19,6 +21,8 @@ static int file_resize(void *arg,uint32_t n) { (void)arg; (void)n; return -FS_EI
 int main(int argc,char **argv)
 {
     if (argc!=5 && argc!=6) return 2;
+    bool before=argc==6 && !strcmp(argv[5],"lazy-before");
+    bool after_flush=argc==6 && !strcmp(argv[5],"lazy-after");
     FILE *base=fopen(argv[1],"rb"),*after=fopen(argv[2],"rb");
     out=fopen(argv[4],"w+b");
     if (!base || !after || !out || strlen(argv[3])!=64) return 2;
@@ -32,10 +36,10 @@ int main(int argc,char **argv)
         memset(a+na,0,512-na); memset(b+nb,0,512-nb);
         if (!memcmp(a,b,512)) continue;
         if (dos_save_write(&s,lba,b)) return 4;
-        if (++writes%64==0 && dos_save_commit(&s,false)) return 5;
+        if (++writes%64==0 && !before && !after_flush && dos_save_commit(&s,false)) return 5;
     }
-    if (dos_save_commit(&s,true)) return 6;
-    if (argc==6) { memset(b,0xee,512); if (dos_save_write(&s,(uint32_t)strtoul(argv[5],0,0),b)) return 7; }
+    if (!before && dos_save_commit(&s,!after_flush)) return 6;
+    if (argc==6 && !before && !after_flush) { memset(b,0xee,512); if (dos_save_write(&s,(uint32_t)strtoul(argv[5],0,0),b)) return 7; }
     printf("journal rows=%u bytes=%u writes=%u\n",s.rows,s.end,writes);
     dos_save_release(&s);
     fclose(base); fclose(after);

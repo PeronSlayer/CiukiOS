@@ -27,7 +27,7 @@
  * private C: provider has none. */
 struct dfv2_ifs_view { struct vfs_table *table; uint8_t drive; bool readonly; uint32_t generation;
     const struct dos_host_gate *gate; };
-struct dfv2_ifs_file { bool used; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
+struct dfv2_ifs_file { bool used,dirty; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
     void *object; /* gated view: the authorized object, rechecked per transfer */ };
 struct dfv2_ifs_search { bool used; uint8_t guest; uint16_t psp; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
     void *directory; /* gated view: the held, authorized directory whose entries are filtered */ };

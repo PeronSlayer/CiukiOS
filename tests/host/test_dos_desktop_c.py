@@ -116,9 +116,17 @@ class DesktopC(OuterVolume, unittest.TestCase):
         tool('mcopy', '-i', nested, d / 'SOUND.CFG', '::/GAME/TEST/DATA/SOUND.CFG')
         cls.journal = d / 'journal.cow'
         cls.tail = d / 'tail.cow'
+        def write_journal(output, *mode):
+            result = subprocess.run([str(a) for a in (cls.writer, cls.base, cls.after, cls.sha, output, *mode)],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError('journal writer failed (%d):\n%s%s' %
+                                   (result.returncode, result.stdout, result.stderr))
         for out, tail in ((cls.journal, ()), (cls.tail, (PART_LBA + 1,))):
-            subprocess.run([str(a) for a in (cls.writer, cls.base, cls.after, cls.sha, out, *tail)],
-                           check=True, capture_output=True)
+            write_journal(out, *tail)
+        cls.lazy_before, cls.lazy_after = d / 'lazy-before.cow', d / 'lazy-after.cow'
+        for output, mode in ((cls.lazy_before, 'lazy-before'), (cls.lazy_after, 'lazy-after')):
+            write_journal(output, mode)
 
     @classmethod
     def tearDownClass(cls):
@@ -157,6 +165,24 @@ class DesktopC(OuterVolume, unittest.TestCase):
         self.assertNotEqual(sectors.get(PART_LBA + 1), bytes([0xee]) * 512)
         files, _ = self.tree(self.outer('tail.img', {PROFILE: self.tail}))
         self.assertEqual(files['C:\\GAME\\TEST\\GAME.EXE'], self.program)
+
+    def test_forced_end_after_lazy_flush_keeps_install_without_seal(self):
+        files, facts = self.tree(self.outer('lazy-after.img', {PROFILE: self.lazy_after}))
+        self.assertEqual(files['C:\\GAME\\TEST\\GAME.EXE'], self.program)
+        self.assertEqual(files['C:\\GAME\\TEST\\DATA\\SOUND.CFG'], b'BLASTER=A220 I7 D1 H5 T6\r\n')
+        self.assertFalse(facts['sealed'])
+        self.assertEqual(facts['tail'], 0)
+        # One marker for the entire install burst, in addition to the initial
+        # empty journal's marker: never a marker for each sector.
+        self.assertEqual(self.lazy_after.stat().st_size, 1024 + facts['rows'] * 1024 + 512)
+
+    def test_forced_end_before_lazy_flush_keeps_previous_frontier(self):
+        files, facts = self.tree(self.outer('lazy-before.img', {PROFILE: self.lazy_before}))
+        self.assertNotIn('C:\\GAME\\TEST\\GAME.EXE', files)
+        self.assertIn('C:\\GAME\\TEST\\G20RUN.BAT', files)
+        self.assertEqual(facts['committed'], 1024)
+        self.assertEqual(facts['rows'], 0)
+        self.assertGreater(facts['tail'], len(self.program))
 
     def test_damage_stops_at_the_last_valid_commit(self):
         data = bytearray(self.journal.read_bytes())

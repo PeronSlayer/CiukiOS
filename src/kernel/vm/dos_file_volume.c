@@ -12,6 +12,9 @@ int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,str
     if (e) { (void)dos_file_volume_close(v); return e; }
     v->table_ready=true; return 0;
 }
+int dos_file_volume_flush(struct dos_file_volume *v) {
+    return v->mounted ? vfs_flush_volume_until(&v->space,2,0) : -FS_EINVAL;
+}
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
     if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }

@@ -90,9 +90,10 @@ static int c_read(struct blkdev *d,uint64_t lba,uint32_t n,void *b)
 { int e=blkdev_range(d,lba,n); if (!e) memcpy(b,c_disk+lba*512u,(size_t)n*512u); return e; }
 static int c_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *b)
 { int e=blkdev_range(d,lba,n); if (!e) memcpy(c_disk+lba*512u,b,(size_t)n*512u); return e; }
-static int c_flush(struct blkdev *d) { (void)d; return 0; }
+static unsigned c_flushes;
+static int c_flush(struct blkdev *d) { (void)d; c_flushes++; return 0; }
 static struct blkdev CPROV={.read=c_read,.write=c_write,.flush=c_flush,.capacity=C_SECTORS,.sector_size=512,
-    .write_cache_state=BLKDEV_CACHE_DISABLED,.logical=true};
+    .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true};
 static void c_format(void)
 {
     const unsigned fat_sectors=C_SECTORS/256u; memset(c_disk,0,sizeof(c_disk)); uint8_t *b=c_disk;
@@ -322,7 +323,15 @@ static void test_host_views(void)
     /* The private C: is the VM's own FAT16: short work/temp paths, writable,
      * never the host system volume. */
     CHECK(!dos_path(0x1103,"C:\\WORK") && !dos_path(0x1103,"C:\\TEMP"));
-    CHECK(!dos_create("C:\\TEMP\\SETUP.TMP",5) && !dos_write(5,"extracted") && last_cx==9 && !ifs(0x1106,0,0,5));
+    CHECK(!dos_create("C:\\TEMP\\SETUP.TMP",5) && !dos_write(5,"extracted") && last_cx==9);
+    unsigned close_flushes=c_flushes;
+    /* Guest metadata cannot suppress the native dirty bit. Non-final DOS
+     * handle/FCB close commits before decrementing the guest SFT count. */
+    uint32_t private_sft=lin(SFT_SEG,5*59);
+    put16(private_sft,2); put16(private_sft+5,(uint16_t)(get16(private_sft+5)|0x40));
+    CHECK(!ifs(0x1106,0,0,5) && c_flushes>close_flushes && get16(private_sft)==1);
+    close_flushes=c_flushes;
+    CHECK(!ifs(0x1106,0,0,5) && c_flushes==close_flushes);
     CHECK(!dos_open("C:\\TEMP\\SETUP.TMP",5) && !dos_read(5,32,text) && !strcmp(text,"extracted") && !ifs(0x1106,0,0,5));
     struct fat_entry entry; CHECK(vfs_stat(host,"C:\\TEMP\\SETUP.TMP",&entry)==-FS_ENOENT && vfs_stat(host,"C:\\WORK",&entry)==-FS_ENOENT);
     /* Revocation: a handle opened while ACTIVE reads nothing after logoff. */
