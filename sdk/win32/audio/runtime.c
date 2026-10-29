@@ -191,6 +191,7 @@ static DWORD W32API mixer_thread(void *p) {
     CiukiAudioLock();
     lines_poll();
     wa_input_tick();
+    wa_capture_tick();
     uint32_t r = wa_pump(&engine);
     wa_dispatch(&engine);
     CiukiAudioUnlock();

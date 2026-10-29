@@ -12,16 +12,95 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 
 /* Only the numeric GDI flag is checked here; permit the oracle's native
  * 64-bit fallback when the sandbox cannot execute its i386 probe. */
-#ifndef __i386__
+#if !defined(__i386__) && !defined(W32_HOST_MODEL)
 #define W32_HOST_MODEL
+#define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/gdi32.h"
-#ifndef __i386__
+#ifdef ABI_LOCAL_HOST_MODEL
 #undef W32_HOST_MODEL
+#undef ABI_LOCAL_HOST_MODEL
 #endif
 _Static_assert(GGI_MARK_NONEXISTING_GLYPHS == 1u, "fx-fonts-fallback GGI flag");
 #include <ciuki/present_abi.h>
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
+/* USER and GDI currently have independent handle/geometry declarations.
+ * Namespace USER's conflicting type names inside this combined ABI oracle. */
+#define HDC ABI_INPUT_HDC
+#define HBRUSH ABI_INPUT_HBRUSH
+#define HRGN ABI_INPUT_HRGN
+#define POINT ABI_INPUT_POINT
+#define RECT ABI_INPUT_RECT
+#define FillRect ABI_INPUT_FillRect
+#define FrameRect ABI_INPUT_FrameRect
+#if !defined(__i386__) && !defined(W32_HOST_MODEL)
+#define W32_HOST_MODEL
+#define ABI_LOCAL_HOST_MODEL
+#endif
+#include "../../sdk/win32/include/w32/dinput.h"
+#ifdef ABI_LOCAL_HOST_MODEL
+#undef W32_HOST_MODEL
+#undef ABI_LOCAL_HOST_MODEL
+#endif
+#undef HDC
+#undef HBRUSH
+#undef HRGN
+#undef POINT
+#undef RECT
+#undef FillRect
+#undef FrameRect
+_Static_assert(DIEDFL_FORCEFEEDBACK==0x100u,"fx-dsound3d DIEDFL_FORCEFEEDBACK");
+_Static_assert(DIDEVTYPE_JOYSTICK==4u,"fx-dsound3d DIDEVTYPE_JOYSTICK");
+_Static_assert(DI8DEVTYPE_JOYSTICK==0x14u,"fx-dsound3d DI8DEVTYPE_JOYSTICK");
+_Static_assert(DIDFT_POV==16u,"fx-dsound3d DIDFT_POV");
+_Static_assert(DIDOI_ASPECTPOSITION==0x100u,"fx-dsound3d DIDOI_ASPECTPOSITION");
+_Static_assert(DIDOI_ASPECTVELOCITY==0x200u,"fx-dsound3d DIDOI_ASPECTVELOCITY");
+_Static_assert(DIDOI_ASPECTACCEL==0x300u,"fx-dsound3d DIDOI_ASPECTACCEL");
+_Static_assert(DIDOI_ASPECTFORCE==0x400u,"fx-dsound3d DIDOI_ASPECTFORCE");
+_Static_assert(sizeof(DIJOYSTATE)==80,"fx-dsound3d DIJOYSTATE size");
+_Static_assert(_Alignof(DIJOYSTATE)==4,"fx-dsound3d DIJOYSTATE alignment");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lX)==0,"fx-dsound3d DIJOYSTATE.lX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lY)==4,"fx-dsound3d DIJOYSTATE.lY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lZ)==8,"fx-dsound3d DIJOYSTATE.lZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRx)==12,"fx-dsound3d DIJOYSTATE.lRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRy)==16,"fx-dsound3d DIJOYSTATE.lRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRz)==20,"fx-dsound3d DIJOYSTATE.lRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rglSlider)==24,"fx-dsound3d DIJOYSTATE.rglSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rgdwPOV)==32,"fx-dsound3d DIJOYSTATE.rgdwPOV");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rgbButtons)==48,"fx-dsound3d DIJOYSTATE.rgbButtons");
+_Static_assert(sizeof(DIJOYSTATE2)==272,"fx-dsound3d DIJOYSTATE2 size");
+_Static_assert(_Alignof(DIJOYSTATE2)==4,"fx-dsound3d DIJOYSTATE2 alignment");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lX)==0,"fx-dsound3d DIJOYSTATE2.lX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lY)==4,"fx-dsound3d DIJOYSTATE2.lY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lZ)==8,"fx-dsound3d DIJOYSTATE2.lZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRx)==12,"fx-dsound3d DIJOYSTATE2.lRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRy)==16,"fx-dsound3d DIJOYSTATE2.lRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRz)==20,"fx-dsound3d DIJOYSTATE2.lRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglSlider)==24,"fx-dsound3d DIJOYSTATE2.rglSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rgdwPOV)==32,"fx-dsound3d DIJOYSTATE2.rgdwPOV");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rgbButtons)==48,"fx-dsound3d DIJOYSTATE2.rgbButtons");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVX)==176,"fx-dsound3d DIJOYSTATE2.lVX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVY)==180,"fx-dsound3d DIJOYSTATE2.lVY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVZ)==184,"fx-dsound3d DIJOYSTATE2.lVZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRx)==188,"fx-dsound3d DIJOYSTATE2.lVRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRy)==192,"fx-dsound3d DIJOYSTATE2.lVRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRz)==196,"fx-dsound3d DIJOYSTATE2.lVRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglVSlider)==200,"fx-dsound3d DIJOYSTATE2.rglVSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAX)==208,"fx-dsound3d DIJOYSTATE2.lAX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAY)==212,"fx-dsound3d DIJOYSTATE2.lAY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAZ)==216,"fx-dsound3d DIJOYSTATE2.lAZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARx)==220,"fx-dsound3d DIJOYSTATE2.lARx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARy)==224,"fx-dsound3d DIJOYSTATE2.lARy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARz)==228,"fx-dsound3d DIJOYSTATE2.lARz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglASlider)==232,"fx-dsound3d DIJOYSTATE2.rglASlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFX)==240,"fx-dsound3d DIJOYSTATE2.lFX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFY)==244,"fx-dsound3d DIJOYSTATE2.lFY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFZ)==248,"fx-dsound3d DIJOYSTATE2.lFZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRx)==252,"fx-dsound3d DIJOYSTATE2.lFRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRy)==256,"fx-dsound3d DIJOYSTATE2.lFRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRz)==260,"fx-dsound3d DIJOYSTATE2.lFRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglFSlider)==264,"fx-dsound3d DIJOYSTATE2.rglFSlider");
+
 #include <ciuki/bootstat.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_transport.h>
@@ -3925,6 +4004,27 @@ static int fail(const char *key, const char *reason)
 
 int main(int argc, char **argv)
 {
+    /* Literal GUID oracle, independent of the producer's format tables.
+     * Wine 10.0 include/dinput.h, predefined object types. */
+    const GUID *joystick_guids[] = {&GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis,
+                                    &GUID_Slider, &GUID_POV};
+    const uint32_t joystick_data1[] = {0xa36d02f4, 0xa36d02f5, 0xa36d02e3,
+                                       0xa36d02e4, 0xa36d02f2};
+    const uint8_t joystick_tail[] = {0xbf,0xc7,0x44,0x45,0x53,0x54,0,0};
+    for (unsigned i=0;i<5;i++)
+        if (joystick_guids[i]->Data1!=joystick_data1[i] ||
+            joystick_guids[i]->Data2!=0xc9f3 || joystick_guids[i]->Data3!=0x11cf ||
+            memcmp(joystick_guids[i]->Data4,joystick_tail,sizeof(joystick_tail)))
+            return fail("DirectInput joystick GUID", "SDK value differs");
+    if (c_dfDIJoystick.dwSize!=sizeof(DIDATAFORMAT) ||
+        c_dfDIJoystick.dwObjSize!=sizeof(DIOBJECTDATAFORMAT) ||
+        c_dfDIJoystick.dwFlags!=1 || c_dfDIJoystick.dwDataSize!=80 ||
+        c_dfDIJoystick.dwNumObjs!=44 || !c_dfDIJoystick.rgodf ||
+        c_dfDIJoystick2.dwSize!=sizeof(DIDATAFORMAT) ||
+        c_dfDIJoystick2.dwObjSize!=sizeof(DIOBJECTDATAFORMAT) ||
+        c_dfDIJoystick2.dwFlags!=1 || c_dfDIJoystick2.dwDataSize!=272 ||
+        c_dfDIJoystick2.dwNumObjs!=164 || !c_dfDIJoystick2.rgodf)
+        return fail("DirectInput joystick formats", "SDK descriptor differs");
     /* The dump is a flat JSON object of unsigned integers. Parse it strictly:
      * reject missing/duplicate/extra keys and trailing data, not just mismatches.
      */

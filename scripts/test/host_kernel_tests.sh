@@ -117,7 +117,7 @@ cat > "$out/abi_m32_probe.c" <<'C'
 #include <stdio.h>
 int main(void) { return sizeof(uintptr_t) != 4; }
 C
-abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror)
+abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror -DW32_HOST_MODEL -I "$root/sdk/win32/include")
 abi_m32=0
 if clang -m32 "${abi_flags[@]}" "$out/abi_m32_probe.c" -o "$out/abi_m32_probe" \
         > "$out/abi_m32_probe.log" 2>&1; then
@@ -145,7 +145,7 @@ else
     echo "abi layout: native -m32 unavailable; checking target JSON with native fixed-width records"
 fi
 clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
-    "$root/tests/host/abi_layout_test.c" -o "$out/abi_layout_test"
+    "$root/tests/host/abi_layout_test.c" "$root/sdk/win32/input/formats.c" -o "$out/abi_layout_test"
 "$out/abi_layout_test" "$out/abi-layout.json"
 
 # f1-114: physical LPT register/8237, native and INT17 models.
