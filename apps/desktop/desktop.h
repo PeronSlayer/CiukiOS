@@ -137,6 +137,7 @@ struct desk_client {
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
+    void *console_view; /* private desktop-owned Win32 console presentation */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
     int collapsed;                /* retained shade state, independent of maximize */
     int32_t shade_height;
@@ -412,6 +413,7 @@ struct desk_access {
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
+    uint64_t console_poll_ns;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);

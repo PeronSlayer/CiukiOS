@@ -639,9 +639,11 @@ void desk_w32_start(struct desktop *d)
     authorized=1;d->launch_presented=launch_feedback_poll;d->w32_session=w32_session;d->w32_power=w32_power;d->power_w32_pids=w32_power_pids;
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,clock_ns());
 }
+extern void desk_console_poll(struct desktop *) __attribute__((weak));
 void desk_w32_poll(struct desktop *d)
 {
     if(!authorized)return;
+    if(desk_console_poll)desk_console_poll(d);
     fault_poll(d);
     if(restart_closing_pending && !d->v3_dialog_kind){
         desk_shell_message(d,"Restart CiukiOS","Closing Windows programs...",0);

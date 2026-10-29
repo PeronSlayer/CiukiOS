@@ -85,6 +85,8 @@ def inputs():
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
     files.append(ROOT / "sdk/win32/include/w32/server.h")
+    files.append(ROOT / "sdk/win32/include/w32/console.h")
+    files.append(ROOT / "apps/w32srv/console_protocol.h")
     files.extend(p for p in (ROOT / "sdk/win32/lz32/mspack").iterdir() if p.is_file())
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
     files.append(ROOT / "src/probes/desktop_v3/controller.h")

@@ -1500,29 +1500,7 @@ static void runtime_tests(void) {
   puts("PASS kernel32 upper Beep pipes completion ticks work items timers once delay-load atoms time zones");
 }
 static void console_and_w21(void) {
-  static RTL_CRITICAL_SECTION lock;
-  (void)lock;
-  DWORD mode = 0, n = 9;
-  HANDLE file = CreateFileA("C:\\x.log", 0, 0, 0, 2, 0, 0);
-  CHECK(!GetConsoleMode(file, &mode) && last_error == 6 && !VerifyConsoleIoHandle(file));
-  CHECK(!GetConsoleMode(file, 0) && last_error == 87);
-  CHECK(AllocConsole());
-  HANDLE console = parameters.ConsoleHandle;
-  CHECK(console && GetConsoleMode(console, &mode) && mode == 7 && VerifyConsoleIoHandle(console));
-  CHECK(SetConsoleMode(console, 3) && GetConsoleMode(console, &mode) && mode == 3);
-  CHECK(!SetConsoleMode(console, 0x400) && last_error == 87 && !SetConsoleMode(file, 1) && last_error == 6);
-  uint8_t records[64];
-  CHECK(PeekConsoleInputA(console, records, 1, &n) && n == 0);
-  CHECK(!PeekConsoleInputA(file, records, 1, &n) && last_error == 6);
-  char text[8];
-  n = 9;
-  CHECK(ReadConsoleA(console, text, 8, &n, 0) && n == 0);
-  CHECK(!ReadConsoleA(file, text, 8, &n, 0) && last_error == 6);
-  n = 9;
-  CHECK(!ReadConsoleInputW(console, records, 1, &n) && n == 0 && last_error == 38);
-  CHECK(!ReadConsoleInputW(file, records, 1, &n) && last_error == 6);
-  CHECK(!ReadConsoleInputW(console, records, 1, 0) && last_error == 87);
-  CloseHandle(file);
+  /* fx-w32console: interactive console contracts run in test_console.py. */
   uintptr_t cookie = 0xfeed;
   HANDLE ctx = (HANDLE)(uintptr_t)0xfeed;
   void *old = (void *)0xfeed;
@@ -1543,7 +1521,7 @@ static void console_and_w21(void) {
   CHECK(SetThreadDescription((HANDLE)1, W("t")) == (LONG)0x80004001 && last_error == 120);
   CHECK(diagnostics == 11);
   CHECK(!ActivateActCtx(0, &cookie) && diagnostics == 11);
-  puts("PASS kernel32 upper console log handle queries W21 activation context WOW64 description");
+  puts("PASS kernel32 upper W21 activation context WOW64 description");
 }
 int main(void) {
   teb.ProcessEnvironmentBlock = &peb;

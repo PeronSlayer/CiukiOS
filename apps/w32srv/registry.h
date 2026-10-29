@@ -52,6 +52,10 @@ struct wr_server {
     uint32_t compat_writer_pid; /* authenticated desktop owner; zero denies writes */
     uint64_t now;
     void *directory;
+    struct wr_console *consoles;
+    uint32_t next_console;
+    uint64_t console_reap_at;
+    uint32_t (*console_parent)(uint32_t pid); /* kernel process snapshot, never RPC input */
     /* f5-10C2 font bridge (fonts.c); NULL refuses W32R_FONT_* with 120.
      * Set after wr_init, which clears the server. */
     uint32_t (*font_call)(void *, uint32_t, const struct w32r_request *, const char *,

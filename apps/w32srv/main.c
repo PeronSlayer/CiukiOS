@@ -49,6 +49,13 @@ static int wait_work(uint64_t deadline)
     return status || (a.error && a.error!=995) ? -1 : 0;
 }
 static struct {struct ciuki_proc_system system;struct ciuki_proc_record records[CIUKI_PROCESS_MAX];} snapshot;
+static uint32_t console_parent(uint32_t pid)
+{
+    if(ciuki_proc_list(&snapshot,sizeof(snapshot))<0)return 0;
+    for(uint32_t i=0;i<snapshot.system.records && i<CIUKI_PROCESS_MAX;i++)
+        if(snapshot.records[i].pid==pid && snapshot.records[i].state==CIUKI_PROC_LIVE)return snapshot.records[i].ppid;
+    return 0;
+}
 static int alive(void *unused,uint32_t pid)
 {
     (void)unused;
@@ -148,6 +155,7 @@ int main(int argc,char **argv)
     }
     /* --- sec-user-03 (end) --- */
     s.session_notify=session_notify;
+    s.console_parent=console_parent;
     static struct {int fd;struct wr_session session;} clients[64];
     for(unsigned i=0;i<64;i++){clients[i].fd=-1;memset(&clients[i].session,0,sizeof(clients[i].session));}
     signal(SIGTERM,stop);signal(SIGINT,stop);
