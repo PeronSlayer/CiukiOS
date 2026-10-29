@@ -484,6 +484,10 @@ static void idle_policy_test(void)
     memset(&d->damage,0,sizeof(d->damage)); d->cursor_dirty=0;
     uint64_t now=1000000000ull, wait;
     wait=desktop_pause_ns(d,now,0,UINT64_MAX); assert(wait==UINT64_MAX);
+    d->pointer_next=now+150000000ull;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==150000000ull);
+    d->pointer_next=0; /* static cursor contributes no wake deadline */
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     now+=10000000000ull; /* ten seconds without a timeout/service turn */
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     /* A stationary held button/drag has no work or deadline of its own. */

@@ -2,6 +2,7 @@
  * Production protocol/server with fake kernel surfaces. No guest evidence. */
 #include "fake.h"
 #include "../../../apps/libdeskui/v3.h"
+#include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -670,8 +671,29 @@ static void resize_and_cursor(void)
     msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,1); assert(!desk_v3_receive(&d,root,&m));
     struct desk_box b=desk_content(&d.clients[a]); d.mouse_x=b.x+40; d.mouse_y=b.y+20; desk_cursor_update(&d);
     assert(d.v3_cursor_id==1 && d.clients[a].v3_hot_x[0]==4 && d.clients[a].v3_hot_y[0]==7);
+    unsigned bytes=sizeof(desk_hourglass_ani);
+    fake_surface(24,256,(bytes+1023)/1024,0);
+    void *file=fake_ops.map(24,PROT_READ); assert(file);
+    memcpy(file,desk_hourglass_ani,bytes);
+    struct ciuki_surface_info info; assert(!fake_ops.info(24,&info)); fake_ops.unmap(file,info.allocation_bytes);
+    msg(&m,DESK_V3_CURSOR_FILE,12,1,1); m.fd_count=1; m.fds[0]=24;
+    desk_put32(m.data+16,2); desk_put32(m.data+20,bytes); desk_put32(m.data+24,64);
+    struct desk_packet packet; assert(desk_parse(&m,1,&info,&packet));
+    desk_put32(m.data+24,65); assert(!desk_parse(&m,1,&info,&packet)); desk_put32(m.data+24,64);
+    desk_put32(m.data+20,(1u<<20)+1); assert(!desk_parse(&m,1,&info,&packet)); desk_put32(m.data+20,bytes);
+    assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[a].v3_cursor_image[1]);
+    struct desk_pointer_image *saved=d.clients[a].v3_cursor_image[1];
+    msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,2); assert(!desk_v3_receive(&d,root,&m));
+    desk_cursor_update(&d); desk_pointer_tick(&d); assert(d.v3_cursor_id==2 && d.pointer_next>d.now_ns);
+    /* A structurally valid transport with damaged ANI keeps the live cursor. */
+    fake_surface(24,256,1,0);
+    msg(&m,DESK_V3_CURSOR_FILE,12,1,1); m.fd_count=1; m.fds[0]=24;
+    desk_put32(m.data+16,2); desk_put32(m.data+20,64); desk_put32(m.data+24,64);
+    assert(desk_v3_receive(&d,root,&m)==-EINVAL && d.clients[a].v3_cursor_image[1]==saved);
+    msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,1); assert(!desk_v3_receive(&d,root,&m));
+    desk_cursor_update(&d); desk_pointer_tick(&d); assert(!d.pointer_next);
     msg(&m,DESK_DAMAGE,16,1,1); desk_put32(m.data+24,240); desk_put32(m.data+28,120); assert(!desk_v3_receive(&d,root,&m));
-    flush(); cleanup(); puts("PASS scaled placement, atomic resize acknowledgement, stale resize, custom cursor cache");
+    flush(); cleanup(); puts("PASS scaled placement, atomic resize acknowledgement, stale resize, custom CUR/ANI cache, 64px file transport, atomic malformed-file refusal");
 }
 static struct ciuki_message bridge_wire;
 static unsigned bridge_sends;

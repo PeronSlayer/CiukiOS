@@ -222,6 +222,7 @@ _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
+_Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");

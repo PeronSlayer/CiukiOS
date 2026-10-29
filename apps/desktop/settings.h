@@ -18,7 +18,8 @@
 #define CFG_WALLPAPER_DIR "/system/wallpapers"
 #define CFG_VERSION 1
 #define CFG_DESKTOP_COLOR 0x375564u
-#define CFG_TEXT_MAX 32768
+/* fx-cursors: 64 KiB fits saved per-role pointer paths beside the other keys. */
+#define CFG_TEXT_MAX 65536
 #define CFG_PATH_MAX 256
 #define CFG_RECENT_MAX 15
 #define CFG_EXTRA_MAX 16384
@@ -39,6 +40,14 @@ enum { CFG_SWITCH_NONE, CFG_SWITCH_ALT_SHIFT, CFG_SWITCH_CTRL_SHIFT };
 #define CFG_MOUSE_MIN 1
 #define CFG_MOUSE_MAX 10
 #define CFG_MOUSE_NORMAL 5
+#define CFG_POINTER_ROLES 16
+#define CFG_POINTER_USERS 4
+#define CFG_POINTER_BUILTINS 14
+struct cfg_pointer_scheme {
+    char name[32];
+    int base;
+    char file[CFG_POINTER_ROLES][CFG_PATH_MAX];
+};
 #define CFG_DESKTOP_THEMES 4
 struct cfg_desktop_theme {
     char name[AP_NAME_MAX], wallpaper[CFG_PATH_MAX], skin[32];
@@ -80,7 +89,10 @@ struct ciuki_settings {
     int cursor_blink_ms;            /* 0 = steady; otherwise 100..1200 */
     int mouse_swap, mouse_trails;   /* boolean, 0/1 (off) or 2..7 */
     int wheel_lines;                /* 0..100, 101 = one page */
-    int pointer_scheme;             /* 0 Ciuki, 1 large, 2 inverted */
+    int pointer_scheme;             /* supplied base; legacy IDs 0/1/2 retained */
+    char pointer_name[32];
+    char pointer_file[CFG_POINTER_ROLES][CFG_PATH_MAX];
+    struct cfg_pointer_scheme pointer_saved[CFG_POINTER_USERS];
     int layout_switch;              /* CFG_SWITCH_* */
     int keyboard_mask, keyboard_default, language_indicator;
     struct access_settings access;  /* G25: access_* keys (access.h) */
@@ -88,6 +100,14 @@ struct ciuki_settings {
     unsigned recent_count;          /* newest first */
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
+_Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");
+extern const char *const cfg_pointer_names[CFG_POINTER_BUILTINS];
+extern const char *const cfg_pointer_roles[CFG_POINTER_ROLES];
+static const unsigned cfg_pointer_shapes[CFG_POINTER_ROLES]={0,1,2,3,4,5,6,7,8,9,10,11,12,19,20,21};
+int cfg_pointer_select(struct ciuki_settings *, unsigned index);
+int cfg_pointer_save(struct ciuki_settings *, const char *name);
+int cfg_pointer_delete(struct ciuki_settings *, unsigned slot);
+int cfg_pointer_browse(struct ciuki_settings *, unsigned role, const char *path);
 extern const char *const cfg_theme_names[CFG_THEMES];
 extern const char *const cfg_mode_names[CFG_WALL_MODES];
 extern const char *const cfg_keyboard_names[CFG_KEYS_COUNT];     /* Catalog codes. */

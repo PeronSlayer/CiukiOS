@@ -3,6 +3,7 @@
  * optional Fonts page reads its trusted store through libfont. */
 #include "control.h"
 #include "../desktop/saver.h"
+#include "../desktop/pointer_image.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ enum {
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST };
+enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
 static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu"};
@@ -158,7 +160,10 @@ static void changed(struct cp_app *a)
     if (load(a,&now)) return; /* never merge against a failed/partial read */
     if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
-        now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme; }
+        now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme;
+        memcpy(now.pointer_file,a->cfg.pointer_file,sizeof(now.pointer_file));
+        memcpy(now.pointer_saved,a->cfg.pointer_saved,sizeof(now.pointer_saved));
+        strcpy(now.pointer_name,a->cfg.pointer_name); }
     else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
         now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
         now.language_indicator=a->cfg.language_indicator;
@@ -195,6 +200,7 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
 {
     strcpy(to->desktop_theme_name,from->desktop_theme_name);
     to->pointer_scheme=from->pointer_scheme; to->document_icon=from->document_icon; to->recycle_icon=from->recycle_icon;
+    strcpy(to->pointer_name,from->pointer_name); memcpy(to->pointer_file,from->pointer_file,sizeof(to->pointer_file));
     memcpy(to->desktop_themes,from->desktop_themes,sizeof(to->desktop_themes));
     to->appearance=from->appearance; to->appearance_set=from->appearance_set;
     memcpy(to->scheme,from->scheme,sizeof(to->scheme));
@@ -550,7 +556,9 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_WHEEL))) w->value=a->cfg.wheel_lines;
         if ((w=du_get(u,C_LAYOUT_SWITCH))) du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
         if ((w=du_get(u,C_KEY_INDICATOR))) w->value=a->cfg.language_indicator;
-        text(a,C_POINTER,a->cfg.pointer_scheme==1 ? "Pointers: Ciuki Large" : a->cfg.pointer_scheme==2 ? "Pointers: Ciuki Inverted" : "Pointers: Ciuki");
+        unsigned scheme=(unsigned)a->cfg.pointer_scheme<CFG_POINTER_BUILTINS ? (unsigned)a->cfg.pointer_scheme : 0;
+        snprintf(s,sizeof(s),"Pointers: %s",a->cfg.pointer_name[0] ? a->cfg.pointer_name : cfg_pointer_names[scheme]);
+        text(a,C_POINTER,s);
     }
     if (a->page==CP_KEYBOARD) {
         if (a->key_selected<0 || a->key_selected>=CFG_KEYS_COUNT ||
@@ -872,7 +880,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
                 strcpy(a->cfg.wallpaper,e->index==5 ? "/system/wallpapers/Ciuk2.png" : "ciuki");
                 a->cfg.wallpaper_mode=CFG_WALL_CENTER;
                 a->cfg.saver_kind=1; a->cfg.saver_enabled=1; a->cfg.saver_seconds=600;
-                a->cfg.pointer_scheme=e->index==1 || e->index==2 ? 1 : 0;
+                (void)cfg_pointer_select(&a->cfg,e->index==1 || e->index==2 ? 1 : 0);
                 if(a->cfg.pointer_scheme) a->cfg.appearance.effects|=AP_LARGE_ICONS;
             } else changed=!cfg_desktop_theme_use(&a->cfg,name,&a->sounds);
             if(changed) { a->display_sounds_dirty=1; snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",name); }
@@ -1009,6 +1017,54 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (hw_event(a, e)) return;
     if (ac_event(a, e)) return;
     switch (e->id) {
+    case C_TABS:
+        if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
+            a->mouse_tab=e->index; build(a);
+        }
+        break;
+    case C_POINTER_SCHEMES:
+        if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->pointer_count &&
+            !cfg_pointer_select(&a->cfg,a->pointer_indices[e->index])) { changed(a); build(a); }
+        break;
+    case C_POINTER_ROLES:
+        if (e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_POINTER_ROLES) {
+            a->pointer_role=(unsigned)e->index; build(a);
+        }
+        break;
+    case C_POINTER_BROWSE:
+        if (e->type==DU_EV_ACTIVATE)
+            du_file_dialog(u,C_POINTER_FILE,0,"Choose a cursor (.cur or .ani)","/system/cursors","",NULL,NULL);
+        break;
+    case C_POINTER_FILE:
+        if (e->type==DU_EV_DIALOG && !e->index && e->text) {
+            struct desk_pointer_image *p=desk_pointer_read(e->text);
+            if (!p || cfg_pointer_browse(&a->cfg,a->pointer_role,e->text))
+                text(a,C_STATUS,"Choose a valid CUR or ANI cursor (up to 64 pixels).");
+            else { a->cfg.pointer_name[0]=0; changed(a); build(a); }
+            free(p);
+        }
+        break;
+    case C_POINTER_DEFAULT:
+        if (e->type==DU_EV_ACTIVATE) {
+            a->cfg.pointer_file[a->pointer_role][0]=0; a->cfg.pointer_name[0]=0; changed(a); build(a);
+        }
+        break;
+    case C_POINTER_SAVE:
+        if (e->type==DU_EV_ACTIVATE) du_input_box(u,C_POINTER_NAME,"Save Pointer Scheme","Scheme name:","My Pointers");
+        break;
+    case C_POINTER_NAME:
+        if (e->type==DU_EV_DIALOG && !e->index && e->text) {
+            if (cfg_pointer_save(&a->cfg,e->text)<0) text(a,C_STATUS,"Use a unique name (up to 31 characters); four user schemes are available.");
+            else { changed(a); build(a); }
+        }
+        break;
+    case C_POINTER_DELETE:
+        if (e->type==DU_EV_ACTIVATE) {
+            for (unsigned k=0;k<CFG_POINTER_USERS;k++) if (a->cfg.pointer_name[0] && !strcmp(a->cfg.pointer_name,a->cfg.pointer_saved[k].name)) {
+                cfg_pointer_delete(&a->cfg,k); changed(a); build(a); break;
+            }
+        }
+        break;
     case 950:
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->autoplay_count) a->autoplay_selected=(unsigned)e->index;
         break;
@@ -1345,7 +1401,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_KEY_DEFAULT: if(e->type==DU_EV_ACTIVATE) {
         a->cfg.keyboard_default=a->cfg.keyboard=a->key_selected;save=1;
     } break;
-    case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->cfg.pointer_scheme=(a->cfg.pointer_scheme+1)%3;save=1;} break;
+    case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->mouse_tab=1;build(a);} break;
     case C_DOUBLE_TEST: if(e->type==DU_EV_ACTIVATE) {
         static uint64_t last; uint64_t now=a->ui->now;
         text(a,C_DOUBLE_TEST,last && now>=last && now-last<=(uint64_t)a->cfg.double_click_ms*1000000 ? "Double click detected" : "Click again to test"); last=now;
@@ -2040,6 +2096,10 @@ static void build(struct cp_app *a)
         a->tab_items[0].text[0] = page_labels[a->page];
         w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, CP_HEIGHT - 80, "");
         w->items = a->tab_items; w->count = 1;
+        if (a->page==CP_MOUSE) {
+            a->tab_items[0].text[0]="Buttons and Motion"; a->tab_items[1].text[0]="Pointers";
+            w->count=2; w->active=(unsigned)a->mouse_tab;
+        }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, "Control Panel")->anchors = DU_ANCHOR_BOTTOM;
     }
@@ -2160,6 +2220,30 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_JOYSTICK) {
         joystick_build(a);
     } else if (a->page == CP_MOUSE) {
+    if (a->mouse_tab==1) {
+        a->pointer_count=0;
+        for (unsigned i=0;i<CFG_POINTER_BUILTINS+CFG_POINTER_USERS;i++) {
+            const char *name=i<CFG_POINTER_BUILTINS ? cfg_pointer_names[i] : a->cfg.pointer_saved[i-CFG_POINTER_BUILTINS].name;
+            if (!*name) continue;
+            unsigned k=a->pointer_count++;
+            a->pointer_indices[k]=i;
+            a->pointer_schemes[k]=(struct du_item){.text={name},.selected=a->cfg.pointer_name[0] ? !strcmp(name,a->cfg.pointer_name) : i==(unsigned)a->cfg.pointer_scheme};
+        }
+        add(a,DU_LABEL,4390,24,44,400,18,"Scheme:");
+        w=add(a,DU_LISTVIEW,C_POINTER_SCHEMES,24,64,320,88,"");
+        w->items=a->pointer_schemes; w->count=a->pointer_count; list_style(w,"Scheme");
+        for (unsigned k=0;k<a->pointer_count;k++) if (a->pointer_schemes[k].selected) w->active=k;
+        du_list_ensure(w,w->active);
+        add(a,DU_BUTTON,C_POINTER_SAVE,360,64,164,24,"Save As...");
+        add(a,DU_BUTTON,C_POINTER_DELETE,360,98,164,24,"Delete")->disabled=!a->cfg.pointer_name[0];
+        for (unsigned k=0;k<CFG_POINTER_ROLES;k++) a->pointer_roles[k]=(struct du_item){.text={cfg_pointer_roles[k],a->cfg.pointer_file[k][0] ? a->cfg.pointer_file[k] : "(scheme default)"},.selected=k==a->pointer_role};
+        w=add(a,DU_LISTVIEW,C_POINTER_ROLES,24,168,500,130,"");
+        w->items=a->pointer_roles; w->count=CFG_POINTER_ROLES; list_style(w,"Customize");
+        w->active=a->pointer_role; du_list_ensure(w,w->active);
+        add(a,DU_BUTTON,C_POINTER_BROWSE,24,312,130,24,"Browse...");
+        add(a,DU_BUTTON,C_POINTER_DEFAULT,170,312,150,24,"Use Default");
+        add(a,DU_LABEL,4391,24,342,500,14,a->cfg.pointer_file[a->pointer_role][0] ? a->cfg.pointer_file[a->pointer_role] : "Default cursor from this scheme.");
+    } else {
     /* Mouse */
     add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, "Pointer &speed:");
     slider(a, C_SPEED, 24, 56, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
@@ -2176,6 +2260,7 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1511,24,234,170,14,"Wheel lines (101 = page):");
     slider(a,C_WHEEL,200,229,300,101,0);
     add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
+    }
     } else if (a->page == CP_KEYBOARD) {
     add(a,DU_LABEL,C_KEY_L,24,40,280,16,"&Language (installed layouts):");
     w=add(a,DU_LISTVIEW,C_KEY,24,60,286,80,"");w->items=a->key_items;list_style(w,"Language");
@@ -2399,6 +2484,7 @@ void cp_open(struct cp_app *a, int page)
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
     if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
+    if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;
     a->dm_updating = 0;

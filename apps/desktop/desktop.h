@@ -131,6 +131,7 @@ struct desk_client {
     int32_t v3_visibility;
     unsigned v3_cursor, v3_cursor_valid;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    struct desk_pointer_image *v3_cursor_image[4];
     uint32_t v3_cursor_pixels[4][1024];
     uint8_t v3_hot_x[4], v3_hot_y[4];
     /* fx-exeicons DESK_V3_WINDOW_ICON: the window's own icon (straight
@@ -552,6 +553,12 @@ struct desktop {
     uint32_t cursor_under[64*64]; struct desk_box cursor_box;
     int cursor_valid, cursor_dirty;
     unsigned cursor_shape, cursor_loaded;
+    struct desk_pointer_image *pointer_roles[CFG_POINTER_ROLES];
+    char pointer_paths[CFG_POINTER_ROLES][CFG_PATH_MAX];
+    const struct desk_pointer_image *pointer_animation;
+    unsigned pointer_frame;
+    int pointer_scheme_loaded;
+    uint64_t pointer_started, pointer_next;
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
@@ -971,6 +978,10 @@ void desk_accel_reset(struct desktop *, uint32_t generation);
 /* f2-92: one bounded offscreen-cache maintenance step (upload or check);
  * 1 when work remains. Call between frames. */
 int desk_accel_cache_step(struct desktop *, uint64_t now);
+void desk_pointer_release(struct desktop *);
+void desk_pointer_reload(struct desktop *);
+void desk_pointer_tick(struct desktop *);
+int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);
 void desk_text(struct desktop *, struct desk_box, int32_t, int32_t,
                const char *, int, uint32_t);

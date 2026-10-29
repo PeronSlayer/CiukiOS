@@ -250,6 +250,8 @@ void u32_desktop_cleanup(DWORD);
 void u32_clipboard_cleanup(DWORD);
 void u32_icons_cleanup(void);
 BOOL u32_tray_pixels(HICON,struct u32_surface *);
+/* WM-21: an owned cursor from a CUR/ANI file (LR_LOADFROMFILE), 0..64 px. */
+HCURSOR u32_cursor_file(const char *, int cx, int cy, UINT flags);
 void u32_drop_files(struct u32_window *,int,int,int);
 int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);

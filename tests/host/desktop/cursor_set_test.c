@@ -156,11 +156,13 @@ static void contexts(void)
     free(pixels);
     puts("PASS f2-99 context selection: text edit, link hit region, 8 resize edges/corners, busy, launch, appended cursor IDs over existing protocol");
 }
+
+#include "pointer_schemes_test.inc"
 int main(int argc, char **argv)
 {
     assert(argc==2); fake_reset(); desk_init(&d,&fake_ops,W,H); d.display=7;
     d.pixels=calloc(W*H,4); assert(d.pixels);
-    artwork(argv[1]); contexts();
+    artwork(argv[1]); cursor_files(); pointer_persistence(); pointer_roles(argv[1]); extended_presenter(); contexts();
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); free(d.pixels); assert(!fake_live()); fflush(stdout);
     return 0;

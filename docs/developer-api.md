@@ -7410,7 +7410,16 @@ Server snapshot, window/generation/request zero, no descriptors.
 8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index.
 
 ```c
-DESK_V3_CONTRAST = 98
+DESK_V3_CONTRAST = 98,
+```
+
+fx-cursors CURSOR_FILE (WM-21): client to desktop, 12 bytes: cursor id
+(1..4), file bytes (1..1 MiB), viewport (1..64 pixels), with one tightly
+packed 256-wide surface holding the CUR/ANI file. 99-101 stay with
+integration 12's v2 opcodes (DESK_DOS_POLICY/MODE, DESK_SET_WINDOW_FLAGS).
+
+```c
+DESK_V3_CURSOR_FILE = 102
 };
 ```
 

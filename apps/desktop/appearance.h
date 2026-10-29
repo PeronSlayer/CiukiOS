@@ -208,6 +208,8 @@ static inline int ap_decode(struct appearance *a,const char *p) {
     if(!ap_valid(&next)) return 0;
     *a=next; return 1;
 }
+/* desktop.cfg text ceiling for readers outside settings.h (CFG_TEXT_MAX). */
+#define AP_SETTINGS_MAX 65536u
 /* The same whitespace/CRLF rules as desktop.cfg. Last valid value wins. */
 static inline int ap_settings_decode(struct appearance *out,const char *text,unsigned bytes) {
     int found=0;

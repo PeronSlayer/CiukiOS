@@ -790,6 +790,7 @@ V3 wire rules, relative to the 16-byte envelope above:
 | SET_TITLE | count + UTF-8 | client; no fd |
 | SET_CURSOR | shape, custom id (0 builtin, 1–4 cached), signed ShowCursor count | client; no fd |
 | CURSOR_BITMAP (66) | id, hotspot x/y | client; one 32×32 surface, ARGB in the source pixels |
+| CURSOR_FILE (102) | id 1–4, file bytes 1–1 MiB, viewport 1–64 px | client; one 256-wide surface holding the whole CUR/ANI file, decoded and animated by the desktop (WM-21, `docs/design/pointer-schemes.md`) |
 | POINTER (67) | capture/clip/relative/hidden flags, logical client clip x/y/w/h | client; no fd |
 | WARP (68) | signed logical client x/y | focused process only; no synthetic raw motion |
 | LEASE (69) | request/release, logical w/h, depth | focused window; no fd |

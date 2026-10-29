@@ -40,7 +40,7 @@ int main(void)
     read_error=1; k32_regional(&r); assert(!r.italian && closes==2 && error==77); read_error=0;
     file="regional_locale=it_IT\nregional_digits=bogus\nregional_decimal=.\nregional_thousand=.\nregional_time=%X\n";
     k32_regional(&r); assert(r.italian && !strcmp(r.value[REG_DIGITS],"2") && !r.value[REG_THOUSAND][0] && reg_consistent(&r));
-    static char large[33000]; memset(large,'x',sizeof(large)-1);
+    static char large[REG_FILE_MAX+1000]; memset(large,'x',sizeof(large)-1); /* above the shared desktop.cfg ceiling */
     memcpy(large,"regional_locale=it_IT\n",22); file=large;
     k32_regional(&r); assert(!r.italian && closes==4 && error==77);
     puts("PASS G24 NLS settings reader: system drive, fragmented IO, CRLF, invalid/oversize/error fallback, handles, LastError");

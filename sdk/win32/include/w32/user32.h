@@ -364,6 +364,8 @@ int W32API ShowCursor(BOOL);
 HCURSOR W32API SetCursor(HCURSOR);
 HCURSOR W32API GetCursor(void);
 HCURSOR W32API LoadCursorA(HINSTANCE, const char *);
+HCURSOR W32API LoadCursorFromFileA(const char *);
+HCURSOR W32API LoadCursorFromFileW(const WCHAR *);
 HCURSOR W32API CreateCursor(HINSTANCE, int, int, int, int, const void *,
                             const void *);
 BOOL W32API DestroyCursor(HCURSOR);

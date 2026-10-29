@@ -903,7 +903,7 @@ int desk_theme_poll(const char *path, uint64_t now)
      * still seen. Missing file or key: the default theme. */
     static uint64_t next; static int started;
     static char last[CLASSIC_NAME_MAX] = "\001";
-    static char text[32768];
+    static char text[AP_SETTINGS_MAX];
     static uint32_t last_hash;
     if (started && now < next) return 0;
     started = 1; next = now + 2000000000ull;

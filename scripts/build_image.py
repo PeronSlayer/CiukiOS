@@ -28,7 +28,7 @@ BOOTSTAT_SECTOR = 9
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable, regenerated or very large data stays out.
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
-               "/system/hwids/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
+               "/system/hwids/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
 SFC_EXCLUDE_SUFFIX = (".sf2",)
 IMAGE_BYTES = 512 * 1024 * 1024
@@ -374,10 +374,12 @@ def desktop_payloads():
     thumbs, thumbnail_record = wallpaper_thumbnail_payloads()
     sources.update(thumbs)
     metadata["wallpaper_thumbnails"] = thumbnail_record
+    sources.update({f"/system/cursors/{name}": ROOT / "assets/cursors" / name
+                    for name in ("hourglass.ani", "working.ani")})
     sound_sources, sounds = sound_payloads()
     sources.update(sound_sources)
     metadata["sounds"] = sounds
-    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/Documents", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"}, metadata
+    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/Documents", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"}, metadata
 
 
 def firmware_payloads():

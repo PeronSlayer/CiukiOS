@@ -198,6 +198,10 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->surface >= 0) d->ops.close(c->surface);
     for (unsigned k=0;k<c->tx_count;k++) queued_attachments_close(d,&c->tx[(c->tx_head+k)%DESK_TX_MAX]);
     for (unsigned k=0;k<c->v3_over_count;k++) queued_attachments_close(d,&c->v3_over[(c->v3_over_head+k)%DESK_V3_OVER_MAX]);
+    for (unsigned k=0;k<4;k++) {
+        if (d->pointer_animation==c->v3_cursor_image[k]) { d->pointer_animation=NULL; d->pointer_next=0; }
+        free(c->v3_cursor_image[k]);
+    }
     free(c->v3_over);
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
     if (d->about == i) d->about = -1;
@@ -3564,6 +3568,7 @@ void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *
 }
 void desk_preferences_changed(struct desktop *d)
 {
+    desk_pointer_reload(d);
     d->text_dead=0;
     d->shell_caret_hidden=0;d->shell_caret_next=0;
     d->cursor_dirty=1;
@@ -3880,10 +3885,22 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (p.index && !(c->v3_cursor_valid&(1u<<(p.index-1)))) error=-ENOENT;
         else { c->cursor=p.flags; c->v3_cursor=p.index; c->v3_visibility=p.result; d->cursor_loaded=DESK_CURSOR_COUNT; desk_cursor_update(d); }
         break;
+    case DESK_V3_CURSOR_FILE: {
+        void *pixels=d->ops.map(m->fds[0],PROT_READ);
+        if (!pixels || pixels==MAP_FAILED) error=-ENOMEM;
+        else {
+            error=desk_pointer_install(d,i,p.index,pixels,p.count,p.width);
+            d->ops.unmap(pixels,info.allocation_bytes);
+        }
+        if (!error) close_attachments(d,m,-1);
+        break;
+    }
     case DESK_V3_CURSOR_BITMAP: {
         void *pixels=d->ops.map(m->fds[0],PROT_READ);
         if (!pixels || pixels==MAP_FAILED) error=-ENOMEM;
         else {
+            if (d->pointer_animation==c->v3_cursor_image[p.index-1]) { d->pointer_animation=NULL; d->pointer_next=0; }
+            free(c->v3_cursor_image[p.index-1]); c->v3_cursor_image[p.index-1]=NULL;
             memcpy(c->v3_cursor_pixels[p.index-1],pixels,4096); c->v3_cursor_valid|=1u<<(p.index-1);
             c->v3_hot_x[p.index-1]=(uint8_t)p.x; c->v3_hot_y[p.index-1]=(uint8_t)p.y;
             d->ops.unmap(pixels,info.allocation_bytes); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;

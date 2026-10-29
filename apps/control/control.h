@@ -337,6 +337,9 @@ struct cp_app {
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
     char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
+    int mouse_tab; unsigned pointer_role, pointer_count;
+    unsigned pointer_indices[CFG_POINTER_BUILTINS+CFG_POINTER_USERS];
+    struct du_item pointer_schemes[CFG_POINTER_BUILTINS+CFG_POINTER_USERS], pointer_roles[CFG_POINTER_ROLES];
     struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 16], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];
     struct du_item layout_items[CFG_KEYS_COUNT], switch_items[3];
     char key_labels[CFG_KEYS_COUNT][80];

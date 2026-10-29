@@ -486,7 +486,7 @@ static void wm_end(void)
     desk_shell_drag_cancel(&d);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_folder_destroy(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
-    desk_render_release(&d); free(d.pixels); free(scanout);
+    desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     vram_first=vram_end=0;
@@ -1805,6 +1805,11 @@ static void row_input_preferences(unsigned m)
     pointer_to(0,0);step("large pointer clipped at top left");
     pointer_to((int)d.width-1,(int)d.height-1);step("large pointer clipped at bottom right");
     pointer_to(390,270);step("large pointer over a client");
+    d.sh.cfg.pointer_scheme=3;desk_preferences_changed(&d);step("64 pixel extra-large pointer");
+    pointer_to(0,0);step("64 pixel pointer clipped at top left");
+    pointer_to((int)d.width-1,(int)d.height-1);step("64 pixel pointer clipped at bottom right");
+    d.sh.cfg.pointer_scheme=6;desk_preferences_changed(&d);d.cursor_shape=DESK_CURSOR_BUSY;step("animated hourglass first frame");
+    turn(150000000);step("animated hourglass compositor deadline");
     d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);step("inverted pointer applied");
     pointer_to(415,260);step("inverted pointer follows the mouse");
     d.sh.cfg.mouse_trails=7;desk_preferences_changed(&d);step("trails enabled");

@@ -87,3 +87,27 @@ it does not generate the active Ciuki header.
 Its Tango, Classic and 3D Contrast drawings retain their Public Domain
 notices. The Tango scheme follows the Tango Desktop Project style guidance;
 the icon authors and release notice remain in `assets/icons/`.
+
+## Pointer schemes and animation (fx-shell-gaps6 A)
+
+Mouse > Pointers offers the Windows Standard, Large, Extra Large, Inverted,
+Animated Hourglasses and 3D-style variants using this project's free artwork.
+Extra Large uses a 64x64 software cursor; imported cursors retain their alpha.
+Browse replaces one role; Save As and Delete manage four user scheme slots
+in each user's desktop.cfg. The existing Accessibility choices remain a
+subset. See `docs/design/pointer-schemes.md` for format limits and fallback.
+
+`hourglass.ani` and `working.ani` are free original MIT hourglass animations
+from the source art in `scripts/cursors/build_hourglass.py`; the working
+variant combines it with the retained Public Domain Classic arrow source
+from `scripts/build_cursors.py`. No Windows artwork is redistributed.
+`hourglass.h` embeds the exact same files for the supplied schemes, so their
+animation works even without a filesystem read. Reproduce/check all three:
+
+```sh
+python3 scripts/cursors/build_hourglass.py
+python3 scripts/cursors/build_hourglass.py --check
+```
+
+The compositor advances frames on its existing turn and sleeps until the
+next frame boundary. Static or hidden cursors add no animation deadline.
