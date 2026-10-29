@@ -6,8 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "internet_options.h"
-static inline int internet_load(const char *path,struct cp_internet_options *out)
+static inline int internet_load_file(const char *path,struct cp_internet_options *out)
 {
     internet_defaults(out);FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
     struct cp_internet_options parsed;internet_defaults(&parsed);
@@ -40,7 +41,7 @@ static inline int internet_load(const char *path,struct cp_internet_options *out
     if(bad || !internet_valid(&parsed)) { errno=EINVAL;return -1; }
     *out=parsed;return 0;
 }
-static inline int internet_save(const char *path,const struct cp_internet_options *o)
+static inline int internet_save_file(const char *path,const struct cp_internet_options *o)
 {
     if(!internet_valid(o)) { errno=EINVAL;return -1; }
     char temporary[560],data[2048];
@@ -56,5 +57,43 @@ static inline int internet_save(const char *path,const struct cp_internet_option
     if(!error && rename(temporary,path))error=errno;
     if(error) { unlink(temporary);errno=error;return -1; }
     return 0;
+}
+/* Global Internet policy may be shared, credentials never are. Both the
+ * applet and browser use the same per-user proxy record. */
+static inline int internet_proxy_path(char path[600],int create)
+{
+    const char *root=getenv("USERPROFILE");
+    if(!root || strncmp(root,"/Windows/Profiles/",18) || !root[18] || strlen(root)>=96 || strstr(root,"/..")) { errno=EACCES;return -1; }
+    snprintf(path,600,"%s/Application Data/NetSurf",root);
+    if(create) {
+        for(char *p=path+1;*p;p++)if(*p=='/') {
+            *p=0;int error=mkdir(path,0700) && errno!=EEXIST;*p='/';if(error)return -1;
+        }
+        if(mkdir(path,0700) && errno!=EEXIST)return -1;
+    }
+    strcat(path,"/Proxy.cfg");return 0;
+}
+static inline int internet_load(const char *path,struct cp_internet_options *out)
+{
+    int result=internet_load_file(path,out);
+    if(result || strcmp(path,INTERNET_OPTIONS_PATH))return result;
+    out->proxy_user[0]=out->proxy_password[0]=0;
+    char private_path[600];struct cp_internet_options credentials;
+    if(!internet_proxy_path(private_path,0) && !internet_load_file(private_path,&credentials) &&
+       !strcmp(credentials.proxy,out->proxy) && credentials.port==out->port) {
+        strcpy(out->proxy_user,credentials.proxy_user);strcpy(out->proxy_password,credentials.proxy_password);
+    }
+    memset(&credentials,0,sizeof(credentials));return 0;
+}
+static inline int internet_save(const char *path,const struct cp_internet_options *o)
+{
+    if(strcmp(path,INTERNET_OPTIONS_PATH))return internet_save_file(path,o);
+    if(!internet_valid(o)) { errno=EINVAL;return -1; }
+    char private_path[600];
+    if(internet_proxy_path(private_path,1)) {
+        if(o->proxy_user[0] || o->proxy_password[0])return -1;
+    } else if(internet_save_file(private_path,o))return -1;
+    struct cp_internet_options policy=*o;policy.proxy_user[0]=policy.proxy_password[0]=0;
+    return internet_save_file(path,&policy);
 }
 #endif
