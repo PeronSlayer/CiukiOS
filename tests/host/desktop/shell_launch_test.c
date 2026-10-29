@@ -31,6 +31,10 @@
 #include <time.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include "../../../apps/control/internet_storage.h"
+static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
+#undef INTERNET_OPTIONS_PATH
+#define INTERNET_OPTIONS_PATH findnet_options_path
 static struct ciuki_display_info startup_display_info;
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
@@ -302,6 +306,7 @@ int shell_fstat(int fd, struct stat *st)
     errno=EBADF; return -1;
 }
 static int expect_files_test, expect_note_test, expect_authority=-1, expect_test=0;
+static const char *expect_files_arg;
 static const char *expect_note_arg, *expect_dosbox[2], *expect_control_arg, *expect_netsurf[2];
 static unsigned dosbox_spawns, netsurf_spawns;
 static const char *expect_help_arg; static unsigned help_spawns;
@@ -335,7 +340,11 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
     if (!strcmp(path,"/Programs/files")) {
         assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
-        assert(expect_files_test ? argv[2] && !strcmp(argv[2],"--test=files") && !argv[3] : !argv[2]);
+        unsigned at=2;
+        if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
+        if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
+        if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
+        assert(!argv[at]);
     } else if (!strcmp(path,"/Programs/ciuknote")) {
         /* f2-32: --test=ciuknote only in its scenario; the path argument only through LAUNCH from Files. */
         assert(!strcmp(argv[0],"ciuknote") && !strcmp(argv[1],"--channel-fd=3") && count==1);
@@ -1282,6 +1291,40 @@ __attribute__((noinline)) static void test_netsurf_record(void)
     puts("PASS f6-19 NetSurf record: Programs root (not Developer), internet-web-browser icon, \"Web browser\", "
          "--channel-fd=3 from the menu, Run and GATE_BROWSER routes, window icon by launch identity");
 }
+__attribute__((noinline)) static void test_findnet_routes(void)
+{
+    static struct desktop d;
+    fake_reset();next_pair=20;desk_init(&d,&fake_ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;d.terminate=fake_terminate;d.authority_fd=-1;
+    expect_files_test=0;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));desk_program_add(&d,"netsurf",elf,sizeof(elf));
+    char directory[]="/tmp/ciuki-findnet-XXXXXX";assert(mkdtemp(directory));
+    char path[256];snprintf(path,sizeof(path),"%s/internet.cfg",directory);findnet_options_path=path;
+    unsigned spawned=netsurf_spawns;
+    desk_menu_open(&d,SH_MENU_START,0,0);key(&d,0x21);
+    assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_FIND);
+    struct sh_menu *m=&d.sh.menus[1];
+    assert(m->count==3 && item_at(m,"Computer")<0 && item_at(m,"Computer...")<0);
+    assert(m->items[1].action==SH_ACT_FIND_INTERNET && m->items[1].mark==8);
+    assert(m->items[2].action==SH_ACT_FIND_PEOPLE && m->items[2].mark==1);
+    expect_netsurf[0]=INTERNET_SEARCH_DEFAULT;expect_netsurf[1]=NULL;
+    key(&d,0x17);assert(!d.sh.levels && netsurf_spawns==spawned+1);
+    drop_all(&d);
+    struct cp_internet_options options;internet_defaults(&options);strcpy(options.search,"https://example.test/search?mode=lite&lang=en");
+    assert(!internet_save(path,&options));expect_netsurf[0]=options.search;
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_ENTER);
+    assert(!d.sh.levels && netsurf_spawns==spawned+2);drop_all(&d);
+    expect_files_arg="people:";
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,0x19);
+    assert(!d.sh.levels && d.children[0].pid);drop_all(&d);expect_files_arg=NULL;
+    FILE *f=fopen(path,"w");assert(f);assert(fputs("search=javascript:bad\n",f)>=0);assert(!fclose(f));
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,0x17);
+    assert(!d.sh.levels && netsurf_spawns==spawned+2 && d.sh.notification.active);
+    assert(!unlink(path) && !rmdir(directory));findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
+    expect_netsurf[0]=expect_netsurf[1]=NULL;drop_all(&d);fake_reset();
+    puts("PASS fx-findnet menu/launcher: Files, Internet and People routes/access keys, no Computer, current/default URL as one NetSurf argument and malformed-settings refusal");
+}
 static unsigned music_mixer_calls;
 static int music_mixer_set(struct desktop *d,uint32_t l,uint32_t r,uint32_t mute)
 { (void)d; assert(l==30 && r==60 && !mute); music_mixer_calls++; return 0; }
@@ -1782,6 +1825,7 @@ int main(int argc,char **argv)
     test_menu_icons(); test_g8_open_with_record(); test_g9_run(); test_fx_pif_desktop();
     test_hwreport_menu();
     test_netsurf_record();
+    test_findnet_routes();
     test_launch_timing();
     test_wallpaper_startup();
     test_shutdown_sequence();

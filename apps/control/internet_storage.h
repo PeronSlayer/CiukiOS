@@ -19,6 +19,7 @@ static inline int internet_load_file(const char *path,struct cp_internet_options
         if(!n || line[0]=='#')continue;
         char *value=strchr(line,'=');if(!value) { bad=1;break; }*value++=0;
         if(!strcmp(line,"home")) { if(strlen(value)>=sizeof(parsed.home)) { bad=1;break; }strcpy(parsed.home,value); }
+        else if(!strcmp(line,"search")) { if(strlen(value)>=sizeof(parsed.search)) { bad=1;break; }strcpy(parsed.search,value); }
         else if(!strcmp(line,"proxy")) { if(strlen(value)>=sizeof(parsed.proxy)) { bad=1;break; }strcpy(parsed.proxy,value); }
         else if(!strcmp(line,"proxy_user") || !strcmp(line,"proxy_password") || !strcmp(line,"trusted") || !strcmp(line,"restricted")) {
             char *dest=!strcmp(line,"proxy_user")?parsed.proxy_user:!strcmp(line,"proxy_password")?parsed.proxy_password:!strcmp(line,"trusted")?parsed.trusted:parsed.restricted;
@@ -44,10 +45,10 @@ static inline int internet_load_file(const char *path,struct cp_internet_options
 static inline int internet_save_file(const char *path,const struct cp_internet_options *o)
 {
     if(!internet_valid(o)) { errno=EINVAL;return -1; }
-    char temporary[560],data[2048];
+    char temporary[560],data[3072];
     int n=snprintf(temporary,sizeof(temporary),"%s.XXXXXX",path);
     if(n<0 || (size_t)n>=sizeof(temporary)) { errno=ENAMETOOLONG;return -1; }
-    n=snprintf(data,sizeof(data),"home=%s\nproxy=%s\nport=%u\ncache_mb=%u\nhistory_days=%u\nproxy_user=%s\nproxy_password=%s\ntrusted=%s\nrestricted=%s\nbypass_local=%u\nscripts=%u%u%u%u\n",o->home,o->proxy,o->port,o->cache_mb,o->history_days,o->proxy_user,o->proxy_password,o->trusted,o->restricted,o->bypass_local,o->scripts[0],o->scripts[1],o->scripts[2],o->scripts[3]);
+    n=snprintf(data,sizeof(data),"home=%s\nsearch=%s\nproxy=%s\nport=%u\ncache_mb=%u\nhistory_days=%u\nproxy_user=%s\nproxy_password=%s\ntrusted=%s\nrestricted=%s\nbypass_local=%u\nscripts=%u%u%u%u\n",o->home,o->search,o->proxy,o->port,o->cache_mb,o->history_days,o->proxy_user,o->proxy_password,o->trusted,o->restricted,o->bypass_local,o->scripts[0],o->scripts[1],o->scripts[2],o->scripts[3]);
     if(n<0 || (size_t)n>=sizeof(data)) { errno=EFBIG;return -1; }
     int fd=mkstemp(temporary);if(fd<0)return -1;
     int error=0;size_t used=0;

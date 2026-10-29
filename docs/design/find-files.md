@@ -66,5 +66,6 @@ No syscall or desktop protocol allocation is needed.
 [File Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)
 confirms that not all filesystems record creation/access timestamps and FAT
 access has day resolution. This merge retains the delivered Date Modified
-criteria; creation/access date choices, Find Computer, Internet and People
-remain gaps. No guest or hardware qualification is claimed by host tests.
+criteria; creation/access date choices and Find Computer remain gaps.
+Internet and People are implemented by fx-findnet, described in
+`find-people-internet.md`. No guest or hardware qualification is claimed by host tests.

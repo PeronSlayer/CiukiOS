@@ -19,6 +19,7 @@
 #include "wallpaper_io.h"
 #include "diag_record.h"
 #include "profile.h" /* sec-user-05: session profile root and temp */
+#include "../control/internet_storage.h"
 #include "logon_session.h"   /* sec-user-03 */
 #include "../logon/logon_proto.h"
 #ifdef __i386__
@@ -475,6 +476,23 @@ static struct {
     unsigned exited_next;
 } launcher={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
 static struct launch_job launch_sync_job;
+/* Find Internet resolves its private sentinel on the launcher worker, so
+ * menu handling performs no settings I/O. The URL remains one argv word. */
+static ciuki_pid_t launch_spawn(struct launch_job *job)
+{
+    char *argv[LAUNCH_ARGV];memcpy(argv,job->argv,sizeof(argv));
+    struct cp_internet_options *options=NULL;
+    if(!strcmp(job->program.name,"netsurf"))for(unsigned i=1;i<LAUNCH_ARGV && argv[i];i++) {
+        if(strcmp(argv[i],"search:"))continue;
+        options=malloc(sizeof(*options));
+        if(!options) { errno=ENOMEM;return -1; }
+        if(internet_load(INTERNET_OPTIONS_PATH,options)) { int error=errno;free(options);errno=error;return -1; }
+        argv[i]=options->search;
+        break;
+    }
+    ciuki_pid_t pid=ciuki_spawn(job->program.path,argv,job->env,job->mapping,job->mappings,0);
+    int error=errno;free(options);errno=error;return pid;
+}
 static void *launcher_run(void *unused)
 {
     desk_worker_role("launcher");
@@ -494,7 +512,7 @@ static void *launcher_run(void *unused)
         uint64_t begin=monotonic();
         if (job->mark) job->mark(CIUKI_LAUNCH_BEGIN,0,job->click_ns/1000);
         errno=0;
-        ciuki_pid_t pid=ciuki_spawn(job->program.path,job->argv,job->env,job->mapping,job->mappings,0);
+        ciuki_pid_t pid=launch_spawn(job);
         int error=errno;
         uint64_t end=monotonic();
         pthread_mutex_lock(&launcher.lock);
@@ -658,7 +676,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     }
     if (index>=0) {
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_BEGIN,0,click_ns/1000);
-        pid=ciuki_spawn(job->program.path,job->argv,job->env,job->mapping,job->mappings,0);
+        pid=launch_spawn(job);
     }
     error=errno;
     close(pair[1]);

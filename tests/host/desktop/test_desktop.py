@@ -942,6 +942,7 @@ class AppCaseReplayTests(unittest.TestCase):
                  *((f"deskui_{n}", posix, ROOT / f"apps/libdeskui/{n}.c") for n in ("clipboard", "clipfile", "clipstore")),   # the shared clipboard (G5)
                  *((f"libprint_{n}", posix, ROOT / f"apps/libprint/{n}.c") for n in ("dialog", "print", "render")),   # Page Setup and Print (G31) for CiukNote
                  ("files_main", os_calls + ["-Dmain=files_main"], ROOT / "apps/files/files.c"),
+                 ("files_people", posix, ROOT / "apps/files/people.c"),
                  ("files_app", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/app.c"), ("files_model", posix, ROOT / "apps/files/model.c"),
                  ("files_backup", posix, ROOT / "apps/files/backup.c"),
                  ("files_transfer", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/transfer.c"),

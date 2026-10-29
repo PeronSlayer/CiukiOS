@@ -488,6 +488,7 @@ static const char *icon_position_name(const struct desktop *d, int index)
 static const struct { int kind; const char *label; char key; } access_keys[] = {
     {SH_MENU_START,"Programs",'p'},{SH_MENU_START,"Documents",'d'},{SH_MENU_START,"Settings",'s'},
     {SH_MENU_START,"Find",'f'},{SH_MENU_FIND,"Files or Folders...",'f'},
+    {SH_MENU_FIND,"On the Internet",'i'},{SH_MENU_FIND,"People...",'p'},
     {SH_MENU_START,"Help",'h'},{SH_MENU_START,"Run...",'r'},{SH_MENU_START,"Shut Down...",'u'},
     {SH_MENU_START,"Favorites",'a'},
     {SH_MENU_SETTINGS,"Control Panel",'c'},{SH_MENU_SETTINGS,"Task Manager",'t'},
@@ -621,6 +622,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_FIND:
         item(m, "Files or Folders...", "system-search", SH_ACT_FIND, 0, 0);
+        item(m, "On the Internet", "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
+        item(m, "People...", "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
         break;
     case SH_MENU_PROGRAMS: {
         /* f2-95: opening the menu asks for a fresh scan; the menu shows the
@@ -1165,6 +1168,13 @@ static void act(struct desktop *d, const struct sh_item *it)
     char argument[24];
     switch (it->action) {
     case SH_ACT_FIND: desk_shell_find(d, 0); break;
+    case SH_ACT_FIND_PEOPLE: launch_named(d,"files","people:"); break;
+    case SH_ACT_FIND_INTERNET: {
+        const char *args[]={"search:"};
+        int r=desk_task_launch_args(d,"netsurf",args,1);
+        if(r<0)desk_shell_notify_error(d,"Internet search could not be opened",-r);
+        break;
+    }
     case SH_ACT_FOLDER_EXPLORE:
         if (d->sh.custom && it->arg>=0 && (unsigned)it->arg<d->sh.custom->folders_count) launch_named(d,"files",d->sh.custom->folders[it->arg]);
         break;

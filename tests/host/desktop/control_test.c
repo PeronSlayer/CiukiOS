@@ -605,9 +605,14 @@ static void internet_page(void)
     attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;a.host.internet_default=internet_default_program;
     a.host.internet_programs=internet_programs_open;a.host.internet_clear_history=internet_clear;cp_open(&a,CP_INTERNET);
     assert(cp_page_index("internet")==CP_INTERNET && du_get(&u,1700) && du_get(&u,1704));
+    assert(du_get(&u,1718) && !strcmp(du_get(&u,1718)->text,INTERNET_SEARCH_DEFAULT));
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1700),"https://example.test/home");du_set_text(du_get(&u,1701),"proxy.example.test");
     du_set_text(du_get(&u,1702),"3128");du_set_text(du_get(&u,1703),"4");at_click_widget(&u,1704);
     assert(internet_saves==1 && internet_saved.port==3128 && internet_saved.cache_mb==4 && !strcmp(internet_saved.home,"https://example.test/home"));
+    assert(!strcmp(internet_saved.search,"https://example.test/search?mode=lite"));
+    du_set_text(du_get(&u,1718),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1703),"17");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1703),"2");du_set_text(du_get(&u,1700),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1700),"https://example.test/home");
