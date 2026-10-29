@@ -55,6 +55,54 @@ static int hc_force_request(int action) { hc_forces++; hc_force_action=action; e
 /* Review 2, finding 8: processes below this PID have exited (confirmed gone). */
 static uint32_t hc_gone_below;
 static int hc_alive(struct desktop *d, uint32_t pid) { (void)d; return pid>=hc_gone_below; }
+static void test_close_run_focus(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    /* acc-accounts d63b25c1: Alt+F4 on CD Player, Win+R, then a delayed
+     * close-timeout dialog consumed C as Cancel and Run received "ontrol".
+     * Exercise both native and Win32 windows, including a hidden Win32 owner. */
+    for (unsigned kind=0;kind<3;kind++) {
+        es_setup(); d->terminate=hc_terminate; hc_terms=0; next_pair=20;
+        int app=kind ? es_v3_window(590,"CD Player") : hc_client(590,"Native player");
+        hc_alt_f4(); assert(d->clients[app].closing);
+        if (kind==2) {
+            struct desk_client *c=&d->clients[app];
+            struct ciuki_message m; desk_v3_message(&m,DESK_V3_PLACE,28,++es_v3_token,c->v3_id,c->v3_generation);
+            m.sender_pid=590; desk_put32(m.data+16,(uint32_t)c->frame.x); desk_put32(m.data+20,(uint32_t)c->frame.y);
+            desk_put32(m.data+24,160); desk_put32(m.data+28,80); desk_put32(m.data+32,1);
+            desk_put32(m.data+36,2); desk_put32(m.data+40,c->v3_style);
+            assert(!desk_v3_receive(d,(int)c->v3_peer-1,&m) && c->minimized);
+        }
+        hc_key(0x15b,1); hc_key(0x13,1); hc_key(0x13,0); hc_key(0x15b,0);
+        int run=d->focus; assert(run>=0 && d->clients[run].internal==DESK_INTERNAL_RUN);
+        d->clients[app].unresponsive=1;
+        shutdown_at(6000000000ull);
+        static const int codes[]={0x2e,0x18,0x31,0x14,0x13,0x18,0x26,0x39,0x0c,0x0c,
+                                  0x19,0x1e,0x31,0x12,0x26,0x0d,0x16,0x1f,0x12,0x13,0x1f};
+        for (unsigned k=0;k<sizeof(codes)/sizeof(codes[0]);k++) { hc_key(codes[k],1); hc_key(codes[k],0); }
+        if (strcmp(d->sh.run_text,"control --panel=users"))
+            fprintf(stderr,"close/Run regression: kind=%u typed=%s\n",kind,d->sh.run_text);
+        assert(!strcmp(d->sh.run_text,"control --panel=users"));
+        assert(d->focus==run && !d->end_task.kind && !hc_terms && d->clients[app].close_sent_ns);
+        assert(!desk_session_deadline(d)); /* deferred close never polls an overdue timer */
+        hc_key(DU_KEY_ENTER,1); hc_key(DU_KEY_ENTER,0);
+        assert(!strcmp(d->sh.want_run,"control --panel=users"));
+        d->programs[0]=(struct desk_program){"control","/Programs/control"}; d->program_count=1; d->launch=launch_program;
+        expect_control_arg="--panel=users"; unsigned before=control_spawns;
+        char line[DESK_RUN_MAX]; strcpy(line,d->sh.want_run); d->sh.want_run[0]=0;
+        int pid=run_command(d,line); assert(pid>0 && control_spawns==before+1 && !d->sh.run);
+        expect_control_arg=NULL;
+        /* Returning to the timed-out application's visible window still
+         * permits the original close prompt, without killing the process. */
+        d->clients[app].minimized=0; desk_focus(d,app);
+        assert(desk_session_deadline(d)==6000000000ull);
+        shutdown_at(6000000001ull);
+        assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==590 && !hc_terms);
+        desk_end_task_choice(d,0);
+        shutdown_cleanup();
+    }
+    puts("PASS acc-accounts close/Run: native, Win32 and hidden owner preserve control --panel=users, launch Control Panel, no overdue poll, foreground retry works");
+}
 static void test_t23_hang_close(void)
 {
     struct desktop *d=&shutdown_desktop;

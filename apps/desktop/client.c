@@ -1787,6 +1787,17 @@ void desk_request_close(struct desktop *d, int i)
     if (d->shell_test && d->shell_stage==4 && c->pid==d->shell_pid) d->shell_stage=5;
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }
+/* A delayed WM_CLOSE timeout has no foreground permission after the user
+ * moved on. In particular its Cancel mnemonic must not consume typing in
+ * Run (acc-accounts d63b25c1). Keep the close pending until the application's
+ * visible window is foreground again. Explicit End Task and session shutdown
+ * have their own user-requested escalation paths. Share this with the wake
+ * deadline: a deferred prompt must not keep polling an expired timer. */
+static int close_prompt_foreground(const struct desktop *d, const struct desk_client *c)
+{
+    return !c->minimized && !d->sh.levels && !d->sh.switcher && d->focus>=0 &&
+           d->clients[d->focus].window && d->clients[d->focus].pid==c->pid;
+}
 void desk_close_timeouts(struct desktop *d)
 {
     if (d->power.state) return; /* shutdown owns its three-second deadline */
@@ -1807,6 +1818,7 @@ void desk_close_timeouts(struct desktop *d)
         struct desk_client *c=&d->clients[i];
         if (!c->window || c->internal || !c->closing || !c->close_sent_ns || c->version==DESK_VERSION || !c->pid ||
             !c->unresponsive || d->now_ns<c->close_sent_ns+DESK_HUNG_NS || d->now_ns<c->hang_retry_ns) continue;
+        if (!close_prompt_foreground(d,c)) continue;
         c->close_sent_ns=0; /* one dialog per close request */
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
         return;
@@ -2837,7 +2849,8 @@ uint64_t desk_session_deadline(const struct desktop *d)
     }
     if (!s->state && !d->end_task.kind && !d->power.state) for (int i=0; i<DESK_CLIENTS; i++) {
         const struct desk_client *c=&d->clients[i];
-        if (c->window && c->closing && c->close_sent_ns && c->unresponsive && c->version!=DESK_VERSION) {
+        if (c->window && c->closing && c->close_sent_ns && c->unresponsive && c->version!=DESK_VERSION &&
+            close_prompt_foreground(d,c)) {
             uint64_t t=c->close_sent_ns+DESK_HUNG_NS;
             if (t<c->hang_retry_ns) t=c->hang_retry_ns;
             if (!next || t<next) next=t;
