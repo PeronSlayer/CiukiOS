@@ -126,7 +126,7 @@ void reclaim_poll(uint64_t now)
     if (active && !v.pressure && !work_active) end_episode(&v);
     if ((!pending.episodes && !active) || (last_report && now-last_report<1000)) { irq_restore(f); return; }
     if (active) capture_episode(&v);
-    /* Exact per-category resident snapshots remain in the 30 s ledger.
+    /* Exact per-category resident snapshots remain in the 60 s ledger.
      * The single protected episode summary coalesces rapid pressure bursts. */
     uint32_t episodes=pending.episodes, scanned=pending.scanned, reclaimed=pending.reclaimed;
     uint32_t dirty=pending.dirty, inflight=pending.inflight, pinned=pending.pinned;

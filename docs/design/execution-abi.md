@@ -594,9 +594,13 @@ Panic output remains immediate; explicit operator/evidence overlays remain
 synchronous. No normal console drawing occurs while the desktop owns the grant.
 
 The device-priority cpustat task emits the research section 5 records every
-2000 ms in verbose/test boots, and on a threshold in normal boots. A complete
-`[desktop] stall` diagnostic submitted to the console stream wakes it for an
-immediate report. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
+2000 ms in verbose/test boots, and on a threshold in normal boots. Normal
+boots admit at most one full dump per 60 seconds. A complete `[desktop] stall`
+diagnostic submitted to the console stream requests a report using the same
+budget; only an admitted request wakes the reporter (`fx-acc-serialcap`).
+Sampling and counter resets continue between published windows. Repeated
+donation-cycle warnings share a one-second limit across the two kwait paths;
+every cyclic edge is still refused. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
 before calibration); IRQ time is separated from task shares. Timer samples
 separate kernel and user/VM86 execution. The class shares total 1000 permille
 (rounding belongs to normal); reaping preserves class totals and reports
