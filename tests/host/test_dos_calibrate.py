@@ -145,7 +145,16 @@ def write_nested(disk, files, scratch):
     games.copy_files(inner, files, scratch)
     with Path(disk).open('r+b') as stream:
         stream.seek(offset + inner_offset); stream.write(inner.read_bytes())
+    # Writes straight into the base (the pre-fx-dosc model) keep its sidecar
+    # true, as desktop_c() verifies the base bytes against UNIFIED.SHA.
+    digest = sha(inner.read_bytes()).encode() + b'\n'
     inner.unlink()
+    with Path(disk).open('rb') as stream:
+        stream.seek(offset); outer.write_bytes(stream.read(size))
+    games.copy_files(outer, {'/SYSTEM/DOS/UNIFIED.SHA': digest}, scratch)
+    with Path(disk).open('r+b') as stream:
+        stream.seek(offset); stream.write(outer.read_bytes())
+    outer.unlink()
 
 
 def desktop_journal(work, base, after):

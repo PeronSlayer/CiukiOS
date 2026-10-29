@@ -39,7 +39,7 @@ class ExclusiveLock:
 
 
 SLOT_DEFAULT=2
-SLOT_MAX=4
+SLOT_MAX=8   # owner 2026-10-29: parallel DOS calibrations while memory allows (1.5 GiB per guest scope)
 SCOPE_PREFIX='ciuki-test-'
 
 

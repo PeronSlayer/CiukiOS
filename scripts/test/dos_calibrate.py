@@ -638,7 +638,7 @@ class Session:
         self.boot.state[self.boot.index].update(status='pass' if status in PASSING else 'fail')
         self.rows.append(row)
 
-    def finish(self, result, disk=None):
+    def finish(self, result, disk=None, selftest=None):
         """After the verified teardown: the installed tree, run.json, and an
         outcome that can never pass a gate (not_run, as a calibration)."""
         title, _ = games.title_for(self.identity, self.root)
@@ -1014,10 +1014,9 @@ def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=F
     require(executable is not None, 'qemu-system-i386 unavailable')
     firmware = runner.find_firmware(executable)
     with ExitStack() as locks:
-        # One QEMU at a time: every runner slot, and no foreign QEMU.
-        for path in res.slot_paths(res.common_lock(root), res.SLOT_MAX):
-            locks.enter_context(res.ExclusiveLock(path))
-        require(res.qemu_count() == 0, 'another QEMU is running')
+        # Owner decision 2026-10-29: calibrations run in parallel while the
+        # host has memory; each run holds one runner slot (CIUKI_RUNNER_SLOTS).
+        locks.enter_context(res.SlotLock(res.common_lock(root)))
         result, directory = runner.run_case(root, SUITE, case, profile, image, executable, firmware)
     return summarize(identity, result, directory)
 
