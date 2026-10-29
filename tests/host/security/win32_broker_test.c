@@ -19,6 +19,8 @@ struct boundary {
 };
 static struct boundary f;
 static struct rb_broker broker;
+static unsigned wire_calls, direct_calls;
+static int lose_direct_reply;
 static int role(void *p){(void)p;return 0;}
 static int inspect(void *p,uintptr_t lease,struct rb_identity *out){struct boundary *b=p;if(!lease||lease>3||!b->live[lease-1])return -ESRCH;*out=b->peer[lease-1];return 0;}
 static int retain(void *p,uintptr_t l){struct boundary *b=p;if(!l||l>3||!b->live[l-1])return -ESRCH;b->refs[l-1]++;return 0;}
@@ -28,8 +30,11 @@ static int storage_read(void *p,unsigned root,char **out,size_t *n){struct bound
 static int storage_write(void *p,unsigned root,const char *v,size_t n,uint64_t expected){struct boundary *b=p;struct rt *old=reg_parse(root==1?"System":"Programs",b->roots[root-1],b->lengths[root-1]);assert(old);int e=old->generation==expected?0:-EAGAIN;reg_tree_free(old);if(e)return e;char *data=malloc(n);assert(data);memcpy(data,v,n);free(b->roots[root-1]);b->roots[root-1]=data;b->lengths[root-1]=n;b->writes++;return 0;}
 void reg_remote_close(struct reg_remote *r){if(r->fd>=0)rb_disconnect(&broker,(unsigned)r->fd);r->fd=-1;}
 int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *p,size_t n,void *out,size_t cap,size_t *used){
+    wire_calls++;if(op==RB_WIN32)direct_calls++;
     if(r->fd<0){unsigned slot;int e=rb_connect(&broker,1,&slot);if(e)return reg_fail(-e);r->fd=(int)slot;}
-    int e=rb_exchange(&broker,(unsigned)r->fd,op,p,n,out,cap,used);return e?reg_fail(-e):0;
+    int e=rb_exchange(&broker,(unsigned)r->fd,op,p,n,out,cap,used);
+    if(!e&&op==RB_WIN32&&lose_direct_reply){lose_direct_reply=0;return reg_fail(EIO);}
+    return e?reg_fail(-e):0;
 }
 /* No machine file read/write is reachable through libreg in this build. */
 int reg_file_read(const char *p,char **out,size_t *n){
@@ -99,6 +104,47 @@ static struct w32r_reply w32_call(unsigned slot,unsigned op,uint32_t key,const c
     size_t used=0;int e=rb_exchange(&broker,slot,RB_WIN32,in,n,out,sizeof(out),&used);free(in);assert(!e&&used>=sizeof(struct w32r_reply));
     struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));return reply;
 }
+static int transport_call(struct reg_remote *link,unsigned op,uint32_t key,const char *path,
+                          const void *data,unsigned bytes,uint8_t *out,size_t *used)
+{
+    size_t p=strlen(path)+1,n=sizeof(struct w32r_request)+p+1+bytes;
+    uint8_t *in=calloc(1,n);assert(in);
+    struct w32r_request q={.version=1,.op=op,.key=key,.path_bytes=(uint32_t)p,.name_bytes=1,
+        .type=bytes?3:0,.data_bytes=bytes};
+    if(op==W32R_CREATE)q.access=0xf003f;
+    memcpy(in,&q,sizeof(q));memcpy(in+sizeof(q),path,p);if(bytes)memcpy(in+n-bytes,data,bytes);
+    int e=reg_remote_win32(link,in,n,out,W32R_MAX,used);free(in);return e;
+}
+static void transport_cases(unsigned slot)
+{
+    struct reg_remote link={.fd=(int)slot};size_t used=0;
+    uint8_t *out=malloc(W32R_MAX),*data=malloc(9000);assert(out&&data);memset(data,0x5a,9000);
+    unsigned before=wire_calls,direct=direct_calls;
+    assert(!transport_call(&link,W32R_CREATE,W32R_HKCU,"Transport",NULL,0,out,&used));
+    struct w32r_reply r;memcpy(&r,out,sizeof(r));assert(used==sizeof(r)&&!r.error);uint32_t key=r.key;
+    assert(wire_calls==before+1&&direct_calls==direct+1);
+    /* Large SET and QUERY retain streaming and their complete data. */
+    before=direct_calls;unsigned calls=wire_calls;
+    assert(!transport_call(&link,W32R_SET,key,"",data,9000,out,&used));
+    memcpy(&r,out,sizeof(r));assert(!r.error&&direct_calls==before&&wire_calls>calls+1);
+    assert(!transport_call(&link,W32R_QUERY,key,"",NULL,0,out,&used));
+    memcpy(&r,out,sizeof(r));assert(!r.error&&r.data_bytes==9000&&used==sizeof(r)+9000);
+    assert(!memcmp(out+sizeof(r),data,9000)&&direct_calls==before);
+    /* The direct route preserves machine write refusals. */
+    f.peer[0].groups[0]=545;before=hive_writes;calls=wire_calls;
+    assert(!transport_call(&link,W32R_CREATE,W32R_HKLM,"StillForbidden",NULL,0,out,&used));
+    memcpy(&r,out,sizeof(r));assert(r.error==5&&hive_writes==before&&wire_calls==calls+1);
+    f.peer[0].groups[0]=544;
+    /* Losing the reply after a small SET commits must not replay the SET
+     * through BEGIN/PART/COMMIT. The failed link is retired. */
+    lose_direct_reply=1;calls=wire_calls;
+    assert(transport_call(&link,W32R_SET,key,"",data,1,out,&used)==-1&&errno==EIO);
+    assert(link.fd==-1&&wire_calls==calls+1&&!lose_direct_reply);
+    struct wr_key *changed=wr_walk(broker.win32,1,"S-1-5-21-1-2-3-1000\\Transport");
+    assert(changed&&changed->values&&changed->values->bytes==1&&changed->values->data[0]==0x5a);
+    free(out);free(data);
+    puts("H07 transport: direct controls, large SET/QUERY streaming, denied machine write, lost mutation reply without replay PASS");
+}
 static void win32_cases(void)
 {
     struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
@@ -136,7 +182,7 @@ static void win32_cases(void)
     r=w32_call(slot,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1001",0x20019,NULL,0);assert(!r.error);
     r=w32_call(slot,W32R_DELETE_KEY,W32R_HKU,s.user_branch,0,NULL,0);assert(r.error==5);
     r=w32_call(slot,W32R_CREATE,W32R_HKLM,"Allowed",0xf003f,NULL,0);assert(!r.error);
-    rb_disconnect(&broker,slot);rb_destroy(&broker);wr_destroy(&s);
+    transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");
 }

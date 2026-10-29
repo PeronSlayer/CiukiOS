@@ -28,6 +28,7 @@ static unsigned caller=1, open_account[FAKE_PEERS], open_registry, serial;
 static struct ciuki_message replies[FAKE_PEERS+1][64], inbound;
 static unsigned heads[FAKE_PEERS+1], tails[FAKE_PEERS+1];
 static int incoming;
+static unsigned registry_calls, account_calls;
 static const void *pointers[32];
 uint32_t runtime_pointer(const void *p){unsigned i=++serial%32;pointers[i]=p;return i+1;}
 static void *pointer(uint32_t i){assert(i>=1&&i<=32);return (void *)(uintptr_t)pointers[i-1];}
@@ -76,8 +77,9 @@ int runtime_close(int fd)
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     (void)flags;reset_queue(fd);
-    if(fd==500+FAKE_PEERS){assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
+    if(fd==500+FAKE_PEERS){if(!rb_get32(m->data+56))registry_calls++;assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
     else{
+        if(!rb_get32(m->data+56))account_calls++;
         unsigned p=queue_for(fd);struct acct_response result={0};int e=acct_frame(&decoder,&accounts,(int)p,m->data,m->length,&result);
         if(e<0){struct acct_subject s=storage.peers[p].subject;s.retained=1;s.request_id=rb_get64(m->data+24);
             assert(!deliver(NULL,&s,rb_get32(m->data+16),0,e,NULL,0));}
@@ -297,7 +299,18 @@ int main(int argc,char **argv)
     {
         caller=p;struct wr_server user;struct wr_io io;char directory[160];
         assert(wr_user_start(&user,&io,directory,0)&&user.session_only);wr_destroy(&user);
-        registry_init();assert(!desk_w32_ready());desktop_matrix(p);assert(!desk_w32_flush());
+        registry_init();
+        unsigned before_registry=registry_calls,before_accounts=account_calls;
+        assert(!desk_w32_ready());
+        struct desk_startup_entry empty[8];assert(ciuki_win32_startup_list(empty,8)==0);
+        printf("first-logon empty startup: registry_calls=%u account_calls=%u\n",
+               registry_calls-before_registry,account_calls-before_accounts);
+        /* Empty HKLM/HKCU snapshot through real desktop transport, broker,
+         * account/profile decoders and dispatcher. Formerly 44/152: control
+         * operations streamed four RPCs before either StartUp folder ran. */
+        assert(registry_calls-before_registry<=17);
+        assert(account_calls-before_accounts<100);
+        desktop_matrix(p);assert(!desk_w32_flush());
         /* The native desktop keeps its broker link. Release it through the
          * kernel seam at the end of this isolated caller instance. */
         runtime_close(500+FAKE_PEERS);wr_destroy(&hive);
