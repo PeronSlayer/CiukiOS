@@ -143,7 +143,7 @@ class KeysAndValidationTests(Base):
         self.assertEqual(safe[1]['wait'][0], r'^L:STARTUP=3$')
         # Safe mode never logs on automatically: the blank CiukiUser logs on at Welcome.
         self.assertEqual([s['name'] for s in safe], ['s1-loader', 's1-kernel', 's1-welcome', 's1-typed', 's1-auth', 's1-desktop', 's1-display'])
-        self.assertIn('safe=1$', safe[-1]['wait'])
+        self.assertIn('safe=1$', safe[-1]['wait'][0])
         for bad in ({'template': 'boot', 'prefix': 'B1'}, {'template': 'nope', 'prefix': 'b1'},
                     {'template': 'boot', 'prefix': 'b1', 'name': 'x'}, {'template': 'boot', 'prefix': 'b1', 'timeout': 10}):
             with self.subTest(step=bad), self.assertRaises(res.Refusal):
@@ -240,7 +240,8 @@ class SessionTests(Base):
                  '[user 10] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
         logon = ['[user 5] [logon] authenticated uid=1000; starting session', '[user 5] [logon] session 1 created uid=1000',
                  '[security] session 1 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
-                 '[user 5] [logon] session 1 running uid=1000 start_ms=700', D + ' display start mode=274 640x480x32 saved=0 safe=1']
+                 D + ' display start mode=274 640x480x32 saved=0 safe=1',
+                 '[user 5] [logon] session 1 running uid=1000 start_ms=700']
         s, qmp = self.session(c, on_key={'f5': lines, 'ret#1': ['[user 10] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
                                          'ret#3': logon})
         drive(s, qmp, until=60, lines=[(0.0, 'SELECT_READY')])
@@ -251,6 +252,66 @@ class SessionTests(Base):
         s, qmp = self.session(c, on_key={'n': ['L:SAFE=1'] + boot_lines()})
         drive(s, qmp, lines=[(0.0, 'SELECT_READY')])
         self.assertIn('failure line', s.failed)
+
+    def test_safe_restart_follows_display_then_activation(self):
+        # Reduced replay of 80285757, preserving production record order.
+        # Use the actual case's Restart actions and power/reset predicates.
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        scenario = next(c for c in suite['cases'] if c['id'] == 'acc-safe-restart-shutdown')
+        steps = copy.deepcopy(scenario['steps'][:5])
+        boot = ['L:STARTUP=3', 'L:SELECT_SOURCE=menu', 'Ciuki VMM F0 build c18eff9cbd6d - CiukiOS',
+                '[user 27] [logon] automatic logon not applicable safe=1',
+                '[user 28] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
+        auth = ['[user 27] [logon] authenticated uid=1000; starting session',
+                '[user 27] [logon] session 1 created uid=1000',
+                '[security] session 1 desktop pid=7 pgid=7 uid=1000 gid=545 groups=544,545']
+        display = '[user 30] [desktop] display start mode=322 640x480x32 saved=0 safe=1'
+        running = '[user 27] [logon] session 1 running uid=1000 start_ms=8249'
+        power = ['[power] reboot requested by pid 5 attempt=1 progress=1 storage=ready',
+                 '[storage] completion drive=C kind=durable result=0 generation=1',
+                 '[power] stage=reset fallback=8042-triple-fault',
+                 {'event': 'RESET', 'data': {'guest': True, 'reason': 'guest-reset'}}]
+        for missing in (None, 'display', 'running', 'current-boot-display', 'failed-start'):
+            with self.subTest(missing=missing):
+                records = auth + ([] if missing in ('display', 'current-boot-display') else [display])
+                records += [running] if missing != 'running' else []
+                if missing == 'failed-start':
+                    records = auth + [display, '[user 27] [logon] session start failed: -5']
+                s, qmp = self.session(case(steps=steps, resets=1), on_key={
+                    'f5': boot,
+                    'ret#1': ['[user 28] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
+                    'ret#3': records, 'ret#4': power})
+                # A previous boot's display must never satisfy this boot.
+                if missing == 'current-boot-display':
+                    s.parser.feed(display.encode() + b'\n')
+                drive(s, qmp, until=360, lines=[(0.0, 'SELECT_READY')])
+                if missing is None:
+                    self.assertTrue(s.done, s.state)
+                    self.assertFalse(s.failed)
+                    self.assertEqual(qmp.pressed()[-7:], ['esc', 'esc', 'ctrl', 'esc', 'u', 'r', 'ret'])
+                    self.assertEqual(s.vars['s1_mode'], '322')
+                    observed = next(row for row in s.state if row['name'] == 's1-display')['matched']
+                    self.assertEqual([row['text'] for row in observed], [display, running])
+                else:
+                    self.assertIn('failure line' if missing == 'failed-start' else 's1-display', s.failed)
+                    self.assertNotIn('ctrl', qmp.pressed())
+
+    def test_explicit_normal_logon_uses_the_same_readiness_order(self):
+        boot = ['L:SELECT_SOURCE=menu', 'Ciuki VMM F0 build c18eff9cbd6d - CiukiOS',
+                '[user 5] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
+        records = ['[user 4] [logon] authenticated uid=1000; starting session',
+                   '[user 4] [logon] session 2 created uid=1000',
+                   '[security] session 2 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
+                   D + ' display start mode=280 1024x768x32 saved=280 safe=0',
+                   '[user 4] [logon] session 2 running uid=1000 start_ms=700']
+        s, qmp = self.session(case(steps=[{'template': 'boot-logon', 'prefix': 'b2', 'user': 'CiukiUser'}]),
+                              on_key={'n': boot,
+                                      'ret#1': ['[user 5] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
+                                      'ret#3': records})
+        drive(s, qmp, until=60, lines=[(0.0, 'SELECT_READY')])
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(s.vars['b2_session'], '2')
+        self.assertEqual(s.vars['b2_saved'], '280')
 
     def test_failure_kinds_known_failures_and_continue(self):
         steps = [{'name': 'enter', 'check': 'fs', 'wait': '^entered$', 'fail': '^refused$', 'timeout': 2,
