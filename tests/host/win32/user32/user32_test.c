@@ -2752,19 +2752,18 @@ static void test_high_contrast_file(void)
 }
 static void test_high_contrast(void)
 {
+  struct appearance saved; ap_default(&saved,0); saved.dpi=120;
+  saved.item[AP_SCROLLBAR].size=19; /* restored after leaving High Contrast */
+  char encoded[AP_HEX_BYTES+1]; ap_encode(&saved,encoded); u32_appearance_load(encoded);
   /* This server snapshot also wakes a program blocked on its desktop
    * channel; it does not depend on input or a file-polling timer. */
   for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
   ui_kernel_switch(0);
   struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
   struct { UINT cb; DWORD flags; WCHAR *scheme; } wide={sizeof(wide),0,0};
-  static const uint32_t expected[4][29]={
-    {0,0,0x1aebff,0,0,0,0xffffff,0xffffff,0xffffff,0,0xffffff,0x3ff23f,0,0x1aebff,0,0,0xffffff,0x3ff23f,0xffffff,0x3ff23f,0xffffff,0xffffff,0xffffff,0xffffff,0,0,0xffff00,0x1aebff,0},
-    {0xffffff,0xffffff,0x37006e,0xffffff,0xffffff,0xffffff,0,0,0,0xffffff,0,0x600000,0xffffff,0x37006e,0xffffff,0xffffff,0,0x600000,0,0x600000,0,0,0,0,0xffffff,0xffffff,0x00009f,0x37006e,0xffffff},
-    {0,0,0x0000ff,0,0,0,0xffff00,0xffff00,0xffff00,0xffffff,0xffff00,0x00ff00,0,0x0000ff,0xffffff,0,0xffff00,0x00ff00,0xffff00,0x00ff00,0xffff00,0xffff00,0xffff00,0xffff00,0,0,0xffffff,0x0000ff,0},
-    {0,0,0xffff00,0,0,0,0x00ff00,0x00ff00,0x00ff00,0,0x00ff00,0xc0c0c0,0,0xffff00,0,0,0x00ff00,0xc0c0c0,0x00ff00,0xc0c0c0,0x00ff00,0x00ff00,0x00ff00,0x00ff00,0,0,0x00ffff,0xffff00,0}
-  };
-  for(unsigned scheme=0;scheme<4;scheme++) {
+  for(unsigned scheme=0;scheme<HC_COUNT;scheme++) {
+    /* Source equality is checked separately by test_classic_schemes. */
+    const uint32_t *expected=classic_schemes[hc_palettes[scheme].classic].colour;
     struct ciuki_message wire; struct desk_packet packet;
     desk_v3_message(&wire,DESK_V3_CONTRAST,8,0,0,0);
     desk_put32(wire.data+16,0x7f); desk_put32(wire.data+20,scheme);
@@ -2774,9 +2773,21 @@ static void test_high_contrast(void)
     CHECK(SystemParametersInfoW(66,sizeof(wide),&wide,0) && wide.flags==0x7f && wide.scheme);
     for(unsigned j=0;j<=strlen(hc.scheme);j++) CHECK(wide.scheme[j]==(unsigned char)hc.scheme[j]);
     for(int c=0;c<29;c++) {
-      uint32_t rgb=expected[scheme][c];
+      uint32_t rgb=expected[c];
       CHECK(GetSysColor(c)==(((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)));
     }
+    const struct classic_scheme *source=&classic_schemes[hc_palettes[scheme].classic];
+    CHECK(GetSystemMetrics(2)==ap_scale(&saved,source->size[1]));
+    CHECK(GetSystemMetrics(3)==ap_scale(&saved,source->size[7]));
+    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2]));
+    CHECK(GetSystemMetrics(54)==ap_scale(&saved,source->size[10]));
+    uint8_t metrics[340]={0}; w32_put32(metrics,sizeof(metrics));
+    CHECK(SystemParametersInfoA(41,sizeof(metrics),metrics,0));
+    CHECK(w32_u32(metrics+16)==(unsigned)ap_scale(&saved,source->size[8]));
+    CHECK(w32_u32(metrics+84)==(unsigned)ap_scale(&saved,source->size[9]));
+    CHECK(w32_u32(metrics+156)==(unsigned)ap_scale(&saved,source->size[4]));
+    CHECK((int32_t)w32_u32(metrics+24)==-(int)((source->font[0].points*120+36)/72));
+    CHECK(w32_u32(metrics+40)==(source->font[0].style&1 ? 700u : 400u));
     CHECK(!GetSysColor(-1) && !GetSysColor(29));
     CHECK(SystemParametersInfoW(67,sizeof(wide),&wide,0));
     struct { UINT cb; DWORD flags; char *scheme; } bad={sizeof(bad),0x7f,"Missing scheme"};
@@ -2786,8 +2797,18 @@ static void test_high_contrast(void)
     CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f);
     packet.flags=0x7e; u32_event(&packet); contrast_notices(1);
     CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+    CHECK(GetSystemMetrics(2)==24); /* saved 19 px at 120 DPI */
   }
-  puts("TRACE fx-hicontrast: 4 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
+  u32_appearance_load("");
+  /* Source metrics also apply without any saved G23 appearance record. */
+  u32_contrast_load(0x7f,5,1);
+  uint8_t icons[76]={0}; w32_put32(icons,sizeof(icons));
+  CHECK(SystemParametersInfoA(45,sizeof(icons),icons,0));
+  CHECK(w32_u32(icons+4)==75 && w32_u32(icons+8)==75);
+  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==38);
+  CHECK((int32_t)w32_u32(icons+16)==-23);
+  u32_contrast_load(0x7e,0,1);
+  puts("TRACE fx-hicontrast: 12 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
 }
 static void test_g23_appearance(void) {
   struct appearance value; ap_default(&value,0); value.dpi=144;

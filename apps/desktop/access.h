@@ -46,7 +46,7 @@
 #define ACC_SS_DISPLAY 3u
 #define ACC_SS_CUSTOM 4u
 #define ACC_SS_MAX 3u                /* CiukiOS has no custom effect DLLs */
-#define ACC_SCHEME_MAX 32
+#define ACC_SCHEME_MAX CLASSIC_NAME_MAX
 #define ACC_FILTER_MAX_MS 20000u
 #define ACC_MOUSE_MAX_SPEED_MIN 10u  /* MOUSEKEYS.iMaxSpeed, Windows NT range */
 #define ACC_MOUSE_MAX_SPEED_MAX 360u
@@ -61,7 +61,7 @@ enum { ACC_F_NONE, ACC_F_STICKY, ACC_F_FILTER, ACC_F_TOGGLE, ACC_F_MOUSE, ACC_F_
 /* Pointer schemes (Mouse > Pointers, WM-21). */
 enum { ACC_POINTER_STANDARD, ACC_POINTER_LARGE, ACC_POINTER_INVERTED, ACC_POINTER_LARGE_INVERTED, ACC_POINTERS };
 static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"};
-#define HC_NAME(N,D,B,F,G,S,T,A) N,
+#define HC_NAME(N,D,I) N,
 static const char *const acc_high_contrast_names[] = {HC_PALETTES(HC_NAME) NULL};
 #undef HC_NAME
 

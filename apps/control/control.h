@@ -329,7 +329,7 @@ struct cp_app {
     char monitor_line[160];
     int appearance_item, appearance_scheme;
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
-    char appearance_names[AP_BUILTINS+AP_SCHEMES][32];
+    char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
     struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 16], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];
     char wall_labels[CP_WALLPAPERS + 16][48];
@@ -410,7 +410,7 @@ struct cp_app {
     /* G25 Accessibility Options (access.inc): settings as last read, the sub-view's entry state, tab and view. */
     struct access_settings access_loaded, ac_backup;
     int ac_tab, ac_view;
-    struct du_item ac_tabs[5], ac_items[8];
+    struct du_item ac_tabs[5], ac_items[HC_COUNT];
 };
 void cp_game_open(struct cp_app *, unsigned);
 void cp_joystick_result(struct cp_app *, const struct ciuki_joystick_control *, int);

@@ -2510,7 +2510,7 @@ static void row_access(unsigned m)
     assert(!desk_v3_receive(&d,observer,&hello));
     d.clients[observer].tx_head=d.clients[observer].tx_count=0;
     key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,1); step("High Contrast hot key");
-    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named("High Contrast Black"));
+    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && !strcmp(desk_theme->name,"High Contrast Black"));
     tap(DU_KEY_ENTER); step("High Contrast kept");
     d.sh.cfg.access.contrast|=ACC_ON; strcpy(d.sh.cfg.access.scheme,"High Contrast White"); access_settings(); step("another scheme");
     key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,0); desk_drop_client(&d,observer); step("High Contrast off");

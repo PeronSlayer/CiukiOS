@@ -8,6 +8,13 @@ static BOOL contrast_live;
 static void appearance_reset_metrics(void);
 static struct appearance appearance;
 static BOOL appearance_set;
+static const struct appearance *effective_appearance(void) {
+    static struct appearance effective;
+    if(!(contrast_flags&1)) return &appearance;
+    if(appearance_set) effective=appearance; else ap_default(&effective,0);
+    hc_appearance(&effective,contrast_scheme);
+    return &effective;
+}
 static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
@@ -40,13 +47,15 @@ void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
     if(changed) appearance_notify(67);
 }
 static int appearance_metric(int item,int fallback) {
-    return appearance_set ? ap_scale(&appearance,appearance.item[item].size) : fallback;
+    const struct appearance *a=effective_appearance();
+    return appearance_set || (contrast_flags&1) ? ap_scale(a,a->item[item].size) : fallback;
 }
 static void appearance_font(uint8_t *out,int item) {
-    const struct ap_item *v=&appearance.item[item];
+    const struct appearance *a=effective_appearance();
+    const struct ap_item *v=&a->item[item];
     static const char *const names[]={"Inter","Inter","Inter","Inconsolata","Inconsolata","Inter","Inter"};
     w32_fill(out,0,60);
-    w32_put32(out,(DWORD)-(int)((v->points*appearance.dpi+36)/72));
+    w32_put32(out,(DWORD)-(int)((v->points*a->dpi+36)/72));
     w32_put32(out+16,(v->style&1) ? 700 : 400); out[20]=!!(v->style&2); out[23]=1;
     const char *name=names[v->font]; w32_copy(out+28,name,w32_strlen(name)+1);
 }
@@ -61,6 +70,13 @@ static BOOL appearance_set_ncm(const uint8_t *p) {
     for(unsigned i=0;i<4;i++) {
       unsigned size=appearance_unscale(w32_u32(p+metric_offsets[i]));
       if(size<(unsigned)ap_size_min(metric_items[i]) || size>(unsigned)ap_size_max(metric_items[i])) return u32_fail(87);
+    }
+    static const unsigned dimension_offsets[]={12,16,84,152};
+    for(unsigned i=0;i<AP_DIMENSIONS;i++) {
+      if(w32_u32(p+dimension_offsets[i])>320) return u32_fail(87);
+      unsigned size=appearance_unscale(w32_u32(p+dimension_offsets[i]));
+      if(!size || size>128) return u32_fail(87);
+      next.dimension[i]=(uint8_t)size;
     }
     next.item[AP_ACTIVE_BORDER].size=appearance_unscale(w32_u32(p+4));
     next.item[AP_INACTIVE_BORDER].size=next.item[AP_ACTIVE_BORDER].size;
@@ -103,17 +119,7 @@ DWORD W32API GetSysColor(int n) {
   }
   if(n>=0 && n<29 && (color_overrides&(1u<<n))) return colors[n];
   if(appearance_set && n>=0 && n<29) {
-    static const uint8_t items[29]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,
-      AP_WINDOW,AP_WINDOW,AP_MENU,AP_WINDOW,AP_ACTIVE_TITLE,AP_ACTIVE_BORDER,AP_INACTIVE_BORDER,
-      AP_WORKSPACE,AP_SELECTED,AP_SELECTED,AP_3D,AP_3D,AP_DISABLED,AP_3D,AP_INACTIVE_TITLE,
-      AP_3D,AP_3D,AP_3D,AP_TOOLTIP,AP_TOOLTIP,AP_WINDOW,AP_HOT,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE};
-    uint32_t rgb;
-    const struct ap_item *v=&appearance.item[items[n]];
-    if(n==6 || n==7 || n==8 || n==9 || n==14 || n==17 || n==18 || n==19 || n==23 || n==26) rgb=v->text;
-    else if(n==27 || n==28) rgb=v->gradient;
-    else if(n==16 || n==21) rgb=n==21 ? 0 : 0x808080;
-    else if(n==20 || n==22) rgb=n==20 ? 0xffffff : 0xdfdfdf;
-    else rgb=v->colour;
+    uint32_t rgb=ap_colour(&appearance,n);
     return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
   }
   return n >= 0 && n < 29 ? colors[n] : 0;
@@ -136,15 +142,19 @@ BOOL W32API SetSysColors(int n, const int *index, const DWORD *values) {
 int W32API GetSystemMetrics(int n) {
   U32_GUARD;
   u32_settings();
-  if(appearance_set) switch(n) {
-    case 2: case 3: case 9: case 10: case 20: case 21: return appearance_metric(AP_SCROLLBAR,16);
+  const struct appearance *a=effective_appearance();
+  if(appearance_set || (contrast_flags&1)) switch(n) {
+    case 2: case 10: case 21: return appearance_metric(AP_SCROLLBAR,16);
+    case 3: case 9: case 20: return ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]);
     case 4: return appearance_metric(AP_ACTIVE_TITLE,24);
-    case 30: case 31: return ap_scale(&appearance,appearance.item[AP_ACTIVE_TITLE].size-6);
-    case 49: case 50: return ap_scale(&appearance,16);
-    case 51: case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
-    case 54: case 55: return appearance_metric(AP_MENU,18);
+    case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    case 49: case 50: return ap_scale(a,16);
+    case 51: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
+    case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
+    case 54: return ap_scale(a,a->dimension[AP_MENU_WIDTH]);
+    case 55: return appearance_metric(AP_MENU,18);
     case 5: case 6: case 7: case 8: case 32: case 33: return appearance_metric(AP_ACTIVE_BORDER,3);
-    case 11: case 12: return ap_scale(&appearance,(appearance.effects&AP_LARGE_ICONS) ? 48 : appearance.item[AP_ICON].size);
+    case 11: case 12: return ap_scale(a,(a->effects&AP_LARGE_ICONS) ? 48 : a->item[AP_ICON].size);
     case 15: return appearance_metric(AP_MENU,18);
     case 38: return appearance_metric(AP_ICON_X,96);
     case 39: return appearance_metric(AP_ICON_Y,94);
@@ -521,7 +531,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
   case 24:
     if (!out)
       return -1;
-    *(int *)out = appearance_set ? appearance_metric(action==13 ? AP_ICON_X : AP_ICON_Y,75) : (int)(action == 13 ? spi.icon_x : spi.icon_y);
+    *(int *)out = (appearance_set || (contrast_flags&1)) ? appearance_metric(action==13 ? AP_ICON_X : AP_ICON_Y,75) : (int)(action == 13 ? spi.icon_x : spi.icon_y);
     return 1;
   case 25: /* SPI_GETICONTITLEWRAP */
     return put_bool(out, spi.title_wrap);
@@ -530,7 +540,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!out)
       return u32_fail(87);
-    if(appearance_set) { appearance_font(out,AP_ICON); return 1; }
+    if(appearance_set || (contrast_flags&1)) { appearance_font(out,AP_ICON); return 1; }
     if (spi.font_set)
       w32_copy(out, spi.icon_font, 60);
     else
@@ -544,15 +554,16 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
       w32_copy(p + 4, spi.ncm + 4, 336);
       return 1;
     }
-    if(appearance_set) {
+    if(appearance_set || (contrast_flags&1)) {
+      const struct appearance *a=effective_appearance();
       w32_fill(p+4,0,336);
       w32_put32(p+4,appearance_metric(AP_ACTIVE_BORDER,3));
-      w32_put32(p+8,appearance_metric(AP_SCROLLBAR,16)); w32_put32(p+12,appearance_metric(AP_SCROLLBAR,16));
-      w32_put32(p+16,ap_scale(&appearance,appearance.item[AP_ACTIVE_TITLE].size-6)); w32_put32(p+20,appearance_metric(AP_ACTIVE_TITLE,24));
+      w32_put32(p+8,appearance_metric(AP_SCROLLBAR,16)); w32_put32(p+12,ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]));
+      w32_put32(p+16,ap_scale(a,a->dimension[AP_CAPTION_WIDTH])); w32_put32(p+20,appearance_metric(AP_ACTIVE_TITLE,24));
       appearance_font(p+24,AP_ACTIVE_TITLE);
-      w32_put32(p+84,appearance_metric(AP_SMALL_TITLE,18)); w32_put32(p+88,appearance_metric(AP_SMALL_TITLE,18));
+      w32_put32(p+84,ap_scale(a,a->dimension[AP_SMALL_WIDTH])); w32_put32(p+88,appearance_metric(AP_SMALL_TITLE,18));
       appearance_font(p+92,AP_SMALL_TITLE);
-      w32_put32(p+152,appearance_metric(AP_MENU,18)); w32_put32(p+156,appearance_metric(AP_MENU,18));
+      w32_put32(p+152,ap_scale(a,a->dimension[AP_MENU_WIDTH])); w32_put32(p+156,appearance_metric(AP_MENU,18));
       appearance_font(p+160,AP_MENU); appearance_font(p+220,AP_TOOLTIP); appearance_font(p+280,AP_MESSAGE);
       return 1;
     }
@@ -592,10 +603,10 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
       w32_copy((uint8_t *)out + 4, spi.icon_metrics + 4, 72);
       return 1;
     }
-    w32_put32((uint8_t *)out + 4, appearance_set ? appearance_metric(AP_ICON_X,75) : spi.icon_x);
-    w32_put32((uint8_t *)out + 8, appearance_set ? appearance_metric(AP_ICON_Y,75) : spi.icon_y);
+    w32_put32((uint8_t *)out + 4, (appearance_set || (contrast_flags&1)) ? appearance_metric(AP_ICON_X,75) : spi.icon_x);
+    w32_put32((uint8_t *)out + 8, (appearance_set || (contrast_flags&1)) ? appearance_metric(AP_ICON_Y,75) : spi.icon_y);
     w32_put32((uint8_t *)out + 12, spi.title_wrap);
-    if(appearance_set) appearance_font((uint8_t *)out+16,AP_ICON);
+    if(appearance_set || (contrast_flags&1)) appearance_font((uint8_t *)out+16,AP_ICON);
     else logfont((uint8_t *)out + 16, 0);
     return 1;
   case 48: /* SPI_GETWORKAREA */
