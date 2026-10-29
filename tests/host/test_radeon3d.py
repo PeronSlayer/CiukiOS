@@ -37,7 +37,7 @@ class Radeon3DTests(unittest.TestCase):
     def test_firmware(self):
         spec=importlib.util.spec_from_file_location('image',ROOT/'scripts/build_image.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        payloads=module.firmware_payloads()
+        payloads=module.radeon_firmware_payloads()
         self.assertEqual(len(payloads),4)
         for name in ('R100_cp.bin','R200_cp.bin'):
             self.assertEqual(payloads['/System/firmware/'+name].stat().st_size,2048)

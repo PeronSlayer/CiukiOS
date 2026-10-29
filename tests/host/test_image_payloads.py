@@ -161,9 +161,13 @@ class ImagePayloadTests(unittest.TestCase):
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):
             sources, directories = image.registry_payloads(self.work / "registry")
-        self.assertEqual(set(sources), {"/System/Registry/System.reg"})
-        self.assertEqual(directories, {"/System", "/System/Registry"})
-        text = sources["/System/Registry/System.reg"].read_text(encoding="utf-8")
+        # sec-k06: the machine roots live in the SYSTEM broker's backing tree.
+        machine = "/System/Security/Registry/Machine"
+        self.assertEqual(set(sources), {machine + "/System.reg", machine + "/Programs.reg"})
+        self.assertEqual(directories, {"/System", "/System/Security", "/System/Security/Registry", machine})
+        self.assertEqual(sources[machine + "/Programs.reg"].read_text(encoding="utf-8"),
+                         "; ciuki-registry generation=0\n[Programs]\n")
+        text = sources[machine + "/System.reg"].read_text(encoding="utf-8")
         self.assertIn("; ciuki-registry generation=1", text)
         self.assertIn("[System\\Version]", text)
         self.assertIn('name = "CiukiOS"', text)
@@ -172,8 +176,9 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("[System\\Identity]", text)
         self.assertIn('Tagline = "Classic computing, one woof at a time."', text)
         records = image.payload_records(sources)
-        self.assertEqual(records[0]["size"], len(text.encode("utf-8")))
-        self.assertEqual(records[0]["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
+        system = next(r for r in records if r["path"] == machine + "/System.reg")
+        self.assertEqual(system["size"], len(text.encode("utf-8")))
+        self.assertEqual(system["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
         if all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir")):
             volume = self.work / "registry.fat"
             with volume.open("wb") as stream:
