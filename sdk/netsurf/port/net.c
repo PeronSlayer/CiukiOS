@@ -23,7 +23,7 @@ int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
  * for lack of resources; it reconnects to the saved address later. */
 enum { EMPTY,RESOLVING,CONNECTING,TRANSFER,IDLE,TUNNEL,WAITING };
 struct ciuki_connection {
-    int fd;unsigned state,port;char host[254];bool secure;
+    int fd;unsigned state,port,origin_port;char host[254];bool secure;
     uint64_t idle_ms;
     uint32_t address;uint64_t retry_ms;unsigned refusals;
     struct ciuki_job *job;
@@ -109,6 +109,7 @@ void ciuki_net_failure(struct ciuki_job *j,const char *message)
 static bool job_event(void *context,enum ciuki_http_event event,const void *data,size_t bytes)
 {
     struct ciuki_job *j=context;
+    if(event==CIUKI_HTTP_HEAD && j->proxy_port && j->http->status==407)j->proxy_auth_required=true;
     if(event==CIUKI_HTTP_HEAD || event==CIUKI_HTTP_HEADER)ciuki_net_record(j,CIUKI_FETCH_RESPONSE);
     return j->callback(j->context,event,data,bytes);
 }
@@ -145,7 +146,14 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
     if(!ciuki_proxy_auth_valid(r->proxy_auth))return false;
     if(r->proxy_auth)memmove(j->proxy_auth,r->proxy_auth,strlen(r->proxy_auth)+1);else j->proxy_auth[0]=0;
     j->port=r->port;j->secure=r->tls;j->post=r->post!=NULL;
-    if(r->post && (!text(r->post,CIUKI_HTTP_POST,false)))return false;
+    size_t post_bytes=r->post_bytes?r->post_bytes:r->post?strlen(r->post):0;
+    if(post_bytes>CIUKI_HTTP_POST || (r->post_bytes && !r->post) ||
+       (r->post && !r->post_bytes && !text(r->post,CIUKI_HTTP_POST,false)))return false;
+    if(r->post_type) {
+        /* MIME types contain spaces after semicolons. */
+        if(strlen(r->post_type)>100)return false;
+        for(const unsigned char *p=(const void *)r->post_type;*p;p++)if(*p<32 || *p>126)return false;
+    }
     if(r->cookie && (strlen(r->cookie)>CIUKI_HTTP_LINE || strchr(r->cookie,'\r')||strchr(r->cookie,'\n')))return false;
     char prefix[128];const char *method=r->post?"POST ":r->head?"HEAD ":"GET ";
     if(!append(j,method,strlen(method)))return false;
@@ -172,11 +180,13 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
             !append(j,r->headers[i],len)||!append(j,"\r\n",2))return false;
     }
     if(r->post){
-        n=snprintf(prefix,sizeof(prefix),"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n",strlen(r->post));
-        if(n<0||!append(j,prefix,(size_t)n))return false;
+        const char *type=r->post_type?r->post_type:"application/x-www-form-urlencoded";
+        if(!append(j,"Content-Type: ",14) || !append(j,type,strlen(type)))return false;
+        n=snprintf(prefix,sizeof(prefix),"\r\nContent-Length: %zu\r\n",post_bytes);
+        if(n<0 || (size_t)n>=sizeof(prefix) || !append(j,prefix,(size_t)n))return false;
     }
     if(!append(j,"\r\n",2)||j->request_bytes>CIUKI_HTTP_HEADERS)return false;
-    return !r->post || append(j,r->post,strlen(r->post));
+    return !r->post || append(j,r->post,post_bytes);
 }
 /* Pending accounting includes metadata and all caller-owned input copies.
  * NetSurf may fan out resources before any connection slot is available. */
@@ -209,14 +219,19 @@ struct ciuki_job *ciuki_net_job(const struct ciuki_request *r,ciuki_http_callbac
     size_t fields=0,bytes=0;
     if(r->headers)while(r->headers[fields])bytes+=strlen(r->headers[fields++])+1;
     bytes+=(fields+1)*sizeof(char *)+strlen(r->target)+1;
-    if(r->post)bytes+=strlen(r->post)+1;
+    if(r->post)bytes+=(r->post_bytes?r->post_bytes:strlen(r->post))+1;
+    if(r->post_type)bytes+=strlen(r->post_type)+1;
     if(r->cookie)bytes+=strlen(r->cookie)+1;
     if(bytes>CIUKI_NET_PENDING_BUDGET-pending_bytes || !(j->snapshot=malloc(bytes))){ciuki_net_job_free(j);return NULL;}
     j->pending_charge+=bytes;pending_bytes+=bytes;j->pending=*r;j->pending.host=j->host;j->pending.proxy_host=j->proxy_host;j->pending.proxy_auth=j->proxy_auth;
     const char **headers=j->snapshot;char *out=(char *)(headers+fields+1);
     for(size_t i=0;i<fields;i++)headers[i]=copy_text(&out,r->headers[i]);headers[fields]=NULL;
     j->pending.headers=headers;j->pending.target=copy_text(&out,r->target);
-    j->pending.post=copy_text(&out,r->post);j->pending.cookie=copy_text(&out,r->cookie);
+    if(r->post) {
+        size_t n=r->post_bytes?r->post_bytes:strlen(r->post);
+        j->pending.post=out;memcpy(out,r->post,n);out[n]=0;out+=n+1;
+    }
+    j->pending.post_type=copy_text(&out,r->post_type);j->pending.cookie=copy_text(&out,r->cookie);
     return j;
 }
 void ciuki_net_job_free(struct ciuki_job *j)
@@ -356,7 +371,7 @@ static void tls_failure(struct ciuki_job *j)
 static bool loopback_name(const char *host)
 { return !strcasecmp(host,"localhost") || !strcasecmp(host,"localhost."); }
 static bool origin(const struct ciuki_connection *c,const struct ciuki_job *j)
-{ return c->state && c->port==(j->proxy_port?j->proxy_port:j->port) && c->secure==j->secure && !strcmp(c->host,j->host) && !strcmp(c->proxy_host,j->proxy_host) && !strcmp(c->proxy_auth,j->proxy_auth); }
+{ return c->state && c->origin_port==j->port && c->port==(j->proxy_port?j->proxy_port:j->port) && c->secure==j->secure && !strcmp(c->host,j->host) && !strcmp(c->proxy_host,j->proxy_host) && !strcmp(c->proxy_auth,j->proxy_auth); }
 static void io_error(struct ciuki_job *j,int error)
 {
     j->io_errno=error;
@@ -458,7 +473,7 @@ bool ciuki_net_start(struct ciuki_net *n,struct ciuki_job *j)
     if(!idle)slot->state=RESOLVING;
     if(!j->started_ms){j->error="Monotonic system clock is unavailable.";return true;}
     if(idle){j->pooled=true;slot->state=TRANSFER;return true;}
-    slot->port=j->proxy_port?j->proxy_port:j->port;memcpy(slot->proxy_host,j->proxy_host,sizeof(slot->proxy_host));memcpy(slot->proxy_auth,j->proxy_auth,sizeof(slot->proxy_auth));slot->secure=j->secure;memcpy(slot->host,j->host,sizeof(slot->host));
+    slot->origin_port=j->port;slot->port=j->proxy_port?j->proxy_port:j->port;memcpy(slot->proxy_host,j->proxy_host,sizeof(slot->proxy_host));memcpy(slot->proxy_auth,j->proxy_auth,sizeof(slot->proxy_auth));slot->secure=j->secure;memcpy(slot->host,j->host,sizeof(slot->host));
     /* Refuse invalid clock/entropy before DNS or any TLS network traffic. */
     if(j->secure){
         slot->tls=ciuki_tls_create(j->host,n->anchors,n->anchor_count,&j->tls_error);
@@ -525,7 +540,10 @@ static void tunnel(struct ciuki_connection *c)
     if(n<0) { if(errno!=EAGAIN && errno!=EINTR)io_error(j,errno);return; }
     if(!n) { io_error(j,ECONNRESET);return; }c->tunnel_bytes+=(size_t)n;
     int result=ciuki_proxy_connect_response(c->tunnel,c->tunnel_bytes);
-    if(result<0)j->error=result==-407?"Proxy authentication failed or credentials are required.":"The proxy refused or malformed the CONNECT tunnel.";
+    if(result<0) {
+        j->proxy_auth_required=result==-407;
+        j->error=result==-407?"Proxy authentication required. Enter credentials and retry.":"The proxy refused or malformed the CONNECT tunnel.";
+    }
     else if(result>0) { memset(c->tunnel,0,sizeof(c->tunnel));c->state=TRANSFER;ciuki_net_record(j,CIUKI_FETCH_TLS); }
 }
 static void transfer(struct ciuki_connection *c,unsigned char *buffer)

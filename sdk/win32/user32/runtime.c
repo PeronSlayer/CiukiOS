@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
@@ -459,6 +460,9 @@ void u32_settings(void) {
   u32_resume(saved);
   if (ok && count <= 32768) {
     data[count] = 0;
+    uint32_t contrast=0x7e; unsigned scheme=0;
+    hc_settings(data,count,&contrast,&scheme);
+    u32_contrast_load(contrast,scheme,0);
     struct appearance appearance;
     if(ap_settings_decode(&appearance,data,count)) {
       char encoded[AP_HEX_BYTES+1]; ap_encode(&appearance,encoded); u32_appearance_load(encoded);

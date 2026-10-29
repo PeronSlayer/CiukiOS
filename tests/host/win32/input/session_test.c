@@ -6,6 +6,7 @@
 #include "input_tables.h"
 #include "layout_vectors.h"
 #include "../../../../apps/desktop/keymap.h"
+#include "../../../../apps/desktop/input_vk.h"
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
 static unsigned notifications;
@@ -118,6 +119,8 @@ static void extended_layouts(void) {
   CHECK(GetKeyboardLayoutList(1,list)==1 && !GetKeyboardLayoutList(-1,list));
   for(UINT k=0;k<CIUKI_LAYOUT_COUNT;k++) {
     uintptr_t old=GetKeyboardLayout(0),h=ciuki_keymap_info(k)->hkl;
+    for (UINT scan=0;scan<=0x200;scan++)
+      CHECK(u32_scan_vk(k,scan)==ciuki_input_vk(k,scan));
     unsigned before=language_changes;
     CHECK(ActivateKeyboardLayout(h,0)==old && GetKeyboardLayout(0)==h);
     CHECK(old==h || (language_changes>before && language_hkl==h));

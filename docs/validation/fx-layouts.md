@@ -55,3 +55,29 @@ DOS VMs continue receiving their original scan-code input. Desktop character
 translation is not a KEYB implementation, and selecting a desktop layout does
 not install a DOS KEYB table. A DOS program sees the VM's existing BIOS/DOS
 keyboard behavior; it does not inherit these desktop dead keys or AltGr tables.
+
+## Integration with the shared virtual-key translator
+
+The fx-layouts-merge resolution keeps `apps/desktop/input_vk.h` as the single
+scan-to-VK implementation. USER32's `u32_scan_vk` delegates to it, as does the
+desktop's native Win32-console input path. The existing fx-layouts alphabetic,
+shifted digit, French/Belgian AZERTY OEM and Brazilian ABNT rules move into
+that header; the Italian OEM override applies only to Italian. Other OEM
+positions retain the existing fx-layouts fallback assignments. This merge
+does not establish additional historical Windows 98 layout parity.
+
+[Microsoft MapVirtualKeyEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapvirtualkeyexa)
+specifies that translation uses the supplied input locale. The
+[keyboard input overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input)
+places scan-to-VK translation in the keyboard layout. The Wine AZERTY table
+linked above confirms the displaced letters, M, and punctuation assignments.
+These sources support sharing the layout-aware mapping rather than retaining
+separate native and USER32 tables. Ctrl+Break, SysRq, Pause, Apps, Windows keys,
+keypad and extended navigation mappings retain the fx-keys2 behavior.
+
+Host regression coverage pins representative layout assignments and every
+fx-keys2 special mapping across all 19 layouts. The production Win32 input
+fixture checks agreement with the shared translator for every internal scan
+value from 0 through 0x200 across all 19 layouts, alongside its existing HKL,
+MapVirtualKeyEx and character/composition checks. Execution results are recorded
+in `build/codex/fx-layouts-report.md` for the lead's integration review.

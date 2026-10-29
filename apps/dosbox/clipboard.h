@@ -14,6 +14,7 @@ static inline int db_policy(const struct dosbox_window *w, uint32_t id, uint32_t
 {
     struct ciuki_dosvm_command c; db_command(&c,id,generation);
     c.policy.marking=(unsigned)w->marking; c.policy.idle_sensitivity=w->profile.idle;
+    c.policy.guest_keys=DOSBOX_WINDOWS_KEYS&~w->profile.windows_keys;   /* fx-pif: keys the program gets */
     return ciuki_dosvm(CIUKI_DOSVM_POLICY,&c);
 }
 static inline void db_end_mark(struct dosbox_window *w, uint32_t id, uint32_t generation)
@@ -102,6 +103,9 @@ static inline int db_paste_keys(const char *text, struct dosbox_key *keys, unsig
 }
 void dos_clip_init(int channel, uint32_t *pixels);
 void dos_clip_settings(const char *program);
+void dos_clip_modes(int quick_edit, int exclusive);   /* fx-pif: from the program profile */
+int dos_clip_exclusive(void);
+int dos_clip_quick_edit(void);
 int dos_clip_service(void);
 void dos_clip_vm(uint32_t id, uint32_t generation, uint32_t server);
 int dos_clip_recv(struct ciuki_message *);

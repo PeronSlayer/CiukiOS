@@ -36,8 +36,8 @@ struct files_disk {
     unsigned drive, selected;
     int mode, started, done, error, cancel, warning;
 };
-/* One Files process normally owns one window. A desktop-wide broker for
- * warnings from other programs remains an inventory gap. */
+/* Native Files delegates session warnings to the desktop broker (ER-6);
+ * standalone UI fixtures retain their allocation-triggered warning path. */
 static const struct du_item disk_pages[]={{.text={"Options"}}};
 static const char *const disk_categories[]={"Temporary files (older than one week)","Recycle Bin","Temporary Internet files (unavailable)"};
 
@@ -432,6 +432,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
 }
 static void disk_allocation_completed(struct files_app *a)
 {
+    if (a->global_resource_warnings) return;
     int drive=fm_volume(a->job.destination);
     if (drive>='A' && drive<='Z' && a->media_space) { a->disk_drive=drive-'A'; a->disk_pending=3; }
 }

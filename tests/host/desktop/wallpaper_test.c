@@ -268,6 +268,16 @@ int main(int argc, char **argv)
         check_render(&ciuk2, 1024, 768, CFG_WALL_FILL);
         desk_image_free(&ciuk2);
     }
+    /* GIF wallpaper is its first frame, decoded by the same bounded path
+     * used by Display preview and the desktop (not a Viewer-only decoder). */
+    static const uint8_t gif[]={ 'G','I','F','8','9','a',2,0,1,0,0x80,0,0,0,0,0,255,255,255,
+        0x2c,0,0,0,0,2,0,1,0,0,2,2,0x44,0x0a,0,0x3b };
+    struct desk_image first={0};
+    assert(!desk_image_decode(gif,sizeof(gif),&first));
+    assert(first.width==2 && first.height==1 && first.pixels[0]==0xff000000u && first.pixels[1]==0xffffffffu);
+    desk_image_free(&first);
+    assert(desk_image_decode(gif,12,&first));
+    puts("PASS GIF wallpaper: first-frame pixels, dimensions and truncated input refusal");
     printf("PASS wallpaper fill\n");
     return 0;
 }

@@ -62,6 +62,7 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CONTROL 3          /* /Programs/control: may send DESK_SETTINGS */
 #define DESK_APP_TERMINAL 5         /* launcher-authorized terminal requests */
 #define DESK_APP_IDE 4              /* /Programs/ciukide: project LAUNCH only */
+#define DESK_APP_QUICKVIEW 6        /* /Programs/quickview: Open File for Editing only */
 #define DESK_FILES_CHECKPOINT 0xf2310000u
 #define DESK_FILES_CHECKPOINTS 5
 #define DESK_NOTE_CHECKPOINT 0xf2320000u
@@ -99,6 +100,7 @@ struct desk_vram_entry {
     uint64_t dirty_ns, order;
 };
 #define DESK_LATENCY_BUCKETS 256
+#define DESK_DOS_HOTKEYS 32u
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
@@ -137,13 +139,23 @@ struct desk_client {
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
+    void *console_view; /* private desktop-owned Win32 console presentation */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
     int collapsed;                /* retained shade state, independent of maximize */
+    char folder_path[FM_PATH];    /* completed Files identity, never the caption */
+    char folder_pending[FM_PATH]; /* ordered identity/open request assembly */
+    unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
+    int folder_valid;
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
+    /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one
+     * arrived; flags DESK_DOS_*, the Windows shortcut keys the desktop keeps,
+     * the window's shortcut key (HOTKEYF), its program key for switching. */
+    int dos_policy;
+    uint32_t dos_flags, dos_keys, dos_hotkey, dos_run;
     int mixer;                    /* launched Volume Control or Music Player; may send MIXER_SET */
     int awaiting_frame;           /* launched graphical program that has not sent its first DAMAGE yet */
     int launch_frame_pending;    /* first DAMAGE accepted, awaiting successful desktop present */
@@ -412,6 +424,7 @@ struct desk_access {
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
+    int console_dirty;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
@@ -567,6 +580,10 @@ struct desktop {
     char build_identity[65], version[65], notice[64];
     struct desk_link_entry *v3_links;
     unsigned v3_link_count;
+    /* fx-pif: stored MS-DOS programs with a PIF "Shortcut key" (the links
+     * worker scans the DOS Box profiles); the key starts the program. */
+    struct desk_dos_hotkey { uint32_t hotkey; char command[97], name[16]; } dos_hotkeys[DESK_DOS_HOTKEYS];
+    unsigned dos_hotkey_count;
     int launch_show;              /* scoped by the shortcut launcher */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
@@ -828,6 +845,7 @@ int desk_help_argument(const char *argument);   /* G15: LAUNCH help from any cli
 /* Launch results: a PID, -errno, or 0 when d->launch_async queued the spawn
  * (fx-8); desk_launch_completed reports the late result to its origin. */
 int desk_task_launch(struct desktop *, const char *name, const char *argument);
+void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);
 void desk_recovery_start(struct desktop *);
@@ -874,6 +892,7 @@ struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
 void desk_links_refresh(struct desktop *);
 int desk_link_launch(struct desktop *, unsigned);
+void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive mouse */
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);

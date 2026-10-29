@@ -34,9 +34,23 @@ static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
     size_t n=strlen(path); if (n<2 || (n>=3 && !strcmp(path+n-3,"/..")) || (n>=2 && !strcmp(path+n-2,"/."))) return 0;
+    for (const unsigned char *p=(const unsigned char *)path;*p;p++) if (*p<32 || *p==127) return 0;
     const char *dot=strrchr(path,'.'); if (!dot) return 0;
-    return !strcasecmp(dot,".png") || !strcasecmp(dot,".jpg") || !strcasecmp(dot,".jpeg") || !strcasecmp(dot,".bmp");
+    return !strcasecmp(dot,".png") || !strcasecmp(dot,".jpg") || !strcasecmp(dot,".jpeg") || !strcasecmp(dot,".jpe") || !strcasecmp(dot,".bmp") || !strcasecmp(dot,".gif");
 }
+/* Keep the selected external picture visible, including after a reload of
+ * the installed wallpaper inventory. A full list reserves its last slot. */
+static int wallpaper_remember(struct cp_app *a)
+{
+    if (!wallpaper_path(a->cfg.wallpaper)) return 0;
+    for (unsigned i=0;i<a->wall_count;i++)
+        if (!strcmp(a->wall_names[i],a->cfg.wallpaper)) return 0;
+    unsigned at=a->wall_count<CP_WALLPAPERS ? a->wall_count++ : CP_WALLPAPERS-1;
+    snprintf(a->wall_names[at],CFG_PATH_MAX,"%s",a->cfg.wallpaper);
+    return 1;
+}
+static const char *wall_label(struct cp_app *,unsigned);
+static void items(struct du_item *,char labels[][48],unsigned,const char *(*)(struct cp_app *,unsigned),struct cp_app *);
 static void build(struct cp_app *a);
 static void list_style(struct du_widget *,const char *);
 static void refresh(struct cp_app *a);
@@ -215,7 +229,7 @@ int cp_display_store(struct cp_app *a)
         text(a, C_STATUS, "Display settings could not be saved."); return -1;
     }
     if(a->display_sounds_dirty && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
-    du_theme_use(a->ui,a->cfg.theme);
+    du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
     a->cfg_loaded=1;
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
@@ -259,7 +273,7 @@ int cp_display_leave(struct cp_app *a)
     if (a->mode_state) return 0;
     a->sounds=a->display_original_sounds; a->display_sounds_dirty=0;
     display_copy(&a->cfg, &a->display_original);
-    du_theme_use(a->ui, a->cfg.theme);
+    du_theme_use(a->ui, cfg_effective_theme(&a->cfg));
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_session = a->display_leaving = a->display_dirty = 0;
     return 1;
@@ -499,6 +513,11 @@ static void sync(struct cp_app *a)
     int t = cfg_theme_index(a->cfg.theme);
     for (int k = 0; k < CFG_THEMES; k++) a->theme_items[k].selected = k == t;
     if ((w = du_get(u, C_THEME))) w->active = t < 0 ? 0 : (unsigned)t;
+    if (wallpaper_remember(a) && (w=du_get(u,C_WALL))) {
+        unsigned count=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
+        items(a->wall_items,a->wall_labels,count,wall_label,a);
+        w->count=count; u->dirty=1;
+    }
     unsigned wall = 0;
     for (unsigned k = 0; k < 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count + 8; k++) {
         const char *spec = k == 0 ? "none" : k == 1 ? "ciuki" : NULL;
@@ -801,7 +820,7 @@ static void appearance_build(struct cp_app *a)
         const char *name=i<AP_BUILTINS ? ap_builtin_name(i) : a->display_tab==CP_THEMES ? a->cfg.desktop_themes[i-AP_BUILTINS].name : a->cfg.schemes[i-AP_BUILTINS].name;
         if(!*name) continue;
         unsigned n=a->appearance_count++;
-        snprintf(a->appearance_names[n],32,"%s",name);
+        snprintf(a->appearance_names[n],AP_NAME_MAX,"%s",name);
         a->appearance_schemes[n]=(struct du_item){.text={a->appearance_names[n]},.selected=!strcmp(name,a->display_tab==CP_THEMES ? a->cfg.desktop_theme_name : a->cfg.scheme)};
     }
     add(a,DU_LABEL,4190,24,44,190,16,"Scheme:");
@@ -1245,14 +1264,24 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if(e->type==DU_EV_ACTIVATE) cp_open(a,CP_FONTS);
         break;
     case 4130:
-        if(e->type==DU_EV_ACTIVATE) du_file_dialog(u,4131,0,"Choose a desktop background","/system/wallpapers","",NULL,NULL);
+        if(e->type==DU_EV_ACTIVATE) {
+            static const struct du_file_filter filters[]={
+                {"Pictures (BMP, PNG, JPEG, GIF)","*.bmp;*.png;*.jpg;*.jpeg;*.jpe;*.gif"},
+                {"Bitmap (*.bmp)","*.bmp"}, {"PNG (*.png)","*.png"},
+                {"JPEG (*.jpg;*.jpeg;*.jpe)","*.jpg;*.jpeg;*.jpe"}, {"GIF (*.gif)","*.gif"}
+            };
+            struct du_file_options options={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST,
+                .title="Choose a desktop background",.folder=CFG_WALLPAPER_DIR,.name="",
+                .filters=filters,.filter_count=sizeof(filters)/sizeof(*filters)};
+            if (du_file_open(u,4131,&options)) text(a,C_STATUS,"The picture folder could not be opened.");
+        }
         break;
     case 4131:
         if(e->type==DU_EV_DIALOG && !e->index) {
             if(e->text && strlen(e->text)<sizeof(a->cfg.wallpaper) && wallpaper_path(e->text)) {
                 snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",e->text); a->preview_valid=0; save=1;
                 text(a,C_STATUS,"Wallpaper selected. Apply to publish it on the desktop.");
-            } else text(a,C_STATUS,"Choose a PNG, JPEG or BMP image.");
+            } else text(a,C_STATUS,"Choose a BMP, PNG, JPEG or GIF image.");
         }
         break;
     case C_THEME:
@@ -1985,7 +2014,7 @@ static void build(struct cp_app *a)
     du_timer_stop(a->ui,CP_T_SAVER);
     struct du_ui *u = a->ui;
     du_release(u); du_dialog_close(u);
-    u->count = 0; u->focus = -1;
+    u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
     if (a->page == CP_HOME) {
         for (int k=0;k<CP_CATEGORIES;k++) {
@@ -2031,6 +2060,7 @@ static void build(struct cp_app *a)
         w->count=CP_DISPLAY_TABS; w->active=(unsigned)a->display_tab; w->disabled=a->mode_state!=0;
         if (a->display_tab==CP_BACKGROUND) {
             add(a,DU_LABEL,C_WALL_L,248,44,240,16,"&Picture:");
+            wallpaper_remember(a);
             unsigned walls=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
             items(a->wall_items,a->wall_labels,walls,wall_label,a);
             for (unsigned k=0;k<walls;k++) a->wall_items[k].icon16=NULL;
@@ -2383,10 +2413,20 @@ void cp_open(struct cp_app *a, int page)
 int cp_wallpaper_set(struct cp_app *a, const char *path)
 {
     if (!a || !path || !wallpaper_path(path) || strlen(path)>=sizeof(a->cfg.wallpaper)) return -EINVAL;
+    static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
+    if (load(a,&current)) return -EIO;
+    snprintf(current.wallpaper,sizeof(current.wallpaper),"%s",path);
+    current.wallpaper_mode=a->cfg.wallpaper_mode;
+    size_t n=cfg_format(&current,out,sizeof(out));
+    if (!n || !a->host.save || a->host.save(a->host.ctx,out,n)) {
+        text(a,C_STATUS,"The wallpaper could not be saved.");return -EIO;
+    }
     snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",path);
-    a->preview_valid=0; changed(a);
-    text(a,C_STATUS,"Wallpaper saved and sent to the desktop.");
-    return 0;
+    a->preview_valid=0; sync(a);
+    int r=a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0) : -EIO;
+    text(a,C_STATUS,a->host.save_async ? "Saving wallpaper..." : r ?
+        "Wallpaper saved. The desktop will apply it at its next start." : "Wallpaper saved and sent to the desktop.");
+    return r;
 }
 void cp_assets_ready(struct cp_app *a)
 {
@@ -2400,7 +2440,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     a->ui = u;
     a->page=CP_HOME;
     if (!a->cfg_loaded) cfg_defaults(&a->cfg); /* UI fallback; saves still require load() */
-    load(a, &a->cfg); du_theme_use(u, a->cfg.theme);
+    load(a, &a->cfg); du_theme_use(u, cfg_effective_theme(&a->cfg));
     refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
     hw_load_state(a);
     sound_defaults(&a->sounds);

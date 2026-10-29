@@ -7,6 +7,99 @@
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
+_Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
+_Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
+
+/* Only the numeric GDI flag is checked here; permit the oracle's native
+ * 64-bit fallback when the sandbox cannot execute its i386 probe. */
+#if !defined(__i386__) && !defined(W32_HOST_MODEL)
+#define W32_HOST_MODEL
+#define ABI_LOCAL_HOST_MODEL
+#endif
+#include "../../sdk/win32/include/w32/gdi32.h"
+#ifdef ABI_LOCAL_HOST_MODEL
+#undef W32_HOST_MODEL
+#undef ABI_LOCAL_HOST_MODEL
+#endif
+_Static_assert(GGI_MARK_NONEXISTING_GLYPHS == 1u, "fx-fonts-fallback GGI flag");
+#include <ciuki/present_abi.h>
+_Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
+/* USER and GDI currently have independent handle/geometry declarations.
+ * Namespace USER's conflicting type names inside this combined ABI oracle. */
+#define HDC ABI_INPUT_HDC
+#define HBRUSH ABI_INPUT_HBRUSH
+#define HRGN ABI_INPUT_HRGN
+#define POINT ABI_INPUT_POINT
+#define RECT ABI_INPUT_RECT
+#define FillRect ABI_INPUT_FillRect
+#define FrameRect ABI_INPUT_FrameRect
+#if !defined(__i386__) && !defined(W32_HOST_MODEL)
+#define W32_HOST_MODEL
+#define ABI_LOCAL_HOST_MODEL
+#endif
+#include "../../sdk/win32/include/w32/dinput.h"
+#ifdef ABI_LOCAL_HOST_MODEL
+#undef W32_HOST_MODEL
+#undef ABI_LOCAL_HOST_MODEL
+#endif
+#undef HDC
+#undef HBRUSH
+#undef HRGN
+#undef POINT
+#undef RECT
+#undef FillRect
+#undef FrameRect
+_Static_assert(DIEDFL_FORCEFEEDBACK==0x100u,"fx-dsound3d DIEDFL_FORCEFEEDBACK");
+_Static_assert(DIDEVTYPE_JOYSTICK==4u,"fx-dsound3d DIDEVTYPE_JOYSTICK");
+_Static_assert(DI8DEVTYPE_JOYSTICK==0x14u,"fx-dsound3d DI8DEVTYPE_JOYSTICK");
+_Static_assert(DIDFT_POV==16u,"fx-dsound3d DIDFT_POV");
+_Static_assert(DIDOI_ASPECTPOSITION==0x100u,"fx-dsound3d DIDOI_ASPECTPOSITION");
+_Static_assert(DIDOI_ASPECTVELOCITY==0x200u,"fx-dsound3d DIDOI_ASPECTVELOCITY");
+_Static_assert(DIDOI_ASPECTACCEL==0x300u,"fx-dsound3d DIDOI_ASPECTACCEL");
+_Static_assert(DIDOI_ASPECTFORCE==0x400u,"fx-dsound3d DIDOI_ASPECTFORCE");
+_Static_assert(sizeof(DIJOYSTATE)==80,"fx-dsound3d DIJOYSTATE size");
+_Static_assert(_Alignof(DIJOYSTATE)==4,"fx-dsound3d DIJOYSTATE alignment");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lX)==0,"fx-dsound3d DIJOYSTATE.lX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lY)==4,"fx-dsound3d DIJOYSTATE.lY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lZ)==8,"fx-dsound3d DIJOYSTATE.lZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRx)==12,"fx-dsound3d DIJOYSTATE.lRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRy)==16,"fx-dsound3d DIJOYSTATE.lRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,lRz)==20,"fx-dsound3d DIJOYSTATE.lRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rglSlider)==24,"fx-dsound3d DIJOYSTATE.rglSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rgdwPOV)==32,"fx-dsound3d DIJOYSTATE.rgdwPOV");
+_Static_assert(__builtin_offsetof(DIJOYSTATE,rgbButtons)==48,"fx-dsound3d DIJOYSTATE.rgbButtons");
+_Static_assert(sizeof(DIJOYSTATE2)==272,"fx-dsound3d DIJOYSTATE2 size");
+_Static_assert(_Alignof(DIJOYSTATE2)==4,"fx-dsound3d DIJOYSTATE2 alignment");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lX)==0,"fx-dsound3d DIJOYSTATE2.lX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lY)==4,"fx-dsound3d DIJOYSTATE2.lY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lZ)==8,"fx-dsound3d DIJOYSTATE2.lZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRx)==12,"fx-dsound3d DIJOYSTATE2.lRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRy)==16,"fx-dsound3d DIJOYSTATE2.lRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lRz)==20,"fx-dsound3d DIJOYSTATE2.lRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglSlider)==24,"fx-dsound3d DIJOYSTATE2.rglSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rgdwPOV)==32,"fx-dsound3d DIJOYSTATE2.rgdwPOV");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rgbButtons)==48,"fx-dsound3d DIJOYSTATE2.rgbButtons");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVX)==176,"fx-dsound3d DIJOYSTATE2.lVX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVY)==180,"fx-dsound3d DIJOYSTATE2.lVY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVZ)==184,"fx-dsound3d DIJOYSTATE2.lVZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRx)==188,"fx-dsound3d DIJOYSTATE2.lVRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRy)==192,"fx-dsound3d DIJOYSTATE2.lVRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lVRz)==196,"fx-dsound3d DIJOYSTATE2.lVRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglVSlider)==200,"fx-dsound3d DIJOYSTATE2.rglVSlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAX)==208,"fx-dsound3d DIJOYSTATE2.lAX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAY)==212,"fx-dsound3d DIJOYSTATE2.lAY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lAZ)==216,"fx-dsound3d DIJOYSTATE2.lAZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARx)==220,"fx-dsound3d DIJOYSTATE2.lARx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARy)==224,"fx-dsound3d DIJOYSTATE2.lARy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lARz)==228,"fx-dsound3d DIJOYSTATE2.lARz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglASlider)==232,"fx-dsound3d DIJOYSTATE2.rglASlider");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFX)==240,"fx-dsound3d DIJOYSTATE2.lFX");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFY)==244,"fx-dsound3d DIJOYSTATE2.lFY");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFZ)==248,"fx-dsound3d DIJOYSTATE2.lFZ");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRx)==252,"fx-dsound3d DIJOYSTATE2.lFRx");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRy)==256,"fx-dsound3d DIJOYSTATE2.lFRy");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,lFRz)==260,"fx-dsound3d DIJOYSTATE2.lFRz");
+_Static_assert(__builtin_offsetof(DIJOYSTATE2,rglFSlider)==264,"fx-dsound3d DIJOYSTATE2.rglFSlider");
 
 #include <ciuki/bootstat.h>
 #include <ciuki/w32_core.h>
@@ -54,25 +147,93 @@ _Static_assert(WM_VSCROLLCLIPBOARD==0x30au,"G5b WM_VSCROLLCLIPBOARD");
 _Static_assert(WM_SIZECLIPBOARD==0x30bu,"G5b WM_SIZECLIPBOARD");
 _Static_assert(WM_ASKCBFORMATNAME==0x30cu,"G5b WM_ASKCBFORMATNAME");
 _Static_assert(WM_HSCROLLCLIPBOARD==0x30eu,"G5b WM_HSCROLLCLIPBOARD");
+/* fx-w32console: independently fixed Win32 records and constants. */
+#include "../../sdk/win32/include/w32/console.h"
+_Static_assert(sizeof(COORD)==4,"fx-w32console COORD size");
+_Static_assert(_Alignof(COORD)==2,"fx-w32console COORD alignment");
+_Static_assert(__builtin_offsetof(COORD,X)==0,"fx-w32console COORD.X");
+_Static_assert(__builtin_offsetof(COORD,Y)==2,"fx-w32console COORD.Y");
+_Static_assert(sizeof(SMALL_RECT)==8,"fx-w32console SMALL_RECT size");
+_Static_assert(_Alignof(SMALL_RECT)==2,"fx-w32console SMALL_RECT alignment");
+_Static_assert(__builtin_offsetof(SMALL_RECT,Left)==0,"fx-w32console SMALL_RECT.Left");
+_Static_assert(__builtin_offsetof(SMALL_RECT,Top)==2,"fx-w32console SMALL_RECT.Top");
+_Static_assert(__builtin_offsetof(SMALL_RECT,Right)==4,"fx-w32console SMALL_RECT.Right");
+_Static_assert(__builtin_offsetof(SMALL_RECT,Bottom)==6,"fx-w32console SMALL_RECT.Bottom");
+_Static_assert(sizeof(CHAR_INFO)==4,"fx-w32console CHAR_INFO size");
+_Static_assert(_Alignof(CHAR_INFO)==2,"fx-w32console CHAR_INFO alignment");
+_Static_assert(__builtin_offsetof(CHAR_INFO,Char)==0,"fx-w32console CHAR_INFO.Char");
+_Static_assert(__builtin_offsetof(CHAR_INFO,Char.UnicodeChar)==0,"fx-w32console CHAR_INFO.Char.UnicodeChar");
+_Static_assert(__builtin_offsetof(CHAR_INFO,Char.AsciiChar)==0,"fx-w32console CHAR_INFO.Char.AsciiChar");
+_Static_assert(__builtin_offsetof(CHAR_INFO,Attributes)==2,"fx-w32console CHAR_INFO.Attributes");
+_Static_assert(sizeof(KEY_EVENT_RECORD)==16,"fx-w32console KEY_EVENT_RECORD size");
+_Static_assert(_Alignof(KEY_EVENT_RECORD)==4,"fx-w32console KEY_EVENT_RECORD alignment");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,bKeyDown)==0,"fx-w32console KEY_EVENT_RECORD.bKeyDown");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,wRepeatCount)==4,"fx-w32console KEY_EVENT_RECORD.wRepeatCount");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,wVirtualKeyCode)==6,"fx-w32console KEY_EVENT_RECORD.wVirtualKeyCode");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,wVirtualScanCode)==8,"fx-w32console KEY_EVENT_RECORD.wVirtualScanCode");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,uChar)==10,"fx-w32console KEY_EVENT_RECORD.uChar");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,uChar.UnicodeChar)==10,"fx-w32console KEY_EVENT_RECORD.uChar.UnicodeChar");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,uChar.AsciiChar)==10,"fx-w32console KEY_EVENT_RECORD.uChar.AsciiChar");
+_Static_assert(__builtin_offsetof(KEY_EVENT_RECORD,dwControlKeyState)==12,"fx-w32console KEY_EVENT_RECORD.dwControlKeyState");
+_Static_assert(sizeof(INPUT_RECORD)==20,"fx-w32console INPUT_RECORD size");
+_Static_assert(_Alignof(INPUT_RECORD)==4,"fx-w32console INPUT_RECORD alignment");
+_Static_assert(__builtin_offsetof(INPUT_RECORD,EventType)==0,"fx-w32console INPUT_RECORD.EventType");
+_Static_assert(__builtin_offsetof(INPUT_RECORD,Event)==4,"fx-w32console INPUT_RECORD.Event");
+_Static_assert(__builtin_offsetof(INPUT_RECORD,Event.KeyEvent)==4,"fx-w32console INPUT_RECORD.Event.KeyEvent");
+_Static_assert(__builtin_offsetof(INPUT_RECORD,Event.reserved)==4,"fx-w32console INPUT_RECORD.Event.reserved");
+_Static_assert(sizeof(CONSOLE_SCREEN_BUFFER_INFO)==22,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO size");
+_Static_assert(_Alignof(CONSOLE_SCREEN_BUFFER_INFO)==2,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO alignment");
+_Static_assert(__builtin_offsetof(CONSOLE_SCREEN_BUFFER_INFO,dwSize)==0,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO.dwSize");
+_Static_assert(__builtin_offsetof(CONSOLE_SCREEN_BUFFER_INFO,dwCursorPosition)==4,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO.dwCursorPosition");
+_Static_assert(__builtin_offsetof(CONSOLE_SCREEN_BUFFER_INFO,wAttributes)==8,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO.wAttributes");
+_Static_assert(__builtin_offsetof(CONSOLE_SCREEN_BUFFER_INFO,srWindow)==10,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO.srWindow");
+_Static_assert(__builtin_offsetof(CONSOLE_SCREEN_BUFFER_INFO,dwMaximumWindowSize)==18,"fx-w32console CONSOLE_SCREEN_BUFFER_INFO.dwMaximumWindowSize");
+_Static_assert(sizeof(CONSOLE_CURSOR_INFO)==8,"fx-w32console CONSOLE_CURSOR_INFO size");
+_Static_assert(_Alignof(CONSOLE_CURSOR_INFO)==4,"fx-w32console CONSOLE_CURSOR_INFO alignment");
+_Static_assert(__builtin_offsetof(CONSOLE_CURSOR_INFO,dwSize)==0,"fx-w32console CONSOLE_CURSOR_INFO.dwSize");
+_Static_assert(__builtin_offsetof(CONSOLE_CURSOR_INFO,bVisible)==4,"fx-w32console CONSOLE_CURSOR_INFO.bVisible");
+_Static_assert(STD_INPUT_HANDLE==0xfffffff6u,"fx-w32console STD_INPUT_HANDLE");
+_Static_assert(STD_OUTPUT_HANDLE==0xfffffff5u,"fx-w32console STD_OUTPUT_HANDLE");
+_Static_assert(STD_ERROR_HANDLE==0xfffffff4u,"fx-w32console STD_ERROR_HANDLE");
+_Static_assert(ATTACH_PARENT_PROCESS==0xffffffffu,"fx-w32console ATTACH_PARENT_PROCESS");
+_Static_assert(ENABLE_PROCESSED_INPUT==1u,"fx-w32console ENABLE_PROCESSED_INPUT");
+_Static_assert(ENABLE_LINE_INPUT==2u,"fx-w32console ENABLE_LINE_INPUT");
+_Static_assert(ENABLE_ECHO_INPUT==4u,"fx-w32console ENABLE_ECHO_INPUT");
+_Static_assert(ENABLE_WINDOW_INPUT==8u,"fx-w32console ENABLE_WINDOW_INPUT");
+_Static_assert(ENABLE_MOUSE_INPUT==16u,"fx-w32console ENABLE_MOUSE_INPUT");
+_Static_assert(ENABLE_INSERT_MODE==32u,"fx-w32console ENABLE_INSERT_MODE");
+_Static_assert(ENABLE_QUICK_EDIT_MODE==64u,"fx-w32console ENABLE_QUICK_EDIT_MODE");
+_Static_assert(ENABLE_EXTENDED_FLAGS==128u,"fx-w32console ENABLE_EXTENDED_FLAGS");
+_Static_assert(ENABLE_PROCESSED_OUTPUT==1u,"fx-w32console ENABLE_PROCESSED_OUTPUT");
+_Static_assert(ENABLE_WRAP_AT_EOL_OUTPUT==2u,"fx-w32console ENABLE_WRAP_AT_EOL_OUTPUT");
+_Static_assert(KEY_EVENT==1u,"fx-w32console KEY_EVENT");
+_Static_assert(CTRL_C_EVENT==0u,"fx-w32console CTRL_C_EVENT");
+_Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
+_Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
+_Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID");
+_Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
+_Static_assert(DU_THUMBS == 4,"fx-thumbnails appended view value");
 /* fx-files-nav: additive native toolkit layout, no kernel/wire record changes. */
 _Static_assert(sizeof(struct du_icon_position)==8,"fx-files-nav du_icon_position size");
 _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_position alignment");
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==1540,"fx-files-nav du_widget size");
+_Static_assert(sizeof(struct du_widget)==1544,"fx-files-nav du_widget size");
 _Static_assert(__builtin_offsetof(struct du_widget,icon_positions)==1532,"fx-files-nav du_widget.icon_positions");
 _Static_assert(__builtin_offsetof(struct du_widget,suggestions)==1536,"fx-files-nav du_widget.suggestions");
+_Static_assert(__builtin_offsetof(struct du_widget,previews)==1540,"fx-thumbnails du_widget.previews");
 #endif
 /* G16B native common-dialog contracts; no kernel or wire IDs added. */
 _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
 _Static_assert(DU_FILE_READONLY_BOX==64u,"G16B DU_FILE_READONLY_BOX");
 _Static_assert(DU_FILE_READONLY==128u,"G16B DU_FILE_READONLY");
+_Static_assert(DU_FILE_CREATE_PROMPT==256u,"fx-cd2 DU_FILE_CREATE_PROMPT");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
@@ -334,6 +495,24 @@ _Static_assert(DESK_SETTINGS_SAVER_PREVIEW==10u,"G10 settings request");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,text_chunk)==72,"DOSVM text tail ABI");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,policy)==72,"DOSVM policy ABI");
 static const struct expectation expectations[] = {
+    {"constant.CIUKI_RECOVERY_FONT", CIUKI_RECOVERY_FONT, 11u},
+    {"constant.CIUKI_SYSTEM_FONT_VERSION", CIUKI_SYSTEM_FONT_VERSION, 1u},
+    {"constant.CIUKI_SYSTEM_FONT_INSTALL", CIUKI_SYSTEM_FONT_INSTALL, 1u},
+    {"constant.CIUKI_SYSTEM_FONT_CHECK", CIUKI_SYSTEM_FONT_CHECK, 2u},
+    {"constant.CIUKI_SYSTEM_FONT_REMOVE", CIUKI_SYSTEM_FONT_REMOVE, 3u},
+    {"constant.CIUKI_SYSTEM_FONT_NOTIFY", CIUKI_SYSTEM_FONT_NOTIFY, 4u},
+    {"constant.CIUKI_SYSTEM_FONT_AUTHORIZE", CIUKI_SYSTEM_FONT_AUTHORIZE, 5u},
+    {"constant.CIUKI_SYSTEM_FONT_PATH", CIUKI_SYSTEM_FONT_PATH, 260u},
+    {"constant.CIUKI_SYSTEM_FONT_MAX", CIUKI_SYSTEM_FONT_MAX, 16777216u},
+    {"constant.CIUKI_SYSTEM_FONT_PENDING", CIUKI_SYSTEM_FONT_PENDING, 2u},
+    {"sizeof.ciuki_system_font", sizeof(struct ciuki_system_font), 404u},
+    {"alignof.ciuki_system_font", _Alignof(struct ciuki_system_font), 4u},
+    {"offsetof.ciuki_system_font.version", __builtin_offsetof(struct ciuki_system_font, version), 0u},
+    {"offsetof.ciuki_system_font.size", __builtin_offsetof(struct ciuki_system_font, size), 4u},
+    {"offsetof.ciuki_system_font.action", __builtin_offsetof(struct ciuki_system_font, action), 8u},
+    {"offsetof.ciuki_system_font.reserved", __builtin_offsetof(struct ciuki_system_font, reserved), 12u},
+    {"offsetof.ciuki_system_font.source", __builtin_offsetof(struct ciuki_system_font, source), 16u},
+    {"offsetof.ciuki_system_font.leaf", __builtin_offsetof(struct ciuki_system_font, leaf), 276u},
     {"constant.CIUKI_R3D_TEXTURED", CIUKI_R3D_TEXTURED, 1u},
     {"constant.CIUKI_R3D_CLEAR_COLOR", CIUKI_R3D_CLEAR_COLOR, 2u},
     {"constant.CIUKI_R3D_CLEAR_DEPTH", CIUKI_R3D_CLEAR_DEPTH, 4u},
@@ -2802,7 +2981,29 @@ static const struct expectation expectations[] = {
     {"alignof.ciuki_dosvm_policy", _Alignof(struct ciuki_dosvm_policy), 4u},
     {"offsetof.ciuki_dosvm_policy.marking", __builtin_offsetof(struct ciuki_dosvm_policy,marking), 0u},
     {"offsetof.ciuki_dosvm_policy.idle_sensitivity", __builtin_offsetof(struct ciuki_dosvm_policy,idle_sensitivity), 4u},
-    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 8u},
+    {"offsetof.ciuki_dosvm_policy.guest_keys", __builtin_offsetof(struct ciuki_dosvm_policy,guest_keys), 8u},
+    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 12u},
+    /* fx-pif: Windows shortcut keys a DOS program receives (PIF option bits). */
+    {"constant.CIUKI_DOSVM_KEY_ALT_TAB", CIUKI_DOSVM_KEY_ALT_TAB, 0x20u},
+    {"constant.CIUKI_DOSVM_KEY_ALT_ESC", CIUKI_DOSVM_KEY_ALT_ESC, 0x40u},
+    {"constant.CIUKI_DOSVM_KEY_ALT_SPACE", CIUKI_DOSVM_KEY_ALT_SPACE, 0x80u},
+    {"constant.CIUKI_DOSVM_KEY_ALT_ENTER", CIUKI_DOSVM_KEY_ALT_ENTER, 0x100u},
+    {"constant.CIUKI_DOSVM_KEY_ALT_PRTSC", CIUKI_DOSVM_KEY_ALT_PRTSC, 0x200u},
+    {"constant.CIUKI_DOSVM_KEY_PRTSC", CIUKI_DOSVM_KEY_PRTSC, 0x400u},
+    {"constant.CIUKI_DOSVM_KEY_CTRL_ESC", CIUKI_DOSVM_KEY_CTRL_ESC, 0x800u},
+    {"constant.CIUKI_DOSVM_KEYS", CIUKI_DOSVM_KEYS, 0xFE0u},
+    /* fx-pif: CREATE memory limits (PIF Memory page), over the damage words. */
+    {"constant.CIUKI_DOSVM_LIMIT_AUTO", CIUKI_DOSVM_LIMIT_AUTO, 0u},
+    {"constant.CIUKI_DOSVM_LIMIT_NONE", CIUKI_DOSVM_LIMIT_NONE, 0xFFFFFFFFu},
+    {"constant.CIUKI_DOSVM_LIMIT_MAX", CIUKI_DOSVM_LIMIT_MAX, 65535u},
+    {"constant.CIUKI_DOSVM_CONVENTIONAL_MIN", CIUKI_DOSVM_CONVENTIONAL_MIN, 160u},
+    {"constant.CIUKI_DOSVM_CONVENTIONAL_MAX", CIUKI_DOSVM_CONVENTIONAL_MAX, 640u},
+    {"sizeof.ciuki_dosvm_limits", sizeof(struct ciuki_dosvm_limits), 16u},
+    {"alignof.ciuki_dosvm_limits", _Alignof(struct ciuki_dosvm_limits), 4u},
+    {"offsetof.ciuki_dosvm_limits.conventional_kb", __builtin_offsetof(struct ciuki_dosvm_limits,conventional_kb), 0u},
+    {"offsetof.ciuki_dosvm_limits.ems_kb", __builtin_offsetof(struct ciuki_dosvm_limits,ems_kb), 4u},
+    {"offsetof.ciuki_dosvm_limits.xms_kb", __builtin_offsetof(struct ciuki_dosvm_limits,xms_kb), 8u},
+    {"offsetof.ciuki_dosvm_limits.dpmi_kb", __builtin_offsetof(struct ciuki_dosvm_limits,dpmi_kb), 12u},
     {"constant.CIUKI_DOSVM_IMAGE_UNCHECKED", CIUKI_DOSVM_IMAGE_UNCHECKED, 0u},
     {"constant.CIUKI_DOSVM_IMAGE_VERIFYING", CIUKI_DOSVM_IMAGE_VERIFYING, 1u},
     {"constant.CIUKI_DOSVM_IMAGE_VERIFIED", CIUKI_DOSVM_IMAGE_VERIFIED, 2u},
@@ -2865,6 +3066,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dosvm_command.policy", __builtin_offsetof(struct ciuki_dosvm_command, policy), 72u},
     {"offsetof.ciuki_dosvm_command.text_chunk", __builtin_offsetof(struct ciuki_dosvm_command, text_chunk), 72u},
     {"offsetof.ciuki_dosvm_command.damage", __builtin_offsetof(struct ciuki_dosvm_command, damage), 112u},
+    {"offsetof.ciuki_dosvm_command.limits", __builtin_offsetof(struct ciuki_dosvm_command, limits), 112u},
     {"constant.CIUKI_AUDIO_VERSION", (uint32_t)(CIUKI_AUDIO_VERSION), 1u},
     {"constant.CIUKI_AUDIO_U8", (uint32_t)(CIUKI_AUDIO_U8), 1u},
     {"constant.CIUKI_AUDIO_S16LE", (uint32_t)(CIUKI_AUDIO_S16LE), 2u},
@@ -3060,6 +3262,20 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_mixer_master.reserved", __builtin_offsetof(struct ciuki_mixer_master, reserved), 28u},
     {"constant.CIUKI_SYS_PROC_LIST", (uint32_t)(CIUKI_SYS_PROC_LIST), 70u},
     {"constant.CIUKI_SYS_PROC_TERMINATE", (uint32_t)(CIUKI_SYS_PROC_TERMINATE), 71u},
+    {"constant.CIUKI_RESOURCE_STATUS_VERSION", CIUKI_RESOURCE_STATUS_VERSION, 4u},
+    {"sizeof.ciuki_resource_status", sizeof(struct ciuki_resource_status), 48u},
+    {"alignof.ciuki_resource_status", _Alignof(struct ciuki_resource_status), 4u},
+    {"offsetof.ciuki_resource_status.version", __builtin_offsetof(struct ciuki_resource_status, version), 0u},
+    {"offsetof.ciuki_resource_status.size", __builtin_offsetof(struct ciuki_resource_status, size), 4u},
+    {"offsetof.ciuki_resource_status.commit_available_pages", __builtin_offsetof(struct ciuki_resource_status, commit_available_pages), 8u},
+    {"offsetof.ciuki_resource_status.free_pages", __builtin_offsetof(struct ciuki_resource_status, free_pages), 16u},
+    {"offsetof.ciuki_resource_status.low_pages", __builtin_offsetof(struct ciuki_resource_status, low_pages), 20u},
+    {"offsetof.ciuki_resource_status.high_pages", __builtin_offsetof(struct ciuki_resource_status, high_pages), 24u},
+    {"offsetof.ciuki_resource_status.pressure", __builtin_offsetof(struct ciuki_resource_status, pressure), 28u},
+    {"offsetof.ciuki_resource_status.reclaim_episodes", __builtin_offsetof(struct ciuki_resource_status, reclaim_episodes), 32u},
+    {"offsetof.ciuki_resource_status.reclaim_stalls", __builtin_offsetof(struct ciuki_resource_status, reclaim_stalls), 36u},
+    {"offsetof.ciuki_resource_status.fullscreen", __builtin_offsetof(struct ciuki_resource_status, fullscreen), 40u},
+    {"offsetof.ciuki_resource_status.interactive", __builtin_offsetof(struct ciuki_resource_status, interactive), 44u},
     {"constant.CIUKI_PROC_VERSION", (uint32_t)(CIUKI_PROC_VERSION), 1u},
     {"constant.CIUKI_PROC_NAME_MAX", (uint32_t)(CIUKI_PROC_NAME_MAX), 32u},
     {"constant.CIUKI_PROC_LIVE", (uint32_t)(CIUKI_PROC_LIVE), 1u},
@@ -3832,6 +4048,27 @@ static int fail(const char *key, const char *reason)
 
 int main(int argc, char **argv)
 {
+    /* Literal GUID oracle, independent of the producer's format tables.
+     * Wine 10.0 include/dinput.h, predefined object types. */
+    const GUID *joystick_guids[] = {&GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis,
+                                    &GUID_Slider, &GUID_POV};
+    const uint32_t joystick_data1[] = {0xa36d02f4, 0xa36d02f5, 0xa36d02e3,
+                                       0xa36d02e4, 0xa36d02f2};
+    const uint8_t joystick_tail[] = {0xbf,0xc7,0x44,0x45,0x53,0x54,0,0};
+    for (unsigned i=0;i<5;i++)
+        if (joystick_guids[i]->Data1!=joystick_data1[i] ||
+            joystick_guids[i]->Data2!=0xc9f3 || joystick_guids[i]->Data3!=0x11cf ||
+            memcmp(joystick_guids[i]->Data4,joystick_tail,sizeof(joystick_tail)))
+            return fail("DirectInput joystick GUID", "SDK value differs");
+    if (c_dfDIJoystick.dwSize!=sizeof(DIDATAFORMAT) ||
+        c_dfDIJoystick.dwObjSize!=sizeof(DIOBJECTDATAFORMAT) ||
+        c_dfDIJoystick.dwFlags!=1 || c_dfDIJoystick.dwDataSize!=80 ||
+        c_dfDIJoystick.dwNumObjs!=44 || !c_dfDIJoystick.rgodf ||
+        c_dfDIJoystick2.dwSize!=sizeof(DIDATAFORMAT) ||
+        c_dfDIJoystick2.dwObjSize!=sizeof(DIOBJECTDATAFORMAT) ||
+        c_dfDIJoystick2.dwFlags!=1 || c_dfDIJoystick2.dwDataSize!=272 ||
+        c_dfDIJoystick2.dwNumObjs!=164 || !c_dfDIJoystick2.rgodf)
+        return fail("DirectInput joystick formats", "SDK descriptor differs");
     /* The dump is a flat JSON object of unsigned integers. Parse it strictly:
      * reject missing/duplicate/extra keys and trailing data, not just mismatches.
      */

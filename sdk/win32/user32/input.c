@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../apps/desktop/input_text.h"
 #include "internal.h"
+#include <w32/controls.h>
 static uint8_t async_keys[256], lock_keys[256], key_vks[0x201];
 UINT u32_pointer_changing;
 
@@ -247,7 +248,10 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       if (e->value) {
         struct u32_window *w = u32_window(h);
         int dx = p.x - click_pos.x, dy = p.y - click_pos.y;
-        if (w && (w->cls->c.style & 8) && h == click_window &&
+        /* fx-mdi: non-client double clicks need no CS_DBLCLKS (a child's
+         * caption maximizes on a double click; Wine 10.0 win32u/message.c
+         * process_mouse_message). */
+        if (w && ((w->cls->c.style & 8) || hit > 1) && h == click_window &&
             click_button == button &&
             (DWORD)(time - click_time) <= GetDoubleClickTime() && dx >= -2 && dx <= 2 &&
             dy >= -2 && dy <= 2) {
@@ -351,8 +355,19 @@ HWND W32API SetActiveWindow(HWND h) {
     uint8_t b[8];
     desk_put32(b, 1);
     desk_put32(b + 4, 1);
-    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1))
+    /* fx-filedlg: an explicit activation of a hidden window is honoured. */
+    if (!(w->style & WS_VISIBLE))
+      w->focus_requested = 1;
+    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
+      w->focus_requested = 0;
       return 0;
+    }
+    /* The desktop gave this window the focus while it was hidden and
+     * sends no new event for it: the deferred activation happens now. */
+    if (w->focus_pending && u32_window(h) == w) {
+      BOOL app = w->focus_pending > 1;
+      u32_activate(w, 1, app);
+    }
   }
   return old;
 }
@@ -371,6 +386,17 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return;
+  /* fx-filedlg: a hidden window is not activated (no WM_ACTIVATE,
+   * WM_SETFOCUS or focus moves into its controls) until ShowWindow,
+   * SetWindowPos or SetActiveWindow activates it: the Open dialog's
+   * WM_INITDIALOG creates another top-level window (OleInitialize) and
+   * the desktop events dispatched meanwhile must not run the dialog's
+   * focus code before its WM_INITDIALOG has stored its state. */
+  if (focused && !(w->style & WS_VISIBLE) && !w->focus_requested) {
+    w->focus_pending = active ? 2 : 1;
+    return;
+  }
+  w->focus_pending = w->focus_requested = 0;
   HWND old = t->active;
   BOOL was_app = !!u32_foreground;
   /* fx-hlrun: WH_CBT HCBT_ACTIVATE before the window becomes the active
@@ -581,6 +607,11 @@ BOOL W32API GetCursorPos(POINT *p) {
   *p = u32_pointer;
   return 1;
 }
+/* fx-mdi: the topmost top-level window under the point, then down its
+ * tree: the highest visible, enabled child under the point inside its
+ * parent's client area, and so on (Microsoft Learn, WindowFromPoint and
+ * ChildWindowFromPoint). Overlapping children (MDI documents) follow their
+ * own stacking, not the order of creation of their descendants. */
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
   HWND best = 0;
@@ -588,13 +619,83 @@ HWND W32API WindowFromPoint(POINT p) {
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     RECT r;
-    if (w->handle && IsWindowVisible(w->handle) && IsWindowEnabled(w->handle) &&
+    if (w->handle && !w->parent && (w->style & WS_VISIBLE) && !(w->style & WS_DISABLED) &&
         GetWindowRect(w->handle, &r) && PtInRect(&r, p)) {
-      UINT rank = w->z + (w->exstyle & WS_EX_TOPMOST ? 0x40000000 : 0) +
-                  (w->parent ? 0x20000000 : 0);
+      UINT rank = w->z + (w->exstyle & WS_EX_TOPMOST ? 0x40000000 : 0);
       if (!best || rank >= z)
         best = w->handle, z = rank;
     }
   }
+  for (UINT depth = 0; best && depth < U32_WINDOWS; depth++) {
+    struct u32_window *parent = u32_window(best);
+    RECT client;
+    GetClientRect(best, &client);
+    POINT o = u32_origin(parent);
+    OffsetRect(&client, o.x, o.y);
+    if (!PtInRect(&client, p))
+      break;
+    HWND next = 0;
+    UINT nz = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *c = &u32_windows[i];
+      RECT r;
+      if (c->handle && c->parent == best && (c->style & WS_VISIBLE) &&
+          !(c->style & WS_DISABLED) && GetWindowRect(c->handle, &r) && PtInRect(&r, p) &&
+          (!next || c->z >= nz))
+        next = c->handle, nz = c->z;
+    }
+    if (!next)
+      break;
+    best = next;
+  }
   return best;
+}
+/* fx-mdi: a mouse button pressed over a child window sends WM_PARENTNOTIFY
+ * to each ancestor in turn (point in that ancestor's client coordinates),
+ * until a window with WS_EX_NOPARENTNOTIFY or a top-level window; double
+ * and non-client clicks report the plain button-down message. Sent when
+ * the message is removed from the queue, not while the mouse is captured,
+ * and only for real input: a posted mouse message is no hardware message
+ * (Microsoft Learn, WM_PARENTNOTIFY; Wine 10.0 win32u/message.c
+ * process_mouse_message, send_parent_notify; fx-winpos, MDI review
+ * finding 3). The MDI client activates the child under the point this way. */
+void u32_mouse_notify(const MSG *m) {
+  UINT event;
+  switch (m->message) {
+  case WM_LBUTTONDOWN:
+  case WM_LBUTTONDBLCLK:
+  case WM_NCLBUTTONDOWN:
+  case WM_NCLBUTTONDBLCLK:
+    event = WM_LBUTTONDOWN;
+    break;
+  case WM_RBUTTONDOWN:
+  case WM_RBUTTONDBLCLK:
+  case WM_NCRBUTTONDOWN:
+  case 0xa6u: /* WM_NCRBUTTONDBLCLK */
+    event = WM_RBUTTONDOWN;
+    break;
+  case WM_MBUTTONDOWN:
+  case WM_MBUTTONDBLCLK:
+  case 0xa7u: /* WM_NCMBUTTONDOWN */
+  case 0xa9u: /* WM_NCMBUTTONDBLCLK */
+    event = WM_MBUTTONDOWN;
+    break;
+  default:
+    return;
+  }
+  if (u32_capture)
+    return;
+  HWND h = m->hwnd;
+  for (UINT depth = 0; depth < U32_WINDOWS; depth++) {
+    struct u32_window *w = u32_window(h);
+    if (!w || w->tid != u32_tid() || (w->style & (WS_CHILD | WS_POPUP)) != WS_CHILD ||
+        (w->exstyle & WS_EX_NOPARENTNOTIFY) || !w->parent)
+      return;
+    HWND parent = w->parent;
+    POINT q = m->pt;
+    ScreenToClient(parent, &q);
+    SendMessageA(parent, WM_PARENTNOTIFY, event,
+                 (uint16_t)q.x | ((uint32_t)(uint16_t)q.y << 16));
+    h = parent;
+  }
 }

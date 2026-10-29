@@ -651,13 +651,24 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
         if (code==0x1D) left_ctrl=value!=0;
         if (code==0x11D) right_ctrl=value!=0;
         if (swallowed==code) { if (!value) swallowed=0; return true; }
-        if (fullscreen_owner && (code==0x137 || code==0x54)) {
+        bool alt=left_alt||right_alt, ctrl=left_ctrl||right_ctrl;
+        /* fx-pif: a Windows shortcut key the program's PIF Misc page gives to
+         * the program (POLICY guest_keys) reaches the guest instead. PrtSc
+         * alone copies the screen, Alt+PrtSc the window (Windows 98). */
+        struct dosvm *focus_vm=fullscreen_owner;
+        if (!focus_vm && (code==0x1C || code==0x11C)) focus_vm=dosvm_lookup(dosvm_focused_key());
+        unsigned guest=focus_vm ? focus_vm->guest_keys : 0;
+        bool print=code==0x137 || code==0x54;
+        bool to_guest=(print && (guest&(alt ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC))) ||
+            (alt && !ctrl && (code==0x1C || code==0x11C) && (guest&CIUKI_DOSVM_KEY_ALT_ENTER)) ||
+            (alt && !ctrl && code==0x0F && (guest&CIUKI_DOSVM_KEY_ALT_TAB));
+        if (fullscreen_owner && print && !to_guest) {
             if (value==1) { fullscreen_owner->clipboard_screen=true; dosvm_idle_wake(fullscreen_owner); }
             return true;
         }
-        bool alt=left_alt||right_alt, ctrl=left_ctrl||right_ctrl;
         if (ctrl && alt && (code==0x153 || code==0x53)) return false; /* system path */
-        if (value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
+        if (to_guest && !fullscreen_owner) return false;   /* a window: on to the DOS Box */
+        if (!to_guest && value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
             if (fullscreen_busy) { swallowed=code; return true; }
             struct dosvm_key key=dosvm_focused_key();
             if (fullscreen_owner) {

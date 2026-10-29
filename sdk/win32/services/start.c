@@ -290,11 +290,17 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
                         (const char *)(uintptr_t)bootstrap.environment, &main);
     if (status)
         w32_terminate(status);
-    if(main->pe.subsystem==3&&!peb->ProcessParameters->StandardOutput){
+    {
         struct w32_module *kernel;
         if(w32_ldr_load(&process_loader,"kernel32.dll",0,&kernel)){
-            void *allocate=w32_ldr_proc(&process_loader,kernel,"AllocConsole",0,0xffffffffu);
-            if(allocate)((int(W32API *)(void))allocate)();
+            void *attach=w32_ldr_proc(&process_loader,kernel,"AttachConsole",0,0xffffffffu);
+            int attached=attach?((int(W32API *)(ULONG))attach)(0):0;
+            if(!attached && main->pe.subsystem==3){
+                void *allocate=w32_ldr_proc(&process_loader,kernel,"AllocConsole",0,0xffffffffu);
+                if(!allocate || !((int(W32API *)(void))allocate)()){
+                    w32_report_refusal(W32_REFUSE_SERVER,"console",1062);w32_terminate(STATUS_DLL_INIT_FAILED);
+                }
+            }
         }
     }
     ULONG result = ((ULONG(W32API *)(void))(main->pe.image + main->pe.entry))();

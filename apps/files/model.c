@@ -742,6 +742,14 @@ static void keep_source(struct fm_job *j, const char *source, int r, int folder)
 {
     if (folder) j->kept_folders++; else j->kept++;
     if (!j->kept_error) { j->kept_error = -r; snprintf(j->kept_source, sizeof(j->kept_source), "%s", source); }
+    struct fm_kept *item = malloc(sizeof(*item) + strlen(source) + 1);
+    if (item) {
+        item->next = NULL; item->error = -r; strcpy(item->source, source);
+        if (j->kept_tail) j->kept_tail->next = item; else j->kept_items = item;
+        j->kept_tail = item;
+    }
+    /* Out of memory must never discard an already published copy. The
+     * first name and total counts above remain available without allocation. */
 }
 static void pop(struct fm_job *j)
 {
@@ -1002,7 +1010,7 @@ static int job_step(struct fm_job *j)
                 /* A read-only source volume may refuse the rename before
                  * it compares volumes; another volume still copies first. */
                 int other = j->destination_known > 0 && f->meta.dev != j->destination_dev;
-                if (r != -EXDEV && !(other && (r == -EROFS || r == -EACCES || r == -EPERM))) return fail(j, r);
+                if (r != -EXDEV && !(other && (r == -EROFS || r == -EACCES || r == -EPERM || r == -EBUSY))) return fail(j, r);
             }
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
             if (!f->exists) { r = j->fs.mkdir(j->fs.ctx, f->target); if (r) return fail(j, r); }
@@ -1108,6 +1116,7 @@ void fm_job_destroy(struct fm_job *j)
     free(j->sources);
     free(j->totals);
     free(j->buffer);
+    while (j->kept_items) { struct fm_kept *next = j->kept_items->next; free(j->kept_items); j->kept_items = next; }
     if (j->targets) { for (unsigned i=0;i<j->count;i++) free(j->targets[i]); free(j->targets); }
     if (j->undo) { fm_undo_free(j->undo); free(j->undo); }
     rb_job_free(j);

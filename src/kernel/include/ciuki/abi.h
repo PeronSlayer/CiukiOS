@@ -1059,6 +1059,25 @@ struct ciuki_devices_info {
     struct ciuki_device_lease leases[64];
 };
 
+/* fx-lowres: read-only call 76, exact size; header version/size on input.
+ * Normal-zone watermarks and reclaim counters come from the memory ledger.
+ * interactive is true only for the caller owning the visible user console. */
+#define CIUKI_RESOURCE_STATUS_VERSION 4u
+struct ciuki_resource_status {
+    uint32_t version;
+    uint32_t size;
+    int64_t commit_available_pages;
+    uint32_t free_pages;
+    uint32_t low_pages;
+    uint32_t high_pages;
+    uint32_t pressure;
+    uint32_t reclaim_episodes;
+    uint32_t reclaim_stalls;
+    uint32_t fullscreen;
+    uint32_t interactive;
+};
+_Static_assert(sizeof(struct ciuki_resource_status)==48, "resource status ABI");
+
 /* f9-07: retained hardware identity, additive call 76 version 3. */
 #define CIUKI_HARDWARE_VERSION 3u
 struct ciuki_hardware_info {
@@ -2526,6 +2545,28 @@ _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
  * write fails. */
 #define CIUKI_RECOVERY_JOB 9u
 #define CIUKI_RECOVERY_SETTING 10u
+/* fx-shell-gaps3 C: administrator font file operations. INSTALL reads a frozen
+ * TrueType source as the caller and exclusively creates /WINDOWS/FONTS/leaf.
+ * CHECK validates without copying; REMOVE accepts only an install-store leaf.
+ * NOTIFY follows a committed registry mutation. No SYSTEM fd is returned. */
+#define CIUKI_RECOVERY_FONT 11u
+#define CIUKI_SYSTEM_FONT_VERSION 1u
+#define CIUKI_SYSTEM_FONT_INSTALL 1u
+#define CIUKI_SYSTEM_FONT_CHECK 2u
+#define CIUKI_SYSTEM_FONT_REMOVE 3u
+#define CIUKI_SYSTEM_FONT_NOTIFY 4u
+#define CIUKI_SYSTEM_FONT_AUTHORIZE 5u
+#define CIUKI_SYSTEM_FONT_PATH 260u
+#define CIUKI_SYSTEM_FONT_MAX 16777216u
+#define CIUKI_SYSTEM_FONT_PENDING 2u
+struct ciuki_system_font {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t reserved;
+    char source[CIUKI_SYSTEM_FONT_PATH];
+    char leaf[128];
+};
 #define CIUKI_SYSTEM_JOB_VERSION 1u
 #define CIUKI_SYSTEM_JOB_STARTUP_REPORT 1u
 struct ciuki_system_job {
@@ -3215,10 +3256,42 @@ struct ciuki_dosvm_text_chunk {
     uint32_t rows;
     uint8_t characters[CIUKI_DOSVM_TEXT_BYTES];
 };
+/* fx-pif POLICY guest_keys: the Windows shortcut keys a program receives
+ * instead of the system (Windows 98 PIF Misc "Windows shortcut keys"
+ * cleared). The values are the PIF "WINDOWS 386 3.0" option bits. In full
+ * screen the kernel then passes Alt+Tab, Alt+Enter, Alt+PrtSc and PrtSc to
+ * the guest; a windowed Alt+Enter goes on to the DOS window. Any other bit
+ * returns EINVAL. */
+#define CIUKI_DOSVM_KEY_ALT_TAB 0x20u
+#define CIUKI_DOSVM_KEY_ALT_ESC 0x40u
+#define CIUKI_DOSVM_KEY_ALT_SPACE 0x80u
+#define CIUKI_DOSVM_KEY_ALT_ENTER 0x100u
+#define CIUKI_DOSVM_KEY_ALT_PRTSC 0x200u
+#define CIUKI_DOSVM_KEY_PRTSC 0x400u
+#define CIUKI_DOSVM_KEY_CTRL_ESC 0x800u
+#define CIUKI_DOSVM_KEYS 0xFE0u
 struct ciuki_dosvm_policy {
     uint32_t marking; /* 0/1: pause at the existing guest checkpoint */
     uint32_t idle_sensitivity; /* 0..100: empty BIOS keyboard poll detection */
-    uint32_t reserved[8];
+    uint32_t guest_keys; /* fx-pif: CIUKI_DOSVM_KEY_* bits */
+    uint32_t reserved[7];
+};
+/* fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
+ * words, which CREATE takes nowhere else; zero is Auto everywhere. The
+ * conventional total is the VM's INT 12h and 0040:0013 memory size, read by
+ * the DOS kernel at boot. EMS, XMS and DPMI limits cap what the program gets
+ * from the shared pool (handles, pages, blocks) and what the queries report;
+ * NONE leaves EMS or XMS without memory. Any other value returns EINVAL. */
+#define CIUKI_DOSVM_LIMIT_AUTO 0u
+#define CIUKI_DOSVM_LIMIT_NONE 0xFFFFFFFFu
+#define CIUKI_DOSVM_LIMIT_MAX 65535u /* KB: the PIF keeps 16-bit KB fields */
+#define CIUKI_DOSVM_CONVENTIONAL_MIN 160u
+#define CIUKI_DOSVM_CONVENTIONAL_MAX 640u
+struct ciuki_dosvm_limits {
+    uint32_t conventional_kb; /* Auto (640) or CONVENTIONAL_MIN..CONVENTIONAL_MAX */
+    uint32_t ems_kb; /* Auto, NONE or 1..LIMIT_MAX */
+    uint32_t xms_kb; /* Auto, NONE or 1..LIMIT_MAX */
+    uint32_t dpmi_kb; /* Auto or 1..LIMIT_MAX */
 };
 #define CIUKI_DOSVM_IMAGE_UNCHECKED 0u /* not verified yet: CREATE verifies */
 #define CIUKI_DOSVM_IMAGE_VERIFYING 1u
@@ -3297,7 +3370,10 @@ struct ciuki_dosvm_command {
         struct { uint32_t bands[2], redraw, flags, reserved[6]; } presentation; /* bands output; redraw input 0/1 */
         struct { uint32_t timeout_ms, frame_ms, events, reserved[7]; } wait; /* WAIT_PRESENT */
        };
-       struct ciuki_rect damage; /* 112 */
+       union {
+        struct ciuki_rect damage; /* 112 */
+        struct ciuki_dosvm_limits limits; /* 112: CREATE input (fx-pif) */
+       };
       };
       /* PRESENT_BANDS with flags=SCANLINES returns 480 exact row bits.
        * The bitmap overlays the entire event/presentation/damage tail.
@@ -3598,6 +3674,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.timeout_ms) =
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.frame_ms) == 76, "ciuki_dosvm_command.wait frame offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.events) == 80, "ciuki_dosvm_command.wait events offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, damage) == 112, "ciuki_dosvm_command.damage offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, limits) == 112, "ciuki_dosvm_command.limits offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, policy.guest_keys) == 80, "ciuki_dosvm_command.policy.guest_keys offset");
 
 
 /* F2-41 inventory layout: target and host agree at pack(4). */

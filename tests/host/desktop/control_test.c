@@ -894,21 +894,57 @@ int main(int argc, char **argv)
     attach(CP_DISPLAY);
     struct du_widget *browse=find(DU_BUTTON,"Browse..."); assert(browse);
     struct du_event choose={.type=DU_EV_ACTIVATE,.id=browse->id}; u.event(&u,&choose,u.user);
+    assert(u.dialog.kind==DU_DLG_OPEN);
+    int filter_seen=0;
+    for(unsigned i=0;i<u.dialog.count;i++) {
+        struct du_widget *w=&u.dialog.items[i];
+        if(w->kind==DU_COMBO && w->count==5 && strstr(w->items[0].text[0],"Pictures")) {
+            assert(strstr(w->items[0].text[0],"BMP") && strstr(w->items[0].text[0],"GIF"));filter_seen=1;
+        }
+    }
+    assert(filter_seen);du_dialog_close(&u);
     struct du_event selected_wall={.type=DU_EV_DIALOG,.id=browse->id+1,.index=0,.text="/Documents/Desktop/Scene.png"};
     u.event(&u,&selected_wall,u.user);
     assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png") && a.display_dirty);
+    unsigned browsed_count=a.wall_count;
+    assert(browsed_count==4 && !strcmp(a.wall_names[3],selected_wall.text));
+    struct du_widget *pictures=find(DU_LISTVIEW,"");
+    /* The active row is the new external picture, after built-ins. */
+    assert(pictures && pictures->active==2+DESK_BUILTIN_WALLPAPERS+3);
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==browsed_count);
+    unsigned old_saves=saves,old_applies=applies;
+    u.event(&u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=CP_OK},u.user);
+    assert(saves==old_saves+1 && applies==old_applies+1);
+    cp_detach(&a);attach(CP_DISPLAY);
+    assert(!strcmp(a.cfg.wallpaper,selected_wall.text) && a.wall_count==4);
+    assert(!strcmp(a.wall_names[3],selected_wall.text));
     a.display_dirty=0;
     static const char *const invalid_wall[]={"/Documents/Desktop/not-an-image.txt","/Documents/../Scene.png",
                                            "/Documents/./Scene.png","Scene.png"};
     for (unsigned k=0;k<sizeof(invalid_wall)/sizeof(*invalid_wall);k++) {
         selected_wall.text=invalid_wall[k]; u.event(&u,&selected_wall,u.user);
         assert(!a.display_dirty && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png"));
-        assert(strstr(du_get(&u,3)->text,"Choose a PNG, JPEG or BMP"));
+        assert(strstr(du_get(&u,3)->text,"Choose a BMP, PNG, JPEG or GIF"));
     }
+    selected_wall.index=1;selected_wall.text="/Documents/Desktop/Cancelled.gif";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==4 && !a.display_dirty);
+    selected_wall.index=0;selected_wall.text="/Documents/Desktop/Scene.GIF";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==5 && a.display_dirty);
     selected_wall.text="/Documents/Desktop/Scene.JPG"; u.event(&u,&selected_wall,u.user);
     assert(a.display_dirty && !strcmp(a.cfg.wallpaper,selected_wall.text));
     assert(!cp_wallpaper_set(&a,"/Documents/Desktop/Paint.bmp") && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp"));
     assert(cp_wallpaper_set(&a,"/Documents/Desktop/not-an-image.txt")==-EINVAL);
+    old_saves=saves;old_applies=applies;save_error=1;
+    assert(cp_wallpaper_set(&a,"/Documents/Desktop/Failed.bmp")==-EIO);
+    assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp") && saves==old_saves && applies==old_applies);
+    save_error=0;
+    for(unsigned i=0;i<CP_WALLPAPERS+3;i++) {
+        char next[CFG_PATH_MAX];snprintf(next,sizeof(next),"/Pictures/Browsed-%u.png",i);
+        selected_wall.text=next;u.event(&u,&selected_wall,u.user);
+    }
+    assert(a.wall_count==CP_WALLPAPERS && !strcmp(a.wall_names[CP_WALLPAPERS-1],a.cfg.wallpaper));
+    cp_assets_ready(&a);
+    assert(a.wall_count==4 && !strcmp(a.wall_names[3],a.cfg.wallpaper));
     cp_close(&a); cp_detach(&a);
     cfg_defaults(&parsed); strcpy(parsed.wallpaper,"none"); saved_n=cfg_format(&parsed,saved,sizeof(saved));
     attach(CP_DISPLAY); assert(du_get(&u,CP_WALL_PATTERN)->count==DESK_WALL_PATTERNS);

@@ -48,6 +48,14 @@ class InputTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 
+    def test_joystick(self):
+        out=ROOT/'build/host/win32/input';out.mkdir(parents=True,exist_ok=True)
+        exe=out/'joystick'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(HERE/'joystick_test.c'),str(ROOT/'sdk/win32/input/formats.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(exe)],check=True)
+        p=subprocess.run([exe],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS DirectInput USB/game-port',p.stdout)
+
     def test_pe32_abi(self):
         out=ROOT/'build/host/win32/input';out.mkdir(parents=True,exist_ok=True)
         for target in ('i686-pc-windows-msvc','i686-w64-mingw32'):
@@ -65,6 +73,7 @@ class InputTests(unittest.TestCase):
             coverage=json.loads((store/(dll+'-coverage.json')).read_text())
             names={n for e in census.inspect((store/(dll+'.dll')).read_bytes())['exports'] for n in e['names']}
             self.assertTrue({e['name'] for e in coverage['exports']}<=names)
+            if dll=='dinput':self.assertTrue({'c_dfDIJoystick','c_dfDIJoystick2'}<=names)
             self.assertTrue(all(e['status'] in ('implemented','W21 stub') for e in coverage['exports']))
             shutil.copyfile(store/(dll+'.dll'),out/(dll+'.dll'))
         forward=census.inspect((out/'dinput8.dll').read_bytes())['exports']
@@ -84,7 +93,7 @@ class InputTests(unittest.TestCase):
         for dll in ('dinput','dinput8'):
             shutil.copyfile(store/(dll+'.dll'),out/(dll+'.dll'))
         adapter=compile(HERE/'pe_adapter.c','adapter.obj')
-        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,
+        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0,
             'CiukiUserInputLock':0,'CiukiUserInputUnlock':0,'CiukiUserInputPump':0,'CiukiUserInputSubscribe':12,
             'CiukiUserInputSnapshot':4,'CiukiUserInputPointer':8,'IsWindow':4,'GetWindowLongA':8,'GetWindowThreadProcessId':8,'GetKeyNameTextA':12,'AdapterInput':16}
         definition=out/'adapter.def';definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}=_{n}@{a}\n' for n,a in exports.items()))

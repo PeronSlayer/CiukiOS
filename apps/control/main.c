@@ -13,6 +13,8 @@
 #include "programs.h"
 #include "decoder.h"
 #include "job.h"
+#include "fonts_service.h"
+#include <ciuki/runtime.h>
 #include "../desktop/users_worker.h"
 #include "../desktop/profile.h"
 #include <ciuki/channel.h>
@@ -523,7 +525,7 @@ static int image_name(const char *name)
     char ext[8]; size_t n = 0;
     for (dot++; *dot && n < sizeof(ext) - 1; dot++) ext[n++] = (char)(*dot >= 'A' && *dot <= 'Z' ? *dot + 32 : *dot);
     ext[n] = 0;
-    return !strcmp(ext, "bmp") || !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg");
+    return !strcmp(ext, "bmp") || !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg") || !strcmp(ext, "jpe") || !strcmp(ext, "gif");
 }
 static int scan_wallpapers(void *ctx, char names[][CFG_PATH_MAX], unsigned capacity)
 {
@@ -814,6 +816,19 @@ static uint64_t monotonic(void *ctx) { (void)ctx; return du_now(); }
 static uint64_t now(void *ctx) { (void)ctx; struct timespec t; return clock_gettime(CLOCK_REALTIME, &t) || t.tv_sec < 0 ? 0 : (uint64_t)t.tv_sec; }
 /* G1: Date/Time Properties through syscall 97 (the Control Panel holds the time authority). */
 static int time_zone(void *ctx, struct ciuki_time_zone *z, uint32_t op) { (void)ctx; return ciuki_time_zone(z, op) ? -errno : 0; }
+static int font_system(void *ctx,struct ciuki_system_font *r)
+{
+    (void)ctx;
+    return (int32_t)ciuki_syscall(CIUKI_SYS_RECOVERY,CIUKI_RECOVERY_FONT,(uint32_t)(uintptr_t)r,sizeof(*r),0,0,0);
+}
+static struct cp_font_services font_services={.system=font_system,.registry=desk_w32_exchange,
+    .native_path=desk_w32_native_path,.windows_path=desk_w32_windows_path};
+static int font_catalog(void *ctx,struct cp_font_entry *out,unsigned capacity)
+{ (void)ctx;return cp_font_service_catalog(&font_services,out,capacity); }
+static int font_install(void *ctx,const char *source,int copy)
+{ (void)ctx;return cp_font_service_install(&font_services,source,copy); }
+static int font_remove(void *ctx,const struct cp_font_entry *font)
+{ (void)ctx;return cp_font_service_remove(&font_services,font); }
 static int close_request(struct du_window *w, void *user)
 { (void)w; struct cp_main *m = user;
   if (settings_busy(m)) {
@@ -1093,6 +1108,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     m->writer.notify=notify_completion; m->writer.notify_ctx=m;
     m->writer_started=!cfg_writer_start(&m->writer,profile_settings(),m->settings_temp);
     struct cp_host *h = &m->app.host;
+    h->font_catalog=font_catalog;h->font_install=font_install;h->font_remove=font_remove;
     h->user_begin=user_begin; h->user_poll=user_poll;
     if (profile_root_path() && accounts_sys) accounts_attach(h); /* sec-user-04 */
 #ifdef __i386__
@@ -1147,7 +1163,10 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
         du_window_destroy(&m->window); if (m->writer_started) cfg_writer_stop(&m->writer); completion_stop(m); free(m->hwid_pci); free(m->hwid_usb); return 1;
     }
     if (game) cp_game_open(&m->app,game);
-    if (set_wallpaper && cp_wallpaper_set(&m->app,set_wallpaper)) fprintf(stderr,"control: wallpaper path is not a supported image\n");
+    if (set_wallpaper) {
+        int error=cp_wallpaper_set(&m->app,set_wallpaper);
+        if (error) fprintf(stderr,"control: wallpaper could not be applied: %s\n",strerror(-error));
+    }
     if (du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr,"control: icon worker unavailable\n");   /* fx-exeicons */
     return 0;
 }

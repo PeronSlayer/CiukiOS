@@ -222,6 +222,49 @@ class CoreAmendmentTests(unittest.TestCase):
         self.assertEqual(sorted(d['name'] for d in store['dlls'] if d.get('origin') == upper_dlls.STUB_ORIGIN),
                          sorted(upper_dlls.ABSENT_DELAYED))
 
+    def test_uxtheme_stubs_answer_as_windows_without_a_theme(self):
+        """fx-winpos: the generated UXTHEME stubs pass the last-error
+        convention of Windows without an active theme to ntdll's
+        w32_shim_stub (7 keeps, 8 E_PROP_ID_UNSUPPORTED, 9 E_HANDLE, 0
+        ERROR_CALL_NOT_IMPLEMENTED; tests/host/win32/shims checks the
+        mapping); GetWindowTheme sets E_HANDLE for a NULL window only (review
+        finding 5). The generated source runs on the host."""
+        source, _, _, exports = upper_dlls.absent_stub_sources('uxtheme.dll')
+        out = ROOT / 'build/host/win32/uxtheme-stubs'
+        out.mkdir(parents=True, exist_ok=True)
+        (out / 'uxtheme.c').write_text(source)
+        calls = []
+        for index, e in enumerate(exports):
+            words = e['stack_bytes'] // 4
+            calls.append(f'extern unsigned w21_{index:02d}({", ".join(["unsigned"] * words) or "void"});')
+        lines = ['#include <stdio.h>', 'static unsigned convention;',
+                 'unsigned w32_shim_stub(volatile unsigned *o, const char *d, const char *n, unsigned c)'
+                 ' { (void)o; (void)d; (void)n; convention = c; return 0; }', *calls, 'int main(void) {']
+        for index, e in enumerate(exports):
+            words = e['stack_bytes'] // 4
+            for first in (0, 0x1234):
+                args = ', '.join([hex(first)] + ['0'] * (words - 1)) if words else ''
+                lines.append(f'  {{ unsigned r = w21_{index:02d}({args}); '
+                             f'printf("%s %u %x %u\\n", "{e["name"]}", {first}u, r, convention); }}')
+        lines.append('  return 0;\n}')
+        (out / 'driver.c').write_text('\n'.join(lines) + '\n')
+        binary = out / 'uxtheme-stubs'
+        subprocess.run(['clang', '-std=c17', '-fdeclspec', '-Wno-ignored-attributes', str(out / 'uxtheme.c'),
+                        str(out / 'driver.c'), '-o', str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout
+        seen = {}
+        for line in result.splitlines():
+            name, first, value, convention = line.split()
+            seen[(name, int(first))] = (int(value, 16), int(convention))
+        expected = {('GetWindowTheme', 0): (0, 9), ('GetWindowTheme', 0x1234): (0, 7),
+                    ('OpenThemeData', 0): (0, 8), ('OpenThemeDataForDpi', 0x1234): (0, 8),
+                    ('CloseThemeData', 0): (0x80070006, 7), ('DrawThemeBackground', 0): (0x80070006, 7),
+                    ('IsThemePartDefined', 0): (0, 9), ('IsThemeBackgroundPartiallyTransparent', 0): (0, 7),
+                    ('DrawThemeParentBackground', 0x1234): (0x80004001, 0),
+                    ('EnableThemeDialogTexture', 0x1234): (0x80004001, 0)}
+        for key, value in expected.items():
+            self.assertEqual(seen[key], value, key)
+
     def test_census_stub_amendments_and_wide_gates(self):
         self.assertEqual({dll: len(n) for dll, n in upper_dlls.census_stub_amendments().items()},
                          {'imm32.dll': 3, 'mpr.dll': 2, 'winspool.drv': 12})

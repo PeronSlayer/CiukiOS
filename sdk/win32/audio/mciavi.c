@@ -128,7 +128,7 @@ struct avi {
   uint32_t *acum; /* cumulative samples before each chunk */
   uint32_t anext, askip, atotal, aopen;
   uint64_t aqueued;
-  uint32_t aremaining;
+  uint32_t aremaining, audio_end_tick, audio_end_ms, audio_ended;
   struct wa_format pcm;
   uintptr_t wave, acm;
   struct wa_header header[AVI_BUFFERS];
@@ -386,6 +386,7 @@ static uint32_t audio_start(struct avi *a, uint32_t from_frame) {
   a->anext = chunk;
   a->askip = (uint32_t)sample - (a->afixed ? chunk * a->aspb : a->acum[chunk]);
   a->aqueued = 0;
+  a->audio_ended=0;
   a->aopen = 1;
   for (unsigned i = 0; i < AVI_BUFFERS; i++) {
     uint32_t error = audio_fill(a, i);
@@ -646,6 +647,20 @@ static void avi_close(struct mci_device *d) {
 }
 static uint32_t elapsed(struct avi *a) {
   uint32_t now = a->mode == PAUSED ? a->pause_tick : GetTickCount();
+  if(a->wave){
+    struct {uint32_t type,value[2];} position={1,{0,0}};
+    if(!waveOutGetPosition(a->wave,&position,sizeof(position))){
+      uint32_t end=(uint32_t)(a->aqueued*1000/a->arate);
+      if(!a->aremaining && a->anext>=a->achunks && position.value[0]>=end){
+        /* A short soundtrack can end before its video. Continue from the
+         * observed audible endpoint; an underrun never advances video. */
+        if(!a->audio_ended){a->audio_ended=1;a->audio_end_tick=now;a->audio_end_ms=position.value[0];}
+        return a->audio_end_ms+now-a->audio_end_tick;
+      }
+      return position.value[0];
+    }
+    return ms_of(a,a->drawn-a->from);
+  }
   return now - a->start_tick;
 }
 static void playback_failure(struct mci_device *d, struct avi *a, uint32_t error) {
@@ -757,6 +772,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     if (a->mode != STOPPED && !(flags & MCI_FROM) && to == a->to &&
         !(flags & (MCI_MCIAVI_PLAY_FULLSCREEN | MCI_DGV_PLAY_REPEAT))) {
       if (a->mode == PAUSED) {
+        if(a->audio_ended)a->audio_end_tick+=GetTickCount()-a->pause_tick;
         a->start_tick += GetTickCount() - a->pause_tick;
         if (a->wave)
           waveOutRestart(a->wave);
@@ -780,6 +796,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   case MCI_RESUME:
     if (a->mode == PAUSED) {
+      if(a->audio_ended)a->audio_end_tick+=GetTickCount()-a->pause_tick;
       a->start_tick += GetTickCount() - a->pause_tick;
       if (a->wave)
         waveOutRestart(a->wave);

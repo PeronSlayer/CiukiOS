@@ -11,6 +11,9 @@ enum ciuki_fetch_stage { CIUKI_FETCH_DNS,CIUKI_FETCH_CONNECT,CIUKI_FETCH_TLS,
     CIUKI_FETCH_DONE,CIUKI_FETCH_ERROR };
 struct ciuki_request {
     const char *host,*target,*post,*cookie,*proxy_host,*proxy_auth;
+    /* Zero length keeps the existing URL-encoded string request API. */
+    size_t post_bytes;
+    const char *post_type;
     unsigned proxy_port;
     const char **headers;
     unsigned port;
@@ -30,6 +33,7 @@ struct ciuki_job {
     char *request;size_t request_bytes,sent;
     /* True only after this request's application data reaches the socket. */
     bool transmitted;
+    bool proxy_auth_required;
     const char *error;
     char tls_message[192];
     /* f6-22: a network failure or readiness message with the network state. */

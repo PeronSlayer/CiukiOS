@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #include "diag_record.h"
 #include <string.h>
 #include <errno.h>
@@ -205,6 +206,7 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,i);
     }
     desk_v3_restack(d);
+    desk_dos_pointer(d);   /* fx-pif: an exclusive-mouse DOS window takes the pointer */
 }
 int desk_contains(struct desk_box b, int32_t x, int32_t y)
 { return x >= b.x && y >= b.y && (int64_t)x < (int64_t)b.x+b.w && (int64_t)y < (int64_t)b.y+b.h; }
@@ -284,7 +286,7 @@ void desk_cursor_update(struct desktop *d)
         if (vc->version==DESK_V3_VERSION && (d->v3_pointer_window || desk_contains(desk_content(vc),d->mouse_x,d->mouse_y))) {
             d->v3_cursor_id=vc->v3_cursor; d->v3_cursor_slot=(unsigned)vi;
             d->v3_cursor_hidden=vc->v3_visibility<0 || (vc->v3_pointer&DESK_V3_HIDDEN);
-        }
+        } else if (vc->dosbox && d->v3_pointer_window==vi+1) d->v3_cursor_hidden=(vc->v3_pointer&DESK_V3_HIDDEN)!=0;
     }
     /* Startup feedback decorates only the system's default arrow. Client
      * shapes and visibility, interactive operations and full-screen ownership
@@ -557,6 +559,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->mouse_y>=b.y+b.h) d->mouse_y=b.y+b.h-1;
             }
         }
+        if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */
         if (d->shell && d->sh.dnd.active && !d->sh.dnd.menu) break;
@@ -594,12 +597,17 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 1 || e.code > 3 || (e.value != 0 && e.value != 1)) break;
         uint32_t mask = 1u << (e.code-1);
         if (e.value) d->buttons |= mask; else d->buttons &= ~mask;
+        if (!e.value && desk_console_pointer && desk_console_pointer(d)) break;
         if (!e.value && e.code == CIUKI_BUTTON_LEFT) title_press(d, 0);
         if (!e.value && d->drag >= 0 && !d->keyboard_geometry && e.code == CIUKI_BUTTON_LEFT) {
             desk_geometry_end(d,0); break;
         }
         if (e.value && d->keyboard_geometry && e.code==CIUKI_BUTTON_LEFT) { desk_geometry_end(d,0); break; }
         int i = desk_hit(d,d->mouse_x,d->mouse_y);
+        /* fx-pif: a click in an active exclusive-mouse DOS window takes the
+         * pointer back after Alt+Tab or a menu released it. */
+        if (e.value && i>=0 && i==d->focus && !d->v3_pointer_window && d->clients[i].dosbox &&
+            desk_contains(desk_content(&d->clients[i]),d->mouse_x,d->mouse_y)) desk_dos_pointer(d);
         if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE)) {
             int vi=d->v3_pointer_window-1;
             e.value2=0; route(d,vi,DESK_BUTTON,&e); break;
@@ -619,7 +627,11 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
                 struct desk_client *c = &d->clients[i];
                 title_press(d, desk_title_code(d, d->mouse_x, d->mouse_y));
                 if (desk_contains(desk_close_box(c), d->mouse_x, d->mouse_y)) {
-                    if (d->shell) { desk_user_close(d,i); break; }
+                    if (d->shell) {
+                        if (d->sh.modifiers&DU_SHIFT) desk_close_folder_parents(d,i);
+                        else desk_user_close(d,i);
+                        break;
+                    }
                     struct ciuki_message m;
                     desk_message(&m, DESK_CLOSED, 4);
                     m.data[0] = (uint8_t)c->version; m.data[2] = (uint8_t)c->minor;

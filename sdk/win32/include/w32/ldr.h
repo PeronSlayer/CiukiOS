@@ -25,6 +25,8 @@ void *w32_pe_span(struct w32_pe *, ULONG, ULONG);
 const char *w32_pe_string(struct w32_pe *, ULONG);
 int w32_pe_write(struct w32_pe *, ULONG, ULONG);
 int w32_pe_protect(struct w32_pe *, const struct w32_services *);
+int w32_pe_resource_write(struct w32_pe *, const struct w32_services *, uintptr_t);
+int w32_ldr_resource_write(uintptr_t);
 struct w32_resource_key {
     ULONG id;
     const WCHAR *name;

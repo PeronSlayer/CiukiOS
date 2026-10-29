@@ -257,6 +257,11 @@ static void test_records(void)
     display.surface.width=0;display.count=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
     display.action=W32_DISPLAY_PALETTE;CHECK(!w32_record_validate(&display,sizeof(display),true));
     display.error=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    display=(struct ciuki_w32_display_args){.header={1,sizeof(display),W32_DISPLAY,0},.action=W32_DISPLAY_CAPTURE};
+    CHECK(!w32_record_validate(&display,sizeof(display),false));
+    display.address=4096;display.count=640*480*4;CHECK(!w32_record_validate(&display,sizeof(display),false));
+    display.first=1;CHECK(w32_record_validate(&display,sizeof(display),false)==-EINVAL);display.first=0;
+    display.address=0;CHECK(w32_record_validate(&display,sizeof(display),false)==-EINVAL);
     struct ciuki_w32_system_args feedback={.header={1,sizeof(feedback),W32_SYSTEM,0},.action=W32_S_LAUNCH_FEEDBACK};
     CHECK(!w32_record_validate(&feedback,sizeof(feedback),false));
     CHECK(!w32_record_validate(&feedback,sizeof(feedback),true));
