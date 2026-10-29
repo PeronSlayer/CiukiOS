@@ -21,6 +21,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"sysmon", "System Monitor", "haiku-system-monitor", 0, ""},
     {"regedit", "Registry Editor", "haiku-registry", 0, ""},
     {"logview", "Log Viewer", "haiku-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */
+    {"quickview", "Quick View", "document-print-preview", 1, ""},   /* FM-32: opened from a file's context menu, no file types */
     {"clipbrd", "Clipboard Viewer", "edit-paste", 1, "clp"},
     {"calc", "Calculator", "accessories-calculator", 0, ""},
     {"charmap", "Character Map", "accessories-character-map", 0, ""},

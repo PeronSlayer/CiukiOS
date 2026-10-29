@@ -13,6 +13,7 @@
 #include "shell_icons.h"
 #include "input_text.h"
 #include "catalog.h"
+#include "quickview.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -376,6 +377,8 @@ static const struct program_info programs[] = {
     {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL},
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
     {"sectest", "Security Test", "emblem-readonly", "hidden", NULL},
+    /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
+    {"quickview", "Quick View", "document-print-preview", "hidden", NULL},
 };
 static const struct program_info *program_find(const char *name)
 {
@@ -792,6 +795,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         if (icon_is_entry(d, d->sh.menu_owner)) {
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR)
                 item(m,"Open With",NULL,SH_ACT_SUBMENU,SH_MENU_OPEN_WITH,0);
+            if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR &&
+                desk_quickview_kind(d->sh.icons[d->sh.menu_owner].argument) != DESK_QV_NONE)
+                item(m,"Quick View",NULL,SH_ACT_QUICKVIEW,0,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
             item(m,"Cut", "edit-cut", SH_ACT_FILE, DF_CUT,0);
             item(m,"Copy", "edit-copy", SH_ACT_FILE, DF_COPY,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type==FM_DIR)
@@ -1339,6 +1345,9 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_OPEN_WITH:
         if (icon_is_entry(d, d->sh.menu_owner))
             launch_named(d,it->arg<0 ? "ciuknote" : desk_catalog[it->arg].name,d->sh.icons[d->sh.menu_owner].argument);
+        break;
+    case SH_ACT_QUICKVIEW:
+        if (icon_is_entry(d, d->sh.menu_owner)) launch_named(d,"quickview",d->sh.icons[d->sh.menu_owner].argument);
         break;
     case SH_ACT_ICON_OPEN: icon_open(d, it->arg); break;
     case SH_ACT_ICON_PROPERTIES:

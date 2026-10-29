@@ -97,6 +97,9 @@ int main(int argc,char **argv)
     du_set_text(&ui.dialog.items[2],"\"/work/b.txt\""); accept(); assert(fake_lookup("/work/Shortcut to b.txt.lnk")>=0);
     select_name("Shortcut to a.txt.lnk"); event(DU_EV_OPEN,107,(int)app.model.active,NULL);
     assert(launches && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument,"/work/a.txt"));
+    /* FM-32: Quick View starts /Programs/quickview with the selected file (C_QUICKVIEW of apps/files/app.c). */
+    { unsigned before=launches; select_name("a.txt"); action(370);
+      assert(launches==before+1 && !strcmp(launched,"/Programs/quickview") && !strcmp(argument,"/work/a.txt")); }
     select_name("a.txt"); action(FILES_COPY_TO); choose_dest(); assert(fake_lookup("/dest/a.txt")>=0);
     action(FILES_UNDO); settle(); assert(fake_lookup("/dest/a.txt")<0);
     select_name("b.txt"); action(FILES_MOVE_TO); choose_dest(); assert(fake_lookup("/work/b.txt")<0 && fake_lookup("/dest/b.txt")>=0);

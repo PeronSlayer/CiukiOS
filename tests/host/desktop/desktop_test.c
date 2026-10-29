@@ -989,8 +989,14 @@ static void test_note_wordpad(void)
     WP_LAUNCH("wordpad","big.txt"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==1);   /* absolute paths only */
     WP_LAUNCH("paint",path); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==1);          /* nothing else */
     d.clients[i].program=DESK_APP_FILES; WP_LAUNCH("wordpad",path); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==2);
+    /* FM-32: Quick View's Open File for Editing may start a file-taking program with an absolute path, nothing else. */
+    assert(desk_program_kind("quickview")==DESK_APP_QUICKVIEW && desk_catalog_takes_file("quickview"));
+    d.clients[i].program=DESK_APP_QUICKVIEW; WP_LAUNCH("wordpad",path); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==3);
+    WP_LAUNCH("paint","/Documents/Scene.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==321 && wordpad_launches==3);
+    WP_LAUNCH("wordpad","big.txt"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==3);
+    WP_LAUNCH("files",path); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && wordpad_launches==3);
     #undef WP_LAUNCH
-    cleanup(); puts("PASS WordPad launch: CiukNote and Files hand over a document, nothing else");
+    cleanup(); puts("PASS WordPad launch: CiukNote, Files and Quick View hand over a document, nothing else");
 }
 static void test_terminal(void)
 {
