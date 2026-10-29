@@ -87,6 +87,17 @@ struct u32_window {
   BOOL unicode; /* f5-20B: the window procedure takes Unicode messages */
   HANDLE rgn;   /* f5-20B: SetWindowRgn region, owned by USER (window coordinates) */
   HICON icon_big, icon_small; /* fx-exeicons: WM_SETICON */
+  /* fx-mdi: child windows keep their own minimized/maximized geometry
+   * (top-level windows are zoomed by the desktop). NORMAL is the restored
+   * rectangle in parent client coordinates while WS_MINIMIZE or WS_MAXIMIZE
+   * is set; RESTORE_MAX restores a minimized window to maximized
+   * (WPF_RESTORETOMAXIMIZED). NC_ACTIVE is the caption state of the last
+   * WM_NCACTIVATE (child captions are drawn by USER). MDI is the MDICLIENT
+   * record of an MDI client window (mdi.c). */
+  RECT normal;
+  BOOL restore_max, nc_active;
+  BOOL need_size; /* WM_SIZE/WM_MOVE still due at the first show (WIN_NEED_SIZE) */
+  void *mdi;
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -314,4 +325,31 @@ BOOL u32_progman_message(HWND,UINT,WPARAM,LPARAM,LRESULT *);
 void u32_progman_cleanup(DWORD);
 void u32_session_pump(void);
 UINT u32_utf8(char *, UINT, const char *);
+/* fx-mdi: window-manager services of child windows (windows.c, paint.c,
+ * childframe.c) and the MDI hooks of window creation and destruction
+ * (mdi.c). */
+void u32_parent_notify(struct u32_window *, UINT event, LPARAM);
+void u32_size_messages(struct u32_window *);
+void u32_mouse_notify(const MSG *);
+void u32_child_moved(struct u32_window *, RECT before);
+BOOL u32_child_minmax(struct u32_window *, int cmd, RECT *out, DWORD *style);
+void u32_child_caption(struct u32_window *, HDC, RECT inside);
+UINT u32_child_hit(struct u32_window *, POINT screen);
+LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);
+void u32_child_track(HWND, UINT command, LPARAM);
+HICON u32_window_small_icon(struct u32_window *);
+void u32_menu_system(HWND, const POINT *at);
+#define U32_CHILD_CAPTION 18 /* caption band of a child window with WS_CAPTION */
+#define U32_CHILD_FRAME 3    /* sizing border of a child window with WS_THICKFRAME */
+struct u32_mdi_create {
+  MDICREATESTRUCTA cs; /* lpCreateParams of the child's WM_NCCREATE/WM_CREATE */
+  HWND client;
+};
+BOOL u32_mdi_prepare(struct u32_mdi_create *, HWND client, DWORD *style, int *x, int *y,
+                     int *cx, int *cy, HANDLE *id, void **param,
+                     const char *klass, const char *title, HINSTANCE);
+void u32_mdi_created(HWND child, HWND client);
+void u32_mdi_destroyed(HWND);
+LRESULT W32API u32_mdi_client_proc(HWND, UINT, WPARAM, LPARAM);
+#define U32_MDI_CLASS "MDICLIENT"
 #endif

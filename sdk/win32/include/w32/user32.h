@@ -217,6 +217,52 @@ typedef struct {
 uint16_t W32API CascadeWindows(HWND, UINT, const RECT *, UINT, const HWND *);
 uint16_t W32API TileWindows(HWND, UINT, const RECT *, UINT, const HWND *);
 UINT W32API ArrangeIconicWindows(HWND);
+/* fx-mdi (WM-15): the multiple-document interface (Microsoft Learn, "About
+ * the Multiple Document Interface" and the MDI reference pages). */
+#define WM_CHILDACTIVATE 0x22u
+#define WM_PARENTNOTIFY 0x210u
+#define WM_NEXTMENU 0x213u
+#define WM_MDICREATE 0x220u
+#define WM_MDIDESTROY 0x221u
+#define WM_MDIACTIVATE 0x222u
+#define WM_MDIRESTORE 0x223u
+#define WM_MDINEXT 0x224u
+#define WM_MDIMAXIMIZE 0x225u
+#define WM_MDITILE 0x226u
+#define WM_MDICASCADE 0x227u
+#define WM_MDIICONARRANGE 0x228u
+#define WM_MDIGETACTIVE 0x229u
+#define WM_MDISETMENU 0x230u
+#define WM_ENTERSIZEMOVE 0x231u
+#define WM_EXITSIZEMOVE 0x232u
+#define WM_MDIREFRESHMENU 0x234u
+#define WS_SYSMENU 0x00080000u
+#define WS_MINIMIZEBOX 0x00020000u
+#define WS_MAXIMIZEBOX 0x00010000u
+#define WS_EX_MDICHILD 0x40u
+#define MDIS_ALLCHILDSTYLES 1u
+typedef struct {
+  HANDLE hWindowMenu;
+  UINT idFirstChild;
+} CLIENTCREATESTRUCT;
+typedef struct {
+  const char *szClass, *szTitle;
+  HANDLE hOwner;
+  int x, y, cx, cy;
+  DWORD style;
+  LPARAM lParam;
+} MDICREATESTRUCTA;
+typedef struct {
+  HANDLE hmenuIn, hmenuNext;
+  HWND hwndNext;
+} MDINEXTMENU;
+LRESULT W32API DefFrameProcA(HWND, HWND, UINT, WPARAM, LPARAM);
+LRESULT W32API DefMDIChildProcA(HWND, UINT, WPARAM, LPARAM);
+HWND W32API CreateMDIWindowA(const char *, const char *, DWORD, int, int, int,
+                             int, HWND, HINSTANCE, LPARAM);
+BOOL W32API TranslateMDISysAccel(HWND, MSG *);
+void W32API CalcChildScroll(HWND, int);
+void W32API ScrollChildren(HWND, UINT, WPARAM, LPARAM);
 LONG W32API GetWindowLongA(HWND, int);
 LONG W32API SetWindowLongA(HWND, int, LONG);
 BOOL W32API SetWindowContextHelpId(HWND, DWORD);   /* G15 */

@@ -3286,6 +3286,7 @@ static void test_production_gdi(void) {
 #include "../shell/clients.inc"
 #include "g18_test.inc"
 #endif
+#include "mdi_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -3400,6 +3401,7 @@ static void run(void) {
   test_gl_failure();
 #endif
   test_g23_appearance();
+  test_mdi();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

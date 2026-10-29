@@ -2866,4 +2866,13 @@ void u32_controls_register(void) {
                      .lpszClassName = extra[i]};
       RegisterClassA(&c);
     }
+  /* fx-mdi: the MDI client (mdi.c), on the application workspace colour,
+   * with two pointer-sized extra values as on Windows. */
+  if (!u32_class(U32_MDI_CLASS, 0)) {
+    WNDCLASSA c = {.lpfnWndProc = u32_mdi_client_proc,
+                   .cbWndExtra = 8,
+                   .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_APPWORKSPACE + 1),
+                   .lpszClassName = U32_MDI_CLASS};
+    RegisterClassA(&c);
+  }
 }

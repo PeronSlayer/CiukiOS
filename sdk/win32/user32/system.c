@@ -200,6 +200,19 @@ int W32API GetSystemMetrics(int n) {
     return 3;
   case 45:
     return 2;
+  /* fx-mdi: minimized child windows (SM_CXMINSPACING, SM_CYMINSPACING,
+   * SM_CXMINIMIZED, SM_CYMINIMIZED) are caption bars of 160 x 24 pixels
+   * (frame + caption + frame), and the menu-bar buttons of a maximized MDI
+   * child (SM_CXMENUSIZE, SM_CYMENUSIZE) are 18 pixels; Windows 98 defaults. */
+  case 47:
+  case 57:
+    return 160;
+  case 48:
+  case 58:
+    return 2 * U32_CHILD_FRAME + U32_CHILD_CAPTION;
+  case 54:
+  case 55:
+    return 18;
   case 49:
   case 50:
     return 16;

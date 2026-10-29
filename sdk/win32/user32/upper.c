@@ -92,7 +92,8 @@ BOOL W32API GetWindowInfo(HWND h, WINDOWINFO *out) {
   OffsetRect(&out->rcClient, o.x, o.y);
   out->dwStyle = w->style;
   out->dwExStyle = w->exstyle;
-  out->dwWindowStatus = h == u32_foreground ? 1u : 0u; /* WS_ACTIVECAPTION */
+  /* WS_ACTIVECAPTION; fx-mdi: a child's own caption state (MDI child) */
+  out->dwWindowStatus = h == u32_foreground || (w->parent && w->nc_active) ? 1u : 0u;
   out->cxWindowBorders = (UINT)bx;
   out->cyWindowBorders = (UINT)bx;
   out->atomWindowType = w->cls ? w->cls->atom : 0;
