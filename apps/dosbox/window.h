@@ -3,6 +3,7 @@
 #ifndef CIUKI_DOSBOX_WINDOW_H
 #define CIUKI_DOSBOX_WINDOW_H
 #include "dosmode.h"
+#include "fit.h"
 #include "../libdeskui/deskui.h"
 #include <stddef.h>
 
@@ -746,23 +747,37 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
 static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, const uint32_t *guest,
                                  const uint32_t *source_rows, uint32_t *damage_rows)
 {
-    /* Fit/100% preserve horizontal pixels: copy each selected scanline.
+    /* Fit averages every covered row; 100% copies selected scanlines.
      * 125% resolves horizontal coordinates once per paint, not per pixel.
      * Selection retains the scalar path and its guest-cell coordinates. */
     int plain=!(w->marking && w->selected);
     unsigned sx0=(unsigned)db_source_x(w,0);
+    const struct db_fit_row *fit=w->profile.zoom ? NULL : db_fit_rows();
+    _Static_assert(DOSBOX_VIEW_HEIGHT==452,"update Fit geometry with the viewport");
     uint16_t columns[640];
     if (plain && w->profile.zoom==2)
         for (int x=0;x<640;x++) columns[x]=(uint16_t)db_source_x(w,x);
     for (int y=DOSBOX_TOOLBAR;y<480;y++) {
         int sy=db_source_y(w,y);
+        unsigned first=0,second=0,third=0;
+        if (fit) {
+            const struct db_fit_row *row=&fit[y-DOSBOX_TOOLBAR];
+            sy=row->source; first=row->first; second=row->second; third=120u-first-second;
+        }
+        int changed=!source_rows || (source_rows[sy/32]&(1u<<(sy%32)));
+        if (fit && source_rows) {
+            changed|=!!(source_rows[(sy+1)/32]&(1u<<((sy+1)%32)));
+            if (third) changed|=!!(source_rows[(sy+2)/32]&(1u<<((sy+2)%32)));
+        }
         if (source_rows && (w->properties || w->font_menu || (w->notice[0] && y>=458) || (db_tip_visible(w) && y<DB_TIP_BOTTOM) ||
-            !(source_rows[sy/32]&(1u<<(sy%32))))) continue;
+            !changed)) continue;
         if (damage_rows) damage_rows[y/32]|=1u<<(y%32);
         if (plain) {
             uint32_t *dest=c->pixels+y*640;
             const uint32_t *src=guest+sy*640;
-            if (w->profile.zoom==2) for (int x=0;x<640;x++) dest[x]=src[columns[x]];
+            if (fit) {
+                db_fit_scanline(dest,src,&fit[y-DOSBOX_TOOLBAR],sx0);
+            } else if (w->profile.zoom==2) for (int x=0;x<640;x++) dest[x]=src[columns[x]];
             else {
                 unsigned count=640-sx0;
                 memcpy(dest,src+sx0,count*sizeof(*dest));
@@ -772,6 +787,8 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
         }
         for (int x=0;x<640;x++) {
             int sx=db_source_x(w,x); uint32_t pixel=guest[sy*640+sx];
+            if (fit) pixel=db_fit_pixel(pixel,guest[(sy+1)*640+sx],
+                                       guest[(sy+(third ? 2 : 1))*640+sx],first,second);
             if (w->marking && w->selected) {
                 int col=sx*(int)w->columns/640, row=sy*(int)w->rows/480;
                 int left=w->x0<w->x1 ? w->x0 : w->x1, right=w->x0>w->x1 ? w->x0 : w->x1;
