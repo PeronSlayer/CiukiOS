@@ -32,11 +32,25 @@ int acc_native_path(const char *in, char *out, size_t cap)
         in += 2;
         if (used + 2 > cap) return -ENAMETOOLONG;
         out[used++] = '/';
-        for (; *in; in++) {
-            char c = *in == '\\' ? '/' : *in;
-            if (c == '/' && out[used - 1] == '/') continue;
-            if (used + 1 >= cap) return -ENAMETOOLONG;
-            out[used++] = c;
+        size_t root = used;
+        while (*in) {
+            while (*in == '/' || *in == '\\') in++;
+            const char *part = in;
+            while (*in && *in != '/' && *in != '\\') in++;
+            size_t n = (size_t)(in - part);
+            if (!n || (n == 1 && part[0] == '.')) continue;
+            if (n == 2 && part[0] == '.' && part[1] == '.') {
+                /* Normalize inside the selected drive, before the native resolver sees /mnt. */
+                while (used > root && out[used - 1] != '/') used--;
+                if (used > root) used--;
+                continue;
+            }
+            if (used > root) {
+                if (used + 1 >= cap) return -ENAMETOOLONG;
+                out[used++] = '/';
+            }
+            if (n >= cap - used) return -ENAMETOOLONG;
+            memcpy(out + used, part, n); used += n;
         }
         out[used] = 0;
         return 1;
@@ -63,7 +77,11 @@ int acc_args(int argc, char **argv, const char *test_name, int *channel, int *te
     }
     /* Start > Run and the Terminal hand over the name as typed: "quickview C:\\WINDOWS\\CDPLAYER.EXE". */
     static char native[512];
-    if (*path && acc_native_path(*path, native, sizeof(native)) > 0) *path = native;
+    if (*path) {
+        int converted = acc_native_path(*path, native, sizeof(native));
+        if (converted < 0) return 2;
+        if (converted > 0) *path = native;
+    }
     return 0;
 }
 

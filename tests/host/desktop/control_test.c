@@ -688,6 +688,21 @@ static void list_focus(void)
     at_tap(&u, 0x23);
     scheme = du_get(&u, 4100);
     assert(scheme->items[scheme->active].text[0][0] == 'H' && scheme->active != first);
+    /* Every selection callback rebuilds the page: the prefix and deadline must survive all four keys. */
+    u.now += 3000000000ull;
+    static const unsigned high_keys[] = {0x23, 0x17, 0x22, 0x23};
+    for (unsigned k = 0; k < 4; k++) {
+        u.now += 50000000ull;
+        at_tap(&u, high_keys[k]);
+        scheme = du_get(&u, 4100);
+        assert(du_focused(&u) == 4100 && scheme->find_len == k + 1 && scheme->find_ns == u.now);
+        assert(!memcmp(scheme->find, "high", k + 1));
+        assert(!strncmp(scheme->items[scheme->active].text[0], "High", k + 1));
+    }
+    a.display_tab = CP_THEMES; cp_open(&a, CP_DISPLAY);
+    assert(!du_get(&u, 4100)->find_len);   /* the same list ID on another tab starts fresh */
+    a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY);
+    assert(!du_get(&u, 4100)->find_len);   /* a different tab starts a fresh search */
     cp_detach(&a); du_release(&u);
     /* The other Control Panel lists (resolution, colours, wallpaper) take the focus the same way. */
     attach(CP_HOME);

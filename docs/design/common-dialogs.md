@@ -694,3 +694,26 @@ second form a prefix; one repeated letter cycles. `du_widget.own_find` leaves th
 (Files' list). Tests: `deskui_test.c` (`test_list_find`), `control_test.c` (`list_focus`), `interaction_test.c`.
 Sources consulted: Windows list box keyboard behaviour as described by the Microsoft Win32 list box and the ARIA listbox
 pattern (type-ahead with a short timeout); no Microsoft text was available offline (the Resource Kit is not in this tree).
+
+### fx-shotfix1 lead amendment 1: modal V3 cursors and retained incremental search
+
+The follow-up researched Microsoft's [WM_SETCURSOR](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-setcursor),
+[Using Cursors](https://learn.microsoft.com/en-us/windows/win32/menurc/using-cursors) and
+[About Dialog Boxes](https://learn.microsoft.com/en-us/windows/win32/dlgbox/about-dialog-boxes).
+These document cursor routing, client/class cursors, display visibility and disabling the modal owner.
+They support applying the existing modal eligibility rule to V3 custom cursor and hidden-pointer selection
+as well as system cursors, including explicit pointer ownership. The disabled-owner arrow is the directive's
+Windows 98 behavior requirement; the current API pages alone do not establish that historical detail.
+The modal's own eligible custom cursor and visibility remain effective. `v3_test.c` covers both hit-test and
+explicit ownership, custom bitmaps, negative visibility and the hidden-pointer flag, then restored eligibility.
+
+Microsoft's [LVM_GETISEARCHSTRING](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-getisearchstring)
+documents an accumulated character sequence while the list has focus, selection of matching items and a
+timeout that resets the sequence. Control Panel's same-page/same-tab rebuild now preserves that focused
+list ID's search bytes, length and timestamp, provided its widget kind remains the same. Changing page or
+tab starts afresh. `control_test.c` types all four letters of `High` through the real selection callbacks and
+checks the retained prefix, focus, selected label and deadline after each rebuild.
+
+The Resource Kit is available for this follow-up in the main checkout's read-only `build/rskt/`; Appendix H
+(`wrkapph_3.htm`) was consulted for High Contrast configuration. The API pages above supply the detailed
+cursor and incremental-search semantics; no NTVDM behavior is used as a Windows 98 model.

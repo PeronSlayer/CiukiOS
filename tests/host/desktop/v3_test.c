@@ -304,7 +304,30 @@ static void ownership(void)
     assert(desk_v3_receive(&d,root,&m)==-EINVAL); assert(d.clients[root].channel<0 && !d.clients[b].window);
     cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); b=create(root,21,2,1,DESK_V3_TOOL|DESK_V3_MODAL,1);
-    assert(desk_modal_target(&d,a)==b); desk_drop_client(&d,a); assert(!d.clients[b].window); cleanup();
+    assert(desk_modal_target(&d,a)==b);
+    /* A blocked V3 owner cannot override the arrow with a bitmap or hidden state,
+     * even if it still owns the explicit pointer. The modal retains its own cursor. */
+    d.clients[a].frame=(struct desk_box){40,60,400,300};
+    d.clients[b].frame=(struct desk_box){240,180,180,120};
+    d.mouse_x=100; d.mouse_y=120;
+    for (int explicit_owner=0; explicit_owner<2; explicit_owner++) {
+        d.v3_pointer_window=explicit_owner ? a+1 : 0;
+        for (int hidden=0; hidden<3; hidden++) {
+            d.clients[a].v3_cursor=1;
+            d.clients[a].v3_visibility=hidden==1 ? -1 : 0;
+            d.clients[a].v3_pointer=hidden==2 ? DESK_V3_HIDDEN : 0;
+            desk_cursor_update(&d);
+            assert(d.cursor_shape==DESK_CURSOR_ARROW && !d.v3_cursor_id && !d.v3_cursor_hidden);
+        }
+    }
+    d.v3_pointer_window=0; d.mouse_x=280; d.mouse_y=230;
+    d.clients[b].cursor=DESK_CURSOR_TEXT; d.clients[b].v3_cursor=2;
+    desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_TEXT && d.v3_cursor_id==2 && d.v3_cursor_slot==(unsigned)b);
+    d.clients[b].v3_visibility=-1; desk_cursor_update(&d); assert(d.v3_cursor_hidden);
+    /* Restoring eligibility restores the owner's requested custom/hidden feedback. */
+    d.mouse_x=100; d.mouse_y=120; d.clients[b].v3_style &= ~DESK_V3_MODAL;
+    desk_cursor_update(&d); assert(d.v3_cursor_id==1 && d.v3_cursor_hidden);
+    desk_drop_client(&d,a); assert(!d.clients[b].window); cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush();
     fake_block=1;
     for (unsigned k=0;k<DESK_TX_MAX+1;k++) { msg(&m,DESK_PING,4,1,1); desk_put32(m.data+16,k); (void)desk_v3_receive(&d,root,&m); }
