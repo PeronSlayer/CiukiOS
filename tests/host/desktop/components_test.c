@@ -138,8 +138,12 @@ int main(int argc,char **argv)
     assert(exists("/Programs/mines") && exists("/Programs/hearts"));
     assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2 && rows[games].pending && rows[games].retry_action==2);
     fail_restored=0; reopened.cd=NULL;
+    /* A restore interrupted after creating its staging link (before the rename) leaves
+     * Minesweeper.lnk.cp-new behind; the retry discards it instead of failing with EEXIST. */
+    { char stale[1200]; snprintf(stale,sizeof(stale),"%s/Windows/Start Menu/Programs/Minesweeper.lnk.cp-new",argv[1]);
+      FILE *f=fopen(stale,"wb"); assert(f); fputs("partial",f); fclose(f); }
     assert(!cp_components_change(&reopened,"games-native",1));
-    assert(exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
+    assert(exists("/Windows/Start Menu/Programs/Minesweeper.lnk") && !exists("/Windows/Start Menu/Programs/Minesweeper.lnk.cp-new"));
     assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].pending && !rows[games].retry_action);
     assert(!unlink(statepath)); s.service=NULL;
     puts("PASS R4 shortcut recovery: final cleanup/restoration failure persists across reopen, unrelated next job resumes cleanup, link restore retries without CD");
