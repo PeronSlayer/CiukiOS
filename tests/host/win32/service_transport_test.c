@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 _Thread_local struct w32_teb *w32_model_teb;
 static struct wr_server server;
 static struct rb_broker broker;
@@ -82,6 +83,26 @@ static uint32_t request(void)
     struct w32r_reply reply;uint32_t used=99;uint32_t e=w32_server_exchange(&a,sizeof(a.r)+2,&reply,sizeof(reply),&used);
     if(!e)assert(used==sizeof(reply)&&!reply.error&&reply.version==1);else assert(!used);return e;
 }
+static void flush_routing(const char *root)
+{
+    char path[512];snprintf(path,sizeof(path),"%s/window-directory",root);assert(!mkdir(path,0700));
+    struct wr_io io;struct wr_server session;wr_posix_io(&io,path);assert(wr_init(&session,&io,0));session.session_only=1;
+    struct {struct w32r_request r;char empty[2];} wire={.r={.version=1,.op=W32R_WINDOW_ALLOC,.index=7,.path_bytes=1,.name_bytes=1}};
+    struct w32r_reply out;size_t bytes;uint8_t buffer[W32R_MAX];
+    assert(!wr_dispatch(&session,10,&wire,sizeof(wire.r)+2,buffer,sizeof(buffer),&bytes));
+    memcpy(&out,buffer,sizeof(out));assert(!out.error);
+    assert(wr_deadline(&session)==2000&&server.hive[0].dirty);
+    wire.r.op=W32R_FLUSH;wire.r.index=0;wire.r.key=W32R_HKLM;
+    unsigned before=requests;uint32_t used=0;
+    /* Exercise production ntdll routing, not a direct wr_flush of a combined model. */
+    assert(!w32_server_exchange(&wire,sizeof(wire.r)+2,&out,sizeof(out),&used)&&!out.error);
+    assert(requests==before+1&&!server.hive[0].dirty&&wr_deadline(&session)==2000);
+    assert(!wr_dispatch(&session,10,&wire,sizeof(wire.r)+2,&out,sizeof(out),&bytes)&&out.error==5);
+    assert(!wr_tick(&session,1999)&&wr_deadline(&session)==2000);
+    assert(!wr_tick(&session,2000)&&wr_deadline(&session)==UINT64_MAX);
+    wr_destroy(&session);
+    puts("PASS RegFlushKey production route: REGISTRY hives flushed, session directory unchanged, session FLUSH denied, directory commits at 2 s");
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);assert(argc==2);
@@ -98,6 +119,7 @@ int main(int argc,char **argv)
     large.op=W32R_QUERY;large.data_bytes=0;memcpy(wire,&large,sizeof(large));
     assert(!w32_server_exchange(wire,46,out,65576,&used)&&used==65576&&!((struct w32r_reply *)out)->error);
     for(unsigned i=40;i<65576;i++)assert(out[i]==0x59);free(wire);free(out);
+    flush_routing(argv[1]);
     live=0;unsigned before=requests;assert(request()==1062&&requests==before);assert(!request()&&connections==2);
     before=requests;lose_reply=1;assert(request()==1062&&requests==before+1);assert(!request()&&connections==3);
     refuse=1;before=requests;assert(request()==1062&&requests==before);assert(!request()&&connections==4);

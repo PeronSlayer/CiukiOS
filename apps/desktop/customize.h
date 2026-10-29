@@ -16,9 +16,9 @@
 /* root slots stay stable across refreshes, children are assigned after them.
  * SH_ROOT_USER_PROGRAMS (fx-acc4): the logged-on user's own Start Menu\Programs
  * (<profile>/Start Menu/Programs, sec-user-05), empty without a profile; the
- * Programs menu merges it with SH_ROOT_PROGRAMS (All Users), as the Windows
- * XP-class shell folders do and as links_list already does for the unseeded
- * menu. Installers write their groups there (CSIDL_PROGRAMS). */
+ * Programs menu merges it with SH_ROOT_PROGRAMS (All Users), recursively by
+ * case-insensitive relative group name; personal shortcuts win collisions.
+ * Installers write their groups there (CSIDL_PROGRAMS). */
 enum { SH_ROOT_START, SH_ROOT_PROGRAMS, SH_ROOT_QUICK, SH_ROOT_LINKS, SH_ROOT_DESKTOP, SH_ROOT_CUSTOM, SH_ROOT_FAVORITES=SH_ROOT_CUSTOM+CFG_TOOLBARS, SH_ROOT_USER_PROGRAMS, SH_ROOTS };
 /* icon: the du_icon_name() object of the entry ("program:calc", "menu:games", "type:.txt"), resolved by
  * sh_folder_scan from the shortcut target; empty means the generic folder/program icon. */

@@ -264,6 +264,9 @@ struct desk_power_sequence {
     int w32_list_retry;         /* the list is fetched again on the next tick */
     int w32_listed;             /* the list succeeded at least once (the Win32 inventory is known) */
     int targets_overflow;       /* a live process could not be entered in the table (review 2, finding 8) */
+    uint64_t flush_deadline;
+    int session_flushed;
+    int flush_error;            /* lifecycle flush refusal; dirty state/session retained */
     int last_error;             /* the last refusal of the power call (EBUSY, EAGAIN) named by the busy dialog */
     uint32_t serial;            /* this sequence's request serial: a worker result from another is discarded */
     /* An orderly call 73 running on another thread (review P1-1). */
@@ -628,6 +631,7 @@ struct desktop {
     int (*power_request)(struct desktop *, int action);
     int (*power_state)(void); /* query capabilities and irreversible progress */
     void (*power_prepare)(struct desktop *);
+    int (*session_flush)(struct desktop *); /* 0 committed, negative errno: retry before ending the session */
     void (*logoff)(struct desktop *); /* G32: called after G3 has closed the session */
     /* --- sec-user-03 (begin): desktop of a session the trusted LOGON service
      * launched (SESSION_LAUNCH labels present). No desktop-owned logon gate:

@@ -2371,7 +2371,11 @@ static void power_busy(struct desktop *d)
     struct desk_power_sequence *p=&d->power;
     const char *verb=p->action==1 ? "restart" : "turn off";
     p->state=DESK_POWER_BUSY;
-    if (p->call_stuck) {
+    if (p->flush_error) {
+        snprintf(p->text,sizeof(p->text),"Registry changes could not be saved (error %d).\n"
+                 "The session remains open. Cancel and try again, or click Force\n"
+                 "to continue; changes not written to disk may be lost.",p->flush_error);
+    } else if (p->call_stuck) {
         snprintf(p->text,sizeof(p->text),"%s is waiting for a disk operation that has not finished.\n"
                  "Click Force to %s the computer without waiting: information not yet\n"
                  "written to disk may be lost, and ScanDisk will check the disk at the next start.",
@@ -2464,23 +2468,17 @@ void desk_power_tick(struct desktop *d)
                 for (unsigned i=0; i<p->count; i++) if (power_live(d,&p->targets[i]) && !p->targets[i].terminated) power_terminate(d,&p->targets[i],SIGTERM);
                 if (d->now_ns<p->close_deadline+DESK_POWER_BUSY_NS) return;
             }
-            desk_power_cancel(d);
-            if (d->logoff) d->logoff(d);
-            return;
         }
         p->state=DESK_POWER_RETRY; p->next_try=d->now_ns;
         p->busy_deadline=d->now_ns+DESK_POWER_BUSY_NS;
     }
-    if (p->action==3) {   /* Force after a log-off busy dialog: the programs were killed, then logon */
+    if (p->action==3 && p->state==DESK_POWER_FORCE) {   /* Force after a log-off busy dialog */
         int pending=0;
         for (unsigned i=0; i<p->count; i++) pending|=power_live(d,&p->targets[i]);
         if (pending && d->now_ns<p->next_try+DESK_POWER_BUSY_NS) return;
-        desk_power_cancel(d);
-        if (d->logoff) d->logoff(d);
-        return;
     }
     if (d->now_ns<p->next_try) return;
-    if (!p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
+    if (p->action!=3 && !p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
         /* Review 3, finding 1: the desktop's own readiness (sound tail,
          * settings/wallpaper/folder/media/custom workers) is bounded; a
          * worker stuck behind a filesystem lock leads to the busy dialog
@@ -2495,6 +2493,23 @@ void desk_power_tick(struct desktop *d)
         return;
     }
     p->aux_started_ns=0;
+    if (!p->force_power && !(p->action==3 && p->forced) && !p->session_flushed && d->session_flush) {
+        if (!p->flush_deadline) p->flush_deadline=d->now_ns+DESK_POWER_BUSY_NS;
+        int error=d->session_flush(d);
+        if (error) {
+            if (error!=-EAGAIN || !p->flush_error) p->flush_error=error<0 ? -error : error;
+            p->last_error=p->flush_error;
+            if (p->state==DESK_POWER_FORCE || d->now_ns>=p->flush_deadline) power_busy(d);
+            else p->next_try=d->now_ns+DESK_POWER_RETRY_NS;
+            return;
+        }
+        p->flush_error=0;p->session_flushed=1;
+    }
+    if (p->action==3) {
+        desk_power_cancel(d);
+        if (d->logoff) d->logoff(d);
+        return;
+    }
     if (!p->prepared) { p->prepared=1; if (d->power_prepare) d->power_prepare(d); }
     int r;
     if (p->force_power) {

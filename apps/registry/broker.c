@@ -68,8 +68,18 @@ uint32_t rb_tick(struct rb_broker *b,uint64_t now)
 }
 uint32_t rb_flush(struct rb_broker *b)
 {
-    if(!b||!b->win32||b->faulted||b->busy)return 0;
+    if(!b||!b->win32||b->faulted)return 1016;
+    if(b->busy)return 170;
     int m=b->maintenance;b->maintenance=1;uint32_t e=wr_flush(b->win32);b->maintenance=m;return e;
+}
+int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
+{
+    if(!stop->begun){stop->begun=1;stop->started=now;}
+    if(now<stop->next_try)return 0;
+    stop->error=rb_flush(b);
+    if(!stop->error)return 1;
+    stop->next_try=now+1000;
+    return now-stop->started>=5000 ? -1 : 0;
 }
 void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);if(b->win32)b->win32->io=b->raw_io;memset(b,0,sizeof(*b));}
 int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
