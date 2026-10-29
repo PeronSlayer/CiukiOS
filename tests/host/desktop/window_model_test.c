@@ -3145,7 +3145,7 @@ int main(int argc, char **argv)
     unsigned runs=argc>1 ? (unsigned)atoi(argv[1]) : 8;
     int only=argc>2 ? atoi(argv[2]) : -1;
     setvbuf(stdout,NULL,_IONBF,0);
-    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)fuzz; (void)wm_shell;
+    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz; (void)wm_shell;
     const char *rows_only=getenv("WM_ROWS_ONLY");
     const char *mode_only=getenv("WM_MODE");
     for (unsigned m=0;m<WM_MODES;m++) {

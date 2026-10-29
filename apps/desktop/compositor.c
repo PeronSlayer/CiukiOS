@@ -173,7 +173,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
     int i=-1;
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].minimized &&
         inside(d->clients[k].frame,x,y) && (i<0 || d->clients[k].order>d->clients[i].order)) i=k;
-    if (i<0) return 0;
+    if (i<0 || (d->shell && inside(desk_taskbar(d),x,y) && desk_taskbar_above(d,i))) return 0;
     for (int k=0; k<3; k++) {
         if (k && !d->shell) break;
         if (k && d->clients[i].owner_id) continue;
@@ -201,8 +201,16 @@ void desk_collapse(struct desktop *d, int i)
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
+int desk_taskbar_above(const struct desktop *d, int i)
+{
+    if (i<0) return 1;
+    return d->sh.bar_order>d->clients[i].order;
+}
 int desk_taskbar_front(const struct desktop *d)
-{ return d->sh.cfg.taskbar_top || d->sh.cfg.taskbar_autohide || d->sh.bar_raised || d->sh.bar_drag; }
+{
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_taskbar_above(d,i)) return 0;
+    return 1;
+}
 struct desk_box desk_taskbar(const struct desktop *d)
 {
     int size=d->sh.cfg.taskbar_size;
@@ -1076,6 +1084,15 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
  * before any of its own updates can reach those pixels. */
 void desk_stack_damage(struct desktop *d)
 {
+    /* Compare the taskbar with each window in the previous painted stack. */
+    for (int i=0;d->shell && i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i]; struct desk_box overlap;
+        if (c->window && !c->minimized && d->stack_window[i]==c->window_id &&
+            (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i) &&
+            desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
+            desk_damage_add(&d->damage,overlap,d->width,d->height);
+    }
+    d->stack_bar_order=d->sh.bar_order;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *a=&d->clients[i];
         if (!a->window || a->minimized || !a->window_id || d->stack_window[i]!=a->window_id) continue;
@@ -1232,11 +1249,16 @@ static void scene(struct desktop *d, struct desk_box clip)
     uint64_t s = d->now_ns / 1000000000ull;
     snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
     if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
-    if (d->shell && !desk_taskbar_front(d) && desk_shell_bar) desk_shell_bar(d,clip);
-    for (unsigned n=0; n<count; n++)
+    int bar_painted=0;
+    for (unsigned n=0; n<count; n++) {
+        if (d->shell && !bar_painted && !desk_taskbar_above(d,windows[n])) {
+            if (desk_shell_bar) desk_shell_bar(d,clip);
+            bar_painted=1;
+        }
         visible_paint(d,clip,windows+n+1,count-n-1,visible_window,windows[n]);
-    if (d->shell && desk_taskbar_front(d)) DESK_PROFILE("bars_menus", desk_shell_draw(d,clip));
-    else if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
+    }
+    if (d->shell && !bar_painted && desk_shell_bar) desk_shell_bar(d,clip);
+    if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
     if (d->animation.active) {
         struct desk_box b=d->animation.box;
         struct desk_paint p=paint_of(d,clip);

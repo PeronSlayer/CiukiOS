@@ -189,6 +189,7 @@ void desk_drop_client(struct desktop *d, int i)
             d->sh.dnd.kind=SH_DROP_NONE; d->sh.dnd.target=-1; d->sh.dnd.status_target=-1; d->sh.dnd.effect=0; d->sh.dnd.allowed=0;
         }
     }
+    if (c->taskman) d->sh.close_program=0;
     if (c->window) desk_sound(d,SOUND_WINDOW_CLOSE);
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     /* f2-95: a closing program (an installer) may have added shortcuts. */
@@ -785,7 +786,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         (!c->hello && p.opcode != DESK_HELLO) ||
         (c->hello && p.opcode == DESK_HELLO) ||
         (p.opcode == DESK_CREATE_WINDOW && c->window) ||
-        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR) && !c->window) ||
+        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR || p.opcode==DESK_SET_WINDOW_FLAGS) && !c->window) ||
         ((p.opcode == DESK_DAMAGE || p.opcode==DESK_GFX_FRAME) && swap && (!c->resizable || swap > c->resize_serial ||
             swap <= c->applied_serial || s.width < c->min_width || s.height < c->min_height ||
             s.width > c->max_width || s.height > c->max_height ||
@@ -920,6 +921,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->minor = m->data[2];
         c->next_ping_ns = d->now_ns + 1000000000ull;
         break;
+    case DESK_SET_WINDOW_FLAGS:
+        desk_native_flags(d,i,p.flags); break;
     case DESK_CREATE_WINDOW: {
         void *pixels = d->ops.map(m->fds[0], PROT_READ);
         if (pixels == MAP_FAILED || !pixels) {
@@ -942,7 +945,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (c->awaiting_frame) c->window_ns=client_clock(d);
         if (c->awaiting_frame && d->launch_mark) d->launch_mark(CIUKI_LAUNCH_CONFIGURE,c->pid,0);
         if (d->shell && d->menu_open) {
-            c->order=++d->order; d->menu_focus=i;
+            c->order=++d->order; desk_v3_restack(d); d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
         } else desk_focus(d, i);
         if (c->initial_show==3 && !c->resizable && c->dosbox) {
@@ -1621,7 +1624,7 @@ int desk_arrangeable(const struct desktop *d, int i)
     if (!d->shell || i<0 || i>=DESK_CLIENTS) return 0;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || c->minimized || (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
-    if (c->version==DESK_V3_VERSION && ((c->v3_style&3)!=DESK_V3_OVERLAPPED || (c->v3_style&DESK_V3_TOPMOST))) return 0;
+    if ((c->v3_style&DESK_V3_TOPMOST) || (c->version==DESK_V3_VERSION && (c->v3_style&3)!=DESK_V3_OVERLAPPED)) return 0;
     for (int k=0;k<DESK_CLIENTS;k++)
         if (k!=i && d->clients[k].window && d->clients[k].owner_id==c->window_id) return 0;
     return 1;
@@ -3195,35 +3198,65 @@ static int v3_find(const struct desktop *d, int peer, unsigned id, unsigned gene
     }
     return -1;
 }
+/* The taskbar is a stack member, not an unconditional final overlay. */
+static uint64_t stack_order(const struct desktop *d, int i)
+{ return i==DESK_CLIENTS ? d->sh.bar_order : d->clients[i].order; }
+static unsigned stack_band(const struct desktop *d, int i, int v3)
+{
+    if (i==DESK_CLIENTS) return d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
+    const struct desk_client *c=&d->clients[i];
+    return (c->taskman && d->sh.close_program) ? 2u : (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) ? (v3 ? 2u : 0u) : !!(c->v3_style&DESK_V3_TOPMOST);
+}
 void desk_v3_restack(struct desktop *d)
 {
-    /* Stable partition followed by owner-before-owned topological sorting.
-     * Existing native order stays byte-for-byte untouched without v3 windows. */
-    int list[DESK_CLIENTS], n=0, any=0;
+    /* Stable band partition, then owner-before-owned topological sorting. */
+    int list[DESK_CLIENTS+1], n=0, any=d->shell, v3=0;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window) {
-        list[n++]=k; if (d->clients[k].version==DESK_V3_VERSION) any=1;
+        list[n++]=k;
+        if (d->clients[k].version==DESK_V3_VERSION) v3=1;
+        if (d->clients[k].version==DESK_V3_VERSION || d->clients[k].v3_style&DESK_V3_TOPMOST || d->clients[k].internal) any=1;
     }
     if (!any) return;
+    if (d->shell) list[n++]=DESK_CLIENTS;
     for (int a=1;a<n;a++) {
         int key=list[a], b=a;
-        while (b && d->clients[list[b-1]].order>d->clients[key].order) { list[b]=list[b-1]; b--; }
+        while (b && stack_order(d,list[b-1])>stack_order(d,key)) { list[b]=list[b-1]; b--; }
         list[b]=key;
     }
     for (int a=0;a<n;a++) for (int b=0;b+1<n;b++) {
-        struct desk_client *lo=&d->clients[list[b]], *hi=&d->clients[list[b+1]];
-        unsigned lp=lo->internal && lo->internal!=DESK_INTERNAL_CONSOLE ? 2u : (lo->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
-        unsigned hp=hi->internal && hi->internal!=DESK_INTERNAL_CONSOLE ? 2u : (hi->v3_style&DESK_V3_TOPMOST) ? 1u : 0u;
-        if (lp>hp) {
+        if (stack_band(d,list[b],v3)>stack_band(d,list[b+1],v3)) {
             int t=list[b]; list[b]=list[b+1]; list[b+1]=t;
         }
     }
     for (int pass=0;pass<n;pass++) for (int a=0;a<n;a++) {
+        if (list[a]==DESK_CLIENTS) continue;
         struct desk_client *c=&d->clients[list[a]];
-        for (int b=a+1;b<n;b++) if (c->owner_id==d->clients[list[b]].window_id) {
+        for (int b=a+1;b<n;b++) if (list[b]!=DESK_CLIENTS && c->owner_id && c->owner_id==d->clients[list[b]].window_id) {
             int t=list[a]; memmove(list+a,list+a+1,(size_t)(b-a)*sizeof(*list)); list[b]=t; break;
         }
     }
-    for (int a=0;a<n;a++) d->clients[list[a]].order=++d->order;
+    for (int a=0;a<n;a++) {
+        if (list[a]==DESK_CLIENTS) d->sh.bar_order=++d->order;
+        else d->clients[list[a]].order=++d->order;
+    }
+}
+void desk_native_flags(struct desktop *d, int i, unsigned flags)
+{
+    if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window ||
+        d->clients[i].internal || d->clients[i].version!=DESK_SHELL_VERSION || (flags&~DESK_NATIVE_FLAGS)) return;
+    struct desk_client *c=&d->clients[i];
+    c->native_flags=flags;
+    c->v3_style=(c->v3_style&~DESK_V3_TOPMOST) | ((flags&DESK_NATIVE_TOPMOST) ? DESK_V3_TOPMOST : 0);
+    c->order=++d->order;
+    desk_v3_restack(d);
+    desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+}
+void desk_taskbar_raise(struct desktop *d)
+{
+    d->sh.bar_raised=1;
+    d->sh.bar_order=++d->order;
+    desk_v3_restack(d);
+    desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
 void desk_v3_pointer_release(struct desktop *d)
 {

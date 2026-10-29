@@ -112,6 +112,9 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
     DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE,
     DESK_INPUT_INSTALLED, DESK_INPUT_DEFAULT_LAYOUT, DESK_INPUT_INDICATOR };
+#define DESK_NATIVE_TOPMOST 1u
+#define DESK_NATIVE_TOPMOST_MENU 2u
+#define DESK_NATIVE_FLAGS 3u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -273,7 +276,9 @@ enum desk_opcode {
      * printable ASCII command. Only a DOS Box the desktop launched may send
      * it (others get TASK_RESULT EPERM); the desktop warns, asks every program
      * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
-    DESK_DOS_MODE = 100
+    DESK_DOS_MODE = 100,
+    /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
+    DESK_SET_WINDOW_FLAGS = 101
 };
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
