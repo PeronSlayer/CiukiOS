@@ -2427,7 +2427,7 @@ void desk_power_begin(struct desktop *d, int action)
     for (int i=0; i<DESK_CLIENTS; i++) if (d->children[i].pid)
         d->children[i].close_ns=d->power.close_deadline;
     strcpy(d->power.text,action==3 ? "Logging off...\nClosing programs and virtual machines." :
-                         action==DESK_ACTION_DOSMODE ? "Preparing to run MS-DOS mode...\nClosing programs and virtual machines." :
+                         action==DESK_ACTION_DOSMODE ? "Preparing to run CiukiDOS mode...\nClosing programs and virtual machines." :
                          "Shutting down...\nClosing programs and virtual machines.");
     d->power.window=desk_internal_open(d,DESK_INTERNAL_POWER);
     desk_theme_changed(d);
@@ -2969,7 +2969,7 @@ int desk_dosmode_request(struct desktop *d, const char *command, int warn)
     if (warn) {
         /* "Warn before entering MS-DOS mode" (Windows 95/98 text in substance). */
         m->state=DESK_DOSMODE_CONFIRM;
-        desk_shell_confirm(d,"MS-DOS Mode","This program is set to run in MS-DOS mode and cannot run while other programs are running. "
+        desk_shell_confirm(d,"CiukiDOS Mode","This program is set to run in CiukiDOS mode and cannot run while other programs are running. "
                            "All other programs will close if you choose to continue.\n\nDo you want to continue?",DU_DLG_ICON_WARNING,SH_CONFIRM_DOSMODE);
         if (m->state==DESK_DOSMODE_CONFIRM && d->sh.confirm!=SH_CONFIRM_DOSMODE) m->state=DESK_DOSMODE_IDLE;   /* no dialog: nothing starts */
         return m->state ? 0 : -ENOMEM;
@@ -2992,7 +2992,7 @@ static void dosmode_start(struct desktop *d)
     for (unsigned k=0; k<d->program_count; k++) if (!strcmp(d->programs[k].name,"dosbox")) program=&d->programs[k];
     int before[DESK_CLIENTS];
     for (int i=0; i<DESK_CLIENTS; i++) before[i]=d->clients[i].dosbox && d->clients[i].channel>=0;
-    const char *args[3]={"--dos-mode","--name=MS-DOS Mode",m->command};
+    const char *args[3]={"--dos-mode","--name=CiukiDOS Mode",m->command};
     int pid=m->state!=DESK_DOSMODE_ACTIVE ? -ECANCELED : program ? task_launch(d,program,NULL,args,m->command[0] ? 3u : 2u) : -ENOENT;
     launch_done(d,0);
     m->sessions++; m->since=d->now_ns; m->client=0; m->pid=pid>0 ? (uint32_t)pid : 0;
@@ -3019,7 +3019,7 @@ static void dosmode_return(struct desktop *d)
     fprintf(stderr,"[desktop] ms-dos mode ended session=%u failed=%d: returning to CiukiOS\n",m->sessions,failed);
     d->startup=(struct desk_startup_gate){0};
     desk_session_return_lock(d);
-    if (failed) desk_shell_message(d,"MS-DOS Mode","MS-DOS mode could not be started. CiukiOS has returned to the desktop.",1);
+    if (failed) desk_shell_message(d,"CiukiDOS Mode","CiukiDOS mode could not be started. CiukiOS has returned to the desktop.",1);
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
 }
 void desk_dosmode_tick(struct desktop *d)

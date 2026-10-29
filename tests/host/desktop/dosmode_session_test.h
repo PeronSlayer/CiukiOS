@@ -59,7 +59,7 @@ static int dm_message_open(const char *title)
 static void test_dos_mode_session(void)
 {
     struct desktop *d=&shutdown_desktop;
-    /* 1. Shut Down lists "Restart in MS-DOS mode" (M); every program is
+    /* 1. Shut Down lists "Restart in CiukiDOS mode" (C); every program is
      * asked as at Restart; a veto keeps the session and starts nothing. */
     dm_setup();
     int a=shutdown_client(401,"CiukNote",1,2); es_register(a,401);
@@ -69,7 +69,7 @@ static void test_dos_mode_session(void)
     shutdown_key(DU_KEY_DOWN); shutdown_key(DU_KEY_DOWN); assert(d->sh.shutdown_sel==SD_DOSMODE);
     shutdown_key(DU_KEY_DOWN); assert(d->sh.shutdown_sel==SD_DOSMODE);   /* the last choice */
     shutdown_key(0x13); assert(d->sh.shutdown_sel==SD_RESTART);
-    shutdown_key(0x32); assert(d->sh.shutdown_sel==SD_DOSMODE);           /* M */
+    shutdown_key(0x2e); assert(d->sh.shutdown_sel==SD_DOSMODE);           /* C */
     shutdown_key(DU_KEY_ENTER);
     assert(d->dosmode.state==DESK_DOSMODE_PENDING && d->sh.want_power==DESK_ACTION_DOSMODE && !d->dosmode.command[0]);
     shell_service(d);
@@ -80,7 +80,7 @@ static void test_dos_mode_session(void)
     { int s[]={a}; assert(es_intact(s,1)); }
     shutdown_at(3000000000ull); assert(!dm_spawns && !d->dosmode.state);
     shutdown_cleanup();
-    puts("PASS fx-dosmode Shut Down: Restart in MS-DOS mode listed (arrows, M), programs asked with lParam 0, a veto keeps everything");
+    puts("PASS fx-dosmode Shut Down: Restart in CiukiDOS mode listed (arrows, C), programs asked with lParam 0, a veto keeps everything");
 
     /* 2. Agreed: the Win32 programs get EWX_REBOOT, every program closes as
      * at Log Off, then one exclusive DOS Box: no power call, no log off. */
@@ -94,12 +94,12 @@ static void test_dos_mode_session(void)
     es_answer(a,402,DESK_SESSION_AGREE);
     for (uint64_t t=1100000000ull; t<3000000000ull && d->session.state; t+=50000000ull) shutdown_at(t);
     assert(es_w32_flags==(DESK_EWX_REBOOT|DESK_W32_SESSION_HOLD) && es_w32_calls[DESK_W32_SESSION_COMMIT]==1);
-    assert(d->power.state==DESK_POWER_CLOSING && d->power.action==DESK_ACTION_DOSMODE && strstr(d->power.text,"MS-DOS mode"));
+    assert(d->power.state==DESK_POWER_CLOSING && d->power.action==DESK_ACTION_DOSMODE && strstr(d->power.text,"CiukiDOS mode"));
     assert(es_last(a,DESK_END_SESSION).focused==1);
     assert(desk_task_launch(d,"dosbox",NULL)==-EBUSY);                  /* nothing starts while it closes */
     shutdown_reap(402,0); shutdown_at(5000000000ull);
     assert(!d->power.state && dm_spawns==1 && d->dosmode.state==DESK_DOSMODE_ACTIVE && d->dosmode.client);
-    assert(!strcmp(dm_args[0],"--dos-mode") && !strcmp(dm_args[1],"--name=MS-DOS Mode") && !dm_args[2][0]);
+    assert(!strcmp(dm_args[0],"--dos-mode") && !strcmp(dm_args[1],"--name=CiukiDOS Mode") && !dm_args[2][0]);
     assert(!shutdown_calls && !shutdown_prepares && !es_logoffs && !dm_locks);
     /* While it runs nothing else starts (Start menu, Run, Startup, AutoPlay, Task Scheduler). */
     assert(desk_task_launch(d,"dosbox",NULL)==-EBUSY);
@@ -112,7 +112,7 @@ static void test_dos_mode_session(void)
     assert(d->dosmode.state==DESK_DOSMODE_IDLE && dm_locks==1 && !d->startup.done && !dm_message_open(NULL));
     assert(desk_task_launch(d,"dosbox",NULL)>0 && dm_spawns==2);         /* launches work again */
     shutdown_cleanup();
-    puts("PASS fx-dosmode Restart in MS-DOS mode: Win32 EWX_REBOOT, programs closed as at Log Off, one exclusive DOS Box, launches refused, EXIT returns through the LOGON lock and Startup");
+    puts("PASS fx-dosmode Restart in CiukiDOS mode: Win32 EWX_REBOOT, programs closed as at Log Off, one exclusive DOS Box, launches refused, EXIT returns through the LOGON lock and Startup");
 
     /* 3. A program set to MS-DOS mode: only a desktop-launched DOS Box may
      * ask; "Warn before entering MS-DOS mode": No starts nothing, Yes asks
@@ -125,7 +125,7 @@ static void test_dos_mode_session(void)
     dm_request(box,411,DESK_DOS_MODE_WARN,"\\DOOM\\DOOM.EXE & DEL C:\\X");
     assert(dm_result(box)==-EINVAL && !d->dosmode.state);
     dm_request(box,411,DESK_DOS_MODE_WARN,"\\DOOM\\DOOM.EXE -config CIUKI.CFG");
-    assert(!dm_result(box) && d->dosmode.state==DESK_DOSMODE_CONFIRM && d->sh.confirm==SH_CONFIRM_DOSMODE && dm_message_open("MS-DOS Mode"));
+    assert(!dm_result(box) && d->dosmode.state==DESK_DOSMODE_CONFIRM && d->sh.confirm==SH_CONFIRM_DOSMODE && dm_message_open("CiukiDOS Mode"));
     assert(strstr(d->sh.message_text,"All other programs will close"));
     shutdown_key(0x31);                                                   /* N */
     assert(!d->dosmode.state && !d->sh.want_power && !d->session.state && !dm_message_open(NULL));
@@ -140,7 +140,7 @@ static void test_dos_mode_session(void)
     assert(d->power.state==DESK_POWER_CLOSING);
     shutdown_reap(411,0); shutdown_reap(412,0); shutdown_at(5000000000ull);
     assert(dm_spawns==1 && d->dosmode.state==DESK_DOSMODE_ACTIVE);
-    assert(!strcmp(dm_args[0],"--dos-mode") && !strcmp(dm_args[1],"--name=MS-DOS Mode") && !strcmp(dm_args[2],"\\DOOM\\DOOM.EXE -config CIUKI.CFG"));
+    assert(!strcmp(dm_args[0],"--dos-mode") && !strcmp(dm_args[1],"--name=CiukiDOS Mode") && !strcmp(dm_args[2],"\\DOOM\\DOOM.EXE -config CIUKI.CFG"));
     /* The program's return ends it; a password-less owner gets no guidance. */
     dm_lock_result=LGN_STATUS_NO_PASSWORD;
     shutdown_reap(dm_pid,1); shutdown_at(5250000000ull);
@@ -153,7 +153,7 @@ static void test_dos_mode_session(void)
      * reported, not hidden. */
     dm_setup(); dm_spawn_error=ENOEXEC;
     assert(!desk_dosmode_request(d,"",0)); shell_service(d); shutdown_at(2000000000ull); shutdown_at(2250000000ull);
-    assert(dm_spawns==1 && !d->dosmode.state && dm_locks==1 && dm_message_open("MS-DOS Mode"));
+    assert(dm_spawns==1 && !d->dosmode.state && dm_locks==1 && dm_message_open("CiukiDOS Mode"));
     shutdown_cleanup();
     dm_setup(); dm_hello=0; dm_lock_result=-EIO;
     assert(!desk_dosmode_request(d,"",0)); shell_service(d); shutdown_at(2000000000ull);

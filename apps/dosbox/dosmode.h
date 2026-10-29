@@ -121,7 +121,7 @@ static inline unsigned dm_config(const char *s, char typed[DOSBOX_COMMAND_MAX+1]
     if (!*s) { *reason="Empty line."; return DOSBOX_DM_IGNORED; }
     if (*s==';' || dm_word(s,"REM")) { *reason="Comment."; return DOSBOX_DM_IGNORED; }
     if (*s=='[' || dm_word(s,"MENUITEM") || dm_word(s,"MENUDEFAULT") || dm_word(s,"MENUCOLOR") ||
-        dm_word(s,"SUBMENU") || dm_word(s,"INCLUDE")) { *reason="Startup menus are not available in CiukiOS MS-DOS mode."; return DOSBOX_DM_UNSUPPORTED; }
+        dm_word(s,"SUBMENU") || dm_word(s,"INCLUDE")) { *reason="Startup menus are not available in CiukiDOS mode."; return DOSBOX_DM_UNSUPPORTED; }
     char name[16]; size_t n=0;
     while (s[n] && s[n]!='=' && s[n]!=' ' && s[n]!='?' && n<15) { name[n]=(char)toupper((unsigned char)s[n]); n++; }
     name[n]=0;
@@ -182,11 +182,11 @@ static inline unsigned dm_autoexec(const char *s, char typed[DOSBOX_COMMAND_MAX+
             *reason="ECHO ON and OFF apply to batch files: each line is typed at the prompt."; return DOSBOX_DM_IGNORED;
         }
     }
-    if (dm_word(s,"EXIT")) { *reason="EXIT ends the MS-DOS mode session: type it at the prompt to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
+    if (dm_word(s,"EXIT")) { *reason="EXIT ends the CiukiDOS mode session: type it at the prompt to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
     const char *program=s;
     if (dm_word(s,"LH") || dm_word(s,"LOADHIGH")) { program=s+strcspn(s," "); while (*program==' ') program++; }
     char name[16]; dm_base(program,name,1);
-    if (!strcmp(name,"WIN")) { *reason="Windows is not started from MS-DOS mode: type EXIT to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"WIN")) { *reason="Windows is not started from CiukiDOS mode: type EXIT to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
     const char *provided=dm_provided_program(program);
     if (provided) { *reason=provided; return DOSBOX_DM_PROVIDED; }
     snprintf(typed,DOSBOX_COMMAND_MAX+1,"%s",s);

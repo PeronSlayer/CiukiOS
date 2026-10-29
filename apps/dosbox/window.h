@@ -279,15 +279,15 @@ static inline void db_advanced_ok(struct dosbox_window *w)
         snprintf(text,sizeof(text),"%s line %d is too long or past line %u.",config ? "CONFIG.SYS" : "AUTOEXEC.BAT",config ? config : autoexec,DOSBOX_DOSMODE_LINES);
         db_notice(w,text); return;
     }
-    if (!dosbox_dosmode_valid(m)) { db_notice(w,"These MS-DOS mode settings are not valid."); return; }
+    if (!dosbox_dosmode_valid(m)) { db_notice(w,"These CiukiDOS mode settings are not valid."); return; }
     struct dosbox_dosmode_plan *plan=malloc(sizeof(*plan)); char lines[96];   /* beyond the 4 KiB frame */
     if (!plan) { db_notice(w,"Not enough memory to check these settings."); return; }
-    if (dosbox_dosmode_map(m,0,plan)) { free(plan); db_notice(w,"These MS-DOS mode settings are not valid."); return; }
+    if (dosbox_dosmode_map(m,0,plan)) { free(plan); db_notice(w,"These CiukiDOS mode settings are not valid."); return; }
     dosbox_dosmode_report(plan,lines,sizeof(lines));
     unsigned unsupported=plan->unsupported; free(plan);
     w->draft.dosmode=*m; w->advanced=0;
-    if (m->enabled && m->custom && unsupported) snprintf(text,sizeof(text),"Not supported in CiukiOS MS-DOS mode: %s.",lines);
-    else snprintf(text,sizeof(text),"MS-DOS mode settings are saved with OK or Apply.");
+    if (m->enabled && m->custom && unsupported) snprintf(text,sizeof(text),"Not supported in CiukiDOS mode: %s.",lines);
+    else snprintf(text,sizeof(text),"CiukiDOS mode settings are saved with OK or Apply.");
     db_notice(w,text);
 }
 /* A character or line break that keeps the text valid; refused otherwise. */
@@ -657,8 +657,8 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
     du_fill(c,box,DU_FACE); du_edge(c,box,DU_RAISED);
     db_rect(c,DB_ADV_X+3,DB_ADV_Y+3,DB_ADV_W-6,18,DU_SELECT);
     du_text_fit(c,DB_ADV_X+8,DB_ADV_Y+8,DB_ADV_W-20,"Advanced Program Settings",DU_SELECT_INK);
-    static const char *const names[]={"MS-DOS mode","Warn before entering MS-DOS mode",
-        "Use current MS-DOS configuration","Specify a new MS-DOS configuration"};
+    static const char *const names[]={"CiukiDOS mode","Warn before entering CiukiDOS mode",
+        "Use current CiukiDOS configuration","Specify a new CiukiDOS configuration"};
     for (int f=DB_ADV_MODE;f<=DB_ADV_CUSTOM;f++) {
         struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f), focus=w->advanced_field==f;
         if (f<=DB_ADV_WARN) db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)(f==DB_ADV_MODE ? m->enabled : m->warn));
@@ -667,10 +667,10 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
         if (focus) db_dots(c,(struct du_rect){r.x+17,r.y+1,du_text_width(names[f])+6,17});
     }
     if (m->key[0]=='@')
-        du_text_fit(c,DB_ADV_X+150,DB_ADV_Y+38,DB_ADV_W-166,"(Shut Down > Restart in MS-DOS mode)",DU_SHADOW);
+        du_text_fit(c,DB_ADV_X+150,DB_ADV_Y+38,DB_ADV_W-166,"(Shut Down > Restart in CiukiDOS mode)",DU_SHADOW);
     for (int f=DB_ADV_CONFIG;f<=DB_ADV_AUTOEXEC;f++) {
         struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f);
-        du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? "CONFIG.SYS for MS-DOS mode:" : "AUTOEXEC.BAT for MS-DOS mode:",on ? DU_INK : DU_SHADOW);
+        du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? "CONFIG.SYS for CiukiDOS mode:" : "AUTOEXEC.BAT for CiukiDOS mode:",on ? DU_INK : DU_SHADOW);
         db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f,on);
     }
     if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+352,DB_ADV_W-32,w->notice,DU_INK);
@@ -730,7 +730,7 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
         db_button(c,b,"Advanced...",0,0);
         if (w->advanced_focus) db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
     }
-    static const char *const help[]={"Shortcut key: press it (Backspace clears). Advanced... sets MS-DOS mode. Command, folder and batch apply next launch. F6 changes page.",
+    static const char *const help[]={"Shortcut key: press it (Backspace clears). Advanced... sets CiukiDOS mode. Command, folder and batch apply next launch. F6 changes page.",
         "VGA raster keeps the program's own glyphs. TrueType redraws text screens with Liberation Mono; graphics stay raster.",
         "Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Applies at the next launch.",
         "For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept.",

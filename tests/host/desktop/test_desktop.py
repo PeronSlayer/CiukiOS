@@ -43,7 +43,7 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
 RUN_GOLDEN = "5c6f33f5f4ac21afc2be8e0ea4adc0074314be6ca4b00cbc4569d164da70ad55"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "a44c1fedc1a0ba97dc8e7507f075153e19db902ad457d1cb1f270387e53251ae"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
+SHUTDOWN_GOLDEN = "bc92e7f646e8f12a358e7dec61cfe1f0f714ccfea166232f52fe0908d0d97342"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "7df31bb6a63521603a2203fb1b84982f530574f702d49e19b857cbb175079e4f",
     "ciuki-blue-dialogs.ppm": "94e8d579ebb69348375a8e77c845d472ea5d7b4308f33467656e55cef07fd522",

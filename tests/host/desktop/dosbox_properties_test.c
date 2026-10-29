@@ -574,7 +574,7 @@ static void advanced_tests(void)
     db_advanced_open(&window); assert(!window.dosmode_draft.enabled);
     window.dosmode_draft=draft; window.advanced_field=DB_ADV_OK; key(CIUKI_KEY_ENTER);
     assert(!window.advanced && window.draft.dosmode.enabled && window.draft.dosmode.custom && !window.profile.dosmode.enabled);
-    assert(!strcmp(window.notice,"Not supported in CiukiOS MS-DOS mode: CONFIG.SYS 2; AUTOEXEC.BAT 2."));
+    assert(!strcmp(window.notice,"Not supported in CiukiDOS mode: CONFIG.SYS 2; AUTOEXEC.BAT 2."));
     /* The sheet's OK stores the program profile and its MS-DOS mode. */
     assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties && window.profile.dosmode.enabled);
     struct dosbox_profile saved; dosbox_profile_default(&saved,"\\GAMES\\X.EXE");

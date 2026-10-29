@@ -4709,7 +4709,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c, content.x + 14, content.y + 16, desk_shell_icon("system-shutdown", 32), 32, DU_ICON_NORMAL);
         du_icon_blit(&c, content.x + 30, content.y + 32, desk_shell_icon("ciuki", 20), 20, DU_ICON_NORMAL);
         bold(&c, content.x + 64, content.y + 18, "What do you want CiukiOS to do?", SH_INK);
-        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &MS-DOS mode"};
+        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode"};
         int row = 0;
         for (int k = 0; k < SD_CHOICES; k++) {
             if (!shutdown_shown(d, k)) continue;
@@ -5682,7 +5682,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         else if (code == 0x1f) sel = SD_SHUTDOWN;      /* S */
         else if (code == 0x13) sel = SD_RESTART;       /* R */
         else if (code == 0x30 && standby) sel = SD_STANDBY;   /* B */
-        else if (code == 0x32 && last == SD_DOSMODE) sel = SD_DOSMODE;   /* M: Restart in MS-DOS mode */
+        else if (code == 0x2e && last == SD_DOSMODE) sel = SD_DOSMODE;   /* C: Restart in CiukiDOS mode (owner 2026-10-29: never "MS-DOS") */
         else if (code == 0x23) launch_named(d, "help", NULL); /* H */
         if (sel != d->sh.shutdown_sel) { d->sh.shutdown_sel = sel; damage(d, desk_outer(&d->clients[index])); }
         return 1;

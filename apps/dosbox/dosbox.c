@@ -521,10 +521,10 @@ int main(int argc, char **argv)
          * uses the current configuration and C:\DOSSTART.BAT. */
         static struct dosbox_dosmode_plan plan;   /* once per process, beyond main's 4 KiB frame */
         int restart=!typed_length;
-        if (dosbox_dosmode_map(restart ? NULL : &window.profile.dosmode,restart,&plan)) { fprintf(stderr,"dosbox: invalid MS-DOS mode settings\n"); return 2; }
+        if (dosbox_dosmode_map(restart ? NULL : &window.profile.dosmode,restart,&plan)) { fprintf(stderr,"dosbox: invalid CiukiDOS mode settings\n"); return 2; }
         window.profile.screen=DOSBOX_SCREEN_EXCLUSIVE; window.profile.close_on_exit=1;
         int n=dosbox_dosmode_keys(&plan,&window.profile,autorun,(unsigned)(sizeof(autorun)/sizeof(*autorun)));
-        if (n<0) { fprintf(stderr,"dosbox: cannot type the MS-DOS mode configuration at the DOS prompt\n"); return 2; }
+        if (n<0) { fprintf(stderr,"dosbox: cannot type the CiukiDOS mode configuration at the DOS prompt\n"); return 2; }
         autorun_count=(unsigned)n; autorun_no_launch=restart;
         fprintf(stderr,"dosbox: ms-dos mode session program=%s configuration=%s typed=%u applied=%u provided=%u unsupported=%u\n",
                 restart ? "prompt" : "set",!restart && window.profile.dosmode.custom ? "new" : "current",plan.typed_count,plan.applied,plan.provided,plan.unsupported);

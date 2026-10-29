@@ -78,7 +78,7 @@ struct desk_run_ui {
 #include "start-orb.h"         /* shared orb / approved portrait geometry */
 /* Built-in (internal) windows: desk_client.internal holds the kind. */
 /* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content.
- * fx-dosmode: SD_DOSMODE, "Restart in MS-DOS mode", where desk_dosmode_available. */
+ * fx-dosmode: SD_DOSMODE, "Restart in CiukiDOS mode", where desk_dosmode_available. */
 enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_CHOICES, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
 #define DESK_CONSOLE_WINDOWS 1 /* console presentation is a program window */
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
