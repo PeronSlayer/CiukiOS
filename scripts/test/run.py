@@ -35,6 +35,7 @@ import win32_runner
 import win32_inventory
 import https_fixture
 import acceptance
+import acceptance_selftest
 import dos_games
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
 
@@ -2594,7 +2595,17 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
                 disk=acceptance.disk_check(case['disk'],delta)
-            try:accept_session.finish(result,disk)
+            selftest=None
+            if 'selftest' in case:
+                try:
+                    if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before self-test extraction')
+                    if not overlay.is_file():raise EvidenceError('no overlay for self-test extraction')
+                    selftest=acceptance_selftest.extract(host,image,overlay,directory,case['selftest'],accept_session.parser)
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                    selftest={'check':'selftest','required':True,'status':'fail','checks':[],
+                              'counts':{'PASS':0,'SKIP':0,'PASS*':0,'FAIL':0},
+                              'first_failure':'evidence: '+str(e),'problems':[str(e)]}
+            try:accept_session.finish(result,disk,selftest)
             except (OSError,ValueError,RuntimeError,KeyError) as e:
                 result['outcome']='fail';result['reason']='acceptance summary failed: '+str(e)
         if session is not None and session.tier=='installers' and session.parser.started:
@@ -2644,6 +2655,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         # all passing runs always retain exactly these contract artifacts
         # (a normal boot also keeps its evaluated screendump).
         passing=['serial.log','screen.ppm'] if normal else ['serial.log',*accept_session.screens] if accept else ['serial.log']
+        if 'selftest' in case and (directory/'SELFTEST.LOG').is_file():passing.append('SELFTEST.LOG')
         if case.get('_win32_calibrate'):
             # f5-15C calibration keeps its screenshots and the manifest proposal.
             passing+=[p.name for p in directory.iterdir() if p.name.startswith(('ui-','screen-')) or p.name=='calibration.json']

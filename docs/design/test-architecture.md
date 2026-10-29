@@ -316,6 +316,15 @@ INCOMPLETE, one line per trial item, key figures and evidence paths).
   for a `fail` pattern): the summary shows the item as PASS* and they do not
   block. Today: the DOS full-screen entry refused by QEMU's standard VGA
   readback (f3-29) and the empty CD drive that has no letter yet.
+- **`acc-selftest`** selects loader `T`, awaits self-test END and the final
+  log-write record, then reads `C:\SYSTEM\LOGS\SELFTEST.LOG` from the
+  stopped overlay through the existing read-only FAT reader. The format
+  parser compares disk and serial evidence; profile policy rejects unexpected
+  SKIPs and incomplete reports. Its summary gives PASS/SKIP/PASS*/FAIL counts
+  and the first failure, with directives for any exact known failures.
+  Passing runs retain `SELFTEST.LOG` beside the serial capture. Timing and
+  initial budget qualification are recorded in
+  [the validation note](../validation/acc-selftest.md).
 - Items are independent: a failing case does not stop the run, except the
   `gate` check of the first boot. One run keeps every case directory of the
   suite (pruning keeps the number of cases plus one); a passing case keeps
