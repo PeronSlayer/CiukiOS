@@ -34,3 +34,19 @@ Research the Windows 98 behaviour of each item first (Resource Kit under `build/
   - `tests.host.netsurf` when item 6 touches NetSurf.
 - Re-pin a golden frame only after viewing it, and list every re-pinned frame in the report.
 - Write the report to `build/codex/fx-shotfix1-report.md`.
+
+## Lead amendment 1 (2026-10-29 22:03): Codex review of a7cd75ee1
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`, in `/home/peronslayer/Desktop/CiukiOS-wt-fx-shotfix1`. The branch is merged into integration 12, so the fixes go on top of it. Full review: `build/lead-scratch/fx-shotfix1-review-2153.md` in the main checkout.
+
+1. **[P1] Scaled-glyph cost.** The box filter in `apps/desktop/theme.c` compiles to `__divdi3`/`__udivdi3` (64-iteration software division) inside the pixel loops.
+   - Use 32-bit arithmetic: the maximum coverage is 255×255×255.
+   - Precompute the overlap geometry.
+   - Cache the coverage bitmap by face, glyph and destination size within a bounded byte budget, keeping colour and AA thresholding outside the cache.
+   - Verify that the i686 object has no 64-bit division helper in these loops, and add a test that counts them or checks the generated code.
+2. **[P2] `..` must not escape the drive.** In `acc_native_path`, normalize the DOS components before mapping to `/mnt/<letter>`: drop `.`, resolve `..`, and clamp at the drive root. Test parent traversal both in a path and at the root.
+3. **[P2] Modal rule for v3 cursors.** A blocked owner must not supply a v3 custom cursor or hide the pointer. Apply the modal eligibility check in `apps/desktop/input.c` to v3 custom-cursor and visibility selection. Test custom and hidden cursors.
+4. **[P2] Incremental search survives Control Panel rebuilds.** Preserve the find state for the same list on the same page and tab, or update the selection without a rebuild. Add a multi-letter test across selection callbacks ("High").
+5. **[P3] `acc_args()` fails** when `acc_native_path()` fails, instead of keeping the DOS string.
+
+Rules as above. Append the results to the report.
