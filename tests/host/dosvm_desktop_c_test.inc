@@ -82,6 +82,19 @@ static void test_desktop_c(void)
     CHECK(!strcmp(v->overlay_path, transient));
     destroy(v, false); empty();
 
+    /* RO attributes, refused authorization and policy retry exhaustion are
+     * not namespace-sharing conflicts: refuse creation, no transient C:. */
+    config.identity = &standard;
+    deleted = deletes; kept = desktop_kept;
+    for (unsigned failure = DESKTOP_RO_JOURNAL; failure <= DESKTOP_BUSY; failure++) {
+        desktop_store = failure;
+        int error = failure == DESKTOP_BUSY ? -FS_EBUSY : -FS_EACCES;
+        CHECK(dosvm_create(&config, &v) == error && !v);
+        CHECK(deletes == deleted && desktop_kept == kept);
+        CHECK(strstr(last_refusal_log, "stage=disk") && strstr(last_refusal_log, "step=desktop-c"));
+        empty();
+    }
+    puts("PASS desktop C: read-only journal/refused subject/EBUSY propagate without transient fallback");
     desktop_store = DESKTOP_IN_USE;
     dos_identity_release(&standard); CHECK(fake_subject[1].refs == 0);
     memset(fake_proc, 0, sizeof(fake_proc));

@@ -15,26 +15,27 @@ struct cut_file {
     uint32_t size,stable_size;
     unsigned events,cut,mode;
     bool stopped;
+    int error; /* allocation/barrier failures use the same deterministic cut */
 };
 static int cut_read(void *arg,uint32_t at,void *buf,unsigned n)
 { struct cut_file *f=arg; if (at>f->size || n>f->size-at) return -FS_EIO; memcpy(buf,f->live+at,n); return 0; }
 static int cut_write(void *arg,uint32_t at,const void *buf,unsigned n)
 {
     struct cut_file *f=arg; assert(at+n<=SMALL);
-    if (f->stopped) return -FS_EIO;
+    if (f->stopped) return f->error ? f->error : -FS_EIO;
     if (++f->events==f->cut) {
         /* None, all, or a torn prefix can reach media before power goes. */
         unsigned prefix=f->mode==1 ? n : f->mode==2 ? 173u : 0;
         if (prefix) memcpy(f->live+at,buf,prefix);
         if (prefix && f->size<at+prefix) f->size=at+prefix;
-        f->stopped=true; return -FS_EIO;
+        f->stopped=true; return f->error ? f->error : -FS_EIO;
     }
     memcpy(f->live+at,buf,n); if (f->size<at+n) f->size=at+n; return 0;
 }
 static int cut_flush(void *arg)
 {
-    struct cut_file *f=arg; if (f->stopped) return -FS_EIO;
-    if (++f->events==f->cut) { f->stopped=true; return -FS_EIO; }
+    struct cut_file *f=arg; if (f->stopped) return f->error ? f->error : -FS_EIO;
+    if (++f->events==f->cut) { f->stopped=true; return f->error ? f->error : -FS_EIO; }
     memcpy(f->stable,f->live,f->size); f->stable_size=f->size; return 0;
 }
 static int cut_resize(void *arg,uint32_t n)
@@ -79,6 +80,23 @@ static void crash_tests(void)
         /* A recovered transaction remains appendable after its torn tail. */
         OK(dos_save_write(&s,9,next)); OK(dos_save_commit(&s,true)); dos_save_release(&s);
     }
+    /* ENOSPC at append metadata/data, either barrier, and the commit marker
+     * allocation must freeze the previous committed frontier and flag full. */
+    for (unsigned cut=1;cut<=5;cut++) {
+        *f=*baseline; f->events=0; f->cut=cut; f->error=-FS_ENOSPC;
+        s=(struct dos_save){0}; io=cut_ops(f); OK(dos_save_open(&s,&io,&id,f->size));
+        uint32_t frontier=s.committed;
+        int e=dos_save_write(&s,7,next); if (!e) e=dos_save_commit(&s,false);
+        assert(e==-FS_ENOSPC && s.failed && s.readonly && s.full && s.committed==frontier);
+        assert(dos_save_write(&s,8,next)==-FS_EROFS);
+        dos_save_release(&s);
+        /* Simulate losing the uncommitted cache, then verify the old data. */
+        memcpy(f->live,f->stable,f->stable_size); f->size=f->stable_size;
+        f->cut=0; f->stopped=false; s=(struct dos_save){0};
+        OK(dos_save_open(&s,&io,&id,f->size)); assert(s.committed==frontier);
+        OK(dos_save_read(&s,7,got)); assert(!memcmp(got,old,512)); dos_save_release(&s);
+    }
+    puts("PASS ENOSPC: append metadata/data, marker allocation and both barriers keep committed frontier, full/read-only");
     *f=*baseline; s=(struct dos_save){.quota=8192}; io=cut_ops(f);
     OK(dos_save_open(&s,&io,&id,f->size));
     while (dos_save_write(&s,7,next)==0) { }
@@ -174,6 +192,24 @@ static void namespace_close(bool orderly)
 {
     if (orderly) OK(dos_save_commit(&save,true));
     dos_save_release(&save); OK(vfs_close(&table,save_file.fd));
+}
+/* Run the first writer after the second opener's path stat returned its
+ * snapshot, before it acquires the deny-all handle. No timing or threads. */
+static const char *handover_path;
+static unsigned handovers;
+static uint32_t handover_frontier;
+int __real_vfs_stat(struct vfs_table *,const char *,struct fat_entry *);
+int __wrap_vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
+{
+    int e=__real_vfs_stat(t,path,entry);
+    if (handover_path && !strcmp(path,handover_path)) {
+        assert(!e); handover_path=0; handovers++;
+        uint8_t sector[512]; memset(sector,0xb7,sizeof(sector));
+        OK(dos_save_write(&save,7000,sector)); namespace_close(true);
+        handover_frontier=save.committed;
+        assert(handover_frontier>entry->size);
+    }
+    return e;
 }
 static void write_file(struct vfs_table *t,const char *path,const char *text)
 {
@@ -490,9 +526,26 @@ static void desktop_store_tests(void)
     /* A second window of the same user: share conflict, nothing written. */
     struct dos_save other_save={0}; struct dos_save_file other_file={.table=&table};
     uint32_t end=save.end; char other_path[DOS_SAVE_PATH]; unsigned other_archived;
-    assert(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived)==-FS_EACCES);
+    assert(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived)==-VFS_ESHARE);
     assert(other_file.fd<0 && !other_archived && !other_save.index_pages && save.end==end);
-    namespace_close(true);
+    /* First writer appends, commits and closes in the second opener's
+     * stat/open gap. The successor must replay that append, never truncate it. */
+    handover_path=path;
+    OK(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived));
+    assert(handovers==1 && !handover_path && !other_archived && other_save.committed==handover_frontier);
+    uint8_t handover_sector[512]; OK(dos_save_read(&other_save,7000,handover_sector));
+    for (unsigned i=0;i<sizeof(handover_sector);i++) assert(handover_sector[i]==0xb7);
+    OK(vfs_handle_stat(&table,other_file.fd,&entry,0)); assert(entry.size==handover_frontier);
+    dos_save_release(&other_save); OK(vfs_close(&table,other_file.fd));
+    puts("PASS journal handover: append/commit/close between path stat and open survives successor replay");
+    /* A read-only journal is an access denial, never a sharing conflict. */
+    OK(vfs_attrib(&table,path,FAT_ATTR_RO));
+    other_save=(struct dos_save){0}; other_file=(struct dos_save_file){.table=&table};
+    assert(dos_save_store_open(&other_file,&other_save,&desk,root,other_path,&other_archived)==-FS_EACCES);
+    assert(other_file.fd<0 && !other_archived && !other_save.index_pages);
+    OK(vfs_stat(&table,path,&entry)); assert(entry.size==handover_frontier);
+    OK(vfs_attrib(&table,path,0));
+    puts("PASS read-only journal: EACCES, no transient classification or mutation");
     /* Reboot: the tree is still there, sealed, from the profile's file. */
     vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
@@ -524,6 +577,30 @@ static void desktop_store_tests(void)
     uint32_t backups=0; snprintf(name,sizeof(name),"%s\\G0-*.BAK",root);
     for (int e=vfs_find_first(&table,name,0,&find,&entry);!e;e=vfs_find_next(&table,&find,&entry)) if (entry.size>2048u*1024u) backups++;
     assert(backups==1);
+    /* Real FAT exhaustion specifically at the commit marker's allocation:
+     * 512-byte clusters leave no spare bytes in the journal's last cluster. */
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived));
+    uint32_t frontier=save.committed; assert(frontier==1024);
+    uint8_t sector[512]; memset(sector,0x3e,sizeof(sector));
+    OK(dos_save_write(&save,7001,sector)); assert(save.end==2048);
+    int filler=vfs_open(&table,"C:\\FILL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(filler>=0);
+    uint64_t free_bytes; uint32_t cluster_bytes;
+    for (;;) {
+        OK(vfs_free_space(&table,2,&free_bytes,&cluster_bytes)); assert(cluster_bytes==512);
+        if (!free_bytes) break;
+        size_t amount=free_bytes>sizeof(payload) ? sizeof(payload) : (size_t)free_bytes,done=0;
+        OK(vfs_write(&table,filler,payload,amount,&done)); assert(done==amount);
+    }
+    OK(vfs_close(&table,filler));
+    assert(dos_save_commit(&save,false)==-FS_ENOSPC);
+    assert(save.failed && save.full && save.readonly && save.committed==frontier);
+    namespace_close(false); OK(vfs_delete(&table,"C:\\FILL.BIN"));
+    save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
+    OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived));
+    assert(save.committed==frontier && !save.rows && !archived);
+    assert(dos_save_read(&save,7001,sector)==-FS_ENOENT); namespace_close(true);
+    puts("PASS real FAT ENOSPC: marker allocation freezes old frontier, full/read-only; reopen discards pending data");
     /* Quota bounds: titles keep 64 MiB, the desktop C: allows 256 MiB. */
     struct cut_file *f=calloc(1,sizeof(*f)); assert(f); struct dos_save_io io=cut_ops(f); struct dos_save s={.quota=DOS_SAVE_DESKTOP_QUOTA};
     assert(dos_save_open(&s,&io,&title,0)==-FS_EINVAL); s=(struct dos_save){.quota=DOS_SAVE_DESKTOP_QUOTA+512u};

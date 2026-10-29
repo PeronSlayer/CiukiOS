@@ -325,7 +325,7 @@ f3-64 journal. No new store or format is added:
   of the title's game-data notice.
 - **One writer.** The journal is opened deny-all. A second desktop window of
   the same user, opened while the first holds it, gets the share conflict
-  (`-FS_EACCES`) and keeps a transient overlay. That overlay is now named
+  (`-VFS_ESHARE` or `-VFS_ECRITICAL_SHARE`) and keeps a transient overlay. That overlay is now named
   `VM<gen>.COW`, because the namespace-0 pattern `G0K*.COW` archives every
   other name it finds. The kernel logs
   `[dosvm] desktop-c ... action=transient reason=in-use`, and the window
@@ -333,6 +333,27 @@ f3-64 journal. No new store or format is added:
 - Kernel-internal VMs (probes, conformance) stay transient, also as
   `VM<gen>.COW`. Title windows are unchanged.
 - A read-only system volume leaves C: read-only, as for titles.
+
+**Lead amendment 1 (2026-10-29).** The deny-all handle owns the journal
+before its size is read with `vfs_handle_stat`; the earlier path stat is only
+an existence check for read-only-volume handling. A writer that commits and
+closes during that check must hand over its complete committed frontier.
+Use `vfs_open_claim` with explicit DOS deny-all sharing (mode 1) to preserve
+its sharing-specific error. Only that result permits a transient desktop C:;
+authorization denials, read-only file attributes and busy policy retries
+propagate. ENOSPC from append, marker or either barrier marks the journal
+full and read-only without advancing the committed frontier.
+
+This follows the Resource Kit filesystem arbitration described above and
+Microsoft's [Win95 DDK IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM)
+(`GetFileSize` takes an opened handle), and
+[Microsoft's explanation of Windows 95 DOS boxes](https://devblogs.microsoft.com/oldnewthing/20071224-00/?p=24063)
+(global file sharing across boxes). The host calibration reader hashes the
+exact declared base bytes, requires a 64-lowercase-hex-plus-newline sidecar
+and matching journal identity, and treats an explicit digest as an assertion.
+Short reads within the declared base fail; only bytes beyond the cut base
+are synthesized as zeros. These are validation and error-handling repairs;
+they add no new persistence policy or storage format.
 
 **Sizing.** The figures were measured on the host with the production
 FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).

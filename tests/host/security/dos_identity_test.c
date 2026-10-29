@@ -415,6 +415,17 @@ static void test_private_stores(void)
     uint8_t got[512]; CHECK(dos_save_read(&save,100,got)==-FS_ENOENT);
     dos_save_release(&save); CHECK(!vfs_close(host,file.fd));
     CHECK(gate.check(&gate,host,cow_a,POLICY_READ)==-FS_EACCES);           /* Bob: Alice's overlay */
+    /* A real subject-bound table must propagate Bob's refused store open,
+     * rather than classify the authorization denial as another DOS window. */
+    struct vfs_table refused; CHECK(!vfs_table_init(host->vfs,&refused,2));
+    CHECK(!dos_identity_bind(&b,&refused));
+    char alice_root[DOS_IDENTITY_PATH];
+    size_t root_bytes=(size_t)(strrchr(cow_a,'\\')-cow_a);
+    CHECK(root_bytes<sizeof(alice_root)); memcpy(alice_root,cow_a,root_bytes); alice_root[root_bytes]=0;
+    struct dos_save denied={0}; struct dos_save_file denied_file={.table=&refused};
+    CHECK(dos_save_store_open(&denied_file,&denied,&title,alice_root,path,&archived)==-FS_EACCES);
+    CHECK(denied_file.fd<0 && !denied.index_pages && !archived);
+    vfs_table_destroy(&refused);
     dos_identity_release(&b); logoff(&bob);
     logon(&guest_actor,&GUEST,4); struct dos_identity g; CHECK(!dos_identity_capture(&g,&guest_actor.process));
     dos_identity_gate(&g,&gate); CHECK(gate.check(&gate,host,cow_a,POLICY_READ)==-FS_EACCES);

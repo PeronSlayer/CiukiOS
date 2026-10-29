@@ -20,7 +20,7 @@ This is host evidence only. No QEMU run, image or hardware result is claimed.
 | File | Change |
 | --- | --- |
 | `src/kernel/vm/dos_save.h`, `dos_save.c` | Namespace 0 (`DOS_SAVE_DESKTOP`) is accepted. Its default and maximum quota is `DOS_SAVE_DESKTOP_QUOTA` = 256 MiB; titles keep 64 MiB. |
-| `src/kernel/vm/dosvm_disk.c` | A VM with a user identity, game 0 and kernel 2 on the unified base opens the journal of namespace 0 under `PROFILE(uid)\Settings\DOS` (`G0K2<sha>.COW`) and logs `[dosvm] desktop-c vm= generation= action=open rows= bytes= quota= writable=`. If another window holds that journal (share conflict `EACCES`/`EBUSY`), the VM logs `action=transient reason=in-use` and keeps a transient overlay. Transient names are `VM<gen>.COW` unless a title owns the VM. |
+| `src/kernel/vm/dosvm_disk.c` | A VM with a user identity, game 0 and kernel 2 on the unified base opens the journal of namespace 0 under `PROFILE(uid)\Settings\DOS` (`G0K2<sha>.COW`) and logs `[dosvm] desktop-c vm= generation= action=open rows= bytes= quota= writable=`. If another window holds that journal (confirmed `VFS_ESHARE`/`VFS_ECRITICAL_SHARE`), the VM logs `action=transient reason=in-use` and keeps a transient overlay. Transient names are `VM<gen>.COW` unless a title owns the VM. |
 | `src/kernel/vm/dos_identity.h` | Comments on the two roots. |
 | `apps/dosbox/dosbox.c` | When the store is full, a window without a title says "Drive C: is full (256 MiB limit or disk space)…". Title windows keep their notice. |
 | `scripts/test/dos_games.py` | Host reader: `journal_name`, `replay_journal` (validation as `dos_save_open`), `MergedDisk`, `desktop_c`. |
@@ -118,3 +118,33 @@ Shadow Warrior installation fits once per run overlay.
 - **Stale overlays.** Transient files from a crash are never cleaned
   (pre-existing). The namespace-0 scan now archives stale pre-fx-dosc
   `G0K2<sha>V<gen>.COW` files of the same base.
+
+
+## Lead amendment 1: review repairs
+
+Recorded: 2026-10-29T21:25:37+01:00 (`date -Is` checked before writing).
+
+The current contract's desktop-C section records the corrected handover,
+sharing errors, ENOSPC handling and host-reader validation. Regression
+coverage includes deterministic writer handover, a read-only FAT journal,
+a production refused subject, VM access/EBUSY refusals, append and commit
+barrier failures, real FAT exhaustion at marker allocation, and strict
+base/sidecar/journal/short-read validation.
+
+Sequential host verification:
+
+| Command | Result |
+| --- | --- |
+| `nice -n 19 bash tests/host/dos/run_persistent_saves.sh` | Assertion groups PASS, including real marker-allocation ENOSPC; exit 1 from LeakSanitizer at shutdown. |
+| `nice -n 19 python3 -B -m unittest discover -s tests/host/security -p 'test_*.py'` | 131 tests; 145 failures including subtests, 6 child-process errors, 1 fork skip. LSan failures prevent a green result; H06 identity/store and VM/desktop-C assertions PASS. |
+| `nice -n 19 build/host/h06_dosvm_test` (rebuilt by security) | 62466466 checks PASS; exit 1 from LSan shutdown. |
+| `nice -n 19 bash tests/host/dos/run_file_api.sh` | Exit 0; API, continuation, cache/VFS and i686 compile checks PASS. |
+| `nice -n 19 python3 -B -m unittest tests.host.test_dos_desktop_c` | Six regressions PASS; original C-writer fixture fails with LSan, so the command exits 1. |
+| `nice -n 19 python3 -B -m unittest tests.host.test_dos_desktop_c.ReaderValidation tests.host.test_dos_desktop_c.MergedDiskTests` | Exit 0; six tests PASS. |
+| Compile-only checks with canonical i686 flags for `dos_save.c`, `dos_save_store.c`, `dosvm_disk.c` | Exit 0. |
+
+Exact commands, logs, primary-source citations and captured fixture stderr
+are in `build/codex/fx-dosc-report.md`. Leak detection was not disabled
+where the repository enables it. The LSan ptrace/sandbox limitation requires
+a lead rerun before claiming a green host gate. No guest, QEMU, systemd
+scope, kernel/image build, diary edit or commit was performed.

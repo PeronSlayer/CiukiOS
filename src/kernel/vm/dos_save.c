@@ -8,10 +8,16 @@ static void save_check(uint8_t *block)
 { sha256(block,480,block+480); }
 static bool save_valid(const uint8_t *block)
 { uint8_t hash[32]; sha256(block,480,hash); return !memcmp(hash,block+480,32); }
+static int save_failed(struct dos_save *s,int e)
+{
+    s->failed=true; s->readonly=true;
+    if (e==-FS_ENOSPC) s->full=true;
+    return e;
+}
 static int save_io(struct dos_save *s,uint32_t offset,void *data,unsigned bytes,bool write)
 {
     int e=write ? s->io.write(s->io.arg,offset,data,bytes) : s->io.read(s->io.arg,offset,data,bytes);
-    if (e && write) { s->failed=true; s->readonly=true; }
+    if (e && write) return save_failed(s,e);
     return e;
 }
 static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
@@ -35,7 +41,7 @@ int dos_save_commit(struct dos_save *s,bool seal)
 {
     if (s->failed) return -FS_EIO;
     if (!s->pending && s->committed && (!seal || s->sealed)) return 0;
-    if (s->end>s->quota-512u) return -FS_ENOSPC;
+    if (s->end>s->quota-512u) return save_failed(s,-FS_ENOSPC);
     /* Both barriers matter: a valid marker cannot precede its data. */
     int e=s->io.flush(s->io.arg);
     uint8_t block[512]={0}; memcpy(block,"CSCOM01",8);
@@ -43,7 +49,7 @@ int dos_save_commit(struct dos_save *s,bool seal)
     fs_wr32(block+16,seal ? 1u : 0u); save_digest(&s->hash,block+32); save_check(block);
     if (!e) e=save_io(s,s->end,block,sizeof(block),true);
     if (!e) e=s->io.flush(s->io.arg);
-    if (e) { s->failed=true; s->readonly=true; return e; }
+    if (e) return save_failed(s,e);
     sha256_update(&s->hash,block,sizeof(block));
     s->end+=512; s->committed=s->end; s->pending=0; s->sealed=seal;
     return 0;
@@ -129,7 +135,7 @@ int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
     fs_wr32(block+8,s->end); fs_wr32(block+12,lba); sha256(data,512,block+32); save_check(block);
     int e=save_io(s,s->end,block,512,true);
     if (!e) e=save_io(s,s->end+512,(void *)data,512,true);
-    if (e) { if (e==-FS_ENOSPC) s->full=true; return e; }
+    if (e) return e;
     sha256_update(&s->hash,block,512); sha256_update(&s->hash,data,512);
     if (!*slot) s->rows++;
     *slot=s->end+512; s->end+=1024; s->pending++; s->sealed=false;
