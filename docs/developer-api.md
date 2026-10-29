@@ -10282,13 +10282,17 @@ to replace it?" before accepting an existing Save As name;
 DU_FILE_FILE_MUST_EXIST and DU_FILE_PATH_MUST_EXIST refuse names that do
 not exist with the Windows wording. The New Folder button calls make_dir
 (NULL: mkdir(2) with mode 0777); with DU_FILE_NO_NEW_FOLDER it is hidden.
+DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
+returns the path without creating it, No/Cancel keep the picker open.
+FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
 Returns 0 or -errno (the folder could not be listed).
 
 ```c
 struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
-       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128 };
+       DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
+       DU_FILE_CREATE_PROMPT = 256 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 ```
 
