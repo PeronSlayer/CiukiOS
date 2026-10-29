@@ -338,8 +338,19 @@ HWND W32API SetActiveWindow(HWND h) {
     uint8_t b[8];
     desk_put32(b, 1);
     desk_put32(b + 4, 1);
-    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1))
+    /* fx-filedlg: an explicit activation of a hidden window is honoured. */
+    if (!(w->style & WS_VISIBLE))
+      w->focus_requested = 1;
+    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
+      w->focus_requested = 0;
       return 0;
+    }
+    /* The desktop gave this window the focus while it was hidden and
+     * sends no new event for it: the deferred activation happens now. */
+    if (w->focus_pending && u32_window(h) == w) {
+      BOOL app = w->focus_pending > 1;
+      u32_activate(w, 1, app);
+    }
   }
   return old;
 }
@@ -358,6 +369,17 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return;
+  /* fx-filedlg: a hidden window is not activated (no WM_ACTIVATE,
+   * WM_SETFOCUS or focus moves into its controls) until ShowWindow,
+   * SetWindowPos or SetActiveWindow activates it: the Open dialog's
+   * WM_INITDIALOG creates another top-level window (OleInitialize) and
+   * the desktop events dispatched meanwhile must not run the dialog's
+   * focus code before its WM_INITDIALOG has stored its state. */
+  if (focused && !(w->style & WS_VISIBLE) && !w->focus_requested) {
+    w->focus_pending = active ? 2 : 1;
+    return;
+  }
+  w->focus_pending = w->focus_requested = 0;
   HWND old = t->active;
   BOOL was_app = !!u32_foreground;
   /* fx-hlrun: WH_CBT HCBT_ACTIVATE before the window becomes the active

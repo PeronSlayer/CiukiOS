@@ -81,6 +81,11 @@ struct u32_window {
                          * program's prompt, or it ignored SC_CLOSE) declines with CLOSE_ACK 0 */
   BOOL flash;
   BOOL modal_prompt;    /* review 4, finding 6: created as a modal dialog (U32_EX_MODAL_PROMPT), known before its CREATE packet */
+  /* fx-filedlg: the desktop focuses a top-level window when it is created,
+   * also a hidden one; Windows activates it only when it is shown (or on an
+   * explicit SetActiveWindow). 1 or 2 (2: the application is active) is a
+   * desktop focus kept until then; focus_requested marks the explicit call. */
+  BOOL focus_pending, focus_requested;
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
   HANDLE menu, system_menu;

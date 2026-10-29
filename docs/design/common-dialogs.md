@@ -326,3 +326,156 @@ list height; the file list ends just above the name rows. Decisions:
   Tango 0.8.90 has no zoom or rotate glyphs, so zoom uses list-remove / list-add,
   Best Fit view-fullscreen and Actual Size image-x-generic; rotate stays in the
   View menu (no icon in the store; no new artwork added).
+
+## fx-filedlg: CD-8 root causes and host evidence (2026-10-29)
+
+Written 2026-10-29 13:10 CET for directive fx-filedlg. It supersedes the
+G16B conclusion above that H1 execution is blocked: the SIGSYS was the
+directive workspace's own confinement. On this workstation the same H1
+build passes `sandbox-check` (`H1-SANDBOX enter`, `H1-SANDBOX ready`, exit
+0) and executes the upstream PE.
+
+### Sources (rechecked before the code)
+
+- Microsoft Learn: [OPENFILENAMEW](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamew)
+  (76-byte `OPENFILENAME_SIZE_VERSION_400`; multiple selection returns the
+  folder and the names NUL separated with a final extra NUL in the Explorer
+  box, space separated short names in the old-style box; `nFileOffset` is
+  the offset of the (first) name, `nFileExtension` "is not used" for several
+  files; `lpstrDefExt` appended when no extension is typed;
+  `OFN_OVERWRITEPROMPT`; `OFN_ENABLEHOOK`/`OFN_ENABLETEMPLATE` without
+  `OFN_EXPLORER` select the old-style box; the hook's `WM_INITDIALOG`
+  `lParam` is the caller's structure),
+  [GetOpenFileNameW](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/nf-commdlg-getopenfilenamew),
+  [About Window Classes](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-window-classes)
+  (system classes `Button`, `ComboBox`, `Edit`, `ListBox`, `ScrollBar`,
+  `Static`, `ComboLBox`, `#32770`).
+- Wine 10.0 (the pinned archive, SHA-256 `c5e0b3f5…3601`):
+  `dlls/comdlg32/filedlg.c` (`FileOpenDlgProc95`: `WM_INITDIALOG` calls
+  `OleInitialize` before `SetPropW("FileOpenDlgInfos")`, and
+  `FILEDLG95_OnWMCommand` dereferences that property for every
+  `WM_COMMAND`), `filedlg31.c` (old-style box; `OFN_ALLOWMULTISELECT` is a
+  `FIXME`), `dlls/kernelbase/debug.c` (`check_resource_write` in
+  `UnhandledExceptionFilter`: "Windows does this too"),
+  `dlls/ntdll/loader.c` (`process_attach` returns at once while
+  `process_detaching`), `dlls/comctl32/commctrl.c` (`SetWindowSubclass`
+  keeps its stack in a window property named by a `GlobalAddAtomW` atom),
+  `dlls/comdlg32/tests/filedlg.c` (the unit).
+- ReactOS `dll/win32/kernel32/client/except.c`
+  `BasepCheckForReadOnlyResource`: a write fault on a `PAGE_READONLY`
+  `MEM_IMAGE` page inside the image's resource directory makes that one page
+  `PAGE_READWRITE` and returns `EXCEPTION_CONTINUE_EXECUTION`.
+
+### Root causes found and decisions
+
+1. **The recorded `c0000005`** (H1 without windows: last check
+   `filedlg.c:300`, fault at `0x004019AC` in the test PE) is `test_arrange`
+   writing into its own `TEMPLATE_STC32` dialog resource
+   (`movw %ax,0x8(%edx)`, `template->cdit = …`); `.rsrc` is
+   `IMAGE_SCN_MEM_READ` only. Windows continues such writes in kernel32's
+   `UnhandledExceptionFilter`, before the application's top-level filter;
+   CiukiOS called the program's filter (Wine's `exc_filter`) at once.
+   Decision: `UnhandledExceptionFilter` (`sdk/win32/ntdll/exception.c`)
+   first asks the loader (`w32_ldr_resource_write`,
+   `sdk/win32/ntdll/ldr_exports.c`) whether the write address lies in a
+   loaded, non-datafile image's resource directory on a page whose section
+   protection is read-only; `w32_pe_resource_write` (`sdk/win32/ldr/pe.c`)
+   then makes that one page read/write through the loader's `protect`
+   service and the write is continued (-1). The kernel keeps image views
+   copy-on-write, so the change stays private to the process. Any other
+   fault takes the unchanged path.
+2. **With windows** (H1 game mode, stand-in desktop) the first Explorer box
+   faulted at `0x7412A069`: `FILEDLG95_OnWMCommand` with a NULL
+   `FileOpenDlgInfos`. Message trace: the dialog received `WM_ACTIVATE`,
+   `WM_SETFOCUS` and `CBN_SETFOCUS` from Look in **during** its
+   `WM_INITDIALOG`, before `SetPropW`. The desktop focuses every new
+   top-level window when it is created (`apps/desktop/client.c` create path
+   calls `desk_focus`, as the stand-in desktop does); `OleInitialize` creates
+   another top-level window and USER dispatched the queued activation of
+   the still hidden dialog. Windows never activates a hidden window by
+   creating it. Decision (`sdk/win32/user32/input.c`, `internal.h`): a
+   desktop focus event for a window without `WS_VISIBLE` is kept
+   (`focus_pending`) and applied when `ShowWindow`/`SetWindowPos`/
+   `SetActiveWindow` activate the window; an explicit `SetActiveWindow` on a
+   hidden window is honoured (`focus_requested`), as on Windows.
+3. **The Explorer box without a hook hung** in an endless `WM_PAINT` of the
+   ComboBox inside `cmb13` (ComboBoxEx32). COMCTL32's subclass stack property
+   is named by `GlobalAddAtomW("CC32SubclassInfo")`, which returned 0 with
+   error 87 on the H1 host: `tests/host/win32/installers/host_services.py`
+   dispatched w32srv requests with the client's reply capacity, and
+   `wr_dispatch` refuses atom requests with less than
+   `W32R_DATA + W32R_NAME` of room. Production (`apps/w32srv/protocol.c`)
+   always dispatches into a `W32R_MAX` reply and the client
+   (`sdk/win32/ntdll/server.c`) refuses an oversize reply with 13. Decision:
+   the H1 bridge now does the same (test harness only; the guest path was
+   already right).
+4. **The exit faulted** in `destroy_module` (list unlink through a freed
+   neighbour): during process detach SHELL32's `DLL_PROCESS_DETACH` loaded
+   IMM32, already detached; the loader attached it again and linked it twice
+   into the initialization-order list. Decision (`sdk/win32/ldr/loader.c`
+   `initialize`): no `DLL_PROCESS_ATTACH` while the loader is terminating, as
+   Wine's `process_attach`.
+5. **`GetClassName` spelling**: CiukiOS registered `BUTTON`, `EDIT`, …; the
+   unit's `test_null_filename` looks for the File name control with
+   `strcmp(class, "Edit")`, as programs do. Decision
+   (`sdk/win32/user32/controls.c`): register the Windows spellings; class
+   lookups stay case-insensitive.
+
+Two further user32 changes were tried while the cause of 2 was unknown
+(`EndDialog` moving the focus to the dialog, focus leaving a destroyed
+window's descendants before `WM_DESTROY`) and withdrawn: neither changed any
+result, with the focus in File name or not.
+
+### Host evidence (this worktree, not a guest run)
+
+Core PEs built from this tree (`scripts/win32/builtins.py`): `ntdll.dll`
+`844c6604…371c`, `user32.dll` `d5f53384…36b2`; reused Wine PEs equal to the
+record (`comdlg32.dll` `88dc12a9…f160`); upstream conformance PE
+`353bc450…7209` (same hash as G16B), built with the recorded patch set and
+`wine_upper.conformance_build` restricted to comdlg32.
+
+- `tests/host/win32/wine/test_filedlg.py`,
+  `FileDialogProgramTests.test_open_and_save_as_boxes_answered_by_posted_messages`:
+  `tests/win32/fixtures/comdlg32/filedlg.c` (with `filedlg.rc`) runs in H1
+  game mode on the production DLLs and passes all ten cases: resource write
+  in place; Explorer Open without a hook (W) and through the ANSI entry;
+  Explorer with a hook (`WM_INITDIALOG` with `lCustData`, `CDN_INITDONE`,
+  `CDN_FOLDERCHANGE`, `CDN_FILEOK`, `CDM_GETFILEPATH`,
+  `CDM_GETFOLDERPATH`, `CDM_SETCONTROLTEXT`); hook with an
+  `OFN_ENABLETEMPLATE` child (ANSI); `OFN_ALLOWMULTISELECT`
+  (`C:\TEST\DOCS\0letter.txt\0notes.txt\0\0`, `nFileOffset` 13);
+  `OFN_OVERWRITEPROMPT` (prompt "File already exists. Do you want to replace
+  it?" answered Yes); type filter plus `lpstrDefExt` (`report` →
+  `C:\TEST\DOCS\report.txt`, `nFileExtension` 20, `lpstrFileTitle`); old-style
+  Open (W, hook) and Save As (A, hook). Each box is answered with posted
+  messages (File name text, `WM_COMMAND IDOK`, `IDYES` to the prompt) from a
+  thread timer the dialog's modal loop dispatches, or from the hook. The
+  program exits 0 and the documents are unchanged. Reverting the hidden-window
+  activation alone brings back the `0x7412A069` fault.
+- `test_upstream_wine_filedlg_unit` (runs when the conformance program
+  exists; `CIUKI_COMDLG32_TESTS` names its folder), `WINETEST_PLATFORM=wine`:
+  **278 checks, 11 todo (Wine's own `todo_wine`), 15 failures, 1 skipped,
+  clean exit**. Failures: `filedlg.c:399`/`402` (11, `test_resize`
+  size changes) and `510` (no `WM_WINDOWPOSCHANGING` before
+  `WM_SHOWWINDOW`): USER sends no `WM_WINDOWPOSCHANGING`/`CHANGED` and does
+  not apply `WM_GETMINMAXINFO` limits in `SetWindowPos`; `143`/`153`
+  (`win_skip`: `GetLastError()` is 120 after a cancelled W box, left by the
+  typed W21 failures of the activation-context and uxtheme stubs);
+  `1007` (MRU not remembered). With the default platform the same run gives
+  275 checks, 23 failures (the 11 Wine todos count as failures), 4 skipped.
+- H1 without windows (`w32host exec … comdlg32_test.exe filedlg`): the unit
+  now completes, 136 checks, 49 failures, 5 skipped (window services absent
+  there); it crashed before. `finddlg` 43/0 failures and `printdlg` 15/0
+  (4 skipped, no printer) in game mode; 43/18 and 15/0 without windows.
+
+### Remaining
+
+- Guest run (`w32-upper-dlls-qemu-t23` or a T23 trial): not done here.
+- Resizable Explorer boxes (`OFN_ENABLESIZING`): needs USER's
+  `WM_WINDOWPOSCHANGING`/`WM_WINDOWPOSCHANGED` and min/max track limits.
+- Old-style `OFN_ALLOWMULTISELECT`: Wine 10.0 `filedlg31.c` does not
+  implement it (single selection works); fixing it means a comdlg32 patch
+  and a new reused-PE record.
+- MRU of the Explorer box; the 120 last error leaking out of the stubs.
+- `EnumThreadWindows` is not exported by USER32 (the fixture uses
+  `EnumWindows` and `GetWindowThreadProcessId`).
