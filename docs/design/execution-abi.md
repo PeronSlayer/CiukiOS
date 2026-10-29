@@ -2595,6 +2595,22 @@ optional second line `DOS memory=locked` of `/system/settings/dos-game-N.cfg`
 (absent or invalid: paged). The f3-63 launcher reads it only when the kernel
 line is exactly unified. There is no settings UI or command-line settings
 writer. Changes apply on the next launch. Admission is unchanged.
+
+### fx-pif CREATE limits and POLICY guest keys (2026-10-29, pending lead review)
+
+The record keeps its 136 bytes. On CREATE the four words at offset 112, the
+`damage` rectangle no CREATE took, are `limits` (`struct
+ciuki_dosvm_limits`): `conventional_kb` (0 Auto = 640, else
+`CIUKI_DOSVM_CONVENTIONAL_MIN`..`MAX`, 160..640), `ems_kb` and `xms_kb` (0
+Auto, `CIUKI_DOSVM_LIMIT_NONE`, or 1..65535), `dpmi_kb` (0 Auto or 1..65535).
+Anything else returns EINVAL; zero-initialized clients keep the earlier VM.
+The conventional total is the VM's INT 12h and 0040:0013 size; the EMS, XMS
+and DPMI words cap what each provider gives from the existing pool and what
+its queries report. No cap, quota or admission grows. In the POLICY record
+`guest_keys` takes the first reserved word (offset 80): `CIUKI_DOSVM_KEY_*`
+(the Windows 98 PIF option bits 20h-800h) given to the program; other bits
+return EINVAL and seven reserved words remain zero. The DOS Box fills both
+from the program's PIF settings (`docs/design/dos-program-properties.md`).
 ## f5-16 — compatibility and diagnostics (2026-10-19)
 
 The additive wire layouts are in `ciuki/w32_diagnostics.h` (kernel and SDK

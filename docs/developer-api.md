@@ -5969,6 +5969,24 @@ struct ciuki_dosvm_text_chunk {
     uint32_t rows;
     uint8_t characters[CIUKI_DOSVM_TEXT_BYTES];
 };
+```
+
+fx-pif POLICY guest_keys: the Windows shortcut keys a program receives
+instead of the system (Windows 98 PIF Misc "Windows shortcut keys"
+cleared). The values are the PIF "WINDOWS 386 3.0" option bits. In full
+screen the kernel then passes Alt+Tab, Alt+Enter, Alt+PrtSc and PrtSc to
+the guest; a windowed Alt+Enter goes on to the DOS window. Any other bit
+returns EINVAL.
+
+```c
+#define CIUKI_DOSVM_KEY_ALT_TAB 0x20u
+#define CIUKI_DOSVM_KEY_ALT_ESC 0x40u
+#define CIUKI_DOSVM_KEY_ALT_SPACE 0x80u
+#define CIUKI_DOSVM_KEY_ALT_ENTER 0x100u
+#define CIUKI_DOSVM_KEY_ALT_PRTSC 0x200u
+#define CIUKI_DOSVM_KEY_PRTSC 0x400u
+#define CIUKI_DOSVM_KEY_CTRL_ESC 0x800u
+#define CIUKI_DOSVM_KEYS 0xFE0u
 struct ciuki_dosvm_policy {
     uint32_t marking;
 ```
@@ -5982,7 +6000,59 @@ uint32_t idle_sensitivity;
 0..100: empty BIOS keyboard poll detection
 
 ```c
-uint32_t reserved[8];
+uint32_t guest_keys;
+```
+
+fx-pif: CIUKI_DOSVM_KEY_* bits
+
+```c
+uint32_t reserved[7];
+};
+```
+
+fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
+words, which CREATE takes nowhere else; zero is Auto everywhere. The
+conventional total is the VM's INT 12h and 0040:0013 memory size, read by
+the DOS kernel at boot. EMS, XMS and DPMI limits cap what the program gets
+from the shared pool (handles, pages, blocks) and what the queries report;
+NONE leaves EMS or XMS without memory. Any other value returns EINVAL.
+
+```c
+#define CIUKI_DOSVM_LIMIT_AUTO 0u
+#define CIUKI_DOSVM_LIMIT_NONE 0xFFFFFFFFu
+#define CIUKI_DOSVM_LIMIT_MAX 65535u
+```
+
+KB: the PIF keeps 16-bit KB fields
+
+```c
+#define CIUKI_DOSVM_CONVENTIONAL_MIN 160u
+#define CIUKI_DOSVM_CONVENTIONAL_MAX 640u
+struct ciuki_dosvm_limits {
+    uint32_t conventional_kb;
+```
+
+Auto (640) or CONVENTIONAL_MIN..CONVENTIONAL_MAX
+
+```c
+uint32_t ems_kb;
+```
+
+Auto, NONE or 1..LIMIT_MAX
+
+```c
+uint32_t xms_kb;
+```
+
+Auto, NONE or 1..LIMIT_MAX
+
+```c
+uint32_t dpmi_kb;
+```
+
+Auto or 1..LIMIT_MAX
+
+```c
 };
 #define CIUKI_DOSVM_IMAGE_UNCHECKED 0u
 ```
@@ -6219,13 +6289,21 @@ WAIT_PRESENT
 
 ```c
 };
-       struct ciuki_rect damage;
+       union {
+        struct ciuki_rect damage;
 ```
 
 112
 
 ```c
+struct ciuki_dosvm_limits limits;
+```
+
+112: CREATE input (fx-pif)
+
+```c
 };
+      };
 ```
 
 PRESENT_BANDS with flags=SCANLINES returns 480 exact row bits.
@@ -7556,8 +7634,29 @@ serial. Opens a new Files window on the complete path, preserving the
 sender's identity. Replies through TASK_RESULT (request LAUNCH).
 
 ```c
-DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98
+DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98,
+```
+
+fx-pif DOS_POLICY (v2, a DOS window to the desktop, 20 bytes, no fds):
+the program's Windows 98 PIF settings the desktop applies. u32 flags
+(DESK_DOS_SAVER: the screen saver may start while the window has the
+focus; DESK_DOS_EXCLUSIVE: Misc mouse "Exclusive mode", the pointer is
+captured, clipped and hidden while it has the focus), the Windows
+shortcut keys the desktop keeps (CIUKI_DOSVM_KEY_*; a cleared one is
+routed to the window), the Program shortcut key (HOTKEYF virtual key |
+modifiers << 8, 0 none: it switches to this window), and Run (0 normal,
+1 minimised, 2 maximised): before CREATE_WINDOW the window's first
+state unless the launch named one; a later change minimises (1) or
+places (2) the window once (the DOS Box states Minimised only after
+typing its program's command). Sent before CREATE_WINDOW and after
+every change. Only a desktop-launched DOS Box may send it.
+
+```c
+DESK_DOS_POLICY = 99
 };
+#define DESK_DOS_SAVER 1u
+#define DESK_DOS_EXCLUSIVE 2u
+#define DESK_DOS_FLAGS 3u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

@@ -100,10 +100,11 @@ PIN = "PIN-FROM-FIRST-RUN"
 
 # fx-files-nav: same property sheets over the updated Files toolbar/address band.
 # G6: reviewed property sheets, drive pie/counting, Version and Attributes;
-# fx-dosfull: a DOS program's Screen page (Usage).
+# fx-dosfull: a DOS program's Screen page (Usage); fx-pif: its button to the other PIF pages
+# (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 G6_FRAMES = {'g6-attributes.xrgb': '9d70e8a00b9e6f7aff86307be9925b264f7c03388a3dfdf75b8bf31856884ae8',
  'g6-counting.xrgb': 'db51a0eeea6c806b67e20a4e8c479c853ee8f05d7099d0292b0864c25abb11ea',
- 'g6-dos-screen.xrgb': '7217896688951323a2252801c9af2dfa04edadcaa077d023df7360c88ecccbf0',
+ 'g6-dos-screen.xrgb': '070ab33ed6a4a84130857b3b0f11ff0300735adc2182e967e51c6c55b2dd1fe6',
  'g6-drive.xrgb': '6001754a151ef7a480273425d355a78d6c15dd59fbde7046cd74b8da6469a743',
  'g6-file.xrgb': '61b87bf9240289282bd2a66b95b48ebd2d87735f0d0e44d3adaea6731a5b22ca',
  'g6-folder.xrgb': 'f8a5441da9bd3ba6ffcef0a0eea333ec25ea25a95a4187d577429574bb0f260e',

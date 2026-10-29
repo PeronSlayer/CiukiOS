@@ -51,6 +51,18 @@ int dos_clip_dirty(void) { return 0; }
 void dos_clip_destroy(void) {}
 void dos_clip_settings(const char *typed) { (void)typed; }
 int dos_clip_service(void) { return 0; }
+/* fx-pif: the profile's QuickEdit/Exclusive mode and the TrueType font of
+ * the Font page; this replay keeps the VGA raster (no face is installed). */
+static int stub_quick_edit, stub_exclusive;
+void dos_clip_modes(int quick_edit, int exclusive) { stub_quick_edit = quick_edit; stub_exclusive = exclusive; }
+int dos_clip_exclusive(void) { return stub_exclusive; }
+int dos_clip_quick_edit(void) { return stub_quick_edit; }
+int ciuki_font_open(const char *path, struct ciuki_font_face **out) { (void)path; *out = NULL; errno = ENOENT; return -1; }
+int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics *m) { (void)f; (void)m; errno = EINVAL; return -1; }
+int ciuki_font_lookup(struct ciuki_font_face *f, uint32_t c, unsigned *g) { (void)f; (void)c; (void)g; errno = EINVAL; return -1; }
+int ciuki_font_hmetrics(struct ciuki_font_face *f, unsigned g, int *a, int *b) { (void)f; (void)g; (void)a; (void)b; errno = EINVAL; return -1; }
+int ciuki_font_raster(struct ciuki_font_face *f, unsigned g, unsigned e, struct ciuki_font_bitmap *b) { (void)f; (void)g; (void)e; (void)b; errno = EINVAL; return -1; }
+void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 
 static unsigned surfaces;
 static uint64_t clock_ms, enter_ms, first_frame_ms;

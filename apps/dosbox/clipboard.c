@@ -93,6 +93,12 @@ void dos_clip_settings(const char *program)
     state.settings_key=dosbox_clipboard_key(program); state.settings_bound=1;
     dosbox_clipboard_load(state.settings_key,&s); state.quick_edit=s.quick_edit; state.exclusive=s.exclusive;
 }
+/* fx-pif: the program profile's QuickEdit and Exclusive mode (Misc page)
+ * are the ones the window menu toggles; the profile is their source. */
+void dos_clip_modes(int quick_edit,int exclusive)
+{ state.quick_edit=quick_edit!=0; state.exclusive=exclusive!=0; }
+int dos_clip_exclusive(void) { return state.exclusive; }
+int dos_clip_quick_edit(void) { return state.quick_edit; }
 void dos_clip_vm(uint32_t id,uint32_t generation,uint32_t server)
 { state.id=id; state.generation=generation; state.server=server; }
 int dos_clip_recv(struct ciuki_message *m)

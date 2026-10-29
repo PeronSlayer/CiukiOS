@@ -2,6 +2,7 @@
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
+#include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
 #include "../gfxdemo/benchmark.h"
@@ -550,7 +551,10 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* LAUNCH from Files: the path of the text file CiukNote opens (the client validated it).
      * The shell also opens Files on a folder and the Control Panel on a page.
      * Accessories that open a file (Image Viewer, Help) take it as CiukNote does. */
-    if (graphical && (kind || takes_file) && d->launch_arg) argv[at++]=d->launch_arg;
+    /* fx-pif: the DOS Box takes its single argument too: the command a DOS
+     * program's launch types (desk_w32_dos_command), so the program's own
+     * profile and PIF apply, or Files' "--settings=<path>". */
+    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox")) && d->launch_arg) argv[at++]=d->launch_arg;
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<6 && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
@@ -2731,6 +2735,9 @@ struct links_worker {
     struct du_file_entry browse_entries[DU_FILE_ENTRIES];
     unsigned browse_count;
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
+    /* fx-pif: DOS program shortcut keys, scanned with the links. */
+    struct dosbox_hotkey_entry dos_scratch[DESK_DOS_HOTKEYS], dos_published[DESK_DOS_HOTKEYS];
+    unsigned dos_scratch_count, dos_count;
     unsigned requested_origin, completed_origin; /* fx-autorun: DESK_LAUNCH_* of the queued record launch */
     struct desk_link_entry published[DESK_LINKS], scratch[DESK_LINKS];
     struct link_stamp published_stamps[DESK_LINKS], scratch_stamps[DESK_LINKS];
@@ -2773,6 +2780,7 @@ static void links_scan_once(struct links_worker *w, int games)
     for(unsigned k=0;k<s.count;k++)
         w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_icons[k],
                                                                           w->scratch_fallbacks[k],sizeof(w->scratch_fallbacks[k]));
+    w->dos_scratch_count=dosbox_profile_hotkeys(w->dos_scratch,DESK_DOS_HOTKEYS);
     unsigned removed=w->games_removed;
     for(unsigned g=1;games && g<=CIUKI_DOSVM_GAME_COUNT;g++){
         struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};c.launch.game=g;
@@ -2788,6 +2796,7 @@ static void links_scan_once(struct links_worker *w, int games)
     memcpy(w->icon_valid,w->scratch_icon_valid,sizeof(w->icon_valid));
     memcpy(w->icons,w->scratch_icons,w->count*sizeof(*w->icons));
     memcpy(w->fallbacks,w->scratch_fallbacks,sizeof(w->fallbacks));
+    w->dos_count=w->dos_scratch_count; memcpy(w->dos_published,w->dos_scratch,w->dos_count*sizeof(*w->dos_published));
     w->scanned_ns=monotonic(); w->scanning=0;
     w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads;
     desk_wake(w->desktop);
@@ -2914,6 +2923,12 @@ static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsign
     memcpy(links_icon_valid,w->icon_valid,n*sizeof(*links_icon_valid));
     memcpy(links_icons,w->icons,n*sizeof(*links_icons));
     memcpy(links_fallbacks,w->fallbacks,n*sizeof(*links_fallbacks));
+    d->dos_hotkey_count=w->dos_count;
+    for (unsigned k=0;k<w->dos_count;k++) {
+        d->dos_hotkeys[k].hotkey=w->dos_published[k].hotkey;
+        memcpy(d->dos_hotkeys[k].command,w->dos_published[k].command,sizeof(d->dos_hotkeys[k].command));
+        memcpy(d->dos_hotkeys[k].name,w->dos_published[k].name,sizeof(d->dos_hotkeys[k].name));
+    }
     links_request(w,d,monotonic());
     pthread_mutex_unlock(&w->mutex); return same ? -EAGAIN : (int)n;
 }

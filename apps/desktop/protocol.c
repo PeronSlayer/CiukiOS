@@ -518,6 +518,15 @@ int desk_parse(const struct ciuki_message *m, int client,
     }
     if (p->opcode==DESK_DOS_FULLSCREEN)
         return !client && m->data[0]==DESK_SHELL_VERSION && m->length==4 && !m->fd_count && !resize;
+    if (p->opcode==DESK_DOS_POLICY) {
+        /* fx-pif: flags, keys the desktop keeps, shortcut key, Run. */
+        p->flags=desk_get32(m->data+4); p->values[0]=desk_get32(m->data+8);
+        p->values[1]=desk_get32(m->data+12); p->values[2]=desk_get32(m->data+16);
+        uint32_t hotkey=p->values[1];
+        return client && m->data[0]==DESK_SHELL_VERSION && m->length==20 && !m->fd_count && !resize &&
+               !(p->flags&~DESK_DOS_FLAGS) && !(p->values[0]&~CIUKI_DOSVM_KEYS) && p->values[2]<=2 &&
+               (!hotkey || (!(hotkey&0xfffff000u) && (hotkey&255u) && (hotkey&0x600u)));
+    }
     switch (p->opcode) {
     case DESK_INPUT_SETTINGS:
         if(!client || m->length!=16 || m->fd_count) return 0;

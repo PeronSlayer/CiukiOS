@@ -47,6 +47,14 @@ static int launch_window(struct files_main *m, const char *name, const char *pat
 uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
 static int shell_open(struct files_app *a,const char *path)
 { return launch_window(a->user,"shell-open",path); }
+/* fx-pif: the DOS Box's own sheet of an MS-DOS program, without starting it. */
+static int dos_settings(struct files_app *a,const char *path)
+{
+    char argument[DESK_ARG_MAX+1];
+    int n=snprintf(argument,sizeof(argument),"--settings=%s",path);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    return launch_window(a->user,"dosbox",argument);
+}
 static int shell_record(struct files_app *a,const struct desk_launch_record *record)
 {
     struct files_main *m=a->user;
@@ -398,7 +406,7 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     fm_registry_exchange=files_registry_exchange;
-    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->portrait = portrait;

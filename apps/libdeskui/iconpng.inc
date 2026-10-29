@@ -44,6 +44,10 @@ static void *icon_png_realloc(void *p, size_t n) { return n <= FI_PNG_BYTES ? re
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
+/* GCC reports stb's static declarations that this configuration never defines
+ * (GIF and thread-local variants) at the end of the translation unit, after
+ * the pop; keep that one warning off for the rest of the includer. */
+#pragma GCC diagnostic ignored "-Wunused-function"
 #endif
 
 int du_iconx_png(struct iconx *x, uint32_t at, uint32_t bytes, unsigned size, uint32_t *out)
