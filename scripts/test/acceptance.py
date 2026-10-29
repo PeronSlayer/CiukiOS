@@ -660,7 +660,12 @@ class Timeline:
         self.run_id = run_id; self.probe = probe; self.clock = clock
         self.lines = []; self.boot = 0; self.boot_starts = []; self.dropped = 0
         self.records = []; self.terminal = None; self.not_run_subcases = []
-        base = tuple(r'^CIUKI_TEST (?!v=1 run=[0-9a-f]{8} seq=\d+ probe=selftest event=)' if selftest and p == r'^CIUKI_TEST '
+        # T boots open a real DOS window (self-test.md, dos.window/return).
+        # Its runtime DATA diagnostics share the self-test run; BEGIN/END
+        # and other probe names still indicate an unexpected selected test.
+        selftest_forbid = (r'^CIUKI_TEST (?!v=1 run=[0-9a-f]{8} seq=\d+ probe='
+                           r'(?:selftest event=|vm-window event=DATA group=[a-z][a-z0-9_]* ))')
+        base = tuple(selftest_forbid if selftest and p == r'^CIUKI_TEST '
                      else p for p in BASE_FORBID)
         self.forbid = [re.compile(p) for p in (*base, *forbid)]
         self.failure = None
