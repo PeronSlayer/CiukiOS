@@ -314,3 +314,28 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path.**
 - shadowwarrior `7dd85646`, after 3.9 MB and 1 cycle.
 
 Every run also starts with a `lazy-run ms=1001-2001 pending=11->11`: a commit that commits nothing, yet occupies the lazy worker for 1–2 s. Explain it and remove it. It is probably the mirror/publication wait of an open file at the idle deadline.
+
+## Amendment 7 (2026-10-30 11:15, lead): from the Codex review of amendment 6
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf8`, branch `wt/fx-dosperf8` from `wt/integ11b`. That base contains amendment 6 (`3d723ba66`).
+- **Review:** `build/lead-scratch/fx-dosperf7-review-1050.md`. It found the progress definition, deadlines, hashing and crash consistency correct.
+
+1. **P1: diagnostic sampling bypasses the request bounds.**
+   - **Where:** `dosvm_disk.c:610` and `:620` call `disk_gate_take()`, whose retry loop ignores deadlines and cancellation. Writer assistance runs it synchronously, so gate contention can keep a DOS request, and `save_lazy_busy`, blocked beyond both limits.
+   - **Required:** make the optional diagnostic snapshots non-blocking, or deadline-aware, and skip the sample on failure. Keep mandatory retirement.
+   - **Test:** a contention regression in which timeout or cancellation returns although the gate is occupied.
+2. **P2: cancellation reported as timeout.**
+   - **Where:** `dosvm_disk.c:563` checks the local timers before `fs_request_check()`. When cancellation and expiry coincide, it returns ETIMEOUT instead of ECANCELLED.
+   - **Required:** check cancellation and the request status first.
+   - **Test:** cancellation at the 30 s boundary and at the hard-limit boundary, through the production capacity helper.
+3. **P2: clean idle runs still queue for the writer turn.**
+   - **Where:** `dosvm_disk.c:614` flushes on every due run, and the provider only finds out that nothing is dirty after writer-turn admission.
+   - **Required:** skip provably clean work, or defer idle work while admission is busy. Keep publication and mirror repair, and capacity assistance.
+   - **Test:** a clean-idle contention regression.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf8-report.md`.

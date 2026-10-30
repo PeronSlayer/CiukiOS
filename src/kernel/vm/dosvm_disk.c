@@ -476,6 +476,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
 
 
 static bool disk_gate_free(void *arg) { return !*(bool *)arg; }
+static bool disk_gate_try(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    bool taken=!v->disk_busy;
+    if (taken) v->disk_busy=true;
+    irq_restore(flags); return taken;
+}
 static void disk_gate_take(struct dosvm *v)
 {
     /* Test-and-set under a critical section: the worker and the controller
@@ -555,13 +562,13 @@ int dosvm_disk_write_ready(struct dosvm *v)
     uint64_t advanced=begin;
     uint32_t progress=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
     while (dos_save_buffer_pressure(&v->save)) {
+        int e=fs_request_check(); if (e) return e;
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
         uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
         uint32_t current=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
         if (current!=progress) { progress=current; advanced=now; }
         if (now-advanced>=DOS_FILE_WRITE_BUDGET_US || now-begin>=DOS_FILE_WRITE_LIMIT_US) return -VFS_ETIMEOUT;
-        int e=fs_request_check(); if (e) return e;
         save_deferred(v,SAVE_DEFER_CAPACITY);
         /* Wake the supervisor directly before sleeping for capacity. Do not
          * rely on a later PIT notification to drain this buffer. The global
@@ -596,6 +603,16 @@ void dosvm_disk_poll_one(struct dosvm *v)
     bool due=v->started && v->persistent && v->overlay_open &&
         v->save_file.writable && !v->save.failed && !v->save_discarding &&
         !v->save_view_busy && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
+    /* Logical FAT writes go straight to the provider, not a dirty cache.
+     * With no provider operation in flight, these flags prove there is no
+     * work as of this instant. Observe them without a preemption point;
+     * a later write rearms the deadline. Never suppress repair or retries. */
+    bool clean=!v->disk_busy && !v->save.pending && !v->save.writing && !v->save_flush_debt &&
+        (!v->file_volume || (!v->file_volume->fat.publication_pending && !v->file_volume->fat.mirror_pending));
+    if (due && clean) {
+        v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+        due=false;
+    }
     if (due) {
         v->save_lazy_busy=true;
         v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
@@ -607,17 +624,22 @@ void dosvm_disk_poll_one(struct dosvm *v)
         return;
     }
     uint32_t started=g_ticks;
-    disk_gate_take(v);
-    unsigned before=v->save.pending, frozen=dos_save_frozen_sectors(&v->save);
-    uint32_t committed=v->save.committed,drained=v->save.committed_sectors,io_ms=v->save_writeback_ms;
-    disk_gate_drop(v);
+    /* Optional diagnostics must never extend the assisting DOS request's
+     * deadline or cancellation wait. Retirement below remains mandatory. */
+    bool sampled=disk_gate_try(v);
+    unsigned before=0,frozen=0;
+    uint32_t committed=0,drained=0,io_ms=0;
+    if (sampled) {
+        before=v->save.pending; frozen=dos_save_frozen_sectors(&v->save);
+        committed=v->save.committed; drained=v->save.committed_sectors; io_ms=v->save_writeback_ms;
+        disk_gate_drop(v);
+    }
     int e=dosvm_disk_flush(v);
     v->save_flush_debt=e!=0;
     /* Diagnosis of the real-image capacity stall: one record per second
      * per VM naming each lazy run's duration and what it drained. */
-    if (g_ticks-v->save_lazy_logged>=1000) {
+    if (sampled && g_ticks-v->save_lazy_logged>=1000 && disk_gate_try(v)) {
         v->save_lazy_logged=g_ticks;
-        disk_gate_take(v);
         unsigned after=v->save.pending,after_frozen=dos_save_frozen_sectors(&v->save);
         uint32_t frontier=v->save.committed,sectors=v->save.committed_sectors-drained;
         uint32_t io_elapsed=v->save_writeback_ms-io_ms;
