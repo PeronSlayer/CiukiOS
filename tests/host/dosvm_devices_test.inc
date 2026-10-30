@@ -107,6 +107,9 @@ static void test_device_input(void)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1D,.value=1};
     CHECK(dosvm_input_event(key,&e)); e.code=0x11D; CHECK(dosvm_input_event(key,&e));
     CHECK(device_in(v,0x60)==0x1D && device_in(v,0x60)==0xE0 && device_in(v,0x60)==0x1D);
+    /* An empty queue keeps the 8042 data register: polling for a held key
+     * outside IRQ1 sees the last make code, and no read or IRQ is counted. */
+    { unsigned reads=v->kbd.reads; CHECK(!v->kbd.count && device_in(v,0x60)==0x1D && device_in(v,0x60)==0x1D && v->kbd.reads==reads); }
     e.code=0x1E; CHECK(dosvm_input_event(key,&e)); e.value=2; CHECK(dosvm_input_event(key,&e));
     CHECK(v->kbd.count==2); /* host typematic, not duplicate makes */
     e.type=CIUKI_INPUT_TEXT; e.code='a'; CHECK(dosvm_input_event(key,&e) && v->kbd.count==2);
