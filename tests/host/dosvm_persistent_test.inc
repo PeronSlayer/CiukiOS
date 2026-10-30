@@ -14,6 +14,14 @@ static int vm_save_write(void *arg,uint32_t at,const void *in,unsigned n)
 }
 static int vm_save_flush(void *arg) { (void)arg; CHECK(vm_save_disk.vm->disk_busy); return 0; }
 static int vm_save_resize(void *arg,uint32_t n) { (void)arg; CHECK(vm_save_disk.vm->disk_busy && n<=vm_save_disk.size); vm_save_disk.size=n; return 0; }
+static int vm_save_append(struct dos_save *s,uint32_t at,unsigned n,
+                           void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    for (unsigned pos=0;pos<n;pos+=512) {
+        uint8_t bytes[512]; read_data(arg,pos,bytes,512);
+        int e=s->io.write(s->io.arg,at+pos,bytes,512); if (e) return e;
+    }
+    return 0;
+}
 static void vm_save_attach(struct dosvm *v)
 {
     vm_save_disk.vm=v; v->persistent=true; v->game=1; v->save_file.writable=true;
@@ -36,7 +44,9 @@ static void test_persistent_provider(void)
     CHECK(ledger.overlay_rows==1 && v->save.index_pages==1 && ledger.pages==vm_owned_pages(v));
     unsigned owners[MM_OWNERS],pages; owners_count(owners,&pages);
     CHECK(ledger.pages==pages && owners[MM_VM_PRIVATE]>=v->read_pages+v->save.index_pages);
-    struct blkdev dev; dosvm_disk_provider_init(v,&dev); CHECK(!dev.flush(&dev));
+    struct blkdev dev; dosvm_disk_provider_init(v,&dev);
+    uint32_t point=v->save.committed; CHECK(!dev.flush(&dev) && v->save.committed==point && v->save.pending);
+    CHECK(!dosvm_disk_flush(v));
     uint32_t committed=v->save.committed;
     CHECK(!dosvm_disk_write(v,77,second)); v->save_discarding=true;
     CHECK(!dev.flush(&dev) && v->save.committed==committed && v->save.pending==1);
@@ -64,7 +74,7 @@ int dosvm_file_flush(struct dosvm *v)
     CHECK(v->file_volume && v->save_lazy_busy && !v->disk_busy);
     lazy_file_flushes++;
     if (lazy_file_error) return lazy_file_error;
-    struct blkdev dev; dosvm_disk_provider_init(v,&dev); return dev.flush(&dev);
+    return provider_commit(v);
 }
 static void test_lazy_provider(void)
 {
@@ -76,7 +86,11 @@ static void test_lazy_provider(void)
     for (unsigned i=0;i<4;i++) CHECK(!dosvm_disk_write(v,70+i,first));
     g_ticks=v->save_lazy_next-1; dosvm_disk_poll();
     CHECK(v->save.committed==frontier && v->save.pending==4);
-    g_ticks++; dosvm_disk_poll();
+    g_ticks++;
+    bool view=dosvm_disk_view_enter(v); dosvm_disk_poll();
+    CHECK(v->save.committed==frontier && v->save.pending==4 && !v->save_lazy_busy);
+    bool nested=dosvm_disk_view_enter(v); dosvm_disk_view_leave(v,nested); CHECK(v->save_view_busy);
+    dosvm_disk_view_leave(v,view); CHECK(!v->save_view_busy); dosvm_disk_poll();
     CHECK(v->save.committed==frontier+4*1024+512 && !v->save.pending && !v->save.sealed);
     CHECK(!dosvm_disk_write(v,70,last));
     g_ticks=v->save_lazy_next-1; dosvm_disk_poll();
@@ -113,5 +127,26 @@ static void test_lazy_provider(void)
     lazy_file_error=0; g_ticks=v->save_lazy_next; dosvm_disk_poll();
     CHECK(!v->save_flush_debt && v->info.data_loss);
     v->file_volume=0; destroy(v,false); empty();
+    /* Production write-behind uses the same VM-private page allocator and
+     * charges every buffer/head/LBA page against the existing commitment. */
+    memset(&vm_save_disk,0,sizeof(vm_save_disk)); v=create(); vm_save_attach(v);
+    v->save.append=vm_save_append; dos_save_buffer_enable(&v->save);
+    unsigned resident=v->info.resident; frontier=v->save.committed;
+    v->started=true;
+    CHECK(!dosvm_disk_write(v,71,first)); uint64_t first_due=v->save_lazy_next;
+    g_ticks+=500; CHECK(!dosvm_disk_write(v,71,last));
+    CHECK(v->save.pending==1 && v->save.rows==1 && v->save.buffer_pages==3 && v->save_lazy_next==first_due+500);
+    CHECK(!dosvm_disk_read(v,71,got) && !memcmp(got,last,512));
+    struct dosvm_ledger ledger; dosvm_snapshot(&ledger); CHECK(ledger.pages==vm_owned_pages(v));
+    g_ticks=v->save_lazy_next-1; dosvm_disk_poll(); CHECK(v->save.committed==frontier);
+    g_ticks++; dosvm_disk_poll();
+    CHECK(!v->save.pending && !v->save.buffer_pages && v->info.resident==resident+PAGE_SIZE);
+    CHECK(v->save.committed==frontier+1024+512 && !dosvm_disk_read(v,71,got) && !memcmp(got,last,512));
+    CHECK(!dosvm_disk_write(v,71,first)); v->save_discarding=true;
+    destroy(v,false); CHECK(v->info.data_loss); empty();
+    v=create(); vm_save_attach(v);
+    CHECK(!dosvm_disk_read(v,71,got) && !memcmp(got,last,512)); destroy(v,false); empty();
+    puts("PASS failed activation: unpublished buffered tail discarded even on orderly close; older committed view survives");
+    puts("PASS buffered VM provider: coalesced sector, 3 s after last write, charged buffer pages, lazy release, committed read and zero teardown ledger");
     puts("PASS lazy DOS durability: 3 s deadline, coalesced frontier, forced-end delay bound, FAT-first pin, committed reopen, teardown retention");
 }

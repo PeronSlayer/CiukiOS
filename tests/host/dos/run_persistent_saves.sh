@@ -10,7 +10,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -c src/kernel/vm/dosvm_disk.c -o build/host/dos/durability_disk.o
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -Wl,--wrap=vfs_stat -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Wl,--wrap=vfs_stat,--wrap=dos_save_commit,--wrap=vfs_journal_write,--wrap=vfs_journal_append,--wrap=fat_transaction_run,--wrap=vfs_write -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \

@@ -1,5 +1,82 @@
 # fx-wgate validation
 
+## fx-dosperf research and baseline (2026-10-30)
+
+The Resource Kit was checked in place at `build/rskt/wrkc10_6.htm`
+(VCACHE), `wrkc10_7.htm` (VFAT lazy writes), `wrkc26_4.htm`
+(cache sizing/lazy writing), and `wrkc10_9.htm` (commit and write-behind
+settings). Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+confirms synchronous explicit commits by default and write-behind on fixed
+disks. Decision: a private FAT publication boundary is a consistent point
+for the sector journal; only explicit commit, lazy service and seal require
+physical durability. Retain the writer turn and interrupted mirror repair.
+The sources do not specify a three-second interval or CiukiOS journal format.
+
+Before changing production code, `run_persistent_saves.sh --copy-bench`
+measured the production unified IFS, VM provider, journal, outer FAT/VFS and
+8 MiB shared cache. Both FAT16 volumes have 4 KiB clusters; outer capacity is
+64 MiB, private capacity 32 MiB. FreeCOM-sized requests are 16 KiB, split by
+the IFS into its normal 4 KiB slices. The deterministic device model charges
+100 microseconds per ATA command, 8 ms per flush (host fdatasync estimate),
+and 33 MB/s transfer. Setup/base-image creation is outside the copy window;
+file create, writes and written close are included. This is a cost model,
+not observed device timing or a FAT32 throughput claim.
+
+| Baseline COPY | Barriers | Journal commits | Outer mutating transactions | Physical write bytes | ATA commands | Model time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB | 2292 | 1026 | 7746 | 8,024,064 | 10444 | 19.395 s |
+| 4 MiB | 9156 | 4098 | 30966 | 32,090,112 | 41749 | 77.481 s |
+
+The 1 MiB row attributes 2052 barriers to the two journal commit barriers
+and 240 to zero-initialized journal growth; the 4 MiB row attributes 8196
+and 960 respectively. Cache write-back adds no independent barriers in these
+runs. The raw format costs 1024 bytes per changed 512-byte sector before
+FAT rewrites/growth: a strict total amplification of at most 2 requires
+packing records or a format-policy decision. Both baseline functional runs
+completed, then LeakSanitizer failed at process shutdown under ptrace.
+
+### fx-dosperf implementation measurements
+
+The same model now coalesces uncommitted sectors in page-backed journal
+storage, acknowledges private C2 points without committing, and writes each
+batch through the production ordered native append. Ordinary INT 21h writes
+issue zero outer barriers in the 1 MiB regression. Written close commits the
+batch. The 4 MiB case uses a concurrent lazy thread, woken on capacity
+pressure outside VFS locks; its full payload is read back and checked.
+
+| COPY | Barriers | Commits | Outer mutating transactions | Physical write bytes | ATA commands | Model time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB | 6 | 1 | 2 | 2,107,904 | 78 | 0.119091 s |
+| 4 MiB | 18 | 3 | 6 | 8,424,960 | 297 | about 0.57 s |
+
+Four barriers per batch are outer FAT publication; two are journal protocol.
+The cache adds no independent barrier. Per MiB the 4 MiB run costs 4.5
+barriers, 0.75 commits, 1.5 outer transactions, 2,106,240 write bytes and
+74.25 commands. Thread scheduling changes the modeled wait contribution;
+counts and payload verification remain deterministic. Assertions enforce
+at most eight 1 MiB barriers, one close commit, <=1 modeled second per MiB,
+and a 2.02x regression ceiling. **That ceiling is not the directive's strict
+2x acceptance:** actual amplification is 2.0103x/2.0087x. Record packing
+needs a lead decision. The current provider gate/volume turn also serializes
+a write arriving during an already-running idle commit; full independence
+of foreground writes is not claimed.
+The separate `run_persistent_saves.sh --copy-accept` mode asserts exact 2x
+and fails that counter (2,107,904 > 2,097,152 for 1 MiB); the directive's
+acceptance is explicitly red rather than silently weakened.
+
+Microsoft's [MS-DOS Encyclopedia, function 40h](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/)
+documents carry-clear short file writes as disk-full indications. A deadline
+therefore uses error/INT 24h Retry rather than a successful partial count;
+the original SFT range remains unchanged until a write-through commit
+finishes too, preventing duplicate data on Retry.
+
+The host matrix includes every physical lost/torn write for the buffered
+native append (22 cuts), coalesced updates, uncommitted-tail rollback,
+timeout after partial IFS progress with full-range INT 24h Retry, and the
+existing mirror/slow-commit/ENOSPC cases. Results and exact commands are in
+`build/codex/fx-dosperf-report.md`; a suite's shutdown failure is separate
+from completed functional assertions. No QEMU/image evidence is claimed.
+
 ## Research and implementation decision
 
 The owner's Windows 98 Resource Kit was read in place, without copying its

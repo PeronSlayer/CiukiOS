@@ -119,6 +119,11 @@ struct fat_volume {
      * unattached volumes leave it null and call the device directly. */
     int (*io_window)(void *ctx, struct fat_volume *, bool write, int (*call)(void *), void *arg);
     void *io_window_ctx;
+    /* A logical journal provider separates a C2 consistent point (flush)
+     * from explicit durability. Called after mirror repair under the turn,
+     * through the same reservation-free device window as ordinary I/O. */
+    int (*logical_commit)(void *);
+    void *logical_commit_ctx;
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -157,6 +162,10 @@ struct fat_transaction_args {
     struct fat_cursor *cursor;
     const char *name;
     const void *data;
+    /* Exclusive journal append: generate bytes from page-backed immutable
+     * records without a large contiguous allocation. Internal kernel API. */
+    void (*read_data)(void *,uint32_t,void *,unsigned);
+    void *read_data_ctx;
     size_t size, *done;
     uint64_t position;
     uint64_t sequence; /* caller's guarded snapshot, checked before planning */

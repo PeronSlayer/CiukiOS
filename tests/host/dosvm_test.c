@@ -755,7 +755,7 @@ int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,cons
 static unsigned vm_owned_pages(const struct dosvm *v)
 {
     return DOSVM_PAGES + v->memory.pool.resident + v->memory.pool.dir_pages + v->as.tables + 1 +
-           v->audio.q.page_count + v->read_pages + v->save.index_pages;
+           v->audio.q.page_count + v->read_pages + v->save.index_pages + v->save.buffer_pages;
 }
 static struct dosvm *create(void)
 { struct dosvm *v; struct dosvm_config c={.commitment=DOSVM_LOW_CAP}; CHECK(dosvm_create(&c,&v)==0 && v); CHECK(v->info.state==DOSVM_CREATING && v->info.resident<=DOSVM_LOW_CAP); return v; }

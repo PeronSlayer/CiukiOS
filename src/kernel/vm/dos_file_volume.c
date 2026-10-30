@@ -32,8 +32,10 @@ int dos_file_volume_flush(struct dos_file_volume *v) {
 }
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
     if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
     int e=vfs_detach(&v->space,2);
+    dos_storage_leave(&scope);
     if (e) return e;
     vfs_destroy(&v->space); v->mounted=false; return 0;
 }

@@ -2,6 +2,38 @@
  * A torn or unflushed tail never replaces the last validated frontier.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_save.h"
+#define SAVE_BUFFER_SECTORS 3584u
+#define SAVE_BUFFER_HIGH 3072u
+#define SAVE_BUFFER_SLOT 0x80000000u
+struct dos_save_buffer {
+    struct sha256_ctx prefix;
+    uint32_t start,count;
+    uint8_t *data[SAVE_BUFFER_SECTORS/8u];
+    uint32_t *lba[(SAVE_BUFFER_SECTORS+1023u)/1024u];
+};
+_Static_assert(sizeof(struct dos_save_buffer)<=4096,"journal buffer head is one page");
+static void *buffer_page(struct dos_save *s) {
+    void *p=s->alloc ? s->alloc(s->memory) : fs_page_alloc();
+    if (p) { memset(p,0,4096); s->buffer_pages++; }
+    return p;
+}
+static void buffer_free_page(struct dos_save *s,void *p) {
+    if (!p) return;
+    if (s->release) s->release(s->memory,p); else fs_page_free(p);
+    s->buffer_pages--;
+}
+static void buffer_release(struct dos_save *s) {
+    struct dos_save_buffer *b=s->buffer; if (!b) return;
+    for (unsigned i=0;i<SAVE_BUFFER_SECTORS/8u;i++) { buffer_free_page(s,b->data[i]); if (!(i%8u)) fs_service(); }
+    for (unsigned i=0;i<(SAVE_BUFFER_SECTORS+1023u)/1024u;i++) buffer_free_page(s,b->lba[i]);
+    buffer_free_page(s,b); s->buffer=0;
+}
+void dos_save_buffer_enable(struct dos_save *s) { if (s->append) s->buffering=true; }
+bool dos_save_buffer_pressure(const struct dos_save *s) {
+    return s->buffering && __atomic_load_n(&s->pending,__ATOMIC_ACQUIRE)>=SAVE_BUFFER_HIGH;
+}
+static uint8_t *buffer_data(struct dos_save_buffer *b,unsigned i) { return b->data[i/8u]+i%8u*512u; }
+static uint32_t buffer_lba(struct dos_save_buffer *b,unsigned i) { return b->lba[i/1024u][i%1024u]; }
 static void save_digest(const struct sha256_ctx *hash, uint8_t digest[32])
 { struct sha256_ctx copy=*hash; sha256_final(&copy,digest); }
 static void save_check(uint8_t *block)
@@ -33,10 +65,43 @@ static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
 }
 void dos_save_release(struct dos_save *s)
 {
+    buffer_release(s);
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) {
         if (s->release) s->release(s->memory,s->index[i]); else fs_page_free(s->index[i]);
         s->index[i]=0; s->index_pages--; fs_service();
     }
+}
+/* Generate the existing CSDAT01 wire records, coalescing only uncommitted
+ * versions. An interrupted append retries the identical immutable batch at
+ * the same offsets. No committed sector or hash prefix is rewritten. */
+static void buffer_read(void *arg,uint32_t at,void *out,unsigned n) {
+    struct dos_save *s=arg; struct dos_save_buffer *b=s->buffer;
+    while (n) {
+        unsigned block=at/512u,offset=at%512u,step=512u-offset;
+        if (step>n) step=n;
+        uint8_t header[512]={0}; const uint8_t *source=header;
+        if (block<b->count*2u) {
+            unsigned i=block/2u;
+            if (block&1) source=buffer_data(b,i);
+            else {
+                memcpy(header,"CSDAT01",8); fs_wr32(header+8,b->start+i*1024u);
+                fs_wr32(header+12,buffer_lba(b,i)); sha256(buffer_data(b,i),512,header+32); save_check(header);
+            }
+        }
+        memcpy(out,source+offset,step); out=(uint8_t *)out+step; at+=step; n-=step;
+    }
+}
+static int buffer_append(struct dos_save *s) {
+    struct dos_save_buffer *b=s->buffer; if (!b || !b->count) return 0;
+    int e=s->append(s,b->start,b->count*1024u+512u,buffer_read,s);
+    if (e) return save_failed(s,e);
+    struct sha256_ctx hash=b->prefix;
+    for (unsigned i=0;i<b->count;i++) {
+        uint8_t header[512]; buffer_read(s,i*1024u,header,512);
+        sha256_update(&hash,header,512); sha256_update(&hash,buffer_data(b,i),512);
+        fs_service();
+    }
+    s->hash=hash; return 0;
 }
 static int save_commit(struct dos_save *s,bool seal)
 {
@@ -52,7 +117,7 @@ static int save_commit(struct dos_save *s,bool seal)
     if (!e) e=s->io.flush(s->io.arg);
     if (e) return save_failed(s,e);
     sha256_update(&s->hash,block,sizeof(block));
-    s->end+=512; s->committed=s->end; s->pending=0; s->sealed=seal;
+    s->end+=512; s->committed=s->end; __atomic_store_n(&s->pending,0,__ATOMIC_RELEASE); s->sealed=seal;
     return 0;
 }
 /* A journal owns a complete durable operation, including both barriers.
@@ -73,13 +138,25 @@ int dos_save_commit(struct dos_save *s,bool seal)
 {
     struct fs_request_scope scope; struct vfs_request request;
     save_request_enter(&scope,&request);
-    int e=save_commit(s,seal);
+    int e=s->failed ? -FS_EIO : buffer_append(s);
+    if (!e) e=save_commit(s,seal);
+    if (!e && s->buffer) {
+        struct dos_save_buffer *b=s->buffer;
+        for (unsigned i=0;i<b->count;i++) {
+            uint32_t *slot=save_slot(s,buffer_lba(b,i),false);
+            *slot=b->start+i*1024u+512u;
+        }
+        buffer_release(s);
+    }
     fs_request_leave(&scope); return e;
 }
 int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
                   const struct dos_save_identity *id,uint32_t size)
 {
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
+    /* Buffering belongs to the current backing provider. Reopening a
+     * released object must not retain another provider's append callback. */
+    s->buffering=false; s->append=0;
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
     s->index_pages=0;
     s->readonly=s->failed=s->sealed=s->full=false;
@@ -143,16 +220,42 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
     uint32_t *slot=save_slot(s,lba,false);
+    if (slot && (*slot&SAVE_BUFFER_SLOT)) {
+        memcpy(data,buffer_data(s->buffer,*slot&~SAVE_BUFFER_SLOT),512); return 0;
+    }
     return slot && *slot ? save_io(s,*slot,data,512,false) : -FS_ENOENT;
 }
 static int save_write(struct dos_save *s,uint32_t lba,const void *data)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
     if (s->readonly) return -FS_EROFS;
+    uint32_t *previous=save_slot(s,lba,false);
+    if (s->buffering && previous && (*previous&SAVE_BUFFER_SLOT)) {
+        memcpy(buffer_data(s->buffer,*previous&~SAVE_BUFFER_SLOT),data,512); return 0;
+    }
     /* Reserve a data commit and the orderly-close seal. Quota rejection
      * issues no data write and can never prevent sealing a full session. */
     if (s->end>s->quota-2048u) { s->readonly=s->full=true; return -FS_ENOSPC; }
     uint32_t *slot=save_slot(s,lba,true); if (!slot) return -FS_ENOMEM;
+    if (s->buffering) {
+        if (!s->buffer) {
+            s->buffer=buffer_page(s); if (!s->buffer) return -FS_ENOMEM;
+            s->buffer->prefix=s->hash; s->buffer->start=s->end;
+        }
+        struct dos_save_buffer *b=s->buffer; unsigned i=b->count;
+        /* Keep repair capacity even if a large truncate/gap write exhausts
+         * this request's ordinary capacity halfway through a publication. */
+        const struct vfs_request *r=fs_request_current();
+        unsigned limit=r && r->storage ? SAVE_BUFFER_SECTORS : SAVE_BUFFER_SECTORS-64u;
+        if (i>=limit) return -FS_EAGAIN;
+        if (!b->data[i/8u]) b->data[i/8u]=buffer_page(s);
+        if (!b->lba[i/1024u]) b->lba[i/1024u]=buffer_page(s);
+        if (!b->data[i/8u] || !b->lba[i/1024u]) return -FS_ENOMEM;
+        memcpy(buffer_data(b,i),data,512); b->lba[i/1024u][i%1024u]=lba;
+        if (!*slot) s->rows++;
+        *slot=SAVE_BUFFER_SLOT|i; b->count++; s->end+=1024; __atomic_add_fetch(&s->pending,1,__ATOMIC_RELEASE); s->sealed=false;
+        return 0;
+    }
     uint8_t block[512]={0}; memcpy(block,"CSDAT01",8);
     fs_wr32(block+8,s->end); fs_wr32(block+12,lba); sha256(data,512,block+32); save_check(block);
     int e=save_io(s,s->end,block,512,true);
@@ -165,6 +268,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
 }
 int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
 {
+    if (s->buffering) return save_write(s,lba,data); /* RAM admission, no durability wait */
     struct fs_request_scope scope; struct vfs_request request;
     save_request_enter(&scope,&request);
     int e=save_write(s,lba,data);

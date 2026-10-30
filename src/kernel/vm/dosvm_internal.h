@@ -274,6 +274,7 @@ struct dosvm {
      * Teardown waits for busy before unmounting the private FAT view. */
     uint64_t save_lazy_next;
     bool save_lazy_notified, save_lazy_busy, save_flush_debt;
+    bool save_view_busy; /* mount/unmount has not published a stable FAT view */
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */
@@ -576,6 +577,10 @@ void dosvm_cdaudio_close(struct dosvm *) __attribute__((weak));
 void dosvm_disk_provider_init(struct dosvm *,struct blkdev *);
 #define DOSVM_SAVE_INTERVAL_MS 3000u
 int dosvm_disk_flush(struct dosvm *);
+void dosvm_disk_bind_volume(struct dosvm *,struct dos_file_volume *);
+int dosvm_disk_write_ready(struct dosvm *);
+bool dosvm_disk_view_enter(struct dosvm *);
+void dosvm_disk_view_leave(struct dosvm *,bool);
 void dosvm_disk_poll(void);
 int dosvm_disk_gate_enter(struct dosvm *);
 void dosvm_disk_gate_leave(struct dosvm *);

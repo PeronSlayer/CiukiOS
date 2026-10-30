@@ -9,7 +9,7 @@
 #include <ciuki/blkpart.h>
 #include <assert.h>
 #include <stdio.h>
-static uint64_t durability_clock=1000;
+static _Atomic uint64_t durability_clock=1000;
 static unsigned durability_slow_flush_us,durability_slow_flushes;
 #define OK(x) do { int result_=(x); if (result_) fprintf(stderr,"line %u: %s = %d\n",__LINE__,#x,result_); assert(!result_); } while (0)
 #define SMALL (4u*1024u*1024u)
@@ -154,6 +154,8 @@ static unsigned physical_writes,physical_cut_at,physical_torn;
 static bool physical_stopped;
 static uint64_t physical_bytes, barrier_bytes, barrier_max_bytes;
 static unsigned physical_flushes;
+static bool copy_measuring;
+static uint64_t copy_commands,copy_read_bytes;
 static unsigned readonly_records,slow_flushes;
 static uint64_t slow_time;
 static bool slow_flush;
@@ -169,10 +171,14 @@ static bool ifs_check(void *arg,uint32_t at,size_t n,bool write) {
 static void ifs_read(void *arg,uint32_t at,void *data,size_t n) { (void)arg; memcpy(data,ifs_memory+at,n); }
 static void ifs_write(void *arg,uint32_t at,const void *data,size_t n) { (void)arg; memcpy(ifs_memory+at,data,n); }
 static int memory_read(struct blkdev *d,uint64_t lba,uint32_t count,void *buf)
-{ int e=blkdev_range(d,lba,count); if (!e) memcpy(buf,(uint8_t *)d->ctx+lba*512u,(size_t)count*512u); return e; }
+{ int e=blkdev_range(d,lba,count); if (!e) {
+    if (copy_measuring) { copy_commands++; copy_read_bytes+=(uint64_t)count*512; durability_clock+=100; }
+    memcpy(buf,(uint8_t *)d->ctx+lba*512u,(size_t)count*512u);
+} return e; }
 static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *buf)
 {
     int e=blkdev_range(d,lba,count); if (e) return e;
+    if (copy_measuring) { copy_commands++; durability_clock+=100; }
     for (unsigned i=0;i<count;i++) {
         if (physical_stopped) return -FS_EIO;
         if (++physical_writes==physical_cut_at) {
@@ -186,6 +192,7 @@ static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void 
 }
 static int memory_flush(struct blkdev *d) {
     (void)d; physical_flushes++;
+    if (copy_measuring) { copy_commands++; durability_clock+=8000; }
     uint64_t bytes=physical_bytes-barrier_bytes; barrier_bytes=physical_bytes;
     if (bytes>barrier_max_bytes) barrier_max_bytes=bytes;
     if (slow_flush) {
@@ -446,23 +453,30 @@ static void physical_abandon(void)
 {
     dos_save_release(&save); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
 }
-static void physical_cut_tests(void)
+static void physical_cut_tests(bool buffered)
 {
     uint8_t old[512],next[512],got[512]; memset(old,0x11,512); memset(next,0x22,512);
     struct dos_save_identity id=identity(1,'c'); unsigned archived; char path[DOS_SAVE_PATH];
     format(system_disk,SYSTEM_SECTORS); physical_mount();
     OK(vfs_mkdir(&table,"C:\\SYSTEM",0)); OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS",0));
     namespace_open(&id,path,&archived);
-    OK(dos_save_write(&save,7,old)); OK(dos_save_write(&save,8,old)); namespace_close(true);
+    OK(dos_save_write(&save,7,old)); OK(dos_save_write(&save,8,old));
+    if (buffered) {
+        OK(dos_save_commit(&save,true)); OK(vfs_pagefile_trim(&table,save_file.fd,save.end)); namespace_close(false);
+    } else namespace_close(true);
     vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     uint8_t *baseline=malloc(sizeof(system_disk)); assert(baseline); memcpy(baseline,system_disk,sizeof(system_disk));
     physical_mount(); namespace_open(&id,path,&archived); physical_writes=0;
+    if (buffered) dos_save_buffer_enable(&save);
     OK(dos_save_write(&save,7,next)); OK(dos_save_write(&save,8,next)); OK(dos_save_commit(&save,false));
     unsigned events=physical_writes; assert(events); physical_abandon();
     for (unsigned cut=1;cut<=events;cut++) for (unsigned torn=0;torn<2;torn++) {
         memcpy(system_disk,baseline,sizeof(system_disk)); physical_mount(); namespace_open(&id,path,&archived);
+        if (buffered) dos_save_buffer_enable(&save);
         physical_writes=0; physical_cut_at=cut; physical_torn=torn ? 173 : 0;
-        int e=dos_save_write(&save,7,next); if (!e) e=dos_save_write(&save,8,next);
+        int e=dos_save_write(&save,7,next); if (!e && buffered) e=dos_save_write(&save,7,old);
+        if (!e && buffered) e=dos_save_write(&save,7,next); /* coalesce only this uncommitted sector */
+        if (!e) e=dos_save_write(&save,8,next);
         if (!e) e=dos_save_commit(&save,false);
         assert(e && physical_stopped); physical_abandon();
         physical_mount(); namespace_open(&id,path,&archived); assert(!archived);
@@ -472,7 +486,7 @@ static void physical_cut_tests(void)
         physical_abandon();
     }
     free(baseline);
-    printf("PASS outer FAT/VFS power cuts: every physical write, writes=%u cuts=%u (lost/torn), both saved sectors atomic after remount\n",events,events*2u);
+    printf("PASS %souter FAT/VFS power cuts: every physical write, writes=%u cuts=%u (lost/torn), both saved sectors atomic after remount\n",buffered ? "buffered/coalesced " : "",events,events*2u);
 }
 /* sec-k05: two users' title data through the production store, manager and
  * FAT/VFS: each store lives under its own committed profile root (never a
@@ -728,9 +742,12 @@ static void desktop_store_tests(void)
 }
 #include "durability_test.inc"
 #include "storage_commit_test.inc"
+#include "copy_perf_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
-    if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
-    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
+    if (argc==2 && !strcmp(argv[1],"--copy-accept")) { copy_strict_acceptance=true; copy_perf_tests(); }
+    else if (argc==2 && !strcmp(argv[1],"--copy-bench")) copy_perf_tests();
+    else if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); copy_perf_tests(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

@@ -6,6 +6,7 @@
 #include <ciuki/sha256.h>
 #include "dosvm_internal.h"
 #include "dos_storage_request.h"
+#include "dos_file_volume.h"
 /* fx-4b background verifier (dosvm_image.c); weak for the harnesses that
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
@@ -432,6 +433,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
             /* Preserve the native errno for title-window launch refusals. */
             if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) e=-FS_EACCES;
             if (e) return e;
+            dos_save_buffer_enable(&v->save);
             v->overlay=v->save_file.fd; v->overlay_open=true;
             v->sector_count=v->save.rows;
             if (v->save.recovered_bytes || !v->save.sealed)
@@ -500,6 +502,34 @@ static int disk_gate_request(struct dosvm *v)
 static void disk_gate_drop(struct dosvm *v) { v->disk_busy = false; kwait_wake_all(&v->disk_wait); }
 int dosvm_disk_gate_enter(struct dosvm *v) { return disk_gate_request(v); }
 void dosvm_disk_gate_leave(struct dosvm *v) { disk_gate_drop(v); }
+bool dosvm_disk_view_enter(struct dosvm *v)
+{
+    uint32_t flags=irq_save(); bool nested=v->save_view_busy; v->save_view_busy=true; irq_restore(flags);
+    /* Never hold a provider/volume gate while joining an earlier flush. */
+    while (v->save_lazy_busy) task_sleep_ms(1);
+    return nested;
+}
+void dosvm_disk_view_leave(struct dosvm *v,bool nested)
+{
+    uint32_t flags=irq_save(); v->save_view_busy=nested; irq_restore(flags);
+}
+int dosvm_disk_write_ready(struct dosvm *v)
+{
+    /* Called before the IFS takes any volume/description/turn. The lazy
+     * writer must be able to acquire that turn while we wait for capacity. */
+    const struct vfs_request *r=fs_request_current();
+    uint64_t begin=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+    while (dos_save_buffer_pressure(&v->save)) {
+        if (v->save.full) return -FS_ENOSPC;
+        if (v->save.failed) return -FS_EIO;
+        uint32_t flags=irq_save(); v->save_lazy_next=g_ticks; irq_restore(flags);
+        int e=fs_request_check(); if (e) return e;
+        uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+        if (now-begin>=DOS_FILE_BUDGET_US) return -VFS_ETIMEOUT;
+        if (r) r->pause(r->arg); else task_sleep_ms(1);
+    }
+    return 0;
+}
 static void disk_access(struct dosvm *v, uint32_t lba)
 {
     uint32_t flags = irq_save();
@@ -649,7 +679,14 @@ static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
         int e=dos_save_write(&v->save,lba,sector);
         if (e==-FS_ENOSPC) klog("[dosvm] game-data game=%u reason=game-data-full quota=%u bytes=%u action=read-only",
                               v->game,v->save.quota,v->save.end);
-        if (!e) { v->info.dirty=true; v->sector_count=v->save.rows; }
+        if (!e) {
+            v->info.dirty=true; v->sector_count=v->save.rows;
+            if (v->save.buffering) {
+                uint32_t flags=irq_save();
+                v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+                irq_restore(flags);
+            }
+        }
         unsigned slot=read_find(v,lba);
         if (slot<v->read_capacity) v->read_cache[slot].count=0;
         return e;
@@ -730,8 +767,22 @@ static int provider_write(struct blkdev *dev,uint64_t lba,uint32_t count,const v
 static int provider_flush(struct blkdev *dev)
 {
     struct dosvm *v=dev->ctx; int admission=disk_gate_request(v); if (admission) return admission;
-    int e=v->overlay_open ? (v->persistent ? (v->save_discarding ? 0 : dos_save_commit(&v->save,false)) : vfs_commit(&v->disk_table,v->overlay)) : 0;
+    /* C2 only: every record is owned by the journal, but a publication
+     * boundary is not a request to make the entire session durable. */
+    int e=v->overlay_open && !v->persistent ? vfs_commit(&v->disk_table,v->overlay) : 0;
     disk_gate_drop(v); return e;
+}
+static int provider_commit(void *arg)
+{
+    struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
+    e=v->overlay_open ? (v->persistent ? (v->save_discarding ? 0 : dos_save_commit(&v->save,false)) :
+        vfs_commit(&v->disk_table,v->overlay)) : 0;
+    disk_gate_drop(v); return e;
+}
+void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
+{
+    volume->fat.logical_commit=provider_commit;
+    volume->fat.logical_commit_ctx=v;
 }
 void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
 {
@@ -744,10 +795,8 @@ int dosvm_disk_flush(struct dosvm *v)
     /* Use FAT's normal volume flush and admission before committing the
      * provider. Before activation BIOS writes have no native FAT mount. */
     if (v->file_volume) return dosvm_file_flush ? dosvm_file_flush(v) : -ENOSYS;
-    struct blkdev provider;
-    dosvm_disk_provider_init(v,&provider);
     struct dos_storage_scope scope; dos_storage_enter(&scope,0);
-    int e=provider_flush(&provider);
+    int e=provider_commit(v);
     dos_storage_leave(&scope); return e;
 }
 
@@ -757,8 +806,8 @@ int dosvm_disk_close(struct dosvm *v, bool forced)
     int error = 0, e;
     if (v->overlay_open) {
         if (v->persistent) {
-            if (!forced && v->save_file.writable) error=dos_save_commit(&v->save,true);
-            if (forced || error) {
+            if (!forced && !v->save_discarding && v->save_file.writable) error=dos_save_commit(&v->save,true);
+            if (forced || v->save_discarding || error) {
                 v->info.data_loss=v->save.pending!=0 || v->save.failed;
                 klog("[dosvm] game-data game=%u reason=forced-session-end lost_records=%u committed_bytes=%u error=%d volatile_loss=unknown",
                      v->game,v->save.pending,v->save.committed,error);

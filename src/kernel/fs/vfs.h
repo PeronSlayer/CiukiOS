@@ -491,6 +491,10 @@ int vfs_log_publish(struct vfs_table *, int, bool finish);
  * must explicitly commit data before its marker, and commit the marker.
  * The on-disk EOF may include zero capacity; replay trims the unused tail. */
 int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
+/* Append an immutable page-backed journal batch through ordinary ordered C2
+ * publication. The reader is nonblocking; deny-all read/write handle only. */
+int vfs_journal_append(struct vfs_table *,int,uint32_t,unsigned,
+                       void (*)(void *,uint32_t,void *,unsigned),void *);
 int vfs_log_rotate(struct vfs_table *, const char *current, const char *previous,
                    const char *oldest, uint32_t capacity);
 /* f0-49 pagefile, exclusive VFS_DENY_ALL read/write handle only. extend and

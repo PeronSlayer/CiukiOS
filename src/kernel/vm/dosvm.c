@@ -719,7 +719,7 @@ void dosvm_snapshot(struct dosvm_ledger *out)
         const struct vm_pool *pool = &v->memory.pool;
         if (v->as.pd_phys) out->pages += DOSVM_PAGES + pool->resident + pool->dir_pages + v->as.tables + 1;
         out->pages += v->audio.q.page_count; /* f3-05 PCM/event queues */
-        out->pages += v->read_pages + v->save.index_pages;
+        out->pages += v->read_pages + v->save.index_pages + v->save.buffer_pages;
         out->committed += pool->commit; out->swapped += pool->swapped;
         out->pinned += pool->pinned; out->cache += v->read_pages;
         out->overlay_rows += v->sector_count;
@@ -1791,7 +1791,7 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     if (network_error) { destroying[slot] = false; return network_error; }
     if (dosvm_cdaudio_close) dosvm_cdaudio_close(v); /* fx-10: stop its CD stream */
     int file_cleanup=0;
-    v->save_discarding=forced || v->info.reason!=DOSVM_EXIT;
+    v->save_discarding=v->save_discarding || forced || v->info.reason!=DOSVM_EXIT;
     if (dosvm_file_destroy) {
         int file_error=dosvm_file_destroy(v);
         if (file_error) {
@@ -2223,7 +2223,7 @@ void dosvm_disk_poll(void)
         uint32_t flags=irq_save();
         bool due=v->started && dosvm_valid(v->info.key) && v->persistent &&
             v->overlay_open && v->save_file.writable && !v->save.failed &&
-            !v->save_discarding && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
+            !v->save_discarding && !v->save_view_busy && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
         if (due) {
             v->save_lazy_busy=true;
             v->save_lazy_notified=false;
@@ -2258,7 +2258,7 @@ void dosvm_tick(void)
         /* Only a wake on the PIT: never put FAT/journal I/O on the audio
          * clock task, and coalesce notifications until the supervisor runs. */
         if (v->persistent && v->overlay_open && v->save_file.writable &&
-            !v->save.failed && !v->save_lazy_busy && !v->save_lazy_notified &&
+            !v->save_discarding && !v->save.failed && !v->save_view_busy && !v->save_lazy_busy && !v->save_lazy_notified &&
             g_ticks>=v->save_lazy_next && proc_notify) {
             v->save_lazy_notified=true;
             proc_notify();

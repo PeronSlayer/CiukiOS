@@ -99,8 +99,10 @@ static int file_bind(struct dosvm *v,struct dos_file_frame *f,uint16_t caller_cs
     dos_file_init(&runtime->files,v->info.key.id,v->info.key.generation,&ops);
     dosvm_disk_provider_init(v,&runtime->provider);
     struct storage *storage=storage_get();
+    bool view=dosvm_disk_view_enter(v);
     int e=!storage || !storage->ready ? -FS_EIO :
         dos_file_volume_open(&runtime->volume,&storage->cache,&runtime->provider,file_disk_writable(v));
+    if (!e) dosvm_disk_bind_volume(v,&runtime->volume);
     if (!e) e=dos_file_map(&runtime->files,2,&runtime->volume.table,2,!file_disk_writable(v));
     if (!e && vfs_drive_present(&storage->vfs,2)) {
         e=vfs_table_init(&storage->vfs,&runtime->native,2);
@@ -115,14 +117,19 @@ static int file_bind(struct dosvm *v,struct dos_file_frame *f,uint16_t caller_cs
     }
     if (!e) e=dos_file_hook_bind(&runtime->files,f,caller_cs);
     if (e) {
+        /* An unpublished mount can leave a mirror intent. Never seal its
+         * uncommitted tail on a later orderly VM close. */
+        v->save_discarding=true;
         dos_file_cancel(&runtime->files);
         if (runtime->native_ready) vfs_table_destroy(&runtime->native);
         if (runtime->removable) (void)dos_file_volume_close(runtime->removable);
         (void)dos_file_volume_close(&runtime->volume);
         for (unsigned i=0;i<bytes/PAGE_SIZE;i++) mm_free(phys+i*PAGE_SIZE,MM_VM_PRIVATE);
+        dosvm_disk_view_leave(v,view);
         return e;
     }
     v->files=&runtime->files; v->file_volume=&runtime->volume;
+    dosvm_disk_view_leave(v,view);
     v->file_phys=phys; v->file_bytes=bytes; v->info.resident+=bytes; return 0;
 }
 static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file_frame *r) {
@@ -176,6 +183,7 @@ static struct blkdev *unified_source(struct unified_runtime *r) {
 }
 static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified; (void)s;
+    bool view=dosvm_disk_view_enter(v);
     if (v->file_volume==&r->volume) v->file_volume=0;
     if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
     if (r->removable_open) { (void)dos_file_volume_close(&r->removable); r->removable_open=false; }
@@ -191,13 +199,17 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
         }
         r->volume_open=false;
     }
+    dosvm_disk_view_leave(v,view);
 }
-static int unified_mount(void *arg,struct dfv2_ifs *s) {
+static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
+static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified;
     struct storage *storage=storage_get();
+    s->write_ready=unified_write_ready;
     if (!storage || !storage->ready || v->file_volume) return -FS_EIO;
     dosvm_disk_provider_init(v,&r->provider);
     int e=dos_file_volume_open(&r->volume,&storage->cache,unified_source(r),file_disk_writable(v));
+    if (!e) dosvm_disk_bind_volume(v,&r->volume);
     if (!e) { r->volume_open=true; e=dfv2_ifs_map(s,2,&r->volume.table,2,!file_disk_writable(v)); }
     /* A user VM's host views always carry its gate; an internal VM's are
      * SYSTEM views. Both stay read-only. */
@@ -222,6 +234,12 @@ static int unified_mount(void *arg,struct dfv2_ifs *s) {
     if (e) { unified_unmount(v,s); return e; }
     v->file_volume=&r->volume;
     return 0;
+}
+static int unified_mount(void *arg,struct dfv2_ifs *s) {
+    struct dosvm *v=arg; bool view=dosvm_disk_view_enter(v);
+    int e=unified_mount_view(arg,s);
+    if (e) v->save_discarding=true;
+    dosvm_disk_view_leave(v,view); return e;
 }
 static int unified_create(struct dosvm *v) {
     unsigned bytes=(sizeof(struct unified_runtime)+PAGE_SIZE-1)&~(PAGE_SIZE-1);

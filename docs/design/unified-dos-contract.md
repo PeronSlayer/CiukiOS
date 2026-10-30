@@ -390,16 +390,27 @@ Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/K
 also documents synchronous file commits as the Windows 98 default. These
 sources do not specify an exact lazy-write interval: **3 seconds is CiukiOS
 policy**, within the directive's 2–5 second bound, not a claimed Windows
-timer measurement. It is a periodic maximum dirty age, so continuous writes
-cannot postpone it indefinitely.
+timer measurement. With fx-dosperf write-behind, successful writes reset the
+idle deadline. Capacity pressure requests earlier service, so a continuous
+copy still drains bounded batches.
 
 The PIT only wakes the supervisor when a persistent VM's interval expires.
 In task context the supervisor flushes the VM's private FAT mount through
 VFS, then the provider commits the journal. The current logical FAT provider
 bypasses the native block cache: its data, directory and FAT sector writes
-already reach the journal directly. This adds no second write cache.
+already reach the journal directly. Private FAT C2 flushes now acknowledge
+consistent points only; they never commit the journal. Explicit FAT commit
+uses a separate internal callback after mirror repair under the writer turn,
+through the same reservation-free device window. Lazy flush and unmount use
+that path too; raw pre-activation flush commits the provider explicitly.
 Before the mount exists it flushes the raw provider instead. This also runs
 for halted, idle and parked VMs; no disk I/O runs on the PIT or VM audio clock.
+Mount/unmount guards suppress lazy admission until a stable view is
+published. They join any earlier lazy operation before changing the view,
+including nested failed-activation cleanup; the raw fallback cannot commit
+an unpublished mount between its FAT mirror writes.
+An activation failure retains discard state through teardown, including an
+orderly close, so an incomplete unpublished mount never seals its tail.
 An in-flight flush pins the VM until teardown can safely release its mount.
 Idle journal commits add no records; one flush coalesces a sector burst.
 Storage errors retain the existing failure/read-only and recovery semantics;
@@ -445,8 +456,39 @@ Orderly stop still flushes and seals; forced stop replays only a valid
 committed frontier. Journal format, per-user ownership, 64/256 MiB quotas,
 two commit barriers and reserved seal space remain the existing rules.
 
-**Sizing.** The figures were measured on the host with the production
-FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).
+**Write-behind throughput (fx-dosperf).** Persistent VM stores optionally
+coalesce uncommitted versions of a sector in a bounded page-backed journal
+buffer. Committed records are immutable. The buffer uses the VM's existing
+private allocation callbacks and commitment; head, LBA and data pages appear
+in the VM ledger and are freed after successful commit or teardown. Capacity
+is 3584 sectors (448 data pages, four LBA pages and one head page at most).
+3072 pending sectors requests lazy service before a new IFS mutation takes
+any VFS lock or writer turn. That wait is bounded to two seconds; a small
+reserve permits interrupted mirror repair and orderly unmount at capacity.
+Ordinary buffered writes issue no journal I/O. Large operations which exhaust
+ordinary capacity return a retryable critical error rather than a disk-full count.
+
+At commit, the existing CSDAT01 records are generated from these pages into
+one ordered outer FAT append, including initialized marker space. The append
+reuses the existing one-page cluster claim table (at most 1024 claims), with
+no large contiguous scratch allocation. Every outer C2 data/chain/link/size
+barrier and both journal barriers remain. No journal format, reader, identity,
+quota or public ABI changes. Admission/deadline errors after partial progress
+retain the original SFT position and count and raise INT 24h (unless the
+open mode suppresses critical errors); Retry replays the original range.
+A timeout renews Retry's admission budget and never becomes write protection.
+
+The production 4 KiB-cluster host model measures six barriers and 2.0103x
+physical writes for a 1 MiB copy including close, and 18 barriers/2.0087x
+for a 4 MiB copy with concurrent lazy service. The strict <=2x requirement
+remains open: the unchanged wire format already requires 1024 bytes per
+512-byte payload before metadata. A packed-record extension needs a lead
+decision. The existing writer turn/provider gate also serializes a write
+arriving during an already-running idle commit; this concurrency limitation
+is not claimed to satisfy fx-dosperf's stronger no-wait requirement.
+
+**Historical sizing before fx-dosperf.** These figures were measured on the
+host with the production FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).
 An install costs 3.1–3.8 journal bytes per installed byte with 32 KiB or
 4 KiB writes, and 4.5–5.0 with many small files.
 
@@ -456,7 +498,9 @@ An install costs 3.1–3.8 journal bytes per installed byte with 32 KiB or
 | Duke Nukem 3D 1.3d shareware (12.8 MB) | 40–48 MB |
 | Shadow Warrior 1.2 shareware (29.6 MB) | 92–111 MB |
 
-The 64 MiB title bound would refuse the last of these. The index costs 4 KiB
+The former path at the unchanged 64 MiB title bound refused the last of
+these. Write-behind coalescing changes that cost; title-by-title installer
+measurements must be repeated before asserting new capacity. The index costs 4 KiB
 per populated 1024-sector range, at most 1 MiB, inside the VM commitment.
 The host harness checks that a full index still passes the creation resident
 bound.

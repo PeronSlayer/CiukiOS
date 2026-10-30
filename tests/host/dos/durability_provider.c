@@ -3,8 +3,10 @@
 #include "durability_cpu_shim.h"
 #include <ciuki/kernel.h>
 #include "../../../src/kernel/vm/dosvm_internal.h"
+#include "../../../src/kernel/vm/dos_file_volume.h"
 #include <assert.h>
 static struct dosvm vm;
+volatile uint64_t g_ticks;
 static struct blkdev provider;
 /* Provider callbacks are entered on two host threads by the mirror test. */
 static pthread_mutex_t irq_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -26,13 +28,17 @@ struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_
     memset(&vm,0,sizeof(vm)); vm.info.key.generation=1;
     assert(!vfs_table_init(outer,&vm.disk_table,2));
     vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
-    vm.base_open=true; vm.base_sectors=8192; vm.persistent=true;
+    struct fat_entry entry; assert(!vfs_handle_stat(&vm.disk_table,vm.base,&entry,0));
+    vm.base_open=true; vm.base_sectors=entry.size/512; vm.persistent=true;
     vm.save_file=(struct dos_save_file){.table=&vm.disk_table};
     char path[DOS_SAVE_PATH]; unsigned archived=0;
     assert(!dos_save_store_open(&vm.save_file,&vm.save,id,DOS_SAVE_ROOT,path,&archived)); assert(!archived);
     vm.overlay_open=true; dosvm_disk_provider_init(&vm,&provider); return &provider;
 }
 struct dos_save *durability_provider_save(void) { return &vm.save; }
+void durability_provider_bind(struct dos_file_volume *volume) { dosvm_disk_bind_volume(&vm,volume); }
+void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
+int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
 void durability_provider_close(void) {
     dos_save_release(&vm.save); vm.disk_table.request=0;
     vfs_table_destroy(&vm.disk_table); vm.base_open=vm.overlay_open=false;

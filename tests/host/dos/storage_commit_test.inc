@@ -6,6 +6,8 @@
 struct blkdev *durability_provider_open(struct vfs *,const struct dos_save_identity *);
 struct dos_save *durability_provider_save(void);
 void durability_provider_close(void);
+void durability_provider_bind(struct dos_file_volume *);
+void durability_provider_buffer(void);
 static struct dos_file_volume *commit_volume;
 static struct dos_unified commit_unified;
 static struct dfv2_ifs commit_ifs;
@@ -30,8 +32,10 @@ static void commit_setup(void) {
     OK(vfs_commit(&table,base)); OK(vfs_close(&table,base));
     struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
     struct blkdev *provider=durability_provider_open(&space,&id);
+    durability_provider_buffer();
     commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
     OK(dos_file_volume_open(commit_volume,&cache,provider,true));
+    durability_provider_bind(commit_volume);
 }
 static void commit_abandon(void) {
     /* Drop ownership without a private/outer FAT flush or journal seal. */
@@ -46,8 +50,10 @@ static void commit_reopen(void) {
     vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
     struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
     struct blkdev *provider=durability_provider_open(&space,&id);
+    durability_provider_buffer();
     commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
     OK(dos_file_volume_open(commit_volume,&cache,provider,true));
+    durability_provider_bind(commit_volume);
     assert(!commit_volume->fat.readonly && !(commit_volume->fat.ro_reasons&FAT_RO_COPIES));
 }
 static void commit_ifs_start(void) {
