@@ -785,6 +785,7 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
     s->stats.rendered += frames;
 
     bool sound = mix_samples(s, &info, sums, frames);
+    if (sound && dosvm_sound_played) dosvm_sound_played(s->key);
     s->busy = sound || s->stream || s->hold || s->ev_count || s->dac_until > s->next_t ||
               (s->opl_used && !opl3_silent(&s->chip)) || (s->midi_used && !opl3_silent(&s->midi_chip)) ||
               info.active || info.blocks_queued || info.events_queued;

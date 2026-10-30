@@ -3,17 +3,33 @@
   "title": "hexen",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 493,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 493,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -22,8 +38,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -33,8 +49,33 @@
     {
       "name": "direct-zip-1",
       "group": "direct-zip",
-      "screen": "DOS prompt with original direct ZIP files in C:\\GAME\\HEXEN",
-      "instruction": "install20 direct-zip goal: This package has no installer. Copy all original direct ZIP members to C:\\GAME\\HEXEN; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install.",
+      "screen": "CALCOPY.BAT copies the original members to C:\\GAME\\HEXEN",
+      "instruction": "Generated copy batch (fx-calstage); the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "direct-zip-2",
+      "group": "direct-zip",
+      "screen": "DIR /W C:\\GAME\\HEXEN",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 493,
       "actions": [
         {
@@ -47,8 +88,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -58,9 +99,34 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start SETUP.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\HEXEN\\SETUP.EXE",
-      "source_line": 511,
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\HEXEN",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
       "actions": [
         {
           "text": "CD C:\\GAME\\HEXEN"
@@ -69,7 +135,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
         {
           "text": "SETUP.EXE"
         },
@@ -80,36 +163,20 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
         "changed": true
       },
       "expectation": null,
       "verified": false
     },
     {
-      "name": "sound-setup-2",
+      "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "`Main Menu`:",
-      "instruction": "1. `Main Menu`:",
-      "source_line": 515,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-3",
-      "group": "sound-setup",
-      "screen": "Highlight `Choose Sound FX Card`, press `ret`.",
-      "instruction": "- Highlight `Choose Sound FX Card`, press `ret`.",
-      "source_line": 516,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 493,
       "actions": [
         {
           "keys": [
@@ -127,27 +194,11 @@
       "verified": false
     },
     {
-      "name": "sound-setup-4",
-      "group": "sound-setup",
-      "screen": "`Select Sound FX Device`:",
-      "instruction": "2. `Select Sound FX Device`:",
-      "source_line": 517,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Select `Sound Blaster`, press `ret`.",
-      "instruction": "- Select `Sound Blaster`, press `ret`.",
-      "source_line": 518,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 493,
       "actions": [
         {
           "keys": [
@@ -167,15 +218,21 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "`Choose Music Sound Card`:",
-      "instruction": "3. `Choose Music Sound Card`:",
-      "source_line": 520,
-      "actions": [],
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 493,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -183,9 +240,9 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Highlight `Choose Music Sound Card`, press `ret`.",
-      "instruction": "- Highlight `Choose Music Sound Card`, press `ret`.",
-      "source_line": 521,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 493,
       "actions": [
         {
           "keys": [
@@ -205,9 +262,9 @@
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Select `Sound Blaster` (or `General MIDI`), press `ret`.",
-      "instruction": "- Select `Sound Blaster` (or `General MIDI`), press `ret`.",
-      "source_line": 522,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 493,
       "actions": [
         {
           "keys": [
@@ -227,15 +284,21 @@
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "`Save Settings`:",
-      "instruction": "4. `Save Settings`:",
-      "source_line": 523,
-      "actions": [],
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 493,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
       "verified": false
@@ -243,13 +306,13 @@
     {
       "name": "sound-setup-10",
       "group": "sound-setup",
-      "screen": "Press `F10` (or select `Save parameters and launch HEXEN`).",
-      "instruction": "- Press `F10` (or select `Save parameters and launch HEXEN`).",
-      "source_line": 524,
+      "screen": "Exploration: y",
+      "instruction": "Keys: y",
+      "source_line": 493,
       "actions": [
         {
           "keys": [
-            "f10"
+            "y"
           ]
         }
       ],
@@ -265,8 +328,58 @@
     {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\HEXEN from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\HEXEN: the installed tree listed",
+      "instruction": "install20 installed-return goal",
       "source_line": 493,
       "actions": [
         {
@@ -279,9 +392,34 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,

@@ -281,4 +281,9 @@ int render3d_scalar_slice(const struct render3d_request *, struct render3d_resou
                           struct render3d_job *, const struct render3d_host *);
 int render3d_scalar_sample_slice(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],
                                  struct render3d_job *, const struct render3d_host *);
+/* Read-only boot oracle: one clear-based triangle on the half-pixel grid.
+ * Rational edge weights avoid ordinary Q16 weight truncation. Offsets are
+ * normalized UV Q16 and LOD Q8, bounded to the shared precision envelope. */
+int render3d_scalar_probe_pixel(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],
+    unsigned, unsigned, const int32_t [2][3], uint32_t *, uint32_t *);
 #endif

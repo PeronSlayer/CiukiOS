@@ -275,7 +275,7 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         low(&f->tf.eax, u16(equipment)); return 0;
     }
     case 0x17: return dosvm_lpt_bios ? dosvm_lpt_bios(v,f) : 0;
-    case 0x12: low(&f->tf.eax, 640); return 0;
+    case 0x12: low(&f->tf.eax, v->conventional_kb ? v->conventional_kb : 640); return 0; /* fx-pif: PIF conventional total */
     case 0x13: {
         uint64_t begin = dosvm_perf_clock(), tick = g_ticks;
         int e = disk_bios(v, f);
@@ -416,7 +416,7 @@ int dosvm_bios_init(struct dosvm *v)
     }
     static const uint8_t timer[] = {0xCD,0xFE,0x50,0xB0,0x20,0xE6,0x20,0x58,0xCD,0x1C,0xCF};
     memcpy(rom + 8 * 16, timer, sizeof(timer));
-    bda16(v, 0x410, 0x822); bda16(v, 0x413, 640);
+    bda16(v, 0x410, 0x822); bda16(v, 0x413, v->conventional_kb ? v->conventional_kb : 640);
     bda16(v, 0x41A, 0x1E); bda16(v, 0x41C, 0x1E);
     bda16(v, 0x480, 0x1E); bda16(v, 0x482, 0x3E);
     uint8_t mode = 3, rows = 24, disks = 1;

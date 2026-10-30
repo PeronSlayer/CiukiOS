@@ -78,6 +78,8 @@ static bool valid(struct intel_engine *s)
     if (!s->io.valid(s->io.ctx) || rd(s,INTEL_PGTBL)!=s->pgtbl) return false;
     if (s->mapped) for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=(s->physical+i*4096u+1u)) return false;
+    if (s->mapped) for (unsigned i=0;i<s->heap_pages;i++)
+        if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=(s->heap_physical+i*4096u+1u)) return false;
     if (s->touched && (rd(s,INTEL_START)!=s->gpu ||
         rd(s,INTEL_HWS)!=s->physical+INTEL_RING_BYTES ||
         rd(s,INTEL_CTL)!=((INTEL_RING_BYTES-4096u)|1u))) return false;
@@ -179,7 +181,7 @@ static int publish(struct intel_engine *s, const void *p, unsigned bytes,
 static int submit(struct intel_engine *s, const uint32_t *words, unsigned n,
                   struct intel_wait *b)
 {
-    uint32_t packet[192];
+    uint32_t packet[256];
     if (!s->active || s->quarantined) return -EIO;
     unsigned overhead=s->chip->gen2 ? 124u : 74u;
     if (n>ARRAY_SIZE(packet)-overhead || (n&1)) return -EINVAL;
@@ -232,6 +234,22 @@ static int sync_engine(void *ctx)
     if (!s->active || s->quarantined) return s->cpu_safe ? 0 : -EIO;
     struct intel_wait b=budget(s);
     return submit(s,0,0,&b);
+}
+int intel_engine_idle(struct intel_engine *s,uint64_t deadline)
+{
+    if (!s || !s->active || s->quarantined) return -ENODEV;
+    struct intel_wait b=budget(s); b.deadline=deadline;
+    return completion(s,&b);
+}
+int intel_engine_submit3d(struct intel_engine *s,const uint32_t *words,unsigned n,uint64_t deadline)
+{
+    if (!s || !s->chip || !s->chip->gen2 || !s->heap_pages || !words || !n || n>128)
+        return -EINVAL;
+    uint32_t aligned[130];
+    memcpy(aligned,words,n*4u);
+    if (n&1) aligned[n++]=0; /* MI_NOOP: primary ring tail is 8-byte aligned */
+    struct intel_wait b=budget(s); b.deadline=deadline;
+    return submit(s,aligned,n,&b);
 }
 static bool rect_valid(struct intel_engine *s, const struct fb_rect *r)
 {
@@ -299,6 +317,53 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
     s->operations++; return 0;
 }
 static bool cpu_ready(void *ctx) { return ((struct intel_engine *)ctx)->cpu_safe; }
+
+int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
+{
+    if (!s || !s->active || s->quarantined || !intel_mode_valid(&s->fb) || s->fb.width<8)
+        return -ENODEV;
+    struct intel_wait b=budget(s);
+    if ((int64_t)(deadline-b.deadline)<0) b.deadline=deadline;
+    if ((int64_t)(s->io.now(s->io.ctx)-b.deadline)>=0) return -ETIMEDOUT;
+    int e=completion(s,&b);
+    if (e) return e;
+    unsigned bytes=s->fb.bpp/8,count=8*bytes;
+    uint32_t row=(s->fb.height-1)*s->fb.pitch;
+    uint8_t *pixels=s->fb.mapped+row,saved[32],expected[32];
+    memcpy(saved,pixels,count);
+    uint32_t color=0;
+    memcpy(&color,saved,bytes); color^=bytes==2 ? 0x5aa5u : 0x005aa53cu;
+    for (unsigned i=0;i<8;i++) for (unsigned j=0;j<bytes;j++)
+        expected[i*bytes+j]=(uint8_t)(color>>(8*j));
+    uint32_t words[66]={command(s,XY_FILL),control(s,0xf0,s->fb.pitch),
+        (s->fb.height-1)<<16,s->fb.height<<16|4u,0,color};
+    e=submit(s,words,6,&b);
+    if (!e) {
+        uint32_t scratch=s->gpu+INTEL_RING_BYTES+4096;
+        copy_packet(s,words,scratch,16,row,s->fb.pitch,4);
+        unsigned n=8;
+        if (s->chip->gen2) n+=gen2_flush(words+n);
+        else { words[n++]=MI_FLUSH; words[n++]=0; }
+        copy_packet(s,words+n,row+4*bytes,s->fb.pitch,scratch,16,4);
+        e=submit(s,words,n+8,&b);
+    }
+    if (!e && memcmp(pixels,expected,count)) e=-EIO;
+    if (!s->cpu_safe) {
+        /* A transport failure may still retire. Never restore CPU bytes into
+         * a potentially live writer, even when this was just a diagnostic. */
+        struct intel_wait recovery=budget(s);
+        int proof=completion(s,&recovery);
+        if (proof) return proof;
+    }
+    memcpy(pixels,saved,count);
+    /* Publish CPU restoration before any later engine access. */
+    struct intel_wait recovery=budget(s);
+    int publication=publish(s,0,0,&recovery);
+    if (publication) return publication;
+    if (e) intel_engine_quarantine(s,"pixel_probe_failed");
+    return e;
+}
+
 static unsigned caps(void *ctx)
 { struct intel_engine *s=ctx; return s->active && !s->quarantined ? 1u : 0; }
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)
@@ -336,6 +401,25 @@ int intel_reserve(struct intel_engine *s, const struct fb_device *fb, const stru
         .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause};
     return 0;
 }
+int intel_engine_heap(struct intel_engine *s,uint32_t physical,unsigned pages,uint32_t *saved)
+{
+    /* Linux v6.1 intel-gtt.c:733-742,844-880: uncached GPU PTE=physical|1,
+     * then posted readback and chipset publication. The 2D owner supplies
+     * pinned DMA32 pages and the aperture claim; never adopt stolen pages. */
+    if (!s || !s->chip || !s->chip->gen2 || s->active || s->mapped || s->touched ||
+        s->heap_pages || !pages || !saved || pages>s->first || !physical ||
+        (physical&4095u) || (uint64_t)physical+pages*4096ull!=s->physical ||
+        s->fb.size>(s->first-pages)*4096u || !valid(s)) return -EINVAL;
+    for (unsigned i=0;i<s->entries;i++) {
+        uint32_t p=s->io.pte(s->io.ctx,i),address=p&~4095u;
+        if ((p&1u) && address>=physical && address<s->physical) return -EBUSY;
+    }
+    for (unsigned i=0;i<pages;i++) if (s->io.pte(s->io.ctx,s->first-pages+i)&1u) return -ENOSPC;
+    for (unsigned i=0;i<pages;i++) saved[i]=s->io.pte(s->io.ctx,s->first-pages+i);
+    s->heap_physical=physical; s->heap_pages=pages; s->saved_heap=saved;
+    s->heap_gpu=(s->first-pages)*4096u;
+    return 0;
+}
 int intel_engine_start(struct intel_engine *s)
 {
     if (!s || s->quarantined || s->active || s->mapped || !valid(s)) return -ENODEV;
@@ -346,13 +430,20 @@ int intel_engine_start(struct intel_engine *s)
         s->saved_ring[1] || s->saved_ring[0]) return -EBUSY;
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
+    for (unsigned i=0;i<s->heap_pages;i++)
+        if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=s->saved_heap[i]) return -EBUSY;
     memset(s->memory,0,INTEL_DMA_BYTES);
     struct intel_wait b=budget(s);
     int e=publish(s,s->memory,INTEL_DMA_BYTES,&b);
     if (e) return e;
     s->mapped=true;
+    for (unsigned i=0;i<s->heap_pages;i++)
+        s->io.set_pte(s->io.ctx,s->heap_gpu/4096u+i,s->heap_physical+i*4096u+1u);
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         s->io.set_pte(s->io.ctx,s->first+i,s->physical+i*4096u+1u);
+    /* Linux v6.1 intel-gtt.c:844-880: post GTT stores before the chipset
+     * flush, not merely after it. Never enable a partially verified map. */
+    if (!valid(s)) return fault(s,-EIO,"gtt_readback_failed");
     e=publish(s,0,0,&b);
     if (e) return e;
     if (!valid(s)) return fault(s,-EIO,"gtt_readback_failed");
@@ -396,12 +487,21 @@ int intel_engine_stop(struct intel_engine *s)
     }
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         s->io.set_pte(s->io.ctx,s->first+i,s->saved_ptes[i]);
+    for (unsigned i=0;i<s->heap_pages;i++)
+        s->io.set_pte(s->io.ctx,s->heap_gpu/4096u+i,s->saved_heap[i]);
+    for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
+        if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return fault(s,-EIO,"gtt_restore_failed");
+    for (unsigned i=0;i<s->heap_pages;i++)
+        if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=s->saved_heap[i]) return fault(s,-EIO,"heap_gtt_restore_failed");
     int e=s->io.publish(s->io.ctx,0,0,&b);
     if (e) return fault(s,e,e==-ETIMEDOUT ? "chipset_flush_timeout" : "chipset_flush_failed");
     if (!s->io.valid(s->io.ctx)) return fault(s,-EIO,"ownership_changed");
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i])
             return fault(s,-EIO,"gtt_restore_failed");
+    for (unsigned i=0;i<s->heap_pages;i++)
+        if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=s->saved_heap[i])
+            return fault(s,-EIO,"heap_gtt_restore_failed");
     s->mapped=false; s->active=false; s->stopped=true; s->cpu_safe=true;
     s->pause=0; s->pause_arg=0; return 0;
 }

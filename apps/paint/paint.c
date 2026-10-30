@@ -15,11 +15,21 @@
 #include "../libdeskui/job.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef __linux__
+/* The host unistd enum and native ABI use the same sysconf selector names. */
+#undef _SC_ARG_MAX
+#undef _SC_OPEN_MAX
+#undef _SC_PAGESIZE
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#endif
+#include <unistd.h>
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -132,6 +142,7 @@ static const u8 swatch_rgb[NSWATCH * 3] = {
     63, 63, 63, 48, 48, 48,  63, 0, 0,    63, 63, 0,   0, 63, 0,    0, 63, 63,  0, 0, 63,
     63, 0, 63,  63, 63, 32,  0, 63, 32,   32, 63, 63,  32, 32, 63,  63, 0, 32,  63, 32, 16 };
 static u8 swatch[NSWATCH];
+static unsigned selected_swatch;
 static u8 fg = BLACK, bg = WHITE;
 /* Palette index of swatch i: black and white keep BLACK and WHITE; the other 26 take the last 26
  * entries of the picture palette (those icon-derived colours are replaced by the exact swatch colours). */
@@ -1646,10 +1657,11 @@ static struct du_menu_item view_items[] = {
 static struct du_menu_item image_items[] = {
     ITEM("&Flip/Rotate...", M_FLIP, 0x13, DU_CTRL), ITEM("&Stretch/Skew...", M_STRETCH, 0x11, DU_CTRL), ITEM("&Invert Colours", M_INVERT, 0x17, DU_CTRL),
     ITEM("&Attributes...", M_ATTR, 0x12, DU_CTRL), ITEM("&Clear Image", M_CLEARIMG, 0, 0), SEP,
-    ITEM("&Draw Opaque", M_OPAQUE, 0, 0), SEP, ITEM("Edit Co&lours...", M_COLOURS, 0, 0) };
+    ITEM("&Draw Opaque", M_OPAQUE, 0, 0) };
+static struct du_menu_item color_items[] = {ITEM("&Edit Colors...", M_COLOURS, 0, 0)};
 static struct du_menu_item help_items[] = {ITEM("&Help Topics", M_HELP, DU_KEY_F1, 0), SEP, ITEM("&About CiukPaint", M_ABOUT, 0, 0)};
 #define MENU(label, items) {label, items, sizeof(items) / sizeof(items[0])}
-static struct du_menu menus[] = {MENU("&File", file_items), MENU("&Edit", edit_items), MENU("&View", view_items), MENU("&Image", image_items), MENU("&Help", help_items)};
+static struct du_menu menus[] = {MENU("&File", file_items), MENU("&Edit", edit_items), MENU("&View", view_items), MENU("&Image", image_items), MENU("&Colors", color_items), MENU("&Help", help_items)};
 static struct du_menu_item context_items[] = {
     ITEM("Cu&t", M_CUT, 0, 0), ITEM("&Copy", M_COPY, 0, 0), ITEM("&Paste", M_PASTE, 0, 0),
     ITEM("C&lear Selection", M_CLEARSEL, 0, 0), ITEM("Select &All", M_SELALL, 0, 0), SEP,
@@ -2013,7 +2025,7 @@ static void render(struct du_ui *u, void *arg)
 }
 
 /* Modal controls on libdeskui. The accept hook reads values before release. */
-enum { D_CHANGES=500, D_OPEN, D_SAVE, D_OVERWRITE, D_FORMAT, D_ATTR, D_FLIP, D_FONT, D_STRETCH, D_COLOURS };
+enum { D_CHANGES=500, D_OPEN, D_SAVE, D_OVERWRITE, D_FORMAT, D_ATTR, D_FLIP, D_FONT, D_STRETCH, D_COLOURS, D_SETTINGS };
 enum { A_NONE, A_NEW, A_OPEN, A_EXIT, A_DROP };
 static char dropped_path[DU_TEXT_MAX];   /* fx-19: a picture dropped on the window */
 static int pending, closing, candidate_w, candidate_h, candidate_transform;
@@ -2025,7 +2037,58 @@ static unsigned nfonts, candidate_font;
 static int candidate_scale, candidate_bold;
 static int candidate_stretch[4];     /* stretch % h/v, skew degrees h/v; red green blue */
 static uint32_t custom_colors[16];
-static unsigned custom_next;                           /* the next of the 14 custom swatches Edit Colours replaces */
+static int jpeg_quality, candidate_quality;
+static char settings_path[PAINT_PATH_MAX];
+/* Explicit byte layout, independent of host endianness or struct padding. */
+#define SETTINGS_BYTES (9 + NCOL * 3 + NSWATCH + 16 * 3)
+int paint_settings_load(const char *file)
+{
+    if (!ui || !file) return -EINVAL;
+    if (strlen(file)>=sizeof(settings_path)) return -ENAMETOOLONG;
+    if (dirty || op_open || path[0]) return -EBUSY;
+    strcpy(settings_path,file);
+    FILE *f=fopen(file,"rb"); if (!f) return -errno;
+    u8 data[SETTINGS_BYTES];
+    size_t n=fread(data,1,sizeof(data),f);
+    int extra=fgetc(f), failed=ferror(f);
+    if (fclose(f)) failed=1;
+    if (failed) return -EIO;
+    if (n!=sizeof(data) || extra!=EOF || memcmp(data,"CIUKPNT1",8) || data[8]<1 || data[8]>100) return -EINVAL;
+    for (unsigned i=9;i<9+sizeof(pal);i++) if (data[i]>63) return -EINVAL;
+    for (unsigned i=9+sizeof(pal);i<9+sizeof(pal)+NSWATCH;i++) if (data[i]>=NCOL) return -EINVAL;
+    /* Black/white are also blank-picture and mask background constants. */
+    for (unsigned i=0;i<3;i++) if (data[9+BLACK*3+i] || data[9+WHITE*3+i]!=63) return -EINVAL;
+    memcpy(pal,data+9,sizeof(pal)); memcpy(swatch,data+9+sizeof(pal),sizeof(swatch));
+    unsigned at=9+sizeof(pal)+sizeof(swatch);
+    for (unsigned i=0;i<16;i++,at+=3) custom_colors[i]=(uint32_t)data[at]<<16 | (uint32_t)data[at+1]<<8 | data[at+2];
+    jpeg_quality=data[8]; fg=swatch[selected_swatch];
+    dmg_all(); layout(); return 0;
+}
+static int settings_save(void)
+{
+    if (!settings_path[0]) return 0;
+    u8 data[SETTINGS_BYTES]; memcpy(data,"CIUKPNT1",8); data[8]=(u8)jpeg_quality;
+    memcpy(data+9,pal,sizeof(pal)); memcpy(data+9+sizeof(pal),swatch,sizeof(swatch));
+    unsigned at=9+sizeof(pal)+sizeof(swatch);
+    for (unsigned i=0;i<16;i++,at+=3) {
+        data[at]=(u8)(custom_colors[i]>>16); data[at+1]=(u8)(custom_colors[i]>>8); data[at+2]=(u8)custom_colors[i];
+    }
+    char temp[PAINT_PATH_MAX+32]; static unsigned serial; int fd=-1;
+    for (unsigned i=0;i<32;i++) {
+        snprintf(temp,sizeof(temp),"%s.%u.tmp",settings_path,++serial);
+        fd=open(temp,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if (fd>=0) break;
+        if (errno!=EEXIST) return -errno;
+    }
+    if (fd<0) return -EEXIST;
+    FILE *f=fdopen(fd,"wb");
+    if (!f) { int r=-errno; close(fd); unlink(temp); return r; }
+    int r=fwrite(data,1,sizeof(data),f)==sizeof(data) ? 0 : -EIO;
+    if (fclose(f)) r=-EIO;
+    if (!r && rename(temp,settings_path)) r=-errno;
+    if (r) unlink(temp);
+    return r;
+}
 static const char *format_ext(enum paint_format f)
 { return f==PAINT_PNG ? ".png" : f==PAINT_GIF ? ".gif" : f==PAINT_JPEG ? ".jpg" : ".bmp"; }
 /* 1 and the format for a known extension; BMP keeps the current bitmap depth. */
@@ -2098,6 +2161,10 @@ static int accept_controls(struct du_ui *u, int button, void *arg)
         }
     } else if (d->id==D_FORMAT) {
         for (int i=0;i<5;i++) if (d->items[2+i].value) candidate_format=(enum paint_format)i;
+        candidate_quality=jpeg_quality;
+        if (candidate_format==PAINT_JPEG && !integer(d->items[8].text,1,100,&candidate_quality)) {
+            du_set_text(&d->items[7],"JPEG quality must be 1-100:"); d->focus=8; return 1;
+        }
     } else if (d->id==D_FONT) {
         candidate_font=d->items[2].active; candidate_scale=number(d->items[4].text,4);
         candidate_bold=d->items[5].value;
@@ -2141,14 +2208,17 @@ static void stretch_dialog(void)
 }
 static void colours_dialog(void)
 {
-    if (du_color_dialog(ui,D_COLOURS,rgb(fg),custom_colors,DU_COLOR_FULL_OPEN))
+    if (du_color_dialog(ui,D_COLOURS,rgb(fg),custom_colors,0))
         error_message(-ENOMEM);
 }
 static void format_dialog(void)
 {
-    custom_dialog(D_FORMAT,"Save As - File Format",350,220);
+    custom_dialog(D_FORMAT,"Save As - File Format",350,280);
     static const char *const labels[]={"Original 8-bit bitmap (*.bmp)","24-bit bitmap (*.bmp)","PNG image (*.png)","GIF image (*.gif)","JPEG image (*.jpg)"};
     for (int i=0;i<5;i++) { struct du_widget *w=control(2+(unsigned)i,DU_RADIO,labels[i],20,38+i*25,310,22); w->value=i==(int)save_format; }
+    char quality[8]; snprintf(quality,sizeof(quality),"%d",jpeg_quality);
+    control(7,DU_LABEL,"JPEG &quality (1-100):",20,180,218,22);
+    control(8,DU_EDIT,quality,248,180,60,22);
     ui->dialog.accept=accept_controls;
 }
 static void font_dialog(void)
@@ -2261,7 +2331,7 @@ static int index_in_images(u8 index)
     }
     return 0;
 }
-/* Edit Colours: the colour (0-255 per channel) becomes the foreground and replaces one of the 14 custom swatches.
+/* Edit Colors: the color (0-255 per channel) becomes the foreground and edits the selected swatch.
  * The picture is indexed, so an unused palette entry (above the scheme colours) is redefined; with all in use the
  * nearest existing colour is taken instead. Returns the palette index. */
 static int define_colour(int red, int green, int blue)
@@ -2277,9 +2347,7 @@ static int define_colour(int red, int green, int blue)
         }
     }
     if (found<0) found=nearest(r6,g6,b6);
-    int boxed=0;
-    for (int k=0;k<NSWATCH;k++) boxed|=swatch[k]==found;
-    if (!boxed) swatch[14+custom_next++%14]=(u8)found;   /* a colour already in a box is only selected */
+    swatch[selected_swatch]=(u8)found;
     fg=(u8)found;
     return found;
 }
@@ -2317,13 +2385,20 @@ static void dialog_result(const struct du_event *e)
         if (!ext || !format_of(ext,&save_format)) { abandon(); message("Use the .bmp, .png, .gif or .jpg extension."); return; }
         do_save(pending_path);
     }
-    else if (e->id==D_FORMAT) { if (!e->index) { save_format=candidate_format; file_dialog(1); } }
+    else if (e->id==D_FORMAT) { if (!e->index) {
+        save_format=candidate_format; jpeg_quality=candidate_quality;
+        if (settings_save()) du_message(ui,D_SETTINGS,"CiukPaint","Program settings could not be saved.\nYou can still save the picture.",DU_DLG_ICON_INFO,NULL,0,0,0);
+        else file_dialog(1);
+    } }
+    else if (e->id==D_SETTINGS) file_dialog(1);
     else if (e->id==D_ATTR && !e->index) { if (candidate_w!=cv.w || candidate_h!=cv.h) resize_canvas(candidate_w,candidate_h); }
     else if (e->id==D_FLIP && !e->index) transform(candidate_transform);
     else if (e->id==D_STRETCH && !e->index) stretch_skew_apply();
-    else if (e->id==D_COLOURS && !e->index) {
+    else if (e->id==D_COLOURS) {
         uint32_t color;
-        if (!du_color_parse(e->text,&color)) define_colour((int)(color>>16)&255,(int)(color>>8)&255,(int)color&255);
+        if (!e->index && !du_color_parse(e->text,&color)) define_colour((int)(color>>16)&255,(int)(color>>8)&255,(int)color&255);
+        /* Add to Custom Colors updates the shared dialog array even on Cancel. */
+        if (settings_save()) message("Program settings could not be saved.");
     }
     else if (e->id==D_FONT && !e->index) {
         if (candidate_font<nfonts) snprintf(font_file,sizeof(font_file),"%s",font_files[candidate_font]);
@@ -2480,7 +2555,8 @@ static void event(struct du_ui *u, const struct du_event *e, void *arg)
     }
     if (tool_hot>=0) { du_invalidate_widget(u,P_TOOL+tool_hot); tool_hot=-1; }
     if (e->index==DU_POINTER_DOWN && e->id>=P_SWATCH && e->id<P_SWATCH+NSWATCH) {
-        if (btn==1) fg=swatch[e->id-P_SWATCH]; else if (btn==2) bg=swatch[e->id-P_SWATCH];
+        if (btn==1) { selected_swatch=(unsigned)(e->id-P_SWATCH); fg=swatch[selected_swatch]; }
+        else if (btn==2) bg=swatch[e->id-P_SWATCH];
         if (floating && !opaque) float_render(); if (text_on) text_render(); layout(); return;
     }
     if (e->id==P_OPTIONS) { if (e->index==DU_POINTER_DOWN) { option_click(e->x,e->y); layout(); } return; }
@@ -2533,7 +2609,8 @@ int paint_attach(struct du_ui *u)
     if (ui) return -EBUSY;
     if (!u || u->count) return -EINVAL;
     partial_layout=0; dx0=dy0=0; dx1=dy1=-1;
-    ui=u; quit_cb=NULL; decline_cb=NULL; title_cb=NULL; callback_host=NULL; custom_next=0;
+    ui=u; quit_cb=NULL; decline_cb=NULL; title_cb=NULL; callback_host=NULL; selected_swatch=0;
+    settings_path[0]=0; jpeg_quality=PAINT_JPEG_DEFAULT_QUALITY;
     for (unsigned i=0;i<16;i++) custom_colors[i]=0xffffff;
     fg=BLACK; bg=WHITE; tool=prev_tool=T_PENCIL; tool_hot=-1; zoom=1;
     line_w=pen_size=1; fill_style=0; brush_kind=PEN_ROUND; brush_size=eraser_size=air_size=1;
@@ -2548,7 +2625,7 @@ int paint_attach(struct du_ui *u)
     text=text_edit.text;
     if (!img_alloc(&cv,DEF_W,DEF_H)) { du_ta_free(&text_edit); ui=NULL; return -ENOMEM; }
     img_fill(&cv,WHITE); path[0]=0; scx=scy=0;
-    u->menus=menus; u->menu_count=5; u->event=event; u->paint=render; u->layout=relayout; u->user=NULL;
+    u->menus=menus; u->menu_count=sizeof(menus)/sizeof(menus[0]); u->event=event; u->paint=render; u->layout=relayout; u->user=NULL;
     if (!du_add(u,DU_CANVAS,P_CANVAS,(struct du_rect){0,0,1,1},"")) goto full;
     du_add(u,DU_SCROLLBAR,P_HSCROLL,(struct du_rect){0,0,1,1},"");
     du_add(u,DU_SCROLLBAR,P_VSCROLL,(struct du_rect){0,0,1,1},"");
@@ -2613,7 +2690,7 @@ int paint_save(const char *p, enum paint_format format)
     if (strlen(p)>=sizeof(path)) return -ENAMETOOLONG;
     char name[DU_TEXT_MAX]; snprintf(name,sizeof(name),"%s",p);
     finish_pending(); drop_selection();
-    int r=paint_write_image(name,format,&cv,pal);
+    int r=paint_write_image_quality(name,format,&cv,pal,jpeg_quality);
     if (!r) { snprintf(path,sizeof(path),"%s",name); save_format=format; dirty=0; update_title(); layout(); }
     return r;
 }

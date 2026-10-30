@@ -12,12 +12,14 @@
 #include "access.h"
 #include "appearance.h"
 #include "sounds.h"
+#include "layout_catalog.h"
 #define CFG_DIR "/system/settings"
 #define CFG_FILE "/system/settings/desktop.cfg"
 #define CFG_WALLPAPER_DIR "/system/wallpapers"
 #define CFG_VERSION 1
 #define CFG_DESKTOP_COLOR 0x375564u
-#define CFG_TEXT_MAX 32768
+/* fx-cursors: 64 KiB fits saved per-role pointer paths beside the other keys. */
+#define CFG_TEXT_MAX 65536
 #define CFG_PATH_MAX 256
 #define CFG_RECENT_MAX 15
 #define CFG_EXTRA_MAX 16384
@@ -28,16 +30,27 @@ enum { CFG_BAR_BOTTOM, CFG_BAR_TOP, CFG_BAR_LEFT, CFG_BAR_RIGHT };
  * Fill: uniform scale that covers the area, centred crop of the overflow. */
 enum { CFG_WALL_CENTER, CFG_WALL_STRETCH, CFG_WALL_TILE, CFG_WALL_FIT, CFG_WALL_FILL, CFG_WALL_MODES };
 /* Keyboard layouts (keyboard). */
-enum { CFG_KEYS_US, CFG_KEYS_IT, CFG_KEYS_COUNT };
+#define CFG_KEY_ENUM(id, code, name, language, klid, hkl) CFG_KEYS_##id,
+enum { CIUKI_LAYOUTS(CFG_KEY_ENUM) CFG_KEYS_COUNT };
+#undef CFG_KEY_ENUM
+enum { CFG_SWITCH_NONE, CFG_SWITCH_ALT_SHIFT, CFG_SWITCH_CTRL_SHIFT };
 #define CFG_THEMES 2
 #define CFG_ICON_SPACING_MIN 60
 #define CFG_ICON_SPACING_MAX 256
 #define CFG_MOUSE_MIN 1
 #define CFG_MOUSE_MAX 10
 #define CFG_MOUSE_NORMAL 5
+#define CFG_POINTER_ROLES 16
+#define CFG_POINTER_USERS 4
+#define CFG_POINTER_BUILTINS 14
+struct cfg_pointer_scheme {
+    char name[32];
+    int base;
+    char file[CFG_POINTER_ROLES][CFG_PATH_MAX];
+};
 #define CFG_DESKTOP_THEMES 4
 struct cfg_desktop_theme {
-    char name[32], wallpaper[CFG_PATH_MAX], skin[32];
+    char name[AP_NAME_MAX], wallpaper[CFG_PATH_MAX], skin[32];
     int wallpaper_mode, saver_enabled, saver_seconds, saver_kind, pointer_scheme;
     int document_icon, recycle_icon;
     uint32_t desktop_color;
@@ -46,12 +59,12 @@ struct cfg_desktop_theme {
 };
 struct ciuki_settings {
     struct regional regional;
-    char desktop_theme_name[32];
+    char desktop_theme_name[AP_NAME_MAX];
     int document_icon, recycle_icon;
     struct cfg_desktop_theme desktop_themes[CFG_DESKTOP_THEMES];
     struct appearance appearance;
     int appearance_set;
-    char scheme[32];
+    char scheme[AP_NAME_MAX];
     struct ap_scheme schemes[AP_SCHEMES];
     char theme[32];                 /* "Platinum", "Ciuki Blue" */
     char wallpaper[CFG_PATH_MAX];   /* "ciuki", "none", "builtin:<name>" or an absolute file path */
@@ -76,19 +89,36 @@ struct ciuki_settings {
     int cursor_blink_ms;            /* 0 = steady; otherwise 100..1200 */
     int mouse_swap, mouse_trails;   /* boolean, 0/1 (off) or 2..7 */
     int wheel_lines;                /* 0..100, 101 = one page */
-    int pointer_scheme;             /* 0 Ciuki, 1 large, 2 inverted */
-    int layout_switch;              /* Left Alt+Shift and tray indicator */
+    int pointer_scheme;             /* supplied base; legacy IDs 0/1/2 retained */
+    char pointer_name[32];
+    char pointer_file[CFG_POINTER_ROLES][CFG_PATH_MAX];
+    struct cfg_pointer_scheme pointer_saved[CFG_POINTER_USERS];
+    int layout_switch;              /* CFG_SWITCH_* */
+    int keyboard_mask, keyboard_default, language_indicator;
     struct access_settings access;  /* G25: access_* keys (access.h) */
     char recent[CFG_RECENT_MAX][CFG_PATH_MAX];
     unsigned recent_count;          /* newest first */
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
+_Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");
+extern const char *const cfg_pointer_names[CFG_POINTER_BUILTINS];
+extern const char *const cfg_pointer_roles[CFG_POINTER_ROLES];
+static const unsigned cfg_pointer_shapes[CFG_POINTER_ROLES]={0,1,2,3,4,5,6,7,8,9,10,11,12,19,20,21};
+int cfg_pointer_select(struct ciuki_settings *, unsigned index);
+int cfg_pointer_save(struct ciuki_settings *, const char *name);
+int cfg_pointer_delete(struct ciuki_settings *, unsigned slot);
+int cfg_pointer_browse(struct ciuki_settings *, unsigned role, const char *path);
 extern const char *const cfg_theme_names[CFG_THEMES];
 extern const char *const cfg_mode_names[CFG_WALL_MODES];
-extern const char *const cfg_keyboard_names[CFG_KEYS_COUNT];     /* "us", "it" */
-extern const char *const cfg_keyboard_labels[CFG_KEYS_COUNT];    /* "English (US)", "Italian" */
+extern const char *const cfg_keyboard_names[CFG_KEYS_COUNT];     /* Catalog codes. */
+extern const char *const cfg_keyboard_labels[CFG_KEYS_COUNT];    /* English display names. */
 int *cfg_input_field(struct ciuki_settings *, unsigned key);
 int cfg_input_set(struct ciuki_settings *, unsigned key, unsigned value);
+int cfg_keyboard_next(const struct ciuki_settings *, int direction);
+int cfg_keyboard_add(struct ciuki_settings *, int layout);
+int cfg_keyboard_remove(struct ciuki_settings *, int layout);
+int cfg_keyboard_replace(struct ciuki_settings *, int old_layout, int layout);
+void cfg_keyboard_sanitize(struct ciuki_settings *);
 void cfg_defaults(struct ciuki_settings *);
 /* Parses text over the defaults already in *s; returns the number of lines
  * that were rejected (bad value or overlong); those keep their defaults. */

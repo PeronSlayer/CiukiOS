@@ -759,6 +759,32 @@ const struct render3d_backend *radeon3d_backend(void)
 }
 
 /* ---- Boot qualification --------------------------------------------------- */
+/* One restored minimum scene per presenter acquisition. CPU comparison and
+ * cooperative budget checks happen after leaving the engine domain. */
+static int probe_scene(struct radeon3d_device *d,const struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS])
+{
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=enter(d); if (e) return e;
+    e=execute(d,q,r);
+    leave(d);
+    return e ? e : r3d_probe_check(d->qualification);
+}
+static void probe_fault(struct radeon3d_device *d)
+{
+    if (d->lost) return;
+    int e=d->memory.enter(d->memory.ctx,d->generation);
+    if (!e) {
+        d->locked=true; quarantine(d); d->locked=false;
+        d->memory.leave(d->memory.ctx);
+    } else {
+        /* No register access without ownership; retain every resource. */
+        d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+        d->lost=true; d->engine->active=false; d->engine->quarantined=true; d->engine->cpu_safe=false;
+        d->engine->reason="render3d_fault";
+        if (d->lost_notify) d->lost_notify(d->memory.ctx);
+    }
+}
 int radeon3d_probe(struct radeon3d_device *d)
 {
     if (!d || !d->engine || !d->engine->group || !d->memory.read || !d->memory.write || !d->memory.enter ||
@@ -776,9 +802,8 @@ int radeon3d_probe(struct radeon3d_device *d)
     q->vertices[1]=(struct render3d_vertex){56<<16,8<<16,16384,65536,0xffffffffu,65536,0};
     q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     int e=validate(d,q,r); if (e) return e;
-    e=enter(d); if (e) return e;
     d->probing=true; d->engine->render3d_qualified=true;
-    e=execute(d,q,r);
+    e=probe_scene(d,q,r);
     if (!e) {
         d->failed_phase=7;
         uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
@@ -795,7 +820,7 @@ int radeon3d_probe(struct radeon3d_device *d)
     if (!e) {
         q->flags=R3D_TEXTURED|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) d->failed_phase=7;
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
             (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=-EIO;
@@ -803,7 +828,7 @@ int radeon3d_probe(struct radeon3d_device *d)
     if (!e) {
         q->flags=R3D_FEATURES;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) {
             d->failed_phase=7;
             uint32_t pixel=((uint32_t *)r[0]->shadow)[16*64+16];
@@ -818,9 +843,10 @@ int radeon3d_probe(struct radeon3d_device *d)
         if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
     if (!e) e=idle(d);
     d->probing=false;
-    if (e) quarantine(d);
-    else { d->qualified=true; d->failed_phase=0; }
-    leave(d); return e;
+    if (e && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
+    else if (!e) { d->qualified=true; d->failed_phase=0; }
+    if (e) d->engine->render3d_qualified=false;
+    return e;
 }
 static void fullsize_scene(struct render3d_request *q,unsigned w,unsigned h,unsigned phase)
 {
@@ -866,6 +892,7 @@ static int fullsize_compare(struct radeon3d_device *d,struct render3d_resource *
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
         if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) return -EILSEQ;
         for (unsigned shift=0;shift<32;shift+=8) {
@@ -953,7 +980,7 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     for (unsigned phase=0;phase<23 && !e;phase++) {
         struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) { hw[i]=hardware[i]; ref[i]=reference[i]; }
@@ -964,8 +991,8 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
         d->precision_phase=phase+1;
         precision_scene(q,hw,phase);
         for (unsigned t=2;t<=4;t+=2) memcpy(ref[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+        if (e) break;
         e=validate(d,q,hw); if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now(d->engine->io.ctx);
@@ -977,6 +1004,7 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
+            e=r3d_probe_checkpoint(d->qualification); if (e) break;
             if (y%16 && y!=hw[0]->height-1) continue;
             for (unsigned x=0;x<hw[0]->width;x++) {
                 unsigned at=y*hw[0]->width+x;
@@ -1018,8 +1046,8 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
     for (unsigned phase=0;phase<4 && !e;phase++) {
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
+        if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now(d->engine->io.ctx);
         e=execute(d,q,hw);

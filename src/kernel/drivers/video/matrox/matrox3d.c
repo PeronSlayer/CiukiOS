@@ -875,6 +875,17 @@ static int post_probe_2d(struct matrox3d_device *d)
 /* ---- boot qualification -------------------------------------------------
  * Positive probes only inside the claimed heap. Every scene is shared with
  * the Savage programme so the same evidence is produced per family. */
+/* One restored minimum scene per presenter acquisition. CPU comparison and
+ * cooperative budget checks happen after leaving the engine domain. */
+static int probe_scene(struct matrox3d_device *d,const struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS])
+{
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=enter(d); if (e) return e;
+    e=execute(d,q,r);
+    leave(d);
+    return e ? e : r3d_probe_check(d->qualification);
+}
 static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     memset(q,0,sizeof(*q)); q->flags=R3D_FEATURES; q->count=3; q->clear_depth=65535;
@@ -883,7 +894,7 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
     q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     for (unsigned i=0;i<4;i++) r[i]->resident=false;
     int e=validate(d,q,r); if (e) return e;
-    e=execute(d,q,r);
+    e=probe_scene(d,q,r);
     if (!e) {
         d->failed_phase=7;
         uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
@@ -900,7 +911,7 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
     if (!e) {
         q->flags=R3D_TEXTURED|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) d->failed_phase=7;
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
             (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=-EILSEQ;
@@ -908,7 +919,7 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
     if (!e) {
         q->flags=R3D_FEATURES;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) {
             d->failed_phase=7;
             uint32_t pixel=((uint32_t *)r[0]->shadow)[16*64+16];
@@ -924,6 +935,21 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
     if (!e) e=idle(d);
     return e;
 }
+static void probe_fault(struct matrox3d_device *d)
+{
+    if (d->lost) return;
+    int e=d->memory.enter(d->memory.ctx,d->generation);
+    if (!e) {
+        d->locked=true; quarantine(d); d->locked=false;
+        d->memory.leave(d->memory.ctx);
+    } else {
+        /* No register access without ownership; retain every resource. */
+        d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+        d->lost=true; d->engine->active=false; d->engine->quarantined=true; d->engine->cpu_safe=false;
+        d->engine->reason="render3d_fault";
+        if (d->lost_notify) d->lost_notify(d->memory.ctx);
+    }
+}
 int matrox3d_probe(struct matrox3d_device *d)
 {
     if (!d || !d->engine || !d->memory.read || !d->memory.write || !d->memory.enter ||
@@ -936,7 +962,7 @@ int matrox3d_probe(struct matrox3d_device *d)
     struct render3d_resource *r[R3D_REFS]={0};
     for (unsigned i=0;i<4;i++) r[i]=&c->resources[i];
     struct render3d_request *q=(void *)d->consumer->ring[0];
-    int e=enter(d); if (e) return e;
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
     d->probing=true;
     for (unsigned encoding=0;encoding<MATROX3D_ENCODINGS;encoding++) {
         d->encoding=MATROX3D_ENCODINGS-1-encoding;
@@ -946,12 +972,14 @@ int matrox3d_probe(struct matrox3d_device *d)
         if (!e || e!=-EILSEQ || d->lost) break;
     }
     if (!d->lost && d->engine->cpu_safe) {
-        int check=post_probe_2d(d); if (check) e=check;
+        int check=enter(d);
+        if (!check) { check=post_probe_2d(d); leave(d); }
+        if (check) e=check;
     }
     d->probing=false;
-    if (e && e!=-EILSEQ) quarantine(d);
+    if (e && e!=-EILSEQ && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
     else if (!e) { d->qualified=true; d->failed_phase=0; }
-    leave(d); return e;
+    return e;
 }
 static void fullsize_scene(const struct matrox3d_device *d,struct render3d_request *q,unsigned w,unsigned h,unsigned phase)
 {
@@ -997,6 +1025,7 @@ static int fullsize_compare(struct matrox3d_device *d,struct render3d_resource *
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
         if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) return -EILSEQ;
         for (unsigned shift=0;shift<32;shift+=8) {
@@ -1088,7 +1117,7 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     for (unsigned phase=0;phase<23 && !e;phase++) {
         struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) { hw[i]=hardware[i]; ref[i]=reference[i]; }
@@ -1101,8 +1130,8 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
         struct render3d_resource *rr[R3D_REFS]; memcpy(rr,ref,sizeof(rr));
         if (!(q->flags&R3D_TEXTURE1)) { hw[4]=0; rr[4]=0; }
         for (unsigned t=2;t<=4;t+=2) if (hw[t]) memcpy(rr[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,rr,&job,&d->consumer->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,rr,&d->consumer->host);
+        if (e) break;
         e=validate(d,q,hw); if (e) { if (e==-EOPNOTSUPP) e=-EILSEQ; break; }
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
@@ -1114,6 +1143,7 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
+            e=r3d_probe_checkpoint(d->qualification); if (e) break;
             if (y%16 && y!=hw[0]->height-1) continue;
             for (unsigned x=0;x<hw[0]->width;x++) {
                 unsigned at=y*hw[0]->width+x;
@@ -1159,8 +1189,8 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
         memcpy(hh,hw,sizeof(hh)); memcpy(rr,ref,sizeof(rr));
         if (!(q->flags&R3D_TEXTURE1)) { hh[4]=0; rr[4]=0; }
         e=validate(d,q,hh); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,rr,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,rr,&reference->host);
+        if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
         e=execute(d,q,hh);

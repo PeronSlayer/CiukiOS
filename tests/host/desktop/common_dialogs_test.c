@@ -116,7 +116,7 @@ static void click_row(struct du_widget *list, unsigned row)
 }
 
 enum { ID_ACCEPT = -1000, ID_CANCEL = -1001, ID_UP = -2000, ID_LIST = -3000, ID_NAME = -4000, ID_FOLDER = -5000, ID_PLACES = -8000,
-       ID_NEWDIR = -9000, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404 };
+       ID_NEWDIR = -9000, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404, ID_SUB_CANCEL = -9405 };
 
 static void patterns(void)
 {
@@ -348,6 +348,60 @@ static void edit_undo(void)
     puts("PASS G16 edit undo: typing and deleting runs, cut, paste, redo by a second undo, Alt+Backspace, last edited control");
 }
 
+static void create_prompt(void)
+{
+    fs_reset();
+    char files[512]; memset(files, 0x5a, sizeof(files));
+    struct du_file_result result = {.files = files, .capacity = sizeof(files)};
+    struct du_file_options o = {.flags = DU_FILE_CREATE_PROMPT | DU_FILE_READONLY_BOX | DU_FILE_READONLY,
+        .folder = "/docs", .name = "new", .default_ext = "txt", .lister = fs_lister, .result = &result};
+    count = 0; assert(!du_file_open(&u, 180, &o));
+    key(DU_KEY_ENTER);
+    assert(u.dialog.sub == 4 && !count && !result.count && files[0] == 0x5a);
+    assert(!dlg(ID_SUB_YES)->hidden && !dlg(ID_SUB_NO)->hidden && !dlg(ID_SUB_CANCEL)->hidden && dlg(ID_SUB_EDIT)->hidden);
+    equivalent("create prompt"); frame("file-create-prompt");
+    /* Default No and mouse Cancel both return to the same name and folder. */
+    key(DU_KEY_ENTER); assert(u.dialog.kind && !u.dialog.sub && !count && !strcmp(dlg(ID_NAME)->text, "new"));
+    frame("file-create-no"); equivalent("create No");
+    key(DU_KEY_ENTER); assert(u.dialog.sub == 4);
+    click_widget(dlg(ID_SUB_CANCEL)); assert(u.dialog.kind && !u.dialog.sub && !count && !result.count);
+    frame("file-create-cancel"); equivalent("create Cancel");
+    key(DU_KEY_ENTER); key(DU_KEY_ESC); assert(u.dialog.kind && !u.dialog.sub && !count);
+    /* Tab reaches Cancel; Shift+Tab and arrows also navigate all three buttons. */
+    key(DU_KEY_ENTER); key(DU_KEY_TAB); assert(u.dialog.items[u.dialog.focus].id == ID_SUB_CANCEL);
+    hold(DU_KEY_LSHIFT, 1); key(DU_KEY_TAB); hold(DU_KEY_LSHIFT, 0);
+    assert(u.dialog.items[u.dialog.focus].id == ID_SUB_NO);
+    key(DU_KEY_LEFT); assert(u.dialog.items[u.dialog.focus].id == ID_SUB_YES);
+    key(DU_KEY_ENTER);
+    assert(!u.dialog.kind && count == 1 && last()->index == 0 && !strcmp(last()->text, "/docs/new.txt"));
+    assert(result.count == 1 && result.read_only && last()->modifiers == DU_FILE_READONLY && !strcmp(files, "/docs/new.txt"));
+    assert(fs_find("/docs/new.txt") < 0 && fs_count == 10); /* confirmation does not create */
+    equivalent("create Yes"); frame("file-create-yes");
+    /* Existing files bypass creation; the must-exist and path errors still win. */
+    o.name = "a"; count = 0; assert(!du_file_open(&u, 181, &o)); key(DU_KEY_ENTER);
+    assert(!u.dialog.kind && count == 1 && !strcmp(last()->text, "/docs/a.txt"));
+    o.name = "missing"; o.flags |= DU_FILE_FILE_MUST_EXIST;
+    count = 0; assert(!du_file_open(&u, 182, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 2 && !count);
+    du_dialog_close(&u); o.flags &= ~DU_FILE_FILE_MUST_EXIST;
+    o.name = "/nowhere/missing"; assert(!du_file_open(&u, 183, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 2 && !count);
+    du_dialog_close(&u);
+    /* Multiple mode allows a single missing name, but never two missing names. */
+    o.flags |= DU_FILE_ALLOW_MULTIPLE; o.name = "\"new file\"";
+    assert(!du_file_open(&u, 184, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 4 && !count);
+    click_widget(dlg(ID_SUB_YES)); assert(!u.dialog.kind && result.count == 1 && !strcmp(files, "/docs/new file.txt"));
+    count = 0; o.name = "\"missing\" \"also missing\"";
+    assert(!du_file_open(&u, 185, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 2 && !count);
+    du_dialog_close(&u);
+    /* Native drive syntax must validate rather than bypassing the new flag. */
+    o.name = "C:\\docs\\new"; assert(!du_file_open(&u, 186, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 4 && !count);
+    click_widget(dlg(ID_SUB_YES)); assert(!u.dialog.kind && !strcmp(files, "/docs/new.txt"));
+    count = 0; o.flags = DU_FILE_SAVE | DU_FILE_CREATE_PROMPT | DU_FILE_OVERWRITE_PROMPT; o.name = "a.txt";
+    assert(!du_file_open(&u, 187, &o)); key(DU_KEY_ENTER); assert(u.dialog.sub == 1 && dlg(ID_SUB_CANCEL)->hidden && !count);
+    du_dialog_close(&u);
+    o.name = "new"; assert(!du_file_open(&u, 188, &o)); key(DU_KEY_ENTER); assert(!u.dialog.kind && !strcmp(last()->text, "/docs/new.txt"));
+    puts("PASS fx-cd2 create prompt: Yes/No/Cancel/Escape, default extension, no creation, Read Only, validation, multiple mode and unchanged Save As");
+}
+
 static void controls(void)
 {
     combo_box(); track_bar(); up_down(); tooltips(); edit_undo();
@@ -369,14 +423,22 @@ static void file_dialog(void)
     assert(!strcmp(du_combo_text(type), "Text Files (*.txt)") && type->count == 3);
     assert(dlg(ID_NEWDIR) && dlg(ID_NEWDIR)->tip[0] && !strcmp(dlg(ID_UP)->tip, "Up One Level"));
     frame("file-save");
-    /* Look in is an editable drop-down: the folder hierarchy (indented) then the other places; a pick navigates. */
+    /* Desktop > My Computer > C: > docs; indentation applies to icons too. */
     struct du_widget *look = dlg(ID_FOLDER);
-    assert(look->kind == DU_COMBO && look->editable && look->count >= 3 && look->value == 1 && !strcmp(look->text, "/docs"));
-    assert(!strcmp(look->items[1].text[0], "  docs") && look->items[1].icon16 && look->items[0].icon16);
-    du_combo_drop(&u, look, 1); assert(u.combo_open == look); frame("file-lookin-open"); du_combo_drop(&u, look, 0);
+    assert(look->kind == DU_COMBO && look->editable && look->count == 4 && look->value == 3 && !strcmp(look->text, "/docs"));
+    assert(!strcmp(look->items[0].text[0], "Desktop") && look->items[0].depth == 0);
+    assert(!strcmp(look->items[1].text[0], "My Computer") && look->items[1].depth == 1);
+    assert(!strcmp(look->items[2].text[0], "CiukiOS (C:)") && look->items[2].depth == 2);
+    assert(!strcmp(look->items[3].text[0], "docs") && look->items[3].depth == 3);
+    for (unsigned i = 0; i < look->count; i++) assert(look->items[i].icon16);
+    /* No network file service exists, so neither toolbar nor namespace offers Network. */
+    for (unsigned i = 0; i < u.dialog.count; i++) if (!u.dialog.items[i].hidden)
+        assert(!strstr(u.dialog.items[i].text, "Network") && !strstr(u.dialog.items[i].tip, "Network"));
+    for (unsigned i = 0; i < look->count; i++) assert(!strstr(look->items[i].text[0], "Network"));
+    key(DU_KEY_F4); assert(u.combo_open == look); frame("file-lookin-open"); key(DU_KEY_ESC); assert(!u.combo_open);
     u.dialog.focus = (int)(look - u.dialog.items); key(DU_KEY_UP);
-    assert(!strcmp(u.dialog.folder, "/") && !strcmp(look->text, "/") && look->value == 0);
-    du_set_text(look, "/docs"); key(DU_KEY_ENTER); assert(!strcmp(u.dialog.folder, "/docs") && look->value == 1);
+    assert(!strcmp(u.dialog.folder, "/") && !strcmp(look->text, "/") && look->value == 2);
+    du_set_text(look, "/docs"); key(DU_KEY_ENTER); assert(!strcmp(u.dialog.folder, "/docs") && look->value == 3);
     u.dialog.focus = (int)(name - u.dialog.items);
     /* The view and navigation buttons are icon tool buttons with tooltips. */
     assert(dlg(ID_UP)->kind == DU_TOOLBUTTON && dlg(ID_UP)->icon && dlg(ID_VLIST)->kind == DU_TOOLBUTTON && dlg(ID_VICONS)->tip[0] && dlg(ID_VDETAILS)->tip[0]);
@@ -689,7 +751,7 @@ int main(int argc, char **argv)
     du_init(&u, pixels, W, H); u.event = handler;
     patterns(); colours_and_fonts(); find_search();
     controls();
-    file_dialog(); file_multiple();
+    file_dialog(); file_multiple(); create_prompt();
     dialogs(); folder_rename();
     puts("PASS G16 common controls and dialogs");
     return 0;

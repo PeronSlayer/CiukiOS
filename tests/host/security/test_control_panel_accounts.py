@@ -42,7 +42,8 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
          *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea',
                                              'icons', 'icon_map', 'iconx', 'fileicon'))]
 
-PANEL += ['tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
+PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
+          'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
           'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c',
           'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',
@@ -75,8 +76,17 @@ class ControlPanelAccountsTests(unittest.TestCase):
         library = ft.host()
         include = OUT / 'include'
         include.mkdir(exist_ok=True)
-        if not (include / 'ciuki').exists():
-            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
+        ciuki = include / 'ciuki'
+        if ciuki.is_symlink():
+            ciuki.unlink()
+        ciuki.mkdir(exist_ok=True)
+        for header in (ROOT / 'sdk/sysroot-overlay/include/ciuki').iterdir():
+            if header.name != 'runtime.h' and not (ciuki / header.name).exists():
+                (ciuki / header.name).symlink_to(header, target_is_directory=header.is_dir())
+        # Native glue needs the syscall declaration, not newlib's i386 TLS.
+        (ciuki / 'runtime.h').write_text(
+            '#include <stdint.h>\n'
+            'uint32_t ciuki_syscall(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);\n')
         for source in PANEL:
             obj = OUT / (source.replace('/', '_') + '.o')
             subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE,

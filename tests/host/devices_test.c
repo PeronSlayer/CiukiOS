@@ -140,7 +140,19 @@ struct process *proc_current(void) { return &process; }
 static struct ciuki_devices_info user;
 static struct ciuki_firmware_page user_firmware;
 static struct ciuki_hardware_info user_hardware;
-static bool hardware_active;
+static bool hardware_active, resource_active;
+static struct ciuki_resource_status user_resource;
+#include <ciuki/ledger.h>
+#include <ciuki/desktop.h>
+static struct mm_ledger resource_memory;
+static struct grants_console_state resource_console;
+static int64_t resource_commit;
+static bool resource_fullscreen, resource_present;
+void ledger_snapshot(struct mm_ledger *out) { *out=resource_memory; }
+int64_t ledger_commit_headroom(void) { return resource_commit; }
+void grants_console_snapshot(struct grants_console_state *out) { *out=resource_console; }
+bool display_fullscreen_active(void) { return resource_fullscreen; }
+bool display_present_active(void) { return resource_present; }
 void thinkpad_ec_smbios_snapshot(struct thinkpad_ec_smbios *s)
 { memset(s,0,sizeof(*s)); s->valid=true; strcpy(s->vendor,"Fixture vendor"); strcpy(s->bios_date,"10/22/1999"); }
 bool bootlog_report_snapshot(uint32_t *position,uint32_t *dropped,char *pending,size_t cap,size_t *n)
@@ -158,11 +170,11 @@ int firmware_inventory_page(struct ciuki_firmware_page *p)
 }
 static int accessible = 1, copy_error;
 bool ua_range(const struct uaddr *u, uint32_t a, uint32_t n, uint32_t prot)
-{ (void)u; ranges++; assert((n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware)) && prot == (PROT_READ | PROT_WRITE)); return accessible && a == 0x1000; }
+{ (void)u; ranges++; assert((n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource)) && prot == (PROT_READ | PROT_WRITE)); return accessible && a == 0x1000; }
 int copy_from_user(void *out, uint32_t a, uint32_t n)
-{ assert(a == 0x1000 && (n == 8 || n == 20)); if (copy_error) return copy_error; memcpy(out, hardware_active ? (void *)&user_hardware : n == 8 ? (void *)&user : (void *)&user_firmware, n); return 0; }
+{ assert(a == 0x1000 && (n == 8 || n == 20)); if (copy_error) return copy_error; memcpy(out, resource_active ? (void *)&user_resource : hardware_active ? (void *)&user_hardware : n == 8 ? (void *)&user : (void *)&user_firmware, n); return 0; }
 int copy_to_user(uint32_t a, const void *in, uint32_t n)
-{ assert(a == 0x1000 && (n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware))); copies++; if (copy_error) return copy_error; memcpy(n == sizeof(user_hardware) ? (void *)&user_hardware : n == sizeof(user) ? (void *)&user : (void *)&user_firmware, in, n); return 0; }
+{ assert(a == 0x1000 && (n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource))); copies++; if (copy_error) return copy_error; memcpy(n == sizeof(user_resource) ? (void *)&user_resource : n == sizeof(user_hardware) ? (void *)&user_hardware : n == sizeof(user) ? (void *)&user : (void *)&user_firmware, in, n); return 0; }
 extern bool storage_readonly_info(unsigned,char *,unsigned) __attribute__((weak));
 static bool volume_locked;
 bool storage_readonly_info(unsigned drive,char *text,unsigned bytes)
@@ -266,8 +278,42 @@ static void com_inventory(void)
     com_visible=false;
     puts("PASS devices: COM generation/resources/owner/logger/quarantine, no probe on refresh");
 }
+static void resource_query_test(void)
+{
+    resource_active=true;
+    user_resource=(struct ciuki_resource_status){.version=4,.size=sizeof(user_resource)};
+    process.pid=37;
+    resource_console=(struct grants_console_state){.user_owner=37,.user_session=8,.active_session=8};
+    resource_memory.zone[2].free=1234; resource_memory.zone[1].free=9876;
+    resource_memory.low=1024; resource_memory.high=2048; resource_memory.pressure=true;
+    resource_memory.reclaim_stalls=7; resource_memory.reclaim_episodes=9;
+    resource_commit=-12;
+    assert(!devices_query(0x1000,sizeof(user_resource)));
+    assert(user_resource.free_pages==1234 && user_resource.low_pages==1024 && user_resource.high_pages==2048);
+    assert(user_resource.commit_available_pages==-12 && user_resource.pressure==1);
+    assert(user_resource.reclaim_stalls==7 && user_resource.reclaim_episodes==9);
+    assert(user_resource.interactive && !user_resource.fullscreen);
+    resource_fullscreen=true; assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.fullscreen);
+    resource_fullscreen=false; resource_present=true;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.fullscreen);
+    resource_console.trusted=true;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && !user_resource.interactive);
+    resource_console.trusted=false; resource_console.active_session=0;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && !user_resource.interactive);
+    resource_console.active_session=8; resource_console.user_owner=38;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && !user_resource.interactive);
+    user_resource.version=3; assert(devices_query(0x1000,sizeof(user_resource))==-EINVAL);
+    user_resource.version=4; user_resource.size=8; assert(devices_query(0x1000,sizeof(user_resource))==-EINVAL);
+    user_resource.size=sizeof(user_resource); accessible=0;
+    assert(devices_query(0x1000,sizeof(user_resource))==-EFAULT); accessible=1;
+    assert(devices_query(UINT32_MAX-8,sizeof(user_resource))==-EFAULT);
+    copy_error=-EFAULT; assert(devices_query(0x1000,sizeof(user_resource))==-EFAULT); copy_error=0;
+    resource_active=false;
+    puts("PASS ER-6 resource inventory: ledger, reclaim, console, fullscreen, validation");
+}
 int main(void)
 {
+    resource_query_test();
     hardware_active=true;
     user_hardware=(struct ciuki_hardware_info){.version=3,.size=sizeof(user_hardware)};
     g_boot.memmap_source=1; g_boot.e820_count=3;

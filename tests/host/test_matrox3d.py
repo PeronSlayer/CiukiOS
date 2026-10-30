@@ -45,6 +45,9 @@ class Matrox3DTests(unittest.TestCase):
             VIDEO+'attempt.c', 'src/kernel/lib/fmt.c'])
         for variant in range(18):
             subprocess.run([str(binary), str(variant)], check=True)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+            subprocess.run([str(binary), '16'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
 
     def test_target(self):
         OUT.mkdir(parents=True, exist_ok=True)

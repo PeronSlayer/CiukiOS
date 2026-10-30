@@ -2,6 +2,7 @@
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
+#include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
 #include "../gfxdemo/benchmark.h"
@@ -18,6 +19,7 @@
 #include "wallpaper_io.h"
 #include "diag_record.h"
 #include "profile.h" /* sec-user-05: session profile root and temp */
+#include "../control/internet_storage.h"
 #include "logon_session.h"   /* sec-user-03 */
 #include "../logon/logon_proto.h"
 #ifdef __i386__
@@ -187,6 +189,7 @@ static const char *const pause_names[PAUSE_REASONS]={"idle","input","frame","ani
 /* G25 accessibility glue (access_desktop.c): the filters' timers (SlowKeys, hot-key holds, MouseKeys, time-out). */
 extern void desk_access_tick(struct desktop *) __attribute__((weak));
 extern uint64_t desk_access_wake(const struct desktop *, uint64_t) __attribute__((weak));
+extern uint64_t desk_clip_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern void desk_access_settings_changed(struct desktop *) __attribute__((weak));
 static unsigned pause_reason;
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
@@ -204,10 +207,12 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
+    if (d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     if (d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
     for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
+    if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
     if (d->shell && !d->sh.gate && !d->power.state) {
@@ -222,6 +227,15 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (d->shell && !d->power.state) {
+        reason=PAUSE_TIMER;
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+            loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
+        if (d->sh.band) {
+            int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
+            if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
+                if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
+            if (scrolling) loop_deadline(now,d->sh.band_scroll_ns ? d->sh.band_scroll_ns+50000000ull : now,&wait);
+        }
         reason=PAUSE_CLOSE;
         uint64_t session=desk_session_deadline(d);   /* G3: queries, Win32 broker polls, hung closes */
         if (session) loop_deadline(now,session,&wait);
@@ -465,6 +479,23 @@ static struct {
     unsigned exited_next;
 } launcher={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
 static struct launch_job launch_sync_job;
+/* Find Internet resolves its private sentinel on the launcher worker, so
+ * menu handling performs no settings I/O. The URL remains one argv word. */
+static ciuki_pid_t launch_spawn(struct launch_job *job)
+{
+    char *argv[LAUNCH_ARGV];memcpy(argv,job->argv,sizeof(argv));
+    struct cp_internet_options *options=NULL;
+    if(!strcmp(job->program.name,"netsurf"))for(unsigned i=1;i<LAUNCH_ARGV && argv[i];i++) {
+        if(strcmp(argv[i],"search:"))continue;
+        options=malloc(sizeof(*options));
+        if(!options) { errno=ENOMEM;return -1; }
+        if(internet_load(INTERNET_OPTIONS_PATH,options)) { int error=errno;free(options);errno=error;return -1; }
+        argv[i]=options->search;
+        break;
+    }
+    ciuki_pid_t pid=ciuki_spawn(job->program.path,argv,job->env,job->mapping,job->mappings,0);
+    int error=errno;free(options);errno=error;return pid;
+}
 static void *launcher_run(void *unused)
 {
     desk_worker_role("launcher");
@@ -484,7 +515,7 @@ static void *launcher_run(void *unused)
         uint64_t begin=monotonic();
         if (job->mark) job->mark(CIUKI_LAUNCH_BEGIN,0,job->click_ns/1000);
         errno=0;
-        ciuki_pid_t pid=ciuki_spawn(job->program.path,job->argv,job->env,job->mapping,job->mappings,0);
+        ciuki_pid_t pid=launch_spawn(job);
         int error=errno;
         uint64_t end=monotonic();
         pthread_mutex_lock(&launcher.lock);
@@ -541,7 +572,10 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* LAUNCH from Files: the path of the text file CiukNote opens (the client validated it).
      * The shell also opens Files on a folder and the Control Panel on a page.
      * Accessories that open a file (Image Viewer, Help) take it as CiukNote does. */
-    if (graphical && (kind || takes_file) && d->launch_arg) argv[at++]=d->launch_arg;
+    /* fx-pif: the DOS Box takes its single argument too: the command a DOS
+     * program's launch types (desk_w32_dos_command), so the program's own
+     * profile and PIF apply, or Files' "--settings=<path>". */
+    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox")) && d->launch_arg) argv[at++]=d->launch_arg;
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<6 && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
@@ -550,7 +584,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* Window size hint for graphical clients; the protocol has no query. */
     snprintf(job->display,sizeof(job->display),"CIUKI_DISPLAY=%ux%u",(unsigned)d->width,(unsigned)d->height);
     /* The Control Panel's keyboard layout, for libdeskui programs. */
-    snprintf(job->keymap,sizeof(job->keymap),"CIUKI_KEYMAP=%s",cfg_keyboard_names[d->sh.cfg.keyboard==CFG_KEYS_IT ? CFG_KEYS_IT : CFG_KEYS_US]);
+    snprintf(job->keymap,sizeof(job->keymap),"CIUKI_KEYMAP=%s",cfg_keyboard_names[(unsigned)d->sh.cfg.keyboard<CFG_KEYS_COUNT ? d->sh.cfg.keyboard : CFG_KEYS_US]);
     snprintf(job->tz,sizeof(job->tz),"%s",d->tz_env[0] ? d->tz_env : "TZ=UTC0");
     snprintf(job->language,sizeof(job->language),"LANG=%s",reg_locale(&d->sh.cfg.regional));
     char home[160], user[64], settings[160], profile[160];
@@ -588,6 +622,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
     c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
+    c->launch_origin=d->launch_request.origin;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
 }
@@ -645,7 +680,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     }
     if (index>=0) {
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_BEGIN,0,click_ns/1000);
-        pid=ciuki_spawn(job->program.path,job->argv,job->env,job->mapping,job->mappings,0);
+        pid=launch_spawn(job);
     }
     error=errno;
     close(pair[1]);
@@ -1524,6 +1559,8 @@ static struct {
     struct ciuki_media_state state;
     struct ciuki_media_volume volumes[26];
     struct ciuki_media_cd_state cd_states[4];
+    struct lr_disk_sample lowres_spaces[26];
+    int lowres_request, lowres_ready;
     unsigned requested, completed;
     int started, failed, pending, busy, ready, stopping, observed, ok;
     int blocking; /* completion wake installed: the UI takes the short mailbox lock, else trylock */
@@ -1589,6 +1626,8 @@ static void media_sound(struct desktop *d,int connected)
 }
 /* One bounded snapshot mailbox. The worker owns its descriptor and never
  * touches desktop/shell state. Device queries are outside the mailbox lock. */
+static int lowres_media_query(void *ctx,unsigned request,void *out,unsigned bytes)
+{ return ciuki_devctl(*(int *)ctx,request,out,bytes); }
 static void *media_run(void *arg)
 {
     desk_worker_role("media");
@@ -1599,11 +1638,14 @@ static void *media_run(void *arg)
             pthread_cond_wait(&media_worker.changed,&media_worker.lock);
         if (media_worker.stopping) { pthread_mutex_unlock(&media_worker.lock); break; }
         unsigned serial=media_worker.requested;
+        int lowres=media_worker.lowres_request;
+        media_worker.lowres_request=0;
         media_worker.pending=0; media_worker.busy=1;
         pthread_mutex_unlock(&media_worker.lock);
         struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
         struct ciuki_media_volume volumes[26]={0};
         struct ciuki_media_cd_state cd_states[4]={0};
+        struct lr_disk_sample spaces[26]={0};
         observer_open(&fd,"/dev/media");
         __atomic_store_n(&media_worker.fd,fd,__ATOMIC_RELEASE);
         int observed=fd>=0 && !ciuki_devctl(fd,MEDIA_GET_STATE,&state,sizeof(state));
@@ -1616,12 +1658,18 @@ static void *media_run(void *arg)
             cd_states[i]=(struct ciuki_media_cd_state){.version=1,.size=sizeof(cd_states[i]),.slot=i};
             if (ciuki_devctl(fd,MEDIA_CD_STATE,&cd_states[i],sizeof(cd_states[i]))) ok=0;
         }
+        /* ER-6: cached free counts only, outside the UI/mailbox lock. */
+        if (lowres && observed) for (unsigned i=2;i<26;i++)
+            lr_read_space(&spaces[i],i,&state,lowres_media_query,&fd);
         if (!ok) { __atomic_store_n(&media_worker.fd,-1,__ATOMIC_RELEASE); observer_close(&fd); }
         pthread_mutex_lock(&media_worker.lock);
         media_worker.state=state; memcpy(media_worker.volumes,volumes,sizeof(volumes));
         memcpy(media_worker.cd_states,cd_states,sizeof(cd_states));
         media_worker.observed=observed; media_worker.ok=ok;
         media_worker.completed=serial; media_worker.ready=1; media_worker.busy=0;
+        if (lowres && observed) {
+            memcpy(media_worker.lowres_spaces,spaces,sizeof(spaces)); media_worker.lowres_ready=1;
+        }
         desk_wake(d);
         pthread_mutex_unlock(&media_worker.lock);
     }
@@ -1675,7 +1723,7 @@ static void media_poll(struct desktop *d)
         int same=a->open && a->active.drive==v->drive && a->active.generation==v->generation && !strcmp(a->active.id,v->id);
         if (same && ok) {
             a->selected=media_worker.choice; a->always=media_worker.always; a->want_commit=1;
-        } else if (same) desk_shell_message(d,"AutoPlay","The media could not be checked. Please try again.",1);
+        } else if (same) desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
     }
 }
 static int media_busy(void)
@@ -1809,6 +1857,29 @@ static int mixer_watch_fd(const struct desktop *d)
 {
     if (!d->shell || d->sh.gate || d->power.state || !mixer_events) return -1;
     return d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+}
+int desk_sound_report(struct desktop *d,const struct ciuki_sound_event *event)
+{
+    int fd=d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+    struct ciuki_sound_event e=*event;
+    return fd<0 ? -1 : ciuki_devctl(fd,MIXER_REPORT_SOUND,&e,sizeof(e));
+}
+static void sound_notifications(struct desktop *d)
+{
+    int fd=d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+    if (fd<0 || !d->shell || d->sh.gate) return;
+    static unsigned last_effect=UINT32_MAX;
+    unsigned effect=(d->sh.cfg.access.sentry&ACC_ON) ? d->sh.cfg.access.sentry_dos : 0;
+    if (effect!=last_effect) {
+        struct ciuki_sentry_policy p={.version=1,.size=sizeof(p),.effect=effect};
+        if (!ciuki_devctl(fd,MIXER_SET_SENTRY,&p,sizeof(p))) last_effect=effect;
+    }
+    for (unsigned i=0;i<16;i++) {
+        struct ciuki_sound_event e={.version=1,.size=sizeof(e)};
+        if (ciuki_devctl(fd,MIXER_GET_SOUND,&e,sizeof(e)) || !e.kind) break;
+        /* Desktop alerts already carry their meaningful G25 caption. */
+        if (e.pid!=d->self_pid && desk_access_program_sound) desk_access_program_sound(d,&e);
+    }
 }
 static void mixer_poll(struct desktop *d,uint64_t now,uint64_t *next)
 {
@@ -2040,7 +2111,7 @@ static void selftest_poll(struct desktop *d)
             selftest_view.shown=v->generation;
             char text[200];
             snprintf(text,sizeof(text),"%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG.",v->reason);
-            desk_shell_message_class(d,"CiukiOS self-test",text,
+            desk_shell_notice_class(d,"CiukiOS self-test",text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }
         break;
@@ -2098,6 +2169,7 @@ void desk_v3_fixture_report(const char *line)
 { (void)ciuki_raw_probe_report(CU_PTR(line),(uint32_t)strlen(line),0,0,0,0); }
 __attribute__((weak)) void desk_w32_start(struct desktop *d) { (void)d; }
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
+__attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
 __attribute__((weak)) void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) int desk_w32_shutdown(void) { return 1; }
@@ -2352,6 +2424,8 @@ static void user_service(struct desktop *d)
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
+    s->cfg.keyboard=s->cfg.keyboard_default;
+    d->text_dead=d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=0;
     settings_snapshot_loaded=1; settings_snapshot_error=0;
     d->pictures_exists=!!s->profile.root[0] || d->pictures_exists;
     s->icon_count=0; desk_shell_apply(d);
@@ -2377,8 +2451,10 @@ static void input_settings_apply(struct desktop *d)
 }
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "customize_runtime.inc"
+#include "low_resources_runtime.inc"
 static void shell_service(struct desktop *d)
 {
+    lowres_service(d);
     struct desk_shell *sh=&d->sh;
     if (!d->shell) return;
     if (d->now_ns >= sh->power_poll_ns) {
@@ -2472,7 +2548,7 @@ static void shell_service(struct desktop *d)
             int old_tray_width = desk_shell_tray_box(d).w;
             int old_bar_edge=sh->cfg.taskbar_edge,old_bar_size=sh->cfg.taskbar_size;
             int old_bar_top=sh->cfg.taskbar_top,old_bar_hide=sh->cfg.taskbar_autohide,old_start_small=sh->cfg.start_small;
-            char old_wall[CFG_PATH_MAX], old_theme[sizeof(sh->cfg.theme)];
+            char old_wall[CFG_PATH_MAX], old_theme[ACC_SCHEME_MAX];
             memcpy(old_wall,sh->cfg.wallpaper,sizeof(old_wall)); snprintf(old_theme,sizeof(old_theme),"%s",cfg_effective_theme(&sh->cfg));   /* G25: high contrast changes the theme in force */
             int old_mode=sh->cfg.wallpaper_mode, old_icons=sh->cfg.desktop_icons, old_pattern=sh->cfg.wallpaper_pattern;
             int old_spacing_x=sh->cfg.icon_spacing_x, old_spacing_y=sh->cfg.icon_spacing_y, old_icon_font=sh->cfg.icon_font;
@@ -2487,6 +2563,7 @@ static void shell_service(struct desktop *d)
             desk_saver_config(d);
             power_machine_load(d);        /* sec-k08 (U4-6): the machine's power buttons */
             desk_shell_power_config(d);   /* G11: Control Panel's power_* lines */
+            desk_pointer_reload(d);       /* WM-21: Browse changes one role without a scheme change */
 
             /* Explicit desktop Refresh also updates the launch inventory;
              * Control Panel display settings must not rescan its ELF files. */
@@ -2542,7 +2619,7 @@ static void shell_service(struct desktop *d)
             }
         } else if (!media_worker.started) {
             media_worker.confirm_pending=0;
-            desk_shell_message(d,"AutoPlay","The media could not be checked. Please try again.",1);
+            desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
         }
     }
     desktop_wait("media-result");
@@ -2575,6 +2652,8 @@ __attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENO
 /* Optional f5-07A/f5-08 adapters. Until integrated, operations fail explicitly. */
 __attribute__((weak)) int ciuki_win32_shell_launch(const struct desk_launch_record *record)
 { (void)record; return -ENOSYS; }
+__attribute__((weak)) int ciuki_win32_shell_launch_origin(const struct desk_launch_record *record, unsigned origin)
+{ (void)origin; return ciuki_win32_shell_launch(record); }
 __attribute__((weak)) int ciuki_win32_shell_restart(uint32_t pid, uint32_t flags)
 { (void)pid; (void)flags; return -ENOSYS; }
 /* f5-08 supplies this transaction: switch/delegate, or synchronously revoke
@@ -2753,6 +2832,9 @@ struct links_worker {
     struct du_file_entry browse_entries[DU_FILE_ENTRIES];
     unsigned browse_count;
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
+    /* fx-pif: DOS program shortcut keys, scanned with the links. */
+    struct dosbox_hotkey_entry dos_scratch[DESK_DOS_HOTKEYS], dos_published[DESK_DOS_HOTKEYS];
+    unsigned dos_scratch_count, dos_count;
     unsigned requested_origin, completed_origin; /* fx-autorun: DESK_LAUNCH_* of the queued record launch */
     struct desk_link_entry published[DESK_LINKS], scratch[DESK_LINKS];
     struct link_stamp published_stamps[DESK_LINKS], scratch_stamps[DESK_LINKS];
@@ -2814,7 +2896,8 @@ static int run_history_drain(struct desktop *d)
     pthread_mutex_unlock(&w->mutex);
     return (expired && run_idle) || run_history_idle();
 }
-static void links_scan_once(struct links_worker *w, int games)
+/* Its scan state (profile path, scratch) stays out of links_thread's 4 KiB target frame. */
+__attribute__((noinline)) static void links_scan_once(struct links_worker *w, int games)
 {
     struct links_scan s={.out=w->scratch,.stamps=w->scratch_stamps,.cap=DESK_LINKS,
         .previous=w->published,.previous_stamps=w->published_stamps,.previous_count=w->count};
@@ -2827,6 +2910,7 @@ static void links_scan_once(struct links_worker *w, int games)
     for(unsigned k=0;k<s.count;k++)
         w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_icons[k],
                                                                           w->scratch_fallbacks[k],sizeof(w->scratch_fallbacks[k]));
+    w->dos_scratch_count=dosbox_profile_hotkeys(w->dos_scratch,DESK_DOS_HOTKEYS);
     unsigned removed=w->games_removed;
     for(unsigned g=1;games && g<=CIUKI_DOSVM_GAME_COUNT;g++){
         struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};c.launch.game=g;
@@ -2842,6 +2926,7 @@ static void links_scan_once(struct links_worker *w, int games)
     memcpy(w->icon_valid,w->scratch_icon_valid,sizeof(w->icon_valid));
     memcpy(w->icons,w->scratch_icons,w->count*sizeof(*w->icons));
     memcpy(w->fallbacks,w->scratch_fallbacks,sizeof(w->fallbacks));
+    w->dos_count=w->dos_scratch_count; memcpy(w->dos_published,w->dos_scratch,w->dos_count*sizeof(*w->dos_published));
     w->scanned_ns=monotonic(); w->scanning=0;
     w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads;
     desk_wake(w->desktop);
@@ -2958,7 +3043,7 @@ static void *links_thread(void *arg)
                 char unresolved[260]; snprintf(unresolved,sizeof(unresolved),"%s",r->target[0]?r->target:path);
                 result=open_with_record(unresolved,r);
             }
-            if (!result) result=ciuki_win32_shell_launch(r);
+            if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
             pthread_mutex_lock(&w->mutex); w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else links_scan_once(w,games);
@@ -2991,6 +3076,12 @@ static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsign
     memcpy(links_icon_valid,w->icon_valid,n*sizeof(*links_icon_valid));
     memcpy(links_icons,w->icons,n*sizeof(*links_icons));
     memcpy(links_fallbacks,w->fallbacks,n*sizeof(*links_fallbacks));
+    d->dos_hotkey_count=w->dos_count;
+    for (unsigned k=0;k<w->dos_count;k++) {
+        d->dos_hotkeys[k].hotkey=w->dos_published[k].hotkey;
+        memcpy(d->dos_hotkeys[k].command,w->dos_published[k].command,sizeof(d->dos_hotkeys[k].command));
+        memcpy(d->dos_hotkeys[k].name,w->dos_published[k].name,sizeof(d->dos_hotkeys[k].name));
+    }
     links_request(w,d,monotonic());
     pthread_mutex_unlock(&w->mutex); return same ? -EAGAIN : (int)n;
 }
@@ -3200,7 +3291,7 @@ static void links_service(struct desktop *d)
     pthread_mutex_unlock(&w->mutex);
     if(edit_done){
         d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
-        if(edit_result<0)desk_shell_message(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
+        if(edit_result<0)desk_shell_notice(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);
     /* The worker may publish a PE after this turn's Win32 poll. Transfer
@@ -3213,7 +3304,7 @@ static void links_service(struct desktop *d)
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
-    else if (completed && result<0) desk_shell_message(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
+    else if (completed && result<0) desk_shell_notice(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
@@ -3268,8 +3359,15 @@ static void shell_setup(struct desktop *d, int gate)
     }
     scan_programs(d);
     /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
+    d->sh.gate=gate;
+    if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
+    else users_profile(&d->sh.profile,"",0,0);
+    if (!gate) session_folders(&d->sh.profile);   /* sec-user-05: XP per-user and common shell folders */
     d->session_flush=session_flush; d->logoff=user_logoff;
-    if (!gate) settings_load(d);
+    /* fx-dosmode: Guest gets Windows 98's "Disable single-mode MS-DOS
+     * applications" policy (the kernel credential's primary group). */
+    d->dosmode_restricted=getgid()==CIUKI_GID_GUESTS;
+    if (!gate) {settings_load(d);d->sh.cfg.keyboard=d->sh.cfg.keyboard_default;}
     if (!gate) startup_stage("settings_read");
     struct stat pictures;
     d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);
@@ -3613,6 +3711,7 @@ int main(int argc, char **argv)
         /* Test pacing suppresses unsolicited heartbeat PINGs only. */
         if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
         now=monotonic(); desktop_wait("heartbeat"); desk_heartbeat(d,now);
+        sound_notifications(d);
         if (!gate && fifo_count==0) {
             (void)desk_drain_input(d,ciuki_input_read);
         }
@@ -3620,7 +3719,8 @@ int main(int argc, char **argv)
         if (!gate && d->inputs) startup_stage("first_input_handled");
         desktop_stage(STALL_THEME);
         if (d->shell && !gate && !d->power.state && !(d->sh.want_reload&1) && theme_poll_async(d,now)) {
-            snprintf(d->sh.cfg.theme,sizeof(d->sh.cfg.theme),"%s",desk_theme->name);
+            /* theme_poll_async already loaded the base skin. An active
+             * accessibility selection must not replace that saved skin. */
             desk_theme_changed(d); d->sh.wall_valid=0; wallpaper_update(d);
         }
         if (d->sh.want_power && !d->sh.gate) d->action=-1;
@@ -3780,6 +3880,7 @@ int main(int argc, char **argv)
                 for (int i=0;i<DESK_CLIENTS;i++) desk_flush(d,i);
             }
         }
+        desk_pointer_tick(d);
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;
@@ -3797,7 +3898,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        struct pollfd fds[DESK_CLIENTS+4]; int fd_slot[DESK_CLIENTS+4]; unsigned nfds=0;
+        struct pollfd fds[DESK_CLIENTS+5]; int fd_slot[DESK_CLIENTS+5]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -3811,6 +3912,8 @@ int main(int argc, char **argv)
         if (watch>=0) { mixer_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : media_watch_fd(d);
         if (watch>=0) { media_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
+        watch=gate ? -1 : desk_w32_console_fd();
+        if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0 && errno!=EINTR) { int saved=errno; fprintf(stderr,"desktop: exit: poll errno=%d nfds=%u\n",saved,nfds); return 1; }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);

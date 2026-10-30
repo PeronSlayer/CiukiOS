@@ -3,17 +3,33 @@
   "title": "keen4",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 291,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 291,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -22,29 +38,71 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\KEEN4\\INSTALL.EXE",
-      "source_line": 303,
+      "screen": "D:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
       "actions": [
         {
-          "text": "CD C:\\MEDIA\\KEEN4"
+          "text": "D:"
         },
         {
           "keys": [
             "ret"
           ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "CD D:\\SYSTEM\\MEDIA\\KEEN4",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
+      "actions": [
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\KEEN4"
         },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -55,36 +113,20 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "original-installer-2",
+      "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Step 1 \u2014 Component Confirmation:",
-      "instruction": "- **Step 1 \u2014 Component Confirmation:**",
-      "source_line": 306,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Keys: Press `ret`.",
-      "instruction": "- Keys: Press `ret`.",
-      "source_line": 309,
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 291,
       "actions": [
         {
           "keys": [
@@ -93,36 +135,42 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-4",
-      "group": "original-installer",
-      "screen": "Step 2 \u2014 Destination Directory:",
-      "instruction": "- **Step 2 \u2014 Destination Directory:**",
-      "source_line": 311,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Keys: Edit string to `C:\\GAME\\KEEN4`, press `ret`.",
-      "instruction": "- Keys: Edit string to `C:\\GAME\\KEEN4`, press `ret`.",
-      "source_line": 313,
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\KEEN4 entered: extraction (web-page popup), then \"Thanks for installing ...\"",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
+      "source_line": 291,
       "actions": [
         {
           "keys": [
@@ -184,52 +232,20 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-6",
-      "group": "original-installer",
-      "screen": "Step 3 \u2014 Extraction:",
-      "instruction": "- **Step 3 \u2014 Extraction:**",
-      "source_line": 315,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Step 4 \u2014 Completion Screen:",
-      "instruction": "- **Step 4 \u2014 Completion Screen:**",
-      "source_line": 318,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Keys: Press `ret` to return to DOS prompt.",
-      "instruction": "- Keys: Press `ret` to return to DOS prompt.",
-      "source_line": 321,
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\KEEN4 current)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
       "actions": [
         {
           "keys": [
@@ -238,20 +254,45 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start KEEN4E.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\KEEN4\\KEEN4E.EXE",
-      "source_line": 324,
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\KEEN4",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
       "actions": [
         {
           "text": "CD C:\\GAME\\KEEN4"
@@ -260,7 +301,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start KEEN4E.EXE: its first screen",
+      "instruction": "Run the game from its directory",
+      "source_line": 291,
+      "actions": [
         {
           "text": "KEEN4E.EXE"
         },
@@ -272,83 +330,100 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 6,
+        "seconds": 5,
         "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-2",
-      "group": "sound-setup",
-      "screen": "Title screen: Press `space` or `ret` to reach demo/game, press `F1` or `esc` to open Main Menu.",
-      "instruction": "1. Title screen: Press `space` or `ret` to reach demo/game, press `F1` or `esc` to open Main Menu.",
-      "source_line": 328,
-      "actions": [
-        {
-          "keys": [
-            "spc"
-          ]
-        },
-        {
-          "keys": [
-            "f1"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-3",
-      "group": "sound-setup",
-      "screen": "Main Menu: Select `Configure` -> `Options` (or `Sound`).",
-      "instruction": "2. Main Menu: Select `Configure` -> `Options` (or `Sound`).",
-      "source_line": 329,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Sound Options:",
-      "instruction": "3. Sound Options:",
-      "source_line": 330,
-      "actions": [],
+      "screen": "\"Ready - Press a Key\" dismissed: id intro",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Press `esc` to return to menu and game.",
-      "instruction": "4. Press `esc` to return to menu and game.",
-      "source_line": 333,
+      "screen": "Intro dismissed: title",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Esc at the title: Main Menu, cursor on New Game",
+      "instruction": "Keys: esc",
+      "source_line": 291,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Cursor down x3: Configure",
+      "instruction": "Keys: down x3",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "down",
+            "down",
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -358,13 +433,326 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Configure Menu: cursor on Sound",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Sound Effects menu: the cursor on the current choice (AdLib/SoundBlaster)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter selects AdLib/SoundBlaster (the menu stays open)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Esc back to the Configure Menu (cursor on Sound)",
+      "instruction": "Keys: esc",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Cursor down: Music",
+      "instruction": "Keys: down",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Music menu: the cursor on the current choice",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Enter selects the current music choice (AdLib/SoundBlaster, the menu stays open)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Esc back to the Configure Menu",
+      "instruction": "Keys: esc",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Esc back to the Main Menu",
+      "instruction": "Keys: esc",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Esc at the Main Menu: \"Really quit? Press Y to quit\"",
+      "instruction": "Keys: esc",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Y: Keen writes CONFIG.CK4 and returns to DOS",
+      "instruction": "Keys: y",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ],
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
     },
     {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\KEEN4 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 291,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\KEEN4: the installed tree listed",
+      "instruction": "install20 installed-return goal",
       "source_line": 291,
       "actions": [
         {
@@ -377,13 +765,38 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 291,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
     }
   ]
 }

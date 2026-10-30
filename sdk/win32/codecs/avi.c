@@ -47,7 +47,7 @@ struct view {
 struct getter {
   struct view *view;
   uintptr_t ic;
-  uint32_t frame_bytes, last;
+  uint32_t frame_bytes, last, raw;
   struct cc_bitmap *image;
   uint8_t *input;
   uint32_t input_cap;
@@ -553,13 +553,26 @@ void *W32API AVIStreamGetFrameOpen(void *h, struct cc_bitmap *desired) {
     return 0;
   g->view = v;
   g->last = 0xffffffffu;
-  g->ic = ICLocate(CC_FOUR('v', 'i', 'd', 'c'), le32(s->header + 4),
+  const struct cc_bitmap *input=(const void *)s->format;
+  g->raw=input->compression==0;
+  if(g->raw){
+    uint32_t height=input->height<0?(uint32_t)-(int64_t)input->height:(uint32_t)input->height;
+    uint32_t colors=input->bits<=8?(input->colors?input->colors:1u<<input->bits):0;
+    if(input->size<40 || input->size>s->format_len || input->planes!=1 || input->width<=0 ||
+       input->width>4096 || !height || height>4096 ||
+       (input->bits!=8 && input->bits!=16 && input->bits!=24 && input->bits!=32) ||
+       colors>256 || colors>(s->format_len-input->size)/4 ||
+       (desired && (desired->compression || desired->width!=input->width ||
+                    desired->height!=input->height || desired->bits!=input->bits))){release(g);return 0;}
+  }
+  g->ic = g->raw?0:ICLocate(CC_FOUR('v', 'i', 'd', 'c'), le32(s->header + 4),
                    (void *)s->format, desired, 2);
-  if (!g->ic) {
+  if (!g->raw && !g->ic) {
     release(g);
     return 0;
   }
-  if (desired)
+  if(g->raw)cc_copy(out,input,40);
+  else if (desired)
     cc_copy(out, desired, 40);
   else {
     /* GET_FORMAT reads the colour table after the header: give it the
@@ -577,7 +590,7 @@ void *W32API AVIStreamGetFrameOpen(void *h, struct cc_bitmap *desired) {
       return 0;
     }
   }
-  if (ICSendMessage(g->ic, 0x400c, (uintptr_t)s->format, (uintptr_t)out)) {
+  if (!g->raw && ICSendMessage(g->ic, 0x400c, (uintptr_t)s->format, (uintptr_t)out)) {
     ICClose(g->ic);
     release(g);
     return 0;
@@ -599,9 +612,11 @@ void *W32API AVIStreamGetFrameOpen(void *h, struct cc_bitmap *desired) {
     return 0;
   }
   cc_copy(g->image, out, 40);
-  if (out->bits <= 8 && s->format_len > 40)
-    cc_copy((uint8_t *)g->image + 40, s->format + 40,
-            s->format_len - 40 > 1024 ? 1024 : s->format_len - 40);
+  g->image->size=40;
+  uint32_t palette_at=g->raw?input->size:40;
+  if (out->bits <= 8 && s->format_len > palette_at)
+    cc_copy((uint8_t *)g->image + 40, s->format + palette_at,
+            s->format_len - palette_at > 1024 ? 1024 : s->format_len - palette_at);
   AVIStreamAddRef(v);
   getters[i] = g;
   return g;
@@ -620,6 +635,12 @@ void *W32API AVIStreamGetFrame(void *h, int32_t pos) {
   if (target >= s->count)
     return 0;
   palette = g->image->bits <= 8 ? 1024 : 0;
+  if(g->raw){
+    struct frame *f=&s->frames[target];
+    if(f->size!=g->frame_bytes || !readat(g->view->file,f->offset,
+        (uint8_t *)g->image+40+palette,g->frame_bytes))return 0;
+    g->last=target;return g->image;
+  }
   if (g->last != 0xffffffffu && target < g->last) {
     ICSendMessage(g->ic, 0x400e, 0, 0);
     if (ICSendMessage(g->ic, 0x400c, (uintptr_t)s->format, (uintptr_t)g->image))

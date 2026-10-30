@@ -7,6 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rows.h"
+#include "pointer_image.h"
+#include <pthread.h>
+#include "worker_role.h"
+#include "../../assets/cursors/hourglass.h"
 #include "../libdeskui/deskui.h"
 #pragma weak du_commands
 /* f2-95 (lead amendment): damage and clip regions are the X11 sample
@@ -173,7 +177,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
     int i=-1;
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].minimized &&
         inside(d->clients[k].frame,x,y) && (i<0 || d->clients[k].order>d->clients[i].order)) i=k;
-    if (i<0) return 0;
+    if (i<0 || (d->shell && inside(desk_taskbar(d),x,y) && desk_taskbar_above(d,i))) return 0;
     for (int k=0; k<3; k++) {
         if (k && !d->shell) break;
         if (k && d->clients[i].owner_id) continue;
@@ -201,8 +205,16 @@ void desk_collapse(struct desktop *d, int i)
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
+int desk_taskbar_above(const struct desktop *d, int i)
+{
+    if (i<0) return 1;
+    return d->sh.bar_order>d->clients[i].order;
+}
 int desk_taskbar_front(const struct desktop *d)
-{ return d->sh.cfg.taskbar_top || d->sh.cfg.taskbar_autohide || d->sh.bar_raised || d->sh.bar_drag; }
+{
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_taskbar_above(d,i)) return 0;
+    return 1;
+}
 struct desk_box desk_taskbar(const struct desktop *d)
 {
     int size=d->sh.cfg.taskbar_size;
@@ -257,7 +269,7 @@ int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 }
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
-    unsigned icons = 3 + (d->sh.cfg.layout_switch != 0) +
+    unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
         ((d->sh.media.removable_mask & ~7u) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
@@ -282,7 +294,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
     if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||
-        (icon == SH_TRAY_LANGUAGE && !d->sh.cfg.layout_switch) ||
+        (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
         (icon == SH_TRAY_ACCESS && !d->acc.shown_visible) ||
@@ -292,7 +304,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
         icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_POWER ? 3 + has_media :
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
-        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.layout_switch != 0) :
+        icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
         (int)icon + 1;
     return (struct desk_box){c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP),
                             c.y + (c.h - SH_TRAY_ICON_SIZE) / 2, SH_TRAY_ICON_SIZE, SH_TRAY_ICON_SIZE};
@@ -844,7 +856,8 @@ int desk_catalog_takes_file(const char *name)
 const char *desk_app_program(int kind) { return kind==DESK_APP_NOTE ? "ciuknote" : "files"; }
 int desk_program_kind(const char *name)
 { return !strcmp(name,"files") ? DESK_APP_FILES : !strcmp(name,"ciuknote") ? DESK_APP_NOTE : !strcmp(name,"control") ? DESK_APP_CONTROL :
-         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL : 0; }
+         !strcmp(name,"ciukide") ? DESK_APP_IDE : !strcmp(name,"terminal") ? DESK_APP_TERMINAL :
+         !strcmp(name,"quickview") ? DESK_APP_QUICKVIEW : 0; }
 void desk_shell_draw(struct desktop *d, struct desk_box clip)
 {
     /* Shared shaded surface; the
@@ -856,8 +869,8 @@ void desk_shell_draw(struct desktop *d, struct desk_box clip)
 _Static_assert(sizeof(desk_cursors)/sizeof(desk_cursors[0])==DESK_CURSOR_PRECISION+1,"generic cursor inventory");
 _Static_assert(DESK_CURSOR_ERASER+1==DESK_CURSOR_OPEN_HAND,"paint cursor inventory");
 _Static_assert(sizeof(desk_extra_cursors)/sizeof(desk_extra_cursors[0])==DESK_CURSOR_COUNT-DESK_CURSOR_OPEN_HAND,"extra cursor inventory");
-/* G25 pointer schemes (WM-21): Large uses the pre-fx-13 scale of the same drawings (the 32x32 raster is the
- * limit of every presenter), Inverted swaps black and white inside the pointer's mask. */
+/* G25 accessibility overlay on the legacy 32x32 raster: Large uses the
+ * pre-fx-13 drawings; Inverted swaps black and white inside the mask. */
 static struct desk_cursor_raster scheme_raster(const struct desktop *d, struct desk_cursor_raster r, const struct desk_cursor_raster *large)
 {
     unsigned scheme=d->sh.cfg.access.pointer;
@@ -865,8 +878,12 @@ static struct desk_cursor_raster scheme_raster(const struct desktop *d, struct d
     if (scheme&2u) for (unsigned y=0;y<32;y++) r.image[y]=r.mask[y]&~r.image[y];
     return r;
 }
+static unsigned pointer_scheme(const struct desktop *d)
+{ return d->pointer_scheme_loaded<0 ? 0u : (unsigned)d->pointer_scheme_loaded; }
+static void pointer_poll(struct desktop *d);
 static struct desk_cursor_raster cursor_raster(const struct desktop *d)
 {
+    DESK_PROFILE("cursor_raster", (void)0);
     if (d->v3_cursor_id) {
         const struct desk_client *c=&d->clients[d->v3_cursor_slot]; unsigned id=d->v3_cursor_id-1;
         return (struct desk_cursor_raster){.hot_x=c->v3_hot_x[id],.hot_y=c->v3_hot_y[id],.width=32,.height=32};
@@ -882,24 +899,216 @@ static struct desk_cursor_raster cursor_raster(const struct desktop *d)
         raster=(struct desk_cursor_raster){.hot_x=(unsigned)tool.hot_x,.hot_y=(unsigned)tool.hot_y,.width=32,.height=32};
         memcpy(raster.mask,tool.mask,sizeof(raster.mask)); memcpy(raster.image,tool.image,sizeof(raster.image));
     }
-    /* G12 Mouse > Pointers: the scheme chosen in the Control Panel (0 Ciuki, 1 large, 2 inverted)... */
-    if(d->shell && d->sh.cfg.pointer_scheme==2) {
+    /* Mouse > Pointers: Standard/Inverted retain the legacy raster;
+     * Large and the extended schemes use decoded images. */
+    if(d->shell && pointer_scheme(d)==2) {
         for(unsigned y=0;y<32;y++) raster.image[y]^=raster.mask[y];
-    } else if(d->shell && d->sh.cfg.pointer_scheme==1 && generic) {
-        struct desk_cursor_raster source=raster;
-        unsigned width=source.width*3/2, height=source.height*3/2;
-        if(width>32) width=32;
-        if(height>32) height=32;
-        raster=(struct desk_cursor_raster){.width=width,.height=height,.hot_x=source.hot_x*width/source.width,.hot_y=source.hot_y*height/source.height};
-        for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) {
-            unsigned sy=y*source.height/height, sx=x*source.width/width;
-            uint32_t from=0x80000000u>>sx,to=0x80000000u>>x;
-            if(source.mask[sy]&from) raster.mask[y]|=to;
-            if(source.image[sy]&from) raster.image[y]|=to;
-        }
     }
-    /* ...then G25's accessibility pointer options on top. */
+    /* G25's accessibility options still apply to the legacy raster. */
     return scheme_raster(d,raster,large);
+}
+
+static const struct desk_pointer_image *pointer_image(const struct desktop *d)
+{
+    if (d->v3_cursor_id) return d->clients[d->v3_cursor_slot].v3_cursor_image[d->v3_cursor_id-1];
+    if (d->shell) for (unsigned r=0;r<CFG_POINTER_ROLES;r++)
+        if (cfg_pointer_shapes[r]==d->cursor_shape) return d->pointer_roles[r];
+    return NULL;
+}
+static unsigned pointer_image_frame(const struct desktop *d,const struct desk_pointer_image *p)
+{
+    return d->pointer_animation==p && d->pointer_frame<p->animation.frames ? d->pointer_frame : p->animation.sequence[0];
+}
+void desk_pointer_tick(struct desktop *d)
+{
+    pointer_poll(d);
+    const struct desk_pointer_image *p=pointer_image(d);
+    if (d->v3_cursor_hidden || d->saver_active || d->v3_lease_state || d->power.state) p=NULL;
+    if (p!=d->pointer_animation) {
+        d->pointer_animation=p; d->pointer_started=d->now_ns; d->pointer_frame=0;
+        d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT;
+    }
+    d->pointer_next=0;
+    if (p) {
+        uint64_t next=0;
+        unsigned frame=cursorx_frame(&p->animation,d->now_ns>=d->pointer_started ? d->now_ns-d->pointer_started : 0,&next);
+        if (frame!=d->pointer_frame) { d->pointer_frame=frame; d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT; }
+        if (next) d->pointer_next=d->now_ns+next;
+    }
+}
+int desk_pointer_install(struct desktop *d,int slot,unsigned id,const void *data,unsigned bytes,unsigned size)
+{
+    if (slot<0 || slot>=DESK_CLIENTS || !id || id>4) return -EINVAL;
+    struct desk_pointer_image *p=desk_pointer_decode(data,bytes,size);
+    if (!p) return -EINVAL;
+    struct desk_client *c=&d->clients[slot];
+    if (d->pointer_animation==c->v3_cursor_image[id-1]) d->pointer_animation=NULL;
+    free(c->v3_cursor_image[id-1]); c->v3_cursor_image[id-1]=p;
+    c->v3_cursor_valid|=1u<<(id-1); d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT;
+    return 0;
+}
+/* Supplied schemes in cfg_pointer_names order: viewport, inverted (opaque
+ * white XORs the scene), 3D bevel, animated busy and working roles.
+ * Standard and Inverted keep the legacy raster unless a role is browsed. */
+static const struct { uint8_t size, invert, bevel, animated; } pointer_variants[CFG_POINTER_BUILTINS]={
+    {32,0,0,0},{48,0,0,0},{32,1,0,0},{64,0,0,0},{48,1,0,0},{64,1,0,0},{32,0,0,1},
+    {32,0,1,0},{48,0,1,0},{64,0,1,0},{32,1,1,0},{32,0,1,1},{48,1,1,0},{64,1,1,0}};
+static struct desk_pointer_image *pointer_variant(unsigned scheme, unsigned shape)
+{
+    unsigned size=pointer_variants[scheme].size;
+    if (pointer_variants[scheme].animated && (shape==DESK_CURSOR_BUSY || shape==DESK_CURSOR_ARROW_BUSY)) {
+        struct desk_pointer_image *p=shape==DESK_CURSOR_BUSY ? desk_pointer_decode(desk_hourglass_ani,sizeof(desk_hourglass_ani),size) :
+                                                           desk_pointer_decode(desk_working_ani,sizeof(desk_working_ani),size);
+        if (p && pointer_variants[scheme].bevel) {
+            for (unsigned f=0;f<p->animation.frames;f++) {
+                uint32_t *pixels=p->pixels+(size_t)f*size*size;
+                /* Descending order keeps the original neighbour intact. */
+                for (unsigned y=size-1;y;y--) for (unsigned x=size-1;x;x--)
+                    if (pixels[y*size+x]==0xff000000u && pixels[(y-1)*size+x-1]==0xffffffffu)
+                        pixels[y*size+x]=0xff808080u;
+            }
+        }
+        return p;
+    }
+    const struct desk_cursor_raster *r=desk_generic_cursor(shape);
+    struct desk_pointer_image *p=r ? calloc(1,sizeof(*p)+(size_t)size*size*4) : NULL;
+    if (!p) return NULL;
+    p->invert=pointer_variants[scheme].invert;
+    p->size=size; p->hot_x[0]=r->hot_x*size/32; p->hot_y[0]=r->hot_y*size/32;
+    p->animation.frames=p->animation.steps=1; p->animation.rate[0]=1;
+    for (unsigned y=0;y<size;y++) for (unsigned x=0;x<size;x++) {
+        unsigned sy=y*32/size,sx=x*32/size; uint32_t bit=0x80000000u>>sx;
+        if (r->mask[sy]&bit) {
+            unsigned white=!!(r->image[sy]&bit);
+            /* The 3D family shades the inner top-left edge in grey. */
+            int bevel=pointer_variants[scheme].bevel && !white && sx && sy && (r->image[sy-1]&(bit<<1));
+            p->pixels[y*size+x]=0xff000000u|(bevel ? 0x808080u : p->invert || white ? 0xffffffu : 0);
+        }
+        else if (r->shadow) p->pixels[y*size+x]=(uint32_t)r->shadow[sy*32+sx]<<24;
+    }
+    return p;
+}
+/* The mailbox holds at most one pending snapshot and one completed result.
+ * File reads/decodes never hold its lock or inspect live desktop state. */
+struct pointer_job {
+    uint64_t generation;
+    unsigned scheme, mask;
+    char paths[CFG_POINTER_ROLES][CFG_PATH_MAX];
+    struct desk_pointer_image *images[CFG_POINTER_ROLES];
+};
+struct desk_pointer_worker {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    pthread_t thread;
+    int stop, pending, busy, ready;
+    struct pointer_job request, result;
+    /* Off the 4 KiB stack: working belongs to the worker thread,
+     * taken to the desktop thread that polls the result. */
+    struct pointer_job working, taken;
+    void (*notify)(void *);
+    void *notify_ctx;
+};
+static void pointer_job_free(struct pointer_job *j)
+{ for (unsigned r=0;r<CFG_POINTER_ROLES;r++) { free(j->images[r]); j->images[r]=NULL; } }
+static void *pointer_worker_run(void *ctx)
+{
+    struct desk_pointer_worker *w=ctx;
+    desk_worker_role("pointers");
+    pthread_mutex_lock(&w->lock);
+    while (!w->stop) {
+        if (!w->pending) { pthread_cond_wait(&w->changed,&w->lock); continue; }
+        struct pointer_job *job=&w->working; *job=w->request;
+        w->pending=0; w->busy=1;
+        pthread_mutex_unlock(&w->lock);
+        for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (job->mask&(1u<<r)) {
+            struct desk_pointer_image *p=job->paths[r][0] ? desk_pointer_read(job->paths[r]) : NULL;
+            if (!p && job->scheme!=0 && job->scheme!=2) p=pointer_variant(job->scheme,cfg_pointer_shapes[r]);
+            job->images[r]=p;
+        }
+        pthread_mutex_lock(&w->lock);
+        w->busy=0;
+        if (!w->stop && job->generation==w->request.generation) {
+            pointer_job_free(&w->result); w->result=*job; w->ready=1;
+            pthread_mutex_unlock(&w->lock);
+            if (w->notify) w->notify(w->notify_ctx);
+            pthread_mutex_lock(&w->lock);
+        } else pointer_job_free(job);
+    }
+    pthread_mutex_unlock(&w->lock);
+    return NULL;
+}
+void desk_pointer_release(struct desktop *d)
+{
+    struct desk_pointer_worker *w=d->pointer_worker;
+    if (w) {
+        pthread_mutex_lock(&w->lock); w->stop=1; pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock);
+        pthread_join(w->thread,NULL);
+        pointer_job_free(&w->result);
+        pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock); free(w); d->pointer_worker=NULL;
+    }
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) { free(d->pointer_roles[r]); d->pointer_roles[r]=NULL; }
+    memset(d->pointer_paths,0,sizeof(d->pointer_paths)); d->pointer_scheme_loaded=-1;
+    d->pointer_animation=NULL; d->pointer_next=0;
+}
+static void pointer_poll(struct desktop *d)
+{
+    struct desk_pointer_worker *w=d->pointer_worker;
+    if (!w) return;
+    struct pointer_job *result=&w->taken;
+    pthread_mutex_lock(&w->lock);
+    if (!w->ready) { pthread_mutex_unlock(&w->lock); return; }
+    *result=w->result; memset(&w->result,0,sizeof(w->result)); w->ready=0;
+    int current=result->generation==w->request.generation;
+    pthread_mutex_unlock(&w->lock);
+    if (!current) { pointer_job_free(result); return; }
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (result->mask&(1u<<r)) {
+        if (d->pointer_animation==d->pointer_roles[r]) d->pointer_animation=NULL;
+        free(d->pointer_roles[r]); d->pointer_roles[r]=result->images[r];
+        strcpy(d->pointer_paths[r],result->paths[r]);
+    }
+    d->pointer_scheme_loaded=(int)result->scheme;
+    if (result->mask) { d->pointer_next=0; d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT; }
+}
+int desk_pointer_pending(struct desktop *d)
+{
+    struct desk_pointer_worker *w=d->pointer_worker;
+    if (!w) return 0;
+    pthread_mutex_lock(&w->lock); int pending=(w->pending || w->ready ? 1 : 0) | (w->busy ? 2 : 0); pthread_mutex_unlock(&w->lock);
+    return pending;
+}
+void desk_pointer_reload(struct desktop *d)
+{
+    unsigned scheme=(unsigned)d->sh.cfg.pointer_scheme;
+    if (scheme>=CFG_POINTER_BUILTINS) scheme=0;
+    struct desk_pointer_worker *w=d->pointer_worker;
+    if (!w) {
+        int needed=d->pointer_scheme_loaded!=(int)scheme;
+        for (unsigned r=0;r<CFG_POINTER_ROLES;r++) needed|=strcmp(d->pointer_paths[r],d->sh.cfg.pointer_file[r])!=0;
+        if (!needed) return;
+        w=calloc(1,sizeof(*w)); if (!w) return;
+        if (pthread_mutex_init(&w->lock,NULL)) { free(w); return; }
+        if (pthread_cond_init(&w->changed,NULL)) { pthread_mutex_destroy(&w->lock); free(w); return; }
+        w->notify=d->wake; w->notify_ctx=d->wake_ctx;
+        if (pthread_create(&w->thread,NULL,pointer_worker_run,w)) {
+            pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock); free(w); return;
+        }
+        d->pointer_worker=w;
+    }
+    pthread_mutex_lock(&w->lock);
+    int same=w->request.generation && scheme==w->request.scheme;
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++)
+        if (strcmp(w->request.paths[r],d->sh.cfg.pointer_file[r])) same=0;
+    if (same) {
+        pthread_mutex_unlock(&w->lock); return;
+    }
+    w->request.generation++; w->request.scheme=scheme; w->request.mask=0;
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) {
+        if (d->pointer_scheme_loaded!=(int)scheme || strcmp(d->pointer_paths[r],d->sh.cfg.pointer_file[r]))
+            w->request.mask|=1u<<r;
+        strcpy(w->request.paths[r],d->sh.cfg.pointer_file[r]);
+    }
+    pointer_job_free(&w->result); w->ready=0; w->pending=1;
+    pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock);
 }
 static uint32_t cursor_background(void)
 { return desk_cursors[0].shadow ? 0 : 0x101010u; }
@@ -916,13 +1125,15 @@ static uint32_t cursor_display_rgb(const struct desktop *d, uint32_t rgb)
     }
     return out;
 }
-static unsigned pointer_scale(const struct desktop *d)
-{ return d->shell && !d->v3_cursor_id && d->sh.cfg.pointer_scheme==1 ? 2u : 1u; }
 static struct desk_box pointer_box(const struct desktop *d)
 {
+    const struct desk_pointer_image *p=pointer_image(d);
+    if (p) {
+        unsigned f=pointer_image_frame(d,p);
+        return (struct desk_box){d->mouse_x-(int)p->hot_x[f],d->mouse_y-(int)p->hot_y[f],(int)p->size,(int)p->size};
+    }
     struct desk_cursor_raster r=cursor_raster(d);
-    unsigned scale=pointer_scale(d);
-    return (struct desk_box){d->mouse_x-(int)(r.hot_x*scale),d->mouse_y-(int)(r.hot_y*scale),(int)(r.width*scale),(int)(r.height*scale)};
+    return (struct desk_box){d->mouse_x-(int)r.hot_x,d->mouse_y-(int)r.hot_y,(int)r.width,(int)r.height};
 }
 /* Exact horizontal opaque-region sweep. At most N+1 spans survive N
  * occluders on a row; geometry boundaries join rows into bands. No region
@@ -1075,6 +1286,15 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
  * before any of its own updates can reach those pixels. */
 void desk_stack_damage(struct desktop *d)
 {
+    /* Compare the taskbar with each window in the previous painted stack. */
+    for (int i=0;d->shell && i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i]; struct desk_box overlap;
+        if (c->window && !c->minimized && d->stack_window[i]==c->window_id &&
+            (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i) &&
+            desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
+            desk_damage_add(&d->damage,overlap,d->width,d->height);
+    }
+    d->stack_bar_order=d->sh.bar_order;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *a=&d->clients[i];
         if (!a->window || a->minimized || !a->window_id || d->stack_window[i]!=a->window_id) continue;
@@ -1231,11 +1451,16 @@ static void scene(struct desktop *d, struct desk_box clip)
     uint64_t s = d->now_ns / 1000000000ull;
     snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
     if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
-    if (d->shell && !desk_taskbar_front(d) && desk_shell_bar) desk_shell_bar(d,clip);
-    for (unsigned n=0; n<count; n++)
+    int bar_painted=0;
+    for (unsigned n=0; n<count; n++) {
+        if (d->shell && !bar_painted && !desk_taskbar_above(d,windows[n])) {
+            if (desk_shell_bar) desk_shell_bar(d,clip);
+            bar_painted=1;
+        }
         visible_paint(d,clip,windows+n+1,count-n-1,visible_window,windows[n]);
-    if (d->shell && desk_taskbar_front(d)) DESK_PROFILE("bars_menus", desk_shell_draw(d,clip));
-    else if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
+    }
+    if (d->shell && !bar_painted && desk_shell_bar) desk_shell_bar(d,clip);
+    if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
     if (d->animation.active) {
         struct desk_box b=d->animation.box;
         struct desk_paint p=paint_of(d,clip);
@@ -1268,15 +1493,37 @@ static void scene(struct desktop *d, struct desk_box clip)
     }
     if (d->shell && desk_shell_start) DESK_PROFILE("bars_menus", desk_shell_start(d,clip));
 }
-static void cursor(struct desktop *d, struct desk_box clip)
+struct pointer_render {
+    struct desk_box box;
+    struct desk_cursor_raster raster;
+    const struct desk_pointer_image *image;
+    unsigned frame;
+    int inverted;
+};
+static struct pointer_render pointer_render_state(const struct desktop *d)
 {
-    struct desk_box b;
-    struct desk_box box=pointer_box(d);
-    struct desk_cursor_raster r=cursor_raster(d);
+    DESK_PROFILE("cursor_state", (void)0);
+    struct pointer_render state={.image=pointer_image(d)};
+    const struct desk_pointer_image *p=state.image;
+    if (p) {
+        state.frame=pointer_image_frame(d,p);
+        state.box=(struct desk_box){d->mouse_x-(int)p->hot_x[state.frame],d->mouse_y-(int)p->hot_y[state.frame],(int)p->size,(int)p->size};
+    } else {
+        state.raster=cursor_raster(d);
+        state.box=(struct desk_box){d->mouse_x-(int)state.raster.hot_x,d->mouse_y-(int)state.raster.hot_y,(int)state.raster.width,(int)state.raster.height};
+    }
+    state.inverted=d->shell && !d->v3_cursor_id && pointer_scheme(d)==2;
+    return state;
+}
+static void cursor_draw(struct desktop *d, struct desk_box clip, const struct pointer_render *state)
+{
+    struct desk_box b, box=state->box;
     if (d->saver_active || d->hw_cursor || d->v3_cursor_hidden || !desk_intersect(box,clip,&b)) return;
-    unsigned scale=pointer_scale(d);
-    int inverted=d->shell && !d->v3_cursor_id && d->sh.cfg.pointer_scheme==2;
-    if (!d->v3_cursor_id && scale==1 && !inverted && !r.shadow && du_commands) {
+    const struct desk_pointer_image *p=state->image;
+    unsigned frame=state->frame;
+    const struct desk_cursor_raster r=state->raster;
+    int inverted=state->inverted;
+    if (!p && !d->v3_cursor_id && !inverted && !r.shadow && du_commands) {
         uint8_t planes[256]={0}; unsigned stride=(r.width+7)/8, extent=stride*r.height;
         for (unsigned y=0;y<r.height;y++) for (unsigned x=0;x<r.width;x++) {
             unsigned bit=0x80000000u>>x;
@@ -1294,18 +1541,20 @@ static void cursor(struct desktop *d, struct desk_box clip)
     for (int y=0; y<b.h; y++) {
         uint32_t *dst=first_dst+(size_t)y*stride;
         for (int x=0; x<b.w; x++) {
-            if (d->v3_cursor_id) {
+            if (p || d->v3_cursor_id) {
                 unsigned px=(unsigned)(b.x+x-box.x), py=(unsigned)(b.y+y-box.y);
-                uint32_t colour=d->clients[d->v3_cursor_slot].v3_cursor_pixels[d->v3_cursor_id-1][py*32+px];
+                uint32_t colour=p ? p->pixels[(size_t)frame*p->size*p->size+py*p->size+px] :
+                    d->clients[d->v3_cursor_slot].v3_cursor_pixels[d->v3_cursor_id-1][py*32+px];
                 unsigned alpha=colour>>24, inv=255-alpha;
+                if (p && p->invert && colour==0xffffffffu) { dst[x]^=0xffffffu; continue; }
                 unsigned red=(((colour>>16)&255)*alpha+((dst[x]>>16)&255)*inv+127)/255;
                 unsigned green=(((colour>>8)&255)*alpha+((dst[x]>>8)&255)*inv+127)/255;
                 unsigned blue=((colour&255)*alpha+(dst[x]&255)*inv+127)/255;
                 dst[x]=(red<<16)|(green<<8)|blue; continue;
             }
-            unsigned column=(unsigned)(b.x+x-box.x)/scale;
+            unsigned column=(unsigned)(b.x+x-box.x);
             uint32_t bit=0x80000000u>>column;
-            unsigned row=(unsigned)(b.y+y-box.y)/scale;
+            unsigned row=(unsigned)(b.y+y-box.y);
             if (r.mask[row]&bit) {
                 if(inverted)dst[x]^=0xffffffu;
                 else dst[x]=r.image[row]&bit ? 0xffffffu : cursor_background();
@@ -1321,6 +1570,11 @@ static void cursor(struct desktop *d, struct desk_box clip)
             }
         }
     }
+}
+static void cursor(struct desktop *d, struct desk_box clip)
+{
+    const struct pointer_render state=pointer_render_state(d);
+    cursor_draw(d,clip,&state);
 }
 /* f2-99: a stationary software pointer only touches scene damage. Row bits
  * union overlapping rectangles before alpha blending, so a shadow is never
@@ -1348,6 +1602,8 @@ static void pointer_rows(struct desk_box box, int full, const pixman_region32_t 
 }
 static void pointer_under(struct desktop *d, struct desk_box box, const uint64_t rows[64], int save)
 {
+    struct pointer_render state={0};
+    if (save) state=pointer_render_state(d);
     for (int y=0;y<box.h;y++) {
         uint64_t bits=rows[y];
         for (int x=0;x<box.w;) {
@@ -1359,7 +1615,7 @@ static void pointer_under(struct desktop *d, struct desk_box box, const uint64_t
             size_t bytes=(size_t)(x-left)*4;
             if (save) {
                 memcpy(under,dst,bytes);
-                DESK_PROFILE("cursor",cursor(d,((struct desk_box){box.x+left,box.y+y,x-left,1})));
+                DESK_PROFILE("cursor",cursor_draw(d,((struct desk_box){box.x+left,box.y+y,x-left,1}),&state));
             } else memcpy(dst,under,bytes);
         }
     }
@@ -1499,7 +1755,7 @@ static void command_query(struct desktop *d)
     }
 }
 static int pointer_capable(const struct desktop *d)
-{ return !(d->shell && (d->sh.cfg.pointer_scheme || d->sh.cfg.mouse_trails>1)) &&
+{ return !pointer_image(d) && !(d->shell && (pointer_scheme(d) || d->sh.cfg.mouse_trails>1)) &&
     ((d->accel_caps&2u) || (d->command_caps&CIUKI_CAP_CURSOR_ARGB)); }
 /* No caller retries a failed admitted batch. The authoritative RAM scene is
  * reconstructed after CPU safety, and unsafe fences suppress presentation. */
@@ -2418,6 +2674,7 @@ void desk_stats_sample(struct desktop *d)
 extern void desk_v3_present_complete(struct desktop *) __attribute__((weak));
 int desk_redraw(struct desktop *d)
 {
+    desk_pointer_tick(d);
     if (d->recovering_fence) {
         struct ciuki_batch_reply result;
         int e=d->fence(d->display,d->recovering_fence,CIUKI_FENCE_WAIT,1,&result);

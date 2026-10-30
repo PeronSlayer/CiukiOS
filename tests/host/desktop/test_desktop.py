@@ -42,17 +42,17 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # G16 (2026-10-24): the two dialogs frames show the toolkit Open dialog (New Folder, List/Details, Files of type).
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
-RUN_GOLDEN = "5c6f33f5f4ac21afc2be8e0ea4adc0074314be6ca4b00cbc4569d164da70ad55"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "401100d5d4c50f1caf79f27aeb484330fd73dc3929a65cb4ed1dd75af203d234"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture)
+RUN_GOLDEN = "c066e72ca496daec20ff46fbdc2d9e6da8e5913431bae066d9eade1e2b926be8"  # tray: language/power indicator rules
+SHUTDOWN_GOLDEN = "bc92e7f646e8f12a358e7dec61cfe1f0f714ccfea166232f52fe0908d0d97342"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "7df31bb6a63521603a2203fb1b84982f530574f702d49e19b857cbb175079e4f",
-    "ciuki-blue-dialogs.ppm": "94e8d579ebb69348375a8e77c845d472ea5d7b4308f33467656e55cef07fd522",
-    "ciuki-blue-tray-disabled.ppm": "a434503b360bf51aeddd818be6c9fa88d66c009191c35c45ac960e5edc162c55",
-    "ciuki-blue-tray-media.ppm": "152b033c88b3884672819d9e546b2c7048ab2d72d2f0f24a4b976053f8d7e308",
-    "platinum-desktop.ppm": "1c4cf9cc98f42f861cbf56ae2795b7f77c3dd4e5543a55a0789bf9766b67a481",
-    "platinum-dialogs.ppm": "8367b0a18a75837523ea42bd7657c5e0ce0d84beed2b5f77e76c4469a5094cab",
-    "platinum-tray-disabled.ppm": "5597b23f63195811836ba0444277e72ccd44c53799a871409d4cda67f7926cd5",
-    "platinum-tray-media.ppm": "497774ef29cae94838ce27516924fc723c191a695e069ec04985ad51e7526ea0"
+    "ciuki-blue-desktop.ppm": "278d44ec2a2cacefced9a2e5af1f10f679308bec4d4cb581aec25219448449c4",
+    "ciuki-blue-dialogs.ppm": "8cf1bdb03984901888c148c71734f6783ce52e6644da9fb1a97982464fa50cdf",
+    "ciuki-blue-tray-disabled.ppm": "002de8a8f183e1c43b2f79a3274b181fd0cb60749f6836fe090348d0c2419acf",
+    "ciuki-blue-tray-media.ppm": "10b294e72c0aa61c17e2e96a12eb72150344f8bab3ea3296ac4dc38f9bc7fdc3",
+    "platinum-desktop.ppm": "d6664212c42fb67f60635dd48282c9587ba6f5ac89b540fc271a830dc916c700",
+    "platinum-dialogs.ppm": "0966a10723d1d6df8cfb49b5fc83a7f9fc3e7e0aa626fccaa41013137e7f017a",
+    "platinum-tray-disabled.ppm": "afb51158b5464e273c1b5132b25204ee337528e52f486df972dacea92aad9377",
+    "platinum-tray-media.ppm": "8615c01ec4963aec929e039e78cf36914b86ce65462115ee88c7b592891abd42"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
@@ -475,7 +475,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn("PASS control display", result.stdout)
             names = sorted(p.stem for p in renders.glob("*.xrgb"))
-            self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-taskbar"])
+            self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-mouse-pointers", "control-taskbar"])
             for name in names:
                 width, height = map(int, (renders / f"{name}.size").read_text().split())
                 control_frame(self,name,(renders / f"{name}.xrgb").read_bytes(),width,height)
@@ -659,6 +659,12 @@ class DesktopTests(unittest.TestCase):
     def test_dosbox_network_shortcut(self):
         self.dosbox_loading_replay((38, 39, 40, 41), False)
 
+    def test_dosbox_dos_mode(self):
+        # fx-dosmode: 42 a program set to MS-DOS mode hands itself to the desktop (no VM, no window);
+        # 43 Restart in MS-DOS mode (DOSSTART typed, exclusive full screen at the prompt, EXIT closes);
+        # 44 a program's MS-DOS mode session with a new configuration (mapped lines typed first).
+        self.dosbox_loading_replay((42, 43, 44), False)
+
     def dosbox_loading_replay(self, scenarios, event_cases):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -666,7 +672,7 @@ class DesktopTests(unittest.TestCase):
             folder = Path(temp)
             inc = folder / "include/ciuki"
             inc.mkdir(parents=True)
-            for name in ("dosvm.h", "channel.h", "surface.h"):
+            for name in ("dosvm.h", "channel.h", "surface.h", "font.h"):
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, inc / name)
             shutil.copy2(ROOT / "apps/desktop/protocol.h", inc / "desktop.h")
             binary = folder / "loading-test"
@@ -679,7 +685,8 @@ class DesktopTests(unittest.TestCase):
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
-                expected = ("PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
+                expected = ("PASS fx-dosmode scenario=%d " % scenario if scenario >= 42 else
+                            "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
                             "PASS fx-23 slow CREATE" if scenario == 27 else
                             "PASS fx-23 close during CREATE" if scenario == 28 else "PASS dosbox loading replay")
                 self.assertIn(expected, result.stdout, f"scenario {scenario}")
@@ -761,7 +768,7 @@ class DesktopTests(unittest.TestCase):
                                            "sectest",  # U6-4: retained in the image; hidden from Start and Add/Remove Programs.
                                            "ciuki-portrait.xrgb",  # f3-02 /Programs/dosbox; desktop shell /Programs/control
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
-                                           "calc", "charmap", "clock", "help", "hwreport", "mixer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "clipbrd", "logview", "printers", "printspool", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
         self.assertEqual(m["icons"]["store_sha256"], m["files"]["tango.cis"])
         expected = build.inputs()
         self.assertTrue(build.current_build(expected))
@@ -772,8 +779,9 @@ class DesktopTests(unittest.TestCase):
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
         expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/Programs/demo", "/Programs/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
-                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
+                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
                                         "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
+                                        "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",
                                         *image.font_payloads()[0],
@@ -783,7 +791,7 @@ class DesktopTests(unittest.TestCase):
                                         "/system/icons/TANGO.TXT", "/system/icons/AUTHORS.TXT", "/system/icons/CREDITS.TXT",
                                         "/system/wallpapers/Ciuk1.png", "/system/wallpapers/Ciuk2.png", "/system/wallpapers/Ciuk3.png",
                                         "/System/hwids/pci-ids.json", "/System/hwids/usb-ids.json",
-                                        "/system/sounds/scheme.cfg",
+                                        "/system/sounds/scheme.cfg", "/system/cursors/hourglass.ani", "/system/cursors/working.ani",
                                         *(f"/System/cache/wallpaper/{n}" for n in metadata["wallpaper_cache"]["files"]),
                                         *(f"/System/cache/wallpaper/thumbnails/{n}" for n in metadata["wallpaper_thumbnails"]["files"]),
                                         *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg")}
@@ -809,6 +817,8 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/hwids" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/System/firmware/"):
                 self.assertEqual(r["sha256"], hashlib.sha256(sources[r["path"]].read_bytes()).hexdigest())
+            elif r["path"].startswith("/system/cursors/"):
+                self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/cursors" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/system/wallpapers/"):
                 # The owner's adaptive Ciuki scenes, byte-identical to the assets (misc/ciukios_bg/adaptive hashes).
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/wallpapers/ciuki" / Path(r["path"]).name).read_bytes()).hexdigest())
@@ -941,6 +951,7 @@ class AppCaseReplayTests(unittest.TestCase):
                  *((f"deskui_{n}", posix, ROOT / f"apps/libdeskui/{n}.c") for n in ("clipboard", "clipfile", "clipstore")),   # the shared clipboard (G5)
                  *((f"libprint_{n}", posix, ROOT / f"apps/libprint/{n}.c") for n in ("dialog", "print", "render")),   # Page Setup and Print (G31) for CiukNote
                  ("files_main", os_calls + ["-Dmain=files_main"], ROOT / "apps/files/files.c"),
+                 ("files_people", posix, ROOT / "apps/files/people.c"),
                  ("files_app", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/app.c"), ("files_model", posix, ROOT / "apps/files/model.c"),
                  ("files_backup", posix, ROOT / "apps/files/backup.c"),
                  ("files_transfer", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/transfer.c"),

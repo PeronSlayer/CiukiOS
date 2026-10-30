@@ -241,14 +241,16 @@ static int current_media(const struct desk_autoplay *a)
     if (a->content.cd_audio) return a->content.cd_slot<4 && a->cd_seen[a->content.cd_slot]==a->active.generation;
     return a->active.drive<26 && a->seen[a->active.drive]==a->active.generation;
 }
-static int input_owned(const struct desktop *d)
+static int input_owned(const struct desktop *d, int prompt)
 {
+    if (d->sh.lowres.memory.fullscreen || d->v3_lease_state) return 1;
     /* Windows Shell 4.70+ asks the foreground app to cancel AutoRun;
      * ordinary focus is not cancellation (Microsoft autoplay-reg). Files
      * may stay open across eject/reinsert. Keep shell commands/dialogs and
-     * DOS input protected, without requiring every other window to close. */
+     * DOS input protected. Prompts can now appear without activation; saved
+     * automatic launches still wait for DOS ownership to end. */
     if (d->focus>=0 && d->focus<DESK_CLIENTS &&
-        (d->clients[d->focus].internal || d->clients[d->focus].dosbox)) return 1;
+        (d->clients[d->focus].internal || (!prompt && d->clients[d->focus].dosbox))) return 1;
     if (d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
         d->sh.volume_open || d->sh.network_open || d->sh.media_open) return 1;
     /* Match desk_cursor_update's bounded launch feedback. LOGON's Windows
@@ -276,7 +278,7 @@ static void launch_failed(struct desktop *d,int result)
     if (result==-ENOEXEC) return;
     const char *name=strrchr(c->program,'/'); name=name ? name+1 : c->inf.open;
     char text[200]; snprintf(text,sizeof(text),"%.48s could not be started.\n%.80s (error %d)",name,strerror(-result),-result);
-    desk_shell_message(d,"AutoPlay",text,1);
+    desk_shell_notice(d,"AutoPlay",text,1);
 }
 static void execute_later(struct desktop *d)
 {
@@ -286,7 +288,7 @@ static void execute_later(struct desktop *d)
 int desk_autoplay_launch(struct desktop *d)
 {
     struct desk_autoplay *a=&d->sh.autoplay; int action=a->selected;
-    if (a->phase!=AP_LAUNCH_PENDING || d->power.state || input_owned(d)) return 0;
+    if (a->phase!=AP_LAUNCH_PENDING || d->power.state || input_owned(d,0)) return 0;
     a->phase=AP_IDLE;
     if (!current_media(a) || !desk_autoplay_enabled(d,action)) return 0;
     int pid=0;
@@ -319,7 +321,7 @@ int desk_autoplay_launch(struct desktop *d)
     autoplay_record(line,n);
     if (windows && !pid) { a->phase=AP_LAUNCHING; a->launching_ns=d->now_ns; return 0; }
     if (windows && pid<0) launch_failed(d,pid);
-    else if (pid<0) desk_shell_message(d,"AutoPlay","The selected program could not be started.",1);
+    else if (pid<0) desk_shell_notice(d,"AutoPlay","The selected program could not be started.",1);
     else remember(d);
     return pid;
 }
@@ -351,7 +353,7 @@ void desk_autoplay_service(struct desktop *d)
         int error;
         if (!take(a,&error)) return;
         a->phase=AP_IDLE;
-        if (error) desk_shell_message(d,"AutoPlay","The choice could not be saved. You will be asked again.",1);
+        if (error) desk_shell_notice(d,"AutoPlay","The choice could not be saved. You will be asked again.",1);
         return;
     }
     if (a->want_commit) {
@@ -370,12 +372,12 @@ void desk_autoplay_service(struct desktop *d)
     }
     if (a->open || (!a->waiting && !a->cd_waiting && a->phase!=AP_READY)) return;
     /* Media discovery can finish between menu/Run key edges. Opening a
-     * prompt here would close the menu (desk_internal_open) and redirect the
+     * prompt during that command could interfere with its modal state and redirect the
      * rest of that command to AutoPlay or the previously focused DOS window.
      * Keep arrivals queued until that interaction ends, including across a
      * native client's asynchronous first frame. Ordinary application focus
      * can remain after it ends. */
-    if (input_owned(d)) return;
+    if (input_owned(d,1)) return;
     if (a->phase==AP_READY) {
         a->phase=AP_IDLE;
         if (shift_skip(d,a->active.drive<26 ? (char)('A'+a->active.drive) : '?')) return;
@@ -387,7 +389,7 @@ void desk_autoplay_service(struct desktop *d)
         if (a->saved>=0 && a->saved<AP_CHOICES && desk_autoplay_enabled(d,a->saved)) {
             a->selected=a->saved; execute_later(d); return;
         }
-        if (desk_internal_open(d,DESK_INTERNAL_AUTOPLAY)<0) a->phase=AP_READY;
+        if (desk_internal_notice(d,DESK_INTERNAL_AUTOPLAY)<0) a->phase=AP_READY;
         else {
             a->open=1;
             char line[128]; int n=a->content.cd_audio ?

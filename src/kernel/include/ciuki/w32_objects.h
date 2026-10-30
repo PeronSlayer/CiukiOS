@@ -50,6 +50,7 @@ struct w32_thread {
     uint32_t suspend, apcs;
     bool safe, ending, terminate_requested;
     bool session_pending;
+    bool font_pending;
     uint32_t terminate_code;
     int32_t relative_priority;
 };
@@ -96,6 +97,7 @@ extern struct kwait w32_changed;
 uint64_t w32_now(void);
 uint64_t w32_system_time(void);
 void w32_changed_wake(void);
+void w32_fonts_changed(void);
 struct process *w32_process_for_memory(struct uaddr *u);
 int w32_shared_map(struct process *p);
 /* Physical frame of the page every Win32 process maps at CIUKI_W32_SHARED;

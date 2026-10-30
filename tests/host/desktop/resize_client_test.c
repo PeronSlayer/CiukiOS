@@ -89,8 +89,54 @@ static void dpi_windows(void)
     }
     puts("PASS G23 toolkit DPI: 48/96/120/144/192, logical layout, physical surfaces, pointer hit targets, scaled presentation and lifetime");
 }
+static void rt_topmost_flags(void)
+{
+    static struct du_window w;static struct du_ui u;open_window(&w,&u);
+    assert(du_window_set_flags(&w,4)==-1 && !w.count);
+    rt_block=1;assert(!du_window_set_flags(&w,DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU));
+    assert(du_window_turn(&w,2)==1 && w.count==1);
+    rt_block=0;assert(du_window_turn(&w,3)==1);
+    struct ciuki_message msg;assert(rt_pop(&msg));struct desk_packet p;
+    assert(msg.data[1]==DESK_SET_WINDOW_FLAGS && desk_parse(&msg,1,NULL,&p) && p.flags==DESK_NATIVE_FLAGS);
+    assert(!rt_pop(&msg));
+    assert(!du_window_set_flags(&w,0) && du_window_turn(&w,4)==1 && rt_pop(&msg));
+    assert(desk_parse(&msg,1,NULL,&p) && !p.flags && !rt_pop(&msg));
+    du_window_destroy(&w);assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
+    puts("PASS fx-topmost toolkit: flags, invalid mask, backpressure, wire request and clear");
+}
+static void typeahead_event(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    (void)ctx;
+    if (e->type==DU_EV_KEY && e->key==DU_KEY_F2)
+        du_input_box(u,900,"Typeahead","Name:","");
+}
+static void rt_creation_typeahead(void)
+{
+    struct du_window w; struct du_ui u; rt_reset();
+    assert(!du_window_open_resizable(&w,&u,3,400,300,"Typeahead",200,160)); drain();
+    du_add(&u,DU_EDIT,1,(struct du_rect){8,30,200,24},"");
+    du_add(&u,DU_EDIT,2,(struct du_rect){8,60,200,24},""); du_focus(&u,1);
+    u.event=typeahead_event;
+    configured(400,300,0,1);
+    const unsigned scans[]={0x1e,DU_KEY_TAB,0x30,DU_KEY_F2,0x2e};
+    const unsigned ms[]={0,50,200,201,202};
+    for (unsigned k=0;k<5;k++) for (unsigned down=0;down<2;down++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)scans[k],
+            .value=!down,.monotonic_ns=1000000000ull+(uint64_t)ms[k]*1000000};
+        struct ciuki_message m; desk_event_message(&m,DESK_KEY,&e);
+        m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR; rt_push(&m);
+    }
+    assert(!w.present_rendered && du_window_turn(&w,1203000000ull)==1);
+    assert(!strcmp(du_get(&u,1)->text,"a") && !strcmp(du_get(&u,2)->text,"b"));
+    assert(u.dialog.kind==DU_DLG_INPUT);
+    assert(!strcmp(u.dialog.items[u.dialog.focus].text,"c"));
+    drain(); du_window_destroy(&w); rt_reset();
+    puts("PASS fx-inputlat toolkit: first-turn 0/50/200 ms field navigation and key-opened modal typeahead");
+}
 void rt_client_tests(void)
 {
+    rt_creation_typeahead();
+    rt_topmost_flags();
     static struct du_window w; static struct du_ui u;
     rt_power_tests();
     open_window(&w,&u);

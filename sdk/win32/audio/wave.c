@@ -1,5 +1,6 @@
 /* WinMM PCM facade. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "audio.h"
+#include <ciuki/abi.h>
 #define API W32API
 extern struct wa_engine *wa_process_engine(void);
 struct wave {
@@ -94,6 +95,7 @@ uint32_t API waveOutOpen(uintptr_t *out, uint32_t id, const struct wa_format *f,
                        .message = 0x3bb};
   error = wa_event(e, &v);
   CiukiAudioUnlock();
+  if (!error) CiukiAudioNotify(CIUKI_SOUND_WAVEOUT,0);
   return error;
 }
 uint32_t API waveOutClose(uintptr_t h) {

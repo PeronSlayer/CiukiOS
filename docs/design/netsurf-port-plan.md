@@ -997,3 +997,10 @@ so a local page's external scripts never ran (patch 0016).
 (heading and link) and the current shape with JavaScript on.
 Host evidence and limits are in
 `build/codex/g26-report.md` and `build/codex/g26b-report.md`.
+
+## fx-shotfix1 item 6: error text for every NetSurf error key
+
+The framebuffer `Messages` file lacks the 27 keys `netsurf_err_to_str` (utils/messages.c) and two content handlers look
+up, so an error page printed the bare key ("BoxConvert"). `sdk/netsurf/port/messages_ciuki.txt` carries plain-language
+text for them and `merge_messages` in `sdk/netsurf/build.py` adds the keys upstream lacks, keeping the gzip format and a
+deterministic output. Test: `tests/host/netsurf/test_amendment.py` `MessagesTests`.

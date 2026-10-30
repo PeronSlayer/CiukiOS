@@ -4,6 +4,7 @@
 #ifndef CIUKI_RADEON3D_PRIVATE_H
 #define CIUKI_RADEON3D_PRIVATE_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "engine.h"
 /* D16 pipeline only: shared stencil flags are not implemented here. */
 #define RADEON3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
@@ -20,6 +21,7 @@ struct radeon3d_memory {
     void (*leave)(void *);
 };
 struct radeon3d_device {
+    struct render3d_qualification *qualification;
     struct radeon_engine *engine;
     struct radeon3d_memory memory;
     struct render3d_extent heap;

@@ -22,6 +22,7 @@ BOOL W32API SetEvent(HANDLE h) {
   signals++;
   return 1;
 }
+DWORD W32API GetTickCount(void) { return 123; }
 DWORD W32API GetCurrentProcessId(void) { return 1; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
 BOOL W32API IsWindow(HWND h) { return h == (HWND)1; }

@@ -29,6 +29,7 @@
 #endif
 #include "deskui.h"
 #include "iconx.h"
+#include "iconpng.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -58,6 +59,8 @@
 #define FI_BYTES (4u << 20)             /* pixel memory of the cache */
 #define FI_GRACE_NS 5000000000ull
 #define FI_CI_ENTRIES 1024u             /* directory entries scanned for a case-insensitive match */
+
+#include "iconpng.inc"
 
 static char root[DU_FILE_ICON_PATH];   /* host harnesses: every POSIX path lives under this prefix */
 
@@ -467,7 +470,7 @@ static int fd_read(void *ctx, uint32_t offset, void *buffer, uint32_t bytes)
     return 0;
 }
 
-int du_file_icon_extract(const char *file, int32_t index, const unsigned *sizes, uint32_t *const *argb, unsigned count)
+static int extract(const char *file, int32_t index, const unsigned *sizes, uint32_t *const *argb, unsigned count, int *groups)
 {
     struct stat st;
     if (!file || !sizes || !argb || !count) return -1;
@@ -477,6 +480,8 @@ int du_file_icon_extract(const char *file, int32_t index, const unsigned *sizes,
     int done = 0;
     if (x) {
         iconx_init(x, fd_read, &fd, (uint32_t)st.st_size);
+        x->png = du_iconx_png;
+        if (groups) *groups = iconx_count(x);
         for (unsigned k = 0; k < count; k++)
             if (!argb[k] || iconx_extract(x, index, sizes[k], argb[k])) break;
             else done++;
@@ -485,6 +490,9 @@ int du_file_icon_extract(const char *file, int32_t index, const unsigned *sizes,
     close(fd);
     return done == (int)count ? 0 : -1;
 }
+
+int du_file_icon_extract(const char *file, int32_t index, const unsigned *sizes, uint32_t *const *argb, unsigned count)
+{ return extract(file, index, sizes, argb, count, NULL); }
 
 int du_file_icon_load(const char *path, int directory, unsigned size, uint32_t *argb, struct du_icon_source *source)
 {
@@ -502,6 +510,7 @@ enum { FI_QUEUED, FI_WORKING, FI_DONE };
 struct fi_entry {
     char *key; uint32_t hash; int64_t mtime;
     int state, own, dead, resolved;
+    int groups;
     unsigned want, have;
     uint32_t *px[DU_FILE_ICON_SLOTS], *overlay[DU_FILE_ICON_SLOTS];
     char fallback[sizeof(((struct du_icon_source *)0)->fallback)];
@@ -566,10 +575,10 @@ static void enqueue(struct fi_entry *e)
 }
 
 /* Resolve and extract an entry's wanted sizes; called without the lock. */
-static void work(const char *key, unsigned want, int *own, int *resolved, char *fallback, size_t cap, uint32_t **px)
+static void work(const char *key, unsigned want, int *own, int *resolved, int *groups, char *fallback, size_t cap, uint32_t **px)
 {
     struct du_icon_source *s = malloc(sizeof(*s));
-    *own = 0; *resolved = 0;
+    *own = 0; *resolved = 0; *groups = 0;
     snprintf(fallback, cap, "type:unknown");
     if (!s) return;
     const char *bar = strchr(key, '|');
@@ -589,7 +598,7 @@ static void work(const char *key, unsigned want, int *own, int *resolved, char *
             if (!px[k]) { n = 0; break; }
             n++;
         }
-        *own = n && !du_file_icon_extract(s->file, s->index, sizes, outs, n);
+        *own = n && !extract(s->file, s->index, sizes, outs, n, groups);
         if (!*own) for (int k = 0; k < DU_FILE_ICON_SLOTS; k++) { free(px[k]); px[k] = NULL; }
     }
     free(s);
@@ -598,8 +607,9 @@ static void work(const char *key, unsigned want, int *own, int *resolved, char *
 /* Publish a finished extraction into its entry; called with the lock. */
 /* notify: the worker published (the generation tells the UI to repaint);
  * an extraction in line is seen by the very lookup that asked for it. */
-static void publish(struct fi_entry *e, unsigned want, int own, int resolved, const char *fallback, uint32_t **px, int notify)
+static void publish(struct fi_entry *e, unsigned want, int own, int resolved, int groups, const char *fallback, uint32_t **px, int notify)
 {
+    e->groups = groups;
     e->resolved = e->resolved || resolved;
     for (int k = 0; k < DU_FILE_ICON_SLOTS; k++) if (px[k]) {
         if (!e->px[k]) { e->px[k] = px[k]; C.bytes += (size_t)slot_sizes[k] * slot_sizes[k] * 4; }
@@ -617,15 +627,15 @@ static void publish(struct fi_entry *e, unsigned want, int own, int resolved, co
 static void work_here(struct fi_entry *e, unsigned want)
 {
     uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
-    int own = 0, resolved = 0;
+    int own = 0, resolved = 0, groups = 0;
     char fallback[sizeof(e->fallback)], *key = strdup(e->key);
     e->state = FI_WORKING;
     pthread_mutex_unlock(&C.lock);
-    if (key) work(key, want, &own, &resolved, fallback, sizeof(fallback), px);
+    if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px);
     else snprintf(fallback, sizeof(fallback), "type:unknown");
     free(key);
     pthread_mutex_lock(&C.lock);
-    publish(e, want, own, resolved, fallback, px, 0);
+    publish(e, want, own, resolved, groups, fallback, px, 0);
 }
 static void *worker(void *arg)
 {
@@ -641,12 +651,13 @@ static void *worker(void *arg)
         char *key = strdup(e->key);
         pthread_mutex_unlock(&C.lock);
         uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
-        int own = 0, resolved = 0;
+        int own = 0, resolved = 0, groups = 0;
         char fallback[sizeof(e->fallback)];
-        if (key) work(key, want, &own, &resolved, fallback, sizeof(fallback), px);
+        if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px);
+        else snprintf(fallback, sizeof(fallback), "type:unknown");
         free(key);
         pthread_mutex_lock(&C.lock);
-        publish(e, want, own, resolved, fallback, px, 1);
+        publish(e, want, own, resolved, groups, fallback, px, 1);
         int idle = !C.head;
         void (*wake)(void *) = C.wake; void *ctx = C.wake_ctx;
         pthread_mutex_unlock(&C.lock);
@@ -784,6 +795,21 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
 
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size)
 { return du_file_icon_flags(key, mtime, size, DU_FILE_ICON_DEFAULT); }
+
+int du_file_icon_groups(const char *key)
+{
+    if (!key || key[0]!='/' || strlen(key)>=DU_FILE_ICON_KEY) return 0;
+    /* A metadata lookup shares the preview's queue entry and read budget. */
+    (void)du_file_icon_flags(key, 0, 32, 0);
+    int groups = -1;
+    pthread_mutex_lock(&C.lock);
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *e = C.entries[k];
+        if (!e->dead && !strcmp(e->key, key) && e->have) { groups = e->groups < 0 ? 0 : e->groups; break; }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return groups;
+}
 
 int du_file_icon_fallback(const char *key, char *out, size_t cap)
 {

@@ -470,6 +470,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "FAIL leaked %ld allocations\n", live_allocations);
     return 1;
   }
+  assert(__atomic_load_n(&audio_sound_notifications, __ATOMIC_RELAXED)); /* successful waveOut opens reached the runtime boundary */
   printf("PASS MCI waveaudio sequencer strings commands notify wait\n");
   return 0;
 }

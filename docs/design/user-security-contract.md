@@ -1697,6 +1697,24 @@ private directory is an error, never a writable global Windows/TEMP or /tmp
 fallback. Clear stale per-session temp/console handles at logoff; private
 persistent crash reports remain bound to their owner.
 
+*fx-w32console amendment:* interactive Win32 console text/input now lives only
+in the authenticated session's w32srv memory, presented by its attested desktop;
+AllocConsole creates no backing file and obtains no TEMP or SYSTEM log fd.
+This supersedes the file-backed interactive-console requirement above. Ordinary
+diagnostic and application temporary files retain the private-profile rules.
+H11 delegates console isolation, ordinary stdio routing, sharing and cleanup to
+the production client/service oracle in `tests/host/win32/test_console.py`;
+`docs/design/win32-console.md` records the protocol and privileged-operation
+census. The channel's existing peer credential/session check remains mandatory.
+Round 2 adds a desktop change-notification sink enrolled by transferring one
+channel descriptor on that same authenticated connection. Its sender must be
+the kernel-attested desktop; malformed/untrusted transferred descriptors are
+closed. Control/input wakeups reuse the existing per-thread W32SRV latch, whose
+kernel notification validates the retained client link and target thread.
+Service exit latches surviving Win32 peers before removing their links, so an
+infinite control wait also observes a disconnect. No new kernel operation or
+cross-session authority is introduced.
+
 *sec-sysvc2 amendment (2026-10-28):* the one location of a session's own
 logs and crash reports is `<profile>\Local Settings\Application Data\CiukiOS\Logs`
 (the kernel LOG service's USER scope: NetSurf's `NETSURF.LOG`, `CRASHn.TXT`

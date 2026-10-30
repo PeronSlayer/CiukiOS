@@ -7,6 +7,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef DESK_CONSOLE_WINDOWS
+#include "../../../apps/w32srv/console_protocol.h"
+void desk_console_poll(struct desktop *);
+static int console_live;
+static INPUT_RECORD console_keys[64];
+static unsigned console_key_count;
+uint32_t desk_w32_exchange(const void *input,uint32_t bytes,void *output,uint32_t cap,uint32_t *used)
+{
+    (void)bytes;const struct w32r_request *a=input;assert(a->op==W32C_OP);
+    struct w32r_reply r={.version=1};
+    if(a->index==W32C_ENUM){if(!a->key&&console_live)r.key=1;else r.error=259;}
+    else if(a->index==W32C_SNAPSHOT){
+        struct w32c_state state={.id=1,.revision=1,.font=16,.processes=1,
+            .info={.dwSize={80,300},.wAttributes=7,.srWindow={0,0,79,24}}};
+        strcpy(state.title,"C:\\Tools\\console.exe");
+        r.data_bytes=sizeof(state)+80*25*sizeof(CHAR_INFO);assert(cap>=sizeof(r)+r.data_bytes);
+        memcpy((char *)output+sizeof(r),&state,sizeof(state));memset((char *)output+sizeof(r)+sizeof(state),0,80*25*sizeof(CHAR_INFO));
+    }else if(a->index==W32C_INJECT){
+        unsigned n=a->data_bytes/sizeof(INPUT_RECORD);assert(console_key_count+n<=64);
+        memcpy(console_keys+console_key_count,(const char *)input+sizeof(*a)+a->path_bytes+a->name_bytes,a->data_bytes);console_key_count+=n;
+    }else if(a->index==W32C_CLOSE)console_live=0;
+    else assert(0);
+    memcpy(output,&r,sizeof(r));*used=sizeof(r)+r.data_bytes;return 0;
+}
+#endif
 static struct desktop d;
 static const char *frames;
 static void event(unsigned type,int code,int value,int value2)
@@ -226,9 +251,10 @@ static void cursors(void)
     assert(du_cursor_at(&u)==DESK_CURSOR_RESIZE_EW);
     struct du_widget *canvas=du_add(&u,DU_CANVAS,3,(struct du_rect){200,30,180,220},""); canvas->pointer_cursor=DESK_CURSOR_HAND;
     u.mouse_x=240; assert(du_cursor_at(&u)==DESK_CURSOR_HAND);
-    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* fx-shotfix1: no slashed circle over a disabled control */
     du_message(&u,1,"Modal","Owner blocked",0,NULL,0,0,0); u.mouse_x=1; u.mouse_y=1;
-    assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* nor outside the modal dialog */
+    u.mouse_x=u.dialog.box.x+4; u.mouse_y=u.dialog.box.y+4; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);
     struct du_rect old=u.dialog.box; du_resize(&u,pixels,380,280);
     assert(u.dialog.box.x==(380-old.w)/2 && u.dialog.box.y==(280-old.h)/2);
     du_dialog_close(&u); free(pixels);
@@ -246,10 +272,34 @@ static void application_focus(void)
     desk_minimize(&d,b); assert(d.focus==b); clean();
 #endif
 }
+#ifdef DESK_CONSOLE_WINDOWS
+static void console_shortcuts(void)
+{
+    setup();console_live=1;console_key_count=0;d.console_dirty=1;desk_console_poll(&d);
+    int i=d.focus;assert(i>=0&&d.clients[i].internal==DESK_INTERNAL_CONSOLE);
+    chord(DU_KEY_ENTER);
+    assert(console_key_count==2&&console_keys[0].Event.KeyEvent.wVirtualKeyCode==18&&
+        console_keys[1].Event.KeyEvent.wVirtualKeyCode==18&&!console_keys[1].Event.KeyEvent.bKeyDown);
+    assert(d.clients[i].window&&d.clients[i].internal==DESK_INTERNAL_CONSOLE);
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);tap(0x2e);event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(console_key_count==6&&console_keys[3].Event.KeyEvent.uChar.UnicodeChar==3&&
+        console_keys[3].Event.KeyEvent.wVirtualKeyCode=='C'&&(console_keys[3].Event.KeyEvent.dwControlKeyState&8));
+    tap(DU_KEY_F1);assert(console_keys[6].Event.KeyEvent.wVirtualKeyCode==0x70);
+    int normal=window_new(10,11,42);
+    desk_focus(&d,i);desk_focus(&d,normal);
+    d.clients[normal].version=DESK_V3_VERSION;desk_v3_restack(&d);d.clients[normal].version=DESK_SHELL_VERSION;
+    assert(d.clients[normal].order>d.clients[i].order&&desk_arrangeable(&d,i)&&desk_minimizable(&d,i));
+    desk_minimize(&d,i);assert(d.clients[i].minimized);desk_minimize(&d,i);assert(!d.clients[i].minimized);
+    clean();assert(!console_live);puts("PASS console shell Alt+Enter, raw modifier/function-key routing and ordinary stacking/minimization");
+}
+#endif
 int main(int argc,char **argv)
 {
     frames=argc>1 ? argv[1] : NULL;
     geometry(); windows(); cursors(); application_focus();
+#ifdef DESK_CONSOLE_WINDOWS
+    console_shortcuts();
+#endif
 #ifdef DESK_CURSOR_API
     puts("PASS interaction replay: eight resize directions, stepped screen limits, title maximize/restore, keyboard accept/cancel/resync, outlines, cascade, same-process close focus, modal owner, shortcuts, thirteen cursors and toolkit hit tests");
 #else

@@ -48,16 +48,21 @@ python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
 python3 -B "$root/tests/host/test_riva128.py"
 python3 -B "$root/tests/host/test_intel2d.py"
+python3 -B "$root/tests/host/test_intel3d.py"
 python3 -B "$root/tests/host/test_unichrome.py"
+python3 -B "$root/tests/host/test_unichrome3d.py"
 python3 -B "$root/tests/host/test_sis_display.py"
 python3 -B "$root/tests/host/test_matrox.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
 python3 -B "$root/tests/host/test_mach64.py"
 python3 -B "$root/tests/host/test_rage128.py"
+python3 -B "$root/tests/host/test_rage3d.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
+python3 -B "$root/tests/host/test_tdfx3d.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
+python3 -B "$root/tests/host/test_virge3d.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"
@@ -65,10 +70,13 @@ python3 -B "$root/tests/host/test_display_commands.py"
 python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
 python3 -B "$root/tests/host/test_render3d.py"
+python3 -B "$root/tests/host/test_i8103d.py"
 python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+python3 -B "$root/tests/host/test_sis3d.py"
+python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 python3 -B "$root/tests/host/test_presenter_display.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
@@ -125,7 +133,7 @@ cat > "$out/abi_m32_probe.c" <<'C'
 #include <stdio.h>
 int main(void) { return sizeof(uintptr_t) != 4; }
 C
-abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror)
+abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror -DW32_HOST_MODEL -I "$root/sdk/win32/include")
 abi_m32=0
 if clang -m32 "${abi_flags[@]}" "$out/abi_m32_probe.c" -o "$out/abi_m32_probe" \
         > "$out/abi_m32_probe.log" 2>&1; then
@@ -153,7 +161,7 @@ else
     echo "abi layout: native -m32 unavailable; checking target JSON with native fixed-width records"
 fi
 clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
-    "$root/tests/host/abi_layout_test.c" -o "$out/abi_layout_test"
+    "$root/tests/host/abi_layout_test.c" "$root/sdk/win32/input/formats.c" -o "$out/abi_layout_test"
 "$out/abi_layout_test" "$out/abi-layout.json"
 
 # f1-114: physical LPT register/8237, native and INT17 models.
@@ -519,7 +527,7 @@ group_dosvm_launch() {
 launch="$out/game-launch"
 rm -f "$launch/game-launch"
 mkdir -p "$launch/include/ciuki"
-for name in dosvm.h channel.h surface.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
+for name in dosvm.h channel.h surface.h font.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
 cp "$root/apps/desktop/protocol.h" "$launch/include/ciuki/desktop.h"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -D_POSIX_C_SOURCE=200809L \
     "-DDOSBOX_SETTINGS_DIR=\"$launch/prefs\"" -I "$launch/include" -I "$root/src/kernel/include" \
@@ -544,10 +552,10 @@ group_launch_mode() {
     local mode=$1
     rm -rf "$launch/prefs"
     result="$(ASAN_OPTIONS=detect_leaks=0 "$launch/game-launch" "$mode")" || { printf '%s\n' "$result"; exit 1; }
-    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen)' <<< "$result"
+    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen|game PIF settings)' <<< "$result"
 }
 launch="$out/game-launch"
-for mode in frame exit close fullscreen; do
+for mode in frame exit close fullscreen pif; do
     host_run_group "dosvm-launch-$mode" group_launch_mode "$mode"
 done
 group_dosvm_audio_cost() {

@@ -522,6 +522,36 @@ int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
     return e;
 }
 
+/* One-shot primary readback, never called by the upload/SwapBuffers path.
+ * The lease lock excludes new frames; the presenter excludes mode/2D changes.
+ * Native 3D scanout has already idled its engine before completing the frame. */
+int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
+{
+    if (!pixels) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e=0;
+    struct fb_rect r={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live() || generation!=device.generation) e=-EIO;
+    else if (!device.mapped || (device.bpp!=16 && device.bpp!=32) ||
+             device.pitch<device.width*(device.bpp/8) ||
+             (uint64_t)device.pitch*device.height>device.size ||
+             (uint64_t)device.width*device.height*4>capacity) e=-EINVAL;
+    else if (!present_begin(&device,&r)) e=-EAGAIN;
+    else {
+        if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+        /* Only the native-byte snapshot is serialized with presentation.
+         * Colour conversion and user copies run after both display locks. */
+        if (!e) for (unsigned y=0;y<device.height;y++) {
+            volatile const uint8_t *src=device.mapped+y*device.pitch;
+            uint8_t *dst=(uint8_t *)pixels+y*device.width*(device.bpp/8);
+            for (unsigned b=0;b<device.width*(device.bpp/8);b++) dst[b]=src[b];
+        }
+        (void)present_end(&device,&r,false);
+    }
+    presenter_unlock();
+    return e;
+}
+
 /* Source and destination already clipped together by the grant service. */
 int fbdev_copy_to(const struct fb_device *d, const struct fb_rect *r, int32_t x, int32_t y)
 {

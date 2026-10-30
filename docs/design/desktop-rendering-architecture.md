@@ -411,6 +411,9 @@ and, in 32 bpp, every unoccluded client pixel with its surface.
 Open lead decision: internal shell windows form a band above every other
 window only while a v3 window exists; without one they are ordinary
 windows. Windows 9x bands only topmost windows (and owned above owners).
+The fx-lowdisk exception keeps unactivated service notices in the ordinary
+band, below the foreground application; see
+[the notice activation audit](desktop-notice-foreground.md).
 
 Sources:
 

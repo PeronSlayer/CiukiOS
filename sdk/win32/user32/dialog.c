@@ -201,10 +201,11 @@ static HANDLE bitmap_file(const char *path) {
 HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
                          int cx, int cy, UINT flags) {
   U32_GUARD;
-  (void)cx, (void)cy;
-  /* Requested sizes other than the image's own are not resampled (W21). */
+  /* CUR/ANI files are resampled by the bounded cursor core; other requested
+   * sizes are not resampled (W21). */
   if (type == 0)
     return flags & 0x10 ? bitmap_file(name) : LoadBitmapA(instance, name);
+  if ((flags & 0x10) && type==2) return u32_cursor_file(name,cx,cy,flags);
   if (flags & 0x10)
     return (HANDLE)(uintptr_t)u32_fail(120);
   if (type == 1)
@@ -658,7 +659,9 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   static UINT order = 0x7fffffffu;
   for (UINT i = 0; i < t->count && IsWindow(h); i++) {
     const struct u32_template_item *it = &t->items[i];
-    DWORD cs = it->style | WS_CHILD, cex = it->ex;
+    /* fx-mdi: the dialog manager's controls do not send WM_PARENTNOTIFY
+     * (Wine 10.0 user32/dialog.c DIALOG_CreateControls32). */
+    DWORD cs = it->style | WS_CHILD, cex = it->ex | WS_EX_NOPARENTNOTIFY;
     BOOL edit_like = !u32_stricmp(it->klass, "EDIT") ||
                      !u32_stricmp(it->klass, "LISTBOX") ||
                      !u32_stricmp(it->klass, "COMBOBOX");

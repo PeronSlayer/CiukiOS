@@ -1,12 +1,14 @@
 /* Internet Properties: General, History, Security, Connections and Programs. */
 enum { I_HOME=1700,I_PROXY,I_PORT,I_CACHE,I_APPLY,I_DAYS,I_CLEAR,I_TRUSTED,I_RESTRICTED,
-       I_SCRIPT0,I_SCRIPT1,I_SCRIPT2,I_SCRIPT3,I_USER,I_PASSWORD,I_BYPASS,I_DEFAULT,I_PROGRAMS,I_TAB0=1720 };
+       I_SCRIPT0,I_SCRIPT1,I_SCRIPT2,I_SCRIPT3,I_USER,I_PASSWORD,I_BYPASS,I_DEFAULT,I_PROGRAMS,I_SEARCH,I_TAB0=1720 };
 static int internet_capture(struct cp_app *a)
 {
     struct cp_internet_options *o=&a->internet;char *end;
     if(a->internet_tab==0) {
         if(strlen(du_get(a->ui,I_HOME)->text)>=sizeof(o->home) || strlen(du_get(a->ui,I_PROXY)->text)>=sizeof(o->proxy))return -1;
         strcpy(o->home,du_get(a->ui,I_HOME)->text);strcpy(o->proxy,du_get(a->ui,I_PROXY)->text);
+        if(strlen(du_get(a->ui,I_SEARCH)->text)>=sizeof(o->search))return -1;
+        strcpy(o->search,du_get(a->ui,I_SEARCH)->text);
         const char *value=du_get(a->ui,I_PORT)->text;unsigned long n=strtoul(value,&end,10);
         if(!*value || *end || !n || n>65535)return -1;o->port=(unsigned)n;
         value=du_get(a->ui,I_CACHE)->text;n=strtoul(value,&end,10);if(!*value || *end || n>16)return -1;o->cache_mb=(unsigned)n;
@@ -44,6 +46,8 @@ static void internet_build(struct cp_app *a)
         snprintf(number,sizeof(number),"%u",a->internet.port);add(a,DU_EDIT,I_PORT,416,158,116,24,number);
         add(a,DU_LABEL,1742,24,196,508,18,"Memory cache (0 to 16 MiB)");
         snprintf(number,sizeof(number),"%u",a->internet.cache_mb);add(a,DU_EDIT,I_CACHE,24,218,116,24,number);
+        add(a,DU_LABEL,1743,24,250,508,18,"Default search page (http or https)");
+        add(a,DU_EDIT,I_SEARCH,24,272,508,24,a->internet.search);
         break;
     case 1:
         add(a,DU_LABEL,1740,24,92,508,18,"Days to keep pages in history (0 to 999)");
@@ -97,7 +101,7 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
         text(a,C_STATUS,a->host.internet_programs && !a->host.internet_programs(a->host.ctx)?"File Types opened in Files.":"File Types could not be opened.");return 1;
     }
     if(e->id!=I_APPLY)return 0;
-    if(internet_capture(a))text(a,C_STATUS,"Enter valid home, proxy, history and security settings.");
+    if(internet_capture(a))text(a,C_STATUS,"Enter valid home, search, proxy, history and security settings.");
     else if(!a->host.internet_save || a->host.internet_save(a->host.ctx,&a->internet))text(a,C_STATUS,"Internet settings could not be saved.");
     else text(a,C_STATUS,"Saved. Open a new browser window to apply.");
     return 1;

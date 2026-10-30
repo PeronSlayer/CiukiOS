@@ -1,0 +1,30 @@
+Gen2 command definitions and state sequences are adapted from Mesa 7.11.2:
+src/mesa/drivers/dri/{intel/intel_reg.h,intel/intel_context.h,
+i915/i830_reg.h,i915/i830_vtbl.c,i915/i830_state.c,i915/i830_texstate.c,
+i915/i830_texblend.c,i915/i915_tex_layout.c}.
+Archive origin and SHA-256: docs/design/f7-family-intel-i830.md.
+No complete upstream C translation unit is included or linked.
+
+Copyright 2003 Tungsten Graphics, Inc., Cedar Park, Texas.
+Copyright 2006 Tungsten Graphics, Inc., Cedar Park, Texas.
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sub license, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice (including the
+next paragraph) shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+IN NO EVENT SHALL TUNGSTEN GRAPHICS AND/OR ITS SUPPLIERS BE LIABLE FOR
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

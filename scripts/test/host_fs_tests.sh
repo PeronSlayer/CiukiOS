@@ -779,8 +779,9 @@ files=[p for p in root.rglob('*') if p.is_file()]
 logical=sum(p.stat().st_size for p in files)
 allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-24: 240 MB; fx-23 and G29b-d added ASan test binaries (about 7 MB each).
-assert logical<240_000_000 and allocated<240_000_000,(logical,allocated)
-print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=240000000')
+# 2026-10-30: 260 MB; fx-chaincache added its path and replay binaries.
+assert logical<260_000_000 and allocated<260_000_000,(logical,allocated)
+print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=260000000')
 
 PY
 

@@ -6,7 +6,7 @@
 int main(void)
 {
     (void)wm_fuzz;(void)wm_rows;(void)wm_dump;(void)report;
-    (void)command_redraw;(void)covered_scenario;(void)restack_scenario;(void)internal_scenario;(void)fuzz;(void)wm_shell;
+    (void)command_redraw;(void)covered_scenario;(void)restack_scenario;(void)internal_scenario; (void)native_topmost_scenario;(void)fuzz;(void)wm_shell;
     signal(SIGABRT,report);
     setvbuf(stdout,NULL,_IONBF,0);
     for(unsigned m=0;m<WM_MODES;m++) {

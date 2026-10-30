@@ -39,6 +39,94 @@ What Windows 98 does, as the sources state it:
 
 ## CiukiOS design
 
+### fx-shell-gaps5 A: program sound notifications (2026-10-29)
+
+Research: the owner's Windows 98 Resource Kit, appendix H, `wrkapph_3.htm`,
+"Features for Replacing Sounds with Visual Cues" (lines 414–454 of the local
+extraction), distinguishes SoundSentry's undifferentiated visual cue from
+ShowSounds' request for application captions. Microsoft's
+[SOUNDSENTRY record](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-soundsentrya)
+documents title/window/display effects, full-screen text border/display effects,
+and display-only graphics effects. It explicitly limits Windows 95/98's automatic
+trigger to the internal speaker and describes the windowed target as the active
+window. The directive explicitly chooses the source window instead. Covering
+native PCM, PlaySound, MessageBeep,
+DirectSound starts and waveOut opens is the directive's deliberate extension.
+[Supporting ShowSounds](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/dnacc/supporting-showsounds-in-your-applications)
+requires application-specific captions: the shell can identify a sound source,
+but cannot transcribe arbitrary audio. The existing process-local SPI flag is
+preserved; global SPI persistence remains a separate gap.
+
+The successful transitions are checked against Microsoft's
+[PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)),
+[waveOutOpen](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutopen),
+[IDirectSoundBuffer::Play](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/mt708933(v=vs.85))
+and [MessageBeep](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep)
+contracts: format queries, stops, and failed calls do not announce a new sound;
+MessageBeep remains asynchronous. A successful waveOut open is an explicit
+directive trigger even before data is written.
+
+Implementation decision: a 16-record mixer notification queue, with process/window
+identity, a 32-entry recent-source coalescing cache and a 250 ms interval. Matching
+pending records merge kind bits and saturating counts; overflow replaces the
+oldest queued source. Draining the queue does not reset the coalescing interval. Native
+PCM is observed at the mixer; WinMM/DirectSound also report their successful
+API transitions. The kernel supplies the process identity. The desktop alone
+may relay an authenticated MessageBeep window and consume the queue. Unknown
+or closed windows never cause a different application's caption to flash.
+The shell paints the source title/window or display and offers an honest
+generic ShowSounds indication. Native streams without an explicit window hint
+resolve a window only within the writer PID; Win32 APIs capture the calling
+thread's active HWND (DirectSound retains its cooperative-level HWND). USER
+lookup happens before the audio lock, avoiding the reverse of USER-to-audio
+focus calls. Desktop-owned sounds keep their named captions.
+
+Full-screen DOS is handled by the physical VGA owner, never by the audio
+worker touching registers. A separate persisted None/Border/Display setting
+selects the effect; graphics uses Display for a requested border, since
+overscan is not generally visible there. Register operations preserve indexes,
+restore before capture/mode change/return, and do not modify guest video RAM.
+The [IBM VGA/XGA Technical Reference, VGA Function](https://bitsavers.org/pdf/ibm/pc/cards/IBM_VGA_XGA_Technical_Reference_Manual_May92.pdf)
+defines sequencer clocking-mode bit 5 (screen off, sync maintained) and
+attribute overscan register 0x11. The existing VGA transport uses the same
+sequencer blanking mechanism. Visibility of overscan and panel/VBE blanking
+still requires lead-owned hardware validation.
+
+### fx-hicontrast research and implementation boundary
+
+The Windows 98 Resource Kit, appendix H (`wrkapph_3.htm`, “Features Available
+Through Control Panel” and “High-Contrast Mode”), specifies 27 custom schemes
+and 12 high-contrast selections, but supplies neither their RGB tables nor a
+complete catalogue of names. The extracted book and the Resource Kit media
+were checked; they are not evidence for inventing historical RGB values.
+Round 2 replaces the four Windows 10-derived palettes with the published
+ReactOS classic tables and all twelve normal/large/extra large selections.
+The 33-entry Appearance catalogue, retained source records/licences, WinPaletter
+font/metric records and precise historical qualification limits are documented
+in [Classic Appearance scheme data](classic-appearance-schemes.md). The two
+CiukiOS desktop skins and approved portrait are unchanged.
+
+Microsoft's [HIGHCONTRASTA contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-highcontrasta)
+defines the on flag, default scheme name and left Alt+left Shift+Print Screen
+shortcut. [High contrast parameter](https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter)
+requires programs to requery the flag and use GetSysColor when colours change.
+[WM_SYSCOLORCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange)
+is delivered to top-level windows, which forward it to their controls.
+[WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange)
+identifies the SPI action in wParam; the palette query uses the
+[GetSysColor indices and COLORREF result](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
+These API contracts supplement the historical Resource Kit; they do not
+establish Windows 98 palette values.
+
+The implementation shares the native palette data with USER, gives High
+Contrast precedence over a saved Appearance colour record, and sends an
+unsolicited desktop snapshot on theme changes. That snapshot wakes idle
+programs and carries the flags and scheme directly, including changes made
+by the hotkey before the settings file is saved. USER posts WM_SYSCOLORCHANGE
+and WM_SETTINGCHANGE (SPI_SETHIGHCONTRAST) to its top-level windows after
+updating the effective colours. The existing settings-file read supplies the
+initial state. No kernel or public SDK ABI extension is required.
+
 ### Where it lives
 
 - **`apps/desktop/access.c`, `access.h`** — the engine: pure, integer, no I/O. One raw input event or one clock tick in;
@@ -54,7 +142,7 @@ What Windows 98 does, as the sources state it:
   parser inputs header-only so Setup, which links `settings.c`, needs no engine.
 - **`apps/control/access.inc`** — the Accessibility Options applet (Control Panel, Input category).
 - **`sdk/win32/user32/system.c`** — the SPI records and `SM_SHOWSOUNDS`.
-- **`theme.c`** — four high-contrast schemes, not listed among the selectable themes.
+- **`theme.c`, `high_contrast.h`** — twelve classic High Contrast selections. They are also Appearance schemes, while the two base skins remain separate.
 - **`compositor.c`**, **`assets/cursors`** — pointer schemes, overlay boxes and the Magnifier panel.
 
 The records are the Win32 structures' flag words (`SKF_*`, `FKF_*`, `TKF_*`, `MKF_*`, `SSF_*`, `HCF_*`, `ATF_*`), so
@@ -105,11 +193,15 @@ pointer, 360 crosses a 1024-pixel screen in three seconds, Ctrl x8 jumps.
 High contrast: the flag and the scheme name are part of `desktop.cfg` (`access_contrast=<flags>,<scheme>`, written
 right after `theme=`); the theme in force is `cfg_effective_theme()`: the scheme while on, otherwise `theme`. The
 desktop, the Control Panel and every libdeskui program follow the file's first 4 KiB (`desk_settings_theme`), so all
-re-theme within two seconds. The four schemes (`theme.c`): High Contrast Black (white on black, cyan selection),
-High Contrast White, #1 (yellow on black, blue selection), #2 (green on black, yellow selection). The palette follows
-the Windows 10 high-contrast colours (the Resource Kit names no values); the contrast ratios are checked in
-`access_settings_test.c` (text >= 7:1, selection and captions >= 4.5:1, disabled text >= 3:1; the measured minimum
-body ratio is 15.3:1). They are flat (no gradients, radius 0, no shadow, same frame geometry as every theme).
+re-theme within two seconds. Black (white on black, purple selection), White (black on white, black
+selection), #1 (yellow on black, green selection), and #2 (green on black, blue selection) each have
+normal, large and extra large selections. Source fonts and per-item dimensions use G23 at the saved
+DPI; choosing a scheme retains global DPI and Effects. Disabling the flag restores saved Appearance.
+The main text, menu, caption, selection, button and tooltip pairs exceed 4.5:1. The source White
+palette's disabled green text on white is 1.372:1; purple links on black are 2.230:1. These historical
+values are retained, not silently recoloured. All 29 colours and source metrics/fonts are checked by
+`test_classic_schemes.py`; the native settings/Control Panel, Win32 query and notification paths have
+separate host coverage.
 
 Time-out: idle time is the last input of any kind (key, button, motion, wheel); at the deadline the five
 features switch off, with a falling siren if `ATF_ONOFFFEEDBACK`. The changes are persisted (the features stay off).
@@ -126,8 +218,8 @@ SoundSentry and ShowSounds: the desktop's alert sounds (error, information, ques
 connect/disconnect, AutoPlay, Recycle Bin emptied, start-up, shut-down, ready) trigger a 250 ms inverted flash of the
 active title bar, the active window or the whole screen (a shell overlay painted last, cut from screen copies like the
 other overlays) and, with ShowSounds, a caption in the notification area. Window and menu feedback sounds are interface
-clicks, not alerts, and do not flash. Full-screen DOS programs own the display and the input; their sounds and keys are
-not seen by the desktop (gap).
+clicks, not alerts, and do not flash. Program sounds now use the mixer notification path described above. Full-screen DOS
+sounds use the VGA-owner effect; filtering its input remains a separate gap.
 
 Status indicator: tray slot after the power icon, shown while StickyKeys, FilterKeys or MouseKeys is on (and
 "Show status indicator on screen"): three key rectangles (filled latched, solid locked), a mouse with the selected
@@ -156,7 +248,7 @@ tracking (only while the Magnifier is on); Start > Programs > Accessories > Magn
 
 `access_sticky=<hex>`, `access_filter=<hex>,<wait>,<delay>,<repeat>,<bounce>`, `access_toggle=<hex>`,
 `access_mouse=<hex>,<max>,<time>,<ctrl>`, `access_sentry=<hex>,<effect>`, `access_contrast=<hex>,<scheme>`,
-`access_timeout=<hex>,<seconds>`, `access_general=<showsounds>,<status>,<pointer>`, `access_magnifier=...`.
+`access_sentry_dos=<0|2|3>` (None/Border/Display), `access_timeout=<hex>,<seconds>`, `access_general=<showsounds>,<status>,<pointer>`, `access_magnifier=...`.
 Invalid values are rejected line by line (counted by `cfg_parse`, the default stays), including the Win32 ranges
 (MouseKeys 10..360 and 1000..5000 ms, filter times <= 20 s, time-out 1 to 60 minutes).
 
@@ -174,9 +266,12 @@ used meanwhile is not undone; it re-reads the file once a second and shows the d
 `SystemParametersInfo` gets and sets STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS, SOUNDSENTRY, HIGHCONTRAST and
 ACCESSTIMEOUT with the Microsoft validation (cbSize and uiParam, the BounceKeys exclusion, 20 s, MouseKeys ranges, no
 custom SoundSentry effect, reserved fields), and `GetSystemMetrics(SM_SHOWSOUNDS)` follows `SPI_SETSHOWSOUNDS`. Like every
-other SPI value they are per process (`sdk/win32/user32/system.c` header comment): a Win32 program cannot yet change the
-system, and the desktop's settings are not visible to it. Bridging both ways is a field copy once G12's persistence
-channel exists. SerialKeys (SPI 62/63) is not provided.
+other accessibility SPI value they remain per process, except HIGHCONTRAST:
+fx-hicontrast supplies the desktop flag/name and colours, with colour/setting
+notifications through the desktop channel. ANSI and Unicode GET return a
+system-owned scheme-name pointer, as the structure has no buffer-length field.
+The legacy HIGHCONTRAST SET is still process-local; the next desktop snapshot
+supersedes it. SerialKeys (SPI 62/63) is not provided.
 
 ### Screen-changing events (fx-15 window model)
 
@@ -190,8 +285,10 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 2. **ToggleKeys hold time**: five seconds (the Resource Kit hot-key table and the inventory), not eight (Microsoft
    Learn and the Resource Kit's own procedure).
 3. **MouseKeys speed unit** is pixels per second (above); Windows 98 does not define it.
-4. **High-contrast palette** follows Windows 10 values and the four scheme names `High Contrast Black/White/#1/#2`;
-   the Resource Kit's 12 selections need large-font variants that depend on G23 (DPI).
+4. **Historical qualification**: all 33 classic Appearance choices (including twelve High Contrast
+   selections) have published tables and metric records. ReactOS/WinPaletter data is not an original
+   Windows 98 registry export; exact edition-specific fidelity and the Resource Kit's unenumerated
+   27 custom accessibility records remain unqualified. See `classic-appearance-schemes.md`.
 5. **Pointer schemes** are offered in Accessibility Options > Display; the Mouse page (G12) should list the same four
    (`access_general` pointer index) when it lands.
 6. **Hot-key confirmation** is Yes/No, not Windows 98's OK/Cancel/Settings.
@@ -199,6 +296,6 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 ## Not done (listed in the report)
 
 Accessibility Wizard; scalable interface elements (large fonts, DPI: G23); SerialKeys; "follow text editing" (no caret
-channel); extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the desktop's settings;
+channel); extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the other accessibility settings (High Contrast is bridged by fx-hicontrast);
 filtering of full-screen DOS sessions; free-floating status indicator window; per-user settings; QEMU and T23
 evidence (not run, by the rules of this task).

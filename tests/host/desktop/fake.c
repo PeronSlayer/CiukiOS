@@ -12,6 +12,7 @@ unsigned fake_closed, fake_unmapped, fake_sent, fake_presents;
 int fake_block, fake_fail_map, fake_fail_present;
 int fake_closed_peer;
 struct ciuki_message fake_messages[2048];
+uint32_t fake_send_flags[2048];
 int fake_destinations[2048];
 struct ciuki_rect fake_rects[64];
 int fake_present_surfaces[64];
@@ -53,6 +54,7 @@ static int send(int fd, const struct ciuki_message *m, uint32_t flags)
     assert(!m->fd_count || (m->fd_count==1 && m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES));
     if (m->fd_count) assert(m->fds[0]>=0 && m->fds[0]<128 && fds[m->fds[0]].live && fds[m->fds[0]].pixels);
     struct desk_packet p; assert(desk_parse(m,0,NULL,&p));
+    fake_send_flags[fake_sent]=flags;
     fake_destinations[fake_sent]=fd; fake_messages[fake_sent++]=*m; return 0;
 }
 static int info(int fd, struct ciuki_surface_info *s)

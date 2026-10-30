@@ -83,6 +83,9 @@ int s3_access_end(struct s3_device *);
 #ifndef S3_RENDER_FAMILY
 #define S3_RENDER_FAMILY 0
 #endif
+#ifndef S3_RECORD_EXTRA
+#define S3_RECORD_EXTRA(s) ((void)(s))
+#endif
 #define S3_ADAPTER(symbol, ident, label, engine, table) \
 static struct s3_device state = {.backend=&engine,.id=ident,.name=label, \
     .reason="pending",.cpu_safe=true,.cursor_hidden=true, \
@@ -98,7 +101,7 @@ static int check(struct vfs *v,bool *r) { return s3_check_begin(&state,v,r); } \
 static void quarantine(const char *r) { s3_fault(&state,r); } \
 static bool summary(bool *r,bool *u,const char **why) { return s3_summary(&state,r,u,why); } \
 static void snapshot(struct ciuki_accel_info *i) { s3_snapshot(&state,i); } \
-static void record(void) { s3_record(&state); } \
+static void record(void) { s3_record(&state); S3_RECORD_EXTRA(&state); } \
 const struct display_driver symbol = { .render3d=S3_RENDER_FAMILY,.id=ident,.attempt_files={"C:/system/settings/accel.cfg"}, \
     .name=label,.matches=table, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=0,.probe=probe,.eligible=eligible, \

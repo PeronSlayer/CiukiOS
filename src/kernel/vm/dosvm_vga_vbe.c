@@ -13,6 +13,7 @@
 #include <ciuki/display.h>
 #include <ciuki/mtrr.h>
 #include "dosvm_internal.h"
+#include "vbe_coverage.h"
 
 /* VBE 2.0 Function 0Ah table at F000:38C0 (war2vbe): word offsets of the
  * 32-bit SetWindow, SetDisplayStart and SetPrimaryPalette code, no
@@ -463,10 +464,10 @@ static unsigned vbe_row_changed(struct dosvm *v,const uint8_t *pixels,unsigned y
     }
     return 0;
 }
-/* Only rows whose source lies in a dirty page or uses a changed palette
- * entry are converted; mode changes redraw every row. Columns step
- * with an exact DDA (no division per pixel); 8-bit pixels use the 256-entry
- * palette lookup shared with the VGA path. */
+/* Only rows whose source footprint meets a dirty page or a changed palette
+ * are converted; mode changes redraw every row. Native 800x600 uses exact
+ * coverage in both axes (vbe_coverage.h); 640x480 keeps the index cache.
+ * Both paths use the VGA palette lookup and integer pixel arithmetic. */
 static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,unsigned),
                       void *arg,uint64_t tick,struct ciuki_rect *damage,bool capture)
 {
@@ -508,7 +509,8 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     uint8_t mask=v->vga.dac_mask;
     /* True-colour scanout does not depend on the VGA DAC or its mask. */
     if (m->bpp==16) palette_only=v->video_presented;
-    uint8_t pixels[1600];unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
+    bool coverage=m->width==800 && m->height==600;
+    uint8_t pixels[3200];unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
     for (unsigned y=0;y<DOSVM_VIDEO_HEIGHT;y++) {
         if (!(y&3)) kpreempt_point();
         /* A mode change may release/reallocate the linear buffer. Never
@@ -517,11 +519,22 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
             ((v->fullscreen || v->fullscreen_hold) && !capture) || v->vbe_direct.revoking || v->info.state>=DOSVM_STOPPING) {
             v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return 0;
         }
-        unsigned sy=y*m->height/DOSVM_VIDEO_HEIGHT;
+        unsigned sy=coverage ? y+(y>>2) : y*m->height/DOSVM_VIDEO_HEIGHT;
         bool row_dirty=vbe_span_dirty(pages,sy*m->pitch,row_bytes);
+        if (coverage) row_dirty|=vbe_span_dirty(pages,(sy+1)*m->pitch,row_bytes);
         if (!row_dirty && ((!full) || (palette_only && !palette_changed))) continue;
         bool proven=false;
-        if (sy!=converted) {
+        if (coverage) {
+            if (dosvm_read(v,base+sy*m->pitch,pixels,row_bytes) ||
+                dosvm_read(v,base+(sy+1)*m->pitch,pixels+row_bytes,row_bytes)) {
+                v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
+            }
+            vbe_coverage_row(v->video_pixels,pixels,pixels+row_bytes,bpp,mask,v->video_lut,4-(y&3));
+            /* Every index in both source rows contributes. The 640-column
+             * sampled-index cache cannot prove this row unchanged: let the
+             * writer compare RGB, including after DAC-only changes. */
+            v->perf.converted_bytes+=2*row_bytes;
+        } else if (sy!=converted) {
             if (dosvm_read(v,base+sy*m->pitch,pixels,row_bytes)) {
                 v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
             }

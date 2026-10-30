@@ -153,6 +153,7 @@ static void reset(struct dosvm *v)
     for (uint32_t p = DOSVM_PAGES; p < DPMI_LOCK_PAGES; p++) lock_clear(v, p);
     for (unsigned i = 0; i < DPMI_BLOCKS; i++)
         if (d->block[i].b.used) dosvm_pool_free(v, &d->block[i].b);
+    v->memory.dpmi_bytes = 0;   /* fx-pif: nothing is held against the DPMI limit */
     if (d->hstack.used) {
         dosvm_pool_unpin(v, d->hstack.base, d->hstack.pages);
         dosvm_pool_free(v, &d->hstack);
@@ -317,6 +318,7 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
         if (d->block[i].b.used && d->block[i].owner == id) {
             uint32_t first = d->block[i].b.base >> 12;
             for (uint32_t p = 0; p < d->block[i].b.pages && first + p < DPMI_LOCK_PAGES; p++) lock_clear(v, first + p);
+            v->memory.dpmi_bytes -= d->block[i].b.bytes;
             dosvm_pool_free(v, &d->block[i].b);
             memset(&d->block[i], 0, sizeof(d->block[i]));
         }
@@ -504,12 +506,18 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         uint32_t lin, largest, total, info[12];
         if (!dpmi_client_ptr(v, f, (uint16_t)f->tf.es, f->tf.edi, sizeof(info), true, &lin)) return 1;
         dosvm_pool_query(v, &largest, &total);
+        /* fx-pif: the PIF DPMI limit caps what a client may still take. */
+        uint32_t room = dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes) & ~(PAGE_SIZE - 1);
+        uint32_t span = dosvm_limit_bytes(v->memory.dpmi_kb);
+        if (span > v->memory.quota) span = v->memory.quota;
+        if (largest > room) largest = room;
+        if (total > room) total = room;
         for (unsigned i = 0; i < 12; i++) info[i] = 0xFFFFFFFFu;
         info[0] = largest;
         info[1] = info[2] = largest / PAGE_SIZE;
-        info[3] = v->memory.quota / PAGE_SIZE;
+        info[3] = span / PAGE_SIZE;
         info[5] = total / PAGE_SIZE;
-        info[6] = v->memory.quota / PAGE_SIZE;
+        info[6] = span / PAGE_SIZE;
         info[7] = total / PAGE_SIZE;
         if (dosvm_write(v, lin, info, sizeof(info))) return 1;
         uint32_t flags = irq_save();
@@ -523,7 +531,9 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     if (ax == 0x0501) {
         int slot = -1;
         for (unsigned i = 0; i < DPMI_BLOCKS && slot < 0; i++) if (!d->block[i].b.used) slot = (int)i;
-        if (!size || slot < 0 || !dosvm_pool_alloc(v, &d->block[slot].b, size)) return 1;
+        if (!size || slot < 0 || size > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes) ||
+            !dosvm_pool_alloc(v, &d->block[slot].b, size)) return 1;
+        v->memory.dpmi_bytes += d->block[slot].b.bytes;
         d->block[slot].owner = dpmi_id(v);
         d->block[slot].handle = new_handle(v, (unsigned)slot);
         /* Reporting only: keep the allocator, handles and returned registers
@@ -543,12 +553,16 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     uint32_t first = b->b.base >> 12, pages = b->b.pages;
     if (ax == 0x0502) {
         for (uint32_t p = 0; p < pages; p++) lock_clear(v, first + p);
+        v->memory.dpmi_bytes -= b->b.bytes;
         dosvm_pool_free(v, &b->b);
         memset(b, 0, sizeof(*b));
         return 0;
     }
     if (ax == 0x0503) {
-        if (!size || !dosvm_pool_resize(v, &b->b, size)) return 1;
+        uint32_t before = b->b.bytes;
+        if (!size || (size > before && size - before > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes)) ||
+            !dosvm_pool_resize(v, &b->b, size)) return 1;
+        v->memory.dpmi_bytes = v->memory.dpmi_bytes - before + b->b.bytes;
         uint32_t now = b->b.base >> 12;
         if (now != first) {
             /* Locks follow the relocated pages: pin the new page before

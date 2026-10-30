@@ -1,0 +1,17 @@
+{
+  "wine_source": "https://github.com/wine-mirror/wine/tree/wine-11.20/fonts; unmodified corresponding SFD sources",
+  "wine_binary_source": "Installed Wine 11.20-1.1 package, /usr/share/wine/fonts; unchanged; no FontForge reproducibility claim",
+  "dejavu_source": "assets/fonts/upstream/dejavu; unchanged",
+  "files": {
+    "DEJAVU-AUTHORS": "915a742f0b242ea43fcbef934b6d24353b51351470f71d8a8d00c751892fad50",
+    "DEJAVU-LICENSE": "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93",
+    "DejaVuSans.ttf": "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954",
+    "WINE-AUTHORS": "fe43e15c714a48a051759b8f928cd1fc0678b8f611a60f3a63afe714e68749c0",
+    "WINE-COPYING.LIB": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c",
+    "WINE-LICENSE": "62ee29c6334de7719922090246c7377d20ed941b4a5903486a7652b45c0affc0",
+    "symbol.sfd": "b146fffd2713a55b7f5101f32b3199b47542c2d5234f61cb5626ce2c886193d6",
+    "symbol.ttf": "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f",
+    "wingding.sfd": "6d8d42e70c405f41d9a9a3c54479cee0b022b5b0509ab8c9ada0402ac3007478",
+    "wingding.ttf": "cf5784b53e365ecfad1661b8b23d133effa1d3b54fb7a51137c8a9548f0db08e"
+  }
+}

@@ -228,15 +228,25 @@ class InstallPlanTests(unittest.TestCase):
             self.assertTrue(plan['sources'])
             case = games.installation_case(title, plan)
             acceptance.validate_case(case)
-            self.assertEqual(case['pending']['requires'], [])
-            self.assertTrue(all(step['status'] == 'needs-lead-calibration' and step['screen'] for step in plan['steps']))
-            self.assertTrue(all('actions' not in step for step in case['steps']))
-            self.assertIn('sound-setup', [step.get('name') for step in case['steps']])
-            session = acceptance.Session(case, '12345678', SCRATCH)
-            with self.assertRaisesRegex(EvidenceNotRun, 'needs-lead-calibration') as error: session.precheck()
-            self.assertEqual(acceptance.verdict([{'case': case['id'], 'outcome': 'not_run', 'reason': str(error.exception)}])[0], 'INCOMPLETE')
+            # dos_calibrate.py promote marks every phase of a title calibrated at once
+            # (check_installation_plans validates each record); the others stay pending.
+            statuses = {step['status'] for step in plan['steps']}
+            self.assertIn(statuses, ({'needs-lead-calibration'}, {'calibrated'}))
+            self.assertTrue(all(step['screen'] for step in plan['steps']))
+            if statuses == {'calibrated'}:
+                self.assertNotIn('pending', case)
+                self.assertIn('sound-setup', [step['group'] for step in case['dos_install']['steps']])
+                self.assertEqual(len(case['dos_install']['steps']), sum(len(p['calibration']['steps']) for p in plan['steps']))
+            else:
+                self.assertEqual(case['pending']['requires'], [])
+                self.assertTrue(all('actions' not in step for step in case['steps']))
+                self.assertIn('sound-setup', [step.get('name') for step in case['steps']])
+                session = acceptance.Session(case, '12345678', SCRATCH)
+                with self.assertRaisesRegex(EvidenceNotRun, 'needs-lead-calibration') as error: session.precheck()
+                self.assertEqual(acceptance.verdict([{'case': case['id'], 'outcome': 'not_run', 'reason': str(error.exception)}])[0], 'INCOMPLETE')
             self.assertIn(b'\\GAME\\' + title['target'].encode(), games.batch(title, 'single'))
-            self.assertIn(b'\\GAME\\' + title['target'].encode(), games.shortcut(title, 'single'))
+            # Gameplay staging (option A): the link starts G20RUN.BAT from the read-only media on D:.
+            self.assertIn(b'D:\\SYSTEM\\MEDIA\\' + title['target'].encode() + b'\\G20RUN.BAT', games.shortcut(title, 'single'))
 
     def test_invalid_install_plans_fail_closed(self):
         data = json.loads((ROOT / games.INSTALL_PLANS).read_text())

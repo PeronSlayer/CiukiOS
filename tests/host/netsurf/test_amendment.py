@@ -129,4 +129,31 @@ class SanitizerTests(unittest.TestCase):
         self.compile_run("gif-memory",[HERE / "gif_memory_test.c",gif / "lzw.c"],[
             "-I"+str(gif),"-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc"],args=[HERE / "fixtures/colours.gif"])
 
+class MessagesTests(unittest.TestCase):
+    def test_error_keys_have_text(self):
+        """fx-shotfix1 item 6: the framebuffer Messages file lacks the keys netsurf_err_to_str looks up, so an
+        error page showed "BoxConvert". The supplement is merged without touching upstream keys, gzip kept."""
+        import gzip,re
+        build=recipe()
+        supplement=ROOT / "sdk/netsurf/port/messages_ciuki.txt"
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
+            path=Path(temp) / "Messages"
+            path.write_bytes(gzip.compress(b"FetchFailed:Unable to fetch document\nUnknown:Upstream wins\n",mtime=0))
+            build.merge_messages(path,supplement)
+            first=path.read_bytes()
+            self.assertEqual(first[:2],b"\x1f\x8b")
+            text=gzip.decompress(first).decode()
+            self.assertIn("FetchFailed:Unable to fetch document\n",text)
+            self.assertIn("Unknown:Upstream wins\n",text)
+            self.assertNotIn("Unknown:An unknown error",text)
+            self.assertIn("BoxConvert:The page could not be prepared for display.\n",text)
+            build.merge_messages(path,supplement)           # idempotent and deterministic
+            self.assertEqual(path.read_bytes(),first)
+        source=ROOT / "build/external/netsurf-host/source/netsurf"
+        if (source / "utils/messages.c").exists():
+            used=set(re.findall(r'messages_get_ctx\("([A-Za-z0-9_]+)"',(source / "utils/messages.c").read_text()))
+            upstream=gzip.decompress((source / "frontends/framebuffer/res/en/Messages").read_bytes()).decode()
+            keys={l.split(":",1)[0] for l in upstream.splitlines() if ":" in l}|{l.split(":",1)[0] for l in supplement.read_text().splitlines() if ":" in l and not l.startswith("#")}
+            self.assertEqual(sorted(used-keys),[])
+
 if __name__=="__main__":unittest.main()

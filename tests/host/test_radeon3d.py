@@ -34,10 +34,12 @@ class Radeon3DTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_scalar.c',FAMILY+'radeon3d.c',FAMILY+'radeon3d_owner.c'])
         for variant in range(15):
             subprocess.run([str(binary),str(variant)],check=True)
+        subprocess.run([str(binary), '1'], check=True,
+                       env={**os.environ, 'CIUKI_BGQUAL_TEST': 'stale'})
     def test_firmware(self):
         spec=importlib.util.spec_from_file_location('image',ROOT/'scripts/build_image.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        payloads=module.firmware_payloads()
+        payloads=module.radeon_firmware_payloads()
         self.assertEqual(len(payloads),4)
         for name in ('R100_cp.bin','R200_cp.bin'):
             self.assertEqual(payloads['/System/firmware/'+name].stat().st_size,2048)

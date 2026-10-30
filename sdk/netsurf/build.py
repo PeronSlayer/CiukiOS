@@ -117,6 +117,19 @@ def inputs(host=False):
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None}
 
 
+def merge_messages(messages, supplement):
+    """Add the supplement's keys that the upstream (gzip) Messages file lacks, deterministically (fx-shotfix1)."""
+    import gzip
+    raw = messages.read_bytes()
+    text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    have = {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
+    extra = [line for line in supplement.read_text(encoding="utf-8").splitlines()
+             if line and not line.startswith("#") and ":" in line and line.split(":", 1)[0] not in have]
+    if extra:
+        text = text.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
+    messages.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0) if raw[:2] == b"\x1f\x8b" else text.encode("utf-8"))
+
+
 def flags(folder):
     return ["-O2", "-ffunction-sections", "-fdata-sections", "-Wno-error", "-Wno-unknown-warning-option",
             f"-ffile-prefix-map={ROOT}=.", f"-fdebug-prefix-map={ROOT}=.",
@@ -479,7 +492,7 @@ def build(host=False, clean=False, directory=None):
     env["PATH"]=str(hp / "bin")+os.pathsep+env.get("PATH",os.defpath)
     browser = tree / "netsurf"
     with (browser / "frontends/framebuffer/Makefile").open("a") as stream:
-        stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/framebench.c\n")
+        stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
     for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")]:
@@ -524,6 +537,7 @@ def build(host=False, clean=False, directory=None):
     for name in ("welcome.html", "credits.html", "licence.html"):
         shutil.copy2(browser / "resources/en" / name, resource / name)
     shutil.copy2(browser / "frontends/framebuffer/res/en/Messages", resource / "Messages")
+    merge_messages(resource / "Messages", HERE / "port/messages_ciuki.txt")
     (resource / "Resources").mkdir()
     for path in list(resource.iterdir()):
         if path.is_file():shutil.copy2(path,resource / "Resources" / path.name)
@@ -574,7 +588,10 @@ def build(host=False, clean=False, directory=None):
         elf=checker.inspect(stage / "Programs/netsurf")
         elf["size_output"]=elf["size_output"].replace(str(stage / "Programs/netsurf"),"/Programs/netsurf")
         symbols=subprocess.check_output(["llvm-nm","-u",stage / "Programs/netsurf"],text=True)
-        if symbols.strip():raise ValueError("unresolved NetSurf target import")
+        # libfont's optional registry references (SystemLink) stay weak without libreg:
+        # NetSurf keeps the default DejaVu Sans glyph fallback (check_sdk.OPTIONAL_WEAK).
+        unresolved=[l for l in symbols.split("\n") if l.strip() and not (l.split()[0]=="w" and l.split()[-1] in checker.OPTIONAL_WEAK)]
+        if unresolved:raise ValueError("unresolved NetSurf target import: "+" ".join(l.split()[-1] for l in unresolved))
         table=subprocess.check_output(["llvm-readelf","-s",stage / "Programs/netsurf"],text=True)
         if "ciuki_register_surface" not in table:raise ValueError("libnsfb constructor discarded")
     (notices / "netsurf-inventory.json").write_text(json.dumps({"sources":expected["pins"],"libraries":LIBRARIES,
