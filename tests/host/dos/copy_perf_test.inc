@@ -2,6 +2,12 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static unsigned copy_commits,copy_transactions,copy_growth_barriers,copy_commit_barriers;
 static bool copy_commit_timeout;
+static bool copy_seal_timeout;
+static int (*copy_seal_flush_real)(void *);
+static int copy_seal_flush(void *arg) {
+    if (copy_seal_timeout) { copy_seal_timeout=false; return -VFS_ETIMEOUT; }
+    return copy_seal_flush_real(arg);
+}
 void durability_provider_buffer(void);
 int durability_provider_ready(void *);
 uint32_t durability_provider_progress(void *,uint64_t *);
@@ -92,9 +98,12 @@ int __wrap_dos_save_commit(struct dos_save *s,bool seal) {
         durability_clock=r->deadline; return -VFS_ETIMEOUT;
     }
     unsigned before=physical_flushes,growth=copy_growth_barriers; uint32_t frontier=s->committed;
+    bool seal_cut=seal && copy_seal_timeout;
+    if (seal_cut) { copy_seal_flush_real=s->io.flush; s->io.flush=copy_seal_flush; }
     copy_in_commit=true;
     int e=__real_dos_save_commit(s,seal);
     copy_in_commit=false;
+    if (seal_cut) s->io.flush=copy_seal_flush_real;
     if (copy_measuring) {
         copy_commits+=s->committed!=frontier;
         copy_commit_barriers+=physical_flushes-before-(copy_growth_barriers-growth);
