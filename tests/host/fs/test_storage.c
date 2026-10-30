@@ -492,7 +492,11 @@ static void cfg_tests(void) {
     CHECK(strstr(bytes,request) && strstr(bytes,"safe=0 serial=1\nmode=0x0118\n"));
     CHECK(s->volumes[2].fat.readonly);
     unsigned flushes=media[0].flushes;
+    /* fx-chainwalk round 3: the read-only gate's remount keeps the identity
+     * epochs, so it keeps the chain stamps too (no generation is reissued). */
+    uint64_t stamp=s->volumes[2].fat.chain_stamp; CHECK(stamp);
     OK(storage_boot_cfg(s,NULL)); CHECK(media[0].flushes>flushes && s->volumes[2].fat.readonly);
+    CHECK(s->volumes[2].fat.chain_stamp>=stamp);
     memset(bytes,0,sizeof(bytes)); h=vfs_open(&table,"C:/SYSTEM/BOOT.CFG",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0);
     OK(vfs_read(&table,h,bytes,127,&done)); OK(vfs_close(&table,h));
     CHECK(!strstr(bytes,"probe=") && strstr(bytes,"mode=0x0118"));

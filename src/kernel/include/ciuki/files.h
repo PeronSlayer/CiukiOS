@@ -19,9 +19,10 @@ struct px_node {
      * under the namespace lock. A reader that opens per access (the Quake III
      * Demo setup reading its archive) otherwise walked the chain from its
      * first cluster on every read. The chain generation retires them.
-     * Allocated only for a chain learned past FX_CHAINWALK_SHARE clusters,
-     * freed with the node; a pointer keeps the node in its kheap class. */
-    struct fat_cursor *runs;
+     * Allocated only for a chain learned past FAT_SHARE_CLUSTERS clusters,
+     * freed with the node; a pointer keeps the node in its kheap class.
+     * Round 2: plus checkpoints of a fragmented chain (PX_SHARED_POINTS). */
+    struct fat_share *runs;
     struct vfs_node *legacy;
     struct ciuki_timespec ctime;
     uint64_t ino;
@@ -29,6 +30,10 @@ struct px_node {
     uint32_t refs, generation, drive;
     enum px_kind kind;
     bool linked, mountpoint, delete_pending, writing, namespace_busy;
+    /* fx-chainwalk round 3: the chain may have changed outside the px and
+     * legacy paths (a defragmentation move); the next lookup replaces the
+     * entry with its fresh decode before any open. */
+    bool stale;
 };
 struct audio_stream;
 struct file_description {
@@ -70,6 +75,7 @@ struct px_namespace {
     struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..3; node->drive is the ATA slot */
     struct file_description *descriptions;
     uint64_t next_ino;
+    uint64_t share_clock; /* fx-chainwalk round 2: recency of shared runs */
 };
 struct px_path {
     struct px_node *node, *parent;
@@ -183,6 +189,13 @@ void px_legacy_changed(struct vfs *, struct fat_volume *, const struct fat_entry
 int px_legacy_closed(struct vfs *, struct vfs_node *);
 bool px_volume_busy(struct vfs *, struct fat_volume *);
 void px_volume_detached(struct vfs *, unsigned drive);
+/* fx-chainwalk round 3, namespace lock held. pinned: a named file of this
+ * volume is referenced (resolved, retained or being written), so its chain
+ * must not move. changed: chains moved outside the px and legacy paths;
+ * every node drops its shared runs and an unreferenced one is refreshed by
+ * its next lookup. */
+bool px_volume_pinned(struct vfs *, struct fat_volume *);
+void px_volume_changed(struct vfs *, struct fat_volume *);
 bool px_ro_busy(struct vfs *, struct fs_ro_volume *);
 int px_ro_check_locked(struct px_node *);
 int vfs_directory_pinned(struct vfs *, struct fat_volume *, uint32_t directory);

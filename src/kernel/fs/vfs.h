@@ -112,6 +112,15 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
     uint64_t owner; unsigned dos_mode; enum vfs_owner_type owner_type; bool io_active; struct cache_stream stream;
     struct fat_cursor cursor;
     unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */ };
+/* fx-chainwalk round 2: a legacy open (DOS 3Fh, unified IFS) matches a
+ * vfs_node only while it is open, so an open, read, close per access learned
+ * the chain from its first cluster every time. Recently read files keep their
+ * verified runs and checkpoints here, keyed by mount and owning-entry location
+ * and used only while that location's write generation, first cluster and
+ * size are the recorded ones. Namespace lock; allocated on demand. */
+#define VFS_CHAINS 8u
+struct vfs_chain { struct fat_volume *volume; uint64_t mount, write_generation;
+    uint32_t parent, index, first, size; struct fat_share share; };
 struct vfs_range_lock { struct vfs_description *description; struct vfs_node *node;
     uint64_t owner, start, end, length; enum vfs_owner_type owner_type; bool shared; };
 #define VFS_RANGE_LOCKS 128u
@@ -233,6 +242,8 @@ struct vfs {
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
     struct vfs_table *tables[VFS_TABLES];
     struct vfs_range_lock range_locks[VFS_RANGE_LOCKS];
+    struct vfs_chain *chains[VFS_CHAINS]; /* fx-chainwalk round 2, namespace lock */
+    uint64_t chain_clock;
     struct vfs_waiter *waiters;
     fs_lock identity_lock; /* short table updates; no I/O or namespace acquisition */
     uint64_t next_identity, next_unlinked_id;
@@ -316,6 +327,11 @@ void vfs_site_locked(struct vfs *,const char *site);
  * A non-null stream trains shared-cache read-ahead under that same reference. */
 int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
     const struct fat_entry *,struct fat_cursor *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
+    int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
+/* fx-chainwalk round 2: the same read lending a checkpoint table (may be
+ * null) to fat.c through the private view; the caller owns and frees it. */
+int vfs_read_identity_lent_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
+    const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */
@@ -497,6 +513,16 @@ bool vfs_identity_busy(struct vfs *, struct fat_volume *);
 /* External/raw write detection expires identities; caller quiesces I/O and
  * resolves dirty block-cache data before authorizing the external writer. */
 void vfs_raw_changed(struct vfs *, struct fat_volume *);
+/* fx-chainwalk round 2: forget the legacy chain records of a volume (null:
+ * all), namespace lock held: raw sector writes, defragmentation, remount. */
+void vfs_chain_forget(struct vfs *, struct fat_volume *);
+/* fx-chainwalk round 3, namespace lock held, around a chain move made outside
+ * the px and legacy paths (defragmentation, a checker's remount): pinned
+ * refuses it while a named file of the volume is referenced; moved forgets
+ * the legacy records and has every unreferenced px node refreshed from disk
+ * at its next lookup, dropping all shared runs and checkpoints. */
+bool vfs_chains_pinned_locked(struct vfs *, struct fat_volume *);
+void vfs_chains_moved_locked(struct vfs *, struct fat_volume *);
 int vfs_flush_drive(struct vfs_table *,unsigned drive);
 /* Internal, exclusive boot-log sink. Reserve once; write aligned data in
  * place; publish logical EOF periodically; finish releases unused clusters. */

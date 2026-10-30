@@ -207,7 +207,9 @@ static int volume_raw(struct dos_file_volume *v,uint32_t lba,void *sector,bool w
     if (!e && write) {
         /* FAT has no private chain cache. Refresh live metadata with its own
          * parser after raw writes; no stale first-cluster/size/write cursor.
-         * Directory identity changes invalidate the whole mount lifetime. */
+         * Directory identity changes invalidate the whole mount lifetime.
+         * fx-chainwalk round 2: closed files' legacy chain records go too. */
+        vfs_chain_forget(&v->space,&v->fat);
         for (unsigned i=0;i<VFS_NODES;i++) {
             struct vfs_node *n=&v->space.nodes[i];
             if (!n->refs || n->volume!=&v->fat) continue;

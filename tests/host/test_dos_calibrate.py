@@ -195,7 +195,8 @@ def desktop_journal(work, base, after):
     if not writer.exists():
         subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-O1', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
-                        str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/lib/sha256.c'),
+                        str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/fs/blkreq.c'),
+                        str(ROOT / 'src/kernel/lib/sha256.c'),
                         str(ROOT / 'src/kernel/vm/dos_save.c'), str(ROOT / 'tests/host/dos/journal_writer.c'),
                         '-o', str(writer)], check=True)
     paths = [Path(work) / name for name in ('journal-base.raw', 'journal-after.raw', 'journal.cow')]
@@ -1386,6 +1387,35 @@ class PromoteTests(Base):
                                            'expectation': None, 'result': 'quiet', 'captures': row['artifacts']}])
         self.assertEqual((self.root / games.CATALOG).read_bytes(), self.catalog)   # promote never pins
 
+    def test_measured_session_bounds_the_promoted_replay(self):
+        # Lead 2026-10-30: each step starts at its first stimulus (runner-relative t) or where the
+        # previous step ended, and lasts its elapsed; the acc-install timeout follows it.
+        rows = [{'stimuli': [], 'elapsed': 6.0}, {'stimuli': [{'t': 120.5, 'keys': 'ret'}], 'elapsed': 30.25},
+                {'stimuli': [], 'elapsed': 9.0}, {'stimuli': [{'t': 400.0, 'typed': 4}, {'t': 401.0, 'keys': 'ret'}], 'elapsed': 0.9}]
+        self.assertEqual(cal.measured_seconds(rows), 401)
+        self.assertEqual(cal.measured_seconds(rows[:3]), 160)
+        self.assertEqual(cal.measured_seconds([{'stimuli': [], 'elapsed': 2.5}]), 3)
+        report = copy.deepcopy(self.report)
+        for n, row in enumerate(report['steps']):
+            row['stimuli'] = [{'t': 100.0 + 50 * n, 'keys': 'ret'}]
+        self.save(report)
+        cal.promote('doom', 'Lead', self.root)
+        plan = games.installation_plans(self.root)['doom']
+        measured = cal.measured_seconds(report['steps'])
+        self.assertTrue(all(p['calibration']['measured_seconds'] == measured for p in plan['steps']))
+        title, _ = games.title_for('doom', self.root)
+        case = games.installation_case(title, plan)
+        self.assertEqual((case['timeout'], case['dos_install']['measured_seconds']), (2400, measured))
+        self.assertEqual([games.install_timeout(m) for m in (1, 1600, 1601, 2000, 4800, 4801, 7200)],
+                         [2400, 2400, 2402, 3000, 7200, 7200, 7200])
+        for bad in (None, 0, 7201, 400.0, True, '400'):
+            broken = copy.deepcopy(plan['steps'][0]['calibration']); broken['measured_seconds'] = bad
+            with self.subTest(measured=bad), self.assertRaisesRegex(ValueError, 'measured_seconds'):
+                cal.validate_promoted(broken)
+        broken = copy.deepcopy(plan['steps'][0]['calibration']); del broken['measured_seconds']
+        with self.assertRaisesRegex(ValueError, 'calibration fields'):
+            cal.validate_promoted(broken)
+
     def test_promote_refusals(self):
         for reviewer in ('', ' Lead', 'L\x00', 'x' * 97):
             with self.subTest(reviewer=reviewer), self.assertRaisesRegex(ValueError, 'reviewer'):
@@ -1532,6 +1562,51 @@ class GameplayTests(Base):
         with self.assertRaises(ValueError):
             gameplay.validate_steps({**self.value, 'play': [wait(3)]}, title)
 
+    def test_start_phase_grammar_identity_and_order(self):
+        title, _ = games.title_for('heretic', self.root)
+        base = gameplay.steps_identity(self.value)
+        self.assertNotIn('start', self.value)
+        self.assertEqual(gameplay.steps_identity({**self.value}), base)          # absent start: identity unchanged
+        started = {**self.value, 'start': [{'wait': 6}, 'ret']}
+        gameplay.validate_steps(started, title)
+        self.assertNotEqual(gameplay.steps_identity(started), base)              # start counts in the identity
+        self.assertNotEqual(gameplay.steps_identity({**started, 'start': [{'wait': 7}, 'ret']}),
+                            gameplay.steps_identity(started))
+        for bad in ([], [{'wait': 6}], ['ret'] * 65, [{'wait': 0}, 'ret'], ['nope']):
+            with self.subTest(start=bad), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'start': bad}, title)
+        with self.assertRaises(ValueError):
+            gameplay.validate_steps({**self.value, 'launch': ['ret']}, title)
+        case = gameplay.recipe(started, root=self.root)
+        gameplay.validate_case(case, self.root)
+        names = [st.get('name') for st in case['steps']]
+        self.assertEqual(names[names.index('vm'):names.index('vm') + 3], ['vm', 'start-game', 'graphics'])
+        plain = gameplay.recipe(self.value, root=self.root)
+        self.assertNotIn('start-game', [st.get('name') for st in plain['steps']])
+        # A start the catalog carries but the step file does not is dropped from the exploration.
+        data = json.loads((self.root / games.CATALOG).read_text())
+        for t in data['titles']:
+            if t['id'] == 'heretic':
+                t['start'] = ['ret']
+        (self.root / games.CATALOG).write_text(json.dumps(data))
+        self.assertEqual(gameplay.recipe(self.value, root=self.root)['steps'], plain['steps'])
+
+    def test_begin_phase_counts_in_identity_and_follows_the_menu_music(self):
+        title, _ = games.title_for('heretic', self.root)
+        base = gameplay.steps_identity(self.value)
+        begun = {**self.value, 'begin': ['ret', {'wait': 4}]}
+        gameplay.validate_steps(begun, title)
+        self.assertNotEqual(gameplay.steps_identity(begun), base)
+        for bad in ([], [{'wait': 4}], ['x'] * 65):
+            with self.subTest(begin=bad), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'begin': bad}, title)
+        case = gameplay.recipe(begun, root=self.root)
+        gameplay.validate_case(case, self.root)
+        names = [st.get('name') for st in case['steps']]
+        at = names.index('enter-game')
+        self.assertEqual(names[at:at + 5], ['enter-game', 'menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game'])
+        self.assertNotIn('begin-game', [st.get('name') for st in gameplay.recipe(self.value, root=self.root)['steps']])
+
     def test_exploration_with_waits_sleeps_without_pressing_keys(self):
         self.value['enter'] = [{'wait': 3}, 'esc', {'wait': 2.5}, 'ret', 'ret', 'ret']
         cal.write_json(self.path, self.value)
@@ -1602,7 +1677,7 @@ class InstallPlanTests(unittest.TestCase):
         step = data['titles'][0]['steps'][0]
         step['status'] = 'calibrated'
         step['calibration'] = {'reviewer': 'Lead', 'when': '2026-10-29T16:00:00Z', 'profile': 'qemu-t23', 'image_sha256': 'a' * 64,
-                               'run_id': 'abcd1234', 'steps_identity': 'b' * 64,
+                               'run_id': 'abcd1234', 'steps_identity': 'b' * 64, 'measured_seconds': 400,
                                'steps': [{'name': 'desktop-dosvm-1', 'actions': [{'keys': ['ret']}],
                                           'settle': {'kind': 'quiet', 'seconds': 1, 'timeout': 2, 'changed': False},
                                           'expectation': None, 'result': 'quiet', 'captures': {'txt': 'c' * 64, 'png': 'c' * 64, 'log': 'c' * 64}}]}

@@ -29,7 +29,8 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * first. count includes the first cluster. The generation also retires these
  * runs; no allocation, on-disk metadata or independent write state. */
 #define FAT_CURSOR_RUNS 8u
-/* fx-chainwalk: an identity shares its runs once a reader verified this far. */
+/* fx-chainwalk: an identity shares its runs once a reader verified this far;
+ * round 2: a chain this long may also get checkpoints (struct fat_points). */
 #define FAT_SHARE_CLUSTERS 64u
 /* Entries retain only a write position; read runs belong to open objects. */
 struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
@@ -39,6 +40,20 @@ struct fat_cursor {
     uint32_t first, index, cluster;
     struct fat_cursor_run runs[FAT_CURSOR_RUNS];
 };
+/* fx-chainwalk round 2: checkpoints of a chain with more irregular extents
+ * than FAT_CURSOR_RUNS, the cluster at every (1<<shift)-th file cluster index
+ * (zero: not verified yet). Bound like the runs to the first cluster and chain
+ * generation, and to the entry size through shift and count; volatile, never
+ * on disk. A read then walks fewer than 1<<shift links from the nearest one.
+ * shift is FAT_POINT_SHIFT unless the chain needs more than FAT_POINTS_MAX
+ * slots, which keep a table in the 2 KiB kheap class. */
+#define FAT_POINT_SHIFT 5u
+#define FAT_POINTS_MAX 500u
+struct fat_points { uint64_t generation; uint32_t first, shift, count, cluster[]; };
+/* An identity's shared positioning state, under its owner's lock: verified
+ * runs and, for a large fragmented chain, an owned checkpoint table. used is
+ * the owner's recency stamp for bounded eviction. */
+struct fat_share { struct fat_cursor runs; struct fat_points *points; uint64_t used; };
 /* f1-93b: a directory walk position, the (cluster index -> cluster) pair of
  * a directory chain, carried across directory steps (a readdir cursor, a
  * resumed lookup). Valid only while the volume's mutation_sequence and
@@ -162,6 +177,10 @@ struct fat_volume {
     void *logical_commit_ctx;
     int (*logical_admit)(void *,unsigned); /* whole publication; 0 spends unmount reserve */
     int (*logical_hold)(void *,unsigned *,unsigned); /* resize an owned journal promise */
+    /* fx-chainwalk round 2: set only on a reader's private view (vfs.c
+     * read_view), the checkpoint table that reader lent for one read. fat.c
+     * records verified checkpoints into it, never frees it. Null otherwise. */
+    struct fat_points *points;
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -352,6 +371,26 @@ int fat_read_cursor(struct fat_volume *, const struct fat_entry *, struct fat_cu
 /* fx-chainwalk: adopt (into empty) or merge (into retained) the verified runs
  * of another cursor of the same chain generation. into keeps its position. */
 void fat_cursor_share(struct fat_volume *, const struct fat_entry *, struct fat_cursor *into, const struct fat_cursor *from);
+/* fx-chainwalk: the furthest file cluster index a cursor has verified. */
+uint32_t fat_cursor_reach(const struct fat_cursor *);
+/* fx-chainwalk round 2, all under the share owner's lock. Bytes of a
+ * checkpoint table for this chain (0: shorter than FAT_SHARE_CLUSTERS);
+ * init binds a table to the chain and empties it. */
+size_t fat_points_bytes(struct fat_volume *, const struct fat_entry *);
+void fat_points_init(struct fat_volume *, const struct fat_entry *, struct fat_points *);
+/* Import a share's runs (share may be null) and its checkpoint nearest before
+ * a read at pos into the reader's idle cursor. true: the read would still walk
+ * a checkpoint stride or more, so a table lent through the reader's view
+ * would learn checkpoints. */
+bool fat_share_import(struct fat_volume *, const struct fat_entry *, struct fat_cursor *, const struct fat_share *, uint64_t pos);
+/* Merge a reader's runs and lent table (*lent, may be null) into the share.
+ * The share may adopt *lent (then null). The caller frees *lent and the
+ * returned table, a stale one the share dropped. */
+struct fat_points *fat_share_merge(struct fat_volume *, const struct fat_entry *, struct fat_share *,
+                                   const struct fat_cursor *, struct fat_points **lent);
+/* Rebind a share its owner proved to describe this entry's unchanged chain
+ * (same first cluster) to the entry's chain generation. */
+void fat_share_restamp(const struct fat_entry *, struct fat_share *);
 /* Same demand path; schedules shared-cache speculation after two adjacent reads. */
 int fat_read_stream(struct fat_volume *, const struct fat_entry *, uint64_t pos,
                     void *, size_t, size_t *, struct cache_stream *, struct fat_cursor *);

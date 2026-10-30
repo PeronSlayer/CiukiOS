@@ -19,6 +19,10 @@ bool g_cpu_tsc;
 uint32_t ticks_lo(void) { return (uint32_t)g_ticks; }
 void klog(const char *fmt,...) { (void)fmt; }
 void klog_diag(const char *fmt,...) { (void)fmt; }
+/* fx-chainwalk round 2: the VFS's legacy chain records use the kernel heap;
+ * vfs_destroy frees them (none are created by these replays). */
+void *(kmalloc)(size_t size) { return malloc(size); }
+void kfree(void *p) { free(p); }
 /* T23 2ca3b0b6 review: the long lock-wait record (fs_port.h) is observed
  * here; every short production wait in this file must leave it silent. */
 static unsigned long_wait_calls;

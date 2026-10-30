@@ -44,10 +44,10 @@
     "y"
   ],
   "region": [
-    0,
-    32,
-    640,
-    336
+    18,
+    328,
+    246,
+    64
   ],
-  "verified": false
+  "verified": true
 }

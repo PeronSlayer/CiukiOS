@@ -56,6 +56,41 @@ static void startup_log_refusals(struct storage *s) {
     OK(storage_startup_log_shutdown(s)); OK(storage_defrag(s,&q,false)); CHECK(q.clusters);
     struct fat_entry log; OK(vfs_stat(&table,"/CIUKIST.LOG",&log)); CHECK(log.size==fat_startup_size());
 }
+/* fx-chainwalk round 3: storage_defrag's native-namespace seam. A step is
+ * refused while a named file is pinned; every move has the namespace refresh
+ * the volume's closed nodes. */
+static bool pinned;
+static unsigned changed_calls;
+static struct fat_volume *changed_volume;
+bool px_volume_pinned(struct vfs *v, struct fat_volume *vol) { (void)v; (void)vol; return pinned; }
+void px_volume_changed(struct vfs *v, struct fat_volume *vol) { (void)v; changed_calls++; changed_volume=vol; }
+static void defrag_notifications(struct storage *s) {
+    int a=vfs_open(&table,"/FragA.bin",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);
+    int b=vfs_open(&table,"/FragB.bin",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(a>=0 && b>=0);
+    static uint8_t block[512];
+    for (unsigned i=0;i<8;i++) { /* alternate one-cluster appends: two interleaved chains */
+        size_t done; memset(block,'a'+i,sizeof(block)); OK(vfs_write(&table,a,block,sizeof(block),&done));
+        memset(block,'A'+i,sizeof(block)); OK(vfs_write(&table,b,block,sizeof(block),&done));
+    }
+    OK(vfs_close(&table,a)); OK(vfs_close(&table,b));
+    struct ciuki_media_defrag r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=3};
+    OK(storage_defrag(s,&r,false)); CHECK(r.fragmented>=2);
+    pinned=true; changed_calls=0;
+    CHECK(storage_defrag(s,&r,true)==-FS_EBUSY && !r.moved && !changed_calls);
+    pinned=false; unsigned moves=0;
+    while (!r.finished) { OK(storage_defrag(s,&r,true)); moves+=r.moved; }
+    CHECK(moves>=2 && changed_calls==moves && changed_volume==&s->volumes[3].fat);
+    for (unsigned i=0;i<2;i++) {
+        int h=vfs_open(&table,i ? "/FragB.bin" : "/FragA.bin",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0);
+        for (unsigned k=0;k<8;k++) {
+            size_t done; OK(vfs_read(&table,h,block,sizeof(block),&done)); CHECK(done==sizeof(block));
+            for (unsigned j=0;j<sizeof(block);j++) CHECK(block[j]==(uint8_t)((i ? 'A' : 'a')+k));
+        }
+        OK(vfs_close(&table,h));
+    }
+    OK(vfs_delete(&table,"/FragA.bin")); OK(vfs_delete(&table,"/FragB.bin"));
+    printf("PASS fx-chainwalk defrag seam: pinned refusal, %u moves each refresh the native namespace, moved bytes intact\n",moves);
+}
 static void one(bool writable) {
     struct storage *s=calloc(1,sizeof(*s)); CHECK(s); OK(storage_setup(s,0));
     OK(storage_add_disk(s,1,&disk.dev)); CHECK(s->vfs.volumes[3]);
@@ -79,6 +114,7 @@ static void one(bool writable) {
         size_t done; OK(vfs_write(&table,fd,"kept",4,&done)); CHECK(done==4); OK(vfs_close(&table,fd));
         CHECK(storage_defrag(s,&old,true)==-FS_EAGAIN);
         OK(storage_defrag(s,&r,false)); OK(storage_defrag(s,&r,true)); CHECK(!r.moved);
+        defrag_notifications(s);
         startup_log_refusals(s);
     }
     uint32_t generation=s->vfs.generation[3]; observed=s; exclusive=0;

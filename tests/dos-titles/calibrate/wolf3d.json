@@ -412,15 +412,12 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Cursor up to Sound (Change View, Load Game, Control, Sound)",
-      "instruction": "Keys: up x4",
+      "screen": "Up: cursor on Change View",
+      "instruction": "Keys: up",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "up",
-            "up",
-            "up",
             "up"
           ],
           "pause": 0.8,
@@ -429,8 +426,8 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -438,6 +435,78 @@
     },
     {
       "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Up: cursor on Load Game",
+      "instruction": "Keys: up",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Up: cursor on Control",
+      "instruction": "Keys: up",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Up: cursor on Sound",
+      "instruction": "Keys: up",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Sound menu: Sound Effects / Digitized Sound / Music selections (AdLib, Sound Blaster)",
       "instruction": "Keys: ret",
@@ -461,7 +530,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Esc back to Options (cursor on Sound)",
       "instruction": "Keys: esc",
@@ -485,20 +554,14 @@
       "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-13",
       "group": "sound-setup",
-      "screen": "Cursor down to Quit (7 items)",
-      "instruction": "Keys: down x7",
+      "screen": "Down: cursor on Control",
+      "instruction": "Keys: down",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
             "down"
           ],
           "pause": 0.8,
@@ -507,17 +570,161 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
       "verified": true
     },
     {
-      "name": "sound-setup-11",
+      "name": "sound-setup-14",
       "group": "sound-setup",
-      "screen": "Quit selected: \"Are you sure you want to quit?\"",
+      "screen": "Down: cursor on Load Game",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Down: cursor on Change View",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Down: cursor on Read This!",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Down: cursor on View Scores",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Down: cursor on Back to Demo",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-19",
+      "group": "sound-setup",
+      "screen": "Down: cursor on Quit",
+      "instruction": "Keys: down",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-20",
+      "group": "sound-setup",
+      "screen": "Quit selected: a quit confirmation (Wolf3D picks one of several messages, e.g. \"Dost thou wish to leave with such hasty abandon?\")",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
@@ -539,7 +746,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-12",
+      "name": "sound-setup-21",
       "group": "sound-setup",
       "screen": "Y: Wolfenstein writes CONFIG.WL1 and returns to DOS (order screen)",
       "instruction": "Keys: y",

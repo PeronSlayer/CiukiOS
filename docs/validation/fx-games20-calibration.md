@@ -251,7 +251,7 @@ fn= err= name= dos=` records name each failed redirector call.
 
 | Title | Run | Installed tree | Steps verified | State |
 | --- | --- | --- | --- | --- |
-| wolf3d | `71f8a6fd` | 12/12 identical + `CONFIG.WL1` | 25/25 | calibrated: every settle passed, orderly close |
+| wolf3d | `71f8a6fd` (re-promoted on `8f398445`, see below) | 12/12 identical + `CONFIG.WL1` | 25/25 | calibrated: every settle passed, orderly close |
 | keen4 | `7ca7c119` | 7/7 identical + `CONFIG.CK4` | 31/31 | calibrated: every settle passed, orderly close |
 | jazz | `554ae206` | 77/78 identical + `SOUNDCRD.INF`, `MDRV004D.MUS` rewritten by SETUP | 18/18 | calibrated: CALCOPY, SETUP Sound Blaster 16 (BLASTER A220 I7 D1 H5 accepted), High Quality, Exit and Save, orderly close |
 | biomenace | `e6b94535` (alone) | 14/14 identical + `CONFIG.BM1` | 31/31 screens | starts and runs alone (Main Menu, Configure, Sound Effects and Music AdLib/SoundBlaster, quit, order screen); one settle after the game's exit timed out (prompt idle after 76–123 s; the next file allows 240 s). With six guests (`df8dfdf1`) it hung at "Initializing" |
@@ -468,6 +468,415 @@ reached Sound. A diagnosis run with a screendump after every key follows.
   PASS, 5 same, `COSMO1.CFG` config (written on quit). Enter at the Forbidden
   Planet title opens the MAIN MENU, then Q and Y. The menu's wait spinner
   animates, so those two steps use fixed 10 s waits.
+
+## Round 8: images af6a3cec, b4221412 (integration 11b) and 3a7c03d8 (Beta), 2026-10-30
+
+**af6a3cec** (fx-dosperf amendment 6, the no-progress write deadline). All six
+large-file copies ended in `ifs-fail fn=1109 err=-28 dos=39` (ENOSPC). The
+journal had grown well past the size of the file being written:
+
+| title | journal at ENOSPC | file size |
+| --- | --- | --- |
+| shadowwarrior | 22.0 MB | 13.2 MB |
+| hexen | 27.1 MB | 10.6 MB |
+| duke3d | 43.3 MB | 5.8 MB |
+| rott | 76.0 MB | 3.6 MB |
+| terminal | 76.1 MB | 3.7 MB |
+| raptor | 119.3 MB | 1.9 MB |
+
+Raptor's close reported `cleanup result=-30 data_loss=1`. The fix was fx-dosperf
+amendments 7 and 8.
+
+On the same image the port 60h fix opened Cosmo's main menu, and Cosmo was
+promoted (above).
+
+Quake: `dos-fail fn=3d00 name=c:/game/quake/id1/pak0.pak dos=1 origin=1`, with
+`fn=4400 dos=31` before it, both from protected mode. That is fx-quakeopen:
+the DPMI 0300h caller frame on the host's real-mode stack in UMA.
+
+**b4221412** (fx-gameport amendment 4). Wacky Wheels' SETUP still reports
+"Unknown Music error code" for both the SoundBlaster and AdLib music devices.
+Only `[vm-audio] attach` and `play_dma` (the FX choice) appear; no OPL record.
+This is parked until fx-wackyopl.
+
+**3a7c03d8** (Beta merge with fx-dosperf amendment 8). The large-file titles
+install with journal growth of about 2x the data and no write failures:
+
+| title | run | COPY | tree |
+| --- | --- | --- | --- |
+| raptor | `ce3c677d` | 30 s | 7/7 + `SETUP.INI` |
+| duke3d | `85589bbf` | 62 s | 17/17 + `DUKE3D.CFG` |
+| hexen | `0193aa56` | 114 s (CALCOPY) | 11/11 + `HEXEN.CFG` |
+| rott | `4c6dfe42` | 43 s | 17/18 + `BATTLE.ROT`, `CONFIG.ROT`, `SCORES.ROT`, `SOUND.ROT`; `VENDOR.DOC` changed |
+
+ROTT's `VENDOR.DOC` is the game's own behaviour, not storage. The installed
+file is 8,120 bytes and carries the older Apogee number 214-271-2137; the SHR's
+copy is 7,752 bytes with 972-271-1765. `CheckVendor()` (`rt_cfg.c`; rottexpr,
+https://github.com/LTCHIPS/rottexpr) compares the CRC of `VENDOR.DOC` with the
+WAD's `VENDOR` lump and rewrites the file from the lump when they differ.
+`HUNTBGIN.WAD` holds the old text. SNDSETUP runs ROTT's own SOUND SETUP, which
+calls it. Lead decision 2026-10-30: `VENDOR.DOC` is config for ROTT, alongside
+`SOUND.ROT`, `CONFIG.ROT`, `SCORES.ROT` and `BATTLE.ROT`.
+
+The SETUP routes of the four titles select Sound Blaster next. Hexen's DMX
+SETUP asks for Keyboard only, then SB music 220, SB FX 220, IRQ 7, then Save
+and launch; the game quits through its menu. Raptor's Cygnus SETUP takes the
+defaults. Duke3D's and ROTT's card lists are explored first.
+
+**Promoted on 3a7c03d8** (reviewer Lead; the Beta line becomes main, and acc-t23
+revalidates every title on the final image):
+- raptor `75d1e71d`: compare-installed PASS, 7 same, `SETUP.INI` config.
+  Route: Keyboard, Sound Blaster music 220, Sound Blaster FX 220, IRQ 7, DMA 1,
+  four digital channels, Save Settings.
+- hexen `a244c627`: compare-installed PASS, 11 same (`HEXEN.WAD` included),
+  `HEXEN.CFG` config (written by SETUP: `snd_sfxdevice 3`, `snd_musicdevice 3`,
+  `snd_sbport 544`, `snd_sbirq 7`, `snd_sbdma 1`). DMX route: Keyboard only,
+  then Sound Blaster music 220, Sound Blaster FX 220, IRQ 7, DMA 1, 6 voices,
+  then Esc, "Quitting to DOS. Save settings?", Yes.
+
+Standing rule (lead 2026-10-30): a title may be promoted without asking when
+its run has every step verified, an orderly close, and an installed tree that
+is identical except for config files the game writes itself, with the reason
+recorded here. The lead is told afterwards.
+
+- terminal `4da102c0` (standing rule): compare-installed PASS, 36 same. Two config
+  files, both written by setup programs:
+  - `SETUP.CFG`: TV SETUP writes it on "Save Settings before exiting? Yes".
+  - `SOUNDRV.COM`: DIGPAK's SETD copies the chosen driver `SB16.COM` and patches
+    its IRQ field. The file differs from `SB16.COM` in two bytes, at offsets
+    264-265: FFFFh in `SB16.COM`, 0007h in `SOUNDRV.COM`.
+
+  Route:
+  - DIGPAK auto-detect lists its drivers with Gravis UltraSound first; this is
+    its fixed list order.
+  - Five down selects SoundBlaster 16, and the status line reads "SoundBlaster
+    or compatible detected at base address: 220 IRQ: 7".
+  - The driver test plays (`[vm-audio] play_dma=1 hz=11000`).
+  - The setup reports "Sound Driver successfully configured as SOUNDRV.COM".
+
+  `SETUP.CFG` records `FXDevice = 0` and `MusicDevice = 0`. Correction: TV
+  does not use the Apogee Sound System enum. Its sound goes through DIGPAK
+  (`SOUNDRV.COM`), and its music is mixed in software into the same digital
+  stream (see "Terminal Velocity audio" below).
+- duke3d `e6ce5c49` (standing rule): compare-installed PASS, 17 same,
+  `DUKE3D.CFG` config, written by SETUP on "Save Settings before exiting?
+  Yes" (`FXDevice = 0` and `MusicDevice = 0`, SoundBlaster in the enum
+  above; `BlasterAddress = 0x220`, `BlasterInterrupt = 7`, `BlasterDma8 = 1`,
+  `NumVoices = 8`, `MixRate = 11000`). Route:
+  - Sound Setup; FX card Sound Blaster (two below None).
+  - Sound Blaster Configuration: Use These Settings (0x220, SB16/AWE32, IRQ 7,
+    DMA 1/5).
+  - 8 voices, 8-bit mixing, stereo, 11 kHz.
+  - Music card Sound Blaster (two below None).
+  - Esc, Esc, Yes.
+
+  SETUP's start step settles on 8 s of quiet: at 4 s, run `f83780b3`
+  captured it still loading.
+- shadowwarrior `bdc437d0` (standing rule, Beta image bfb587cd, measured
+  871 s): compare-installed PASS, 13 same, `SW.CFG` config, written by SETUP on
+  "Save Settings before exiting? Yes" (`FXDevice = 0` and `MusicDevice = 0`,
+  SoundBlaster; `BlasterAddress = 0x220`, `BlasterInterrupt = 7`,
+  `BlasterDma8 = 1`, `NumVoices = 8`, `NumBits = 8`, `NumChannels = 2`,
+  `MixRate = 11000`). The route uses the same 3D Realms SETUP as duke3d.
+  - Sound Setup; FX card Sound Blaster (two below None).
+  - Sound Blaster Configuration: Use These Settings (0x220, SB16/AWE32,
+    IRQ 7, DMA 1/5).
+  - 8 voices, 8-bit mixing, stereo, 11 kHz.
+  - Music card Sound Blaster (two below None).
+  - Esc, Esc, Enter on Yes. Y does nothing on that dialog: run `d36df49a`
+    left SETUP open on it.
+
+  The 314-354 s installer step now completes without focus loss: fx-lowdisk
+  is in bfb587cd, and no low-disk notice took focus (`d36df49a`, `e8d184bd`,
+  `bdc437d0`). SETUP needs about 17 s to load, and an 8 s quiet settle caught
+  the DOS/4GW banner (`e8d184bd`). Its start step is therefore a fixed 30 s
+  wait, after which the Main Menu stays unchanged.
+- quake `2bfa9e97` (standing rule, Beta image bfb587cd, measured 894 s):
+  compare-installed PASS, 16 same, `ID1/CONFIG.CFG` config. QUAKE writes its
+  key bindings and settings there when it quits. fx-quakeopen is in bfb587cd,
+  so the protected-mode open no longer fails.
+  - De-ICE installs in 512-535 s.
+  - "Prepare to enter Quake!" Enter starts QUAKE, which reports SB DMA 5 and
+    11025 Hz (from BLASTER; QUAKE has no setup program) and plays demo1.
+  - Esc opens the MAIN menu; Down x4 reaches Quit; Enter shows a quit
+    confirmation (QUAKE picks one of several messages); Y returns to DOS with
+    the shareware order screen.
+
+  The menu cursor spins and the demo plays, so no quiet settle ever came (120 s
+  each, `aaf72828`); the menu steps use fixed waits. At 40 s QUAKE was still
+  loading demo1 and took the Esc late (`383eb4c6`), so the start step waits
+  75 s.
+
+**acc-install timeouts** (lead 2026-10-30, security contract
+`test_owner_security_items_in_acc_t23`):
+- A promoted run records `measured_seconds` in its calibration. This is the
+  session from the runner's start to the end of its last step: each step starts
+  at its first stimulus and lasts its `elapsed` (`dos_calibrate.measured_seconds`).
+- `write-cases` sets the replay's timeout to
+  `min(7200, max(2400, ceil(1.5 * measured_seconds)))` and copies the value
+  into `dos_install`. Today every promoted run is 377-721 s, so every timeout
+  is 2,400 s.
+- The 15 earlier promotions took the value from their promoted run's
+  `run.json`; for wolf3d, keen4 and jazz that file is the copy kept after round 4.
+- The contract test accepts up to 7,200 s for `acc-install-*` only, and
+  checks the formula and the total against the real per-case bounds.
+  `acc-dos-*` and LAN cases stay at most 2,400 s.
+
+**Gameplay: Wolfenstein 3-D promoted on 3a7c03d8** (reviewer Lead; the lead
+extended the standing rule to gameplay on 2026-10-30).
+
+Earlier runs (`ff89e80b`, `c3b1d35b`, `df0a1a68`) and their causes:
+- `c63a425b`, a diagnosis with a screendump after each key, showed every key
+  reaches the fullscreen game; the earlier key-loss reading was wrong. The
+  menu opens on New Game because Wolf3D's `ReadConfig` sets
+  `MainItems.curpos=0` whenever `CONFIG.WL1` exists, and the staged pin
+  contains it. The route was corrected accordingly.
+- The digital-sound step could not pass before fx-audioevid. `[vm-audio]`
+  attach and play records were printed only on `CBI_F_VERBOSE` boots.
+
+Runs `7b9a714f` and `bada9ea1`:
+- Every acceptance step passes: VM, fullscreen mode 13h, enter (timed waits,
+  then New Game, episode, skill), digital
+  `[vm-audio] vm=1 play_dma=1 hz=7042 units=3605`, OPL
+  `opl_writes=422 key_writes=1`, gameplay checkpoint, play, quit (F10, Y),
+  `returned early=0`, `cleanup data_loss=0`, desktop.
+- The 13 pinned files are byte-identical in the sealed desktop C: journal.
+
+Region and promotion:
+- Checkpoint region `[18,328,246,64]` is the status bar's FLOOR / SCORE /
+  LIVES block (1 / 0 / 3).
+- The 3D view depends on timing (the guard, the shot). BJ's face animates.
+  AMMO depends on how many shots the held fire key gives. All three are left
+  out.
+- The region's pixels are identical in both runs.
+- `promote --gameplay` recorded run `bada9ea1` with region hash `fbf1f92f…`.
+  `acc-dos-wolf3d` is now runnable on that image.
+
+**DOOM and Heretic gameplay** (standing gameplay rule, Beta image
+bfb587cd). Both routes go from the title through Esc, New Game, episode and
+skill, with timed waits: `w20, esc, w5, ret, w5, ret, w5, ret, w10`. Play is
+`up, ctrl`; quit is `f10, w2, y`. The per-key screendumps of the explorations
+show every screen of the route: DOOM `6352aad2` and Heretic `87fd835c`, both
+on 3a7c03d8, with the same keys. DOOM's first pair run (`2d20e7b1`) stopped
+at the skill menu: the step file had lost the third Return, which is now
+restored.
+
+Pair runs on bfb587cd: DOOM `7e8b077f` and `c2a96332`, Heretic `af1d7243` and
+`4dd2a522`.
+- Every acceptance step passes: VM, fullscreen mode 13h, enter, digital
+  `play_dma=1 hz=11025 units=256`, OPL (DOOM `opl_writes=440 key_writes=15`,
+  Heretic `opl_writes=377 key_writes=9`), checkpoint, play, quit (F10, Y),
+  `returned early=0`, `cleanup data_loss=0`, desktop.
+- The journal tree check is unchanged in all four runs: DOOM 21 files,
+  Heretic 23, no rewritten config, no added file, sealed.
+
+Regions (the checkpoint is taken at the first in-game frame, before the play
+keys):
+- DOOM `[0,336,284,64]`: the status bar's AMMO 50, HEALTH 100% and ARMS
+  block. The face animates and the 3D view depends on timing, so both are
+  left out.
+- Heretic `[110,322,414,54]`: LIFE 100, the wand ammo 50, the key slots, the
+  empty inventory box and ARMOR 0. The life chain and its gem slide, the
+  gargoyles at both ends animate, and the 3D view depends on timing, so all
+  are left out.
+- The region pixels are identical in both runs of each pair (DOOM
+  `9fa02bf0…`, Heretic `8dd2ff15…`).
+
+`promote --gameplay` (reviewer Lead, standing rule) recorded DOOM `c2a96332`
+and Heretic `4dd2a522` on bfb587cd. `write-cases` makes `acc-dos-doom` and
+`acc-dos-heretic` runnable on that image.
+
+**Blake Stone gameplay** (standing gameplay rule, Beta image bfb587cd).
+Route, checked on the per-key screendumps of `96856580` (enter, same keys)
+and `a19a7da2` (whole route):
+- Enter: after 20 s, eight Enters pass the Apogee, JAM and PC-13 screens and
+  the title; Main Options New Mission; mission 1 Star Institute; difficulty
+  level 2; the mission 1 briefing; "Get Ready, Blake!".
+- Then Enter dismisses "You must find the RED access card … Press a key". One
+  Ctrl fires the auto charge pistol, which gives the digitized sound before
+  the `digital` check, as the Wolf3D route does. In `8b730e0f` the route
+  stopped at "Press a key", so no digitized sound played before the check.
+- Play: `up, ctrl`.
+- Quit: Esc opens Main Options. Esc again asks "Quit to DOS? Are you sure (Y
+  or N)?". Y shows the shareware screen "Goldfire must be stopped!", Enter
+  shows "You'll never succeed Stone! … Take the challenge", and Enter returns
+  to DOS. Runs `96856580` and `f0db9a96`/`e7776937` stopped on those screens.
+
+Pair runs `47085e31` and `f3d56ce1`:
+- Every acceptance step passes: VM, fullscreen mode 13h, enter, digital
+  `play_dma=1 hz=7042 units=4096`, OPL `opl_writes=410 key_writes=1`,
+  checkpoint, play, quit, `returned early=0`, `cleanup data_loss=0`, desktop.
+- The journal tree check: 19 files, no added file, sealed. `CONFIG.BS1` is
+  reported as `rewritten_config`: Blake Stone writes its configuration when it
+  quits, the same config class as QUAKE's `ID1/CONFIG.CFG` (lead 2026-10-30).
+
+The region `[0,0,640,28]` is the top bar: FLOOR: 1, STAR INSTITUTE GENERAL
+OPERATIONS, LIVES: 3. Several areas depend on timing, so they are left out:
+- the 3D view;
+- the heartbeat monitor;
+- the weapon charge bar;
+- the message panel, which changes with events.
+
+The region's pixels are identical in both runs (`2af31ec7…`, also in
+`f0db9a96`/`e7776937`). `promote --gameplay` recorded run `f3d56ce1`, and
+`acc-dos-blakestone` is runnable on bfb587cd.
+
+**Wolfenstein 3-D install re-promoted: one arrow per step** (lead
+2026-10-30).
+
+What failed: `acc-install-wolf3d` failed in the acc-t23 run `77a390a5` on
+bfb587cd, with a host load average of about 9. In `sound-setup-10`
+(`down x7` in one action, Sound to Quit), only one Down registered, so the
+cursor stopped on Control:
+- Enter opened Control, and Y did nothing there.
+- The installed-return text then walked into the menus.
+- Nothing caught the slip at the step that slipped, because those steps have
+  no expectation.
+
+Wolf3D's menu polls the key-state table and ignores keys while the cursor
+slides, so a press and release that falls inside the slide is lost when the
+VM runs slowly.
+
+The fix: the step file now sends one arrow per step:
+- up x4 to Sound;
+- down x7 to Quit (Control, Load Game, Change View, Read This!, View Scores,
+  Back to Demo, Quit; Save Game is greyed and skipped).
+
+Each step holds the key 0.2 s and settles quiet with `changed=true`: the
+screen must change, then stay still for 3 s, within 60 s. A lost key leaves
+the screen unchanged, so that step ends unmatched and the replay fails at the
+step that slipped. A text expectation cannot be used, because these menus are
+in graphics mode.
+
+Exploration `8f398445` (bfb587cd):
+- 34/34 steps, 0 unmatched.
+- Each capture shows the cursor on the named item.
+- The quit confirmation is one of Wolf3D's random messages ("Dost thou wish
+  to leave with such hasty abandon?").
+- The installed tree is byte-identical to the earlier pins.
+
+The `71f8a6fd` calibration was reset to needs-lead-calibration and
+re-promoted on `8f398445` (reviewer Lead, measured 380 s, timeout 2,400 s).
+compare-installed PASS: 12 same, `CONFIG.WL1` config.
+
+The wolf3d gameplay route already sends one key per action with timed waits
+of 5-12 s, so it is unchanged.
+
+**Audit of the other promoted install routes** (lead 2026-10-30, after the
+acc-t23 run on bfb587cd). Every promoted step file was searched for an action
+with more than one menu key. Seven titles had repeated arrows in one action:
+- biomenace and keen4: down x3, in the game's own menu;
+- duke3d and shadowwarrior: down x2, twice, in 3D Realms SETUP;
+- hocus: up x5 twice and down x2, in its SETUP;
+- jazz: down x4 and down x2, in its SETUP;
+- terminal: down x5, in the DIGPAK driver list.
+
+These now go through `Steps.arrows` in the step-file generator: one key per
+step, held 0.2 s, then a quiet settle with `changed=true` (3 s still, 60 s
+timeout). The step names note the position, e.g. "Down 2/2: Sound Blaster
+highlighted". wacky's draft also has repeated arrows, but it is still
+parked.
+
+The other multi-key actions left are the Backspace runs that clear text-mode
+path fields; those go through the BIOS key buffer.
+
+Each title was explored again on bfb587cd, under the usual four parallel
+explorations. Every capture was checked, and every exploration had 0
+unmatched settles and a tree byte-identical to the earlier pins. Each
+calibration was then reset and promoted again (reviewer Lead):
+
+| Title | Run | Measured | compare-installed |
+| --- | --- | --- | --- |
+| keen4 | `0082e099` | 389 s | PASS, 7 same + `CONFIG.CK4` |
+| biomenace | `d7540e23` | 526 s | PASS, 14 same + `CONFIG.BM1` |
+| hocus | `7b49bf3a` | 403 s | PASS, 10 same + `HOCUS.SAV` |
+| duke3d | `6754e1e9` | 555 s | PASS, 17 same + `DUKE3D.CFG` |
+| jazz | `b420d551` | 365 s | PASS, 77 same + `MDRV004D.MUS` |
+| terminal | `f85c7ff7` | 465 s | PASS, 36 same + `SETUP.CFG`, `SOUNDRV.COM` |
+| shadowwarrior | `0fb3aec4` | 804 s | PASS, 13 same + `SW.CFG` |
+
+These replace `e6ce5c49` (duke3d) and `bdc437d0` (shadowwarrior). All
+acc-install timeouts stay at 2,400 s.
+
+Blake Stone's install route (acc-t23 `5d6ee39d`) already used one key per
+step. It slipped because the JAM intro logo was still on screen 120 s after
+`BS_AOG.EXE`, so every later key landed one screen early. Those intro screens
+run on the game's timer. Two changes follow:
+- The start step now waits a fixed 300 s. The menu steps settle within 60 s
+  instead of 120 s, which keeps the session inside its 7,200 s budget.
+- In `11fceddb` the shareware screens after Y ("Goldfire must be stopped!",
+  "You'll never succeed Stone!") waited more than 300 s for a key or their
+  timer. The quit is now Y, Enter, Enter, as in the gameplay quit. An Enter
+  that reaches the DOS prompt only prints a new prompt.
+
+Exploration `51c96655` (bfb587cd) passed with 30/30 steps and 0 unmatched:
+- At 300 s the title is on screen, and Enter opens MAIN OPTIONS.
+- Down, Down reach Game Options; Sound and the sound settings follow.
+- Esc x3 brings up the quit prompt, then Y and the two shareware screens,
+  and Enter returns to DOS.
+
+It was re-promoted (reviewer Lead, measured 843 s, timeout 2,400 s);
+compare-installed PASS, 18 same + `CONFIG.BS1`. `CONFIG.BS1` differs from
+the earlier pin in one byte (offset 742: 0x4f where the old pin had 0x4b).
+This is state the game writes into its own config, so the tree was re-pinned
+(`pin-installed`).
+
+**Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
+Menace wait in text mode for a key before graphics:
+- Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."
+- Keen 4 and Bio Menace: the detection screen's "Ready - Press a Key".
+
+The recipe sent input only after the switch to graphics, so the first
+explorations (`ac17ae76` for Hexen, `64fd8171` for Keen 4) waited 900 s at
+`graphics`. Launch arguments such as id's `NOWAIT` would change how the
+original binary runs, and G20RUN.BAT cannot send keys. The optional `start`
+phase (`docs/validation/fx-calibrate-tool.md`) sends these keys between `vm`
+and `graphics`.
+
+**Terminal Velocity audio** (lead 2026-10-30). In gameplay run `8dd4a83e`
+(3a7c03d8) the game reached flight and digital sound played
+(`play_dma=1 hz=11025 units=1378`), but there was not a single OPL write in
+menus or flight. TV's music is mixed in software into the digital stream:
+- `GAME.EXE` contains "Music Freq : %d", "Music Volume : %d%%", "Music : On/Off"
+  and "Low on memory. Turning off music.".
+- The installed tree has only DIGPAK drivers (`SB16.COM`, `SBPRO.COM`, …) and
+  the GUS `ULTRAMID`; there is no FM or MIDPAK driver.
+- TV's SETUP has no music-device step.
+
+The catalog entry is changed from `"audio": "both", "music": "opl"` (coverage
+music `opl`, `general-midi`) to `"audio": "digital", "music": "digital"`
+(coverage music `digital`).
+
+The music must be proven separately from the effects. The optional gameplay
+`begin` phase makes this possible:
+- `enter` stops at the main menu.
+- `menu-digital` waits for the first `play_dma`.
+- `menu-music-1` and `menu-music-2` each wait for a cadence record
+  (`[vm-audio] vm=N cadence blocks=…`, one per ~2 s window) with at least
+  20 DMA blocks. This is a continuing transfer at the menu before any action,
+  not a one-off effect: TV's menu showed 40 blocks per window.
+- `begin` then enters the game.
+- Titles without `begin` keep their case. The phase applies to the
+  single-player case only (`dos_games.menu_music_steps`).
+
+`VOX.INI` is written by TV on its first in-game run, as a runtime
+configuration. The gameplay tree check accepts it as an added file next to
+the pins (`verify_copied` `added`). It cannot be in the install comparison's
+`config`, because `compare_installed` requires config files to exist in the
+installed tree.
+
+**Commander Keen 4 audio** (lead 2026-10-30). Gameplay run `932c9811`
+(bfb587cd) reached the world map (start, mode 0Dh fullscreen and enter
+passed), then failed its `digital` step: no `play_dma` in the whole run, only
+`opl_writes=418`. The Galaxy engine of Keen 4-6 has AdLib FM and PC speaker
+sound only: its sound effects use the OPL chip even on a Sound Blaster, and no
+digitized sound exists in these games
+(<https://www.vogons.org/viewtopic.php?p=1433706>). The Sound Blaster-specific
+soundtrack was dropped during development in favour of AdLib only
+(<https://keenwiki.shikadi.net/wiki/Keen_6_Development>). The catalog entry
+changes from `"audio": "both"` to `"audio": "opl"` (music stays `opl`), as
+already for biomenace and cosmo, which use the same engine family;
+`write-cases` drops the `digital` step from `acc-dos-keen4`.
 
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 

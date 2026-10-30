@@ -709,10 +709,13 @@ static void shell_stage_stamp_test(void)
     desktop_turn_begin((uint64_t)(base+1001)*1000000ull);
     desktop_wait("power-status");
     assert(!desktop_stall_record(base+1003,line,sizeof(line)));
-    /* A real 600 ms block in that call is reported and named. */
+    /* A real 600 ms block in that call, with input owed, is reported and
+     * named (fx-t23noise: an idle desktop owes no frame, so only owed input
+     * or work makes a stall). */
+    desktop_input_pending();
     assert(desktop_stall_record(base+1601,line,sizeof(line))>0);
     assert(strstr(line,"stage=shell") && strstr(line,"wait=power-status") &&
-           strstr(line,"input_pending=0 work_pending=0"));
+           strstr(line,"input_pending=1 work_pending=0"));
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
     puts("PASS fx-accellost watchdog: a turn after a 1 s idle sleep is no shell stall; a 600 ms block names its call");
 }

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "title": "blakestone",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 20
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 15
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ctrl"
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "esc",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret"
+  ],
+  "region": [
+    0,
+    0,
+    640,
+    28
+  ],
+  "verified": true
+}

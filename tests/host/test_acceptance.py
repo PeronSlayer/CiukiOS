@@ -992,9 +992,12 @@ class SelftestAcceptanceTests(Base):
         self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
         suite = runner.load_suite('acc-t23')['cases']
         extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        # Promoted installers retain the reviewed explorer's 7200 s deadline;
-        # their individual settle budgets exceed the old 2400 s placeholder.
-        allowance = sum(7200 if 'dos_install' in c else 2400 for c in extra)
+        # A promoted installer is bounded by its measured run (lead 2026-10-30):
+        # min(7200, max(2400, ceil(1.5 * measured_seconds))); the others keep 2400 s.
+        for c in extra:
+            if 'dos_install' in c:
+                self.assertEqual(c['timeout'], min(7200, max(2400, -(-3 * c['dos_install']['measured_seconds'] // 2))), c['id'])
+        allowance = sum(c['timeout'] if 'dos_install' in c else 2400 for c in extra)
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
