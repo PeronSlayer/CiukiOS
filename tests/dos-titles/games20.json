@@ -539,7 +539,93 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/descent-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DCNTSHR.EXE",
+            "size": 1053605,
+            "sha256": "e0d19438c3cff4449ff0a4bfd5636553281c4239accf194063e35619d8736262"
+          },
+          {
+            "path": "DESCENT.B50",
+            "size": 1563,
+            "sha256": "ae31b98f4254d3cdd526fa4b756edfa5c510f54ab35aec765dccd52a1c8cf66d"
+          },
+          {
+            "path": "DESCENT.BAT",
+            "size": 163,
+            "sha256": "80ab7808c2ca424466cedeb477ac1b6bd606fab08eb1e12213abb44b4ac7daec"
+          },
+          {
+            "path": "DESCENT.CFG",
+            "size": 248,
+            "sha256": "fe4b601afcb631c0f0fe599bf5b5fbbd998d29fc8ddcd0d36df497a444d50ea7"
+          },
+          {
+            "path": "DESCENT.HOG",
+            "size": 2339773,
+            "sha256": "26d1e31e7709dfe6dddf17ccd37f5c82e866dce49a0faf07e90ba3213b288eab"
+          },
+          {
+            "path": "DESCENT.M50",
+            "size": 1006,
+            "sha256": "11725de78b6849f0575d5d3407af696daeef81b96afceed5457f4dd279e5584f"
+          },
+          {
+            "path": "DESCENT.PHX",
+            "size": 2079,
+            "sha256": "3c1c17550424db5d726d2bae5296c91dc29a77abcb39c435f2a37538dba001c8"
+          },
+          {
+            "path": "DESCENT.PIG",
+            "size": 2509799,
+            "sha256": "710f1c1bafc4c2fcb9623ebe701e2fff34c21b5d3d3e0fe164c1162615971a54"
+          },
+          {
+            "path": "DESCENT2.ADV",
+            "size": 1347,
+            "sha256": "4b68f71f4ac2a847a49cc22878e207ab8398bdded365798217e92c1eb425a44a"
+          },
+          {
+            "path": "DESCENTG.INI",
+            "size": 2824,
+            "sha256": "e4628847a1c13c7ab9b272f269eec96e3311dc564d063647ed7261ae15a7c806"
+          },
+          {
+            "path": "HMIDET.386",
+            "size": 17134,
+            "sha256": "ee5d20a8b890071e7e0afa06f9f9580a26b515fc816324dc0a22d374156dbc1c"
+          },
+          {
+            "path": "HMIDRV.386",
+            "size": 116455,
+            "sha256": "d5c23e9cef9f9118b57a5dce8d427adaa61bff31b2775c03e6c69a8006af08a2"
+          },
+          {
+            "path": "HMIMDRV.386",
+            "size": 111876,
+            "sha256": "116dd769f795b9845a4404c84e6bfc2a4f8b492683740e51946c7e2e46dbbc72"
+          },
+          {
+            "path": "ORDERFRM.TXT",
+            "size": 2077,
+            "sha256": "4b959a6981759d0cf30c662d1d3a6aac542b8ccc335f351be58fc4f660a5146a"
+          },
+          {
+            "path": "README.TXT",
+            "size": 53079,
+            "sha256": "28bc52300f6144b114ea0d5afde5139fc0a5ac7090e44eed49e22c3bcd719a5c"
+          },
+          {
+            "path": "REFCARD.TXT",
+            "size": 2991,
+            "sha256": "46bd7a21fb48228590918a7883735bfce86cfb924caed6b387b0dbf76ee924e3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 381029,
+            "sha256": "b17bd20ab388767c41e7fe96cf5c711963e6ea611ef1944078d3fd8016d928e9"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -592,7 +678,133 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/descent2-installed",
-        "files": []
+        "files": [
+          {
+            "path": "CONTROLS/D2FLCS.B50",
+            "size": 1205,
+            "sha256": "f4401aa512fb77b46a79f9bda8ec0e20a2935c1c5dba0d9d20b77baca4623d3c"
+          },
+          {
+            "path": "CONTROLS/D2TQS.B50",
+            "size": 1967,
+            "sha256": "8be52e207366138db841cf555c126663ebc5be2227e47d9f76d9b44b2ac81c68"
+          },
+          {
+            "path": "CONTROLS/D2WCS.B50",
+            "size": 1792,
+            "sha256": "af6b3687a79837e94cf1c5ea486509d06dc60f159a1522f6a8b640fe7fe7eaaf"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.ADV",
+            "size": 1267,
+            "sha256": "875e49551752b2f8eb4b260cd714a4f44410dee16dac88421e231ff4a8dc5b43"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.KEY",
+            "size": 730,
+            "sha256": "c9a5b66229c9fe7d9927da55fc526ef941a8d03e82a5f742d2c125c2578a8d4c"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.M50",
+            "size": 1073,
+            "sha256": "92d0b5ba2f24899f4a61c935955f1b28bd741dba3dc262e74faa233c77503318"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.PHX",
+            "size": 2079,
+            "sha256": "3c1c17550424db5d726d2bae5296c91dc29a77abcb39c435f2a37538dba001c8"
+          },
+          {
+            "path": "D2.BAT",
+            "size": 158,
+            "sha256": "fbde16fa120ef5a869c5f8d4178b7e1e3b95c34566496a839561b645845f4379"
+          },
+          {
+            "path": "D2DEMO.DEM",
+            "size": 355173,
+            "sha256": "8c6e2d43ba88166d17759d90e3817edd0c3ef0a33861ef35a51a8cd4db89c892"
+          },
+          {
+            "path": "D2DEMO.EXE",
+            "size": 1297237,
+            "sha256": "d5e495dccc0317317cbc7f722575a08c991f81c499171d37b9657387c064128f"
+          },
+          {
+            "path": "D2DEMO.HAM",
+            "size": 1961015,
+            "sha256": "747ccf2494916892061e13601cd8695c35e46f2a99062fff3e3f298da94b9be6"
+          },
+          {
+            "path": "D2DEMO.HOG",
+            "size": 2292566,
+            "sha256": "b6bf5514b7f2c25ff516c46e9d49eef5862b10667a95365631e7a64a10adc47e"
+          },
+          {
+            "path": "D2DEMO.PIG",
+            "size": 2800295,
+            "sha256": "368f9ea56fe8eb8b6e4636ab5eba60bfffdf692fe10100d604fedf654d7d8989"
+          },
+          {
+            "path": "DESCENT.CFG",
+            "size": 288,
+            "sha256": "a9e20c384faf7e7fd0676d8431324d00b087a9bbcfebdc5777f160b9428310c1"
+          },
+          {
+            "path": "DESCENTG.INI",
+            "size": 3026,
+            "sha256": "1ac763e2cea6a25a0cae356158c0e93e953d16ae9f8f9dd7de1d51686a51d9b3"
+          },
+          {
+            "path": "EREGCARD.EXE",
+            "size": 85634,
+            "sha256": "0d7d9e472344b4eb5daf6516ee955b16d19b3e428ecf3c9d174e2e72d4dee932"
+          },
+          {
+            "path": "EREGCARD.INI",
+            "size": 44,
+            "sha256": "dc74e572b942edd07286115db3449708e1d4da50a69d3b28c48bf2b9cae39cbe"
+          },
+          {
+            "path": "HMIDET.386",
+            "size": 17134,
+            "sha256": "ee5d20a8b890071e7e0afa06f9f9580a26b515fc816324dc0a22d374156dbc1c"
+          },
+          {
+            "path": "HMIDRV.386",
+            "size": 116455,
+            "sha256": "d5c23e9cef9f9118b57a5dce8d427adaa61bff31b2775c03e6c69a8006af08a2"
+          },
+          {
+            "path": "HMIMDRV.386",
+            "size": 111928,
+            "sha256": "dd2730e2b9f1fd3f2b1931707065e2296e367822c3abf29448c3c4da32e9cfad"
+          },
+          {
+            "path": "MODEM.LST",
+            "size": 98,
+            "sha256": "de9a551b33b73dcdd617eba0f8e72832c2b83815c6d0d23bd9bda2d66bc26029"
+          },
+          {
+            "path": "ORDERFRM.TXT",
+            "size": 2100,
+            "sha256": "1690fc1a9dcb2a280405e60c2ecd6746d0f69d2d080ef80aa961334bd7f5266d"
+          },
+          {
+            "path": "PCXVIEW.EXE",
+            "size": 12632,
+            "sha256": "c53528fcc6cf6a32458188ffefeff42a8c17b1fbb35007f3a8cdb5f4e700712e"
+          },
+          {
+            "path": "README.TXT",
+            "size": 88065,
+            "sha256": "478620d7ea4bddd439ce880ddd5bfa5d2bc1abc83c788f57a334f7d1ae4de622"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 378789,
+            "sha256": "c00a4b17b3e3bea1a0f8622962400da5ae9f0a1a8fb4633bd7350f5dc10f5d2c"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "general-midi"
@@ -894,7 +1106,83 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/biomenace-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIOHED.BM1",
+            "size": 580,
+            "sha256": "f16bc19119a28717bbaf85ecaed9e34de980151402866b5f295c513d111c45ca"
+          },
+          {
+            "path": "AUDIOT.BM1",
+            "size": 205754,
+            "sha256": "8c6d7e952410b473926f74c1cd6ffdbad7c1ae3b8e183be6ccd8cfb091bde726"
+          },
+          {
+            "path": "BMENACE1.EXE",
+            "size": 89166,
+            "sha256": "c47d1114263b8cf3f27b776c8a858b4f89dc59d1a2cccfdddffc194277adc008"
+          },
+          {
+            "path": "BMHELP.EXE",
+            "size": 12347,
+            "sha256": "a3583ab1f5d7f4a8130c2053f5e92d3bd69d6706d1c95ea50fe0b13d4450583e"
+          },
+          {
+            "path": "CONFIG.BM1",
+            "size": 543,
+            "sha256": "a07e7c2af0fa01ee4fe4c94c0abe713e123705e9f3e8ff47abad3b37f96f3712"
+          },
+          {
+            "path": "EGADICT.BM1",
+            "size": 1024,
+            "sha256": "c1d12b981569ba725f094a1f47fca4747271a798d4fad497cda82e9c0c6e8b09"
+          },
+          {
+            "path": "EGAGRAPH.BM1",
+            "size": 501816,
+            "sha256": "eeaaf7eaba30b04a7d9b86d3a4cbfd84cb6e6f13d64e38195f0a9df613d61e84"
+          },
+          {
+            "path": "EGAHEAD.BM1",
+            "size": 13866,
+            "sha256": "c3faf8fcbcdd8c36db8c833c80ad3f9b82fbffc29426520c9c2321ed9549d18e"
+          },
+          {
+            "path": "GAMEMAPS.BM1",
+            "size": 1658,
+            "sha256": "7a17732ac4eea2edd89fd769ca0d403d985c20c51500a3411f0685c2c6229d72"
+          },
+          {
+            "path": "GFXINFOE.BM1",
+            "size": 46,
+            "sha256": "1b13064a6e1566166538b435e657b28d790cbea12518b516c1c42f363a3db461"
+          },
+          {
+            "path": "MAPHEAD.BM1",
+            "size": 22200,
+            "sha256": "f4223343a58a3260e10e2c9eb09f328f273c88c18a0ec480511b2162bc46bb82"
+          },
+          {
+            "path": "MAPTEMP.BM1",
+            "size": 165402,
+            "sha256": "a2d90ace8af5154a459e8c4820fb422e20ecbf9ac1129941215575dadf8f120d"
+          },
+          {
+            "path": "MAPTHEAD.BM1",
+            "size": 4234,
+            "sha256": "b25609c8a42a37b9b5bbaaccf44b0fa02f1fa381d2169c673c5fbb0b0d6be734"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7740,
+            "sha256": "a57b8624caeeffe9c960547cd404fc4ea90fe4b74fd0fe8e957e2b3243338412"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

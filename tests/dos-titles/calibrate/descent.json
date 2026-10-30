@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,13 +94,13 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "screen": "Start INSTALL.EXE: \"Available Drives\" (C:, D:) and \"Select Drive to Install to\" (C)",
+      "instruction": "Run the installer",
       "source_line": 581,
       "actions": [
         {
@@ -113,13 +113,13 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 5,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -135,13 +135,13 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 5,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -216,7 +216,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
@@ -238,7 +238,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
@@ -260,12 +260,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Any key: SETUP starts (Main Menu, Auto Detect highlighted)",
+      "screen": "Any key: SETUP Main Menu (Auto Detect Sound Hardware highlighted; Sound: None, Music: None)",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -277,23 +277,23 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 12,
+        "timeout": 180,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Down: Change Digital Sound Card",
-      "instruction": "Keys: down",
+      "screen": "Enter on Auto Detect: WARNING dialog (Continue with Auto Detection highlighted)",
+      "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
         {
           "keys": [
-            "down"
+            "ret"
           ]
         }
       ],
@@ -304,12 +304,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Select Sound Card list (None highlighted)",
+      "screen": "Continue: \"Auto detection found the following\": Sound Blaster 16/AWE32 220, IRQ 7, DMA 1; music SB Pro/16, PAS 16 (OPL3) 388 (Select this sound card highlighted)",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -321,35 +321,24 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 5,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Down x11: Sound Blaster 16/AWE32",
-      "instruction": "Keys: down x11",
+      "screen": "Select this sound card: Main Menu, Sound Information shows the card and the music device",
+      "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
         {
           "keys": [
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down",
-            "down"
-          ],
-          "pause": 0.4
+            "ret"
+          ]
         }
       ],
       "settle": {
@@ -359,18 +348,18 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Enter: Sound Blaster 16 parameter screen 1 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
-      "instruction": "Keys: ret",
+      "screen": "Esc on the Main Menu: \"Save changes?\" (Yes highlighted)",
+      "instruction": "Keys: esc",
       "source_line": 581,
       "actions": [
         {
           "keys": [
-            "ret"
+            "esc"
           ]
         }
       ],
@@ -381,164 +370,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
-      "group": "sound-setup",
-      "screen": "Enter: Sound Blaster 16 parameter screen 2 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-7",
-      "group": "sound-setup",
-      "screen": "Enter: Sound Blaster 16 parameter screen 3 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-8",
-      "group": "sound-setup",
-      "screen": "Enter: Sound Blaster 16 parameter screen 4 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
-      "group": "sound-setup",
-      "screen": "Down: Change Music Card expected",
-      "instruction": "Keys: down",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "down"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-10",
-      "group": "sound-setup",
-      "screen": "Select Music Card list",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-11",
-      "group": "sound-setup",
-      "screen": "Esc back to the Main Menu",
-      "instruction": "Keys: esc",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-12",
-      "group": "sound-setup",
-      "screen": "Esc from the Main Menu: Save changes?",
-      "instruction": "Keys: esc",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-13",
       "group": "sound-setup",
       "screen": "Save changes? Yes: back to DOS",
       "instruction": "Keys: ret",
@@ -557,7 +392,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -582,7 +417,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -607,7 +442,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -632,7 +467,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -657,7 +492,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

@@ -99,7 +99,7 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz'):
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2'):
                 self.assertTrue(case['pending']['blocking'])
                 continue
             self.assertNotIn('pending', case)
@@ -115,6 +115,34 @@ class CatalogTests(unittest.TestCase):
             partial['steps'][-1]['status'] = 'needs-lead-calibration'
             del partial['steps'][-1]['calibration']
             self.assertTrue(games.installation_case(title, partial)['pending']['blocking'])
+
+    def test_timed_waits_in_title_inputs_are_sleeps_and_mouse_stays_before_play(self):
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')
+            self.assertTrue(title['coverage_targets']['mouse'])
+            # Key-only inputs build exactly the actions they built before waits existed.
+            steps = {s.get('name'): s for s in games.acceptance_case(title)['steps']}
+            self.assertEqual(steps['enter-game']['actions'], [{'keys': title['enter'], **held}])
+            title.update(enter=[{'wait': 4}, 'ret', {'wait': 6}, 'up', 'ret'], play=['up', {'wait': 3}, 'ctrl'])
+            save_title(root, title)
+            title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')
+            case = games.acceptance_case(title)
+            for step in case['steps']:
+                for action in step.get('actions', []):
+                    acceptance.validate_action(action, 'waits fixture')
+            steps = {s.get('name'): s for s in case['steps']}
+            self.assertEqual(steps['enter-game']['actions'],
+                             [{'sleep': 4}, {'keys': ['ret'], **held}, {'sleep': 6}, {'keys': ['up', 'ret'], **held}])
+            play = steps['play']['actions']
+            self.assertEqual(play[:3], [{'keys': ['up'], **held}, {'sleep': 3}, {'keys': ['ctrl'], **held}])
+            self.assertEqual([next(iter(a)) for a in play[3:]], ['mouse', 'mouse', 'sleep'])
+            self.assertEqual(play[-1], {'sleep': 30})
+            title['enter'] = [{'wait': 4}]
+            save_title(root, title)
+            with self.assertRaisesRegex(ValueError, '1..64 key chords'):
+                games.load(root)
 
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
