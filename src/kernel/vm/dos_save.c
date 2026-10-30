@@ -57,13 +57,15 @@ static int save_commit(struct dos_save *s,bool seal)
 }
 /* A journal owns a complete durable operation, including both barriers.
  * Preserve task identity and VM cancellation, but never inherit a DOS
- * caller's nearly exhausted two-second admission deadline. */
+ * caller's nearly exhausted two-second admission deadline. An existing
+ * storage scope already owns the whole operation's remaining budget. */
 static void save_request_enter(struct fs_request_scope *scope,struct vfs_request *request)
 {
     const struct vfs_request *caller=fs_request_current();
     if (caller) {
         *request=*caller;
-        request->deadline=request->now(request->arg)+DOS_SAVE_IO_BUDGET_US;
+        if (!caller->storage) request->deadline=request->now(request->arg)+DOS_SAVE_IO_BUDGET_US;
+        request->storage=true;
     }
     fs_request_enter(scope,caller ? request : 0);
 }

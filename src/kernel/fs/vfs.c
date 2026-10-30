@@ -1447,7 +1447,10 @@ __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct f
      * stales another transaction, so the storage writer takes no turn.
      * f1-93: a logical mutation takes the turn like a physical one (its
      * device windows give the volume guard up). */
-    if (transaction_read_only(a.op) || (a.op==FAT_TX_LOG_WRITE && !vol->dev->logical)) return transaction_once(v,vol,a,drive);
+    /* A logical commit also repairs an interrupted mirror intent. It must
+     * hold the writer turn, just like the supervisor's volume flush. */
+    if ((transaction_read_only(a.op) && !(vol->dev->logical && a.op==FAT_TX_COMMIT)) ||
+        (a.op==FAT_TX_LOG_WRITE && !vol->dev->logical)) return transaction_once(v,vol,a,drive);
     /* A mutation outside a writer-admitted operation (node-based callers
      * such as final close of an unlinked file or a native write) takes the
      * turn here. Its entry is the live node entry, copied by the

@@ -31,6 +31,7 @@ struct vfs_request {
      * THREAD_MODE_BACKGROUND_BEGIN lowers I/O and memory priority as well as
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
+    bool storage; /* owns a total durability budget; nested scopes retain it */
 };
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
 void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);

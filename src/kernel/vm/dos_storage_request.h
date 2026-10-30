@@ -26,13 +26,18 @@ static inline void dos_storage_pause(void *arg) {
 #endif
 }
 static inline void dos_storage_enter(struct dos_storage_scope *s,struct vfs_request *dos) {
-    const struct vfs_request *parent=dos ? dos : fs_request_current();
-    *s=(struct dos_storage_scope){.dos=dos,.tick_start=fs_now_ms()};
+    const struct vfs_request *current=fs_request_current();
+    /* Close helpers may pass the original DOS request again. The ambient
+     * storage scope still owns the total budget and suspends DOS time once. */
+    bool nested=current && current->storage;
+    const struct vfs_request *parent=nested ? current : dos ? dos : current;
+    *s=(struct dos_storage_scope){.dos=dos && !dos->storage && !nested ? dos : 0,.tick_start=fs_now_ms()};
     if (parent) s->request=*parent;
     else s->request=(struct vfs_request){.arg=s,.now=dos_storage_now,.pause=dos_storage_pause,
         .task=fs_request_identity(0)};
     s->started=s->request.now(s->request.arg);
-    s->request.deadline=s->started+DOS_STORAGE_BUDGET_US;
+    if (!parent || !parent->storage) s->request.deadline=s->started+DOS_STORAGE_BUDGET_US;
+    s->request.storage=true;
     s->request.operation="dos_commit"; s->request.site="dos";
     fs_request_enter(&s->scope,&s->request);
 }

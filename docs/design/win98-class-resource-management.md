@@ -300,6 +300,15 @@ device/media failures latch health state. A confirmed successful flush may
 advance durability even when its caller's deadline has just elapsed; the
 caller still receives its interruption result. FAT keeps every C2 boundary
 and mount recovery reclaims detached chains left by an interrupted operation.
+For a logical DOS FAT, an interrupted update retains its cluster/value and
+media generation until every FAT copy is published. No later write or
+barrier may pass that intent; lazy flush, explicit commit and orderly
+unmount complete it under the volume writer turn. A pre-repair crash replays
+only the last validated journal frontier. Queue age before dispatch is a
+retryable timeout; generation loss, quarantine and actual transport failures
+retain device-error precedence. Nested durability scopes keep their original
+total deadline. Transient lazy-flush debt is separate from confirmed data
+loss and clears on successful retry.
 
 The existing immutable DOS journal may buffer aligned DATA writes into
 already owned, initialized clusters. Its deny-all read/write handle extends

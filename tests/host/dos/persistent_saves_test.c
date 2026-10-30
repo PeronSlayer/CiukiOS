@@ -730,7 +730,7 @@ static void desktop_store_tests(void)
 #include "storage_commit_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
-    if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); }
-    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); }
+    if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

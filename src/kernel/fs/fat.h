@@ -86,6 +86,11 @@ struct fat_volume {
     _Alignas(8) uint64_t chain_stamp;
     enum fat_publication_stage publication_stage;
     bool publication_pending, write_through;
+    /* Logical FAT bypasses transaction images. Retain a mirror intent until
+     * every copy (including a split FAT12 entry) has been published. The
+     * writer turn serializes repair with mutations and durable commits. */
+    uint32_t mirror_cluster, mirror_value, mirror_generation;
+    bool mirror_pending;
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */

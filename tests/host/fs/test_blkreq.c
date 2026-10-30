@@ -187,7 +187,7 @@ static void faults(void) {
     assert(blkdev_write(&m.dev,0,256,b)==-FS_EIO && m.calls==before+1); /* uncertain write never replayed */
     m.fail=false;
     struct blk_request *r=prepare(&m,BLK_READ,0,512,b,BLK_DEMAND,0);
-    assert(!blk_request_submit(r)); r->enqueued-=30001; drop(r,-FS_EIO); assert(m.queue.stats.timeouts==1);
+    assert(!blk_request_submit(r)); r->enqueued-=30001; drop(r,-VFS_ETIMEOUT); assert(m.queue.stats.timeouts==1);
     before=m.calls; r=prepare(&m,BLK_READ,0,512,b,BLK_DEMAND,0);
     assert(!blk_request_submit(r)); m.dev.media_generation++; drop(r,-FS_EIO); assert(m.calls==before);
     r=prepare(&m,BLK_WRITE,0,512,b,BLK_BACKGROUND,0); assert(!blk_request_submit(r));
@@ -344,7 +344,26 @@ static void idle_telemetry(void) {
     assert(!blk_queue_destroy(&m.queue)); fake_clock=idle_report=false;
     puts("PASS f1-86 idle queue telemetry: completed DMA burst published at next 5s boundary, no empty duplicates, later PIO completion retained");
 }
+static void queue_expiry_orderings(void) {
+    for (unsigned first=0;first<2;first++) for (unsigned ambient=0;ambient<2;ambient++) {
+        struct disk m; init(&m); uint8_t b[512]={0}; fake_clock=true; clock_ms=1000000;
+        struct vfs_request request={.deadline=urgent_now(0)+30000000,.now=urgent_now,.pause=urgent_pause};
+        struct fs_request_scope scope; fs_request_enter(&scope,ambient ? &request : 0);
+        struct blk_request *r=prepare(&m,BLK_WRITE,0,512,b,BLK_BACKGROUND,1);
+        assert(!blk_request_submit(r)); clock_ms+=30001;
+        if (first) assert(blk_queue_run_one(&m.queue)); /* worker retires first */
+        else if (!ambient) assert(blk_request_cancel(r)); /* waiter retires first */
+        drop(r,ambient || first ? -VFS_ETIMEOUT : -FS_EAGAIN);
+        fs_request_leave(&scope);
+        assert(!m.calls && !m.dev.quarantined && !m.queue.stats.issued);
+        /* Admission debt has no effect on the next healthy write. */
+        assert(!blkdev_write(&m.dev,0,1,b) && m.calls==1);
+        assert(!blk_queue_destroy(&m.queue)); fake_clock=false;
+    }
+    puts("PASS queued write expiry: worker/waiter first, with/without caller deadline, no dispatch or sticky device failure, retry succeeds");
+}
 int main(void) {
+    queue_expiry_orderings();
     caller_deadline_isolation();
     urgent_readers();
     background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); pool_cleanup(); return 0; }
