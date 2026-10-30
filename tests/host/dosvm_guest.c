@@ -886,6 +886,7 @@ static void ring_dump(void)
 }
 static bool frame_pm(void);
 #include "dosvm_guest_exec.inc"
+#include "dosvm_dpmi_trace.inc"
 static void trace_trap(const struct gcpu_event *ev)
 {
     if (trace < 0) trace = getenv("GUEST_TRACE") != 0;
@@ -1544,6 +1545,7 @@ static int run(uint64_t budget, bool (*done)(void))
         if (rc != GCPU_BUDGET) {
             quake_exec_trap(&ev);
             trace_trap(&ev);
+            dpmi_trace_before(&ev);
             bool was_pm = frame_pm();
             /* DR6 is sticky until arch_debug_take clears it. Disabled
              * breakpoint comparisons are permitted alongside BS (SDM
@@ -1572,6 +1574,7 @@ static int run(uint64_t budget, bool (*done)(void))
             if (ev.vector == 14 && aperture(ev.cr2, 1) && aperture_fault_present) ev.err |= 1;
             aperture_fault_present = false;
             deliver(ev.vector, ev.err, ev.cr2);
+            dpmi_trace_after();
             t23_settle();
             if (quake_exec_mode && quake_alias_calls && !quake_alias_returned &&
                 frame_pm() && cpu.tf.cs == quake_alias_cs && cpu.tf.eip == quake_alias_ip &&
