@@ -16,6 +16,39 @@ static uint32_t pm_image(const struct dosvm *v, uint32_t eflags)
 static bool is_default(struct dpmi_vec h, uint32_t base, unsigned count)
 { return h.sel == DPMI_HOST_CS && h.off >= base && h.off < base + count; }
 
+/* Microsoft MS-DOS API Extensions sections 2-3; DPMI INT 2Fh/168Ah.
+ * The name is a protected-mode pointer, never a DOS paragraph address.
+ * An unsupported name leaves AL=8Ah and all output registers unchanged. */
+static void msdos_discovery(struct dosvm *v, struct v86_frame *f)
+{
+    char name[7];
+    uint32_t linear;
+    if (!dpmi_client_ptr(v, f, (uint16_t)f->tf.ds, f->tf.esi, sizeof(name), false, &linear) ||
+        dosvm_read(v, linear, name, sizeof(name)) || memcmp(name, "MS-DOS", sizeof(name))) return;
+    f->tf.eax &= ~0xFFu;
+    f->tf.es = DPMI_HOST_CS;
+    if (v->dpmi.bits32) f->tf.edi = DPMI_PM_MSDOS;
+    else dpmi_low(&f->tf.edi, DPMI_PM_MSDOS);
+}
+
+static int msdos_entry(struct dosvm *v, struct v86_frame *f)
+{
+    struct v86_frame n = *f;
+    uint32_t ip, cs;
+    unsigned width = dpmi_width(v);
+    if (!dpmi_pop(v, &n, &ip, width) || !dpmi_pop(v, &n, &cs, width))
+        return dpmi_exception(v, f, 12, 0);
+    n.tf.eip = ip;
+    n.tf.cs = (uint16_t)cs;
+    bool version = (uint16_t)f->tf.eax == 0;
+    if (version) dpmi_low(&n.tf.eax, 0x0100); /* this implementation's extension version 1.0 */
+    /* 0100h is allowed to fail: never give a client access to the kernel
+     * LDT. Unknown functions fail too, preserving AX and other registers. */
+    dpmi_carry(&n, !version);
+    *f = n;
+    return 0;
+}
+
 bool dpmi_handler_live(struct dosvm *v, struct dpmi_vec h)
 {
     struct dpmi *d = &v->dpmi;
@@ -218,6 +251,7 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
         return dpmi_int31(v, f) < 0 ? -EFAULT : 0;
     case 0x2F:
         if (ax == 0x1686) { dpmi_low(&f->tf.eax, 0); return 0; }
+        if (ax == 0x168A) { msdos_discovery(v, f); return 0; }
         break;
     case 0x21:
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);
@@ -329,6 +363,7 @@ int dpmi_stub_trap(struct dosvm *v, struct v86_frame *f, uint32_t off)
     case DPMI_PM_CBRET: return dpmi_callback_return(v, f);
     case DPMI_PM_RAW: return dpmi_raw_to_real(v, f);
     case DPMI_PM_SAVE: return dpmi_far_return(v, f);
+    case DPMI_PM_MSDOS: return msdos_entry(v, f);
     default: return dpmi_exception(v, f, 13, 0);
     }
 }

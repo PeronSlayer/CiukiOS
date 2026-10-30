@@ -422,6 +422,10 @@ struct dosvm {
         uint64_t last_remap;
         uint32_t exits[6]; /* #GP, #PF, #DB, host timer, other, protected-mode total */
         uint64_t guest_cycles, monitor_cycles, present_cycles, harvest_cycles, log_cycles;
+        /* Scheduled trapped-I/O execution belongs to device time too, but
+         * retains its monitor performance attribution. */
+        uint64_t io_cycles, io_stamp;
+        bool io_timed, io_foreground;
         uint64_t stamp, report_tick;
         /* Independent UART window: leave every existing disk family at 5s. */
         struct {
