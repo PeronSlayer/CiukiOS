@@ -206,3 +206,52 @@ Implementer: Codex `gpt-6.1-sol`, effort `high`.
 - Run the persistent saves test, H57 (`--deice` and `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf5-report.md`.
+
+## Amendment 5 (2026-10-30 07:29, lead): a single write's CPU cost grows with the file's size
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path of the Beta DOS titles.**
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf6`, branch `wt/fx-dosperf6` from `wt/integ11b` (`10fbc59ca`). That base contains amendments 1–4, the lead's capacity kick and the `[dosvm] lazy-run` records.
+
+**QEMU evidence**, image `67674443…`, hexen run `a479c701`, generation 7372. Serial records, in order:
+- `lazy-run ms=19 result=0 pending=2->0`, then lazy runs with 0->0;
+- CALCOPY creates DM.DOC, DM.EXE, HEXEN.EXE and HEXEN.WAD (10,644,136 bytes, `COPY /B`);
+- `lazy-defer reason=idle-deadline committed_bytes=1851392 pending=1`;
+- `ifs-fail fn=1109 err=-205 name=HEXEN.WAD dos=29` (INT 24h write fault);
+- `lazy-run ms=71 result=0 pending=17->0`; the Retry fails the same way, then `lazy-run ms=48 pending=10->0`.
+
+What this rules out and points to:
+- **Not journal capacity.** Between the idle defer and the fault there is no capacity defer and no lazy run, and only 17 sectors were pending.
+- **CPU-bound inside one request.** For about 44 s (22 perf windows) the VM shows exits=0 and busy_pm 520–690: its thread is busy inside one INT 2Fh 1109h write until the 30 s request deadline. Meanwhile the ATA counter rises only by about 110 commands.
+- **A size-dependent cut-off.** The cut-offs in every title fall at about the same file size: 1,570,816–1,597,464 bytes across DESCENT.HOG, NUKEM2.CMP, VSWAP.BS1, HOCUS.DAT, DOOMS_19.EXE and HEXEN.WAD, on several images.
+
+So the CPU cost of one redirector write grows with the file's size or offset, and crosses 30 s near 1.5 MiB. Candidates:
+- the cluster chain walked from the start for each write: the absolute `vfs_seek` in `dos_unified_ifs.c` `do_rw`, cursor invalidation, or the write cursor;
+- the free-cluster search restarting on every extension;
+- FAT or directory updates per chunk that rescan;
+- journal index or replay lookups for every nested FAT sector read through the provider;
+- the outer journal file's own cluster chain walked on every provider read or write.
+
+Each nested FAT sector read goes through the provider, the journal index and the outer FAT32 file, so a linear walk costs far more than in a plain FAT.
+
+**Required:**
+1. **Measure.** In the H57 harness (fork redirector, production IFS, provider, journal, outer FAT32 file and cache), write one 12 MiB file in COPY-style chunks and in PKSFX-style small chunks. Record per write against the file offset:
+   - FAT sector reads and directory reads;
+   - provider reads;
+   - journal index lookups;
+   - outer-file cluster walks;
+   - CPU instructions or model time.
+
+   Find what grows with the offset.
+2. **Fix it as a class.** The cost of one write must be independent of the file's size, as with VFAT's cached cluster position, a sequential append in O(1) per chunk:
+   - keep or restore the cluster cursor across the IFS seek to the current position;
+   - keep a next-free hint;
+   - cache the outer journal file's cluster run;
+   - cache whatever else the measurement shows.
+3. **Assert it.** Add a test that asserts the per-write cost at 10 MiB is within a small factor of the cost at 64 KiB, and that a 12 MiB copy completes with no request over 2 s of model time.
+4. Update `docs/validation/fx-dosperf.md`.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf6-report.md`.
