@@ -505,7 +505,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-11",
@@ -601,7 +601,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-15",

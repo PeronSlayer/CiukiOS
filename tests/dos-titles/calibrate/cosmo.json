@@ -404,23 +404,15 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Esc at the title: main menu expected",
-      "instruction": "Keys: esc",
+      "screen": "Title left alone for 20 s: what follows (menu or attract)",
+      "instruction": "Wait without input",
       "source_line": 196,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ],
-          "pause": 0.8,
-          "hold": 0.2
-        }
-      ],
+      "actions": [],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 20,
+        "timeout": 20,
+        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -428,13 +420,13 @@
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "F1: help or menu expected",
-      "instruction": "Keys: f1",
+      "screen": "B: Begin new game expected if a menu is up",
+      "instruction": "Keys: b",
       "source_line": 196,
       "actions": [
         {
           "keys": [
-            "f1"
+            "b"
           ],
           "pause": 0.8,
           "hold": 0.2
@@ -452,7 +444,7 @@
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Esc back",
+      "screen": "Esc",
       "instruction": "Keys: esc",
       "source_line": 196,
       "actions": [

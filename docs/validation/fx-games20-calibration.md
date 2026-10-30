@@ -242,6 +242,58 @@ and port 20h (EOI) 1799 in the next. The CPU therefore runs in the code
 segment that holds the INT 8 handler while the clock words do not move. With
 fx-gameport the game still hangs at "Initializing...Please Wait".
 
+## Round 4: image 4e093628 (fx-dosperf amendments 1+2, fx-gameport amendment 1, fx-deice), 2026-10-30
+
+Image `4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f`
+(lead smoke 4 PASS). All 20 titles ran, six guests at a time, from 04:50; Bio
+Menace also ran once alone at 05:46. New in this image: `[dosvm] ifs-fail
+fn= err= name= dos=` records name each failed redirector call.
+
+| Title | Run | Installed tree | Steps verified | State |
+| --- | --- | --- | --- | --- |
+| wolf3d | `71f8a6fd` | 12/12 identical + `CONFIG.WL1` | 25/25 | calibrated: every settle passed, orderly close |
+| keen4 | `7ca7c119` | 7/7 identical + `CONFIG.CK4` | 31/31 | calibrated: every settle passed, orderly close |
+| jazz | `554ae206` | 77/78 identical + `SOUNDCRD.INF`, `MDRV004D.MUS` rewritten by SETUP | 18/18 | calibrated: CALCOPY, SETUP Sound Blaster 16 (BLASTER A220 I7 D1 H5 accepted), High Quality, Exit and Save, orderly close |
+| biomenace | `e6b94535` (alone) | 14/14 identical + `CONFIG.BM1` | 31/31 screens | starts and runs alone (Main Menu, Configure, Sound Effects and Music AdLib/SoundBlaster, quit, order screen); one settle after the game's exit timed out (prompt idle after 76–123 s; the next file allows 240 s). With six guests (`df8dfdf1`) it hung at "Initializing" |
+| cosmo | `5a7e5a3f` | 5/5 identical + `COSMO1.SVT` | 0 | Esc and F1 at the title only advance the attract loop; the menu is still to be found |
+| descent | `2b69c2b8` | 17 files, **corrupt** | 0 | see below: do not pin |
+| descent2 | `63afca53` | none | 0 | write fault on D2DEMO.HOG |
+| hexen | `1f2a2ca4` | 10/11; HEXEN.WAD missing | 0 | write fault |
+| doom, heretic, quake | `a0f15234`, `d46ca6b9`, `6a701d32` | none | 0 | the fx-deice route works (field erased, `\GAME\<DIR>` created, copying starts); write fault on the concatenated self-extractors DOOMS_19.EXE, HTIC_V12.EXE and RESOURCE.EXE |
+| duke2, blakestone, hocus | `794cd714`, `c1c694d6`, `a0432830` | partial; NUKEM2.CMP, VSWAP.BS1, HOCUS.DAT truncated at 1,597,208 / 1,597,464 / 1,596,178 bytes | 0 | write fault during the PKSFX extraction (the C:\MEDIA copy of an archive below about 1.5 MiB works) |
+| duke3d, shadowwarrior, raptor, rott, wacky, terminal | `e76e5e41`, `cd38c64d`, `68d3310a`, `d1483c47`, `f964a484`, `06ca8225` | none | 0 | the COPY of the SHR archive (1.6–13 MB) to C:\MEDIA fails: `err=-205 dos=29` (write fault; wacky, shadowwarrior) or `err=-11 dos=21` (drive not ready; duke3d, raptor, rott, terminal) |
+
+**Product defect: writes stop about 1.5 MiB into one open file.** Every
+failure is `[dosvm] ifs-fail fn=1109` (redirector write) with `err=-205`
+(VFS_ETIMEOUT) or `err=-11`, raised as INT 24h. The data written before the
+fault is byte-identical; the cut sits 1,570,816–1,597,464 bytes into the file
+that is being written, independent of what the session wrote before (files that
+were closed earlier are unaffected). Root cause (lead and fx-dosperf amendment
+3, 05:58): a lost wakeup left the lazy commit idle while a growing open file
+filled the journal buffer to its high watermark (3,072 sectors), and the write
+timed out.
+
+**Silent corruption: Descent.** The Parallax installer handles INT 24h itself
+and continues after a failed write, so it reported "Installation successful"
+while `ifs-fail fn=1109 err=-205` hit DESCENT.HOG (2×), DESCENT.PIG (4×) and
+RLEPIG.PIG (2×). Against the archive member (DESCENT1.SOW, host read-back in the
+scratch area), DESCENT.HOG in the journal is 2,286,525 bytes against 2,339,773:
+identical for the first 1,570,816 bytes, then exactly 53,248 bytes (0xD000, one
+write buffer) are missing and the rest follows contiguously. The 15 other files
+that the first volume holds are identical. This tree must not be pinned.
+
+**Other records.** descent and descent2 log `ifs-fail fn=6900 err=-22 dos=87`
+(INT 21h AX=6900h, Get Disk Serial Number, refused on C:; a fx-dosdrive
+follow-up). Directory lookups before creation (`fn=1105 err=-211`, `fn=110f/1116
+err=-2`) are normal.
+
+**Bio Menace under load.** In `df8dfdf1` (six guests) all ten samples sat at
+2b92:00A0 with INT 8 = 2b92:0049, and each perf window had about 1,600 timer
+exits and 1,650 port-20h EOIs, at busy_pm about 670. Alone (`e6b94535`) the
+detection screen filled in ("Ready - Press a Key", Standard 350 KB, Extended
+64 KB, Total 414 KB) and INT 8 moved to 2b92:06B4. The start therefore depends
+on host load (the lead's fx-gameport amendment 2 bounds the IRQ0 backlog).
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |
