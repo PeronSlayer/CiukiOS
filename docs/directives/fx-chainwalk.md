@@ -56,3 +56,22 @@ The serial capture is `legacy/local/physical/74f361b1/serial.log`. It is private
 - No QEMU, `systemd-run` or image builds; never commit or stage.
 - Never copy game or installer bytes into tracked files.
 - Write the report to `build/codex/fx-chainwalk-report.md`.
+
+## Lead note, 2026-10-30 19:58 (round 1 implemented by the lead)
+
+Antigravity's session ended at once on its credit limit, so the lead implemented round 1 (AGENTS.md: the lead implements when Codex and Antigravity are unavailable).
+
+**Cause, from the code.** The cause is the reopen pattern:
+- A `file_description` carries the fx-chaincache runs and starts empty at every open.
+- The `px_node` of a named identity survives close until unmount, with a stable chain generation. Nothing ever resets the description cursor except its allocation.
+- So a reader that opens, seeks, reads and closes per access walks from the first cluster on every access. That is the 11,452–11,940 steps per read in the capture.
+- The same signature reproduces under QEMU: acceptance run `041a3c98`, case `acc-quake3` failed with 301 such reads.
+
+**Round 1.**
+- `px_node` gets a pointer to shared runs. It is allocated only once a reader has verified 64 clusters, so the node stays in its 1,024-byte kheap class: 1,012 bytes on i686. It is freed with the node.
+- Every native, Win32 and section read imports the shared runs into its description before the read and merges its own runs back afterwards. Both steps run under the namespace lock and never while another thread reads the same description unlocked.
+- The chain generation retires stale runs on both sides.
+
+**Round 2 (open).**
+- The legacy DOS/IFS tables match a `vfs_node` only while it is open, so a DOS reopen still learns again (4,461 steps in the fixture).
+- A file with more irregular extents than eight runs still walks up to 4,449 steps after a reopen (the `irregular` fixture). It needs bounded checkpoints, so that random access on a fragmented file walks at most a fixed distance.
