@@ -25,7 +25,7 @@ typedef struct cvbios_regs {
 } cvbios_regs;
 
 /* Far pointers (segment << 16 | offset) to firmware fonts, supplied by the
- * session owner from the real INT 10h/1130h before a session starts. Zero
+ * session owner from its VM-owned ROM tables before a session starts. Zero
  * means unavailable: text renders without glyphs and 11h ROM loads fail. */
 enum { CVBIOS_FONT_8X8 = 0, CVBIOS_FONT_8X8_HIGH, CVBIOS_FONT_8X14,
        CVBIOS_FONT_8X16, CVBIOS_FONT_COUNT };
