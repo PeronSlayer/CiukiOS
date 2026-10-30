@@ -29,3 +29,16 @@ Samples are in `build/codex/evidence/`.
 
 - Never commit or stage. No QEMU, `systemd-run` or image builds.
 - Write the report to `build/codex/fx-t23noise-report.md`.
+
+## Amendment 1 (2026-10-30 19:10, lead): persistence window
+
+Round 1 (committed in the worktree) brings a quiet hour from about 58 MB down to 2.23 MB. The 60-second sparse-tail coalescing is **not** accepted as is. On real hardware without a serial cable, the disk boot log is the only evidence of a hang or power-off, and losing up to the last 60 s of it hides exactly what a diagnosis needs.
+
+1. **The window.** Coalesce sparse tails for at most **10 seconds**.
+2. **What drains at once.** Any record that is not a periodic statistic drains the tail immediately. That covers the warning, error, fault, watchdog, panic, not-responding, stall-with-debt, fullscreen, lifecycle-stop, `dpmi fail`, `irq_wait` and storage error classes, plus the records the acceptance or hardware analysis names as evidence.
+3. **What may coalesce.** Only the statistic classes: `[cpu]`, `[mem] ledger/activity`, `[kernel] smi` registers, `[win32] activity` and barrier rows.
+4. **What stays as round 1 made it.** Shutdown, explicit sync and pressure keep their immediate paths. Metadata publication must not lag data by more than the window.
+5. **Tests.** Extend the replay: a fault record after a quiet period reaches the disk within one drain, and the quiet-hour bytes stay within a few MB.
+6. **Also.** Report the "unrelated DOS fullscreen predicate mismatch" from round 1 precisely (test, predicate, expected and observed), so the lead can route it.
+
+Write "Round 2" into `build/codex/fx-t23noise-report.md`.

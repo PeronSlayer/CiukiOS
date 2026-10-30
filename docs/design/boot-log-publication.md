@@ -46,15 +46,22 @@ existing independent rules.
   and refusal. Existing prefix trimming when black-box replay is attached
   remains byte-counted (there are no descriptors for that prefix).
 - The first drain is immediate. Full queued batches keep the one-second
-  cadence; sparse tails coalesce for at most 60 seconds (`fx-t23noise`,
-  [research and validation](../validation/fx-t23noise.md)). Metadata-only
-  publication retains its five-second deadline when there is no queued tail;
-  otherwise it accompanies the next data drain. Explicit sync and shutdown
-  bypass coalescing. The reserved-chain recovery contract still applies if
-  publication is delayed. Reaching high water
-  latches pressure until the backlog is empty; the storage task drains up to
-  four aligned 32 KiB blocks or 10 ms elapsed per call, checked between blocks.
-  One synchronous device operation may exceed that elapsed budget. Each block
+  cadence; only CPU, memory ledger/activity, SMI-register, Win32-activity
+  and successful barrier statistic tails coalesce, for at most 10 seconds
+  from the moment the queue stops being empty (`fx-t23noise` Amendment 1,
+  [research and validation](../validation/fx-t23noise.md)). Every other
+  admitted record latches an immediate drain, whatever its producer API.
+  Metadata-only publication retains its five-second deadline when there is
+  no queued tail; otherwise it accompanies the next data drain within 10
+  seconds of the last publication. Only allowlisted statistics can enter
+  the existing statistic budget; faults cannot inherit a subsystem-wide
+  budget. Partial writes round to 4 KiB; full batches remain at most
+  32 KiB. Explicit sync and shutdown bypass coalescing. The reserved-chain
+  recovery contract still applies if publication is delayed. Reaching high
+  water latches pressure until the backlog is empty; the storage task
+  drains up to four aligned blocks of up to 32 KiB or 10 ms elapsed per
+  call, checked between blocks. One synchronous device operation may exceed
+  that elapsed budget. Each block
   retains preemption opportunities and the next storage turn retries pressure
   without a one-second delay. Raw black-box flush precedes FAT logging and
   cache writeback follows it, as in f0-25. No storage work inherits an IRQ lock.

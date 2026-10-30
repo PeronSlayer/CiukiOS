@@ -53,10 +53,28 @@ Explicit verbose/test boots can still generate substantial diagnostic output;
 the quiet-hour bound applies to ordinary steady-state operation, not floods
 of explicitly requested diagnostics or real fault/pressure events.
 
-The disk logger writes aligned 32 KiB blocks. Coalesce sparse tails for at
-most 60 seconds after the first drain; full batches retain the one-second
-cadence. Pressure, explicit synchronization and shutdown bypass coalescing.
-Metadata publication can wait for a pending sparse tail: the existing
+Round 2 / Amendment 1: coalesce only CPU, memory ledger/activity, SMI register,
+Win32 activity and successful barrier statistics for at most 10 seconds.
+Every other admitted record latches the immediate pressure drain path.
+The existing `fat_write_reserved_cursor` accepts sector-aligned writes and
+barriers each ordinary log write. Keep 32 KiB maximum batches, but align
+partial writes to 4 KiB instead of rewriting all 32 KiB. This is necessary
+to keep the 10-second quiet-hour replay within a few MB. No FAT API changes.
+[Microsoft FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+distinguishes ordinary buffered output from an explicit durability request;
+explicit synchronization retains its existing immediate commit path. The
+10-second bound and statistic allowlist are the lead's policy, not values
+prescribed by Microsoft or Linux. The Linux printk/dev-kmsg sources linked
+in the design document retain the rationale for preserving whole records.
+Pressure, explicit synchronization and shutdown bypass coalescing.
+Periodic records outside the allowlist also drain at once: `[dosvm] perf`
+rows (every 2 s per running DOS VM) and `[audio] transport` (every 5 s while
+sound plays) are not suppressed in ordinary boots, so an hour of DOS play
+with sound can add about 1,800-2,500 aligned 4 KiB writes (an estimate from
+the emitter cadences, not a measurement); whether they join the allowlist is
+open for the lead.
+Metadata publication can wait for a pending sparse tail, but is independently
+due within 10 seconds of the previous publication: the existing
 reserved-chain recovery contract already handles delayed metadata. Preserve
 all event records and acceptance activity samples. A quiet-hour host replay
 must bound physical data writes, not just formatted text bytes.
@@ -67,8 +85,8 @@ belong to the lead.
 
 Host evidence: the production output/logger replay retains 6,900 records
 over a simulated ordinary hour (3,600 activity samples, 1,800 SMI register
-rows, 60 storage barriers and 1,440 ledger rows). It performs 68 aligned
-data writes, 2,228,224 bytes, with no protected-record or statistic-budget
+rows, 60 storage barriers and 1,440 ledger rows). Round 2 performs 422 aligned
+data writes, 2,383,872 bytes, with no protected-record or statistic-budget
 loss. This counts padded data I/O; FAT metadata and device-internal write
 amplification are outside that counter. The desktop replay emits no idle
 stall in any stage for an hour and retains pending input/work/cache-upload
