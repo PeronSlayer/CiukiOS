@@ -2,6 +2,7 @@
  * OS/E hardware calls are denied under LIM's A4h policy; no VCPI.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
 #include "dosvm_internal.h"
 #define EMS_MAP_BYTES 40u
 #define EMS_MAP_MAGIC 0x344D4543u
@@ -54,6 +55,29 @@ static void ems_map_apply(struct dosvm *v,const struct vm_map map[4])
         dosvm_pool_window(v,i*4+j,pool);
     }
     memcpy(v->memory.map,map,sizeof(v->memory.map));
+}
+/* fx-biomquit: the windows still naming a handle's logical pages from
+ * `first` on, when those pages go (Function 6 Deallocate Pages, Function 17
+ * shrinking). LIM EMS 4.0 does not define the page frame afterwards; MS
+ * EMM386 and Jemm leave the pages mapped ("any pages of this handle mapped
+ * in page frame remain mapped! this is same behaviour as MS Emm386", Jemm
+ * EMS32.INC EMS_DEALLOCATE_PAGES) and so does DOSBox (ems.cpp
+ * EMM_ReleaseMemory). Bio Menace's Quit reads its order screen out of the
+ * frame after MM_Shutdown released its handle. The logical pages return to
+ * the pool here, so each such window keeps a copy of their bytes in the
+ * VM's own low page at its address, which the unaliased window then maps
+ * (dosvm_pool_window). Best effort: a page the pool cannot read back keeps
+ * whatever that low page held, as the frame contents are unspecified. */
+static void ems_keep(struct dosvm *v,unsigned handle,unsigned first)
+{
+    for (unsigned i=0;i<4;i++) {
+        if (v->memory.map[i].handle!=handle || v->memory.map[i].page<first) continue;
+        for (unsigned j=0;j<VM_EMS_PAGE/PAGE_SIZE;j++) {
+            uint32_t linear=(uint32_t)v->memory.frame_segment*16+i*VM_EMS_PAGE+j*PAGE_SIZE;
+            uint32_t low=v->frames[linear/PAGE_SIZE];
+            if (low) (void)dosvm_read(v,linear,P2V(low),PAGE_SIZE);
+        }
+    }
 }
 static uint8_t ems_pairs(struct dosvm *v,struct vm_map map[4],unsigned handle,unsigned count,uint32_t ptr,bool segments)
 {
@@ -235,6 +259,7 @@ int dosvm_ems(struct dosvm *v,struct v86_frame *f)
     case 0x45:
         if (!h) error=0x83;
         else {
+            ems_keep(v,handle,0);
             for (unsigned i=0;i<4;i++) if (map[i].handle==handle) map[i]=(struct vm_map){0};
             ems_map_apply(v,map);
             v->memory.ems_bytes-=h->block.bytes; dosvm_pool_free(v,&h->block); memset(h,0,sizeof(*h));
@@ -299,7 +324,9 @@ int dosvm_ems(struct dosvm *v,struct v86_frame *f)
             if (pages>ems_total(v)) error=0x87;
             else if (pages>old && pages-old>ems_free(v)) error=0x88;
             else {
-                /* Remove aliases before relocation/free; reapply on failure. */
+                /* Remove aliases before relocation/free; reapply on failure.
+                 * Windows on pages past a shrink keep their bytes. */
+                if (pages<old) ems_keep(v,handle,pages);
                 struct vm_map empty[4]={{0}}; ems_map_apply(v,empty);
                 if (!dosvm_pool_resize(v,&h->block,pages*VM_EMS_PAGE)) error=0x88;
                 else {

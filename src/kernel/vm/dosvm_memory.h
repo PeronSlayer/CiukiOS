@@ -115,7 +115,6 @@ void dosvm_pool_hold(struct dosvm *, bool enter);
 void dosvm_pool_settle(struct dosvm *);
 void dosvm_pool_irq_sample(struct dosvm *, uint64_t elapsed_ms);
 void dosvm_memory_close(struct dosvm *);
-void dosvm_page_remove(struct dosvm *, uint32_t);
 bool dosvm_pool_alloc(struct dosvm *, struct vm_block *, uint32_t);
 bool dosvm_pool_resize(struct dosvm *, struct vm_block *, uint32_t);
 void dosvm_pool_free(struct dosvm *, struct vm_block *);

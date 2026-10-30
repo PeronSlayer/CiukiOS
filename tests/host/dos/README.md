@@ -21,6 +21,18 @@ If the current unified fork cannot build in the sandbox, `--reference`
 selects the pinned FreeDOS 1.3 reference guest with the same production VM
 and DPMI code. That fallback does not qualify the unified DOS kernel.
 
+The fx-biomquit EMS probe (`emsquit/emsquit.asm`, group `emsquit` of
+`scripts/test/host_kernel_tests.sh --dosvm`) reads the EMS page frame after
+its handle is released with REP MOVSW, as Bio Menace's quit does, touches a
+window unmapped with logical page FFFFh, and checks the EMS handle and A20
+state a program leaves at INT 21h 4Ch for the next one. It runs on the
+FreeDOS 1.3 reference base with the ordinary `dosvm_guest` binary;
+`--expect-failure` is the pre-fix negative control (vector 14, CR2 E3780h):
+
+```sh
+nice -n 19 python3 -B tests/host/dos/emsquit.py build/host/dosvm_guest
+```
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 
