@@ -390,7 +390,7 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start BS_AOG.EXE: intro screens, then the demo (a fixed wait: the game never idles)",
+      "screen": "Start BS_AOG.EXE: intro, PC-13 and title, then the demo (fixed 120 s: the game never idles)",
       "instruction": "Run the game; fixed wait",
       "source_line": 609,
       "actions": [
@@ -405,17 +405,17 @@
       ],
       "settle": {
         "kind": "timeout",
-        "seconds": 45,
-        "timeout": 45,
+        "seconds": 120,
+        "timeout": 120,
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Enter on the demo: MAIN OPTIONS, cursor on Instructions",
+      "screen": "Enter on the demo: MAIN OPTIONS (Instructions highlighted expected)",
       "instruction": "Keys: ret",
       "source_line": 609,
       "actions": [
@@ -434,18 +434,17 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Down x2 from Instructions: Game Options (Story, then the blank line is skipped)",
-      "instruction": "Keys: down down",
+      "screen": "Down: Story highlighted expected",
+      "instruction": "Keys: down",
       "source_line": 609,
       "actions": [
         {
           "keys": [
-            "down",
             "down"
           ],
           "pause": 0.8,
@@ -459,10 +458,34 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Down: Game Options highlighted expected (the blank line is skipped)",
+      "instruction": "Keys: down",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
       "group": "sound-setup",
       "screen": "Enter: the Game Options menu (Sound expected first)",
       "instruction": "Keys: ret",
@@ -483,10 +506,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-7",
+      "name": "sound-setup-8",
       "group": "sound-setup",
       "screen": "Enter on Sound: the sound menu (effects, digitized and music selections expected)",
       "instruction": "Keys: ret",
@@ -507,10 +530,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Esc: back to Game Options",
       "instruction": "Keys: esc",
@@ -531,10 +554,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Esc: back to MAIN OPTIONS",
       "instruction": "Keys: esc",
@@ -555,10 +578,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Esc on MAIN OPTIONS: \"Quit to DOS? Are you sure (Y or N)?\"",
       "instruction": "Keys: esc",
@@ -579,12 +602,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-11",
+      "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Y: Blake Stone returns to DOS",
+      "screen": "Y: Blake Stone writes CONFIG.BS1, shows the order screen and returns to DOS",
       "instruction": "Keys: y",
       "source_line": 609,
       "actions": [
@@ -602,7 +625,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -627,7 +650,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -652,7 +675,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -677,7 +700,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -702,7 +725,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

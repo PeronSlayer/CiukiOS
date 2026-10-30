@@ -440,6 +440,30 @@ reached Sound. A diagnosis run with a screendump after every key follows.
   member (7z on the host); `DESCENT.PIG` continues into the second volume.
   `DESCENT.CFG` (written by SETUP) is config. `compare-installed`:
   `segmented_sow_not_extractable`; `compare_pinned` against the pin: PASS.
+- doom `06a1bbde`: compare-installed PASS, 20 same, `DEFAULT.CFG` config
+  (rewritten by DOOM on quit). The DMX SETUP route is Keyboard only, then Sound
+  Blaster music 220, Sound Blaster FX 220, IRQ 7, DMA 1, 3 voices, "Save
+  parameters and launch DOOM", F10 and Y.
+- hocus `7c2b760a`: compare-installed PASS, 10 same, `HOCUS.SAV` config
+  (written by SETUP on "Save Settings & Exit"). SETUP sets Music Card Sound
+  Blaster, Sound FX Card Sound Blaster, Four voices, 16-bit mixing.
+- heretic `9886fc7e`: compare-installed PASS, 22 same, `HERETIC.CFG` config;
+  the same DMX route. The game quits through its main menu ("quit game"),
+  since F10 on the title page does nothing.
+- duke2 `c353a7be`: compare-installed PASS, 10 same; `NUKEM2.-GT` and
+  `NUKEM2.-NM` are config. Both are written by the game, not by INSTALL.
+  `NUKEM2.-GT` (36 bytes) holds the key bindings and options: scan codes
+  48h, 50h, 4Bh, 4Dh (arrows), 1Dh (Ctrl) and 38h (Alt), then flags.
+  `NUKEM2.-NM` (144 bytes, all zero) looks like the empty saved-game name
+  table. The set depends on how the game ended: runs `89f8db35` and
+  `008960b5`, which never quit, left `NUKEM2.-ST` instead. The comparison
+  policy takes exact names only (`dos_game_extract.compare_installed`: "Exact
+  names, never wildcard/extension exemptions"), so the policy names the two
+  files of the calibrated route, which quits through Quit Game and Y.
+  `NUKEM2.-*` would need a schema change.
+- blakestone `985845e0`: compare-installed PASS, 18 same, `CONFIG.BS1` config
+  (written on "Quit to DOS"). Route: MAIN OPTIONS, Game Options, Sound (effects,
+  digitized sound and music on AdLib/Sound Blaster), Esc x3 and Y.
 
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 

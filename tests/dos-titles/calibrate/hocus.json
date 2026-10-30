@@ -115,7 +115,7 @@
       "settle": {
         "kind": "idle",
         "seconds": 3,
-        "timeout": 1200,
+        "timeout": 600,
         "changed": true
       },
       "expectation": null,
@@ -432,7 +432,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
@@ -459,7 +459,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
@@ -481,12 +481,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: down (Select Sound FX Card expected)",
+      "screen": "Down: Select Sound FX Card highlighted (Music Card: Sound Blaster)",
       "instruction": "Keys: down",
       "source_line": 450,
       "actions": [
@@ -503,12 +503,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Exploration: ret (the Sound FX card list expected)",
+      "screen": "Enter: the Sound FX card list (NONE highlighted)",
       "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
@@ -525,18 +525,45 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Exploration: esc (back to the Main Menu expected)",
-      "instruction": "Keys: esc",
+      "screen": "Up x5 from NONE: Sound Blaster highlighted",
+      "instruction": "Keys: up x5",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "esc"
+            "up",
+            "up",
+            "up",
+            "up",
+            "up"
+          ],
+          "pause": 0.6
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter on Sound Blaster: Select Number of Voices (Four (default) highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
           ]
         }
       ],
@@ -547,18 +574,86 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
       "group": "sound-setup",
-      "screen": "Esc at the Main Menu: SETUP leaves without saving (\"Run HOCUS to play\")",
-      "instruction": "Keys: esc",
+      "screen": "Enter keeps Four: Select Mixing Quality (16 bits highlighted)",
+      "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Enter keeps 16 bits: Main Menu (Select Sound FX Card highlighted; Sound FX Card Sound Blaster, Voices Four, Mix 16 bits)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Down x2: Save Settings & Exit highlighted",
+      "instruction": "Keys: down x2",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "down",
+            "down"
+          ],
+          "pause": 0.6
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Save Settings & Exit: SETUP writes its settings and returns to DOS",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
           ]
         }
       ],
@@ -569,7 +664,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -594,7 +689,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -619,7 +714,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -644,7 +739,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -669,7 +764,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

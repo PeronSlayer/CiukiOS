@@ -53,7 +53,17 @@ def catalog_root(folder):
     catalog = json.loads((folder / games.CATALOG).read_text())
     for title in catalog['titles']:
         if title['id'] == 'heretic': title['terms_reviewed'] = False
+        # The installer fixtures exercise doom as a title not yet calibrated, pinned
+        # or given comparison exceptions, whatever the real catalog has promoted.
+        if title['id'] == 'doom': title['installed']['files'] = []
     (folder / games.CATALOG).write_text(json.dumps(catalog))
+    plans = json.loads((folder / games.INSTALL_PLANS).read_text())
+    for plan in plans['titles']:
+        if plan['id'] == 'doom':
+            for step in plan['steps']:
+                step.pop('calibration', None); step['status'] = 'needs-lead-calibration'
+            plan['comparison'] = {name: [] for name in plan['comparison']}
+    (folder / games.INSTALL_PLANS).write_text(json.dumps(plans, indent=2) + '\n')
     data = json.loads((folder / games.PINS).read_text())
     for pin in data['titles']:
         if pin['id'] == 'heretic':pin.update(status='lead-pins', sha256='lead-pins', size=None)
@@ -99,7 +109,7 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2'):
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone'):
                 self.assertTrue(case['pending']['blocking'])
                 continue
             self.assertNotIn('pending', case)

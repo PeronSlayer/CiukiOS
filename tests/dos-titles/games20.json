@@ -45,7 +45,113 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/doom-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DEFAULT.CFG",
+            "size": 770,
+            "sha256": "c3b5186bbd9b05f5bf4882e2dcc54925a900f7cba9c65e22c7606de36de1e430"
+          },
+          {
+            "path": "DM.DOC",
+            "size": 6397,
+            "sha256": "aade82ddad8b05b9e57121b80158893d2b3f2f8a2eed9147e720947dd9821b4e"
+          },
+          {
+            "path": "DM.EXE",
+            "size": 33640,
+            "sha256": "2725df25c7536aa98a4e6282e61e17186777f54074e6fa56d9a38825dd1c7e09"
+          },
+          {
+            "path": "DMFAQ66A.TXT",
+            "size": 120201,
+            "sha256": "794a4c94f78b724dcffa6a4ee44337e0e2bb41be612967d2cae5a9380f67638b"
+          },
+          {
+            "path": "DMFAQ66B.TXT",
+            "size": 140594,
+            "sha256": "ba677bc04a55e5c829befb3cc3ba950c5056247269f7620327714dde93023900"
+          },
+          {
+            "path": "DMFAQ66C.TXT",
+            "size": 76898,
+            "sha256": "43163af971e20064e3431fdde14977c66928b064e8fab1e48c343d44ac26be19"
+          },
+          {
+            "path": "DMFAQ66D.TXT",
+            "size": 34572,
+            "sha256": "9776b1976fb00c14cbe3c89d882c52bea0e3fe6a4522a4305763d58b31068471"
+          },
+          {
+            "path": "DOOM.EXE",
+            "size": 709905,
+            "sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27"
+          },
+          {
+            "path": "DOOM1.WAD",
+            "size": 4196020,
+            "sha256": "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
+          },
+          {
+            "path": "DWANGO.DOC",
+            "size": 10623,
+            "sha256": "2300bcb497b18389de4fa8ed7c2822710967b4a26d6d162bccae9cd8cebd0cee"
+          },
+          {
+            "path": "DWANGO.EXE",
+            "size": 65021,
+            "sha256": "724486508cb23da93986c34336299972fbfaa2509a9ed18b0ec2832e07d600ca"
+          },
+          {
+            "path": "DWANGO.STR",
+            "size": 2536,
+            "sha256": "b4f93bc9d74e22f3b489e574b71189a931f963e76f4ea8da4d34e22c8be0971c"
+          },
+          {
+            "path": "HELPME.TXT",
+            "size": 4690,
+            "sha256": "b8ee1678923e1130700ec6a73cf50ed320091c9f79a933124e8c99e347aae5f5"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 18051,
+            "sha256": "1e5eeb2e3b6f526d603f19ed08c00668e04bd2b7e6439c109b84b1c61d283d51"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 67,
+            "sha256": "0eb17ba5df3f319a02325401c9fbe212a3aa9065d63d4b7bd49d75bd2bb0268b"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 67,
+            "sha256": "604a8033fa26c634a758006e318573206d123419fefc9df8cf76f2b1e67ba105"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3405,
+            "sha256": "84a5af6596ce180bdb03a0bee414421538c27df5b0722041213cec953099d1d2"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 4617,
+            "sha256": "a7fa68a0021b3d04abd781e74175511a1a96d923c544fce19805ea5a9696df86"
+          },
+          {
+            "path": "README.TXT",
+            "size": 21631,
+            "sha256": "17878ebe5ca179de7ec2cc90bbabbc922ab69924118be168a25f8d317f65a2ff"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20257,
+            "sha256": "94cf23eac5fc43da942f9529e9ff4dd6dc5aab82fe348bd72eb7de971d9170f5"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 45884,
+            "sha256": "c9d328bff268854414feae5459870aac6f779e55a9cbf4568a83fef9b7be6e15"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -438,7 +544,123 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/heretic-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DM.EXE",
+            "size": 21017,
+            "sha256": "4453b24ad94cbb11282b6aa8c3afcd475c0e40682fda07ac9f6a1b6f789fbbad"
+          },
+          {
+            "path": "DM.TXT",
+            "size": 6397,
+            "sha256": "aade82ddad8b05b9e57121b80158893d2b3f2f8a2eed9147e720947dd9821b4e"
+          },
+          {
+            "path": "DWANGO.EXE",
+            "size": 73621,
+            "sha256": "70605aa8d9db493088719dd578685c850b929c61e5e79dcab11c69fbccd2de59"
+          },
+          {
+            "path": "DWANGO.SRV",
+            "size": 546,
+            "sha256": "693340eb528c7974fd0ede180c6c7bb36afd922f454a2e6870df8978831ef22d"
+          },
+          {
+            "path": "DWANGO.STR",
+            "size": 2536,
+            "sha256": "b4f93bc9d74e22f3b489e574b71189a931f963e76f4ea8da4d34e22c8be0971c"
+          },
+          {
+            "path": "DWANGO.TMP",
+            "size": 73,
+            "sha256": "094a6924ddca2ce54fd856212e893a7744874292b87d2ea4bf60bdc2f13cbca0"
+          },
+          {
+            "path": "DWANGO.TXT",
+            "size": 11197,
+            "sha256": "c3339e4263011732146e2c8ae2cf8ae71a50521cde80adf8246b2ce4873edf33"
+          },
+          {
+            "path": "FILE_ID.DIZ",
+            "size": 462,
+            "sha256": "eadc22d5a622beb2c5025b6b925a6d3ca3d46b0c5e49f999c4e6547fb9b11477"
+          },
+          {
+            "path": "HELPME.TXT",
+            "size": 4662,
+            "sha256": "d2523c32d9a214532254b2920397f76546f5d6e2578a7eb22ebfea97098842e5"
+          },
+          {
+            "path": "HERETIC.CFG",
+            "size": 897,
+            "sha256": "32f2e4959387f0966cad22ed7a841459259436c39685935c6d3ccd333d4d4c72"
+          },
+          {
+            "path": "HERETIC.EXE",
+            "size": 728031,
+            "sha256": "9e8a99cf4bfcb7319a1b7360d938946700e76c3f7df3c6b1faf78614cf565fde"
+          },
+          {
+            "path": "HERETIC1.WAD",
+            "size": 5120920,
+            "sha256": "3ab2f21828877e49e5eb3220785aaf8798050b7c4132003b5db7b8f3678bede4"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 17971,
+            "sha256": "04f4ba0740343b4ad571605ccd1a0c665ff00edae1c50e7ed8e1d054cc7cfdb0"
+          },
+          {
+            "path": "LICENSE.DOC",
+            "size": 7685,
+            "sha256": "d91e4c0571f67cde0ffdf0fe8e5958bd57debda2d31e823c84ca4463c0761279"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 50,
+            "sha256": "28419fb0f870bed6ac1ca579b4c2dc0a9e5720111644aa9904a072dd6437478a"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 33,
+            "sha256": "6d372d7b533da0c9eb7a556846f00299e823dc5735d2e996abb528ee4dc91112"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3289,
+            "sha256": "8e42494ae77b11a8d9466849ce0094bfd07587986e617a83ac17b9a190520f2c"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 4476,
+            "sha256": "25b4542a54e727b16916749752f0cdc8bf6c8317fdb0a906995c73d102934067"
+          },
+          {
+            "path": "README.TXT",
+            "size": 20353,
+            "sha256": "435dd012258b93615a685688629209f389a0c9721dd4e30173095231a9601c20"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20257,
+            "sha256": "5362a48fb346fdfe8af4bc726f2e2189293e2207c3eb74b91436e5de96d2b0d3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 47096,
+            "sha256": "3663b62a4f926387d4c43640197b39fdc5ea16e6ca46364e1cbb7c903e93ec92"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 556,
+            "sha256": "c8efc8346f7176828e939a6986bcb83eac490f2b93ca4c98d78069bb10606c4a"
+          },
+          {
+            "path": "VIOHT.EXE",
+            "size": 19203,
+            "sha256": "0ddf31bc4c66b65e61d18441700d7b8fa4f04e93821cb2583c86e804a74bdd7d"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -981,7 +1203,68 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/duke2-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DN2HELP.EXE",
+            "size": 10795,
+            "sha256": "440e075acc395cd1ace2951a4208b4a67dff7c07b0438e202f0824247224723f"
+          },
+          {
+            "path": "NUKEM2.-GT",
+            "size": 36,
+            "sha256": "103902cbd3607d01b225078c7e5f5c1565517565af44fa6651c6d6a4ce0cb875"
+          },
+          {
+            "path": "NUKEM2.-NM",
+            "size": 144,
+            "sha256": "81c611f35bff79491538b2f7cf201c7597a661a5c549633541c62bdc8af1613f"
+          },
+          {
+            "path": "NUKEM2.CMP",
+            "size": 3075327,
+            "sha256": "3083e92df83476eab94b496f2561fbf3d1e057fddd127cd072ca0a10a8aa4431"
+          },
+          {
+            "path": "NUKEM2.EXE",
+            "size": 58852,
+            "sha256": "e31bfb7f1cf0cb9df0bd89bdeb3e9b3efd6541fe847f32366a403ed739596f1c"
+          },
+          {
+            "path": "NUKEM2.F1",
+            "size": 98960,
+            "sha256": "2cb7839e8e7766e9fd44f58042d3de511889c9e6e31c87a8cffeb392f80c68db"
+          },
+          {
+            "path": "NUKEM2.F2",
+            "size": 38622,
+            "sha256": "2a2094ea73974923b711cdc70675443b7def731068a76210be8337e1308e1415"
+          },
+          {
+            "path": "NUKEM2.F3",
+            "size": 52427,
+            "sha256": "ed06be886a6a311c2fd3c890d2b3d6adacbf710b5c0e5d4d0b503038aad11343"
+          },
+          {
+            "path": "NUKEM2.F4",
+            "size": 240848,
+            "sha256": "d628e685d04d84839c86ec7f6802451c4efe62cf748918ecc4e5460df7396bc1"
+          },
+          {
+            "path": "NUKEM2.F5",
+            "size": 33911,
+            "sha256": "fdad9a21240db893a3ce098c96de2ce80ee389b7ebb7193b5587f0611ea7aec3"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7537,
+            "sha256": "327054d275bdc93e9df8e0af0386c5a10a4c83a696cc745c2097139f31831597"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -1065,7 +1348,63 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/hocus-installed",
-        "files": []
+        "files": [
+          {
+            "path": "HOCUS.DAT",
+            "size": 2882601,
+            "sha256": "d3170451b286fbe43b12f741b7123144cf84f180e392b5f29601dc310d5255ca"
+          },
+          {
+            "path": "HOCUS.EXE",
+            "size": 179360,
+            "sha256": "d7386519ab78674d7598140d979dc58e43025cf073fd782668d38f242d79fdbe"
+          },
+          {
+            "path": "HOCUS.SAV",
+            "size": 990,
+            "sha256": "c4f378ef9ba092cc59c0283638a54fca28e5589b566037a25e8c87319ed399f2"
+          },
+          {
+            "path": "HOCUSG.BAT",
+            "size": 42,
+            "sha256": "160d07e7ca4206daef4edc1286f83b98b1decaa0201b2b33757fec5bf7f11c8a"
+          },
+          {
+            "path": "HPHELP.EXE",
+            "size": 17091,
+            "sha256": "0957fb96409d6add1be0ffe9bd5e165579d727c1f9c3d54a4d67b853e9e9238b"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 18176,
+            "sha256": "f9b0c91f9f66d4b302dba1c5f3ab3074ca0b2f5cb2112123232820a7b19e36cd"
+          },
+          {
+            "path": "ULTRAMID.EXE",
+            "size": 34696,
+            "sha256": "92071a508ed9730a4d9a75f7add77347597b23abd3dd7d9db93ad01c36e52fc8"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6314,
+            "sha256": "979c4d2384363985840116840f8fed296858de4c1be1c160e756904d17c9a9e6"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7531,
+            "sha256": "61c9ed45cff98f6c584fa6d8059df98bd137c4fad653012e1b7af58be864c45c"
+          },
+          {
+            "path": "__HPGRVS.EXE",
+            "size": 153536,
+            "sha256": "32ec02875ddc1c62a4813cd457e0f979dab6aa3758e9eac52140597c428bd300"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -1223,7 +1562,103 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/blakestone-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIOHED.BS1",
+            "size": 1280,
+            "sha256": "7dc7947bceea5ba0ce9f1b069fda6211d3acc7ac5ed2642877ee3f8782fa2d9f"
+          },
+          {
+            "path": "AUDIOT.BS1",
+            "size": 267636,
+            "sha256": "de61ce733202b88db421f1114f0e978078ffdf42d48bf0252bd0845b19ec975b"
+          },
+          {
+            "path": "BSHELP.EXE",
+            "size": 17650,
+            "sha256": "4c743c5cca54bf89f187b372a835c6078e6ec59ae159c971fcbf16f84f66ba65"
+          },
+          {
+            "path": "BSTONE.BAT",
+            "size": 101,
+            "sha256": "c7b6df9769987233bdcf9db5144e44f6b4b7569340ae8bab7c28cfd638f91207"
+          },
+          {
+            "path": "BS_AOG.EXE",
+            "size": 138340,
+            "sha256": "ce2ea135dae9bbbdb75a8e8cd827f1adb8e79c4b65611e569e2b4485713afcfd"
+          },
+          {
+            "path": "CONFIG.BS1",
+            "size": 746,
+            "sha256": "cd898657166b54b32ca0a27422129b354fe1e918d9ef3e23531f6d00427cd06d"
+          },
+          {
+            "path": "IANIM.BS1",
+            "size": 18977,
+            "sha256": "a260eee3079ae9f33fd602357aab0f8496af404729512ffca850442bf1262692"
+          },
+          {
+            "path": "JAMERR.EXE",
+            "size": 11212,
+            "sha256": "ee830fb72052e15bd01f73fddb7910edb87064e52c88ceed75077332f9fab852"
+          },
+          {
+            "path": "JM_ERROR.H",
+            "size": 9883,
+            "sha256": "3d968823ee3ff80122f905fe851ce1f5fd74d7220393e8f4475d98d2cb9bcdaa"
+          },
+          {
+            "path": "MAPHEAD.BS1",
+            "size": 834,
+            "sha256": "d203e9c8a9cf20e41021444ab0291381920c0bf46bc8e4d2c675930a8b4716c5"
+          },
+          {
+            "path": "MAPTEMP.BS1",
+            "size": 90786,
+            "sha256": "d33820ccf41691c4e599f5b0e55c7c50d2703eb703f3edffc23c1da6569a323a"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SANIM.BS1",
+            "size": 276784,
+            "sha256": "3e4f9fee8464040cf2d66f28e1a9e9f94790cdb1f32d7ed739ae68653fb46876"
+          },
+          {
+            "path": "SETBLAST.EXE",
+            "size": 76751,
+            "sha256": "b4407c126a50f62ed7278c6b3e8205a034a4002d7c8db7954fea85e6c73e48dc"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7637,
+            "sha256": "fdaf66a2b7f23be85805dd6146b2e35217900dd8b0dade3521a6b6ab09901d07"
+          },
+          {
+            "path": "VGADICT.BS1",
+            "size": 1024,
+            "sha256": "b69688a3071416fa9b0324f2b070c884e73adadcb444a268bbcee51cdacb9bd9"
+          },
+          {
+            "path": "VGAGRAPH.BS1",
+            "size": 729462,
+            "sha256": "ff1705dc4651a2ea4a7074b1082ffea61d6ffd59bfb73d4ce7b764907322eb85"
+          },
+          {
+            "path": "VGAHEAD.BS1",
+            "size": 639,
+            "sha256": "bcb5219c866bd8acacfbb98c3c591db20d695c7cd10d3217c1d19a09d403f1d5"
+          },
+          {
+            "path": "VSWAP.BS1",
+            "size": 1996008,
+            "sha256": "89401699ff03ac0297d86c7d4730b45bec2e515eaa9bc49e205cb7bf25a41002"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

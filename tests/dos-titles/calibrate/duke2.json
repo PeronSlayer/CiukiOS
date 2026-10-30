@@ -390,7 +390,7 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start NUKEM2.EXE: the intro (fixed wait: the game never idles)",
+      "screen": "Start NUKEM2.EXE: intro and story, then the attract loop (fixed 120 s: the game never idles)",
       "instruction": "Run the game; fixed wait",
       "source_line": 281,
       "actions": [
@@ -405,23 +405,23 @@
       ],
       "settle": {
         "kind": "timeout",
-        "seconds": 30,
-        "timeout": 30,
+        "seconds": 120,
+        "timeout": 120,
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Enter: the intro skipped",
-      "instruction": "Keys: ret",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
       "source_line": 281,
       "actions": [
         {
           "keys": [
-            "ret"
+            "x"
           ],
           "pause": 0.8,
           "hold": 0.2
@@ -434,18 +434,18 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Enter: MAIN MENU (arrow on Start A New Game)",
-      "instruction": "Keys: ret",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
       "source_line": 281,
       "actions": [
         {
           "keys": [
-            "ret"
+            "x"
           ],
           "pause": 0.8,
           "hold": 0.2
@@ -458,10 +458,34 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "x"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 8,
+        "timeout": 8,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
       "group": "sound-setup",
       "screen": "G: GAME OPTIONS (Soundblaster Sounds and Music checked)",
       "instruction": "Keys: g",
@@ -482,10 +506,10 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-7",
+      "name": "sound-setup-8",
       "group": "sound-setup",
       "screen": "Esc: back to the MAIN MENU",
       "instruction": "Keys: esc",
@@ -506,12 +530,12 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Q on the MAIN MENU: the quit confirmation",
+      "screen": "Q on the MAIN MENU (Quit Game): \"Are you sure you want to quit?\"",
       "instruction": "Keys: q",
       "source_line": 281,
       "actions": [
@@ -530,10 +554,10 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Y: Duke Nukem II returns to DOS",
       "instruction": "Keys: y",
@@ -553,7 +577,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -578,7 +602,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -603,7 +627,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -628,7 +652,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -653,7 +677,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

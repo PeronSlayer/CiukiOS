@@ -352,12 +352,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "DMA accepted: the next screen (Main Menu, \"Save parameters and launch DOOM\" expected)",
+      "screen": "DMA 1 accepted: Number of Sound FX to mix (3 highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -374,10 +374,32 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "3 accepted: Main Menu, \"Save parameters and launch DOOM\" highlighted",
+      "instruction": "Keys: ret",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Save parameters and launch DOOM: the game starts (fixed wait: it never idles)",
       "instruction": "Keys: ret",
@@ -396,10 +418,10 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "F10: \"are you sure you want to quit this great game?\"",
       "instruction": "Keys: f10",
@@ -420,10 +442,10 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Y: DOOM writes DEFAULT.CFG, shows ENDOOM and returns to DOS",
       "instruction": "Keys: y",
@@ -443,7 +465,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -468,7 +490,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -493,7 +515,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -518,7 +540,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -543,7 +565,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

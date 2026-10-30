@@ -354,12 +354,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "DMA accepted: the next screen (Main Menu, \"Save parameters and launch Heretic\" expected)",
+      "screen": "DMA 1 accepted: Number of Sound FX to mix (3 highlighted)",
       "instruction": "Keys: ret",
       "source_line": 427,
       "actions": [
@@ -376,10 +376,32 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "3 accepted: Main Menu, \"Save parameters and launch Heretic\" highlighted",
+      "instruction": "Keys: ret",
+      "source_line": 427,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Save parameters and launch Heretic: the game starts (fixed wait: it never idles)",
       "instruction": "Keys: ret",
@@ -398,18 +420,18 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
-      "screen": "F10: the quit confirmation",
-      "instruction": "Keys: f10",
+      "screen": "Esc on the title page: the main menu (new game highlighted)",
+      "instruction": "Keys: esc",
       "source_line": 427,
       "actions": [
         {
           "keys": [
-            "f10"
+            "esc"
           ],
           "pause": 0.8,
           "hold": 0.2
@@ -422,10 +444,58 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Up from new game: quit game highlighted",
+      "instruction": "Keys: up",
+      "source_line": 427,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Enter on quit game: the quit confirmation",
+      "instruction": "Keys: ret",
+      "source_line": 427,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
       "group": "sound-setup",
       "screen": "Y: Heretic writes HERETIC.CFG and returns to DOS",
       "instruction": "Keys: y",
@@ -445,7 +515,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -470,7 +540,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -495,7 +565,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -520,7 +590,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -545,7 +615,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }
