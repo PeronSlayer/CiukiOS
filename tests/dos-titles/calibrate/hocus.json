@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -144,7 +144,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -169,7 +169,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
@@ -194,7 +194,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
@@ -216,7 +216,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-8",
@@ -238,7 +238,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-9",
@@ -313,7 +313,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-10",
@@ -335,7 +335,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
@@ -360,7 +360,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
@@ -385,7 +385,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
@@ -410,12 +410,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Enter on Select Music Card: the music card list (NONE highlighted)",
       "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
@@ -437,14 +437,19 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Up x5 from NONE: Sound Blaster highlighted",
+      "instruction": "Keys: up x5",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "esc"
-          ]
+            "up",
+            "up",
+            "up",
+            "up",
+            "up"
+          ],
+          "pause": 0.6
         }
       ],
       "settle": {
@@ -459,13 +464,13 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Enter on Sound Blaster: the next screen (Main Menu showing Music Card Sound Blaster, or a port prompt)",
+      "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
@@ -481,19 +486,85 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
+      "screen": "Exploration: down (Select Sound FX Card expected)",
+      "instruction": "Keys: down",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "y"
+            "down"
           ]
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Exploration: ret (the Sound FX card list expected)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Exploration: esc (back to the Main Menu expected)",
+      "instruction": "Keys: esc",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Esc at the Main Menu: SETUP leaves without saving (\"Run HOCUS to play\")",
+      "instruction": "Keys: esc",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },

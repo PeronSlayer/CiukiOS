@@ -3,23 +3,42 @@
   "title": "wolf3d",
   "profile": "qemu-t23",
   "enter": [
+    {
+      "wait": 5
+    },
     "ret",
+    {
+      "wait": 7
+    },
     "ret",
+    {
+      "wait": 7
+    },
     "ret",
-    "shift",
-    "shift",
-    "shift",
+    {
+      "wait": 8
+    },
     "up",
     "up",
     "up",
     "up",
     "up",
     "ret",
+    {
+      "wait": 6
+    },
     "ret",
+    {
+      "wait": 6
+    },
     "ret",
-    "shift",
-    "shift",
-    "shift",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 12
+    },
     "ctrl"
   ],
   "play": [
@@ -28,6 +47,9 @@
   ],
   "quit": [
     "f10",
+    {
+      "wait": 2
+    },
     "y"
   ],
   "region": [

@@ -327,6 +327,120 @@ with five guests).
 **Font** (fx-cp437): the detection screen's check marks and De-ICE's input
 marker now render as CP437 glyphs.
 
+## Round 6: image 67674443 (capacity-wait kick, fx-dosperf amendment 4, fx-gameport amendment 2), 2026-10-30
+
+Image `67674443c1d087c9265280edf021325a2fe8c4e26187204a51c55cba49c96b3f`; all
+titles but the three already calibrated, six guests at a time, from 07:24. New
+`[dosvm] lazy-run` records (duration, result, pending before→after).
+
+| Title | Run | Installed tree (compared with the reference) |
+| --- | --- | --- |
+| duke2 | `2fcb50e9` | 10/10 identical: the first ZIP-SFX title through (the capacity wait drained: `lazy-defer reason=capacity pending=3125` → `lazy-run ms=5634 pending=3089->0`) |
+| hocus | `77342052` | 10/10 identical |
+| blakestone | `b62573c7` | 18/18 identical + `PLAYTEMP` (game) |
+| wacky | `a74d8c42` | 7/7 identical + `WACKY.CFG` |
+| doom | `e795113a` | 20/20 identical + `DEFAULT.CFG` (De-ICE route of fx-deice, then SETUP) |
+| heretic | `fa59b2fb` | 22/22 identical + `HERETIC.CFG` |
+| quake | `1ffb9557` | 16/16 identical, `ID1/PAK0.PAK` included |
+| biomenace | `f97edde9` | 14/14 identical + `CONFIG.BM1`; the game started with five other guests |
+| cosmo | `d7d48ff4`/later | 5/5 identical + `COSMO1.SVT`; the main menu is still not found |
+| descent | `e63d0d2d` | DESCENT.HOG and the other first-volume files byte-identical to the ARJ member (the round-4 corruption is gone); DCNTSHR.EXE, DESCENT.PIG and SETUP.EXE are generated |
+| descent2 | `b61878e6` | extraction completes (24 files), then "Error reading descent2.adv", "Installation failed."; D2DEMO.EXE never bound (lead: a 4 KiB read into DS:FC98 crossed FFFFh, fx-d2adv) |
+| hexen | `a479c701` | 10/11; HEXEN.WAD: `ifs-fail fn=1109 err=-205` with 17 sectors pending and the VM CPU-bound (lead: the provider invalidated the 64 KiB read-cache block on every sector write, fx-dosperf amendment 5) |
+| duke3d, raptor, rott, shadowwarrior, terminal | `c510369b`, `4aec2260`, `9b818df1`, `d2747668`, `9974d31e` | none: the SHR COPY fails; duke3d and raptor show the writer waiting at `pending=3520` until the request fails, then the commit (fx-dosperf amendment 5) |
+
+**Gameplay exploration (fx-acccases) and staging option A.** The first
+`explore --gameplay --title wolf3d` stopped before boot on the cut base ("nested
+partition bounds", `3483eeca`). With option A (`docs/validation/fx-calibrate-tool.md`,
+"Gameplay staging on cut images") two runs (`f09eea0b`, `c7bd00bf`) passed launch,
+the VM, `fullscreen_request mode=19`, `fullscreen=1` and the enter step, and the
+copy check found the 13 pinned files byte-identical in the journal; both stopped
+at the digital-sound check because Wolf3D's menu lost most enter keys
+(Read This! page 3; the cursor on Change View). The recipe now holds game keys
+0.2 s (`GAME_HOLD`), as the installer calibrations do.
+
+## Round 7: image 90e64163 (fx-dosperf amendment 5, fx-d2adv), 2026-10-30
+
+Image `90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a`
+(integration 11b, build `c853f977e`). All twenty titles ran from 09:22, six guests
+at a time, starting with the eight titles that were still failing.
+
+| Title | Run | Installed tree |
+| --- | --- | --- |
+| descent2 | `72197ecd`, rerun `ad788ae6` | 25 files with `D2DEMO.EXE` bound; "Installation successful"; the two runs are byte-identical (fx-d2adv fixes "Error reading descent2.adv") |
+| descent | `92976646`, rerun `c16d503e` | 17 files, the two runs byte-identical; the 13 members wholly in the first volume (`DESCENT.HOG` and the rest) are byte-identical to the ARJ (7z on the host); `DESCENT.PIG` spans the second volume |
+| duke2 | `727d4fff` | 10/10 identical: `NUKEM2.CMP` complete (earlier cut at 1,597,208 bytes) |
+| hocus | `e14e31d7` | 10/10 identical |
+| wacky | `345c8927` | 7/7 identical + `WACKY.CFG` |
+| blakestone | `a48c439d` | 18/18 identical + `PLAYTEMP` |
+| doom | `e701b94f` | 20/20 identical + `DEFAULT.CFG` |
+| heretic | `332a75a3` | 22/22 identical + `HERETIC.CFG` |
+| biomenace | `1faaf202` | 14/14 identical + `CONFIG.BM1`; the start reached "Ready - Press a Key" in 19 s with five other guests (no IRQ0 hang) |
+| cosmo | `f393a53d` | 5/5 identical + `COSMO1.SVT`; the first screen appears in about 10 s (before: 5-8 min) |
+| keen4, jazz | `b81fbf58`, `e8f82f84` | byte-identical to their pins |
+| hexen | `91ffe926` | 10/11; `HEXEN.WAD` missing |
+| duke3d, raptor, rott, shadowwarrior, terminal | `5bca5584`, `4169540a`, `1b7d15d3`, `7dd85646`, `772375d0` | none: the copy from D: to `C:\MEDIA` fails |
+
+**Large writes still fail** (hexen and the five ZIP-SFX titles). All of them
+fail the same way. One INT 21h write (`[dosvm] ifs-fail fn=1109 err=-205
+dos=29`; -205 is `VFS_ETIMEOUT`) runs out the 30 s write budget
+(`DOS_FILE_WRITE_BUDGET_US`). It does so after one to three capacity cycles
+(`lazy-defer reason=capacity pending=3520`, then `lazy-run ms=5900-6300
+pending=~3300->0`). In hexen there are 14 consecutive `[dosvm] perf`
+windows with `exits=0` from the first capacity wait to the failure, so the VM
+stays inside one call. The faults come after 3.9 MB (sw), 7.2-7.6 MB (duke3d,
+terminal), 9 MB (hexen) and 11.1 MB (raptor, rott). Each run also begins with
+`lazy-run ms=1001-2001 pending=11->11`, which commits nothing. duke3d logs one
+`lazy-run ms=11598 pending=0->0` while `committed_bytes` rises by 3.6 MB.
+Lead: fx-dosperf amendment 6 turns the budget into a no-progress deadline.
+
+**Cosmo's main menu** (lead fix `98c90ca7b` in 11b, after this image). Cosmo's
+`TitleLoop` (cosmore reconstruction, `src/game1.c`) polls
+`IsAnyKeyDown() = !(inportb(0x60) & 0x80)` between frames. Its own INT 9
+handler has already read the make code. `dosvm_kbd.c` `kbd_pop()` returned FFh
+on an empty queue, but the 8042 keeps its last byte (QEMU `hw/input/ps2.c`
+`ps2_read_data`: "if no data left, we return the last keyboard one"). So no
+key ever appeared held, and the title fell through to the credits and the demo.
+
+**Step-file rewrites from the captures:**
+- Parallax `INSTALL.EXE` and HMI SETUP poll the keyboard, so their keys use
+  quiet settles. The first SETUP key waits 12 s, because a 4 s settle stopped
+  on the blank installer frame and the next key was lost.
+- Auto Detect finds the VM's Sound Blaster 16/AWE32 at 220, IRQ 7, DMA 1, with
+  music SB Pro/16 (OPL3) at 388. descent2 `ad788ae6` confirmed the new route,
+  19/19.
+- The DMX SETUP routes (doom, heretic) were ended by Esc at the IRQ list; a
+  later Enter then launched the game. They now accept IRQ and DMA, then "Save
+  parameters and launch", then F10 and Y.
+- duke2 and blakestone animate and never idle, so they use fixed waits. duke2's
+  Q and Y had landed in the attract loop after a 65 s quiet settle.
+- hocus and wacky now explore their real SETUP menus.
+- cosmo now goes to the Main Menu, then Q and Y (pending the port 60h fix).
+
+**Gameplay (wolf3d).** With 0.2 s holds (`ff89e80b`), and again with timed
+waits in the input (`c3b1d35b`, `docs/validation/fx-calibrate-tool.md`
+"Timed waits"), the fullscreen game ended on Change View: one `up` of five
+registered. In the windowed installer calibration, `up` x4 with the same hold
+reached Sound. A diagnosis run with a screendump after every key follows.
+
+**Promotions on this image** (reviewer Lead):
+- biomenace `1faaf202`: compare-installed PASS, 14 same, `CONFIG.BM1` config.
+- descent2 `ad788ae6`: pin basis "installer-reproduced: runs 72197ecd,
+  ad788ae6; archive segmented SOW not host-extractable". The two runs gave
+  byte-identical 25-file trees, and the installer showed its own "Installation
+  successful" screen. `compare-installed` cannot build a reference for a
+  segmented SOW title (`segmented_sow_not_extractable`, by design), so the pin
+  is the comparison basis. Replays are checked against it by
+  `dos_games.compare_pinned`, with `DESCENT.CFG` (written by SETUP) as config.
+- descent `c16d503e`: pin basis "installer-reproduced: runs 92976646,
+  c16d503e; archive segmented SOW not host-extractable". Both runs gave the
+  same 17-file tree, byte for byte, and the installer showed its "Installation
+  successful" screen. In addition, the 13 members that lie wholly in the
+  first volume (`DESCENT.HOG` among them) are byte-identical to the ARJ
+  member (7z on the host); `DESCENT.PIG` continues into the second volume.
+  `DESCENT.CFG` (written by SETUP) is config. `compare-installed`:
+  `segmented_sow_not_extractable`; `compare_pinned` against the pin: PASS.
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |

@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -144,7 +144,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -164,7 +164,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
@@ -200,7 +200,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
@@ -220,12 +220,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): ret",
+      "screen": "Controller Type (Keyboard only) accepted: Select Music Card (Sound Blaster highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -242,12 +242,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): ret",
+      "screen": "Sound Blaster music: Select Port Address (220 highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -264,12 +264,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): ret",
+      "screen": "Port 220: Select Sound FX Device (Sound Blaster highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -286,12 +286,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): ret",
+      "screen": "Sound Blaster effects: Select Port Address (220 highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -308,12 +308,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): ret",
+      "screen": "Port 220: Select IRQ (7 highlighted)",
       "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
@@ -330,18 +330,18 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): esc",
-      "instruction": "Keys: esc",
+      "screen": "IRQ 7: the next screen (Select DMA Channel expected)",
+      "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
@@ -357,13 +357,13 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): y",
-      "instruction": "Keys: y",
+      "screen": "DMA accepted: the next screen (Main Menu, \"Save parameters and launch DOOM\" expected)",
+      "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "y"
+            "ret"
           ]
         }
       ],
@@ -371,6 +371,75 @@
         "kind": "quiet",
         "seconds": 4,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Save parameters and launch DOOM: the game starts (fixed wait: it never idles)",
+      "instruction": "Keys: ret",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 30,
+        "timeout": 30,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "F10: \"are you sure you want to quit this great game?\"",
+      "instruction": "Keys: f10",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "f10"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Y: DOOM writes DEFAULT.CFG, shows ENDOOM and returns to DOS",
+      "instruction": "Keys: y",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ],
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
