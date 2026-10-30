@@ -50,6 +50,7 @@ start:
 .full:
     TEST t_classify, 'classify'
     TEST t_drive_queries, 'local-drive-queries'
+    TEST t_drive_controls, 'local-drive-controls'
     TEST t_deice, 'deice-drive-sequence'
     TEST t_files, 'files'
     TEST t_dup, 'dup'
@@ -302,6 +303,143 @@ t_drive_queries:
     EXPECT jz, 25
     push cs
     pop es
+    xor ax, ax
+    ret
+
+t_drive_controls:
+    mov byte [query_drive], 3
+.drive:
+    push cs
+    pop es
+    mov di, control_packet
+    mov cx, 48
+    xor ax, ax
+    rep stosw
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_packet
+    mov cx, 0x0860
+    mov ax, 0x440d
+    int 0x21
+    EXPECT jnc, 1
+    cmp byte [control_packet+1], 5
+    EXPECT je, 2
+    cmp word [control_packet+2], 1
+    EXPECT je, 3
+    cmp word [control_packet+7], 512
+    EXPECT je, 4
+    cmp byte [control_packet+17], 0xf8
+    EXPECT je, 5
+    mov word [control_packet], 0
+    mov ax, 0x440d
+    mov cx, 0x0866
+    int 0x21
+    EXPECT jnc, 6
+    cmp word [control_packet+17], 'FA'
+    EXPECT je, 7
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    rep movsb
+    mov word [control_packet], 0
+    mov ax, 0x6900
+    mov cx, 0x1357
+    int 0x21
+    EXPECT jnc, 8
+    cmp cx, 0x1357
+    EXPECT je, 9
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 10
+    mov ax, 0x6901
+    int 0x21
+    EXPECT jc, 11
+    cmp ax, 5
+    EXPECT je, 12
+    mov word [control_packet], 0
+    mov ax, 0x440d
+    mov cx, 0x0867
+    int 0x21
+    EXPECT jnc, 13
+    cmp byte [control_packet+1], 1
+    EXPECT je, 14
+    ; The internal IOCTL entry must see the same locally owned drive.
+    mov word [control_packet], 0
+    push bp
+    mov bp, 0x440d
+    mov cx, 0x0866
+    mov ax, 0x122b
+    int 0x2f
+    pop bp
+    EXPECT jnc, 15
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 16
+    mov si, control_denied
+.denied:
+    lodsb
+    test al, al
+    jz .unsupported
+    xor bx, bx
+    mov bl, [query_drive]
+    cmp al, 0x4b
+    je .physical
+    cmp al, 0x6b
+    jne .logical
+.physical:
+    mov bh, bl
+    xor bl, bl
+.logical:
+    mov cl, al
+    mov ch, 8
+    mov ax, 0x440d
+    int 0x21
+    EXPECT jc, 17
+    cmp ax, 5
+    EXPECT je, 18
+    jmp .denied
+.unsupported:
+    xor bx, bx
+    mov bl, [query_drive]
+    mov ax, 0x440d
+    mov cx, 0x0848
+    int 0x21
+    EXPECT jc, 19
+    cmp ax, 1
+    EXPECT je, 20
+    mov ax, 0x440d
+    mov cx, 0x0868
+    int 0x21
+    EXPECT jc, 21
+    cmp ax, 1
+    EXPECT je, 22
+    inc byte [query_drive]
+    cmp byte [query_drive], 5
+    jb .drive
+    ; No Windows 98 LFN API, on either managed drive or the real floppy.
+    mov byte [control_root], 'A'
+.lfn:
+    mov dx, control_root
+    mov di, control_packet
+    mov cx, 32
+    mov ax, 0x71a0
+    int 0x21
+    EXPECT jc, 23
+    cmp ax, 0x7100
+    EXPECT je, 24
+    cmp byte [control_root], 'D'
+    je .done
+    cmp byte [control_root], 'A'
+    jne .next_lfn
+    inc byte [control_root]        ; A: then C: then D:
+.next_lfn:
+    inc byte [control_root]
+    jmp .lfn
+.done:
     xor ax, ax
     ret
 
@@ -1311,6 +1449,10 @@ t_local:                        ; activation refused with /LOCAL: C: is local FA
 
 msg_h57 db 'H57 ', 0
 query_drive db 0
+control_denied db 0x46, 0x4a, 0x4b, 0x6a, 0x6b, 0x41, 0x61, 0
+control_root db 'C:\', 0
+control_packet times 96 db 0
+control_id times 25 db 0
 deice_path db 'C:\DOOMS', 0
 msg_pass db ' PASS', 13, 10, 0
 msg_fail db ' FAIL ', 0

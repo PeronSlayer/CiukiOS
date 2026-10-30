@@ -26,7 +26,7 @@
     "kernel/fcbfns.c": "65b8769c5293c12749c84d3bd0d798de0a11bbf48227f67df17883fc4997cc7a",
     "kernel/int2f.asm": "ddbc1d55bb3395303f1993afec4ba453bc9891e3c47d357ca645381f56bd97f6",
     "kernel/inthndlr.c": "359f48f52c9a684836135122ba516487f4ac02b551fd7a3f05b1e1e84684106a",
-    "kernel/ioctl.c": "fb36fce93afe06361557262cae3df52c50b9a2988fae30cf328eb4335af9c8ab",
+    "kernel/ioctl.c": "3fd1fc9b10281503a8da8cac02309779c96ae14e314155474c42e1975f30cc54",
     "kernel/main.c": "eca11700903f6223dacc0b41770ddc34b1129b106464b68eb164f619e3cb6e75",
     "kernel/makefile": "fe365882e8092df9c6d23a50fdb0aa25af0cea2fc9d6bf52a37c1813ea37a2d1",
     "kernel/newstuff.c": "000df84791f5488fd4512bbb055eb263444e1a7ba4b77c7828ed25d4c58a85f8",
@@ -40,7 +40,7 @@
   "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB and NLS) and added fork files",
   "patch": {
     "path": "ciuki/patches/0002-ciukidos-dfv2-binding.patch",
-    "sha256": "38104c3e2e52e99db178cc7e2ea93f58f3a2f4e0f22d9365360432bd51b50c05"
+    "sha256": "0c546758168f9d962979d5bb7004fcba414cc27e73419c1a29fb28ff13bcd4f6"
   },
   "schema": 1
 }
