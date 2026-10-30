@@ -2,6 +2,7 @@
 # Host-only production FAT/VFS qualification; no boot image or QEMU.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+source tests/host/runner.sh
 mkdir -p build/host/fs
 exec 9>build/host/fs/test.lock
 flock -n 9 || { echo 'Another host filesystem test is running' >&2; exit 1; }
@@ -48,7 +49,8 @@ if [[ ${1:-} == --host-memory ]]; then
     run_memory_model_test
     exit 0
 fi
-run_memory_model_test
+host_run_group runner-groups python3 -B tests/host/test_runner_groups.py
+host_run_group host-memory run_memory_model_test
 run_startup_image_tests() {
     ((missing == 0)) || exit 1
     python3 tests/host/fs/fixtures.py
@@ -214,6 +216,8 @@ if [[ ${1:-} == --format ]]; then
     run_format_tests
     exit 0
 fi
+group_compile_fs() {
+rm -f build/host/fs/test_fs
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -221,6 +225,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_fs.c \
     -o build/host/fs/test_fs
 printf '%s\n' 'PASS host compile: clang C17 ASan/UBSan -Wall -Wextra -Werror'
+
+}
+host_run_group compile-fs group_compile_fs
+group_blkreq() {
 # F1-83: the same bounded request engine used by cache and ATA/USB adapters.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -228,12 +236,20 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/test_blkreq.c -o build/host/fs/test_blkreq
 build/host/fs/test_blkreq
 # F1-86: exact reservation holder/waiter fields across a slow real FAT write.
+
+}
+host_run_group blkreq group_blkreq
+group_vfs_contention() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
     tests/host/fs/test_vfs_contention.c -Wl,--wrap=fs_lock_acquired,--wrap=fs_lock_released -o build/host/fs/test_vfs_contention
 build/host/fs/test_vfs_contention
+
+}
+host_run_group vfs-contention group_vfs_contention
+group_vfs_urgent() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
@@ -241,6 +257,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/test_vfs_urgent_admission.c -o build/host/fs/test_vfs_urgent_admission
 build/host/fs/test_vfs_urgent_admission
 rm build/host/fs/test_vfs_urgent_admission
+
+}
+host_run_group vfs-urgent group_vfs_urgent
+group_t23_holds() {
 # f1-87: T23 request mix and 111 ms device commands. The strict amendment-1
 # gate also requires bounded logical holds; diagnostics alone cannot pass B.
 # f1-93 (unconditional): the 1.0.0 alpha cold paths at 106 ms per command,
@@ -261,12 +281,20 @@ else
     build/host/fs/test_t23_holds
 fi
 rm build/host/fs/test_t23_holds
+
+}
+host_run_group t23-holds group_t23_holds
+group_fat_transactions() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
     tests/host/fs/test_fat_transactions.c -o build/host/fs/test_fat_transactions
 build/host/fs/test_fat_transactions
+
+}
+host_run_group fat-transactions group_fat_transactions
+group_fat_concurrency() {
 rm build/host/fs/test_fat_transactions
 # f1-89: concurrent writers/namespace mutators/readers through the public
 # VFS; no internal EAGAIN may surface; remount and fsck must be clean.
@@ -278,17 +306,29 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
 build/host/fs/test_fat_concurrency build/host/fs/concurrency.img
 fsck.fat -n build/host/fs/concurrency.img
 rm build/host/fs/concurrency.img build/host/fs/test_fat_concurrency
+
+}
+host_run_group fat-concurrency group_fat_concurrency
+group_blkreq_timer() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs tests/host/fs/test_blkreq_timer.c \
     -o build/host/fs/test_blkreq_timer
 build/host/fs/test_blkreq_timer
+
+}
+host_run_group blkreq-timer group_blkreq_timer
+group_cache() {
 # f4-04: cache page layouts per device sector size (mixed 512/2048-byte devices).
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     tests/host/fs/test_cache.c -o build/host/fs/test_cache
 build/host/fs/test_cache
+
+}
+host_run_group cache group_cache
+group_launch_replay() {
 # fx-launch: the T23 trial 2ca3b0b6 starts replayed on the production cache
 # (C4 sizing from the trial's ledger, PATA timing from verbose trials).
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -297,14 +337,26 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/test_launch_replay.c -o build/host/fs/test_launch_replay
 build/host/fs/test_launch_replay
 rm build/host/fs/test_launch_replay
+
+}
+host_run_group launch-replay group_launch_replay
+group_cache_reservation() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     tests/host/fs/test_cache_reservation.c -o build/host/fs/test_cache_reservation
 build/host/fs/test_cache_reservation
 rm build/host/fs/test_cache_reservation
+
+}
+host_run_group cache-reservation group_cache_reservation
+group_t23_boot() {
 # T23 boot: late FAT32 arrival beside display-marker/boot-log publication.
 python3 -B tests/host/test_t23_boot_hang.py
+
+}
+host_run_group t23-boot group_t23_boot
+group_cache_writeback() {
 # F1-82: deterministic dirty-budget/reservation/error cases, then the timed
 # 10 MiB production FAT/VFS copy versus a 16 KiB / 20 ms reader.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -312,15 +364,31 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
     tests/host/fs/test_cache_writeback.c -o build/host/fs/test_cache_writeback
 build/host/fs/test_cache_writeback
+
+}
+host_run_group cache-writeback group_cache_writeback
+group_writeback() {
 clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
     tests/host/fs/test_writeback.c -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_writeback
 build/host/fs/test_writeback
+
+}
+host_run_group writeback group_writeback
+group_fat12() {
 if ((missing)); then echo 'Fixture tests NOT RUN: required tool missing'; exit 1; fi
 python3 tests/host/fs/fat12.py
+
+}
+host_run_group fat12 group_fat12
+group_fixtures() {
 python3 tests/host/fs/fixtures.py
+
+}
+host_run_group fixtures group_fixtures
+group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
 # f1-93 adds stat, executable image read, readdir and open at 106 ms.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -351,6 +419,10 @@ for folder in folder32 folder32s1; do
 done
 rm -rf build/host/fs/folder-src build/host/fs/folder32.img build/host/fs/folder32s1.img
 rm build/host/fs/files_holds_test
+
+}
+host_run_group files-holds group_files_holds
+group_libdisk() {
 # f9-02: sdk/libdisk over the production lease code (disklease.c, mount.c,
 # fat.c, cache.c) on file-backed disks. Oracles: build_image.py + mkfs.fat
 # (libdisk_oracle.py), fsck.fat -n, mtools, the f1-22 corruption fixtures.
@@ -368,6 +440,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/fake.c tests/host/libdisk_files.c tests/host/libdisk_test.c \
     -Wl,--wrap=storage_writer_start -o build/host/fs/libdisk_test
 build/host/fs/libdisk_test build/host/fs/libdisk
+
+}
+host_run_group libdisk group_libdisk
+group_native_disk() {
 # The real native boundary: user copies/pins, process inheritance/death,
 # raw dispatch and published-volume cold-read reservations after f9-01.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -381,6 +457,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -o build/host/fs/native_disk_test
 build/host/fs/native_disk_test build/host/fs/fat32.img build/host/fs/libdisk/volume-1g.img
 rm build/host/fs/native_disk_test
+
+}
+host_run_group native-disk group_native_disk
+group_libdisk_link() {
 # Archive extraction is not exercised by directly linking the test objects.
 for source in sdk/libdisk/disk.c sdk/libdisk/format.c sdk/libdisk/sha256.c build/host/fs/libdisk/libdisk_boot.c; do
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -396,8 +476,16 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -o build/host/fs/libdisk/link_test
 build/host/fs/libdisk/link_test
 rm -rf build/host/fs/libdisk build/host/fs/libdisk_test
+
+}
+host_run_group libdisk-link group_libdisk_link
+group_libsetup() {
 # f9-04: installation transaction over the same production FAT/VFS/lease.
 bash scripts/test/host_libsetup_tests.sh
+
+}
+host_run_group libsetup group_libsetup
+group_pagefile() {
 # f0-49: production pagefile adapter: slot map oracle, in-place growth and
 # shrink, exclusivity, reserved records, I/O failures and power cuts.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -416,6 +504,10 @@ fsck.fat -n build/host/fs/pagefile32.img > /dev/null
 MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
 cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
 rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
+
+}
+host_run_group pagefile group_pagefile
+group_cluster_cursor() {
 # f3-51c: per-open-file FAT cluster cursor (linear sequential read of a
 # 27,336,704-byte games disk on FAT32 with 4 KiB clusters, as C:, plus the
 # invalidation rules) and the VFS write generations of the launch digest cache.
@@ -442,6 +534,10 @@ rm -f build/host/fs/cursor-game.bin
 build/host/fs/test_cluster_cursor build/host/fs/cursor32.img "$cursor_sha"
 fsck.fat -n build/host/fs/cursor32.img > /dev/null
 rm -f build/host/fs/cursor32.img
+
+}
+host_run_group cluster-cursor group_cluster_cursor
+group_registry_commit() {
 # w32srv registry directory commit (apps/w32srv/directory.c over posix_io.c)
 # replayed on the production FAT32/VFS with the guest's 4 KiB clusters and an
 # mtools-made C:\WINDOWS; first with the F1 write gate closed (negative
@@ -472,6 +568,10 @@ for slot in 0 1; do
 done
 printf '%s\n' 'PASS registry-commit mtools readback: SERVICE.CRS.0/1 byte-exact, fsck clean'
 rm -rf build/host/fs/registry32.img build/host/fs/registry-expect build/host/fs/registry-seed-*.bin build/host/fs/registry-mtools-*.bin
+
+}
+host_run_group registry-commit group_registry_commit
+group_cache_adaptive() {
 # F1-85: actual controller, ledger profiles, stream priority/cancellation, FAT EOF.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -479,15 +579,23 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
     tests/host/fs/fake.c tests/host/fs/test_cache_adaptive.c -o build/host/fs/test_cache_adaptive
 build/host/fs/test_cache_adaptive build/host/fs/fat16.img
+
+}
+host_run_group cache-adaptive group_cache_adaptive
+group_publication() {
 # F1-84: common file/page identities and all native/Win32/DOS lock pairs.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
     tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_publication.c -o build/host/fs/test_publication
+
+}
+host_run_group publication-build group_publication
 for bits in 12 16 32; do
-    build/host/fs/test_publication "build/host/fs/fat${bits}.img"
+    host_run_group "publication-fat$bits" build/host/fs/test_publication "build/host/fs/fat${bits}.img"
 done
+group_fairness() {
 # C3 replay, including the former same-volume ticket as negative control.
 clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -499,6 +607,10 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     src/kernel/lib/fmt.c src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/fs/mount.c \
     -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_fairness
 build/host/fs/test_fairness
+
+}
+host_run_group fairness group_fairness
+group_capacity() {
 # Sparse virtual layouts exercise capacity without creating multi-GiB images.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -506,6 +618,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_mount_budget.c \
     -o build/host/fs/test_mount_budget
 build/host/fs/test_mount_budget
+
+}
+host_run_group capacity group_capacity
+group_throughput() {
 # f1-39: production coalescing, shared hits and request accounting.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -513,6 +629,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_throughput.c \
     -o build/host/fs/test_throughput
 build/host/fs/test_throughput
+
+}
+host_run_group throughput group_throughput
+group_throughput_dma() {
 # F1-44: repeat that exact FAT/cache workload through production ATA DMA.
 python3 scripts/test/iso_fixtures.py --out build/host/optical --joliet > build/host/optical-manifest.json
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -Dmain=ata_fixture_main -std=c17 \
@@ -527,7 +647,15 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -DATA_DMA_THROUGHPUT -std=c17 \
     src/kernel/core/bootlog.c src/kernel/probes/fat_probes.c src/kernel/lib/sha256.c src/kernel/lib/fmt.c \
     tests/host/fs/test_throughput.c tests/host/entropy/unavailable_stub.c -o build/host/fs/test_throughput_dma
 build/host/fs/test_throughput_dma
+
+}
+host_run_group throughput-dma group_throughput_dma
+group_kernel_compile() {
 python3 tests/host/fs/kernel_compile.py
+
+}
+host_run_group kernel-compile group_kernel_compile
+group_write_in_place() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -535,6 +663,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_write_in_place.c \
     -o build/host/fs/test_write_in_place
 build/host/fs/test_write_in_place build/host/fs/fat12.img build/host/fs/fat16.img build/host/fs/fat32.img
+
+}
+host_run_group write-in-place group_write_in_place
+group_storage() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
@@ -547,36 +679,89 @@ cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
 build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.img build/host/fs/fat16.img
 fsck.fat -n build/host/fs/storage-work.img
 rm build/host/fs/storage-work.img
+
+}
+host_run_group storage group_storage
+# Every legacy mode and geometry is independent; write/fsck/readback remain
+# one transaction group because the latter checks depend on that write.
 : > build/host/fs/crash-fsck.log
-build/host/fs/test_fs cache build/host/fs/fat16.img
-build/host/fs/test_fs partition build/host/fs/fat16.img
-for bits in 12 16 32; do
-    image="build/host/fs/fat${bits}.img"
-    build/host/fs/test_fs read "$image"
-    build/host/fs/test_fs fault "$image"
-    build/host/fs/test_fs crash "$image"
-    build/host/fs/test_fs txcrash "$image"
+host_run_group legacy-cache build/host/fs/test_fs cache build/host/fs/fat16.img
+host_run_group legacy-partition build/host/fs/test_fs partition build/host/fs/fat16.img
+legacy_write() {
+    local image=$1
     cp --sparse=always "$image" build/host/fs/work.img
     build/host/fs/test_fs write build/host/fs/work.img
     fsck.fat -n build/host/fs/work.img
     python3 tests/host/fs/verify.py build/host/fs/work.img
     rm build/host/fs/work.img
+}
+for bits in 12 16 32; do
+    image="build/host/fs/fat${bits}.img"
+    for mode in read fault crash txcrash; do
+        host_run_group "legacy-fat$bits-$mode" build/host/fs/test_fs "$mode" "$image"
+    done
+    host_run_group "legacy-fat$bits-write" legacy_write "$image"
 done
+group_scandisk() {
 # G14 ScanDisk engine: damaged mkfs.fat volumes repaired, then fsck.fat -n.
 python3 -B tests/host/fs/test_scandisk.py
+
+}
+host_run_group scandisk group_scandisk
+group_crash_classifier() {
 python3 tests/host/fs/test_crash_classifier.py
+
+}
+host_run_group crash-classifier group_crash_classifier
+group_classify_crashes() {
 python3 tests/host/fs/classify_crashes.py
+
+}
+host_run_group classify-crashes group_classify_crashes
+group_format() {
 run_format_tests
+
+}
+host_run_group format group_format
+group_defrag() {
 run_defrag_tests
+
+}
+host_run_group defrag group_defrag
+group_startup() {
 run_startup_tests
+
+}
+host_run_group startup group_startup
+group_startup_image() {
 run_startup_image_tests
+
+}
+host_run_group startup-image group_startup_image
+group_boot_conversion() {
 python3 tests/host/test_boot_conversion.py
+
+}
+host_run_group boot-conversion group_boot_conversion
+group_convert() {
 run_convert_tests
+
+}
+host_run_group convert group_convert
+group_owner_policy() {
 # sec-k02 uses this runner's existing filesystem sanitizer policy. The direct
 # H02 command retains its default LeakSanitizer setting.
 python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
+
+}
+host_run_group owner-policy group_owner_policy
+group_file_enforcement() {
 # ---- sec-k03 H04 (one block): subject enforcement on the production VFS. ----
 python3 -B -m unittest discover -s tests/host/security -p test_file_enforcement.py
+
+}
+host_run_group file-enforcement group_file_enforcement
+group_artifacts() {
 # ---- end sec-k03 ----
 python3 - <<'PY'
 from pathlib import Path
@@ -587,5 +772,9 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-24: 240 MB; fx-23 and G29b-d added ASan test binaries (about 7 MB each).
 assert logical<240_000_000 and allocated<240_000_000,(logical,allocated)
 print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=240000000')
-print('PASS host filesystem suite: 16 legacy groups plus FAT mount-budget cases, 3 fsck checks, 3 independent mtools comparisons')
+
 PY
+
+}
+host_run_group artifacts group_artifacts
+host_summary filesystem
