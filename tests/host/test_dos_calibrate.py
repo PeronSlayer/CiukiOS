@@ -691,6 +691,18 @@ class ParallelRunTests(Base):
         with self.vanishing(live / acceptance.PACE_FILE):
             sizes = res.check_budget(runs)
         self.assertEqual(sizes['logical'], 17)
+        # Another slot's FUSE export answers ENOTCONN while it unmounts (wolf3d 1d18b5d5
+        # on 08e033cf/check-volume.raw): not countable, never an error of this run.
+        export = live / 'check-volume.raw'; export.write_bytes(b'z' * 99)
+        real = os.lstat
+
+        def unmounting(path, *args, **kwargs):
+            if Path(path) == export:
+                raise OSError(107, 'Transport endpoint is not connected', str(path))
+            return real(path, *args, **kwargs)
+        with patch.object(res.os, 'lstat', side_effect=unmounting):
+            self.assertEqual(res.check_budget(runs)['logical'], 17)
+        export.unlink()
         # The walk still refuses a symlink.
         (own / 'link').symlink_to(own / 'serial.log')
         with self.assertRaisesRegex(res.Refusal, 'symlink'):

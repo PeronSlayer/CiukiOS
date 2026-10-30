@@ -133,12 +133,15 @@ def _entries(root):
     files while another slot walks (a live run replaces pace.ppm every second;
     prune removes whole run directories): an entry that vanished between its
     listing and its lstat is skipped, never an error of the walking run
-    (2026-10-30: a calibration failed on another live run's pace.ppm)."""
+    (2026-10-30: a calibration failed on another live run's pace.ppm). So is
+    an entry that cannot be inspected at all, as the earlier Path.is_file()
+    walk did: another slot's FUSE export answers ENOTCONN while it unmounts
+    (2026-10-30: wolf3d failed on 08e033cf/check-volume.raw)."""
     for top,dirs,files in os.walk(root):     # os.walk skips directories removed meanwhile
         for name in dirs+files:
             path=os.path.join(top,name)
             try: yield path,os.lstat(path)
-            except FileNotFoundError: continue
+            except OSError: continue
 
 
 def usage(root):
