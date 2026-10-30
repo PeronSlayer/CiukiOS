@@ -4762,6 +4762,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 120
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -4779,14 +4798,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 45
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
       }
      ]
     },
@@ -4851,7 +4903,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -6496,6 +6557,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Bio\\ Menace$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 120
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -6513,13 +6593,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 60
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
       }
      ]
     },
@@ -6562,8 +6676,26 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -9772,6 +9904,25 @@
        "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
       },
       {
+       "name": "start-game",
+       "check": "gameplay",
+       "actions": [
+        {
+         "sleep": 120
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        }
+       ]
+      },
+      {
        "name": "graphics",
        "check": "fullscreen",
        "timeout": 900,
@@ -9789,14 +9940,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
         }
        ]
       },
@@ -9875,7 +10059,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -9987,6 +10180,25 @@
        "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
       },
       {
+       "name": "start-game",
+       "check": "gameplay",
+       "actions": [
+        {
+         "sleep": 120
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        }
+       ]
+      },
+      {
        "name": "graphics",
        "check": "fullscreen",
        "timeout": 900,
@@ -10004,14 +10216,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
         }
        ]
       },
@@ -10090,7 +10335,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,

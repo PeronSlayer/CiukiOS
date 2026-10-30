@@ -821,6 +821,86 @@ the earlier pin in one byte (offset 742: 0x4f where the old pin had 0x4b).
 This is state the game writes into its own config, so the tree was re-pinned
 (`pin-installed`).
 
+**Gameplay titles parked on kernel defects** (Beta image 343a6682, lead
+decision 2026-10-30). The lead is opening directives for these. Each line
+gives the evidence run and its records:
+
+- keen4 (OPL music): runs `b2c2b47c` and `cb99e57e`.
+  - Fullscreen and the world map are reached, and the AdLib initialisation
+    burst is seen (`perf_port 0388 exits=11190`).
+  - After it there is no `opl_writes` record and no further OPL write. On
+    bfb587cd, `a98962e8` had logged `opl_writes=418` and later bursts.
+  - The VM is software-interrupt bound (`perf_cost cause=rm_int` about
+    30,500 exits, about 0.76 s, per 2 s window). IRQ0 is delivered at about
+    80/s, against the 560 Hz the id sound code programs for AdLib.
+- duke3d (sound IRQ): run `7821e95f`.
+  - Fullscreen 13h, `play_dma=1 hz=11000` and `opl_writes=262` are all
+    reached.
+  - Then `[dpmi] fail fn=000b bx=0` and `fn=0001 bx=024f`, with
+    `irq_wait irq=7 isr=0080`, first at depth 2 inside INT 10h AH=0Eh, then
+    at depth 0 for the rest of the run. The cadence shows `merged=1273
+    if_clear=19160`.
+- terminal (keys at Select Mission): run `1ffafeeb`.
+  - The window, fullscreen, menu music (`menu-digital`, `menu-music-1/2`)
+    and begin all pass.
+  - "Select Mission" then ignores every key (five Enters, Up, Ctrl, Esc, Y)
+    while the VM runs in protected mode (`perf_cost cause=switch` about 5,200
+    exits per window). There is no `irq_wait`.
+  - TV also logs `[dpmi] memory … reported=0176b000 largest=0161f000`: 0500h
+    reports more than 0501h then grants.
+- raptor (keys at dialogs): runs `884974dd`, `5b699897`, `b8bec067`,
+  `4966250c`, `357ad01e` and `e0f4d5e7` (bfb587cd), and `a59b7246`
+  (343a6682).
+  - Enter at Choose Difficulty, NAVCOM and "Abort Mission?" is taken in some
+    runs and ignored in others. Wake keys only help part of the time.
+- jazz (gameplay): run `739f5e99`. After fx-dpmi16, `JAZZ.EXE` stops the VM:
+  `lifecycle stage=stop reason=2 vector=13 eip=000f104c`, with no `[dpmi]`
+  record.
+- shadowwarrior (gameplay): run `f6cf25f5`, under host load from acc-t23 and
+  four explorations.
+  - `ifs-fail fn=1108 err=-205 name=SW.GRP dos=30` produces "Read fault
+    error reading drive C, Retry, Ignore, Fail?" at "Loading sound and
+    graphics".
+  - The lead's rule: a DOS read must never fail into INT 24h because the host
+    or the VM is slow.
+  - A quiet rerun follows.
+
+Bio Menace's quit (fx-biomquit) and the Hexen/TV/Duke3D first-frame window
+(fx-dosreveal) are fixed on 343a6682: Bio Menace `5c8a7080` and Hexen
+`ef689dc4` pass every step.
+
+**Hexen and Bio Menace gameplay promoted on 343a6682** (standing gameplay
+rule, reviewer Lead).
+
+Hexen:
+- Route: start `w120, ret, w3`. The window opens only after G20RUN's copy;
+  the Enter dismisses the "4 Level Demo Version, Press any key" banner.
+- Enter: `w45, esc, w4, ret, w4, ret, w4, ret, w12` goes through the title,
+  the main menu, New Game, Fighter and the skill.
+- Play: `up, ctrl`. Quit: `f10, w2, y` ("are you sure you want to quit?").
+- The Esc came 8 s after the switch to graphics in the earlier route, inside
+  the loading bar, and aborted Hexen. 45 s fixes it.
+- Pair `67ef244d` / `42cbe3ef`, every step passes: fullscreen (mode 12h
+  first), digital `play_dma=1 hz=11025`, OPL `opl_writes=281`, quit,
+  `data_loss=0`.
+- The tree: 12 files, `HEXEN.CFG` rewritten on quit (config), sealed.
+- The region `[72,322,496,54]` (LIFE, mana, inventory arch, A.C.; the life
+  chain and its gem are left out) is identical: `b89eda36…`.
+- Recorded: `42cbe3ef`.
+
+Bio Menace:
+- Route: start `w120, ret, w3` dismisses "Ready - Press a Key".
+- Enter: `w60, ret, w8, ret, w5, ret, w5, ret, w15` goes through the intro,
+  the technical-help screen, the title, Main Menu New Game, then Begin Normal
+  Game.
+- Quit: Esc opens the Main Menu, Esc again asks "Really quit?", and Y quits.
+- Pair `c7574a0c` / `86bb7de8`, every step passes: fullscreen mode 0Dh, OPL
+  `opl_writes=483`, quit, `data_loss=0`.
+- The tree: 15 files, unchanged, sealed.
+- The region `[4,10,216,60]` (the score, ammo, lives, grenades and keys
+  panel) is identical: `7af18418…`.
+- Recorded: `86bb7de8`.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."

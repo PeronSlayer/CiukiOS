@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "title": "hexen",
+  "profile": "qemu-t23",
+  "start": [
+    {
+      "wait": 120
+    },
+    "ret",
+    {
+      "wait": 3
+    }
+  ],
+  "enter": [
+    {
+      "wait": 45
+    },
+    "esc",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 12
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "f10",
+    {
+      "wait": 2
+    },
+    "y"
+  ],
+  "region": [
+    72,
+    322,
+    496,
+    54
+  ],
+  "verified": true
+}

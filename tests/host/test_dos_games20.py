@@ -160,8 +160,10 @@ class CatalogTests(unittest.TestCase):
         # (Hexen demo's DOS/4GW banner, Keen 4 and Bio Menace's "Ready - Press a Key").
         held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
         titles, _ = games.load()
-        self.assertFalse(any('start' in t for t in titles))
-        # Cases without start stay byte-identical: the whole suite regenerates to the committed file.
+        # Only the promoted text-mode-prompt titles carry a start phase (Hexen and Bio Menace,
+        # promoted on 343a6682); every other title's case has no start-game step.
+        self.assertLessEqual({t['id'] for t in titles if 'start' in t}, {'hexen', 'keen4', 'biomenace'})
+        # The whole suite regenerates to the committed file.
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             suite = Path(tmp) / 'acc-t23.json'; suite.write_bytes((ROOT / 'tests/suites/acc-t23.json').read_bytes())
             games.write_cases(suite, titles)
@@ -169,8 +171,9 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             for role in ('single', 'host', 'join'):
                 names = [st.get('name') for st in games.acceptance_case(title, role)['steps']]
-                self.assertNotIn('start-game', names)
+                self.assertEqual('start-game' in names, 'start' in title)
         title = next(t for t in titles if t['id'] == 'keen4')
+        self.assertNotIn('start', title)
         started = {**title, 'start': [{'wait': 8}, 'ret', {'wait': 2}]}
         for role in ('single', 'host', 'join'):
             case = games.acceptance_case(started, role)
