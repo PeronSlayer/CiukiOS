@@ -287,10 +287,24 @@ static void attributed_hits(void)
     fs_read_chain_step(); CHECK(a.chain_steps==1);
     fs_request_enter(&sb,&rb);CHECK(!cache_read(&c,&m.dev,0,buf) && b.hits==1 && a.hits==1);
     fs_read_chain_step(); fs_read_chain_step(); CHECK(b.chain_steps==2 && a.chain_steps==1);
-    fs_request_leave(&sb); fs_read_evidence_finish(&b); CHECK(a.chain_steps==3);
-    CHECK(!cache_read_run(&c,&m.dev,0,2,buf) && a.hits==3 && b.hits==1);
+    fs_request_leave(&sb); fs_read_evidence_finish(&b);
+    CHECK(a.chain_steps==3 && a.hits==2 && a.bytes==1024 && b.bytes==512);
+    CHECK(!cache_read_run(&c,&m.dev,0,2,buf) && a.hits==4 && b.hits==1);
+    /* Known grandchild contributions retire through the child exactly
+     * once; requested bytes stay local and hits saturate rather than wrap. */
+    struct fs_read_evidence child={.bytes=128,.hits=3,.chain_steps=7};
+    struct fs_read_evidence grandchild={.bytes=64,.hits=5,.chain_steps=11};
+    rb.read_evidence=&child; fs_request_enter(&sb,&rb);
+    fs_read_evidence_finish(&grandchild);
+    CHECK(child.hits==8 && child.chain_steps==18 && child.bytes==128 && a.hits==4 && a.chain_steps==3);
+    fs_request_leave(&sb); fs_read_evidence_finish(&child);
+    CHECK(a.hits==12 && a.chain_steps==21 && a.bytes==1024);
+    struct fs_read_evidence excess={.hits=3};
+    a.hits=UINT32_MAX-2; fs_read_evidence_finish(&excess);
+    CHECK(a.hits==UINT32_MAX && a.bytes==1024);
+    CHECK(!cache_read(&c,&m.dev,0,buf) && a.hits==UINT32_MAX);
     fs_request_leave(&sa);cache_destroy(&c);mem_free(&m);
-    puts("PASS fx-q3resp cache hits: single/run reads, nested caller isolation, nested FAT steps returned once, no global counter delta");
+    puts("PASS fx-chaincache nested evidence: exact parent/child/grandchild hits and steps, separate bytes, saturated hits");
 }
 int main(void) {
     attributed_hits();

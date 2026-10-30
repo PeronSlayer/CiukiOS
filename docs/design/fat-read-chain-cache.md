@@ -61,3 +61,26 @@ is also exposed to host observers, independent of the elapsed-time threshold for
 `vfs_chain_clusters_locked` is a separate full-chain allocation count for
 `st_blocks`, not read positioning; its decodes are counted when nested in a
 read request but its allocation semantics remain unchanged.
+
+## Round 2: publication and evidence ownership
+
+Amendment 1 retains the accepted eight-run design and fragmentation scope.
+Rechecking the primary sources above confirms that FreeDOS retains per-open
+position state and Linux invalidates cached mappings by generation. The
+Resource Kit describes the common protected-mode VFAT/cache path, but does
+not define failure recovery for CiukiOS's open-unlinked COW transactions.
+
+Repository inspection found that `update()` skipped an unlinked entry while
+`replace()` still reclaimed its chain. Decision: finish preceding buffered
+publication, then publish the volatile replacement and generation under the
+existing transaction guard, validating the original entry just as a directory
+publication does. Update the transaction's original snapshot and sequence at
+that point. A later cancellation or reclamation failure must retain this
+already visible entry; success-only retirement cannot restore freed mappings.
+This is CiukiOS transaction ordering, not an assertion about VFAT internals.
+
+Each read-evidence scope owns its counters. After removing its request scope,
+retirement merges child hits with saturation and child FAT steps once into
+the parent, while keeping requested byte counts separate. Win32 retires its
+owned evidence in that order too. A native identity read borrowing caller
+evidence must not retire that same evidence a second time.

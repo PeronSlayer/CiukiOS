@@ -45,3 +45,29 @@ preserved. The exact commands, exit statuses and evidence are recorded in
 `build/codex/fx-chaincache-report.md`. No canonical image, QEMU or hardware
 qualification is claimed. On integration, use `vfs_hold`'s `chain_steps`
 field to separate FAT traversal from data/cache/transport costs.
+
+## Round 2: Amendment 1
+
+The focused filesystem runner passes all five allocation shapes and all five
+API paths with the merged integration code. Win32 now reports the same 4,461
+cold-learning steps as the other paths; the repeated random-read maximum
+remains zero for contiguous, three-run, interleaved and reverse allocation.
+The lead accepted arbitrary fragmentation as out of scope; its measured
+4,166-step maximum is unchanged.
+
+For every shape, new tests retain two independently warmed native descriptions,
+unlink their file (also through rename-over), and interrupt COW truncation
+after reclaim publication. Both cancellation and an injected retryable
+`EAGAIN` barrier fault retain the replacement first cluster, size and
+generation. A second file then acquires the freed first cluster and overwrites
+all three old clusters before either description reads again. Both retained
+descriptions return the replacement's exact bytes and EOF, and closing them
+does not damage the new file. The shared entry is also checked at the first
+reclaim publication, before injecting failure.
+
+Nested evidence tests verify exact parent/child/grandchild hit and FAT-step
+totals, hit saturation, and separate byte counts. Win32 tests verify that cold
+and hot owned counters return once to caller evidence. Its production unit is
+now included in the regular i686 compile check with the 4 KiB frame guard.
+The Round 2 report records each required command, failed exits and remaining
+qualification work; no leak-enabled failure is waived.

@@ -178,6 +178,100 @@ static void generation_checks(uint32_t user) {
     CHECK(!file_close(client,peer)); close_path(NATIVE_PREAD,h);
     puts("PASS chaincache two native descriptions: overwrite preserves runs, COW truncate/extend retire runs, peer sees exact new bytes");
 }
+static struct file_description *unlinked_writer;
+static uint32_t unlinked_old_first;
+static uint64_t unlinked_old_generation;
+static bool reclaim_seen, cancel_reclaim, reclaim_cancelled, fail_reclaim_flush;
+static int (*device_flush)(struct blkdev *);
+static bool reclaim_stopped(void *arg) { (void)arg; return reclaim_cancelled; }
+static int reclaim_flush(struct blkdev *dev) {
+    if (fail_reclaim_flush) { fail_reclaim_flush=false; return -FS_EAGAIN; }
+    return device_flush(dev);
+}
+static void reclaim_observe(void *arg,uint64_t group,enum fat_publication_stage stage,char event,int error) {
+    (void)arg; (void)group; (void)error;
+    if (stage!=FAT_P_RECLAIM || event!='G') return;
+    CHECK(!reclaim_seen); reclaim_seen=true;
+    /* The shared volatile entry must be visible at the first reclaim
+     * publication, before the failure, while both descriptions are live. */
+    const struct fat_entry *e=&unlinked_writer->node->entry;
+    CHECK(e->index==UINT32_MAX && e->first!=unlinked_old_first && e->size==4096 &&
+        e->chain_generation!=unlinked_old_generation);
+    if (cancel_reclaim) reclaim_cancelled=true;
+    else fail_reclaim_flush=true;
+}
+static void unlinked_failure_checks(void) {
+    for (unsigned renamed=0;renamed<2;renamed++) for (unsigned cancelled=0;cancelled<2;cancelled++) {
+        int fd=file_open(client,"/CCVICTIM.BIN",O_CREAT|O_EXCL|O_RDWR,0600); CHECK(fd>=0);
+        for (unsigned i=0;i<12288;i++) read_buffer[i]=(uint8_t)(i*13u+(i>>9));
+        CHECK(io(fd,read_buffer,12288,true,true,0)==12288);
+        int peer=file_open(client,"/CCVICTIM.BIN",O_RDONLY,0); CHECK(peer>=0);
+        struct file_description *writer=file_fd(client,fd), *reader=file_fd(client,peer);
+        CHECK(writer!=reader && writer->node==reader->node);
+        CHECK(io(fd,read_buffer,28,false,true,8192)==28 && io(peer,read_buffer,28,false,true,8192)==28);
+        unlinked_writer=writer; unlinked_old_first=writer->node->entry.first;
+        unlinked_old_generation=writer->node->entry.chain_generation;
+        CHECK(writer->fat_cursor.generation==unlinked_old_generation && reader->fat_cursor.generation==unlinked_old_generation);
+        if (renamed) {
+            int source=file_open(client,"/CCSOURCE.BIN",O_CREAT|O_EXCL|O_RDWR,0600); CHECK(source>=0);
+            CHECK(io(source,read_buffer,28,true,true,0)==28 && !file_close(client,source));
+            CHECK(!rename_path("/CCSOURCE.BIN","/CCVICTIM.BIN"));
+        } else CHECK(!remove_path_native("/CCVICTIM.BIN",false));
+        CHECK(!reader->node->linked && reader->node->entry.index==UINT32_MAX);
+        reclaim_seen=false; reclaim_cancelled=false; fail_reclaim_flush=false; cancel_reclaim=cancelled;
+        struct vfs_request request=*fs_request_current(); request.cancelled=reclaim_stopped;
+        struct fs_request_scope scope; fs_request_enter(&scope,&request);
+        volumes[0].publication_observer=reclaim_observe;
+        device_flush=disk[0].dev.flush; disk[0].dev.flush=reclaim_flush;
+        int error=locked_truncate(writer,4096);
+        disk[0].dev.flush=device_flush; volumes[0].publication_observer=0;
+        fs_request_leave(&scope); reclaim_cancelled=false;
+        CHECK(reclaim_seen && !fail_reclaim_flush && error==px_error(cancelled ? -VFS_ECANCELLED : -FS_EAGAIN));
+        CHECK(!volumes[0].readonly && !volumes[0].transactions && !cache.reserved_bytes);
+        CHECK(reader->node->entry.first!=unlinked_old_first && reader->node->entry.size==4096 &&
+            reader->node->entry.chain_generation!=unlinked_old_generation);
+        /* Both old cursors are still present. Allocate the freed clusters
+         * to a distinct file before either reader gets to refresh them. */
+        CHECK(writer->fat_cursor.generation==unlinked_old_generation && reader->fat_cursor.generation==unlinked_old_generation);
+        int reuse=file_open(client,"/CCREUSE.BIN",O_CREAT|O_EXCL|O_RDWR,0600); CHECK(reuse>=0);
+        memset(read_buffer,0xe9,12288); CHECK(io(reuse,read_buffer,12288,true,true,0)==12288);
+        CHECK(file_fd(client,reuse)->node->entry.first==unlinked_old_first);
+        for (unsigned i=0;i<2;i++) {
+            CHECK(io(i ? peer : fd,read_buffer,12288,false,true,0)==4096);
+            for (unsigned k=0;k<4096;k++) CHECK(read_buffer[k]==(uint8_t)(k*13u+(k>>9)));
+            CHECK(io(i ? peer : fd,read_buffer,28,false,true,8192)==0);
+        }
+        CHECK(writer->fat_cursor.generation==reader->node->entry.chain_generation &&
+            reader->fat_cursor.generation==reader->node->entry.chain_generation);
+        CHECK(!file_close(client,fd) && !file_close(client,peer));
+        CHECK(io(reuse,read_buffer,12288,false,true,0)==12288);
+        for (unsigned i=0;i<12288;i++) CHECK(read_buffer[i]==0xe9);
+        CHECK(!file_close(client,reuse) && !remove_path_native("/CCREUSE.BIN",false));
+        if (renamed) CHECK(!remove_path_native("/CCVICTIM.BIN",false));
+        printf("PASS chaincache %s COW truncate: %s after reclaim publication, two stale cursors retired before reused-cluster reads\n",
+            renamed ? "rename-over" : "unlinked",cancelled ? "cancellation" : "EAGAIN fault");
+    }
+}
+static void win32_evidence_checks(uint32_t user) {
+    unsigned h=open_path(WIN32_READ);
+    struct fs_read_evidence parent={.bytes=17,.hits=7,.chain_steps=11};
+    struct vfs_request request=*fs_request_current(); request.read_evidence=&parent;
+    struct fs_request_scope scope; fs_request_enter(&scope,&request);
+    struct ciuki_w32_file_args a={.action=W32_F_SEEK,.handle=h,.low=PAK_BYTES-28u};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error);
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=28};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==28);
+    CHECK(parent.chain_steps>=11+PAK_BYTES/4096u-1 && parent.hits==7+observed_read_hits && parent.bytes==17);
+    uint32_t cold_steps=parent.chain_steps;
+    a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=PAK_BYTES-28u};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error);
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=28};
+    uint32_t before_hits=parent.hits;
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==28);
+    CHECK(parent.chain_steps==cold_steps && parent.hits==before_hits+observed_read_hits && parent.bytes==17);
+    fs_request_leave(&scope); close_path(WIN32_READ,h);
+    puts("PASS chaincache Win32 evidence: owned cold/hot counters returned once, caller bytes preserved");
+}
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc>=2 && argc<=4);
@@ -198,7 +292,7 @@ int main(int argc,char **argv) {
     struct vfs_request request={.deadline=UINT64_MAX,.now=guest_now,.pause=guest_pause,.site="native",.operation="read"};
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     for (enum path_kind k=NATIVE_READ;k<=IFS_READ;k++) workload(k,user);
-    if (!baseline) generation_checks(user);
+    if (!baseline) { win32_evidence_checks(user); generation_checks(user); unlinked_failure_checks(); }
     fs_request_leave(&scope);
     CHECK(!ua_munmap(client->memory,user,65536)); dos_file_cancel(&dos); vfs_table_destroy(&dos_table);
     client->w32=0; CHECK(!core_allocations); all_closed(); stop_collect(client);

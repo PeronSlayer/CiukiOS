@@ -909,7 +909,26 @@ int fat_lookup(struct fat_volume *v, uint32_t dir, const char *name, struct fat_
 }
 static int update(struct fat_volume *v, const struct fat_entry *e) {
     int stage_error=publication_stage(v,FAT_P_DIRECTORY); if (stage_error) return stage_error;
-    if (e->index==UINT32_MAX && !(e->attr&FAT_ATTR_DIR)) return 0; /* open-unlinked */
+    if (e->index==UINT32_MAX && !(e->attr&FAT_ATTR_DIR)) {
+        /* Open-unlinked entries still own a chain. Publish their volatile
+         * replacement before reclamation, even if a later barrier fails. */
+        struct fat_transaction *t=v->transaction;
+        if (!t) return 0;
+        int err=barrier(v); if (err) return err;
+        if ((err=transaction_enter_wait(t))) return err;
+        const struct fat_entry *old=&t->meta->original, *now=t->target;
+        if (!t->target_initialized || !now || now->parent!=old->parent || now->index!=old->index ||
+            now->first!=old->first || now->size!=old->size || now->chain_generation!=old->chain_generation)
+            err=-FS_EAGAIN;
+        else if (t->source->mutation_sequence==UINT64_MAX) err=-FS_EIO;
+        else {
+            *t->target=*e; t->meta->original=*e;
+            t->sequence=++t->source->mutation_sequence;
+            if (t->on_visible) t->on_visible(t->visible_ctx,e);
+        }
+        t->guard.leave(t->guard.ctx);
+        return err;
+    }
     uint8_t b[32]; int err=dir_read(v,e->parent,e->index,b); if (err) return write_error(v,err);
     encode_entry(v,b,e); if ((err=dir_write(v,e->parent,e->index,b))) return err;
     if (v->transaction) { v->transaction->meta->visible=*e; v->transaction->visible_pending=true; }

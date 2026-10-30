@@ -59,3 +59,19 @@ ms=798  read_bytes=65536 cache_hits=9488
 ## Lead decision (2026-10-30 14:37): arbitrary fragmentation
 
 The bounded eight-run cache with generation checks is accepted. Repeated random reads drop from up to 3,428 FAT steps per read to zero on all five paths, for contiguous, three-run, interleaved and reverse allocation. An arbitrarily shuffled chain stays slow (up to 4,166 steps per read) and is out of scope. Windows 98's VFAT and Linux's FAT cache both degrade on heavily fragmented files, and Windows 98's answer is Disk Defragmenter (G29 implements defrag), not a per-file index. Revisit only if a calibration or trial run shows a fragmented game file.
+
+## Amendment 1 (2026-10-30 14:45, lead): review findings, round 2 in the same worktree
+
+Round 1 (`e61edf8f1`) is merged with integration 11b in `wt/fx-chaincache` (`d10f863b1`) but **not merged** into the integration line. The review (`build/codex/fx-chaincache-review-1437.md`) found one P1, which predates round 1 but breaks the cache's safety guarantee, and two P2s. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-chaincache` on the branch head, effort `xhigh`.
+
+1. **P1: a failed COW truncate of an open, unlinked file can leave valid-looking runs pointing into freed clusters.**
+   - **Where:** `fat.c:912` skips entry publication for `index == UINT32_MAX`, `replace()` reclaims the old chain at `:1290`, and retirement copies the replacement entry back only on success at `:2840`.
+   - **Fix:** publish the volatile replacement entry and its generation under the transaction guard before reclaiming the old chain, for unlinked files too, and keep that published state on a later failure.
+   - **Test:** fault and cancellation after reclaim publication, with two handles and cluster reuse by another file.
+2. **P2: nested backing-file reads lose their cache hits** (`fs_port.h:71` propagates only `chain_steps`; `dosvm_disk.c:701` → `vfs_read`).
+   - **Fix:** merge child hits into parent evidence once, with the existing saturation rule, and keep child bytes separate.
+   - **Test:** nested totals against known child and parent contributions.
+3. **P2: after the lead's merge, Win32 reads no longer reach the chain-step oracle** (`vfs.c:2076` preserves caller-owned evidence, Win32 owns the counters at `files.c:927` without retiring them through `fs_read_evidence_finish()`, and the observer at `chaincache_paths.c:17` ignores nested notifications, so the cold-learning assertion at `:146` cannot pass).
+   - **Fix:** retire and notify Win32-owned read evidence after its request scope ends, in the order `vfs_read()` uses. Propagate only owned counters.
+
+**Rules.** The same as round 1, plus the lead's verification set: `tests/host/fs/chaincache.py`, H57 `--deice`, the file API, saves, identity, the file-enforcement census, kernel32, the dosvm section, `test_kernel_latency.py` and `scripts/test/host_fs_tests.sh`. Write "Round 2" into `build/codex/fx-chaincache-report.md`.

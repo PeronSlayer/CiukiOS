@@ -70,7 +70,11 @@ static inline void fs_read_chain_step(void) {
 }
 static inline void fs_read_evidence_finish(struct fs_read_evidence *e) {
     const struct vfs_request *r=fs_request_current();
-    if (r && r->read_evidence) r->read_evidence->chain_steps+=e->chain_steps;
+    if (r && r->read_evidence) {
+        struct fs_read_evidence *parent=r->read_evidence;
+        parent->chain_steps+=e->chain_steps;
+        parent->hits=e->hits>UINT32_MAX-parent->hits ? UINT32_MAX : parent->hits+e->hits;
+    }
 #ifdef FS_HOST
     void fs_read_observer(const struct fs_read_evidence *) __attribute__((weak));
     if (fs_read_observer) fs_read_observer(e);
