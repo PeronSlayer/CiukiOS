@@ -101,3 +101,51 @@ syscall number as `action`; ordinary native tasks remain on the original
 path, and call 96 is recorded exactly once. Host replay checks the native
 IPC wait class, unchanged return value, short-call threshold and both
 exclusion paths.
+
+## Amendment 1: independent samples and checked final close
+
+[Microsoft CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle)
+documents handle invalidation, reference-count retirement and failure through
+GetLastError. Together with the storage-error result of
+[IPersistFile::Save](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nf-objidl-ipersistfile-save),
+this supports propagating a final filesystem retirement error through the
+existing CloseHandle record, while always removing the handle first. The
+checked object retirement calls file_description_close directly instead of its
+void release adapter. Other object releases keep their void cleanup interface.
+Duplicate handles and retained descriptions defer final retirement as before;
+I/O failure maps to ERROR_IO_DEVICE (1117), full disk to 112 and read-only
+media to 19. No additional flush is introduced.
+
+The Windows 98 Resource Kit, local read-only `wrkc28_4.htm`, “Process
+Scheduling and Multitasking”, describes preemptive Win32 thread execution
+without application yields. [Microsoft hang guidance](https://learn.microsoft.com/en-us/previous-versions/windows/win32/win7appqual/preventing-hangs-in-windows-applications)
+distinguishes work on the UI thread from waits. Neither a syscall return nor
+an aggregate process CPU percentage is a valid sampling clock for that thread.
+The scheduler tick now captures the current Win32 thread once per second,
+independent of syscall returns, into a bounded 256-record queue. PID/TID are
+bound at syscall entry; IRQ0 performs no thread lookup, population scan,
+formatting, logging or allocation. The existing cpustat worker drains at most
+one queue capacity before each of its one-second storage polls, with IRQs
+restored while logging. Records contain copied identities and counters, so
+thread exit cannot leave dangling pointers. Completed blocked intervals are
+reported on the first sample after wakeup. Overflow is counted; retaining the
+old baseline exposes missing coverage as a long subsequent sample.
+
+The classifier's two-second evidence limit stays in force. Delayed thread
+samples retain their actual interval; a long sample or absent coverage still
+fails closed rather than inventing short intervals. The 6.8-second user-work
+replay supplies seven independent, contiguous one-second snapshots totaling
+6800 user milliseconds and zero kernel/blocked milliseconds. It is reported
+as TCG user work; adding a 251 ms syscall makes it fail. The hardware rule
+is unchanged.
+
+A new host integration fixture joins production IShellLink Save, kernel32
+CloseHandle, w32_object_call, object retirement, file_description_close and
+VFS/FAT. Open/write adapt host pointers; the close transport returns the real
+kernel result. A pending delete forces final-close directory publication,
+and an injected block-device flush failure produces the I/O error. The test
+checks Save's HRESULT, dirty state, preservation of the error during cleanup,
+duplicate-handle deferral and empty handle/description/object ledgers. This
+is a final-close fault-path test, not a claim that every ordinary shortcut
+close publishes directory metadata. No upstream code is vendored and no
+public ABI or SDK record changes are needed.

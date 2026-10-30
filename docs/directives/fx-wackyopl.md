@@ -53,3 +53,19 @@ DOSBox passes the same.
 - Never commit or stage; never copy game bytes into tracked files. No QEMU, `systemd-run` or image builds.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-wackyopl-report.md`, with the detection sequence found, the cause with file:line, and before and after results. The lead reruns Wacky Wheels on QEMU.
+
+## Amendment 1 (2026-10-30 13:49, lead): two OPL timer findings, as fx-oplfix
+
+Round 1 is merged into integration 11b (`342136fce`). The review (`build/codex/fx-quakeopen-wackyopl-review-1344.md`) found two P2 defects that predate it. Wacky Wheels' music error itself is fx-dpmilock.
+
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-oplfix`, branch `wt/fx-oplfix` from `wt/integ11b`.
+- **Implementer:** Codex `gpt-6.1-sol`, effort `medium`.
+
+1. **A counter write applies the new period to elapsed cycles** (`dosvm_opl.c:107`). Registers 02h/03h replace `period` without first updating the running timer.
+   - **Fix:** call `opl_timer_update(t, now)` before replacing the period, keeping the current cycle's deadline: reload happens on overflow, as in YMF262 and DOSBox.
+   - **Test:** change a running counter after several unobserved overflows, reset, and check the next overflow time.
+2. **An audio snapshot can pair a fresh status with a stale timer timestamp** (`dosvm_sb16.c:850`). `dosvm_audio_info()` copies `flag_us` before `dosvm_opl_status()`, which can discover the overflow.
+   - **Fix:** read the status first, inside the same IRQ-protected section.
+   - **Test:** an expired timer whose first observation is the snapshot.
+
+**Rules.** Run sequentially with `nice -n 19` and leak detection: the dosvm section, `tests/host/audio/run.sh`, `tests/host/joystick/run.sh` and `test_kernel_latency.py`. Write the report to `build/codex/fx-oplfix-report.md`.

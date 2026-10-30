@@ -9,6 +9,18 @@ conformance from assembly checks. The contract is
 
 ## Host checks available now
 
+The independent DOS/4GW LE DPMI lock probe exercises relocated code/data,
+selector bases, untouched 0501h memory, conventional memory and 260 nested
+locks. It uses the production VM and keeps ASan/UBSan leak checking enabled:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/dpmilock.py
+```
+
+If the current unified fork cannot build in the sandbox, `--reference`
+selects the pinned FreeDOS 1.3 reference guest with the same production VM
+and DPMI code. That fallback does not qualify the unified DOS kernel.
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 

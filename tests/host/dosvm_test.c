@@ -152,6 +152,8 @@ uint32_t pmm_free_count(void) { return HOST_PAGES - 4096 - used_pages - withheld
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 void panic(const char *fmt, ...) { fprintf(stderr,"unexpected panic: %s\n",fmt); abort(); }
 static unsigned dosvm_logs;
+static unsigned dpmi_fail_logs;
+static char last_dpmi_fail_log[256];
 static char last_dosvm_log[256];
 static char last_return_log[256];       /* fx-22: [dosvm] fullscreen_return */
 static unsigned destroy_display_failures; /* fx-22 */
@@ -169,6 +171,14 @@ void klog_periodic(const char *fmt, ...) { (void)fmt; }
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt, "[dpmi] fail ", 12)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(last_dpmi_fail_log, sizeof(last_dpmi_fail_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(last_dpmi_fail_log));
+        dpmi_fail_logs++;
+        return;
+    }
     if (!strncmp(fmt, "[launch", 7)) {
         CHECK(cpu_flags & V86_IF);
         va_list ap; va_start(ap, fmt);
@@ -1116,6 +1126,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_video_test.inc"
 #include "dosvm_audio_test.inc"
 #include "dosvm_dpmi_test.inc"
+#include "dosvm_dpmi_lock_test.inc"
 #include "dosvm_timer_test.inc"
 #include "dosvm_vmaudio_test.inc"  /* f4-05: VM sources in the mixer (separate units) */
 #include "dosvm_game_audio_test.inc" /* f4-13: physical cursor and game protocols */
@@ -1173,6 +1184,7 @@ int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE
     if (getenv("CIUKI_VM_DOSWIN3")) { test_doswin3(); free(ram); fflush(stdout); return 0; }
@@ -1202,6 +1214,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_OPL_FIX")) { test_opl_timer_consistency(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_OPL_WAITS")) { test_opl_waits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_GAMEPORT")) { test_gameport(); printf("fx-gameport checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
@@ -1233,6 +1246,7 @@ int main(void)
     test_maximum_teardown();
     test_vga_transaction_bound();
     test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
+    test_dpmi_lock();
     test_video();
     test_programmatic_clipboard();
     test_wait_present();

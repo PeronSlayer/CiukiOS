@@ -672,6 +672,8 @@ static void test_dpmi_dos_memory(void)
     for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) used += d->kind[i] != DPMI_FREE;
     cur.tf.ebx = 0x100; int31(v, 0x0100); dos_roundtrip(v);
     CHECK(cf() && r16(cur.tf.eax) == 8 && r16(cur.tf.ebx) == 0x4000);
+    CHECK(strstr(last_dpmi_fail_log, "fn=0100 bx=00000100") &&
+          strstr(last_dpmi_fail_log, "error=0008 check=dos_memory"));
     unsigned now = 0; for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) now += d->kind[i] != DPMI_FREE;
     CHECK(now == used); dos_fail = false;
     cur.tf.edx = sel + 8; int31(v, 0x0101); CHECK(cf() && r16(cur.tf.eax) == 9);   /* not a block selector */
