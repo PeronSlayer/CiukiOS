@@ -38,3 +38,11 @@ Terminal Velocity shareware 1.2 (`build/downloads/dos-titles/3dtv12.zip`, read-o
 - Never commit or stage; never copy game bytes into tracked files. No QEMU, `systemd-run` or image builds.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-digpak-report.md`, with the detection sequence, the cause with file:line, and before and after results. The lead reruns Terminal Velocity on QEMU.
+
+## Lead note (2026-10-30 14:28): withdrawn
+
+The calibration rerun `7936a5de` on the Beta image shows DIGPAK works.
+- The list after "auto-detect" is DIGPAK's fixed Sound Capabilities list, with the Gravis UltraSound first.
+- Sound Blaster 16 is detected at 220h, IRQ 7, and its test plays (`[vm-audio] play_dma=1 hz=11000 units=35004`).
+
+The session was stopped; nothing from it is merged.
