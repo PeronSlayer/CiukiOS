@@ -179,8 +179,7 @@ def check_installation_plans(data, titles):
 
 def validate_install_calibration(calibration):
     """A promoted calibration (schema owned by dos_calibrate.py); keys only.
-    It records the reviewed installer input; it never certifies gameplay or
-    unblocks the separate acc-install-ID case by itself."""
+    It records reviewed installer input, independently of gameplay."""
     import dos_calibrate
     dos_calibrate.validate_promoted(calibration)
 
@@ -206,7 +205,12 @@ def validate_files(files):
 
 
 def validate_calibration(c):
-    require(isinstance(c, dict) and set(c) == {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}, 'calibration fields')
+    fields = {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}
+    provenance = {'run_id', 'when', 'steps_identity', 'captures'}
+    require(isinstance(c, dict) and set(c) in (fields, fields | provenance), 'calibration fields')
+    if 'run_id' in c:
+        import dos_gameplay
+        dos_gameplay.validate_provenance(c)
     require(isinstance(c['image_sha256'], str) and dos_titles.SHA.fullmatch(c['image_sha256']) and c['profile'] == 'qemu-t23' and isinstance(c['reviewer'], str) and c['reviewer'].strip(), 'calibration identity/reviewer')
     for role in ('single', 'host', 'join'):
         if c[role] is None:
@@ -539,9 +543,14 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
             'redistribution': 'private-test-only', 'files': records}
 
 
-def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None):
+def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None, *, calibrating=False):
     """Lead runtime only: no whole-image copy, no rebuild, no canonical write."""
-    title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
+    if calibrating:
+        require(spec == {'title': spec.get('title'), 'role': 'single'}, 'single gameplay exploration only')
+        title, pin = title_for(spec['title'], root)
+        files = payload(title, pin, root)
+    else:
+        title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
     directory = dos_fixtures.check_output(directory, root)
     require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
     offset, size = partition(image)
@@ -658,8 +667,32 @@ def acceptance_case(title, role='single'):
     return base
 
 
+def compare_pinned(title, plan, actual):
+    """Compare a replay to the installed pin with exact-name policy exceptions."""
+    validate_files(actual)
+    expected = {r['path']: r for r in title['installed']['files']}
+    found = {r['path']: r for r in actual}
+    policy = plan['comparison']
+    errors = {'missing': sorted(expected.keys() - found.keys()),
+              'unexpected': sorted(found.keys() - expected.keys() - set(policy['installer_only'])),
+              'changed': sorted(n for n in expected.keys() & found.keys()
+                                if expected[n] != found[n] and n not in policy['config'])}
+    return {'status': 'FAIL' if any(errors.values()) else 'PASS', 'errors': errors, 'policy': policy}
+
+
 def installation_case(title, plan):
-    """A reviewable, blocked case until the lead resolves the named screens."""
+    """Replay promoted inputs; unresolved titles retain their blocking proposal."""
+    if all(p['status'] == 'calibrated' for p in plan['steps']):
+        import dos_calibrate as cal
+        phases = [p['calibration'] for p in plan['steps']]
+        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity')
+        require(all(all(p[k] == phases[0][k] for k in identity) for p in phases), 'install promotions must belong to one run')
+        reviewed = [{**{k: row[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': phase['name']}
+                    for phase in plan['steps'] for row in phase['calibration']['steps']]
+        case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed))
+        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True)
+        case['dos_install'] = {'title': title['id'], **{k: phases[0][k] for k in identity}, 'steps': reviewed}
+        return case
     citations = '; '.join(s['member'] + ' SHA-256 ' + s['sha256'] for s in plan['sources'])
     steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 15}]
     for proposed in plan['steps']:
@@ -731,7 +764,8 @@ def main(argv=None, root=ROOT):
     if args.action == 'write-cases':
         path = root / 'tests/suites/acc-t23.json'
         write_cases(path, titles, root)
-        print('Wrote twenty gameplay cases, IPX pairs and twenty pending original-install/sound cases'); return 0
+        promoted = sum(all(s['status'] == 'calibrated' for s in p['steps']) for p in installation_plans(root).values())
+        print('Wrote twenty gameplay cases, IPX pairs and twenty original-install/sound cases (%d promoted)' % promoted); return 0
     if args.action != 'validate':
         require(args.title is not None, 'explicit --title required')
         title, pin = title_for(args.title, root)

@@ -822,14 +822,14 @@ def write_tree(files, directories, destination):
         shutil.rmtree(partial, ignore_errors=True)
 
 
-def extract_installed(host, image, overlay, directory, title, plan, root, staged):
+def extract_installed(host, image, overlay, directory, title, plan, root, staged, destination=None):
     """After the teardown: copy C:\\GAME\\<DIR> out of the overlay with the
     runner's FAT reader (read-only FUSE slice, win32_inventory.FatVolume).
     fx-dosc: the desktop DOS Box's C: is UNIFIED.IMG plus the committed
     records of its journal in the user's profile (dos_games.desktop_c).
     A missing journal fails explicitly; there is no base-only fallback.
     A tree the guest never wrote (only staged bytes) is refused."""
-    destination = local(root, title['installed']['directory'])
+    destination = local(root, title['installed']['directory']) if destination is None else local(root, str(Path(destination).relative_to(root)))
     require(not destination.exists(), str(destination) + ' exists')
     offset, size = games.partition(image)
     desktop = None
@@ -863,6 +863,66 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
     return {'destination': str(destination), 'files': extract.records(files), 'directories': sorted(directories),
             'guest_written': written, 'staged_unchanged': sorted(set(before) - set(written)),
             'transient_overlays': len(transient), 'desktop_c': desktop}
+
+
+def installation_steps(spec):
+    """Adapt immutable promoted input to the explorer's shared step engine."""
+    return {'schema_version': 1, 'title': spec['title'], 'profile': PROFILE,
+            'source': PLAYBOOKS[0], 'source_sha256': spec['steps_identity'],
+            'steps': [{**s, 'screen': s['name'], 'instruction': 'Reviewed installer input',
+                       'source_line': i + 1, 'verified': True} for i, s in enumerate(spec['steps'])]}
+
+
+class InstallSession(Session):
+    """Strict acceptance replay of a promoted installer; no cache-tree writes."""
+    def __init__(self, case, run_id, directory, root=ROOT, **kwargs):
+        spec = case['dos_install']
+        adapted = {k: v for k, v in case.items() if k != 'dos_install'}
+        adapted['_dos_calibrate'] = {'title': spec['title'], 'steps': installation_steps(spec),
+                                     'archive_dir': None, 'text_records': any(s['expectation'] for s in spec['steps']), 'replace': False}
+        super().__init__(adapted, run_id, directory, root, **kwargs)
+        self.promotion = {k: v for k, v in spec.items() if k != 'steps'}
+        self.output = self.directory / 'installer'
+
+    def precheck(self):
+        title, pin = games.title_for(self.identity, self.root)
+        validate(self.value, games.installation_plans(self.root)[self.identity])
+        require(title['terms_reviewed'] and title['installed']['files'], 'installer terms and installed pin required')
+        extract.archive_path(title, pin, self.root, None)
+        self.boot.precheck()
+        self.output.mkdir()
+        self.prepared = True
+
+    def finish(self, result, disk=None, selftest=None):
+        title, _ = games.title_for(self.identity, self.root)
+        plan = games.installation_plans(self.root)[self.identity]
+        report = {'promotion': self.promotion, 'image_sha256': result['image']['sha256'],
+                  'steps': self.rows, 'vm_closed': self.closed, 'extraction': None, 'comparison': None}
+        captured = {r['name'] for r in self.rows}
+        for state in self.boot.state:
+            if state['name'] in captured:
+                state.update(required=True, check=next(r['group'] for r in self.rows if r['name'] == state['name']))
+        for step in self.value['steps']:
+            if step['name'] not in captured:
+                self.boot.state.append({'name': step['name'], 'check': step['group'], 'status': 'not_run', 'required': True})
+        if result['outcome'] == 'pass':
+            try:
+                require(self.done and len(self.rows) == len(self.value['steps']) and not self.failed and not self.abandoned,
+                        'installer replay did not complete')
+                require(all(r['result'] in PASSING for r in self.rows), 'installer step settle or expectation unmatched')
+                require(self.closed is not None, 'installer DOS Box did not close cleanly via EXIT')
+                require(result.get('cleanup', {}).get('clean'), 'QEMU must stop cleanly before extracting the tree')
+                require(dos_fixtures.sha(self.image) == result['image']['sha256'], 'canonical image changed during installer replay')
+                report['extraction'] = extract_installed(self.host, self.image, self.overlay, self.directory, title, plan,
+                                                        self.root, self.staged, self.directory / 'installed-tree')
+                report['comparison'] = games.compare_pinned(title, plan, report['extraction']['files'])
+                require(report['comparison']['status'] == 'PASS', 'installed tree differs from the pin: ' + canonical(report['comparison']['errors']))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                result.update(outcome='fail', reason=str(error))
+        self.boot.failed = self.failed or self.abandoned
+        self.boot.finish(result, disk, selftest)
+        result['dos_installation'] = report
+        return report
 
 
 # ---- review and promote -----------------------------------------------------------------------
@@ -1052,13 +1112,19 @@ def promote(identity, reviewer, root=ROOT):
 # ---- the lead's QEMU run -----------------------------------------------------------------------
 
 def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=False, image=None):
-    import run as runner
     root = Path(root).resolve()
     value = load_steps(identity, root)
     case = bootstrap(identity, text_records)
     case['_dos_calibrate'] = {'title': identity, 'steps': value, 'archive_dir': str(Path(archive_dir).resolve()) if archive_dir else None,
                               'text_records': bool(text_records), 'replace': bool(replace)}
     validate_case(case, root)
+    return run_exploration(case, root, image)
+
+
+def run_exploration(case, root=ROOT, image=None):
+    """Shared runner/resource path for installer and gameplay exploration."""
+    import run as runner
+    root = Path(root).resolve()
     profile = runner.load(root / 'tests/profiles' / (PROFILE + '.json'))
     toolchain = json.loads((root / 'config/toolchain.json').read_text())
     require(profile['machine'] == toolchain['qemu_machine'] and profile['accelerator'] == 'tcg', 'the pinned qemu-t23 TCG profile')
@@ -1072,7 +1138,13 @@ def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=F
         # host has memory; each run holds one runner slot (CIUKI_RUNNER_SLOTS).
         locks.enter_context(res.SlotLock(res.common_lock(root)))
         result, directory = runner.run_case(root, SUITE, case, profile, image, executable, firmware)
-    return summarize(identity, result, directory)
+    if '_dos_gameplay' in case:
+        report = result.get('dos_gameplay_calibration', {})
+        print('%s: %s' % (result['outcome'].upper(), result['reason']))
+        print('Run directory:', directory)
+        print('Review: python3 -B scripts/test/dos_calibrate.py review --gameplay --title ' + case['_dos_gameplay']['title'])
+        return 0 if report.get('complete') else 1
+    return summarize(case['_dos_calibrate']['title'], result, directory)
 
 
 def summarize(identity, result, directory):
@@ -1097,6 +1169,7 @@ def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('generate', 'validate', 'explore', 'review', 'promote'))
     parser.add_argument('--title')
+    parser.add_argument('--gameplay', action='store_true', help='single-player input/checkpoint calibration using the complete Games acceptance path')
     parser.add_argument('--archive-dir', type=Path, help='explore: read-only pinned archive cache (default build/downloads/dos-titles)')
     parser.add_argument('--image', type=Path, help='explore: another canonical image (default build/f0/ciukios.img)')
     parser.add_argument('--text-records', action='store_true', help='explore: the image emits [dos-calibrate] text records')
@@ -1107,6 +1180,9 @@ def main(argv=None, root=ROOT):
     require(args.action in ('generate', 'explore', 'review', 'promote') or args.title is None, 'validate checks every title')
     require(args.action == 'explore' or not (args.archive_dir or args.image or args.text_records or args.replace), 'explore options')
     require(args.action == 'promote' or args.reviewer is None, '--reviewer is a promote option')
+    if args.gameplay:
+        import dos_gameplay
+        return dos_gameplay.dispatch(args, root)
     if args.action == 'generate':
         drafts = generate(root)
         selected = [args.title] if args.title else sorted(drafts)
