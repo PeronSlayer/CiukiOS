@@ -89,6 +89,17 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1);
     assert(desk_parse(&m,1,&s,&p) && !p.title[0]);
+    /* Versioned initial state; old CREATE above remains initially shown. */
+    assert(!p.flags);
+    m.length+=8;
+    desk_put32(m.data+52,DESK_V3_CREATE_STATE_VERSION);
+    for (unsigned state=0;state<=3;state++) {
+        desk_put32(m.data+56,state);
+        check_packet(&m,1,&s);
+        assert(desk_parse(&m,1,&s,&p) && p.flags==state);
+    }
+    desk_put32(m.data+56,4); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+56,2); desk_put32(m.data+52,2); assert(!desk_parse(&m,1,&s,&p));
     /* G15: the context-help style bit is accepted, unknown style bits are not; HELP has no payload. */
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);

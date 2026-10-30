@@ -289,7 +289,8 @@ HWND W32API SetFocus(HWND h) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
-  if (h && (!IsWindowEnabled(h) || GetWindowThreadProcessId(h, 0) != t->id)) {
+  if (h && (!IsWindowEnabled(h) || !u32_root(u32_window(h)) ||
+            GetWindowThreadProcessId(h, 0) != t->id)) {
     u32_fail(87);
     return 0;
   }
@@ -318,6 +319,7 @@ HWND W32API SetActiveWindow(HWND h) {
     u32_fail(87);
     return 0;
   }
+  if (w && !IsWindowVisible(h)) return 0;
   HWND old = t->active;
   if (!h && old) {
     struct u32_window *previous = u32_window(old);
@@ -346,7 +348,7 @@ HWND W32API SetActiveWindow(HWND h) {
 BOOL W32API SetForegroundWindow(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_root(u32_window(h));
-  if (!w)
+  if (!w || !IsWindowVisible(w->handle))
     return u32_fail(1400);
   uint8_t b[8];
   desk_put32(b, 1);
@@ -354,6 +356,8 @@ BOOL W32API SetForegroundWindow(HWND h) {
   return u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1);
 }
 void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
+  /* A deferred activation can outlive a hide; it cannot show or focus it. */
+  if (focused && (!IsWindowVisible(w->handle) || w->parent)) return;
   HWND h = w->handle;
   struct u32_thread *t = u32_thread();
   if (!t)
