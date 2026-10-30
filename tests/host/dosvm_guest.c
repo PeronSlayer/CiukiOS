@@ -204,6 +204,10 @@ void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort();
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
 void klog(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "[dpmi] fail ", 12)) {
+        va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
+        return;
+    }
     if (getenv("GUEST_FILE_FAILURE_TRACE") && (!strncmp(fmt,"[dosvm] dos-fail ",17) || !strncmp(fmt,"[dosvm] ifs-fail ",17))) {
         va_list ap; va_start(ap,fmt); vprintf(fmt,ap); va_end(ap); putchar('\n');
     }

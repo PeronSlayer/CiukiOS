@@ -15,6 +15,14 @@
 #define DPMI_DOS_BLOCKS 32u
 #define DPMI_WATCH 4u
 #define DPMI_LOCK_PAGES (DOSVM_PAGES + VM_POOL_PAGES)
+#define DPMI_LOCK_MAX UINT16_MAX
+/* Ordinary-boot refusals: one bucket per published row and one for unknown
+ * functions. The budget belongs to the VM lifetime, not a DPMI client. */
+#define DPMI_FAIL_BUCKETS (DPMI_ROW_WORDS * 32u + 1u)
+struct dpmi_fail_log {
+    uint64_t tick[DPMI_FAIL_BUCKETS];
+    uint8_t emitted[DPMI_FAIL_BUCKETS];
+};
 #define DPMI_HSTACK_BYTES 16384u        /* locked PM stack, segment-limit guarded */
 #define DPMI_HSTACK_RESERVE 256u
 /* Real-mode host stack: UMA pages C6000h-C7FFFh (writable, outside the UMB
@@ -203,7 +211,10 @@ struct dpmi {
     struct dpmi_block block[DPMI_BLOCKS];
     struct dpmi_dos dos[DPMI_DOS_BLOCKS];
     struct dpmi_watch watch[DPMI_WATCH];
-    uint8_t lock[DPMI_LOCK_PAGES], pageable[32];
+    /* Match the pool's counted-pin width; 256 nested locks must not fail
+     * merely because the original byte-sized DPMI counter overflowed. */
+    uint16_t lock[DPMI_LOCK_PAGES];
+    uint8_t pageable[32];
     struct dpmi_stats stats;
 };
 
