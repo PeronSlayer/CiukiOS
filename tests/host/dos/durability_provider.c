@@ -9,19 +9,76 @@ static struct dosvm vm;
 volatile uint64_t g_ticks;
 static struct blkdev provider;
 static bool supervisor_pending;
-static unsigned supervisor_notifications;
-void proc_notify(void) { supervisor_pending=true; supervisor_notifications++; }
+static unsigned supervisor_notifications,vm_tick_calls;
+static pthread_mutex_t supervisor_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t supervisor_event=PTHREAD_COND_INITIALIZER;
+static pthread_t supervisor_thread;
+static bool supervisor_threaded,supervisor_stop,vm_parked;
+static unsigned supervisor_runs,vm_pauses;
+void proc_notify(void) {
+    pthread_mutex_lock(&supervisor_lock);
+    supervisor_pending=true; supervisor_notifications++;
+    pthread_mutex_unlock(&supervisor_lock);
+}
+/* Deterministic single-CPU task handoff: the VM blocks in request.pause;
+ * only a pending proc_notify permits the separate supervisor to run. No
+ * VM/PIT tick, provider-pressure wake or unconditional poll drives it. */
+static void *supervisor_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&supervisor_lock);
+    for (;;) {
+        while (!(vm_parked && supervisor_pending) && !supervisor_stop)
+            pthread_cond_wait(&supervisor_event,&supervisor_lock);
+        if (supervisor_stop) break;
+        supervisor_pending=false;
+        pthread_mutex_unlock(&supervisor_lock);
+        dosvm_disk_poll_one(&vm);
+        pthread_mutex_lock(&supervisor_lock);
+        supervisor_runs++; vm_parked=false;
+        pthread_cond_broadcast(&supervisor_event);
+    }
+    pthread_mutex_unlock(&supervisor_lock); return 0;
+}
+void durability_provider_supervisor_start(void) {
+    assert(!supervisor_threaded && !supervisor_pending);
+    supervisor_threaded=true; supervisor_stop=vm_parked=false;
+    supervisor_runs=vm_pauses=0;
+    assert(!pthread_create(&supervisor_thread,0,supervisor_main,0));
+}
+void durability_provider_pause(void) {
+    pthread_mutex_lock(&supervisor_lock);
+    assert(supervisor_threaded); vm_pauses++;
+    if (supervisor_pending) {
+        vm_parked=true; pthread_cond_broadcast(&supervisor_event);
+        while (vm_parked) pthread_cond_wait(&supervisor_event,&supervisor_lock);
+    }
+    /* Advance wall time without delivering a VM or scheduler PIT tick. */
+    g_ticks++;
+    pthread_mutex_unlock(&supervisor_lock);
+}
+void durability_provider_supervisor_stop(void) {
+    pthread_mutex_lock(&supervisor_lock);
+    supervisor_stop=true; pthread_cond_broadcast(&supervisor_event);
+    pthread_mutex_unlock(&supervisor_lock);
+    assert(!pthread_join(supervisor_thread,0)); supervisor_threaded=false;
+}
+unsigned durability_provider_runs(void) { return supervisor_runs; }
+unsigned durability_provider_pauses(void) { return vm_pauses; }
+unsigned durability_provider_ticks(void) { return vm_tick_calls; }
 /* These are scheduler seams only: timer admission and supervisor work are
  * the same production functions called by dosvm_tick/dosvm_disk_poll. */
 void durability_provider_tick(unsigned ms) {
+    vm_tick_calls++;
     g_ticks+=ms; dosvm_disk_tick_one(&vm);
 }
 void durability_provider_poll(void) {
+    assert(!supervisor_threaded);
     if (!supervisor_pending) return;
     supervisor_pending=false; dosvm_disk_poll_one(&vm);
 }
 unsigned durability_provider_notifications(void) { return supervisor_notifications; }
 void durability_provider_due(void) {
+    vm_tick_calls++;
     g_ticks=vm.save_lazy_next; dosvm_disk_tick_one(&vm);
 }
 /* Provider callbacks are entered on two host threads by the mirror test. */
@@ -42,7 +99,7 @@ void *(kmalloc)(size_t bytes) { (void)bytes; assert(0); return 0; }
 void kfree(void *p) { (void)p; assert(0); }
 struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_identity *id) {
     memset(&vm,0,sizeof(vm)); vm.info.key.generation=1;
-    supervisor_pending=false; supervisor_notifications=0;
+    supervisor_pending=false; supervisor_notifications=vm_tick_calls=0;
     assert(!vfs_table_init(outer,&vm.disk_table,2));
     vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
     struct fat_entry entry; assert(!vfs_handle_stat(&vm.disk_table,vm.base,&entry,0));

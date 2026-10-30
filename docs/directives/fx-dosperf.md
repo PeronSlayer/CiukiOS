@@ -175,3 +175,34 @@ About 3,120 data sectors is close to 3 MiB of journal records (header plus data 
 - **duke3d:** a variant, `ifs-fail fn=1109 err=-11 name=DN3DSW13.SHR dos=21` ("drive not ready") on a 5.8 MB copy. EAGAIN reaches DOS, probably from the 2 s capacity admission bound.
 
 A capacity wait must never surface as EAGAIN or "drive not ready" to a DOS program either.
+
+## Amendment 4 (2026-10-30 06:38, lead): cover the real notification path
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf5`, branch `wt/fx-dosperf5` from `wt/integ11b` (`f7ed8a8c2`).
+
+**Image `598f8e16…` (amendment 3) still failed on the real system.**
+- duke2 logged `[dosvm] lazy-defer reason=capacity committed_bytes=2659840 pending=3125`, then `ifs-fail fn=1109 err=-205`; no commit followed.
+- hexen showed the same failure.
+
+**Cause (lead).** The only supervisor notification for the lazy commit is `dosvm_disk_tick_one()` → `proc_notify()`, called from the VM's own PIT tick on the VM's own thread. That thread is the one waiting in `dosvm_disk_write_ready()`, so no notification is ever sent, no commit runs, and the write times out at the buffer watermark. H57 drives `dosvm_disk_poll_one()` externally, so it missed this.
+
+**The lead's fix, `214404885`.** The capacity loop sets `save_lazy_notified`, calls `proc_notify()` itself, and waits up to `DOS_FILE_WRITE_BUDGET_US`.
+
+**Required:**
+1. **Review the fix** against the supervisor's actual scheduling: `supervisor_poll` → `dosvm_client_poll` → `dosvm_disk_poll`. Check:
+   - that `proc_notify()` really wakes the supervisor while the VM task sleeps in `r->pause()`;
+   - that `dosvm_disk_poll_one()` can run the commit while this request waits, given `save_view_busy`, the writer turn and the provider gate;
+   - that no other path depends on the VM's own tick for durability: the idle deadline, close commits, and the timer in a halted VM.
+
+   Fix what remains.
+2. **A regression that models the real threading.** The VM thread blocks in the capacity wait and runs no PIT tick; the supervisor runs only when notified. A growing 6 MiB file must commit and complete.
+
+   Also run the same regression without the kick: it must fail at the watermark, which proves the test models the defect.
+3. **Validation.** Update `docs/validation/fx-dosperf.md` (or the fx-dosc/fx-wgate records the earlier amendments used).
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice` and `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf5-report.md`.
