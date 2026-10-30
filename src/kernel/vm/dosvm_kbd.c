@@ -18,7 +18,10 @@ static bool kbd_queue(struct dosvm *v, const uint8_t *bytes, unsigned n)
 static uint8_t kbd_pop(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
-    if (!k->count) return 0xFF;
+    /* The 8042 data register keeps its last byte after OBF clears: a game
+     * that polls port 60h outside IRQ1 for "key held" sees the last make
+     * code (Cosmo's title loop; QEMU hw/input/ps2.c ps2_read_data). */
+    if (!k->count) return k->last;
     uint8_t b = k->bytes[k->head];
     k->head = (k->head + 1) % DOSVM_KBD_BYTES; k->count--; k->last = b;
     k->reads++;
@@ -33,6 +36,7 @@ void dosvm_kbd_init(struct dosvm *v)
     memset(&v->kbd, 0, sizeof(v->kbd));
     v->kbd.command = 0x41; v->kbd.output = 3;
     v->kbd.scanning = v->kbd.enabled = true; v->kbd.scan_set = 1;
+    v->kbd.last = 0xAA;   /* BAT completion: bit 7 set, no key held at start */
 }
 static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
 {
