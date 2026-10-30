@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -144,7 +144,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -169,7 +169,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
@@ -194,7 +194,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
@@ -216,7 +216,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-8",
@@ -238,7 +238,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-9",
@@ -313,7 +313,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-10",
@@ -335,7 +335,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
@@ -360,7 +360,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
@@ -385,7 +385,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
@@ -410,12 +410,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Enter on Keyboard: Select Music Playback Device (Sound Blaster highlighted)",
       "instruction": "Keys: ret",
       "source_line": 363,
       "actions": [
@@ -428,77 +428,187 @@
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Enter on Sound Blaster music: the next screen (port, or Select Sound FX Device)",
+      "instruction": "Keys: ret",
       "source_line": 363,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
       "source_line": 363,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
       "source_line": 363,
       "actions": [
         {
           "keys": [
-            "y"
+            "ret"
           ]
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
+      "source_line": 363,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
+      "source_line": 363,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
+      "source_line": 363,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Enter accepts the highlighted default (FX Sound Blaster, port/IRQ/DMA, then Save Settings expected)",
+      "instruction": "Keys: ret",
+      "source_line": 363,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Enter: SETUP has written SETUP.INI; the DOS prompt",
+      "instruction": "Keys: ret",
+      "source_line": 363,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -523,7 +633,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -548,7 +658,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -573,7 +683,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -598,7 +708,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

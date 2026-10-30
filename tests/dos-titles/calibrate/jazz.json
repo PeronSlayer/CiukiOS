@@ -196,24 +196,22 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Cursor down x4: Sound Blaster 16 (Stereo)",
-      "instruction": "Keys: down x4",
+      "screen": "Down 1/4",
+      "instruction": "Keys: down",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "down",
-            "down",
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -221,6 +219,78 @@
     },
     {
       "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Down 2/4",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Down 3/4",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Down 4/4: Sound Blaster 16 (Stereo)",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Enter on Sound Blaster 16: \"BLASTER settings are ok. Accept them?\" (Yes)",
       "instruction": "Keys: ret",
@@ -242,7 +312,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-7",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Yes: Select Playback Quality (High Quality highlighted)",
       "instruction": "Keys: ret",
@@ -264,7 +334,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Enter keeps High Quality: the main menu",
       "instruction": "Keys: ret",
@@ -286,31 +356,55 @@
       "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Cursor down x2: Exit and Save",
-      "instruction": "Keys: down x2",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
       "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Exit and Save",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
       "group": "sound-setup",
       "screen": "Exit and Save: back to DOS",
       "instruction": "Keys: ret",

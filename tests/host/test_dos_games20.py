@@ -109,7 +109,7 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo'):
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake'):
                 self.assertTrue(case['pending']['blocking'])
                 continue
             self.assertNotIn('pending', case)
@@ -132,9 +132,10 @@ class CatalogTests(unittest.TestCase):
             root = catalog_root(tmp)
             title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')
             self.assertTrue(title['coverage_targets']['mouse'])
-            # Key-only inputs build exactly the actions they built before waits existed.
-            steps = {s.get('name'): s for s in games.acceptance_case(title)['steps']}
-            self.assertEqual(steps['enter-game']['actions'], [{'keys': title['enter'], **held}])
+            # Key-only inputs build exactly the actions they built before waits existed
+            # (an explicit key-only list: the promoted wolf3d route itself has waits).
+            steps = {s.get('name'): s for s in games.acceptance_case({**title, 'enter': ['ret', 'up', 'ret']})['steps']}
+            self.assertEqual(steps['enter-game']['actions'], [{'keys': ['ret', 'up', 'ret'], **held}])
             title.update(enter=[{'wait': 4}, 'ret', {'wait': 6}, 'up', 'ret'], play=['up', {'wait': 3}, 'ctrl'])
             save_title(root, title)
             title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')
@@ -153,6 +154,85 @@ class CatalogTests(unittest.TestCase):
             save_title(root, title)
             with self.assertRaisesRegex(ValueError, '1..64 key chords'):
                 games.load(root)
+
+    def test_start_phase_runs_between_vm_and_graphics_and_absent_start_changes_nothing(self):
+        # Lead 2026-10-30: some games wait for a key in text mode before switching to graphics
+        # (Hexen demo's DOS/4GW banner, Keen 4 and Bio Menace's "Ready - Press a Key").
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        titles, _ = games.load()
+        self.assertFalse(any('start' in t for t in titles))
+        # Cases without start stay byte-identical: the whole suite regenerates to the committed file.
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            suite = Path(tmp) / 'acc-t23.json'; suite.write_bytes((ROOT / 'tests/suites/acc-t23.json').read_bytes())
+            games.write_cases(suite, titles)
+            self.assertEqual(suite.read_bytes(), (ROOT / 'tests/suites/acc-t23.json').read_bytes())
+        for title in titles:
+            for role in ('single', 'host', 'join'):
+                names = [st.get('name') for st in games.acceptance_case(title, role)['steps']]
+                self.assertNotIn('start-game', names)
+        title = next(t for t in titles if t['id'] == 'keen4')
+        started = {**title, 'start': [{'wait': 8}, 'ret', {'wait': 2}]}
+        for role in ('single', 'host', 'join'):
+            case = games.acceptance_case(started, role)
+            names = [st.get('name') for st in case['steps']]
+            at = names.index('start-game')
+            self.assertEqual(names[at - 1:at + 2], ['vm', 'start-game', 'graphics'])
+            self.assertEqual(case['steps'][at], {'name': 'start-game', 'check': 'gameplay',
+                                                 'actions': [{'sleep': 8}, {'keys': ['ret'], **held}, {'sleep': 2}]})
+            plain = games.acceptance_case(title, role)
+            self.assertEqual([st for st in case['steps'] if st.get('name') != 'start-game'], plain['steps'])
+            for st in case['steps']:
+                for action in st.get('actions', []):
+                    acceptance.validate_action(action, 'start fixture')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for bad in ([], [{'wait': 5}], ['no-such-key'], ['ret'] * 65):
+                broken = {**title, 'start': bad}
+                save_title(root, broken)
+                with self.subTest(start=bad), self.assertRaises(ValueError):
+                    games.load(root)
+            save_title(root, started)
+            self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
+
+    def test_begin_phase_proves_menu_music_before_entering_the_game(self):
+        # Lead 2026-10-30: a title whose music is mixed into the digital stream (Terminal Velocity)
+        # must play it at the main menu, continuously, before any action; `begin` then enters the game.
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        titles, _ = games.load()
+        self.assertFalse(any('begin' in t for t in titles))
+        for title in titles:
+            self.assertFalse([st for st in games.acceptance_case(title)['steps']
+                              if st.get('name') in ('menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game')])
+        title = next(t for t in titles if t['id'] == 'terminal')
+        self.assertEqual((title['audio'], title['music']), ('digital', 'digital'))
+        begun = {**title, 'begin': ['ret', {'wait': 4}, 'ret']}
+        case = games.acceptance_case(begun)
+        names = [st.get('name') for st in case['steps']]
+        at = names.index('enter-game')
+        self.assertEqual(names[at:at + 6], ['enter-game', 'menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game', 'digital'])
+        steps = {st.get('name'): st for st in case['steps']}
+        self.assertEqual(steps['begin-game']['actions'], [{'keys': ['ret'], **held}, {'sleep': 4}, {'keys': ['ret'], **held}])
+        self.assertEqual(steps['menu-digital']['since'], 'boot')
+        music = re.compile(steps['menu-music-1']['wait'].replace('<<game_vm>>', '1'))
+        ok = '[vm-audio] vm=1 cadence blocks=40 late_acks=0 merged=0 ack_max_ms=5 irq_latency_max_us=5002 underruns=0'
+        self.assertTrue(music.match(ok))
+        for blocks in ('0', '8', '19'):
+            self.assertFalse(music.match(ok.replace('blocks=40', 'blocks=' + blocks)))
+        self.assertTrue(music.match(ok.replace('blocks=40', 'blocks=215')))
+        self.assertFalse(music.match(ok.replace('vm=1', 'vm=2')))
+        self.assertEqual(steps['menu-music-1']['wait'], steps['menu-music-2']['wait'])
+        self.assertNotIn('since', steps['menu-music-1'])   # windows after the menu was reached, not since boot
+        for role in ('host', 'join'):
+            self.assertNotIn('begin-game', [st.get('name') for st in games.acceptance_case(begun, role)['steps']])
+        for st in case['steps']:
+            for action in st.get('actions', []):
+                acceptance.validate_action(action, 'begin fixture')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for bad in ([], [{'wait': 3}], ['nope']):
+                save_title(root, {**title, 'begin': bad})
+                with self.subTest(begin=bad), self.assertRaises(ValueError):
+                    games.load(root)
 
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}

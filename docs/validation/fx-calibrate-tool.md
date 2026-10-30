@@ -238,6 +238,51 @@ route to engine details. The same grammar applies to the promoted phases in
 `test_exploration_with_waits_sleeps_without_pressing_keys`, and
 `CatalogTests.test_timed_waits_in_title_inputs_are_sleeps_and_mouse_stays_before_play`.
 
+### Optional `start` phase (lead decision 2026-10-30)
+
+Some games wait for a key in text mode before they switch to graphics:
+- Hexen demo's DOS/4GW banner, "4 Level Demo Version. Press any key to continue."
+- Keen 4's and Bio Menace's detection screen, "Ready - Press a Key".
+
+The acceptance recipe sent input only after `graphics` and `fullscreen`, so
+such a game and the case waited for each other until the 900 s graphics
+timeout (runs `ac17ae76`, `64fd8171`). A title or gameplay step file may now
+carry `start`, with the same grammar as `enter` (1..64 keys and timed waits).
+
+When `start` is present, `dos_games.acceptance_case` adds a `start-game` step
+right after `vm` and before the `graphics` wait. Its keys go to the DOS Box
+window, which has focus at that point; the same applies to the IPX host and
+join roles. A title without `start` gets exactly the case it had before. An
+empty `start` is refused, because an absent one already means none.
+
+In a gameplay step file, `start` counts in `steps_identity`. A start that the
+catalog has but the step file lacks is dropped from the exploration
+(`dos_gameplay.with_inputs`), and promotion copies the step file's phases into
+`games20.json`.
+
+Host tests:
+- `CatalogTests.test_start_phase_runs_between_vm_and_graphics_and_absent_start_changes_nothing`:
+  the whole suite regenerates byte-identically, no case without start gains a
+  step, and the order is vm, start-game, graphics.
+- `GameplayTests.test_start_phase_grammar_identity_and_order`.
+
+### Optional `begin` phase (lead decision 2026-10-30)
+
+For a title whose music must be proven at the main menu (Terminal Velocity
+mixes its music into the digital stream), `enter` stops at the menu. The
+single-player case then adds these steps right after `enter-game`:
+- `menu-digital`: the first `[vm-audio] … play_dma=`, since boot.
+- `menu-music-1` and `menu-music-2`: two cadence windows, each
+  `[vm-audio] vm=<<game_vm>> cadence blocks=≥20 …`.
+- `begin-game`: the `begin` inputs, same grammar as `enter`.
+
+`begin` counts in the gameplay `steps_identity`. Titles without it are
+unchanged, and the IPX roles never get these steps.
+
+Host tests:
+- `CatalogTests.test_begin_phase_proves_menu_music_before_entering_the_game`
+- `GameplayTests.test_begin_phase_counts_in_identity_and_follows_the_menu_music`
+
 Exploration stages the pinned installed tree and the temporary Games shortcut,
 then executes the complete single-player acceptance recipe, including actual
 fullscreen, digital/OPL/MIDI observations, play, natural return, VM cleanup and
