@@ -3487,7 +3487,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     if (owner>=0 && (d->clients[owner].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
                     if (anchor->awaiting_frame && !anchor->window_ns) anchor->window_ns=client_clock(d);
-                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i)); desk_focus(d,i);
+                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i));
+                    if (!c->minimized) desk_focus(d,i);
                     /* fx-2: its task button, as for a native window. */
                     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
                     return 0;
@@ -3633,6 +3634,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (c->closing && !p.flags) { c->closing=0; c->close_later=0; desk_damage_add(&d->damage,desk_outer(c),d->width,d->height); }
         break;
     case DESK_V3_ACTIVATE:
+        /* Activation alone must never show a hidden window. */
+        if (p.focused && c->minimized==2) { error=-EINVAL; break; }
         if (p.focused) { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;
