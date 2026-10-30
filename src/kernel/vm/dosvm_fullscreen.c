@@ -24,6 +24,11 @@ static struct dosvm_key fullscreen_request;
 static uint32_t fullscreen_ptes[32];
 static void *fullscreen_mapping;
 static uint64_t fullscreen_frame_deadline;
+static uint64_t fullscreen_guest_cycles;
+#define FS_PROGRESS_MS 15000u
+/* Provisional safety ceiling; four-title loader qualification is recorded
+ * in docs/validation/fx-fsframe.md. Progress never removes this ceiling. */
+#define FS_FIRST_FRAME_MAX_MS 120000u
 static bool fullscreen_frame_seen;
 static bool fullscreen_linear,fullscreen_model_changed;
 static uint64_t fullscreen_sample_tick;
@@ -373,7 +378,8 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     boost=boost_begin();
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false;
     fullscreen_park_timeout=false;
-    v->fullscreen_error=0; v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
+    v->fullscreen_error=0; v->fullscreen_retry=false;
+    v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
     /* Persistence sleeps: pin the VM before the first record can yield. */
     v->fullscreen_hold=true;
     klog("[dosvm] fullscreen_request vm=%u generation=%u mode=%u",key.id,key.generation,mode);
@@ -424,7 +430,10 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_owner=v; v->fullscreen=true;
     v->fullscreen_hotkey=false; /* fx-dosfull: the hotkey path marks its own entry */
     fullscreen_background=false;
+    uint32_t progress_flags=irq_save();
     v->fullscreen_progress=g_ticks; v->fullscreen_ip=UINT32_MAX;
+    fullscreen_guest_cycles=dosvm_guest_clock(v);
+    irq_restore(progress_flags);
     v->fullscreen_seconds=v->fullscreen_frame_seconds=0;
     fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
     fullscreen_frame_seen=mode<=3; /* a static text prompt need not store again */
@@ -435,8 +444,9 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         fullscreen_owner=0; v->fullscreen=false; map_aperture(v,false);
         goto rollback;
     }
-    fullscreen_frame_deadline=deadline_after_ms(5000);
-    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u",key.id,key.generation,mode);
+    fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
+    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u tick=%llu first_frame_limit_ms=%u progress_ms=%u",
+        key.id,key.generation,mode,g_ticks,FS_FIRST_FRAME_MAX_MS,FS_PROGRESS_MS);
     goto resume;
 rollback:
     {
@@ -538,6 +548,13 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     fullscreen_owner=0; fullscreen_return=false;
     desktop_next=0; desktop_pending=background && fullscreen_background ? 5 : 1;
     v->fullscreen_suspended=(fullscreen_park_timeout || capture_lost || (background && v->fullscreen_pause)) && dosvm_valid(key);
+    /* Only a safely restored watchdog return is recoverable automatically.
+     * Discard restoration's VBE dirty credit before observing new stores. */
+    if (!e && !v->fullscreen_suspended &&
+        (v->fullscreen_cause==DOSVM_FS_FIRST_FRAME_TIMEOUT || v->fullscreen_cause==DOSVM_FS_PROGRESS_TIMEOUT)) {
+        if (v->vbe_mode) (void)dosvm_vbe_dirty(v,true);
+        v->fullscreen_retry=true;
+    }
     fullscreen_park_timeout=false;
     unhold(v);
     klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u transfer_ax=%04x capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d",
@@ -574,6 +591,23 @@ void dosvm_fullscreen_progress(struct dosvm *v, uint32_t cs, uint32_t ip)
     if (v->fullscreen_ip!=ip || v->fullscreen_cs!=cs) {
         v->fullscreen_ip=ip; v->fullscreen_cs=cs; v->fullscreen_progress=g_ticks;
     }
+}
+/* Completed guest service counts even when every call traps at the same IP.
+ * A request merely queued or waiting in the host earns no progress. */
+void dosvm_fullscreen_io_progress(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    if (v->fullscreen) v->fullscreen_progress=g_ticks;
+    irq_restore(flags);
+}
+/* Called at the existing mode/store launch-video evidence sites. A new
+ * frame only clears a watchdog error, never a display/park/capture fault.
+ * The DOS Box still owns Usage, focus, backoff and its automatic entry cap. */
+void dosvm_fullscreen_video(struct dosvm *v)
+{
+    if (!v->fullscreen_retry || v->fullscreen || v->fullscreen_hold || v->fullscreen_error!=-ETIMEDOUT) return;
+    v->fullscreen_retry=false; v->fullscreen_error=0;
+    dosvm_present_notify(v);
 }
 void dosvm_fullscreen_poll(void)
 {
@@ -646,8 +680,18 @@ void dosvm_fullscreen_poll(void)
         bool idle=v->fullscreen_suspended || v->idle.sleeping || v->clipboard.pending ||
             (v->idle.seen && g_ticks-v->idle.last_tick<1000) ||
             (v->monitor.state==V86_HALTED && v->monitor.vif);
-        bool frame_timeout=!fullscreen_frame_seen && deadline_passed(fullscreen_frame_deadline);
-        bool progress_timeout=!idle && g_ticks-v->fullscreen_progress>=15000;
+        /* Accounted guest execution includes same-IP CPU loops and guest
+         * timer/IRQ work, but excludes descheduled time and host I/O waits.
+         * Serialize the 64-bit clock/progress pair on this i686 UP kernel. */
+        flags=irq_save();
+        uint64_t guest=dosvm_guest_clock(v);
+        if (guest!=fullscreen_guest_cycles) {
+            fullscreen_guest_cycles=guest; v->fullscreen_progress=g_ticks;
+        }
+        bool stalled=g_ticks-v->fullscreen_progress>=FS_PROGRESS_MS;
+        irq_restore(flags);
+        bool frame_timeout=!fullscreen_frame_seen && (stalled || deadline_passed(fullscreen_frame_deadline));
+        bool progress_timeout=fullscreen_frame_seen && !idle && stalled;
         struct process *p=proc_find(v->owner_pid);
         struct process *desktop=proc_find(grants_display_pid());
         if (fullscreen_return || !dosvm_valid(v->info.key) || !p || p->state>=PROC_STOPPING ||

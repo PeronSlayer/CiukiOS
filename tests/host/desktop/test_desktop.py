@@ -656,6 +656,9 @@ class DesktopTests(unittest.TestCase):
     def test_dosbox_save_quota(self):
         self.dosbox_loading_replay((18, 19), False)
 
+    def test_dosbox_fullscreen_recovery(self):
+        self.dosbox_loading_replay((45, 46, 47, 48, 49), False)
+
     def test_dosbox_network_shortcut(self):
         self.dosbox_loading_replay((38, 39, 40, 41), False)
 
@@ -685,7 +688,8 @@ class DesktopTests(unittest.TestCase):
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
-                expected = ("PASS fx-dosmode scenario=%d " % scenario if scenario >= 42 else
+                if scenario >= 45: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
+                expected = ("PASS fx-dosmode scenario=%d " % scenario if 42 <= scenario <= 44 else
                             "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
                             "PASS fx-23 slow CREATE" if scenario == 27 else
                             "PASS fx-23 close during CREATE" if scenario == 28 else "PASS dosbox loading replay")

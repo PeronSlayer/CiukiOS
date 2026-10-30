@@ -181,8 +181,12 @@ Decision (`apps/dosbox/program.h`, `dosbox.c`, `window.h`):
   retried after 1 s. A return the user did not ask for (a VBE mode change,
   Alt+Tab, another window taking the focus) enters again when the window has
   the focus, 1 s after the return at the earliest (Alt+Tab's focus change
-  reaches the desktop after the return) and at most 16 times per session; a failed session (watchdog,
-  display error, a full game-data notice) is not entered again by itself.
+  reaches the desktop after the return) and at most 16 times per session.
+  A safely restored watchdog return waits for the same VM's next mode set
+  or video store before automatic entry can resume; display errors and a
+  full game-data notice stop automatic entry. Window usage still wins over
+  recovery evidence. See [fx-fsframe](../validation/fx-fsframe.md) for the
+  progress watchdog, recovery policy and loader qualification limits.
   When the program ends and the window stays ("Finished - <name>"), the DOS
   Box leaves full screen so its last screen is readable.
 * Files' Properties for an MS-DOS program (MZ without a PE header, or a

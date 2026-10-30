@@ -317,7 +317,11 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     }
     if (ip!=DFV2_DIRECT+2 && ip!=DFV2_LOCAL+2 && ip!=DFV2_EVENT+2) return -ENOSYS;
     if (!v->unified && (ip!=DFV2_EVENT+2 || unified_create(v))) return 0;
+    struct unified_runtime *runtime=(struct unified_runtime *)v->unified;
+    uint32_t owned=runtime->ifs.stats.owned;
     enum dfv2_outcome outcome=dos_unified_gate(v->unified,&r);
+    if (outcome==DFV2_RESUME && runtime->ifs.stats.owned!=owned)
+        dosvm_fullscreen_io_progress(v);
     if (v->unified->bind_refusal && !v->unified_logged) {
         /* One line per VM: the final bind is one-shot (DOS=LOW is required).
          * f3-57 Amendment 1: a refused activation stops the VM here, at the

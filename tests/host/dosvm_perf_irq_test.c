@@ -22,6 +22,9 @@ static void irq_restore(uint32_t f);
 #define V2P(p) ((uint32_t)(uintptr_t)(p))
 #include <ciuki/cpustat.h>
 #include "../../src/kernel/vm/dosvm_internal.h"
+struct task *g_current;
+static uint64_t task_clock;
+uint64_t cpu_path_clock(void) { return task_clock; }
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"FAIL %d: %s\n",__LINE__,#c); exit(1); } } while (0)
 #define NO_COVERAGE __attribute__((no_sanitize("coverage")))
@@ -166,6 +169,38 @@ static void next_serial_producer(void) {
     CHECK(vm.perf.serial.active==1 && !vm.perf.sample_count);
 }
 #ifndef F186_BUDGET
+static void test_io_clock(void)
+{
+    reset();
+    struct task task = {0}, other = {0};
+    vm.task = g_current = &task; task_clock = 100;
+    perf_io_begin(&vm, true);
+    vm.perf.trap_active = vm.perf.io_valid = true;
+    task_clock += 45;
+    CHECK(dosvm_io_clock(&vm) == 45 && vm.pit.foreground_cycles == 45);
+    CHECK(dosvm_io_clock(&vm) == 45); /* repeated sync never double counts */
+    task.run_cycles = task_clock; g_current = &other;
+    fake_tsc += 500000;
+    CHECK(dosvm_io_clock(&vm) == 45 && vm.pit.foreground_cycles == 45);
+    g_current = &task;
+    fake_tsc += 100000; /* physical IRQ work excluded by task clock */
+    CHECK(dosvm_io_clock(&vm) == 45);
+    task_clock += 5;
+    CHECK(dosvm_io_clock(&vm) == 50 && vm.pit.foreground_cycles == 50);
+    vm.irq.rm_active = 1; perf_io_begin(&vm, true);
+    task_clock += 7000;
+    CHECK(dosvm_io_clock(&vm) == 7050 && vm.pit.foreground_cycles == 50);
+    vm.irq.rm_active = 0;
+    perf_io_begin(&vm, true); vm.fullscreen_parked = true; task_clock += 500000;
+    CHECK(dosvm_io_clock(&vm) == 7050 && vm.pit.foreground_cycles == 50);
+    vm.fullscreen_parked = false; task_clock += 5;
+    CHECK(dosvm_io_clock(&vm) == 7055 && vm.pit.foreground_cycles == 55);
+    perf_io_begin(&vm, false); task_clock += 10000;
+    CHECK(dosvm_io_clock(&vm) == 7055); /* non-I/O trap */
+    vm.perf.trap_active = false; g_current = 0; vm.task = 0;
+    puts("fx-irq0poll task clock: I/O once, suspension/physical IRQ/parking excluded, ISR cannot pay foreground, non-I/O excluded PASS");
+}
+
 int main(void)
 {
     reset(); vm.perf.serial.tick=0; vm.info.key.id=35; vm.info.key.generation=7;
@@ -298,6 +333,7 @@ int main(void)
     cpu_flags=0; g_ticks+=DOSVM_PERF_INTERVAL; dosvm_perf_report(&vm);
     CHECK(!cpu_flags && vm.perf.sample_count==3);
     puts("f3-31 IRQ snapshot: detached banks, concurrent producers, reentrant reporter guard, reuse and IF-off deferral PASS");
+    test_io_clock();
     return 0;
 }
 
