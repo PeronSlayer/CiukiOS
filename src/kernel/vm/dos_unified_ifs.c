@@ -301,7 +301,7 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     uint64_t position; int e=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position); if (e) return e;
     size_t total=0;
     if (writing && !want) {
-        do { e=vfs_truncate(r->table,r->handle,pos); }
+        do { e=vfs_dos_resize(r->table,r->handle,pos); }
         while (retry_write(s,r,&e,pos));
     }
     if (writing && !want && !e) r->dirty=true;

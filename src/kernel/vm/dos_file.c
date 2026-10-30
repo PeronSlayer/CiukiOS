@@ -729,7 +729,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (writing && d->view[s->drive].readonly) return -FS_EACCES;
         struct dos_file_far data={f->dx,f->ds};
         if (writing && !f->cx) {
-            e=vfs_truncate(t,s->handle,position);
+            e=vfs_dos_resize(t,s->handle,position);
             if (!e) {
                 f->ax=0; s->written=true;
                 if (s->mode&0x4000) { e=dos_storage_commit(t,s->handle,&d->request); d->pending_commit=e!=0; }

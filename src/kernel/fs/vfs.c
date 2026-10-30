@@ -2436,7 +2436,7 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
     }
     vfs_unlock(t->vfs); return e;
 }
-int vfs_truncate(struct vfs_table *t, int h, uint64_t size) {
+static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
     uint32_t turn;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate"); struct vfs_description *d=get(t,h);
@@ -2450,11 +2450,29 @@ int vfs_truncate(struct vfs_table *t, int h, uint64_t size) {
     }
     if (!e) {
         struct fat_entry before=d->node->entry;
-        e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
+        if (size>UINT32_MAX) e=-FS_EFBIG;
+        else if (dos && d->node->volume->dev->logical && size>d->node->entry.size) {
+            /* FreeCOM preallocates with a seek plus a zero-byte write.
+             * Whole-file replacement restarts a detached allocation after
+             * journal pressure, leaking another chain on every retry.
+             * Publish bounded extensions instead: the live entry owns each
+             * completed prefix, and a retry resumes from its current size.
+             * DOS does not initialize preallocated data sectors (K2043
+             * dos_extend); only this VM's logical disk qualifies. */
+            uint32_t limit=(uint32_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
+            while (!e && size>d->node->entry.size) {
+                uint64_t end=(uint64_t)d->node->entry.size+limit;
+                if (end>size) end=size;
+                e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                    .op=FAT_TX_RESERVE,.entry=&d->node->entry,.capacity=(uint32_t)end});
+            }
+        } else if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     }
     writer_unlock(t->vfs,turn); return e;
 }
+int vfs_truncate(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,false); }
+int vfs_dos_resize(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,true); }
 int vfs_commit(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit"); struct vfs_description *d=get(t,h);
     int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT}); vfs_unlock(t->vfs); return e;

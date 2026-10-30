@@ -314,3 +314,107 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path.**
 - shadowwarrior `7dd85646`, after 3.9 MB and 1 cycle.
 
 Every run also starts with a `lazy-run ms=1001-2001 pending=11->11`: a commit that commits nothing, yet occupies the lazy worker for 1–2 s. Explain it and remove it. It is probably the mirror/publication wait of an open file at the idle deadline.
+
+## Amendment 7 (2026-10-30 11:15, lead): from the Codex review of amendment 6
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf8`, branch `wt/fx-dosperf8` from `wt/integ11b`. That base contains amendment 6 (`3d723ba66`).
+- **Review:** `build/lead-scratch/fx-dosperf7-review-1050.md`. It found the progress definition, deadlines, hashing and crash consistency correct.
+
+1. **P1: diagnostic sampling bypasses the request bounds.**
+   - **Where:** `dosvm_disk.c:610` and `:620` call `disk_gate_take()`, whose retry loop ignores deadlines and cancellation. Writer assistance runs it synchronously, so gate contention can keep a DOS request, and `save_lazy_busy`, blocked beyond both limits.
+   - **Required:** make the optional diagnostic snapshots non-blocking, or deadline-aware, and skip the sample on failure. Keep mandatory retirement.
+   - **Test:** a contention regression in which timeout or cancellation returns although the gate is occupied.
+2. **P2: cancellation reported as timeout.**
+   - **Where:** `dosvm_disk.c:563` checks the local timers before `fs_request_check()`. When cancellation and expiry coincide, it returns ETIMEOUT instead of ECANCELLED.
+   - **Required:** check cancellation and the request status first.
+   - **Test:** cancellation at the 30 s boundary and at the hard-limit boundary, through the production capacity helper.
+3. **P2: clean idle runs still queue for the writer turn.**
+   - **Where:** `dosvm_disk.c:614` flushes on every due run, and the provider only finds out that nothing is dirty after writer-turn admission.
+   - **Required:** skip provably clean work, or defer idle work while admission is busy. Keep publication and mirror repair, and capacity assistance.
+   - **Test:** a clean-idle contention regression.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf8-report.md`.
+
+## Amendment 8 (2026-10-30 11:43, lead): ENOSPC with space free
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path: the last six large-file titles.**
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf9`, branch `wt/fx-dosperf9` from `wt/integ11b`. That base contains amendment 6; amendment 7 (`wt/fx-dosperf8`) is being verified separately.
+
+**QEMU evidence**, image `af6a3cec…` (amendment 6). The serial logs are in `../CiukiOS-wt-dos-cal/build/test-runs/dos-calibration/<run>/`. The no-progress deadline works: no more timeouts, and the journal fills and drains in about 5 s cycles. But the large copies now fail with ENOSPC:
+- **hexen `5f247401`:** six capacity cycles, each with `drained=3520` and `advanced_bytes=3604992`. Then `lazy-run ms=14121 io_ms=5016 pending=0->0 drained=3520 committed_bytes=27086336`, then `ifs-fail fn=1109 err=-28 name=HEXEN.WAD dos=39`.
+- **shadowwarrior `74dda2d3`:** five cycles, `committed_bytes` 21,981,184, then `ifs-fail fn=1109 err=-28 name=SWSW12.SHR dos=39`.
+- **Not full:**
+  - the desktop C: journal quota is 268,435,456 and about 10 % used;
+  - the inner C: has about 70 MB free;
+  - the outer FAT32 volume of the image (each run has its own overlay) has 34,683 free 4 KiB clusters, which is 135.5 MiB, by FSInfo and by a FAT count on the host;
+  - on image `90e64163`, before amendment 6, quake committed 57 MB of journal with no ENOSPC.
+- **Where it comes from:** `dos_save.c:52` `save_failed()` sets `s->full` when the store write returns `-FS_ENOSPC`, and `dosvm_disk_write_ready()` then returns ENOSPC while `v->save.full` is set. So an outer write of the `.COW` journal file returned ENOSPC with about 108 MiB nominally free.
+
+**Required:**
+1. **Reproduce.** Model the outer FAT32 with the image's real free space and fragmentation; an 8 KiB-per-cluster equivalent is acceptable if justified. Grow the journal past 30 MB in capacity cycles. Find the ENOSPC source. Candidates:
+   - journal growth requiring contiguous or preallocated extents;
+   - a reservation charged by amendment 6 (double-buffered frozen and active batches, marker and seal reserves) that is never released;
+   - outer cache dirty-space admission returning ENOSPC;
+   - the outer volume's free-cluster census during concurrent writes.
+2. **Fix the class.** ENOSPC from the journal must mean real exhaustion of the volume or the quota. `s->full` must not latch on a transient reservation. A later commit or a freed reservation must clear it.
+3. **Tests:** a 60 MB copy through capacity cycles with the real free-space model; exhaustion of the real volume still gives ENOSPC; replay is unchanged.
+4. **Probably benign, check it:** the new `dos-fail` records show FreeDOS COMMAND probing LFN with 7160h and 7147h and getting AX unchanged (7100h), for example `dos-fail fn=7160 name=C:\FDAUTO.BAT`. Confirm this is the documented "not supported" answer, and record that these records are expected, or suppress them.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf9-report.md`.
+
+**Amendment 8, addendum (2026-10-30 11:45): the journal grows far beyond the bytes copied.** The worktree may hold early edits from a first start; review them.
+
+| Title (run, image af6a3cec) | File copied | File size | Expected journal (≈2× + metadata) | Journal at the ENOSPC | Ratio |
+|---|---|---|---|---|---|
+| terminal `f5b671e8` | TV12S.SHR | 3,748,866 B | ≈7.6 MB | 76,064,256 B (21 cycles of 3.6 MB) | ≈10× |
+| duke3d `89de570f` | DN3DSW13.SHR | 5,848,108 B | ≈12 MB | 43,287,040 B | ≈3.6× |
+| hexen `5f247401` | HEXEN.WAD | 10,644,136 B | ≈23 MB | 27,086,336 B | — |
+| shadowwarrior `74dda2d3` | SWSW12.SHR | 13,233,269 B | ≈26 MB | 21,981,184 B | fault before the end |
+
+- terminal's COPY step ran 298 s. On image `90e64163` (before amendment 6), terminal faulted at 7,569,408 B, a ratio of 2.0: almost done when the old 30 s deadline cut it.
+- Every cycle looks the same: `lazy-defer reason=capacity pending=3520`, then `lazy-run ms=4600-5100 io_ms=4500-5000 drained=3520 advanced_bytes=3604992`. Every few cycles there is one `ms=8600-8900 pending=0->0`.
+
+**Reading.** With the no-progress deadline, the writer keeps making "progress" while writing far more than the file, so the ENOSPC is a consequence. `dos_unified_ifs.c` (around line 320) says admission and deadline failures are retryable and that "Retry replays the same byte range". A replay that appends new records for the same sectors, advances the file position, or allocates inner clusters again would amplify exactly like this. The inner C: (about 70 MB free at the start) or a per-sector table would then be what fills.
+
+**Required, before anything else:** reproduce the amplification with a COPY whose writes hit capacity admission several times. Make a retry idempotent:
+- the same sectors are overwritten in the active batch, never appended twice;
+- the position is never advanced by a failed slice;
+- no cluster is allocated twice.
+
+Assert that journal bytes per file byte stay at about 2× through 20 capacity cycles. Then re-check the ENOSPC with the amplification gone.
+
+**Amendment 8, addendum 2 (2026-10-30 11:46).** rott `dbc7e8d5` on `af6a3cec` fails the same way: `ifs-fail fn=1109 err=-28 name=ROTTSW13.SHR dos=39`.
+- The file is 3,595,834 B; the COPY step took 311 s, with 98 lazy runs.
+- Its journal stopped at 76,036,096 committed bytes, almost exactly where terminal stopped (76,064,256), about 10× the file in both cases.
+
+Two unrelated copies of 3.6–3.7 MB stopping at the same ~72.5 MiB point to a fixed ceiling, on the journal or on the inner volume as the replays allocate, not to a random failure. Find that ceiling as part of the reproduction.
+
+**Amendment 8, addendum 3 (2026-10-30 11:47).** raptor `a5df1811` on `af6a3cec`:
+- **The fault:** `ifs-fail fn=1109 err=-28 name=RAPSW12.SHR dos=39` at `committed_bytes=119,296,000`, for a 1,940,248 B file (about 60× the file). The step took 392 s, with 41 lazy runs.
+- **The close lost data:** the orderly EXIT close then ended with `[dosvm] lifecycle stage=cleanup … result=-30 data_loss=1 retained=0`, after a normal `stage=stop reason=0`. So after the ENOSPC the journal went read-only (EROFS), and **the close lost the session's data**.
+
+Journal size at the ENOSPC against the size of the file being written:
+
+| File size | Journal at the ENOSPC |
+|---|---|
+| 13.2 MB (sw) | 22.0 MB |
+| 10.6 MB (hexen) | 27.1 MB |
+| 5.8 MB (duke3d) | 43.3 MB |
+| 3.6 MB (rott) | 76.0 MB |
+| 3.7 MB (terminal) | 76.1 MB |
+| 1.9 MB (raptor) | 119.3 MB |
+
+The smaller the file, the larger the journal at the fault. That fits a replay loop that rewrites the file repeatedly until a space limit tied to allocation is reached, for example leaked or re-allocated inner clusters on a C: with about 70 MB free.
+
+**Also required:**
+- an ENOSPC, real or not, must never make the journal read-only or turn an orderly close into data loss. The committed state up to the last marker stays sealed and intact; the failed write is reported to DOS, and the session continues writable for files that fit;
+- **test:** a real exhaustion followed by an orderly close keeps every committed byte and reports no data loss.

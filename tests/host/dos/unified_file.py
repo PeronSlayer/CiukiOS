@@ -201,6 +201,7 @@ def released(run, name):
 
 
 def growing_file_tests(cpu, kernel, driver):
+    space_tests(cpu, kernel, driver)
     notification_tests(cpu, kernel, driver)
     progress_tests(cpu, kernel, driver)
     cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
@@ -219,6 +220,30 @@ def growing_file_tests(cpu, kernel, driver):
               f"growing-{chunk}: replay/census/data")
         check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
         print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
+def space_tests(cpu, kernel, driver):
+    # FreeCOM COPY's omitted seek/zero-write/rewind preallocation sequence.
+    # The same workload also reaches actual outer exhaustion and retries the
+    # immutable batch after the fixture owner frees disk space.
+    for exhaust in (False, True):
+        program = OUT / "programs/SPACE.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", "-DCHUNK=61440", "-DTOTAL=62914560", "-DPREALLOC",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        run = boot(cpu, "space-exhaust" if exhaust else "space-copy", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-exhaust" if exhaust else "--dosperf-space",))
+        if exhaust:
+            check("exhaustion=ENOSPC freed_reservation=retry committed=1 full_cleared=1" in run.text,
+                  "space: real outer exhaustion and same-session retry after freeing space")
+        else:
+            check(run.field("CPU")["stop"] == "0" and
+                  "replay_size=62914560 live_size=62914560" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "space: 60 MiB preallocated COPY, 20+ hard-cap drains, amplification and replay")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 SPACE", "H57 DOSPERF", "H57 CAPACITY"))), flush=True)
 
 
 def progress_tests(cpu, kernel, driver):
@@ -288,8 +313,9 @@ def main():
             if fork.sha((artifacts / name).read_bytes()) != record[key]:
                 raise SystemExit("H57 DOSPERF: artifact hash mismatch: " + name)
         cpu = compile_ifs()
-        growing_file_tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
-                           (artifacts / "CIUKIDF.SYS").read_bytes())
+        tests = space_tests if "--space-only" in sys.argv else growing_file_tests
+        tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
+              (artifacts / "CIUKIDF.SYS").read_bytes())
         return 1 if failures else 0
     if not Path("/usr/include/x86emu.h").exists():
         print("H57: unavailable (libx86emu development headers missing)")

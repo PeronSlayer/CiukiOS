@@ -159,21 +159,22 @@ static void snapshot_tests(void) {
         OK(p->read(p,7003,1,c)); uint8_t zero[512]={0}; assert(!memcmp(c,zero,512));
         commit_abandon();
     }
-    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN};
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_ENOSPC};
     for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned cut=1;cut<=events;cut++) {
         snapshot_setup(); snapshot_cut=cut; snapshot_error=errors[i]; snapshot_inject=true;
         struct dos_save *s=durability_provider_save(); uint32_t frontier=s->committed;
         assert(dos_file_volume_flush(commit_volume)==errors[i]); snapshot_io=0;
         assert(!s->failed && !s->writing && s->frozen && s->buffer && s->committed==frontier);
+        assert(!s->readonly && s->full==(errors[i]==-FS_ENOSPC));
         OK(dos_file_volume_flush(commit_volume)); /* exact old attempt, newer batch remains */
-        assert(s->pending==3 && s->buffer && !s->frozen);
+        assert(s->pending==3 && s->buffer && !s->frozen && !s->full);
         OK(dos_file_volume_flush(commit_volume)); assert(!s->pending && !s->buffer_pages);
         commit_abandon(); commit_reopen();
         uint8_t got[512]; struct blkdev *p=commit_volume->provider;
         for (unsigned row=7001;row<=7003;row++) { OK(p->read(p,row,1,got)); assert(!memcmp(got,snapshot_later,512)); }
         commit_abandon();
     }
-    printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,events*3);
+    printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN/ENOSPC retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,(unsigned)(events*sizeof(errors)/sizeof(*errors)));
     snapshot_mirror_test();
     /* Quota includes both markers, and capacity is shared, not doubled. */
     snapshot_setup(); struct dos_save *s=durability_provider_save();
