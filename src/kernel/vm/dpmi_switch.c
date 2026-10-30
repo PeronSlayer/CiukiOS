@@ -286,6 +286,14 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
         int file=dosvm_file_reflect(v,&n,vector,1,image); /* DOS_FILE_DPMI_0300 */
         if (file!=-ENOSYS && file) { pop_record(v); return file; }
     }
+    /* Extenders may call the DOS vector directly with an IRET frame
+     * (0302h). Observe the same continuation as 0300h; this remains a
+     * guest-kernel call, and does not enter the retired v1 bridge. */
+    if (ax==0x0302 && v->unified && dosvm_file_reflect) {
+        uint16_t ivt[2];
+        if (!dosvm_read(v,0x21*4,ivt,sizeof(ivt)) && n.tf.cs==ivt[1] && n.tf.eip==ivt[0])
+            (void)dosvm_file_reflect(v,&n,0x21,2,image); /* DOS_FILE_EXTENDER */
+    }
     dpmi_set_pm(v, false);
     *f = n;
     d->stats.realcalls++;
