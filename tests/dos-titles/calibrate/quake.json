@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -144,7 +144,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -164,7 +164,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
@@ -203,7 +203,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
@@ -223,7 +223,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",

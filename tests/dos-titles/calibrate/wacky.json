@@ -115,7 +115,7 @@
       "settle": {
         "kind": "idle",
         "seconds": 3,
-        "timeout": 1200,
+        "timeout": 400,
         "changed": true
       },
       "expectation": null,
@@ -410,7 +410,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
@@ -432,12 +432,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Enter on Sound setup: the sound setup screen (music and sound effects devices expected)",
+      "screen": "Enter on Sound setup: MUSIC/FX CONFIG (Sound fx device highlighted)",
       "instruction": "Keys: ret",
       "source_line": 108,
       "actions": [
@@ -454,12 +454,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: ret (the first sound choice expected)",
+      "screen": "Enter on Sound fx device: \"Choose device for sound fx\" (None highlighted)",
       "instruction": "Keys: ret",
       "source_line": 108,
       "actions": [
@@ -476,12 +476,267 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Up x5 from None: SoundBlaster highlighted",
+      "instruction": "Keys: up x5",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "up",
+            "up",
+            "up",
+            "up",
+            "up"
+          ],
+          "pause": 0.6
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Enter on SoundBlaster: \"Select number of voices\" (Four voices (Default) highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Enter keeps Four voices: \"Select mixing quality\" (Eight bit mixing highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter keeps Eight bit mixing: MUSIC/FX CONFIG expected (Sound fx device, Music device, Set/test volumes & sounds, Leave menu)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Down: Music device highlighted",
+      "instruction": "Keys: down",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Enter: \"Choose device for music\" (Leave menu... highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Up x6 from Leave menu: SoundBlaster highlighted",
+      "instruction": "Keys: up x6",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "up",
+            "up",
+            "up",
+            "up",
+            "up",
+            "up"
+          ],
+          "pause": 0.6
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Enter on SoundBlaster: \"Unknown Music error code. Press a key...\"",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Enter dismisses the error: \"Choose device for music\" (SoundBlaster highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Down x2: Adlib highlighted",
+      "instruction": "Keys: down x2",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "down",
+            "down"
+          ],
+          "pause": 0.6
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Enter on Adlib: the next screen (MUSIC/FX CONFIG, or an error)",
+      "instruction": "Keys: ret",
+      "source_line": 108,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Exploration: esc (MUSIC/FX CONFIG or the setup menu expected)",
       "instruction": "Keys: esc",
       "source_line": 108,
       "actions": [
@@ -501,7 +756,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-19",
       "group": "sound-setup",
       "screen": "Exploration: esc (the setup menu expected)",
       "instruction": "Keys: esc",
@@ -523,7 +778,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-20",
       "group": "sound-setup",
       "screen": "Esc at the setup menu: SETUP exits and reports the selected music and sound effects",
       "instruction": "Keys: esc",
@@ -567,7 +822,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -592,7 +847,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -617,7 +872,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -642,7 +897,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

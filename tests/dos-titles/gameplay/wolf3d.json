@@ -18,15 +18,6 @@
     {
       "wait": 8
     },
-    "up",
-    "up",
-    "up",
-    "up",
-    "up",
-    "ret",
-    {
-      "wait": 6
-    },
     "ret",
     {
       "wait": 6
