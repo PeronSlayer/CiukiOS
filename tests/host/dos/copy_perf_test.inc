@@ -128,7 +128,9 @@ static void buffer_capacity_tests(void) {
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     uint64_t start=durability_clock;
     unsigned deferred=lazy_defer_logs[0];
-    assert(durability_provider_ready(0)==-VFS_ETIMEOUT && durability_clock-start==2000000);
+    /* Capacity waits up to the 30 s write budget (the kick may need the
+     * supervisor); this fixture has none, so the request deadline ends it. */
+    assert(durability_provider_ready(0)==-VFS_ETIMEOUT && durability_clock-start==30000000);
     fs_request_leave(&scope);
     assert(lazy_defer_logs[0]==deferred+1); /* thousands of pauses, one record */
     request.storage=true; request.deadline=durability_clock+30000000; fs_request_enter(&scope,&request);
