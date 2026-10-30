@@ -227,11 +227,11 @@ static void test_vbe_native_war2_t23(void)
     /* 8. Codex review of 1bb063bd0, P2: a loop that only rewrites a CRTC
      *    register (cursor location 0Eh; vga.display_changes counts it) while
      *    its sampled CS:IP keeps moving is no frame: it loads nothing into
-     *    the adapter and the 5 s first-frame watchdog returns it. */
+     *    the adapter and the absolute first-frame watchdog returns it. */
     war2_alt_enter(); dosvm_fullscreen_poll();
     CHECK(v->fullscreen && fullscreen_linear && !fullscreen_frame_seen);
     unsigned busy_ms = 0, loads = fs_card.changes;
-    for (; busy_ms < 16000 && v->fullscreen; busy_ms += 100) {
+    for (; busy_ms <= FS_FIRST_FRAME_MAX_MS && v->fullscreen; busy_ms += 100) {
         uint32_t changes = v->vga.display_changes;
         port_out(v, 0x3D4, 1, 0x0E); port_out(v, 0x3D5, 1, v->vga.crtc[0x0E] ^ 1u);
         CHECK(v->vga.display_changes != changes);
@@ -240,8 +240,19 @@ static void test_vbe_native_war2_t23(void)
     }
     printf("T23 c42f556e war2 CRTC-only busy loop in VBE full screen: returned after %u ms, cause=%u error=%d, adapter writes=%u\n",
            busy_ms, v->fullscreen_cause, v->fullscreen_error, fs_card.changes - loads);
-    CHECK(!v->fullscreen && !fs_display && busy_ms <= 5200 && fs_card.changes == loads);
+    CHECK(!v->fullscreen && !fs_display && busy_ms >= FS_FIRST_FRAME_MAX_MS &&
+          busy_ms <= FS_FIRST_FRAME_MAX_MS+200 && fs_card.changes == loads);
     CHECK(v->fullscreen_cause == DOSVM_FS_FIRST_FRAME_TIMEOUT && v->fullscreen_error == -ETIMEDOUT);
+    /* fx-fsframe: restoration/redraw and identical DAC stores cannot retry.
+     * A genuinely new palette frame can, just as it can earn the original
+     * VBE first-frame credit. CRTC writes above never supplied that credit. */
+    struct ciuki_rect retry_damage;
+    dosvm_vga_present(v,capture_row,frame_buffer,g_ticks,&retry_damage);
+    CHECK(v->fullscreen_retry && v->fullscreen_error==-ETIMEDOUT);
+    (void)war2_palette(v,4,false);
+    CHECK(v->fullscreen_retry && v->fullscreen_error==-ETIMEDOUT);
+    (void)war2_palette(v,5,false);
+    CHECK(!v->fullscreen_retry && !v->fullscreen_error);
     fs_expected_owner = 0; fs_vbe_available = available;
     (void)dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
     destroy(v, true); empty();

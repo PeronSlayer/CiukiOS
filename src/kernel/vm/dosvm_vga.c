@@ -237,7 +237,15 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
                  * (DOOM's I_FinishUpdate, Wolf3D's VW_UpdateScreen). */
                 if ((p == 0x3D5 || p == 0x3B5) && v->vga.crtc_index == 0x0C) v->video_starts++;
                 window |= access || mode;
+                uint32_t display_before=v->vga.display_changes;
                 cvga_write_port(&v->vga, (uint16_t)p, (uint8_t)(*value >> (8 * i)));
+                /* Match the VBE full-screen first-frame rule: an effective
+                 * 8-bit palette store is drawing; CRTC churn is not. */
+                if (v->fullscreen_retry && (p==0x3C6 || p==0x3C9) &&
+                    v->vga.display_changes!=display_before) {
+                    const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
+                    if (m && m->bpp==8) dosvm_fullscreen_video(v);
+                }
                 if (flip && old_start != (unsigned)v->vga.crtc[0x0C] * 256u + v->vga.crtc[0x0D]) {
                     uint64_t now = g_ticks * 1000u, period = vga_frame_us(&v->vga);
                     v->video_flip_tick = g_ticks;
@@ -1333,7 +1341,9 @@ void dosvm_present_checkpoint(struct dosvm *v)
         /* fx-27: observe D pages only; the presenter reads chained pages
          * from the linear backing, so no deinterleave per sample. */
         if (!v->fullscreen && v->as.pd_phys) video_collect(v, false);
-        if (v->vbe_mode && dosvm_vbe_dirty(v, false)) v->present_vbe_changes++;
+        if (v->vbe_mode && dosvm_vbe_dirty(v, false)) {
+            v->present_vbe_changes++; dosvm_launch_video(v);
+        }
     }
     dosvm_present_notify(v);
 }

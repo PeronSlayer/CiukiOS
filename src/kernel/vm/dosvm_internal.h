@@ -226,6 +226,7 @@ struct dosvm {
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
+    bool fullscreen_retry; /* watchdog return: a new mode/store may rearm auto entry */
     /* f3-61: why the last full-screen session ended (enum dosvm_fullscreen_cause),
      * kept until the next entry for STATUS/probe evidence. */
     uint8_t fullscreen_cause;
@@ -633,6 +634,8 @@ bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
 void dosvm_perf_report(struct dosvm *);
+void dosvm_fullscreen_io_progress(struct dosvm *);
+void dosvm_fullscreen_video(struct dosvm *);
 void dosvm_perf_dump(struct dosvm *);
 void dosvm_startup_report(struct dosvm *, bool force);
 struct dosvm *dosvm_lookup(struct dosvm_key);

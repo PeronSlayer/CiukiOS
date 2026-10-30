@@ -484,6 +484,7 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     unsigned bpp=m->bpp/8u, row_bytes=m->width*bpp;
     uint32_t pages[DOS_VBE_BYTES/PAGE_SIZE/32]={0};
     bool dirty=!capture && vbe_collect(v,m->pitch*m->height,pages);
+    if (dirty) dosvm_launch_video(v);
     uint32_t display=v->vga.display_changes;
     bool full=!v->video_presented || v->video_display!=display;
     if (!full && !dirty) { v->perf.present_cycles+=dosvm_perf_task_clock()-begin; return 0; }

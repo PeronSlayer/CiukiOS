@@ -70,7 +70,9 @@ static uint64_t fs_until;
  * the user's Alt+Enter into full screen is remembered as graphics full screen
  * and a mode-change return enters again; 35 the display refuses (QEMU f3-29):
  * one request, no notice, no setting; 36 a mode-change return enters again,
- * a watchdog return does not; 37 a busy display is retried after 1 s. */
+ * a watchdog return waits for new video evidence; 37 a busy display retries.
+ * fx-fsframe 42/43: timeout then first store/mode, 44: remembered Window,
+ * 45: display fault, 46: timeout without new drawing evidence. */
 static unsigned fs_calls,fs_user_in;
 static int fs_hotkey,fs_error;
 static uint64_t fs_first_call,fs_entered_at[4],fs_return_at;
@@ -276,7 +278,9 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             if (scenario==37 && fs_calls==1) { fs_first_call=clock_ms; errno=EBUSY; return -1; }
             if (scenario==37) assert(clock_ms>=fs_first_call+DOSBOX_AUTO_RETRY_MS);
             fs_entered_at[fs_calls-1]=clock_ms;
-            fs_active=1; fs_hotkey=0; fs_until=clock_ms+(scenario==36 ? 400u : scenario==33 ? 1000u : 100000u);
+            fs_error=0;
+            fs_active=1; fs_hotkey=0;
+            fs_until=clock_ms+(scenario==36 || (scenario>=42 && fs_calls==1) ? 400u : scenario==33 ? 1000u : 100000u);
             return 0;
         }
         assert(scenario==8 && c->focused); fs_active=1; fs_until=clock_ms+100; return 0;
@@ -300,7 +304,17 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
                 if (scenario==33) fs_hotkey=1;                     /* the user's Alt+Enter back */
                 else if (scenario==34 || (scenario==36 && fs_calls==1)) fs_hotkey=0; /* a VBE mode change */
                 else if (scenario==36) { fs_hotkey=0; fs_error=ETIMEDOUT; }   /* the first-frame watchdog */
+                else if (scenario>=42) { fs_hotkey=0; fs_error=scenario==45 ? EIO : ETIMEDOUT; }
             }
+            if ((scenario==42 || scenario==43) && fs_error && clock_ms>=fs_return_at+1200) {
+                /* The kernel's new store/mode evidence clears its timeout.
+                 * State/VIDEO wakes before that must never re-enter. */
+                assert(fs_calls==1);
+                fs_error=0;
+            }
+            if (scenario==43 && fs_return_at && clock_ms<fs_return_at+1200) c->video_mode=0x0D;
+            if (scenario==44 && entered && clock_ms>enter_ms+500)
+                fs_error=clock_ms<enter_ms+2000 ? ETIMEDOUT : 0;
             if (fs_hotkey) c->changed|=CIUKI_DOSVM_FULLSCREEN_HOTKEY;
             if (fs_error) { c->changed|=CIUKI_DOSVM_FULLSCREEN_REFUSED; c->reason=(uint32_t)fs_error; }
         }
@@ -406,8 +420,8 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=41);
-    int network_scenario=scenario>=38 ? scenario : 0;
+    assert(scenario>=0 && scenario<=46);
+    int network_scenario=scenario>=38 && scenario<=41 ? scenario : 0;
     if (network_scenario==40) {
         char *bad[]={"dosbox","--network=bogus","\\TRIAL\\GAME.EXE"};
         assert(dosbox_main(3,bad)==2 && !surfaces && !phase);
@@ -437,7 +451,7 @@ int main(int argc, char **argv)
         assert(fwrite(saved,1,sizeof(saved)-1,f)==sizeof(saved)-1 && !fclose(f));
     }
     struct dosbox_profile profile;
-    if (scenario==34) assert(!dosbox_profile_usage_save("\\DOOM\\DOOM.EXE",DOSBOX_SCREEN_WINDOW));
+    if (scenario==34 || scenario==44) assert(!dosbox_profile_usage_save("\\DOOM\\DOOM.EXE",DOSBOX_SCREEN_WINDOW));
     if ((scenario>=24 && scenario<=26) || scenario==30) {
         dosbox_profile_default(&profile,"\\DOOM\\DOOM.EXE -config CIUKI.CFG");
         if (scenario==24 || scenario==30) profile.close_on_exit=0; else profile.warn=0;
@@ -511,7 +525,7 @@ int main(int argc, char **argv)
     if (scenario == 0 || scenario == 4 || scenario == 7) assert(armed && entered && console_at == 1);
     if (scenario == 6) assert(!armed && !entered);
     if (scenario==8) assert(fs_command && fs_panel_seen && !fs_active && back_seen==1 && !notice_seen);
-    else assert(!back_seen || scenario==36);
+    else assert(!back_seen || scenario==36 || scenario>=42);
     if (scenario<33) assert(fs_calls==(scenario==8 ? 1u : scenario==19 ? (unsigned)fs_command : 0u));
     {
         /* fx-dosfull: what the DOS Box remembered for \DOOM\DOOM.EXE. */
@@ -533,11 +547,18 @@ int main(int argc, char **argv)
             assert(fs_calls==2 && fs_entered_at[1]>=fs_return_at+DOSBOX_AUTO_RETURN_MS && back_seen==1 && !loaded);
         } else if (scenario==37) {
             assert(fs_calls==2 && !loaded && fs_panel_seen);
+        } else if (scenario==42 || scenario==43) {
+            assert(fs_calls==2 && fs_entered_at[1]>=fs_return_at+1200 && !loaded && fs_panel_seen);
+        } else if (scenario==44) {
+            assert(!fs_calls && loaded==1 && stored.screen==DOSBOX_SCREEN_WINDOW);
+        } else if (scenario==45 || scenario==46) {
+            assert(fs_calls==1 && !loaded && back_seen==1);
         } else assert(!loaded);
         if (loaded==1) { char path[192]; assert(!dosbox_profile_path(stored.key,path,sizeof(path)) && !unlink(path)); }
         (void)rmdir(DOSBOX_SETTINGS_DIR);
     }
-    if (scenario>=33) printf("PASS fx-dosfull scenario=%d full-screen requests=%u (33 auto entry, Alt+Enter back remembered; 34 remembered Window, Alt+Enter remembered; 35 refusal: one request, window, nothing stored; 36 mode change re-enters, watchdog does not; 37 busy retried)\n",scenario,fs_calls);
+    if (scenario>=33) printf("PASS fx-dosfull scenario=%d full-screen requests=%u (33 auto entry, Alt+Enter back remembered; 34 remembered Window, Alt+Enter remembered; 35 refusal: one request, window, nothing stored; 36 mode change re-enters, watchdog waits for video; 37 busy retried)\n",scenario,fs_calls);
+    if (scenario>=42) printf("PASS fx-fsframe scenario=%d full-screen requests=%u\n",scenario,fs_calls);
     if (scenario==18 || scenario==19) assert(save_full_notice==1 && !drive_full_notice && presents && !error_seen);
     /* fx-dosc: a window without a Games title is told its own C: is full. */
     if (scenario==6) assert(drive_full_notice==1 && !save_full_notice && presents && !error_seen);
