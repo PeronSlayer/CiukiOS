@@ -456,6 +456,12 @@ runtime, pending shrink and acknowledged journal owned for Retry. The
 private unmount spends its existing endpoint promise: remaining clean-flag
 records and commit/seal markers are accounted separately, and retries resume
 after completed marker/mirror transitions without fresh outer capacity.
+Amendment 11 completes ordinary mirror repair and its initial commit before
+entering that fixed budget. The final journal seal is also preparation:
+a retryable seal failure retains the unified binding, tables and runtime.
+Pending shrink capacity pressure during STOPPING drives the existing volume
+repair/snapshot/writeback path and resumes under the same storage deadline;
+an attempt that drains no batch returns its retryable error.
 An interrupted shrink's mirror repair also advances its reclamation cursor
 and free-count accounting before another allocator can reuse that cluster.
 Amendment 2 also retains an interrupted logical FAT mirror intent after the

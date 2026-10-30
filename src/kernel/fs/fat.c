@@ -2534,12 +2534,15 @@ int fat_unmount(struct fat_volume *v) {
     /* Only a quiesced private logical close spends a fixed journal promise.
      * A physical detach may be retried after ordinary filesystem use. */
     if (!v->dev->logical) v->unmount_phase=0;
-    int e=logical_admit(v,0); if (e) return e;
+    int e;
     if (!v->unmount_phase) {
+        /* Ordinary mirror repair still owns ordinary admission. It must
+         * not consume either of the two promised clean-flag records. */
         e=fat_commit(v); if (e) return e;
         v->unmount_phase=1;
         fat_census_end(v);
     }
+    e=logical_admit(v,0); if (e) return e;
     if (v->writable_session && !v->readonly && cleanbit(v) && !v->dirty_preserved) {
         while (v->unmount_phase<=v->fats) {
             if ((e=set_clean_copy(v,v->unmount_phase-1,true))) return e;
