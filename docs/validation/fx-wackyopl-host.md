@@ -38,6 +38,28 @@ The older mixed PIT/OPL pacing fixture expected the FM flag to remain clear
 after 50 ms off CPU. Replace that expectation with an overflow while keeping
 its assertion that the PIT latch and foreground accounting do not move.
 
+## fx-oplfix: Amendment 1 timer observations
+
+The amendment leaves the round-1 clock and game investigation unchanged.
+The [YMF262 data sheet (alternate mirror)](https://map.grauw.nl/resources/sound/yamaha_ymf262.pdf)
+is the hardware register reference; the original Bitsavers URL returned HTTP
+403 during this check. For the precise running-counter reload ordering, the
+checked [DOSBox Staging implementation](https://raw.githubusercontent.com/dosbox-staging/dosbox-staging/main/src/hardware/audio/opl.cpp)
+calls `Timer::Update` before `Timer::SetCounter` for both 02h and 03h.
+`Update` retires elapsed cycles with the previous interval; `SetCounter`
+changes the reload interval without changing the current trigger.
+
+CiukiOS must likewise update the selected timer before replacing its period.
+Otherwise unobserved overflows are later calculated with the new interval,
+shifting the current deadline. The audio snapshot must refresh status before
+copying timer timestamps, within its existing IRQ-protected section, because
+that status call can be the first observation of an overflow.
+
+The independent host regression covers both timers at 388h, 220h and 228h:
+first observation via snapshot, counter replacement after multiple elapsed
+cycles, reset, the old current deadline and the following new reload deadline.
+Commands and before/after results: `build/codex/fx-oplfix-report.md`.
+
 ## SETUP finding
 
 The local shareware archive contains a nested ZIP, `WWSW11.SHR`. SETUP.EXE
