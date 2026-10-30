@@ -436,12 +436,24 @@ static void perf_cleanup(void) {
     assert(entry.size && entry.size<=perf_live_size);
     if (perf_cut) assert(entry.size<perf_live_size); else assert(entry.size==perf_live_size);
     int h=vfs_open(&CVOL.table,"C:\\GROW.DAT",VFS_READ,VFS_DENY_NONE,0); assert(h>=0);
-    uint8_t data[4096]; size_t done; unsigned at=0;
+    uint8_t data[4096]; size_t done; unsigned at=0, bad=0, run=0;
+    int value=-1;
     while (at<entry.size) {
+        memset(data,0xcc,sizeof(data));
         PERF_OK(vfs_read(&CVOL.table,h,data,sizeof(data),&done)); assert(done);
-        for (unsigned i=0;i<done;i++) assert(data[i]==0x5a);
+        for (unsigned i=0;i<done;i++) {
+            int next=data[i]==0x5a ? -1 : data[i];
+            if (next!=value) {
+                if (value>=0) fprintf(stderr,"H57 DATA mismatch offsets=[%u,%u) actual=%02x expected=5a\n",run,at+i,value);
+                run=at+i; value=next;
+            }
+            bad+=next>=0;
+        }
         at+=(unsigned)done;
     }
+    if (value>=0) fprintf(stderr,"H57 DATA mismatch offsets=[%u,%u) actual=%02x expected=5a\n",run,at,value);
+    fprintf(stderr,"H57 DATA checked=%u mismatched=%u\n",at,bad);
+    assert(!bad);
     assert(at==entry.size); PERF_OK(vfs_close(&CVOL.table,h));
     uint8_t *seen=calloc(CVOL.fat.clusters+2,1); assert(seen);
     perf_audit_dir(&CVOL.fat,0,seen,0);

@@ -294,13 +294,17 @@ def space_tests(cpu, kernel, driver):
     # FreeCOM COPY's omitted seek/zero-write/rewind preallocation sequence.
     # The same workload also reaches actual outer exhaustion and retries the
     # immutable batch after the fixture owner frees disk space.
-    for exhaust in (False, True):
+    for exhaust, replace in ((False, False), (False, True), (True, False)):
         program = OUT / "programs/SPACE.COM"
         program.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["nasm", "-f", "bin", "-DCHUNK=61440", "-DTOTAL=62914560", "-DPREALLOC",
+                        *(["-DREPLACE"] if replace else []),
                         "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
-        run = boot(cpu, "space-exhaust" if exhaust else "space-copy", kernel, "GROW.COM",
-                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+        files = {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver}
+        if replace:
+            files["/GROW.DAT"] = b"\xa5" * 32768
+        run = boot(cpu, "space-exhaust" if exhaust else "space-replace" if replace else "space-copy", kernel, "GROW.COM",
+                   files,
                    args=("--dosperf-exhaust" if exhaust else "--dosperf-space",))
         if exhaust:
             check("exhaustion=ENOSPC freed_reservation=retry committed=1 full_cleared=1" in run.text,
@@ -309,7 +313,8 @@ def space_tests(cpu, kernel, driver):
             check(run.field("CPU")["stop"] == "0" and
                   "replay_size=62914560 live_size=62914560" in run.text and
                   "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
-                  "space: 60 MiB preallocated COPY, 20+ hard-cap drains, amplification and replay")
+                  f"space: 60 MiB preallocated COPY {'replacing existing destination' if replace else 'creating destination'}, "
+                  "20+ hard-cap drains, amplification and replay")
         print("\n".join(line for line in run.text.splitlines()
                         if line.startswith(("H57 SPACE", "H57 DOSPERF", "H57 CAPACITY"))), flush=True)
 

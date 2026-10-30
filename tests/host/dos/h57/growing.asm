@@ -9,12 +9,35 @@ org 0x100
     mov di, buffer
     mov ax, 0x5a5a
     rep stosw
+%ifdef REPLACE
+    ; Replace an existing destination through the LFN entry, then use the
+    ; ordinary seek/write/close path as FreeCOM COPY does.
+    mov ax, 0x716c
+    mov bx, 0x42
+    xor cx, cx
+    mov dx, 0x12
+    mov si, name
+    xor di, di
+    int 0x21
+    jc failed
+    cmp cx, 3
+    jne failed
+    mov bx, ax
+    mov ax, 0x4202
+    xor cx, cx
+    xor dx, dx
+    int 0x21
+    jc failed
+    or ax, dx
+    jnz failed
+%else
     mov dx, name
     xor cx, cx
     mov ah, 0x3c
     int 0x21
     jc failed
     mov bx, ax
+%endif
 %ifdef PREALLOC
     ; FreeCOM COPY first seeks to source length and writes zero bytes.
     mov ax, 0x4200

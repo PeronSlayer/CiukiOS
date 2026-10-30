@@ -1,5 +1,44 @@
 # Windows 98 DOS Box long filenames (fx-lfn)
 
+## Amendment 5 investigation (2026-10-30)
+
+The [Microsoft LFN specification, section 6.1](https://www.karry.cz/download/longfilename.pdf)
+and [RBIL 716Ch](https://fd.lod.bz/rbil/interrup/dos_kernel/21716c.html)
+require a missing action-12h target to be created (CX=2), and an existing
+target to be replaced (CX=3). Retain Amendment 4's distinction rather than
+recreating a newly created read-only file. [RBIL AH=40h](https://fd.lod.bz/rbil/interrup/dos_kernel/2140.html)
+defines a zero-byte write as resizing to the current file position; seeking
+back to zero must then write the reserved file's beginning. The owner's
+Windows 98 Resource Kit `wrkc28_5.htm`, “Installable File Systems,” describes
+DOS requests through IFS/VFAT and the shared VCACHE. This is a single native
+file and allocation chain throughout create, preallocation, write and close.
+
+Investigate the reported 60 MiB replay corruption with the actual fork,
+adapter, native FAT and capacity-drain path. Report contiguous unexpected
+byte ranges and values before asserting on replay data, so a recurrence
+identifies the damaged offsets. Do not infer a production fix from a
+sanitizer exit or remove any Amendment 4 correction to obtain a passing run.
+
+The pinned FreeCOM 0.85a source archive's `cmd/copy.c:377-404` confirms
+seek-to-source-length, zero-byte truncate/extend, rewind, buffered copy,
+final truncate and ordinary close; the same sequence is in
+[upstream FreeCOM](https://github.com/FDOS/freecom/blob/master/cmd/copy.c).
+Add a real-fork 716Ch action-12h replacement of a pre-existing 32 KiB
+destination to the 60 MiB test, plus a native boundary test of action-12h
+creation and replacement with position-dependent data and a partial final
+sector. Poison read buffers before replay verification.
+
+In this sandbox the original COPY, both single-hunk comparisons (old
+truncate condition, old OEM conversion), and the new replacement COPY all
+verify the complete 62,914,560-byte range as 0x5A. No damaged offset was
+observed and no production correction is justified by these runs. The full
+H57 replay exits nonzero because LeakSanitizer cannot inspect processes;
+the later H61/Quake stages are not reached. The file-API script completes its
+functional checks, including the new patterned-data tests in both provider
+modes, then encounters the same LSan failure. These are incomplete acceptance
+results, not passing qualifications. Exact commands and remaining diagnosis
+are recorded under “Round 2” in `build/codex/fx-lfn2-report.md`.
+
 ## Sources and implementation decision
 
 Sources checked on 2026-10-30. RBIL and the Resource Kit were read before

@@ -300,6 +300,45 @@ static void lfn_round5_tests(struct dfv2_backend *b) {
     CHECK(!lfn_gate_holds); ifs->view[3].gate=saved_gate;
     puts("fx-lfn Amendment 4: PASS OEM SFN/SFT/DTA, action 12 creation, no-critical flag/retry, SDA extended errors and gated full-search cleanup");
 }
+static void lfn_copy_tests(struct dfv2_backend *b) {
+    uint8_t *input=guest+0x98000,*sft=guest+0x95000;
+    const unsigned size=8705;
+    for (unsigned replace=0;replace<2;replace++) {
+        strcpy((char *)input,"C:\\Copy Preallocated.txt");
+        struct dfv2_call k=lfn_call(b,0x716c,0x42,0,0x12,0);
+        CHECK(!(k.flags&1) && k.cx==(replace ? 3 : 2));
+        CHECK(!fs_rd32(sft+0x11) && !fs_rd32(sft+0x15));
+        /* FreeCOM's seek/zero-write/rewind, then ordinary writes/close. */
+        fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300);
+        fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+        fs_wr32(sft+0x15,size);
+        struct dfv2_critical c={0};
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+        CHECK(fs_rd32(sft+0x11)==size && fs_rd32(sft+0x15)==size);
+        fs_wr32(sft+0x15,0);
+        for (unsigned at=0;at<size;) {
+            unsigned chunk=size-at; if (chunk>4096) chunk=4096;
+            for (unsigned i=0;i<chunk;i++) input[0x300+i]=(uint8_t)((at+i)^((at+i)>>8)^(replace ? 0x5a : 0xa5));
+            k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=chunk};
+            CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1) && k.cx==chunk);
+            at+=chunk;
+        }
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        lfn_close(b);
+        int h=vfs_open(&native_table,"C:\\Copy Preallocated.txt",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0);
+        uint8_t data[4096]; size_t done;
+        for (unsigned at=0;at<size;at+=(unsigned)done) {
+            memset(data,0xcc,sizeof(data));
+            OK(vfs_read(&native_table,h,data,sizeof(data),&done)); CHECK(done && done<=size-at);
+            for (unsigned i=0;i<done;i++) CHECK(data[i]==(uint8_t)((at+i)^((at+i)>>8)^(replace ? 0x5a : 0xa5)));
+        }
+        OK(vfs_read(&native_table,h,data,1,&done)); CHECK(!done); OK(vfs_close(&native_table,h));
+    }
+    OK(vfs_delete(&native_table,"C:\\Copy Preallocated.txt"));
+    puts("fx-lfn Amendment 5: PASS action 12 create/replace, preallocation/rewind, patterned ordinary writes/close");
+}
 static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     uint8_t *input=guest+0x98000,*output=guest+0x99000,*psp=guest+0x20000;
     u->layout.field[DFV2_PSP]=(struct dos_file_far){DFV2_SDA_PSP,0x9200};
@@ -453,5 +492,6 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     u->layout.nul=nul;
     lfn_amendment_tests(b);
     lfn_round5_tests(b);
+    lfn_copy_tests(b);
     puts("fx-lfn native: PASS create/ordinary I/O/alias collision/find/rename/truename/delete, CDS, metadata, FILETIME, D: and pointers");
 }
