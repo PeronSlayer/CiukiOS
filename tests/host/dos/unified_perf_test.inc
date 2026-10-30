@@ -26,6 +26,11 @@ int durability_provider_ready(void *);
 uint32_t durability_provider_progress(void *,uint64_t *);
 void durability_provider_clock(uint64_t (*)(void *));
 static bool perf_enabled,perf_cut,perf_counting;
+static bool perf_pakread;
+static unsigned perf_pakread_late,perf_pakread_expired;
+static uint64_t pakread_chain_before,pakread_fat_before;
+static uint64_t pakread_chain_max,pakread_fat_max;
+static unsigned pakread_blocks;
 static bool perf_threaded,perf_no_kick;
 static bool perf_hard_cap,perf_cap_wait;
 static bool perf_slow,perf_stall,perf_stalled;
@@ -59,6 +64,32 @@ static uint64_t perf_total_work(void) {
     uint64_t n=0;
     for (unsigned l=0;l<2;l++) for (unsigned k=0;k<FS_WORK_COUNT;k++) n+=perf_work[l][k];
     return n;
+}
+static void pakread_completed(struct vfs_table *t,size_t done) {
+    if (t==&CVOL.table && done==(perf_pakread_late==1 ? 12u : 1216u)) {
+        /* Expire only after a real native file chunk has reached the IFS.
+         * No byte/count/error is replaced by this clock-only seam. */
+        assert(t->request && t->request->deadline);
+        g_ticks=(t->request->deadline+999u)/1000u;
+        perf_pakread_expired++;
+    }
+}
+static void pakread_observe(struct vfs_table *t,size_t n,bool complete) {
+    if (t==&CVOL.table || n!=65536) return;
+    if (!complete) {
+        pakread_chain_before=perf_work[0][FS_WORK_CHAIN];
+        pakread_fat_before=perf_work[0][FS_WORK_FAT_ENTRY];
+    } else {
+        uint64_t links=perf_work[0][FS_WORK_CHAIN]-pakread_chain_before;
+        uint64_t entries=perf_work[0][FS_WORK_FAT_ENTRY]-pakread_fat_before;
+        if (links>pakread_chain_max) pakread_chain_max=links;
+        if (entries>pakread_fat_max) pakread_fat_max=entries;
+        pakread_blocks++;
+        /* The 64 MiB maximum fixture, fragmented into 4 KiB clusters,
+         * needs at most 16384 positioning links plus 32 run decodes.
+         * Cost is in the chain length, never in the 256 VM cache slots. */
+        assert(links<=16384 && entries<=16416);
+    }
 }
 void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
     if (!perf_counting) return;
@@ -333,7 +364,13 @@ static void perf_cleanup(void) {
      * discard the outer cache, then replay the actually written prefix. */
     perf_counting=false; durability_provider_close();
     vfs_table_destroy(&perf_table); vfs_destroy(&perf_space); cache_destroy(&CACHE);
-    if (stopped!=0) { free(perf_disk); return; }
+    if (stopped!=0 || perf_pakread) {
+        if (perf_pakread_late) assert(perf_pakread_expired);
+        if (perf_pakread) printf("H57 PAKREAD late=%u expired=%u base_blocks=%u max_chain=%llu max_fat=%llu\n",
+            perf_pakread_late,perf_pakread_expired,pakread_blocks,
+            (unsigned long long)pakread_chain_max,(unsigned long long)pakread_fat_max);
+        free(perf_disk); return;
+    }
     unsigned pages=512u*1024*1024/4096;
     PERF_OK(cache_init(&CACHE,cache_initial_bytes(pages,pages-4096,4096)));
     PERF_OK(fat_mount(&perf_fat,&CACHE,&perf_device,0,1048576,true));

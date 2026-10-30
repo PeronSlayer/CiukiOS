@@ -308,6 +308,9 @@ def main():
                                   ("RUNALL.COM", "h56/runall"))}
     files = guest | {"/CIUKIDF.SYS": driver}
     boots = 0
+    pakread = module("h57_pakread", ROOT / "tests/host/dos/pakread.py")
+    check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads")
+    boots += 5
     growing_file_tests(cpu, kernel, driver)
 
     # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
