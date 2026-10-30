@@ -5,9 +5,13 @@
 #define SAVE_BUFFER_SECTORS 3584u
 #define SAVE_BUFFER_HIGH 3072u
 #define SAVE_BUFFER_SLOT 0x80000000u
+#define SAVE_FROZEN_SLOT 0x40000000u
+#define SAVE_SLOT_MASK (SAVE_BUFFER_SLOT|SAVE_FROZEN_SLOT)
 struct dos_save_buffer {
     struct sha256_ctx prefix;
-    uint32_t start,count;
+    uint32_t start,count,previous;
+    struct sha256_ctx result;
+    bool seal;
     uint8_t *data[SAVE_BUFFER_SECTORS/8u];
     uint32_t *lba[(SAVE_BUFFER_SECTORS+1023u)/1024u];
 };
@@ -22,11 +26,11 @@ static void buffer_free_page(struct dos_save *s,void *p) {
     if (s->release) s->release(s->memory,p); else fs_page_free(p);
     s->buffer_pages--;
 }
-static void buffer_release(struct dos_save *s) {
-    struct dos_save_buffer *b=s->buffer; if (!b) return;
+static void buffer_release(struct dos_save *s,struct dos_save_buffer *b) {
+    if (!b) return;
     for (unsigned i=0;i<SAVE_BUFFER_SECTORS/8u;i++) { buffer_free_page(s,b->data[i]); if (!(i%8u)) fs_service(); }
     for (unsigned i=0;i<(SAVE_BUFFER_SECTORS+1023u)/1024u;i++) buffer_free_page(s,b->lba[i]);
-    buffer_free_page(s,b); s->buffer=0;
+    buffer_free_page(s,b);
 }
 void dos_save_buffer_enable(struct dos_save *s) { if (s->append) s->buffering=true; }
 bool dos_save_buffer_pressure(const struct dos_save *s) {
@@ -65,7 +69,8 @@ static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
 }
 void dos_save_release(struct dos_save *s)
 {
-    buffer_release(s);
+    buffer_release(s,s->buffer); buffer_release(s,s->frozen);
+    s->buffer=s->frozen=0; s->writing=false;
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) {
         if (s->release) s->release(s->memory,s->index[i]); else fs_page_free(s->index[i]);
         s->index[i]=0; s->index_pages--; fs_service();
@@ -75,7 +80,7 @@ void dos_save_release(struct dos_save *s)
  * versions. An interrupted append retries the identical immutable batch at
  * the same offsets. No committed sector or hash prefix is rewritten. */
 static void buffer_read(void *arg,uint32_t at,void *out,unsigned n) {
-    struct dos_save *s=arg; struct dos_save_buffer *b=s->buffer;
+    struct dos_save_buffer *b=arg;
     while (n) {
         unsigned block=at/512u,offset=at%512u,step=512u-offset;
         if (step>n) step=n;
@@ -91,17 +96,63 @@ static void buffer_read(void *arg,uint32_t at,void *out,unsigned n) {
         memcpy(out,source+offset,step); out=(uint8_t *)out+step; at+=step; n-=step;
     }
 }
-static int buffer_append(struct dos_save *s) {
-    struct dos_save_buffer *b=s->buffer; if (!b || !b->count) return 0;
-    int e=s->append(s,b->start,b->count*1024u+512u,buffer_read,s);
-    if (e) return save_failed(s,e);
+/* Freeze only under the private FAT writer turn, after mirror repair. The
+ * marker is reserved now so newer records never reuse its offset. A failed
+ * attempt keeps this same batch, prefix and marker for byte-identical retry. */
+int dos_save_freeze(struct dos_save *s,bool seal) {
+    if (!s->buffering) return -FS_EINVAL;
+    if (s->failed) return -FS_EIO;
+    if (s->writing) return -FS_EAGAIN;
+    if (!s->frozen) {
+        if (!s->pending && s->committed && (!seal || s->sealed)) return 0;
+        if (s->end>s->quota-512u) return save_failed(s,-FS_ENOSPC);
+        struct dos_save_buffer *b=s->buffer;
+        if (!b) { b=buffer_page(s); if (!b) return -FS_ENOMEM; b->start=s->end; }
+        b->prefix=s->hash; b->previous=s->committed; b->seal=seal;
+        for (unsigned i=0;i<b->count;i++) {
+            uint32_t *slot=save_slot(s,buffer_lba(b,i),false);
+            *slot=SAVE_FROZEN_SLOT|i;
+        }
+        s->frozen=b; s->buffer=0; s->end+=512u;
+    }
+    s->writing=true; return 0;
+}
+/* No shared mutable journal fields are written here, including error flags.
+ * The provider publishes all results when it reacquires its short gate. */
+int dos_save_writeback(struct dos_save *s) {
+    struct dos_save_buffer *b=s->frozen; if (!b) return 0;
+    int e=0;
+    if (b->count) e=s->append(s,b->start,b->count*1024u+512u,buffer_read,b);
     struct sha256_ctx hash=b->prefix;
-    for (unsigned i=0;i<b->count;i++) {
-        uint8_t header[512]; buffer_read(s,i*1024u,header,512);
+    for (unsigned i=0;!e && i<b->count;i++) {
+        uint8_t header[512]; buffer_read(b,i*1024u,header,512);
         sha256_update(&hash,header,512); sha256_update(&hash,buffer_data(b,i),512);
         fs_service();
     }
-    s->hash=hash; return 0;
+    uint8_t marker[512]={0}; memcpy(marker,"CSCOM01",8);
+    uint32_t at=b->start+b->count*1024u;
+    fs_wr32(marker+8,at); fs_wr32(marker+12,b->previous);
+    fs_wr32(marker+16,b->seal ? 1u : 0u); save_digest(&hash,marker+32); save_check(marker);
+    if (!e) e=s->io.flush(s->io.arg);
+    if (!e) e=s->io.write(s->io.arg,at,marker,512);
+    if (!e) e=s->io.flush(s->io.arg);
+    if (!e) { sha256_update(&hash,marker,512); b->result=hash; }
+    return e;
+}
+int dos_save_retire(struct dos_save *s,int e) {
+    struct dos_save_buffer *b=s->frozen;
+    if (!e && b) {
+        for (unsigned i=0;i<b->count;i++) {
+            uint32_t *slot=save_slot(s,buffer_lba(b,i),false);
+            if (*slot==(SAVE_FROZEN_SLOT|i)) *slot=b->start+i*1024u+512u;
+        }
+        s->hash=b->result; s->committed=b->start+b->count*1024u+512u;
+        __atomic_sub_fetch(&s->pending,b->count,__ATOMIC_RELEASE);
+        s->sealed=b->seal && !s->buffer;
+        s->frozen=0; buffer_release(s,b);
+    }
+    s->writing=false;
+    return e ? save_failed(s,e) : 0;
 }
 static int save_commit(struct dos_save *s,bool seal)
 {
@@ -138,21 +189,20 @@ int dos_save_commit(struct dos_save *s,bool seal)
 {
     struct fs_request_scope scope; struct vfs_request request;
     save_request_enter(&scope,&request);
-    int e=s->failed ? -FS_EIO : buffer_append(s);
-    if (!e) e=save_commit(s,seal);
-    if (!e && s->buffer) {
-        struct dos_save_buffer *b=s->buffer;
-        for (unsigned i=0;i<b->count;i++) {
-            uint32_t *slot=save_slot(s,buffer_lba(b,i),false);
-            *slot=b->start+i*1024u+512u;
-        }
-        buffer_release(s);
-    }
+    int e=0;
+    if (!s->buffering) e=save_commit(s,seal);
+    else do {
+        e=dos_save_freeze(s,seal);
+        if (e || !s->frozen) break;
+        e=dos_save_retire(s,dos_save_writeback(s));
+        /* A retained unsealed attempt must finish unchanged before a seal. */
+    } while (!e && (s->pending || (seal && !s->sealed)));
     fs_request_leave(&scope); return e;
 }
 int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
                   const struct dos_save_identity *id,uint32_t size)
 {
+    if (s->buffer || s->frozen || s->writing) return -FS_EBUSY;
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
     /* Buffering belongs to the current backing provider. Reopening a
      * released object must not retain another provider's append callback. */
@@ -220,8 +270,9 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
     uint32_t *slot=save_slot(s,lba,false);
-    if (slot && (*slot&SAVE_BUFFER_SLOT)) {
-        memcpy(data,buffer_data(s->buffer,*slot&~SAVE_BUFFER_SLOT),512); return 0;
+    if (slot && (*slot&SAVE_SLOT_MASK)) {
+        struct dos_save_buffer *b=(*slot&SAVE_BUFFER_SLOT) ? s->buffer : s->frozen;
+        memcpy(data,buffer_data(b,*slot&~SAVE_SLOT_MASK),512); return 0;
     }
     return slot && *slot ? save_io(s,*slot,data,512,false) : -FS_ENOENT;
 }
@@ -240,14 +291,14 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     if (s->buffering) {
         if (!s->buffer) {
             s->buffer=buffer_page(s); if (!s->buffer) return -FS_ENOMEM;
-            s->buffer->prefix=s->hash; s->buffer->start=s->end;
+            s->buffer->start=s->end;
         }
         struct dos_save_buffer *b=s->buffer; unsigned i=b->count;
         /* Keep repair capacity even if a large truncate/gap write exhausts
          * this request's ordinary capacity halfway through a publication. */
         const struct vfs_request *r=fs_request_current();
         unsigned limit=r && r->storage ? SAVE_BUFFER_SECTORS : SAVE_BUFFER_SECTORS-64u;
-        if (i>=limit) return -FS_EAGAIN;
+        if (s->pending>=limit) return -FS_EAGAIN;
         if (!b->data[i/8u]) b->data[i/8u]=buffer_page(s);
         if (!b->lba[i/1024u]) b->lba[i/1024u]=buffer_page(s);
         if (!b->data[i/8u] || !b->lba[i/1024u]) return -FS_ENOMEM;

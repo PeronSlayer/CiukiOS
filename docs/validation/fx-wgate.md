@@ -1,5 +1,88 @@
 # fx-wgate validation
 
+## fx-dosperf amendment 1: snapshot decision (2026-10-30)
+
+Amendment 2 retains the same write-behind/explicit-commit decision from
+Microsoft KB 247485 and Resource Kit chapters 10 and 28. Capacity admission
+must happen before the private writer turn or provider gate is held, while
+frozen-batch writeback releases both. The regression extends the production
+IFS copy model to a 12 MiB single file and measures the longest request as
+well as total time. This is a CiukiOS admission decision, not a timer or
+capacity prescribed by Windows 98.
+
+Rechecked the owner's Resource Kit at `build/rskt/wrkc10_6.htm:539–545`
+(VCACHE), `wrkc10_7.htm:43` (VFAT lazy writes), `wrkc26_4.htm`
+(dynamic cache and lazy writing), and `wrkc10_9.htm:378–390` (explicit
+commits/write-behind), together with Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM).
+Deferred ordinary writes and synchronous explicit commits remain the model.
+The sources do not specify CiukiOS batch ownership or its timer.
+
+Implementation decision: lazy volume flush repairs mirrors under the writer
+turn, freezes a complete-publication batch under the provider gate, then
+releases both before durable I/O. A separate mutable batch owns newer sector
+versions. Only retirement under the gate changes shared hash/index/frontiers.
+Retry keeps the exact frozen bytes and reserved marker offset. Both batches
+share the existing sector capacity, quota and VM allocation callbacks.
+Explicit commits join an in-flight snapshot before draining newer writes.
+Immutable journal-prefix reads need independent positioned reads, so a FAT
+read during foreground write admission cannot join the append description's
+durability wait. Existing device/queue failure classification remains intact.
+Review follow-up: this independent FAT parser must propagate corruption
+back to its owning volume, exactly as ordinary positioned reads do. A
+quarantined identity still refuses reads before parsing. Dropping
+serialization must not drop confirmed device/corruption failures.
+
+### Amendments 1 and 2, including the small-write addendum: host results
+
+Final production IFS/provider/journal/outer FAT/cache run:
+
+| MiB | Request bytes | Files | Barriers | Commits | Outer transactions | Physical write bytes | ATA commands | Model us | Longest INT 21h us |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 16384 | 1 | 6 | 1 | 2 | 2107904 | 78 | 119091 | 118975 |
+| 4 | 16384 | 1 | 18 | 3 | 6 | 8424960 | 297 | 574713 | 236578 |
+| 12 | 16384 | 1 | 48 | 8 | 16 | 25268224 | 894 | 1694212 | 220616 |
+| 12 | 512 | 3 | 54 | 9 | 18 | 25274880 | 907 | 1677206 | 223826 |
+| 12 | 1024 | 3 | 54 | 9 | 18 | 25274880 | 907 | 1675206 | 219857 |
+| 12 | 2048 | 3 | 54 | 9 | 18 | 25274880 | 907 | 1676206 | 219919 |
+| 12 | 4096 | 3 | 54 | 9 | 18 | 25274880 | 907 | 1677206 | 220926 |
+
+Every create/write/close succeeds, and every payload byte and exact EOF is
+checked. One journal and worker span all three small-write files. The 12 MiB
+single-file run needs seven capacity waits/lazy runs; each three-file run
+needs six. Longest request includes create/close and all modeled transport
+and transfer work running during the request, conservatively charging
+concurrent lazy work. All assertions pass: <=2 s/request, <=1 s/MiB,
+1 MiB <=8 barriers, 4 MiB <=18 barriers/3 commits/6 outer transactions,
+12 MiB <=54/9/18, and the lead-accepted 2.02x regression ceiling.
+
+For the 12 MiB single-file run, per MiB: 4 barriers, 2/3 commits, 4/3 outer
+transactions, 2105685.33 write bytes, 74.5 ATA commands and 141184.33 modeled
+microseconds. Three-file runs cost 4.5 barriers, 0.75 commits, 1.5 outer
+transactions, 2106240 bytes and 75.5833 commands per MiB. Four barriers per
+batch are outer FAT publication, two are journal protocol; no independent
+cache barrier appears. Scheduling changes the modeled pause contribution.
+This remains the FAT16/4 KiB-cluster write-side model described below,
+with synthetic guest source data, not FAT32/hardware throughput evidence.
+
+Idle overlap passes at all 11 stopped physical writes/barriers, including
+committed-prefix reads and a real IFS write while transport remains stopped.
+Replay passes 22 lost/torn overlap cuts and 33 timeout/cancel/EAGAIN retries;
+the frozen and newer sector versions/hashes stay isolated. A newer
+interrupted mirror never enters the older marker. Quota/marker/seal bounds,
+3520 ordinary/3584 repair sectors shared across batches, <=458 buffer pages,
+and four allocation-failure sites pass with zero owned-page debt.
+The existing journal, C2 mirror, repair interruption, queue-expiry and
+power-cut matrices remain passing. Prefix read tests distinguish quarantined
+identity refusal from parser-discovered corruption propagated to the volume.
+IFS diagnostics pass bounded burst/rate, later sampling and control escaping.
+
+The full filesystem runner exits zero using its existing sanitizer policy.
+The persistent-save run completes all functional assertions, then exits 1
+at LeakSanitizer shutdown; leak detection was left enabled. Exact commands,
+other suite results, the corrected test expectation and remaining checks are
+in `build/codex/fx-dosperf2-report.md`.
+
 ## fx-dosperf research and baseline (2026-10-30)
 
 The Resource Kit was checked in place at `build/rskt/wrkc10_6.htm`
@@ -55,14 +138,11 @@ barriers, 0.75 commits, 1.5 outer transactions, 2,106,240 write bytes and
 74.25 commands. Thread scheduling changes the modeled wait contribution;
 counts and payload verification remain deterministic. Assertions enforce
 at most eight 1 MiB barriers, one close commit, <=1 modeled second per MiB,
-and a 2.02x regression ceiling. **That ceiling is not the directive's strict
-2x acceptance:** actual amplification is 2.0103x/2.0087x. Record packing
-needs a lead decision. The current provider gate/volume turn also serializes
-a write arriving during an already-running idle commit; full independence
-of foreground writes is not claimed.
-The separate `run_persistent_saves.sh --copy-accept` mode asserts exact 2x
-and fails that counter (2,107,904 > 2,097,152 for 1 MiB); the directive's
-acceptance is explicitly red rather than silently weakened.
+and a 2.02x regression ceiling. Actual amplification is 2.0103x/2.0087x.
+The lead accepted this wire-format overhead in amendment 1 and deferred
+record packing; `--copy-accept` now checks that accepted ceiling. Round 1
+still serialized writes during idle commits. The snapshot implementation
+above removes that serialization and retains the same copy counter bounds.
 
 Microsoft's [MS-DOS Encyclopedia, function 40h](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/)
 documents carry-clear short file writes as disk-full indications. A deadline

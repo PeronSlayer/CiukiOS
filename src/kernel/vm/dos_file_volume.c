@@ -16,6 +16,7 @@ int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,str
 int dos_file_volume_flush(struct dos_file_volume *v) {
     if (!v->mounted) return -FS_EINVAL;
     struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    bool captured=false;
     int e=vfs_admit(&v->space,1u<<2,&scope.request);
     if (!e) {
         /* Logical FAT drops admission around each provider call. Only the
@@ -24,9 +25,21 @@ int dos_file_volume_flush(struct dos_file_volume *v) {
         uint32_t turn=0;
         e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
         if (!e && (!(v->space.active&(1u<<2)) || v->space.volumes[2]!=&v->fat)) e=-FS_EIO;
-        if (!e && !v->fat.readonly)
-            e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+        if (!e && !v->fat.readonly) {
+            if (v->snapshot) {
+                e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_consistent(&v->fat));
+                if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,v->snapshot(v->snapshot_ctx));
+                captured=!e;
+                if (e==1) e=0; /* clean provider, no snapshot */
+            } else e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+        }
+        if (captured) v->space.transaction_users[2]++;
         vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+    }
+    if (captured) {
+        e=v->writeback(v->snapshot_ctx);
+        vfs_lock(&v->space,0); v->space.transaction_users[2]--;
+        fs_event_wake(&v->space.volume_changed); vfs_unlock(&v->space);
     }
     dos_storage_leave(&scope); return e;
 }
@@ -94,7 +107,7 @@ static int volume_raw(struct dos_file_volume *v,uint32_t lba,void *sector,bool w
     else {
         /* A BIOS write cannot overtake a native FAT mirror repair either. */
         if (write && v->fat.mirror_pending)
-            e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+            e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_consistent(&v->fat));
         struct raw_sector call={v->provider,lba,sector,write};
         if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,vfs_io_window_call(&v->space,&v->fat,write,raw_sector,&call));
     }

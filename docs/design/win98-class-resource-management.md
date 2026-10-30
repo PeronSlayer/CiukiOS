@@ -322,7 +322,10 @@ boot-log writes retain their existing durability semantics. See
 **fx-dosperf private DOS journal.** The private logical FAT's C2 flush is a
 consistent publication point, backed by the journal rather than a physical
 commit. Explicit commit, lazy service and seal still wait for full durability
-after mirror repair under the writer turn. The physical outer FAT retains
+after mirror repair under the writer turn. Lazy service freezes a complete
+publication, releases the turn/provider gate and makes that immutable batch
+durable while foreground writes enter a separately owned next batch. The
+physical outer FAT retains
 all ordered C2 barriers. A bounded, VM-private page-backed journal buffer
 coalesces only uncommitted sector versions, then generates the unchanged
 records into a single native append. Data initializes newly allocated outer
@@ -336,11 +339,26 @@ The lazy idle timer is three seconds after the last successful buffered
 write, with earlier capacity-pressure wakeup and a two-second capacity wait
 before entering IFS volume reservations. Interrupted large publications keep
 repair capacity. Timeout/retry returns a critical error and preserves the
-original transfer range, never a disk-full short count. Strict 2x total write
-amplification needs a record-packing decision: the retained format's payload
-floor is already 2x. The single provider gate still serializes writes arriving
-during an in-flight idle commit. Those two fx-dosperf targets remain open;
-see the measurements and limitations in the validation record.
+original transfer range, never a disk-full short count. The lead accepts the
+measured approximately 2.01x amplification of the retained wire format;
+record packing is deferred. Frozen and active batches share the 3584-sector
+capacity and existing quota/VM commitment, with at most 458 buffer pages
+including allocation-failure rounding. Each snapshot reserves its marker
+before newer records are admitted. Its hash/index/frontier are retired under
+the provider gate; interrupted attempts retain identical bytes for retry.
+Immutable-prefix positioned reads bypass append-description serialization.
+Explicit commits join the old snapshot and drain newer writes synchronously.
+The 12 MiB single-file IFS regression exercises repeated capacity admission
+with concurrent lazy writeback and asserts full counts, no critical errors,
+<=2 s per modeled request and <=1 s/MiB overall (8 ms flush model). Each wait
+precedes private volume/provider ownership, so it cannot prevent capture or
+retirement of the batch that frees capacity.
+The same model covers three sequential files totaling 12 MiB at each small
+write size (512 B, 1 KiB, 2 KiB, 4 KiB), retaining accumulated journal state.
+Failure diagnostics remain
+bounded: eight initial IFS records, then at most one per second, including
+later errors after the in-memory evidence table fills.
+See the overlap, power-cut and bounded-memory validation in fx-wgate.
 
 Propose write-through completion for removable-media ordinary writes by
 default; any later write-behind option requires explicit media policy and

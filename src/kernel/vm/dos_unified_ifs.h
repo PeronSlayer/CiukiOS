@@ -70,6 +70,7 @@ struct dfv2_ifs {
     uint64_t started;
     struct dfv2_ifs_stats stats;
     struct dfv2_ifs_failure failure[DFV2_IFS_FAILURES];   /* first stats.failed entries */
+    uint64_t failure_log_next; /* first eight failures, then at most one/second */
     const char *why;
     uint8_t io[4096];
 };

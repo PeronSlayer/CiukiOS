@@ -774,15 +774,44 @@ static int provider_flush(struct blkdev *dev)
 }
 static int provider_commit(void *arg)
 {
-    struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
+    struct dosvm *v=arg; int e;
+    /* Explicit commit joins a lazy snapshot, without keeping its provider
+     * gate. The caller still owns the private writer turn for its new tail. */
+    for (;;) {
+        e=disk_gate_request(v); if (e) return e;
+        if (!v->save.writing) break;
+        disk_gate_drop(v);
+        if ((e=fs_request_check())) return e;
+        const struct vfs_request *r=fs_request_current();
+        if (r) r->pause(r->arg); else task_sleep_ms(1);
+    }
     e=v->overlay_open ? (v->persistent ? (v->save_discarding ? 0 : dos_save_commit(&v->save,false)) :
         vfs_commit(&v->disk_table,v->overlay)) : 0;
     disk_gate_drop(v); return e;
+}
+static int provider_snapshot(void *arg)
+{
+    struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
+    e=v->save_discarding ? 1 : dos_save_freeze(&v->save,false);
+    if (!e && !v->save.writing) e=1; /* clean: no ownership to drain */
+    disk_gate_drop(v); return e;
+}
+static int provider_writeback(void *arg)
+{
+    struct dosvm *v=arg;
+    int e=dos_save_writeback(&v->save);
+    /* Retirement is mandatory even if the request expired during I/O. */
+    disk_gate_take(v); e=dos_save_retire(&v->save,e); disk_gate_drop(v);
+    return e;
 }
 void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
 {
     volume->fat.logical_commit=provider_commit;
     volume->fat.logical_commit_ctx=v;
+    if (v->persistent && v->save.buffering) {
+        volume->snapshot=provider_snapshot; volume->writeback=provider_writeback;
+        volume->snapshot_ctx=v;
+    }
 }
 void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
 {

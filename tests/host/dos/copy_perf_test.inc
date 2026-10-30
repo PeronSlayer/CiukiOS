@@ -1,20 +1,20 @@
 /* Production IFS/provider/journal/outer FAT/cache, deterministic ATA cost.
  * SPDX-License-Identifier: GPL-2.0-only */
 static unsigned copy_commits,copy_transactions,copy_growth_barriers,copy_commit_barriers;
-static bool copy_strict_acceptance;
 static bool copy_commit_timeout;
 void durability_provider_buffer(void);
 int durability_provider_ready(void *);
 static pthread_mutex_t copy_lazy_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t copy_lazy_event=PTHREAD_COND_INITIALIZER;
 static bool copy_lazy_due,copy_lazy_stop;
-static unsigned copy_lazy_runs;
+static unsigned copy_lazy_runs,copy_capacity_waits;
 static void copy_pause(void *arg) {
     (void)arg; durability_clock+=1000;
     struct timespec delay={0,1000000}; nanosleep(&delay,0);
 }
 static int copy_ready(void *arg) {
     if (dos_save_buffer_pressure(durability_provider_save())) {
+        copy_capacity_waits++;
         pthread_mutex_lock(&copy_lazy_lock); copy_lazy_due=true;
         pthread_cond_signal(&copy_lazy_event); pthread_mutex_unlock(&copy_lazy_lock);
     }
@@ -43,13 +43,27 @@ int __wrap_vfs_write(struct vfs_table *t,int h,const void *data,size_t n,size_t 
     return __real_vfs_write(t,h,data,n,done);
 }
 int __real_dos_save_commit(struct dos_save *,bool);
+static _Thread_local bool copy_in_commit;
+int __real_dos_save_writeback(struct dos_save *);
+int __wrap_dos_save_writeback(struct dos_save *s) {
+    unsigned before=physical_flushes,growth=copy_growth_barriers;
+    bool frozen=s->frozen!=0;
+    int e=__real_dos_save_writeback(s);
+    if (copy_measuring && !copy_in_commit) {
+        copy_commits+=!e && frozen;
+        copy_commit_barriers+=physical_flushes-before-(copy_growth_barriers-growth);
+    }
+    return e;
+}
 int __wrap_dos_save_commit(struct dos_save *s,bool seal) {
     if (copy_commit_timeout) {
         copy_commit_timeout=false; const struct vfs_request *r=fs_request_current(); assert(r);
         durability_clock=r->deadline; return -VFS_ETIMEOUT;
     }
     unsigned before=physical_flushes,growth=copy_growth_barriers; uint32_t frontier=s->committed;
+    copy_in_commit=true;
     int e=__real_dos_save_commit(s,seal);
+    copy_in_commit=false;
     if (copy_measuring) {
         copy_commits+=s->committed!=frontier;
         copy_commit_barriers+=physical_flushes-before-(copy_growth_barriers-growth);
@@ -118,11 +132,69 @@ static void buffer_capacity_tests(void) {
     commit_abandon();
     puts("PASS journal capacity: bounded 2 s admission, retryable EAGAIN, 64 repair sectors, full batch commit and zero buffer debt");
 }
+static int copy_not_ready(void *arg) { (void)arg; return -FS_EAGAIN; }
+static void journal_reader_fault_test(void) {
+    commit_setup();
+    int h=vfs_open(&table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(h>=0);
+    cache_invalidate(&cache,&system_device,true);
+    system_device.quarantined=true;
+    struct fat_cursor cursor={0}; uint8_t data[512]; size_t done=0;
+    assert(vfs_journal_read(&table,h,&cursor,0,data,sizeof(data),&done)==-FS_EIO);
+    assert(!done); /* quarantined identity refuses admission before parsing */
+    system_device.quarantined=false;
+    struct fat_entry before=table.handles[h]->node->entry;
+    table.handles[h]->node->entry.first=native.clusters+2;
+    assert(vfs_journal_read(&table,h,&cursor,0,data,sizeof(data),&done)==-FS_EUCLEAN);
+    assert(!done && native.readonly && (native.ro_reasons&FAT_RO_CORRUPT));
+    table.handles[h]->node->entry=before;
+    OK(vfs_close(&table,h)); commit_abandon();
+    puts("PASS journal prefix read fault: quarantined identity refused; private-parser chain corruption revokes the owning volume gate");
+}
+static void ifs_failure_log_tests(void) {
+    commit_setup(); commit_ifs_start(); struct dfv2_critical c;
+    struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
+    commit_ifs.write_ready=copy_not_ready;
+    unsigned before=ifs_failure_logs;
+    for (unsigned i=0;i<32;i++) {
+        k=commit_ifs_call(0x09,512,false,&c); assert(k.flags&1);
+    }
+    assert(commit_ifs.stats.failed==32 && ifs_failure_logs-before==DFV2_IFS_FAILURES);
+    assert(strstr(ifs_failure_log,"fn=1109 err=-11 name=SLOW.DAT dos=") &&
+           strstr(ifs_failure_log,"vm=1 generation=1"));
+    assert(!strcmp(commit_ifs.failure[0].name,"SLOW.DAT"));
+    /* The table stays bounded, but a later failure is still logged. */
+    durability_clock+=1000000;
+    durability_guest[0x82000+0x20]='\n';
+    k=commit_ifs_call(0x09,512,false,&c); assert(k.flags&1);
+    assert(ifs_failure_logs-before==DFV2_IFS_FAILURES+1);
+    assert(strstr(ifs_failure_log,"name=?LOW.DAT ") && !strchr(ifs_failure_log,'\n'));
+    commit_ifs.write_ready=0;
+    k=commit_ifs_call(0x06,0,false,&c); assert(!(k.flags&1));
+    commit_abandon();
+    puts("PASS IFS failure log: function/error/leaf, eight-record burst then one/second, continued sampling and escaped controls");
+}
+static struct dfv2_call copy_timed_call(unsigned sub,unsigned count,struct dfv2_critical *critical,uint64_t *longest) {
+    uint64_t start=durability_clock,bytes=physical_bytes+copy_read_bytes;
+    struct dfv2_call k=commit_ifs_call(sub,count,false,critical);
+    /* Charge all transport/transfer work that ran during this request,
+     * including the lazy worker. This conservatively includes overlap. */
+    uint64_t elapsed=durability_clock-start+(physical_bytes+copy_read_bytes-bytes)*1000000/33000000;
+    if (elapsed>*longest) *longest=elapsed;
+    return k;
+}
 static void copy_perf_tests(void) {
     buffer_capacity_tests();
+    journal_reader_fault_test();
+    ifs_failure_log_tests();
     const unsigned outer_sectors=131072,inner_sectors=65536;
     uint8_t *outer=calloc(outer_sectors,512),*inner=calloc(inner_sectors,512); assert(outer && inner);
-    for (unsigned mib=1;mib<=4;mib+=3) {
+    const struct { unsigned mib,chunk,files; } cases[]={
+        {1,16384,1},{4,16384,1},{12,16384,1},
+        {12,512,3},{12,1024,3},{12,2048,3},{12,4096,3}
+    };
+    for (unsigned run=0;run<sizeof(cases)/sizeof(*cases);run++) {
+        unsigned mib=cases[run].mib,chunk=cases[run].chunk,files=cases[run].files;
+        unsigned file_bytes=mib*1024u*1024/files;
         copy_format(outer,outer_sectors); copy_format(inner,inner_sectors);
         physical_stopped=false; physical_cut_at=0;
         system_device=(struct blkdev){.read=memory_read,.write=memory_write,.flush=memory_flush,
@@ -139,23 +211,33 @@ static void copy_perf_tests(void) {
         commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
         OK(dos_file_volume_open(commit_volume,&cache,provider,true)); durability_provider_bind(commit_volume); commit_ifs_start();
         commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
-        pthread_t worker; copy_lazy_due=copy_lazy_stop=false; copy_lazy_runs=0;
+        pthread_t worker; copy_lazy_due=copy_lazy_stop=false; copy_lazy_runs=copy_capacity_waits=0;
         assert(!pthread_create(&worker,0,copy_lazy,0));
         unsigned before=physical_flushes; uint64_t bytes=physical_bytes,start=durability_clock;
         copy_commands=copy_read_bytes=0; copy_commits=copy_transactions=copy_growth_barriers=copy_commit_barriers=0;
         copy_measuring=true;
         struct dfv2_critical critical;
-        struct dfv2_call k=commit_ifs_call(0x17,0,false,&critical); assert(!(k.flags&1));
-        for (unsigned at=0;at<mib*1024u*1024;at+=16384) {
-            for (unsigned i=0;i<16384;i++) durability_guest[0x50800+i]=(uint8_t)((at+i)*131u+(at+i)/4096);
-            k=commit_ifs_call(0x09,16384,false,&critical);
-            assert(!(k.flags&1) && k.cx==16384 && !critical.raise);
+        uint64_t longest=0;
+        struct dfv2_call k;
+        for (unsigned file=0;file<files;file++) {
+            /* Keep one provider/journal/lazy worker across sequential files,
+             * as an extractor does. Only the closed guest SFT is reused. */
+            if (file) {
+                commit_ifs_start(); commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
+            }
+            if (files>1) snprintf((char *)durability_guest+0x80000+DFV2_SDA_FN1,128,"C:\\SLOW%u.DAT",file);
+            k=copy_timed_call(0x17,0,&critical,&longest); assert(!(k.flags&1) && !critical.raise);
+            for (unsigned at=0;at<file_bytes;at+=chunk) {
+                for (unsigned i=0;i<chunk;i++) durability_guest[0x50800+i]=(uint8_t)((at+i)*131u+(at+i)/4096+file*71u);
+                k=copy_timed_call(0x09,chunk,&critical,&longest);
+                assert(!(k.flags&1) && k.cx==chunk && !critical.raise);
+            }
+            if (mib==1) assert(physical_flushes==before && !copy_commits); /* zero barriers in INT 21h writes */
+            k=copy_timed_call(0x06,0,&critical,&longest); assert(!(k.flags&1) && !critical.raise);
         }
-        if (mib==1) assert(physical_flushes==before && !copy_commits); /* no barrier in INT 21h writes */
         pthread_mutex_lock(&copy_lazy_lock); copy_lazy_stop=true; pthread_cond_signal(&copy_lazy_event);
         pthread_mutex_unlock(&copy_lazy_lock); assert(!pthread_join(worker,0));
-        assert(mib==1 || copy_lazy_runs>0);
-        k=commit_ifs_call(0x06,0,false,&critical); assert(!(k.flags&1) && !critical.raise);
+        assert(mib==1 || (copy_lazy_runs>0 && copy_capacity_waits>0));
         copy_measuring=false;
         uint64_t written=physical_bytes-bytes,transfer=(written+copy_read_bytes)*1000000/33000000;
         printf("MEASURE COPY MiB=%u barriers=%u commits=%u outer_transactions=%u physical_bytes=%llu ATA_commands=%llu model_us=%llu growth_barriers=%u protocol_barriers=%u cache_barriers=%u\n",
@@ -163,17 +245,26 @@ static void copy_perf_tests(void) {
             (unsigned long long)copy_commands,(unsigned long long)(durability_clock-start+transfer),copy_growth_barriers,
             copy_commit_barriers,physical_flushes-before-copy_growth_barriers-copy_commit_barriers);
         if (mib==1) assert(physical_flushes-before<=8 && copy_commits==1);
-        if (copy_strict_acceptance) assert(written<=(uint64_t)mib*1024u*1024*2);
-        assert(written<=(uint64_t)mib*1024u*1024*202/100); /* 2.01x, strict 2x requires a format decision */
+        else if (mib==4) assert(physical_flushes-before<=18 && copy_commits<=3 && copy_transactions<=6);
+        else assert(physical_flushes-before<=54 && copy_commits<=9 && copy_transactions<=18);
+        printf("MEASURE COPY MiB=%u chunk=%u files=%u longest_INT21_us=%llu lazy_runs=%u capacity_waits=%u\n",
+            mib,chunk,files,(unsigned long long)longest,copy_lazy_runs,copy_capacity_waits);
+        assert(longest<=2000000);
+        assert(written<=(uint64_t)mib*1024u*1024*202/100); /* accepted wire-format overhead, amendment 1 */
         assert(durability_clock-start+transfer<=(uint64_t)mib*1000000);
         assert(!durability_provider_save()->failed && !native.readonly && !commit_volume->fat.readonly);
-        int copied=vfs_open(&commit_volume->table,"C:\\SLOW.DAT",VFS_READ,VFS_DENY_NONE,0); assert(copied>=0);
-        for (unsigned at=0;at<mib*1024u*1024;at+=4096) {
-            uint8_t got[4096]; size_t done=0; OK(vfs_read(&commit_volume->table,copied,got,sizeof(got),&done));
-            assert(done==sizeof(got));
-            for (unsigned i=0;i<sizeof(got);i++) assert(got[i]==(uint8_t)((at+i)*131u+(at+i)/4096));
+        for (unsigned file=0;file<files;file++) {
+            char path[32]="C:\\SLOW.DAT";
+            if (files>1) snprintf(path,sizeof(path),"C:\\SLOW%u.DAT",file);
+            int copied=vfs_open(&commit_volume->table,path,VFS_READ,VFS_DENY_NONE,0); assert(copied>=0);
+            for (unsigned at=0;at<file_bytes;at+=4096) {
+                uint8_t got[4096]; size_t done=0; OK(vfs_read(&commit_volume->table,copied,got,sizeof(got),&done));
+                assert(done==sizeof(got));
+                for (unsigned i=0;i<sizeof(got);i++) assert(got[i]==(uint8_t)((at+i)*131u+(at+i)/4096+file*71u));
+            }
+            uint8_t byte; size_t eof=1; OK(vfs_read(&commit_volume->table,copied,&byte,1,&eof)); assert(!eof);
+            OK(vfs_close(&commit_volume->table,copied));
         }
-        OK(vfs_close(&commit_volume->table,copied));
         if (mib==1) {
             /* A deadline after one successful 4 KiB slice cannot masquerade
              * as a disk-full partial write. Retry restarts the original SFT

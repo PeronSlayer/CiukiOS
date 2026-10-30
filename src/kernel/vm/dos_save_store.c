@@ -11,9 +11,8 @@
 #endif
 static int save_file_read(void *arg,uint32_t at,void *buf,unsigned n)
 {
-    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
-    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos);
-    if (!e) e=vfs_read(f->table,f->fd,buf,n,&done);
+    struct dos_save_file *f=arg; size_t done=0;
+    int e=vfs_journal_read(f->table,f->fd,&f->read_cursor,at,buf,n,&done);
     return e ? e : done==n ? 0 : -FS_EIO;
 }
 static int save_file_write(void *arg,uint32_t at,const void *buf,unsigned n)
@@ -26,14 +25,14 @@ static int save_file_write(void *arg,uint32_t at,const void *buf,unsigned n)
 static int save_file_flush(void *arg)
 { struct dos_save_file *f=arg; return f->writable ? vfs_commit(f->table,f->fd) : 0; }
 static int save_file_resize(void *arg,uint32_t size)
-{ struct dos_save_file *f=arg; return f->writable ? vfs_pagefile_trim(f->table,f->fd,size) : 0; }
+{ struct dos_save_file *f=arg; f->read_cursor=(struct fat_cursor){0}; return f->writable ? vfs_pagefile_trim(f->table,f->fd,size) : 0; }
 static int save_file_append(struct dos_save *s,uint32_t at,unsigned n,
                              void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
     struct dos_save_file *f=s->io.arg;
     return f->writable ? vfs_journal_append(f->table,f->fd,at,n,read_data,arg) : -FS_EROFS;
 }
 void dos_save_file_io(struct dos_save_file *f,struct dos_save_io *io)
-{ *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
+{ f->read_cursor=(struct fat_cursor){0}; *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
 /* Every name below a root fits DOS_SAVE_PATH with this root bound. */
 #define SAVE_ROOT_MAX 96u
 static int save_root_valid(const char *root)

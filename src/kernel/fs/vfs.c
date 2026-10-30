@@ -2478,6 +2478,48 @@ int vfs_log_write(struct vfs_table *t, int h, const void *buf, size_t n, uint32_
     }
     vfs_unlock(t->vfs); return e;
 }
+int vfs_journal_read(struct vfs_table *t,int h,struct fat_cursor *cursor,uint32_t at,void *buf,size_t n,size_t *done) {
+    if (!done) return -FS_EINVAL;
+    *done=0;
+    if (!buf || !cursor || n>UINT32_MAX-at) return -FS_EINVAL;
+    int e=table_live(t); if (e) return e;
+    struct vfs *v=t->vfs;
+    e=vfs_admit(v,0,t->request); if (e) return e;
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (!(d->access&VFS_READ) || d->node->ro || d->node->volume->dev->logical ||
+             (d->deny!=VFS_DENY_ALL && d->deny!=VFS_DENY_WRITE) ||
+             (t->subject && !(d->granted&POLICY_READ))) e=-FS_EACCES;
+    else if (d->node->generation!=v->generation[d->node->drive] || !vfs_identity_live(v,d->node->identity)) e=-FS_EIO;
+    else e=table_range_check(t,d->node,d,at,n,false);
+    if (e) { vfs_unlock(v); return e; }
+    /* Append preserves every cluster and byte in this prefix. Copy the FAT
+     * parser and entry, pin the description/mount, and use a private cursor.
+     * Reader accounting still lets short native publication steps drain us. */
+    struct fat_volume *vol=d->node->volume;
+    struct fat_volume view=read_view(vol);
+    struct fat_entry entry=d->node->entry;
+    unsigned drive=d->node->drive; uint32_t generation=vol->dev->media_generation;
+    bool busy=true; struct vfs_reader reader; reader_begin(v,&reader,drive,&busy);
+    d->refs++; v->readers[drive]++;
+    vfs_unlock(v);
+    e=fat_read_cursor(&view,&entry,cursor,at,buf,n,done);
+    (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+    reader_end(v,&reader);
+    if (vol->dev->media_generation!=generation || !vfs_identity_live(v,d->node->identity)) e=-FS_EIO;
+    v->readers[drive]--; fs_event_wake(&v->volume_changed);
+    /* Preserve the ordinary reader's confirmed corruption/quarantine gate.
+     * A private parser must not silently lose its read-only diagnosis. */
+    if (view.readonly_reason) {
+        vfs_reserve_locked(v,1u<<drive);
+        if (v->volumes[drive]==vol && vfs_identity_live(v,d->node->identity)) {
+            vol->ro_reasons|=view.ro_reasons;
+            fat_revoke_write(vol,view.readonly_reason,view.readonly_cluster);
+        }
+    }
+    (void)release_description(v,d);
+    fs_event_wake(&v->volume_changed); vfs_unlock(v); return e;
+}
 int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size_t n,size_t *done) {
     if (!done) return -FS_EINVAL;
     *done=0;

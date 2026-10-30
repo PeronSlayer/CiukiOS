@@ -75,3 +75,55 @@ Research it in the Resource Kit (`build/rskt/`: the VCACHE and file system chapt
   - the dosvm section of `scripts/test/host_kernel_tests.sh`.
 - LeakSanitizer cannot run in your sandbox. Report every non-zero exit with its first failing assertion. Never call a failure a sanitizer limitation unless all functional assertions completed.
 - Write the report to `build/codex/fx-dosperf-report.md`.
+
+## Amendment 1 (2026-10-30 03:17, lead): writes never wait for an idle commit
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf2`, branch `wt/fx-dosperf2` from `wt/integ11b` (`0271366f9`).
+
+**Lead decisions on the round-1 report:**
+1. The measured 2.01× write amplification is accepted with the current journal wire format; packed records are deferred.
+2. The volume writer turn and the provider gate still span durable I/O, so a write that arrives during an idle (non-capacity) commit waits for it. Implement the report's design:
+   - freeze a complete-publication snapshot for the commit;
+   - admit new writes into a separately owned next batch while the old batch becomes durable;
+   - review retry, hash, index, quota and memory ownership together, with fx-wgate amendments 2 and 3 (interrupted mirrors, queue expiry).
+
+**Tests:**
+- a write issued during a slow idle commit completes without waiting for its barriers;
+- a power cut at every point of the overlap, after which replay gives either the old commit or the new one, never a mix;
+- quota and memory bounds hold;
+- the 1 MiB and 4 MiB copy counters stay within round 1's bounds.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves, file API, desktop C:, DOS identity and dosvm-section tests and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf2-report.md`.
+
+## Amendment 2 (2026-10-30 03:36, lead): a 10 MB copy must not fail
+
+Same implementer and worktree as amendment 1. The worktree already holds a partial implementation of amendment 1: review it and continue it.
+
+**QEMU evidence**, image `a41f1240…` (integration 11b with round 1): hexen run `44918bb0`, calibration step CALCOPY (`/home/peronslayer/Desktop/CiukiOS-wt-dos-cal/build/calibration/hexen/03-direct-zip-1.png`).
+- DM.DOC, DM.EXE and HEXEN.EXE (875,885 bytes) copy correctly; 1 MB copies (duke2) work too.
+- `COPY /B D:\SYSTEM\MEDIA\HEXEN\HEXEN.WAD C:\GAME\HEXEN\HEXEN.WAD` (10,644,136 bytes) fails after about 40 s with INT 24h "Error writing to drive C: DOS area: write fault". FreeCOM then reports "Unable to write to file … probably disc full?".
+- During those 40 s the VM is busy (busy_pm 520–680), while the ATA counter advances only by about 520 commands: the data is not reaching the disk.
+- No `[storage]`, `readonly` or lazy-commit record appears. The journal sealed cleanly at EXIT, with 2,121,728 bytes committed.
+
+**Likely cause (lead reading).** The write path hits the journal's buffered capacity. The INT 21h write then waits for the lazy worker, while its own request holds the private volume's writer turn or the provider gate that the commit needs. The wait ends at the request deadline (VFS_ETIMEOUT), which DOS raises as a write fault.
+
+**Required:**
+1. **No self-deadlock on capacity.**
+   - A write that waits for capacity releases what the commit needs, or the commit can run without it: the batch overlap of amendment 1.
+   - A single DOS write never fails with a deadline while the disk is healthy and space is free.
+   - **Test:** a 12 MB single-file COPY in FreeCOM chunk sizes through the production IFS, provider, journal and outer FAT, with the 8 ms flush model. It completes with no error. Assert the longest single INT 21h wait (target ≤ 2 s per request) and the total model time.
+2. **Log the IFS failure table.** `dos_unified_ifs.c` records `s->failure[]` (function, error, name) but never logs it. Add a rate-limited `[dosvm] ifs-fail fn=… err=… name=…` record so that future failures are named on the serial log.
+
+**Rules:** as amendment 1.
+
+**Amendment 2, addendum (2026-10-30 03:41).** duke2 run `203d69a0` on the same image fails in the same way when it writes in small chunks.
+- PKSFX self-extraction writes `NUKEM2.CMP` (1,597,208 bytes) in small chunks after two other files, and gets INT 24h "write fault".
+- About 255 ATA commands go out in 64 s.
+- A single 1 MB `COPY` works.
+
+So the failure depends on the accumulated dirty data or elapsed time, not on the size of one request. The 12 MB test must also run with small writes (512 B to 4 KiB, PKSFX/PKUNZIP-style), with several files in sequence.
