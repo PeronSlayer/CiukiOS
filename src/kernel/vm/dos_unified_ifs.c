@@ -214,7 +214,9 @@ static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
      * Keep the whole close in one storage request, including those barriers. */
     struct dos_storage_scope scope; dos_storage_table_enter(&scope,r->table,&s->request);
     int e=apply_times(s,r,&f);
-    if (e) goto out;
+    /* A refused timestamp (read-only view, denied) still closes and reports
+     * the error; only a retryable storage failure keeps it for Retry. */
+    if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED || e==-FS_EAGAIN) goto out;
     /* Native close retires a description, not its FAT buffers. Commit even
      * a non-final DOS close, and never trust guest SFT_FCLEAN for durability.
      * Preserve the description on failure so DOS can retry the commit. */
