@@ -44,7 +44,7 @@ def build(out):
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{a}\n' for n, a in imports.items()))
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'kernel32.lib'])
     definition = out/'ntdll-imports.def'
-    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_stub_hit\n w32_shim_stub\n w32_report_refusal\n w32_shim_w_stub\n w32_server_exchange\n'
+    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_stub_hit\n w32_shim_stub\n w32_report_refusal\n w32_shim_w_stub\n w32_server_exchange\n w32_server_exchange_modal\n'
                           ' w32_registry_forget\n w32_builtin_version\n w32_diag\n w32_stricmp\n w32_copy_string\n RtlAllocateHeap@12\n RtlFreeHeap@12\n'
                           # sec-user-05: the machine SID over ntdll's REGISTRY link (identity.c).
                           ' w32_registry_machine\n')
