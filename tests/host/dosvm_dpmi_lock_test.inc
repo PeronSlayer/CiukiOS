@@ -1,6 +1,8 @@
 /* Independent lock class checks through the production VM trap path.
  * The real DOS/4GW LE counterpart is src/probes/vm/dpmi_lock_dos4gw.c.
  * SPDX-License-Identifier: GPL-2.0-only */
+/* Defined in dosvm_workloads_test.inc, included later by every build of dosvm_test.c. */
+static void client_desc(struct dosvm *, unsigned, uint32_t, uint32_t, uint8_t, uint8_t);
 static void lock_region_call(struct dosvm *v, unsigned ax, uint32_t linear, uint32_t bytes)
 {
     /* High halves of these registers are not part of the split DPMI ABI. */
