@@ -1,0 +1,77 @@
+# fx-dosperf: a DOS program writes to C: at disk speed
+
+- **Written:** 2026-10-30 01:30 by the lead. Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Priority: critical path of the 1.0 Beta** (the DOS installer calibrations).
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf`, branch `wt/fx-dosperf` from `wt/integ11b` (`dfc94cd90`). That base contains fx-dosc-commit with amendment 1, fx-wgate with amendments 1 and 2, and the lead's `do_close` fix.
+
+## Evidence
+
+Calibrations on QEMU (qemu-t23 profile), image `d12a0978…` (build `b04923b1b`), 6 parallel TCG guests:
+
+- **No more read-only volumes.** No `readonly` records appear anywhere; fx-wgate works.
+- **Large copies fail as short writes.** A FreeCOM `COPY D:\SYSTEM\MEDIA\DUKE2\*.* C:\MEDIA\DUKE2` (a 1,074,843-byte file) fails with "Unable to write to file … probably disc full? (1074843 bytes required)", while C: has about 79 MB free.
+  - blakestone fails the same way with a 1,424,521-byte file.
+  - The copy runs more than 35 s with no screen change before it fails.
+  - The ATA counter goes from issued=7467 to 14262 in about 65 s (about 100 commands/s).
+- **The lazy commit times out.** duke2 logs `[dosvm] lazy-commit vm=1 generation=7526 error=-205 committed_bytes=1124352 pending=1910`; -205 is `VFS_ETIMEOUT`. Another run logs five such timeouts.
+- **Installers are slow too.** Smaller installer writes progress, but an extraction progress bar advances only every 10–20 s.
+- **The host is not the bottleneck.** Host `fdatasync` on `build/` (btrfs, qcow2 `cache=writeback`) has a median of 7.7 ms and p90 15.6 ms during the batch.
+
+**The fx-wgate host model measures the cost directly.** A 1 MiB copy through the production IFS needs 2,746 outer barriers and writes 23,081,472 physical bytes: a 22× write amplification, and about 2.7 barriers per KiB.
+
+**Why the copy fails.**
+- `dos_unified_ifs.c` `do_rw()` returns a partial count when a write request ends in an error after some data was written.
+- `DOS_FILE_WRITE_BUDGET_US` is 30 s.
+- So one FreeCOM chunk that needs more than 30 s becomes a short write, and COPY reports "disc full".
+
+**Why every inner barrier costs a commit (lead reading).** In `src/kernel/vm/dosvm_disk.c:733`, `provider_flush` runs `dos_save_commit()`. Every device flush of the VM's private FAT mount, the durable barrier of every FAT transaction on C:, therefore becomes a full journal commit with two outer barriers and its outer FAT updates.
+
+## The Windows 98 model
+
+On Windows 98, VCACHE is a write-behind cache:
+- a DOS program's writes complete into the cache and are written back lazily, after a few seconds;
+- a COPY of a few MiB issues no disk flush per write;
+- FAT updates are cached the same way;
+- durability comes from the lazy writer, explicit commits (INT 21h 68h/6Ch, close of a written file when write-behind is off) and shutdown.
+
+Research it in the Resource Kit (`build/rskt/`: the VCACHE and file system chapters) and KB 247485, and record the sources.
+
+## Scope
+
+1. **Measure first.** In the host models (production IFS, provider, journal, outer FAT and VFS and cache, with a model of the ATA command cost and of host `fdatasync` at 8 ms), measure a 1 MiB and a 4 MiB COPY in FreeCOM chunk sizes. Record per MiB:
+   - barriers, journal commits and outer FAT transactions;
+   - physical bytes, ATA commands and elapsed model time.
+
+   Find where each barrier comes from: the private FAT transaction barriers through `provider_flush`, the journal append protocol, the outer FAT updates of the journal file, or the cache write-back.
+2. **Make inner barriers cheap.** The journal already gives the desktop C: atomicity: a committed marker covers a consistent state. So a durable barrier of the private FAT mount must not become a journal commit.
+   - Redefine the private mount's flush as "a consistent point": a C2 group boundary the next commit may include. Keep fx-wgate amendment 2's rule that a commit only covers complete publications.
+   - Journal commits happen:
+     - lazily, about 3 s after the last write, on the lazy worker;
+     - on the explicit commits fx-dosc-commit defines (INT 21h 0Dh/68h/6Ch, close of a written file, FCB close);
+     - at seal.
+   - An INT 21h write never waits for a lazy commit or a barrier, unless the journal's buffered capacity is full. Then it waits a bounded time for the lazy worker, never 30 s.
+3. **Targets**, in the host model:
+   - a 1 MiB COPY needs at most about 8 outer barriers in all, including the close commit;
+   - physical write amplification at most 2×;
+   - model time per MiB at most 1 s at the 8 ms fdatasync cost, plus ATA transfer;
+   - the lazy commit never times out during a steady 4 MiB copy;
+   - crash consistency and the power-cut matrices of fx-dosc-commit and fx-wgate stay green: a committed marker always covers complete FAT publications, and an uncommitted tail is lost on a power cut, as designed.
+4. **Short writes.** A DOS write returns a partial count only for a real end of space or a device error. Find whether a deadline can still produce a partial count. If it can, make it a retryable INT 24h critical error, never a short write that a program reads as "disc full".
+5. **Host tests:**
+   - the barrier and amplification counters as assertions;
+   - a 4 MiB copy with a concurrent lazy worker;
+   - the existing persistent-save, desktop C:, DOS identity and dosvm suites;
+   - update the measurements in `docs/validation/fx-wgate.md` and `docs/validation/fx-dosc.md`.
+
+   Update `docs/design/unified-dos-contract.md` and the f0-42 contract (`docs/design/win98-class-resource-management.md`, cache section).
+
+## Rules
+
+- Never commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run sequentially with `nice -n 19`:
+  - `tests/host/dos/run_persistent_saves.sh`;
+  - `tests/host/dos/run_file_api.sh`;
+  - `discover -s tests/host -p test_dos_desktop_c.py`;
+  - `tests.host.security.test_dos_identity`;
+  - the dosvm section of `scripts/test/host_kernel_tests.sh`.
+- LeakSanitizer cannot run in your sandbox. Report every non-zero exit with its first failing assertion. Never call a failure a sanitizer limitation unless all functional assertions completed.
+- Write the report to `build/codex/fx-dosperf-report.md`.
