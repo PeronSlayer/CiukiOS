@@ -499,3 +499,19 @@ Round 12 (`1e061201a`) merges into integration 11b once the lead's verification 
    - **Test:** a multi-cluster file.
 
 **Rules.** The same as amendment 11. Write the report to `build/codex/fx-dosperf13-report.md`.
+
+## Amendment 13 (2026-10-30 18:25, lead): review of round 13, round 14 in the same worktree; round 13 is not merged
+
+Round 13 (`583b7d3d0`) is reviewed (`build/codex/fx-dosperf10-review-1817.md`). Its second finding is a regression that round 13 introduced, so round 13 is **not merged**: the Beta line keeps round 12. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf10` on the branch head, effort `xhigh`. This round still does not block the Beta.
+
+1. **P1: a drain can strand an admitted shrink at exact exhaustion** (`dos_save.c:382`, `:144`). Credit admission recalculates the whole promise plus two fresh markers after a drain has consumed one, and coalesced writes do not retire credits.
+   - **Fix:** account for active, frozen and future markers explicitly, spending existing reservations as markers are emitted, and retire unused credits when a coalesced publication completes.
+   - **Test:** an already-buffered directory sector, an interruption at phase 6, a drain, then an immediate exhausted close.
+2. **P1 (regression of round 13): retrying a deletion before its first unlink publication runs reclamation twice** (`fat.c:1771`, `:1817`). `v->deletion` is installed before the unlink. EAGAIN leaves the entry visible, a later delete completes the old intent through `writable()`, then starts another reclamation on stale state, and `reclaim_tail()` revokes writes.
+   - **Fix:** cancel and release the deletion page and credits on any error before the unlink is published, and keep resumable state only after publication.
+   - **Test:** EAGAIN before the first short-entry write, followed by an ordinary delete Retry.
+3. **P2: replacing a handle can erase a pending shrink's owner and leak its reservation** (`vfs.c:2375`, `:1061`, `dos_save.c:329`).
+   - **Fix:** `vfs_dup()` onto a target that holds a pending shrink must finish it or transfer ownership.
+   - **Test:** dup over the last reference of a shrinking file, then close.
+
+**Rules.** The same as amendment 12. Write the report to `build/codex/fx-dosperf14-report.md`. Run the complete filesystem suite and read its SUMMARY.
