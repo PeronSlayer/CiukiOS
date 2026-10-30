@@ -339,3 +339,34 @@ Implementer: Codex `gpt-6.1-sol`, effort `high`.
 - Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf8-report.md`.
+
+## Amendment 8 (2026-10-30 11:43, lead): ENOSPC with space free
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path: the last six large-file titles.**
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf9`, branch `wt/fx-dosperf9` from `wt/integ11b`. That base contains amendment 6; amendment 7 (`wt/fx-dosperf8`) is being verified separately.
+
+**QEMU evidence**, image `af6a3cec…` (amendment 6). The serial logs are in `../CiukiOS-wt-dos-cal/build/test-runs/dos-calibration/<run>/`. The no-progress deadline works: no more timeouts, and the journal fills and drains in about 5 s cycles. But the large copies now fail with ENOSPC:
+- **hexen `5f247401`:** six capacity cycles, each with `drained=3520` and `advanced_bytes=3604992`. Then `lazy-run ms=14121 io_ms=5016 pending=0->0 drained=3520 committed_bytes=27086336`, then `ifs-fail fn=1109 err=-28 name=HEXEN.WAD dos=39`.
+- **shadowwarrior `74dda2d3`:** five cycles, `committed_bytes` 21,981,184, then `ifs-fail fn=1109 err=-28 name=SWSW12.SHR dos=39`.
+- **Not full:**
+  - the desktop C: journal quota is 268,435,456 and about 10 % used;
+  - the inner C: has about 70 MB free;
+  - the outer FAT32 volume of the image (each run has its own overlay) has 34,683 free 4 KiB clusters, which is 135.5 MiB, by FSInfo and by a FAT count on the host;
+  - on image `90e64163`, before amendment 6, quake committed 57 MB of journal with no ENOSPC.
+- **Where it comes from:** `dos_save.c:52` `save_failed()` sets `s->full` when the store write returns `-FS_ENOSPC`, and `dosvm_disk_write_ready()` then returns ENOSPC while `v->save.full` is set. So an outer write of the `.COW` journal file returned ENOSPC with about 108 MiB nominally free.
+
+**Required:**
+1. **Reproduce.** Model the outer FAT32 with the image's real free space and fragmentation; an 8 KiB-per-cluster equivalent is acceptable if justified. Grow the journal past 30 MB in capacity cycles. Find the ENOSPC source. Candidates:
+   - journal growth requiring contiguous or preallocated extents;
+   - a reservation charged by amendment 6 (double-buffered frozen and active batches, marker and seal reserves) that is never released;
+   - outer cache dirty-space admission returning ENOSPC;
+   - the outer volume's free-cluster census during concurrent writes.
+2. **Fix the class.** ENOSPC from the journal must mean real exhaustion of the volume or the quota. `s->full` must not latch on a transient reservation. A later commit or a freed reservation must clear it.
+3. **Tests:** a 60 MB copy through capacity cycles with the real free-space model; exhaustion of the real volume still gives ENOSPC; replay is unchanged.
+4. **Probably benign, check it:** the new `dos-fail` records show FreeDOS COMMAND probing LFN with 7160h and 7147h and getting AX unchanged (7100h), for example `dos-fail fn=7160 name=C:\FDAUTO.BAT`. Confirm this is the documented "not supported" answer, and record that these records are expected, or suppress them.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf9-report.md`.
