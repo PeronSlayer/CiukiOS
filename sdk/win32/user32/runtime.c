@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
@@ -128,6 +129,23 @@ struct u32_thread *u32_thread_for(DWORD id) {
   return 0;
 }
 struct u32_thread *u32_thread(void) { return u32_thread_for(u32_tid()); }
+struct u32_thread *u32_existing_thread(DWORD id) {
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id==id) return &threads[i];
+  return 0;
+}
+void u32_keyboard_reset(void) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;
+  }
+}
+void u32_keyboard_prune(UINT mask) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    struct u32_thread *t=&threads[i];
+    if (t->keyboard_layout && !(mask&(1u<<(t->keyboard_layout-1)))) {
+      t->keyboard_layout=0;t->dead_accent=0;t->dead_layout=0;
+    }
+  }
+}
 struct u32_window *u32_window(HWND h) {
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (h && u32_windows[i].handle == h)
@@ -367,7 +385,7 @@ static int compare_prefix(const char *a, const char *b, UINT n) {
  * flush and replace publish a complete file, preserving unrelated settings. */
 BOOL u32_appearance_commit(const struct appearance *a) {
   if(!ap_valid(a)) return u32_fail(87);
-  char *data=u32_alloc(32769), *output=u32_alloc(32769+AP_HEX_BYTES+64);
+  char *data=u32_alloc(AP_SETTINGS_MAX+1), *output=u32_alloc(AP_SETTINGS_MAX+1+AP_HEX_BYTES+64);
   if(!data || !output) { u32_free(data); u32_free(output); return u32_fail(8); }
   char hex[AP_HEX_BYTES+1]; ap_encode(a,hex);
   UINT saved=u32_suspend(); DWORD count=0, used=0, error=0;
@@ -375,7 +393,7 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   const char *temporary="C:\\system\\settings\\desktop.cfg.appearance.tmp";
   HANDLE in=CreateFileA(path,0x80000000u,7,0,3,0,0);
   if(in!=K32_INVALID) {
-    if(!ReadFile(in,data,32768,&count,0) || count==32768) error=13;
+    if(!ReadFile(in,data,AP_SETTINGS_MAX,&count,0) || count==AP_SETTINGS_MAX) error=13;
     CloseHandle(in);
   } else if(GetLastError()!=2 && GetLastError()!=3) error=GetLastError();
   data[count]=0;
@@ -393,6 +411,7 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   w32_copy(output+used,"desktop_color=",14); used+=14;
   ap_hexword(output+used,a->item[AP_DESKTOP].colour,6); used+=6; output[used++]='\n';
   HANDLE out=K32_INVALID;
+  if (used>=AP_SETTINGS_MAX) error=13;
   if(!error) {
     out=CreateFileA(temporary,0x40000000u,0,0,1,0,0);
     if(out==K32_INVALID) error=GetLastError();
@@ -412,7 +431,8 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   return error ? u32_fail(error) : 1;
 }
 /* G12: the desktop owns session settings (keyboard repeat, double-click, wheel) and requested durable writes;
- * G23: the appearance record and the layout still come from the plain configuration file. */
+ * G23: the appearance record still comes from the plain configuration file;
+ * input settings come from the desktop session, including the active user profile. */
 void u32_settings(void) {
   static BOOL read_once, reading;
   if (u32_input_depth || reading)
@@ -425,7 +445,7 @@ void u32_settings(void) {
   read_once = 1;
   last = now;
   DWORD saved_error = GetLastError();
-  char *data = u32_alloc(32769);
+  char *data = u32_alloc(AP_SETTINGS_MAX+1);
   if (!data) {
     SetLastError(saved_error);
     return;                      /* retried after a second (Codex review P2: the guard was left set) */
@@ -435,12 +455,15 @@ void u32_settings(void) {
   HANDLE file = CreateFileA("C:\\system\\settings\\desktop.cfg", 0x80000000, 7,
                             0, 3, 0, 0);
   DWORD count = 0;
-  BOOL ok = file != K32_INVALID && ReadFile(file, data, 32768, &count, 0);
+  BOOL ok = file != K32_INVALID && ReadFile(file, data, AP_SETTINGS_MAX, &count, 0);
   if (file != K32_INVALID)
     CloseHandle(file);
   u32_resume(saved);
-  if (ok && count <= 32768) {
+  if (ok && count <= AP_SETTINGS_MAX) {
     data[count] = 0;
+    uint32_t contrast=0x7e; unsigned scheme=0;
+    hc_settings(data,count,&contrast,&scheme);
+    u32_contrast_load(contrast,scheme,0);
     struct appearance appearance;
     if(ap_settings_decode(&appearance,data,count)) {
       char encoded[AP_HEX_BYTES+1]; ap_encode(&appearance,encoded); u32_appearance_load(encoded);
@@ -451,13 +474,8 @@ void u32_settings(void) {
         end++;
       char finish = *end;
       *end = 0;
-      if (w32_strlen(line) >= 11 && !compare_prefix(line, "keyboard=it", 11))
-        u32_layout = 1;
-      else if (w32_strlen(line) >= 11 &&
-               !compare_prefix(line, "keyboard=us", 11))
-        u32_layout = 0;
-      else if (w32_strlen(line) >= 16 &&
-               !compare_prefix(line, "double_click_ms=", 16)) {
+      if (w32_strlen(line) >= 16 &&
+          !compare_prefix(line, "double_click_ms=", 16)) {
         UINT n = 0;
         for (char *v = line + 16; *v >= '0' && *v <= '9' && n <= 5000; v++)
           n = n * 10 + (*v - '0');

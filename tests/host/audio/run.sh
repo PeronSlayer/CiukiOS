@@ -90,3 +90,9 @@ assert len(re.findall(r'\bimull\b', body)) == 1, 'Q16 gain must use one native s
 assert not re.search(r'\bcalll?\b', body), 'Q16 gain must not call a helper'
 print('audio i686 VM/native/OPL and SB16 render APIs: no wide arithmetic helpers, 4 KiB frame bound PASS')
 PY
+
+# fx-shell-gaps5 A: queue pressure and full-screen VGA effect register contract.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+ -fno-sanitize-recover=all -I "$root/src/kernel/include" \
+ "$root/tests/host/audio/sentry_test.c" -o "$out/sentry_test"
+"$out/sentry_test"

@@ -4,6 +4,7 @@
 #define CIUKI_REGIONAL_MODEL_H
 #include <stddef.h>
 #define REG_FILE "/system/settings/desktop.cfg"
+#define REG_FILE_MAX 65536u /* desktop.cfg text ceiling, CFG_TEXT_MAX in settings.h */
 #define REG_VALUE 48
 enum { REG_DECIMAL, REG_THOUSAND, REG_DIGITS, REG_NEGATIVE, REG_GROUPING,
        REG_SYMBOL, REG_MON_DECIMAL, REG_MON_THOUSAND, REG_MON_DIGITS,

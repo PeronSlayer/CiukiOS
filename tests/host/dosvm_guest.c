@@ -2142,6 +2142,10 @@ int main(int argc, char **argv)
         config.probe="vm-window";
     }
 #endif
+    /* fx-pif: GUEST_CONVENTIONAL_KB, the PIF conventional total of the VM
+     * (CREATE limits, as /Programs/dosbox passes a program's Memory page). */
+    const char *conventional=getenv("GUEST_CONVENTIONAL_KB");
+    if (conventional) config.conventional_kb=(uint32_t)strtoul(conventional,NULL,10);
     CHECK(dosvm_create(&config, &gv) == 0);
     printf("return tracker: %s (production VM creation)\n", gv->return_tracker_tf ? "tf" : "breakpoint");
     /* GUEST_NO_X87=1: a machine without a coprocessor. The BIOS equipment

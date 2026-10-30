@@ -16,8 +16,14 @@ static bool ems_buffer(struct dosvm *v,uint32_t seg,uint32_t off,unsigned n,bool
 { return vm_buffer(v,seg,off,n,write) && !ems_frame_overlap(v,vm_ptr(seg,off),n); }
 static unsigned ems_count(struct dosvm *v)
 { unsigned n=0; for (unsigned i=0;i<VM_MEM_HANDLES;i++) n+=v->memory.ems[i].block.used; return n; }
+/* fx-pif: the PIF EMS limit lowers the total LIM pages (None: zero). */
 static unsigned ems_total(struct dosvm *v)
-{ return (v->memory.quota<VM_EMS_CAP ? v->memory.quota : VM_EMS_CAP)/VM_EMS_PAGE; }
+{
+    uint32_t cap=v->memory.quota<VM_EMS_CAP ? v->memory.quota : VM_EMS_CAP;
+    uint32_t limit=dosvm_limit_bytes(v->memory.ems_kb);
+    if (limit<cap) cap=limit;
+    return cap/VM_EMS_PAGE;
+}
 static unsigned ems_free(struct dosvm *v)
 {
     uint32_t largest,total; dosvm_pool_query(v,&largest,&total); (void)largest;

@@ -17,7 +17,7 @@ static void k32_regional(struct regional *r)
       DWORD got=0;
       if(!ReadFile(file,bytes,sizeof(bytes),&got,0)) { ok=0; break; }
       if(!got) break;
-      total+=got; if(total>32768) { ok=0; break; }
+      total+=got; if(total>REG_FILE_MAX) { ok=0; break; }
       for(DWORD i=0;i<got;i++) {
         if(bytes[i]=='\n') {
           if(!long_line) { line[used]=0; reg_line(r,line); }

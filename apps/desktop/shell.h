@@ -18,6 +18,7 @@
 #include "wallpaper.h"
 #include "power_policy.h"
 #include "run_model.h"
+#include "low_resources.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <ciuki/abi.h>
@@ -47,7 +48,7 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
 struct sh_resources { int visible; unsigned system, user, gdi, level; };
 enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
-enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME };
+enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES };
 /* fx-21b: wording of the Windows notification (Microsoft KB 2654149, KB 314634). */
 #define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized"
 #define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " \
@@ -76,22 +77,24 @@ struct desk_run_ui {
 #define SH_SEPARATOR 8
 #include "start-orb.h"         /* shared orb / approved portrait geometry */
 /* Built-in (internal) windows: desk_client.internal holds the kind. */
-/* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content. */
-enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
+/* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content.
+ * fx-dosmode: SD_DOSMODE, "Restart in CiukiDOS mode", where desk_dosmode_available. */
+enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_CHOICES, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
+#define DESK_CONSOLE_WINDOWS 1 /* console presentation is a program window */
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
        DESK_INTERNAL_MESSAGE, DESK_INTERNAL_POWER, DESK_INTERNAL_AUTOPLAY, DESK_INTERNAL_TRANSFER, DESK_INTERNAL_PROGRAMS, DESK_INTERNAL_GAME_DATA,
-       DESK_INTERNAL_END_TASK /* G3: not responding or DOS warning (d->end_task) */, DESK_INTERNAL_SHORTCUT, DESK_INTERNAL_SHORTCUT_WIZARD /* G19: the Create Shortcut wizard (G18 properties keep SHORTCUT) */, DESK_INTERNAL_KINDS };
+       DESK_INTERNAL_END_TASK /* G3: not responding or DOS warning (d->end_task) */, DESK_INTERNAL_SHORTCUT, DESK_INTERNAL_SHORTCUT_WIZARD /* G19: the Create Shortcut wizard (G18 properties keep SHORTCUT) */, DESK_INTERNAL_CONSOLE, DESK_INTERNAL_KINDS };
 enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVELOPER, SH_MENU_DOCUMENTS,
                     SH_MENU_SETTINGS, SH_MENU_HELP, SH_MENU_DESKTOP, SH_MENU_ICON, SH_MENU_TASK, SH_MENU_ACCESSORIES,
                     SH_MENU_GAMES, SH_MENU_NEW, SH_MENU_OPEN_WITH, SH_MENU_TRAY_SETTINGS,
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
-                 SH_ACT_TASK_CLOSE, SH_ACT_TASKMAN, SH_ACT_CLEAR_RECENT, SH_ACT_GAME, SH_ACT_EMPTY_RECYCLE, SH_ACT_FILE, SH_ACT_RENAME, SH_ACT_OPEN_WITH, SH_ACT_DOS_FULLSCREEN, SH_ACT_DOS_MARK, SH_ACT_DOS_COPY, SH_ACT_DOS_PASTE, SH_ACT_DOS_QUICKEDIT, SH_ACT_DOS_EXCLUSIVE,
+                 SH_ACT_TASK_CLOSE, SH_ACT_TASK_TOPMOST, SH_ACT_TASKMAN, SH_ACT_CLEAR_RECENT, SH_ACT_GAME, SH_ACT_EMPTY_RECYCLE, SH_ACT_FILE, SH_ACT_RENAME, SH_ACT_OPEN_WITH, SH_ACT_DOS_FULLSCREEN, SH_ACT_DOS_MARK, SH_ACT_DOS_COPY, SH_ACT_DOS_PASTE, SH_ACT_DOS_QUICKEDIT, SH_ACT_DOS_EXCLUSIVE,
                  SH_ACT_TASK_MOVE, SH_ACT_TASK_SIZE, SH_ACT_TASK_MAXIMIZE, SH_ACT_WIN32_LINK, SH_ACT_PROGRAMS_FOLDER, SH_ACT_WIN32_PROGRAM,
                  SH_ACT_LOGOFF, SH_ACT_LOCK,
                  SH_ACT_DRAG /* fx-19 right-drag menu: arg is the DROPEFFECT, 0 Cancel */,
@@ -104,7 +107,9 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_MAGNIFIER /* G25: Accessories > Magnifier: toggles the Magnifier */,
                  SH_ACT_FOLDER_OPTIONS, SH_ACT_SHELL_ITEM, SH_ACT_TOOLBAR, SH_ACT_ADDRESS, SH_ACT_NEW_TOOLBAR,
                  SH_ACT_START_OPEN, SH_ACT_START_DELETE, SH_ACT_START_RENAME, SH_ACT_START_EXPLORE, SH_ACT_TOOLBAR_EXPLORE, SH_ACT_FOLDER_EXPLORE, SH_ACT_START_PROPERTIES,
-                 SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW };
+                 SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW,
+                 SH_ACT_QUICKVIEW /* FM-32: Quick View of a desktop file */,
+                 SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE };
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u
@@ -134,12 +139,15 @@ struct sh_dnd {
     uint64_t hover_ns, repeat_ns,start_hover_ns;
     int opened_start;
     int hover_task, drop_index;
+    uint64_t folder_hover_ns;
+    int folder_opened;
     int resolved_icon, resolved_kind;
     char resolved_destination[FM_PATH];
     int icons[SH_DRAG_IMAGE_ITEMS]; unsigned icon_count;   /* desktop source: dragged icons drawn */
     struct desk_box image;            /* drag image bounds as last painted */
 };
 struct desk_shell {
+    struct lr_state lowres;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() last painted */
     struct sh_program_tray program_tray[SH_PROGRAM_TRAY];
     struct sh_program_balloon program_balloons[SH_PROGRAM_TRAY];
@@ -148,6 +156,8 @@ struct desk_shell {
     struct desk_launch_record shortcut_record;
     char shortcut_source[260], shortcut_number[24], shortcut_status[160];
     unsigned shortcut_field, shortcut_repair;
+    unsigned shortcut_picker, shortcut_icon_focus, shortcut_icon_page, shortcut_icon_selected;
+    char shortcut_icon_file[260], shortcut_icon_loaded[260];
     int shortcut_index;
     struct ciuki_settings cfg;
     struct user_profile profile;
@@ -175,6 +185,7 @@ struct desk_shell {
     int icon_editing, icon_edit_select_all; char icon_edit[FM_NAME]; unsigned icon_edit_cursor;
     char icon_typeahead[FM_NAME]; unsigned icon_typeahead_length; uint64_t icon_typeahead_ns;
     int band, band_x0, band_y0, band_x1, band_y1; unsigned band_modifiers;
+    int icon_scroll; uint64_t band_scroll_ns;
     uint8_t *band_original; int band_capacity;
     struct sh_dnd dnd;
     uint64_t click_ns; int click_icon;
@@ -242,6 +253,8 @@ struct desk_shell {
     unsigned recent_serial;
     int address_focus;unsigned address_length;char address_text[CFG_PATH_MAX];
     int bar_drag, bar_resize, bar_hidden, bar_raised;
+    uint64_t bar_order;
+    int close_program; /* Ctrl+Alt+Del invocation, including a pending Task Manager launch */
     int bar_origin_edge, bar_origin_size, bar_press_x, bar_press_y;
     uint64_t bar_leave_ns;
     int taskbar_key, task_pick, start_keyboard, start_focus_shown; uint32_t task_return;
@@ -272,6 +285,10 @@ void desk_logon_done(struct desktop *);
 int desk_logon_input(struct desktop *, const struct ciuki_input_event *);
 void desk_session_lock(struct desktop *);
 void desk_session_resume(struct desktop *);
+/* fx-dosmode: the end of MS-DOS mode, as Windows 98 restarted into its
+ * logon: LOGON locks the session (the owner's password); a password-less
+ * owner returns at once, with no guidance. */
+void desk_session_return_lock(struct desktop *);
 /* sec-user-03: a secure-menu action handed back by LOGON (logon_proto.h LGN_ACT_*). */
 void desk_session_action(struct desktop *, unsigned action);
 /* sec-user-04 (logon.inc): LOGON-session lock hooks. saver_lock: 0 when the
@@ -332,7 +349,8 @@ void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
-enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY };
+enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */ };
+void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);
 void desk_shell_bin_state(struct desktop *, int full);   /* the Recycle Bin icon's full or empty picture */

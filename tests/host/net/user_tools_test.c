@@ -64,11 +64,23 @@ static void options(const char *directory)
 {
     char path[560];snprintf(path,sizeof(path),"%s/internet.cfg",directory);
     struct cp_internet_options o,loaded;assert(!internet_load(path,&o) && o.cache_mb==2);
+    assert(!strcmp(o.search,INTERNET_SEARCH_DEFAULT));
+    strcpy(o.search,"https://example.test/search?q=dogs&mode=lite");
     strcpy(o.home,"https://example.test/home");strcpy(o.proxy,"proxy.example.test");o.port=3128;o.cache_mb=4;
     assert(!internet_save(path,&o));assert(!internet_load(path,&loaded));assert(!strcmp(o.home,loaded.home) && !strcmp(o.proxy,loaded.proxy) && loaded.port==3128 && loaded.cache_mb==4);
+    assert(!strcmp(o.search,loaded.search));
+    const char *invalid[]={"", "javascript:bad", "about:welcome", "http://", "https:///missing-host", "https://example.test/white space", "https://example.test/\ninjected"};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+        strcpy(o.search,invalid[i]);assert(internet_save(path,&o)<0 && errno==EINVAL);
+        assert(!internet_load(path,&loaded) && !strcmp(loaded.search,"https://example.test/search?q=dogs&mode=lite"));
+    }
+    memset(o.search,'x',sizeof(o.search));assert(!internet_valid(&o));strcpy(o.search,INTERNET_SEARCH_DEFAULT);
     o.cache_mb=17;assert(internet_save(path,&o)<0 && errno==EINVAL);assert(!internet_load(path,&loaded) && loaded.cache_mb==4);
     o.cache_mb=2;strcpy(o.proxy,"bad\r\nInjected");assert(!internet_valid(&o));
     FILE *f=fopen(path,"wb");assert(f);fputs("home=javascript:bad\n",f);fclose(f);assert(internet_load(path,&o)<0 && !strcmp(o.home,"about:welcome"));unlink(path);
+    f=fopen(path,"wb");assert(f);fputs("home=about:welcome\ncache_mb=4\n",f);assert(!fclose(f));
+    assert(!internet_load(path,&o) && o.cache_mb==4 && !strcmp(o.search,INTERNET_SEARCH_DEFAULT));unlink(path);
+    puts("PASS fx-findnet search URL: default, independent persistence, legacy files, invalid and unterminated values preserve saved settings");
     puts("PASS G26 Internet: defaults/round trip/home/proxy/port/cache validation/preserve previous settings");
 }
 int main(int argc,char **argv)

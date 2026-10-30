@@ -71,6 +71,38 @@ static void *exercise(void *fd){
     a.protect=W32_PAGE_READWRITE;call(&a,sizeof(a));assert(a.old_protect==W32_PAGE_READONLY);
     a.header=HEADER(W32_VM_FREE,a);a.flags=W32_MEM_RELEASE;a.bytes=0;call(&a,sizeof(a));
     call(&q,sizeof(q));assert(q.info.state==W32_MEM_FREE);
+    /* Image pages go through the loader's protect service, not VM_ALLOC.
+     * Exercise that route without requiring the confined i386 adapter. */
+    void *image=map(&host,0,8192,0);assert(image);
+    struct w32_peb_ldr lists={0};
+    struct w32_ldr_entry module={.DllBase=image,.SizeOfImage=8192};
+    LIST_ENTRY *head=&lists.InLoadOrderModuleList;
+    head->Flink=head->Blink=&module.InLoadOrderLinks;
+    module.InLoadOrderLinks.Flink=module.InLoadOrderLinks.Blink=head;
+    host.peb.Ldr=&lists;
+    assert(host.services.protect(&host,image,8192,1));
+    q.address=PTR(image)+7;call(&q,sizeof(q));
+    assert(q.info.base==PTR(image) && q.info.allocation_base==PTR(image) &&
+           q.info.region_size==8192 && q.info.state==W32_MEM_COMMIT &&
+           q.info.type==W32_MEM_IMAGE && q.info.protect==W32_PAGE_READONLY);
+    const uint32_t protections[]={W32_PAGE_NOACCESS,W32_PAGE_READONLY|W32_PAGE_GUARD,
+        W32_PAGE_EXECUTE_READ,W32_PAGE_READONLY|W32_PAGE_NOCACHE,W32_PAGE_READONLY};
+    uint32_t previous=W32_PAGE_READONLY;
+    for(unsigned i=0;i<sizeof(protections)/sizeof(protections[0]);i++){
+        a=(struct ciuki_w32_vm){.address=PTR(image)+7,.bytes=1,.protect=protections[i]};
+        a.header=HEADER(W32_VM_PROTECT,a);call(&a,sizeof(a));
+        assert(a.old_protect==previous && a.address==PTR(image) && a.bytes==4096);
+        call(&q,sizeof(q));assert(q.info.protect==protections[i] && q.info.type==W32_MEM_IMAGE);
+        assert(q.info.region_size==(protections[i]==W32_PAGE_READONLY?8192:4096));
+        previous=protections[i];
+    }
+    /* Resource recovery calls the loader service directly. */
+    assert(host.services.protect(&host,image,4096,3));call(&q,sizeof(q));
+    assert(q.info.protect==W32_PAGE_READWRITE && q.info.region_size==4096);
+    q.address=PTR(image)+4096;call(&q,sizeof(q));assert(q.info.protect==W32_PAGE_READONLY);
+    host.services.unmap(&host,image,8192);host.peb.Ldr=0;
+    call(&q,sizeof(q));assert(q.info.state==W32_MEM_FREE);
+    puts("PASS native H1 image live protection NOACCESS GUARD execute modifiers and resource recovery");
     /* setupapi closes the section before reading/parsing the mapped INF. */
     char path[]="C:\\WINDOWS\\TEMP\\endpoint.inf";
     struct ciuki_w32_file_args f={.action=W32_F_OPEN,.path=PTR(path),.access=0x80000000u,.share=7,.disposition=3};

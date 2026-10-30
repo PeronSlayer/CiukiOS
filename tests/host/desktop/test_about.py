@@ -15,10 +15,10 @@ W, H = 800, 600
 # F2-99 cursor; F1-109/F2-123, integ-video and integ-periph credits rows, re-recorded at the staging merge (lead); stage-fix6: seven ATA add-in rows; fx-24: libjpeg-turbo, Expat and libwebp rows (list length moves the scroll positions).
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 GOLDENS = {
-    "about-credits": "cee39e6df51c2d3ebc8eb4eb63fe2877b0c82aa0ba302516596e34b83b7ffae3",
-    "about-credits-end": "173f7cc33ef79474015dc2951acea570446e35fe43ee2042b060cf729050650c",
-    "about-credits-pgdn": "881ff597959b369d77589d2409ba598f522a8c2c815bc9902d0521d1d9cde295",
-    "about-credits-wheel": "805c87a75013e55e159fbc6d2a64f33fe0c4331efe5ea534da604968fee5e789"
+    "about-credits": "409eef9c609acdac4e81be961eb53b2f9c485e78860a3216b30b8daa766b17b7",
+    "about-credits-end": "476da7c4a39500c014379ae573ff3e38fe6f25881eb47c05bd55c0a5131341ec",
+    "about-credits-pgdn": "5b3c56cd75b03a7ae4ade9766ce86bdba062dc0da42798b8ba1d33057064db56",
+    "about-credits-wheel": "f8f157ef7a8d35b7866eb28baa134e50e57fcf46e125ef22d46fc3ad84b322cb"
 }
 
 

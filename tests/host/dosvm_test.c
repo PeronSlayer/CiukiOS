@@ -1059,6 +1059,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_dospic_test.inc"   /* fx-dospic: early EOI and handler completion */
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
+#include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE
@@ -1086,11 +1087,11 @@ int main(void)
     if (getenv("CIUKI_VM_101_REVOKE_RACE")) { test_101_revoke_races(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_BENCH")) { bench_101_video(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_VIDEO")) { test_101_video(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_coverage(); test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2_FULLSCREEN")) { test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_MPU")) { test_mpu_uart(); test_vm_midi(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); test_pif_limits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SAVE_TEST")) {
@@ -1175,6 +1176,7 @@ int main(void)
     test_fullscreen_dosfull();
     test_fullscreen_vbe();
     test_vbe_window();
+    test_vbe_coverage();
     test_vbe_native_war2_t23();
     test_vbe_native_lease_fast_paths();
     test_101_native();
@@ -1184,6 +1186,7 @@ int main(void)
     CHECK(guest_enters==4 && deletes>1); /* includes f3-40 worker IRQ reentry */
     test_startup_boot();
     test_dos_properties();
+    test_pif_limits();
     test_pool_paging(); /* f3-46: last, it attaches the production pager */
     free(ram);
     printf("dosvm host tests: PASS (%u checks, max record %u bytes)\n",checks,max_record);

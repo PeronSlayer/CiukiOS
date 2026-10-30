@@ -62,6 +62,7 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CONTROL 3          /* /Programs/control: may send DESK_SETTINGS */
 #define DESK_APP_TERMINAL 5         /* launcher-authorized terminal requests */
 #define DESK_APP_IDE 4              /* /Programs/ciukide: project LAUNCH only */
+#define DESK_APP_QUICKVIEW 6        /* /Programs/quickview: Open File for Editing only */
 #define DESK_FILES_CHECKPOINT 0xf2310000u
 #define DESK_FILES_CHECKPOINTS 5
 #define DESK_NOTE_CHECKPOINT 0xf2320000u
@@ -99,6 +100,7 @@ struct desk_vram_entry {
     uint64_t dirty_ns, order;
 };
 #define DESK_LATENCY_BUCKETS 256
+#define DESK_DOS_HOTKEYS 32u
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
@@ -114,14 +116,15 @@ struct desk_client {
     int channel, surface, hello, window, unresponsive, ping_pending, ping_queued, resync_pending;
     int configure_pending, focus_pending, close_pending;
     int commit_pending, resizable, zoomed;
-    unsigned cursor;
+    unsigned cursor, native_flags;
     /* V3 child slots share the transport's fd but never receive/close it. */
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
     unsigned channel_invalid;   /* poll said POLLNVAL: the number is not ours to close */
-    /* f2-91 (transport roots): ordered overflow behind the full tx ring, busy marks, silence clock. */
+    /* Transport roots: ordered overflow behind tx, busy marks and silence
+     * clock. fx-inputlat also retains native key/focus typeahead here. */
     struct ciuki_message *v3_over; unsigned v3_over_head, v3_over_count, v3_over_lost;
     int v3_busy, v3_busy_mark;
     uint64_t v3_progress_ns;
@@ -129,6 +132,7 @@ struct desk_client {
     int32_t v3_visibility;
     unsigned v3_cursor, v3_cursor_valid;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    struct desk_pointer_image *v3_cursor_image[4];
     uint32_t v3_cursor_pixels[4][1024];
     uint8_t v3_hot_x[4], v3_hot_y[4];
     /* fx-exeicons DESK_V3_WINDOW_ICON: the window's own icon (straight
@@ -137,13 +141,23 @@ struct desk_client {
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
+    void *console_view; /* private desktop-owned Win32 console presentation */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
     int collapsed;                /* retained shade state, independent of maximize */
+    char folder_path[FM_PATH];    /* completed Files identity, never the caption */
+    char folder_pending[FM_PATH]; /* ordered identity/open request assembly */
+    unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
+    int folder_valid;
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
+    /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one
+     * arrived; flags DESK_DOS_*, the Windows shortcut keys the desktop keeps,
+     * the window's shortcut key (HOTKEYF), its program key for switching. */
+    int dos_policy;
+    uint32_t dos_flags, dos_keys, dos_hotkey, dos_run;
     int mixer;                    /* launched Volume Control or Music Player; may send MIXER_SET */
     int awaiting_frame;           /* launched graphical program that has not sent its first DAMAGE yet */
     int launch_frame_pending;    /* first DAMAGE accepted, awaiting successful desktop present */
@@ -409,9 +423,28 @@ struct desk_access {
     uint64_t mouse_stamp, focus_stamp; int focus_cx, focus_cy;
     int mag_side;
 };
+/* fx-dosmode (DOS-9, SD-1): Restart in MS-DOS mode and the per-program MS-DOS
+ * mode. Windows 98 ended every task, unloaded itself and ran real-mode MS-DOS
+ * with that program's CONFIG.SYS/AUTOEXEC.BAT, then restarted Windows. Here
+ * the VMM and this desktop stay resident: the session's programs are asked
+ * and closed as at Log Off (action DESK_ACTION_DOSMODE), one exclusive
+ * full-screen DOS Box runs with the user's own credential and the desktop
+ * starts nothing until it ends; then it returns as Windows restarted: the
+ * owner's logon (LOGON lock when the account has a password) and the
+ * Startup programs again (docs/design/dos-program-properties.md). */
+#define DESK_ACTION_DOSMODE 4
+enum { DESK_DOSMODE_IDLE, DESK_DOSMODE_CONFIRM, DESK_DOSMODE_PENDING, DESK_DOSMODE_ACTIVE, DESK_DOSMODE_RETURNING };
+struct desk_dosmode {
+    int state, client, failed;   /* client: slot + 1 of the session's DOS Box, 0 none */
+    uint32_t pid;
+    uint64_t since;
+    unsigned sessions;
+    char command[97];            /* empty: Restart in MS-DOS mode (the prompt) */
+};
 struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
+    int console_dirty;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
@@ -495,6 +528,7 @@ struct desktop {
      * when hidden, and its order). desk_stack_damage reconciles it: a
      * changed relative order invalidates the pair's overlap. */
     uint32_t stack_window[DESK_CLIENTS]; uint64_t stack_order[DESK_CLIENTS];
+    uint64_t stack_bar_order;
     /* fx-15: what the last composed frame showed of every window, task
      * button and shell popup (desk_scene_reconcile): a change of any of
      * them, through whatever path, invalidates the old and the new pixels
@@ -512,7 +546,7 @@ struct desktop {
     struct desk_box band_shown;  /* fx-15b: the rubber band as last composed (zero: none) */
     struct { int x, y; uint64_t until; } pointer_trail[7];
     unsigned pointer_trail_count;
-    unsigned layout_alt, layout_shift, layout_chord, text_dead;
+    unsigned layout_alt, layout_shift, layout_ctrl, layout_right_alt, layout_chord, text_dead;
     unsigned text_scan, text_caps, text_routed;
     uint32_t input_saved[DESK_INPUT_VALUES], input_volatile_mask;
     unsigned input_change_key,input_change_flags;
@@ -520,6 +554,13 @@ struct desktop {
     uint32_t cursor_under[64*64]; struct desk_box cursor_box;
     int cursor_valid, cursor_dirty;
     unsigned cursor_shape, cursor_loaded;
+    struct desk_pointer_image *pointer_roles[CFG_POINTER_ROLES];
+    struct desk_pointer_worker *pointer_worker;
+    char pointer_paths[CFG_POINTER_ROLES][CFG_PATH_MAX];
+    const struct desk_pointer_image *pointer_animation;
+    unsigned pointer_frame;
+    int pointer_scheme_loaded;
+    uint64_t pointer_started, pointer_next;
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
@@ -567,6 +608,10 @@ struct desktop {
     char build_identity[65], version[65], notice[64];
     struct desk_link_entry *v3_links;
     unsigned v3_link_count;
+    /* fx-pif: stored MS-DOS programs with a PIF "Shortcut key" (the links
+     * worker scans the DOS Box profiles); the key starts the program. */
+    struct desk_dos_hotkey { uint32_t hotkey; char command[97], name[16]; } dos_hotkeys[DESK_DOS_HOTKEYS];
+    unsigned dos_hotkey_count;
     int launch_show;              /* scoped by the shortcut launcher */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
@@ -601,6 +646,11 @@ struct desktop {
     struct desk_access acc;
     struct desk_power_sequence power;
     struct desk_session session;   /* G3: the end-of-session queries before power */
+    struct desk_dosmode dosmode;   /* fx-dosmode: the MS-DOS mode session */
+    /* fx-dosmode: Windows 98's "Disable single-mode MS-DOS applications"
+     * policy (NoRealMode), applied to Guest: no Restart in MS-DOS mode and
+     * no per-program MS-DOS mode. Set from the kernel credential. */
+    int dosmode_restricted;
     struct desk_end_task end_task;
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
@@ -802,7 +852,14 @@ int desk_power_cancelable(const struct desktop *);   /* 0 while call 73 runs: it
 void desk_close_timeouts(struct desktop *);
 void desk_child_exited(struct desktop *, uint32_t pid, int status);
 void desk_client_invalid(struct desktop *, int slot);   /* POLLNVAL on a client channel */
-void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off */
+void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off, 4 MS-DOS mode (fx-dosmode) */
+/* fx-dosmode: command empty for Restart in MS-DOS mode, else a DOS Box
+ * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,
+ * the user is told), -EBUSY, -EINVAL, -ENOENT (no /Programs/dosbox). */
+int desk_dosmode_request(struct desktop *, const char *command, int warn);
+void desk_dosmode_confirm(struct desktop *, int yes);   /* the warning's Yes/No */
+int desk_dosmode_available(const struct desktop *);     /* Shut Down lists Restart in MS-DOS mode */
+void desk_dosmode_tick(struct desktop *);
 /* G11: queue a WM_POWERBROADCAST to every Win32 window (coalesces status
  * changes); desk_power_policy_tick drives the queue, the Stand by sequence
  * and the idle standby timer (shell.c, from desk_shell_tick). */
@@ -828,6 +885,7 @@ int desk_help_argument(const char *argument);   /* G15: LAUNCH help from any cli
 /* Launch results: a PID, -errno, or 0 when d->launch_async queued the spawn
  * (fx-8); desk_launch_completed reports the late result to its origin. */
 int desk_task_launch(struct desktop *, const char *name, const char *argument);
+void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);
 void desk_recovery_start(struct desktop *);
@@ -858,6 +916,8 @@ void desk_access_tick(struct desktop *);                   /* every service turn
 uint64_t desk_access_wake(const struct desktop *, uint64_t now_ns);   /* next deadline, 0 none */
 void desk_access_settings_changed(struct desktop *);       /* desktop.cfg was reloaded or edited */
 void desk_access_sound_cue(struct desktop *, unsigned event) __attribute__((weak));
+void desk_access_program_sound(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
+int desk_sound_report(struct desktop *, const struct ciuki_sound_event *) __attribute__((weak));
 static inline void desk_sound(struct desktop *d, unsigned e)
 { if (d->sound_event) d->sound_event(d,e); if (desk_access_sound_cue) desk_access_sound_cue(d,e); }
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
@@ -865,6 +925,9 @@ int desk_v3_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_v3_revoke(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
 void desk_v3_restack(struct desktop *);
+void desk_native_flags(struct desktop *, int, unsigned);
+void desk_taskbar_raise(struct desktop *);
+int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 void desk_v3_lease_failed(struct desktop *, int error);
 int desk_v3_restore_watchdog(struct desktop *,uint32_t now_ms,char *,size_t);
@@ -874,6 +937,7 @@ struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
 void desk_links_refresh(struct desktop *);
 int desk_link_launch(struct desktop *, unsigned);
+void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive mouse */
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
@@ -916,6 +980,11 @@ void desk_accel_reset(struct desktop *, uint32_t generation);
 /* f2-92: one bounded offscreen-cache maintenance step (upload or check);
  * 1 when work remains. Call between frames. */
 int desk_accel_cache_step(struct desktop *, uint64_t now);
+void desk_pointer_release(struct desktop *);
+void desk_pointer_reload(struct desktop *);
+int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
+void desk_pointer_tick(struct desktop *);
+int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);
 void desk_text(struct desktop *, struct desk_box, int32_t, int32_t,
                const char *, int, uint32_t);

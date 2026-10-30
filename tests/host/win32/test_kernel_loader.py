@@ -92,6 +92,7 @@ class KernelLoaderTests(unittest.TestCase):
         out=self.dialogs_fixture_output()
         self.assertIn('PASS dialogs startup old result collision=487 new result free commit RW zero GetModuleHandleA',out)
         self.assertIn('PASS dialogs compiled PE FindResource LoadResource LockResource SizeofResource',out)
+        self.assertIn('PASS resource recovery current READONLY image only; NOACCESS GUARD modifiers and query failure keep filter',out)
 
     def test_restart_fixture_startup_and_result_page_on_kernel_model(self):
         import shutil

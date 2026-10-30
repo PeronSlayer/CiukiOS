@@ -425,10 +425,34 @@ findings 1–7 in the validation record):
     and strips the bit before anything else sees its extended style. No
     process-global state spans the waits inside window creation.
 
+### Restart in MS-DOS mode (fx-dosmode, 2026-10-29)
+
+Sources, decisions and evidence: [dos-program-properties.md](dos-program-properties.md#ms-dos-mode-restart-in-ms-dos-mode-and-per-program-ms-dos-mode-fx-dosmode-2026-10-29).
+The Shut Down dialog lists "Restart in &MS-DOS mode" (key M) after Restart
+when `/Programs/dosbox` exists and the account is not Guest; with Stand by
+listed the dialog grows by one radio row. A DOS program whose MS-DOS mode is
+set reaches the same path through `DESK_DOS_MODE` (only from a DOS Box this
+desktop launched), after its "Warn before entering MS-DOS mode" question.
+Both use the G3 engine as a fourth action, `DESK_ACTION_DOSMODE`:
+
+1. Every program is asked as at Restart (WM_QUERYENDSESSION lParam 0; the
+   Win32 broker gets `EWX_REBOOT|HOLD`). A veto, No or Cancel keeps
+   everything.
+2. The programs are closed exactly as at Log Off (same deadlines, busy
+   dialog, Force and Cancel; the panel reads "Preparing to run MS-DOS
+   mode..."). No power call and no log off follow.
+3. The desktop launches `dosbox --dos-mode --name=MS-DOS Mode [COMMAND]` with
+   the user's own credential and refuses every other launch while it runs.
+4. When that DOS Box ends (EXIT, the program's return, its end), the desktop
+   returns as Windows 98 restarted: LOGON locks the session when the owner
+   has a password (no set-password guidance for a password-less owner), the
+   interim desktop opens its lock gate if locking is on, and the Startup
+   programs run again.
+
 ### Not covered (gaps, owned elsewhere)
 
-- Stand by (PW-6, G11) and Restart in MS-DOS mode (DOS-9) in the Shut Down
-  dialog.
+- Stand by hardware qualification (PW-6, G11). Restart in MS-DOS mode is
+  provided by fx-dosmode (above).
 - Log Off has no Start menu entry or logon dialog (SD-6, G32): the engine
   supports it (action 3), and the Shut Down dialog offers Restart and Shut
   Down.
@@ -766,6 +790,7 @@ V3 wire rules, relative to the 16-byte envelope above:
 | SET_TITLE | count + UTF-8 | client; no fd |
 | SET_CURSOR | shape, custom id (0 builtin, 1–4 cached), signed ShowCursor count | client; no fd |
 | CURSOR_BITMAP (66) | id, hotspot x/y | client; one 32×32 surface, ARGB in the source pixels |
+| CURSOR_FILE (102) | id 1–4, file bytes 1–1 MiB, viewport 1–64 px | client; one 256-wide surface holding the whole CUR/ANI file, decoded and animated by the desktop (WM-21, `docs/design/pointer-schemes.md`) |
 | POINTER (67) | capture/clip/relative/hidden flags, logical client clip x/y/w/h | client; no fd |
 | WARP (68) | signed logical client x/y | focused process only; no synthetic raw motion |
 | LEASE (69) | request/release, logical w/h, depth | focused window; no fd |
@@ -926,6 +951,8 @@ and pie chart), Task Manager-class list headers and Start menu program groups
   Cancel / Help. "Restart in MS-DOS mode" is not offered: CiukiOS has no
   real-mode restart. Arrow keys, B/S/R, Enter and Esc work; OK performs the
   selected action through the same session path as the former buttons.
+  (Superseded on 2026-10-29 by fx-dosmode: "Restart in MS-DOS mode", key M,
+  starts the exclusive CiukiDOS session; still no real-mode restart.)
 - Drive Properties General page: drive icon with the label edit, Type and
   File system, Used and Free space rows with coloured swatches, bytes and MB
   columns, Capacity, the 3D pie with its "Drive C" caption and Disk Cleanup.

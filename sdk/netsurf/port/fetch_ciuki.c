@@ -1,5 +1,6 @@
 #include "apps/control/internet_storage.h"
 #include "frontends/framebuffer/ciuki/proxy.h"
+#include "frontends/framebuffer/ciuki/multipart.h"
 /* NetSurf 3.11 fetcher binding. SPDX-License-Identifier: GPL-2.0-only */
 #include <stdbool.h>
 #include "apps/libdeskui/completion.h"
@@ -31,6 +32,7 @@ struct ciuki_fetch {
 __attribute__((weak)) void ciuki_test_fetch_observe(const char *url,unsigned status,size_t bytes,int tls_error,const char *error)
 { (void)url;(void)status;(void)bytes;(void)tls_error;(void)error; }
 __attribute__((weak)) const br_x509_trust_anchor *ciuki_test_anchors(size_t *count) { *count=0;return NULL; }
+__attribute__((weak)) void ciuki_chrome_proxy_prompt(const char *host,unsigned port) { (void)host;(void)port; }
 static void observe(struct ciuki_fetch *f)
 {
     unsigned status=f->job && f->job->http ? f->job->http->status : 0;
@@ -125,7 +127,7 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
             if(f->error){ciuki_net_failure(f->job,f->error);f->error=f->job->error;}
             return false;
         }
-        if(p->status==401 || p->status==407){ciuki_net_failure(f->job,"HTTP authentication and proxies are unsupported.");f->error=f->job->error;return false;}
+        if(p->status==401 || p->status==407){ciuki_net_failure(f->job,p->status==407?"Proxy authentication required. Enter credentials and retry.":"Origin authentication is unsupported.");f->error=f->job->error;return false;}
         if(f->only_2xx && (p->status<200 || p->status>299)){ciuki_net_failure(f->job,"The server returned an unsuccessful HTTP status.");f->error=f->job->error;return false;}
         return true;
     }
@@ -164,7 +166,8 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
     struct ciuki_fetch *f=calloc(1,sizeof(*f));if(!f)return NULL;
     f->parent=parent;f->url=nsurl_ref(url);f->only_2xx=only_2xx;f->terminal=FETCH_FINISHED;
     lwc_string *host=nsurl_get_component(url,NSURL_HOST),*port=nsurl_get_component(url,NSURL_PORT);
-    char *target=NULL,*cookie=NULL;size_t length=0;
+    char *target=NULL,*cookie=NULL,*form=NULL;size_t length=0;
+    char form_type[101];
     struct ciuki_request r={.tls=nsurl_get_scheme_type(url)==NSURL_SCHEME_HTTPS,.post=post,.headers=headers};
     extern const struct cp_internet_options *ciuki_chrome_internet(void);
     const struct cp_internet_options *options=ciuki_chrome_internet();char proxy_auth[264];
@@ -178,18 +181,21 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
             if(*s<'0'||*s>'9'||r.port>6553){r.port=0;break;}r.port=r.port*10+(unsigned)(*s-'0');
         }
     }
-    if(multipart)f->error="Multipart form uploads are unsupported.";
-    else if(nsurl_has_component(url,NSURL_CREDENTIALS))f->error="HTTP URL credentials are unsupported.";
+    if(multipart) {
+        if(ciuki_multipart(multipart,&form,&r.post_bytes,form_type))f->error="Unable to prepare form data within the upload limit.";
+        else { r.post=form;r.post_type=form_type; }
+    }
+    if(nsurl_has_component(url,NSURL_CREDENTIALS))f->error="HTTP URL credentials are unsupported.";
     else if(strlen(nsurl_access(url))>CIUKI_HTTP_URL)f->error="HTTP URL exceeds 4 KiB.";
     else if(nsurl_get(url,NSURL_PATH|NSURL_QUERY,&target,&length)!=NSERROR_OK)f->error="Unable to allocate HTTP request URL.";
     {
         if(!f->error)cookie=urldb_get_cookie(url,true);
         r.cookie=cookie;r.target=target?target:"/";
         f->job=ciuki_net_job(&r,http_event,f);
-        if(!f->job){free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);nsurl_unref(f->url);free(f);return NULL;}
+        if(!f->job){free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);nsurl_unref(f->url);free(f);return NULL;}
         if(f->error){f->job->error=f->error;f->error=NULL;}
     }
-    free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);
+    free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);
     f->next=jobs;jobs=f;return f;
 }
 static bool start(void *context)
@@ -223,6 +229,10 @@ static void poll_fetch(lwc_string *scheme)
         struct ciuki_fetch *f;
         for(f=jobs;f;f=f->next)if((f->active||f->aborted) && (f->error||!f->job||f->job->finished))break;
         if(!f)break;
+        if(f->job && f->job->proxy_auth_required && !f->aborted) {
+            extern void ciuki_chrome_proxy_prompt(const char *,unsigned);
+            ciuki_chrome_proxy_prompt(f->job->proxy_host,f->job->proxy_port);
+        }
         fetch_msg msg={.type=f->terminal};
         if(f->error || (f->job && f->job->error)){
             msg.type=FETCH_ERROR;msg.data.error=f->error?f->error:f->job->error;

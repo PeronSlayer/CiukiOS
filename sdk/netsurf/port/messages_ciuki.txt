@@ -1,0 +1,32 @@
+# CiukiOS supplement to the framebuffer Messages file: the upstream file leaves out the keys that
+# utils/messages.c (netsurf_err_to_str) and a few content handlers look up, so an error page showed the
+# bare key ("BoxConvert"). Plain wording in the style of the Windows 98 browser errors; the merge in
+# build.py adds only keys the upstream file lacks.
+NoHandler:NetSurf does not know how to show this kind of content.
+NotDirectory:The path is not a folder.
+SaveFailed:The file could not be saved.
+CloneFailed:A copy of the page could not be made.
+InitFailed:NetSurf could not start a part of the page.
+BMPError:The BMP picture is damaged or not supported.
+GIFError:The GIF picture is damaged or not supported.
+ICOError:The icon is damaged or not supported.
+SpriteError:The picture is damaged or not supported.
+SVGError:The SVG picture is damaged or not supported.
+BadEncoding:The page uses a character set that NetSurf does not know.
+NeedData:More data is needed before this page can be shown.
+EncodingChanged:The page changed its character set while it was loading.
+BadParameter:NetSurf was asked to do something it cannot do.
+Invalid:The page contains data that NetSurf cannot read.
+BoxConvert:The page could not be prepared for display.
+BadContent:The content of this page is not valid.
+FrameDepth:The page nests frames too deeply to show.
+PermissionError:You do not have permission to open this.
+BadSize:The page or picture has a size NetSurf cannot show.
+NoSpace:There is not enough disk space to finish.
+NotImplemented:NetSurf does not support this feature yet.
+Unknown:An unknown error occurred.
+BadAuth:The sign-in details were not accepted.
+TooManyRedirects:The server sent the browser round in circles; too many redirects.
+CertificateVerificationNeeded:The security certificate of this site must be checked before the page can load.
+UnacceptableType:The server sent a type of content NetSurf cannot show.
+svgTitle:SVG picture

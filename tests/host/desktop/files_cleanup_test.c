@@ -139,11 +139,11 @@ static void recycle_snapshot(void)
 static void low_disk(void)
 {
     uint32_t seen = 0; const uint64_t mib = 1024ull * 1024;
-    assert(fm_cleanup_low_threshold(512 * mib) == 25 * mib);
-    assert(fm_cleanup_low_threshold(1280 * mib) == 45 * mib);
-    assert(fm_cleanup_low_threshold(2048 * mib) == 65 * mib);
-    assert(fm_cleanup_low_threshold(UINT64_MAX) == 65 * mib);
-    assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 25 * mib) == FM_SPACE_OK);
+    assert(fm_cleanup_low_threshold(512 * mib) == 512 * mib / 10);
+    assert(fm_cleanup_low_threshold(1280 * mib) == 1280 * mib / 40);
+    assert(fm_cleanup_low_threshold(2048 * mib) == 2048 * mib / 40);
+    assert(fm_cleanup_low_threshold(UINT64_MAX) == UINT64_MAX / 1000);
+    assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 52 * mib) == FM_SPACE_OK);
     assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 24 * mib) == FM_SPACE_LOW);
     assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 1) == FM_SPACE_OK);
     assert(fm_cleanup_space_warning(&seen, 'D', 512 * mib, 1) == FM_SPACE_LOW);

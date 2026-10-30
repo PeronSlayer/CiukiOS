@@ -52,6 +52,7 @@ static void draw_toolbars(struct desktop *d,struct desk_box clip)
 }
 void desk_shell_geometry(struct desktop *d)
 {
+    desk_v3_restack(d);
     d->sh.bar_hidden=0;
     d->sh.bar_raised=d->sh.bar_drag || d->sh.address_focus;
     desk_menu_close(d);

@@ -12,6 +12,7 @@
 #define CIUKI_DESKTOP_ACCESS_H
 #include <stddef.h>
 #include <stdint.h>
+#include "high_contrast.h"
 
 /* Flag values shared by every feature (Win32 *_ON, *_AVAILABLE, ...). */
 #define ACC_ON 0x1u
@@ -45,7 +46,7 @@
 #define ACC_SS_DISPLAY 3u
 #define ACC_SS_CUSTOM 4u
 #define ACC_SS_MAX 3u                /* CiukiOS has no custom effect DLLs */
-#define ACC_SCHEME_MAX 32
+#define ACC_SCHEME_MAX CLASSIC_NAME_MAX
 #define ACC_FILTER_MAX_MS 20000u
 #define ACC_MOUSE_MAX_SPEED_MIN 10u  /* MOUSEKEYS.iMaxSpeed, Windows NT range */
 #define ACC_MOUSE_MAX_SPEED_MAX 360u
@@ -60,7 +61,9 @@ enum { ACC_F_NONE, ACC_F_STICKY, ACC_F_FILTER, ACC_F_TOGGLE, ACC_F_MOUSE, ACC_F_
 /* Pointer schemes (Mouse > Pointers, WM-21). */
 enum { ACC_POINTER_STANDARD, ACC_POINTER_LARGE, ACC_POINTER_INVERTED, ACC_POINTER_LARGE_INVERTED, ACC_POINTERS };
 static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"};
-static const char *const acc_high_contrast_names[] = {"High Contrast Black", "High Contrast White", "High Contrast #1", "High Contrast #2", NULL};
+#define HC_NAME(N,D,I) N,
+static const char *const acc_high_contrast_names[] = {HC_PALETTES(HC_NAME) NULL};
+#undef HC_NAME
 
 /* Magnifier tracking bits and docking. */
 #define ACC_MAG_MOUSE 1u
@@ -76,6 +79,7 @@ struct access_settings {
     uint32_t sticky, filter, toggle, mouse, sentry, contrast, timeout;   /* flag words */
     uint32_t filter_wait, filter_delay, filter_repeat, filter_bounce;    /* ms */
     uint32_t mouse_max, mouse_time, mouse_ctrl;
+    uint32_t sentry_dos;          /* 0 none, 2 text border, 3 display */
     uint32_t sentry_effect;       /* ACC_SS_* for windows and DOS windows */
     uint32_t timeout_ms;
     uint32_t show_sounds;
@@ -102,6 +106,7 @@ static inline void access_defaults(struct access_settings *s)
      * High Contrast 126; MouseKeys 126 adds the Ctrl and Shift modifiers) with the hot keys enabled. */
     s->sticky = 0x1feu; s->filter = 0x7eu; s->toggle = 0x3eu; s->mouse = 0x7eu; s->contrast = 0x7eu;
     s->sentry = ACC_AVAILABLE;
+    s->sentry_dos = 2;
     s->filter_wait = 1000; s->filter_delay = 1000; s->filter_repeat = 500; s->filter_bounce = 0;
     s->mouse_max = 80; s->mouse_time = 3000; s->mouse_ctrl = 8;
     s->timeout_ms = 300000; s->status = 1;

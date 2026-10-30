@@ -152,7 +152,8 @@ class DisplayDriverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='display-abi-',dir=folder) as tmp:
             output=Path(tmp)/'target.json'
             subprocess.run(['python3',str(ROOT/'scripts/test/abi_layout_dump.py'),'--output',str(output)],check=True)
-            self.run_host(['tests/host/abi_layout_test.c'],arguments=[str(output)])
+            # fx-dsound3d: w32/dinput.h includes <w32/user32.h>.
+            self.run_host(['tests/host/abi_layout_test.c','sdk/win32/input/formats.c'],arguments=[str(output)],extra=['-I',str(ROOT/'sdk/win32/include'),'-DW32_HOST_MODEL'])
 
     def test_target_translation_units(self):
         spec=importlib.util.spec_from_file_location('display_kernel_flags',ROOT/'scripts/build_kernel.py')

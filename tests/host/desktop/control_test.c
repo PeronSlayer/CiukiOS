@@ -82,6 +82,22 @@ static void attach(int page)
     u.focused_window = 1;
     assert(!cp_attach(&a, &u, page));
 }
+static void creation_keyboard(void)
+{
+    attach(CP_DISPLAY);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
+    du_input(&u,&e);
+    for (unsigned k=0;k<2;k++) {
+        at_tap(&u,DU_KEY_TAB);
+        assert(a.display_tab==(int)k+1);
+        assert(u.keys[DU_KEY_LCTRL] && (u.modifiers&DU_CTRL));
+    }
+    e.value=0; du_input(&u,&e);
+    assert(!u.modifiers && !u.keys[DU_KEY_LCTRL]);
+    du_window_focus(&u,0); assert(!u.modifiers);
+    cp_detach(&a);
+    puts("PASS fx-inputlat Control Panel: held Ctrl survives consecutive page rebuilds, focus loss releases");
+}
 static struct du_widget *find(enum du_kind kind, const char *text)
 {
     struct du_widget *found = NULL;
@@ -605,9 +621,14 @@ static void internet_page(void)
     attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;a.host.internet_default=internet_default_program;
     a.host.internet_programs=internet_programs_open;a.host.internet_clear_history=internet_clear;cp_open(&a,CP_INTERNET);
     assert(cp_page_index("internet")==CP_INTERNET && du_get(&u,1700) && du_get(&u,1704));
+    assert(du_get(&u,1718) && !strcmp(du_get(&u,1718)->text,INTERNET_SEARCH_DEFAULT));
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1700),"https://example.test/home");du_set_text(du_get(&u,1701),"proxy.example.test");
     du_set_text(du_get(&u,1702),"3128");du_set_text(du_get(&u,1703),"4");at_click_widget(&u,1704);
     assert(internet_saves==1 && internet_saved.port==3128 && internet_saved.cache_mb==4 && !strcmp(internet_saved.home,"https://example.test/home"));
+    assert(!strcmp(internet_saved.search,"https://example.test/search?mode=lite"));
+    du_set_text(du_get(&u,1718),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
+    du_set_text(du_get(&u,1718),"https://example.test/search?mode=lite");
     du_set_text(du_get(&u,1703),"17");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1703),"2");du_set_text(du_get(&u,1700),"javascript:bad");at_click_widget(&u,1704);assert(internet_saves==1);
     du_set_text(du_get(&u,1700),"https://example.test/home");
@@ -656,6 +677,59 @@ static void failed_snapshot_reads(void)
     cp_detach(&a); saved_n=0; saves=applies=0;
     puts("PASS Round 2 Control Panel: partial EIO preserves snapshot, merge/display saves stop, retry preserves unrelated keys, ENOENT only at first boot");
 }
+/* fx-shotfix1 item 7: a click gives a list the keyboard focus, a rebuild on the same page keeps it, the arrows move the
+ * selection and a typed letter jumps to the first item starting with it (Windows 98 list box). */
+static void list_focus(void)
+{
+    attach(CP_HOME);
+    a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY); a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY);
+    struct du_widget *scheme = du_get(&u, 4100);
+    assert(scheme && scheme->kind == DU_LISTVIEW && scheme->count > 3);
+    struct du_rect row = du_list_row(scheme, (unsigned)scheme->scroll + 1);
+    at_click(&u, row.x + row.w / 2, row.y + row.h / 2);
+    assert(du_focused(&u) == 4100);                       /* the click chose the list, not the Control Panel button */
+    scheme = du_get(&u, 4100);
+    unsigned before = scheme->active;
+    at_tap(&u, DU_KEY_DOWN);
+    scheme = du_get(&u, 4100);
+    assert(du_focused(&u) == 4100 && scheme->active == before + 1);
+    at_tap(&u, DU_KEY_UP);
+    assert(du_get(&u, 4100)->active == before && du_focused(&u) == 4100);
+    /* Type-ahead: "H" jumps to the first scheme starting with H, a second "H" within a second to the next one. */
+    at_tap(&u, 0x23);
+    scheme = du_get(&u, 4100);
+    assert(scheme->items[scheme->active].text[0][0] == 'H' && du_focused(&u) == 4100);
+    unsigned first = scheme->active;
+    u.now += 3000000000ull;
+    at_tap(&u, 0x23);
+    scheme = du_get(&u, 4100);
+    assert(scheme->items[scheme->active].text[0][0] == 'H' && scheme->active != first);
+    /* Every selection callback rebuilds the page: the prefix and deadline must survive all four keys. */
+    u.now += 3000000000ull;
+    static const unsigned high_keys[] = {0x23, 0x17, 0x22, 0x23};
+    for (unsigned k = 0; k < 4; k++) {
+        u.now += 50000000ull;
+        at_tap(&u, high_keys[k]);
+        scheme = du_get(&u, 4100);
+        assert(du_focused(&u) == 4100 && scheme->find_len == k + 1 && scheme->find_ns == u.now);
+        assert(!memcmp(scheme->find, "high", k + 1));
+        assert(!strncmp(scheme->items[scheme->active].text[0], "High", k + 1));
+    }
+    a.display_tab = CP_THEMES; cp_open(&a, CP_DISPLAY);
+    assert(!du_get(&u, 4100)->find_len);   /* the same list ID on another tab starts fresh */
+    a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY);
+    assert(!du_get(&u, 4100)->find_len);   /* a different tab starts a fresh search */
+    cp_detach(&a); du_release(&u);
+    /* The other Control Panel lists (resolution, colours, wallpaper) take the focus the same way. */
+    attach(CP_HOME);
+    a.display_tab = CP_SCREEN_SETTINGS; cp_open(&a, CP_DISPLAY); a.display_tab = CP_SCREEN_SETTINGS; cp_open(&a, CP_DISPLAY);
+    for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_LISTVIEW && !u.widgets[i].hidden && !u.widgets[i].disabled && u.widgets[i].count) {
+        int id = u.widgets[i].id; struct du_rect r = du_list_row(&u.widgets[i], (unsigned)u.widgets[i].scroll);
+        du_focus(&u, CP_CANCEL); at_click(&u, r.x + r.w / 2, r.y + r.h / 2);
+        assert(du_focused(&u) == id);
+    }
+    cp_detach(&a); du_release(&u);
+}
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--internet-only")) { setvbuf(stdout,NULL,_IONBF,0);internet_page();return 0; }
@@ -668,6 +742,8 @@ int main(int argc, char **argv)
     failed_snapshot_reads();
     const char *renders = argc == 4 ? argv[3] : NULL;
 
+    creation_keyboard();
+    list_focus();
     joystick_page();
     programs_page();
     power_page();
@@ -744,16 +820,49 @@ int main(int argc, char **argv)
     /* Other pages hide the buttons. */
     attach(CP_MOUSE);
     for (int k = 0; k < 5; k++) assert(!find(DU_BUTTON, labels[k]));
-    /* Win98 look: value sliders are trackbars, the one-page applet has no tab strip of its own. */
+    /* Win98 look: value sliders are trackbars; Mouse Properties shows its
+     * two tabs, Buttons and Motion and Pointers (WM-21). */
     {
-        unsigned tracks = 0, scrolls = 0;
+        unsigned tracks = 0, scrolls = 0, tabs = 0;
         for (unsigned i = 0; i < u.count; i++) { tracks += u.widgets[i].kind == DU_TRACKBAR; scrolls += u.widgets[i].kind == DU_SCROLLBAR; }
-        assert(tracks == 4 && !scrolls);
-        for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_TABS) assert(u.widgets[i].hidden);
+        for (unsigned i = 0; i < u.count; i++) if (u.widgets[i].kind == DU_TABS) tabs += !u.widgets[i].hidden && u.widgets[i].count == 2;
+        assert(tracks == 4 && !scrolls && tabs == 1);
     }
     render_settled(&u); at_save(renders, "control-mouse", &u);
+    /* WM-21: the Pointers tab, Windows 98's scheme list above the roles. */
+    { struct du_event pointers={.type=DU_EV_SELECT,.id=1,.index=1}; u.event(&u,&pointers,u.user); }
+    assert(find(DU_BUTTON,"Save As...") && find(DU_BUTTON,"Browse...") && find(DU_BUTTON,"Delete")->disabled);
+    render_settled(&u); at_save(renders, "control-mouse-pointers", &u);
     cp_detach(&a);
-    attach(CP_KEYBOARD); render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
+    attach(CP_KEYBOARD);
+    {
+        struct du_widget *choice=NULL,*switches=NULL;
+        for(unsigned i=0;i<u.count;i++)if(u.widgets[i].kind==DU_COMBO) {
+            if(u.widgets[i].count==CFG_KEYS_COUNT)choice=&u.widgets[i];
+            if(u.widgets[i].count==3)switches=&u.widgets[i];
+        }
+        assert(choice && switches);
+        struct du_event e={.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_DE};
+        u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Add")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==3 && (a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e.id=find(DU_BUTTON,"Set as &Default")->id;u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_DE && a.cfg.keyboard_default==CFG_KEYS_DE);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_US_INTL};u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Properties")->id};u.event(&u,&e,u.user);
+        assert(a.cfg.keyboard==CFG_KEYS_US_INTL && a.cfg.keyboard_default==CFG_KEYS_US_INTL);
+        assert(!(a.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_CTRL_SHIFT};u.event(&u,&e,u.user);
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        assert(parsed.layout_switch==CFG_SWITCH_CTRL_SHIFT && parsed.keyboard_default==CFG_KEYS_US_INTL);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=switches->id,.index=CFG_SWITCH_NONE};u.event(&u,&e,u.user);
+        assert(!a.cfg.layout_switch && a.cfg.language_indicator);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Remove")->id};u.event(&u,&e,u.user);
+        assert(a.key_count==2 && a.cfg.keyboard_default!=CFG_KEYS_US_INTL);
+        assert(a.cfg.keyboard_mask==3);
+        puts("PASS fx-layouts Language page: Add, Remove, Properties, Set as Default, switch and persisted preferences");
+    }
+    render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
     attach(CP_TASKBAR);
     {
         unsigned tabs = 0, visible = 0;
@@ -866,21 +975,57 @@ int main(int argc, char **argv)
     attach(CP_DISPLAY);
     struct du_widget *browse=find(DU_BUTTON,"Browse..."); assert(browse);
     struct du_event choose={.type=DU_EV_ACTIVATE,.id=browse->id}; u.event(&u,&choose,u.user);
+    assert(u.dialog.kind==DU_DLG_OPEN);
+    int filter_seen=0;
+    for(unsigned i=0;i<u.dialog.count;i++) {
+        struct du_widget *w=&u.dialog.items[i];
+        if(w->kind==DU_COMBO && w->count==5 && strstr(w->items[0].text[0],"Pictures")) {
+            assert(strstr(w->items[0].text[0],"BMP") && strstr(w->items[0].text[0],"GIF"));filter_seen=1;
+        }
+    }
+    assert(filter_seen);du_dialog_close(&u);
     struct du_event selected_wall={.type=DU_EV_DIALOG,.id=browse->id+1,.index=0,.text="/Documents/Desktop/Scene.png"};
     u.event(&u,&selected_wall,u.user);
     assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png") && a.display_dirty);
+    unsigned browsed_count=a.wall_count;
+    assert(browsed_count==4 && !strcmp(a.wall_names[3],selected_wall.text));
+    struct du_widget *pictures=find(DU_LISTVIEW,"");
+    /* The active row is the new external picture, after built-ins. */
+    assert(pictures && pictures->active==2+DESK_BUILTIN_WALLPAPERS+3);
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==browsed_count);
+    unsigned old_saves=saves,old_applies=applies;
+    u.event(&u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=CP_OK},u.user);
+    assert(saves==old_saves+1 && applies==old_applies+1);
+    cp_detach(&a);attach(CP_DISPLAY);
+    assert(!strcmp(a.cfg.wallpaper,selected_wall.text) && a.wall_count==4);
+    assert(!strcmp(a.wall_names[3],selected_wall.text));
     a.display_dirty=0;
     static const char *const invalid_wall[]={"/Documents/Desktop/not-an-image.txt","/Documents/../Scene.png",
                                            "/Documents/./Scene.png","Scene.png"};
     for (unsigned k=0;k<sizeof(invalid_wall)/sizeof(*invalid_wall);k++) {
         selected_wall.text=invalid_wall[k]; u.event(&u,&selected_wall,u.user);
         assert(!a.display_dirty && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Scene.png"));
-        assert(strstr(du_get(&u,3)->text,"Choose a PNG, JPEG or BMP"));
+        assert(strstr(du_get(&u,3)->text,"Choose a BMP, PNG, JPEG or GIF"));
     }
+    selected_wall.index=1;selected_wall.text="/Documents/Desktop/Cancelled.gif";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==4 && !a.display_dirty);
+    selected_wall.index=0;selected_wall.text="/Documents/Desktop/Scene.GIF";
+    u.event(&u,&selected_wall,u.user);assert(a.wall_count==5 && a.display_dirty);
     selected_wall.text="/Documents/Desktop/Scene.JPG"; u.event(&u,&selected_wall,u.user);
     assert(a.display_dirty && !strcmp(a.cfg.wallpaper,selected_wall.text));
     assert(!cp_wallpaper_set(&a,"/Documents/Desktop/Paint.bmp") && !strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp"));
     assert(cp_wallpaper_set(&a,"/Documents/Desktop/not-an-image.txt")==-EINVAL);
+    old_saves=saves;old_applies=applies;save_error=1;
+    assert(cp_wallpaper_set(&a,"/Documents/Desktop/Failed.bmp")==-EIO);
+    assert(!strcmp(a.cfg.wallpaper,"/Documents/Desktop/Paint.bmp") && saves==old_saves && applies==old_applies);
+    save_error=0;
+    for(unsigned i=0;i<CP_WALLPAPERS+3;i++) {
+        char next[CFG_PATH_MAX];snprintf(next,sizeof(next),"/Pictures/Browsed-%u.png",i);
+        selected_wall.text=next;u.event(&u,&selected_wall,u.user);
+    }
+    assert(a.wall_count==CP_WALLPAPERS && !strcmp(a.wall_names[CP_WALLPAPERS-1],a.cfg.wallpaper));
+    cp_assets_ready(&a);
+    assert(a.wall_count==4 && !strcmp(a.wall_names[3],a.cfg.wallpaper));
     cp_close(&a); cp_detach(&a);
     cfg_defaults(&parsed); strcpy(parsed.wallpaper,"none"); saved_n=cfg_format(&parsed,saved,sizeof(saved));
     attach(CP_DISPLAY); assert(du_get(&u,CP_WALL_PATTERN)->count==DESK_WALL_PATTERNS);

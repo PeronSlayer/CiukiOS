@@ -2,6 +2,7 @@
 #include "ciuki-icon32.h"
 #include "unicode.h"
 #include "../../../apps/libdeskui/iconx.h"
+#include "../../../apps/libdeskui/cursorx.h"
 /* fx-exeicons: small[] is the icon's own 16x16 image (straight ARGB) when its
  * group has one (LoadIcon, ExtractIcon, the class and window icons the
  * desktop shows in captions and on the taskbar); USER draws the 32x32
@@ -10,6 +11,8 @@ struct icon {
   DWORD id, resource;
   BOOL cursor, shared;
   UINT hotx, hoty;
+  uint8_t *cursor_file;
+  UINT cursor_bytes, cursor_size;
   DWORD pixels[1024];
   uint8_t mask[1024];
   BOOL has_small;
@@ -21,6 +24,7 @@ static HCURSOR current;
 static int cursor_count;
 static DWORD cached[16][4], cached_generation[16];
 void u32_icons_cleanup(void) {
+  for (unsigned k=0;k<64;k++) u32_free(icons[k].cursor_file);
   w32_fill(icons, 0, sizeof(icons));
   w32_fill(cached, 0, sizeof(cached));
   w32_fill(cached_generation, 0, sizeof(cached_generation));
@@ -110,22 +114,26 @@ static BOOL publish(void) {
       if (!id)
         id = 1;
       struct u32_surface s = {.fd = -1};
-      if (!u32_backend.surface(32, 32, &s))
-        return 0;
-      /* The XOR image keeps its colour under AND=1 for DrawIconEx; the
-       * desktop cursor has no screen-inversion mode, so those are clear. */
-      for (UINT y = 0; y < 32; y++)
-        for (UINT x = 0; x < 32; x++)
-          w32_put32((uint8_t *)s.pixels + y * s.pitch + x * 4,
-                    i->mask[y * 32 + x] ? 0 : i->pixels[y * 32 + x]);
+      BOOL ok;
       uint8_t b[12];
-      desk_put32(b, id);
-      desk_put32(b + 4, i->hotx);
-      desk_put32(b + 8, i->hoty);
-      BOOL ok = u32_wire(w, DESK_V3_CURSOR_BITMAP, b, 12, s.fd);
+      desk_put32(b,id);
+      if (i->cursor_file) {
+        UINT rows=(i->cursor_bytes+1023)/1024;
+        if (!u32_backend.surface(256,rows,&s)) return 0;
+        /* Tight 256-wide surface, independently checked by the server. */
+        if (s.pitch!=1024) { u32_backend.drop_surface(&s); return u32_fail(87); }
+        w32_copy(s.pixels,i->cursor_file,i->cursor_bytes);
+        desk_put32(b+4,i->cursor_bytes); desk_put32(b+8,i->cursor_size);
+        ok=u32_wire(w,DESK_V3_CURSOR_FILE,b,12,s.fd);
+      } else {
+        if (!u32_backend.surface(32,32,&s)) return 0;
+        for (UINT y=0;y<32;y++) for (UINT x=0;x<32;x++)
+          w32_put32((uint8_t *)s.pixels+y*s.pitch+x*4,i->mask[y*32+x] ? 0 : i->pixels[y*32+x]);
+        desk_put32(b+4,i->hotx); desk_put32(b+8,i->hoty);
+        ok=u32_wire(w,DESK_V3_CURSOR_BITMAP,b,12,s.fd);
+      }
       u32_backend.drop_surface(&s);
-      if (!ok)
-        return 0;
+      if (!ok) return 0;
       cached[slot][id - 1] = i->id;
     }
   }
@@ -210,6 +218,7 @@ BOOL W32API DestroyCursor(HCURSOR h) {
     return 1;
   if (current == h)
     SetCursor((HCURSOR)(uintptr_t)32512);
+  u32_free(i->cursor_file);
   w32_fill(i, 0, sizeof(*i));
   return 1;
 }
@@ -555,6 +564,11 @@ HICON u32_icon_copy(HICON h) {
   *i = *src;
   i->id = id;
   i->shared = 0;
+  if (src->cursor_file) {
+    i->cursor_file=u32_alloc(src->cursor_bytes);
+    if (!i->cursor_file) { w32_fill(i,0,sizeof(*i)); return 0; }
+    w32_copy(i->cursor_file,src->cursor_file,src->cursor_bytes);
+  }
   return (HICON)(uintptr_t)i->id;
 }
 HICON W32API CopyIcon(HICON h) {
@@ -1003,4 +1017,57 @@ HICON W32API CiukiShellIcon(UINT kind) {
   w32_copy(i->small, little[kind], sizeof(i->small));
   i->has_small = 1;
   return (HICON)(uintptr_t)i->id;
+}
+
+
+/* CUR/ANI files use the same bounded parser as the compositor. Keep the
+ * original file for one transport install; the desktop owns the timeline.
+ * As in Wine, LR_LOADFROMFILE ignores LR_SHARED: the caller owns the handle. */
+HCURSOR u32_cursor_file(const char *path,int cx,int cy,UINT flags) {
+  if (!path || U32_ATOM(path) || cx<0 || cy<0 || cx>64 || cy>64 || (cx && cy && cx!=cy))
+    return (HCURSOR)(uintptr_t)u32_fail(87);
+  HANDLE f=CreateFileA(path,0x80000000u,1,0,3,0,0);
+  if (!f || f==(HANDLE)(intptr_t)-1) return (HCURSOR)(uintptr_t)u32_fail(2);
+  DWORD bytes=GetFileSize(f,0),got=0;
+  uint8_t *data=bytes && bytes<=CURSORX_FILE_MAX ? u32_alloc(bytes) : 0;
+  BOOL read=data && ReadFile(f,data,bytes,&got,0) && got==bytes;
+  CloseHandle(f);
+  if (!read) { u32_free(data); return (HCURSOR)(uintptr_t)u32_fail(13); }
+  struct iconx *x=u32_alloc(sizeof(*x));
+  uint32_t *pixels=u32_alloc(64*64*4);
+  struct cursorx a;
+  struct icon *i=0;
+  if (x && pixels) {
+    struct iconx_memory memory={data,bytes}; iconx_init(x,iconx_memory_read,&memory,bytes);
+    if (!cursorx_parse(x,&a)) {
+      unsigned size=cx ? (unsigned)cx : cy ? (unsigned)cy : flags&0x40 ? 32 :
+          (a.offset[0]+6<bytes && data[a.offset[0]+6] ? data[a.offset[0]+6] : 256);
+      BOOL valid=size && size<=64;
+      unsigned hx=0,hy=0;
+      for (unsigned frame=0;valid && frame<a.frames;frame++) {
+        x->budget=ICONX_READ_BUDGET;
+        if (cursorx_decode(x,&a,frame,size,pixels,&hx,&hy)) valid=0;
+      }
+      if (valid && (i=allocate(1))) {
+        /* A static preview for legacy DrawIcon/GetIconInfo; publish keeps
+         * the full native raster and animation in the compositor. */
+        x->budget=ICONX_READ_BUDGET;
+        if (cursorx_decode(x,&a,a.sequence[0],32,pixels,&hx,&hy)) {
+          w32_fill(i,0,sizeof(*i)); i=0;
+        } else {
+          i->hotx=hx; i->hoty=hy;
+          for (unsigned k=0;k<1024;k++) { i->pixels[k]=pixels[k]; i->mask[k]=!(pixels[k]>>24); }
+          i->cursor_file=data; i->cursor_bytes=bytes; i->cursor_size=size; data=0;
+        }
+      }
+    }
+  }
+  u32_free(pixels); u32_free(x); u32_free(data);
+  if (!i) return (HCURSOR)(uintptr_t)u32_fail(13);
+  return (HCURSOR)(uintptr_t)i->id;
+}
+/* Wine: LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE | LR_DEFAULTSIZE). */
+HCURSOR W32API LoadCursorFromFileA(const char *path) {
+  U32_GUARD;
+  return u32_cursor_file(path,0,0,0x40);
 }

@@ -484,12 +484,24 @@ static void idle_policy_test(void)
     memset(&d->damage,0,sizeof(d->damage)); d->cursor_dirty=0;
     uint64_t now=1000000000ull, wait;
     wait=desktop_pause_ns(d,now,0,UINT64_MAX); assert(wait==UINT64_MAX);
+    d->pointer_next=now+150000000ull;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==150000000ull);
+    d->pointer_next=0; /* static cursor contributes no wake deadline */
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     now+=10000000000ull; /* ten seconds without a timeout/service turn */
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     /* A stationary held button/drag has no work or deadline of its own. */
     d->buttons=1; d->drag=0; d->sh.volume_drag=1;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     d->buttons=0; d->drag=-1; d->sh.volume_drag=0;
+    d->shell=1; d->sh.gate=1; d->sh.band=1; d->sh.icon_scroll=32; d->mouse_x=0;
+    d->sh.band_scroll_ns=now-10000000ull;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==40000000ull);
+    d->mouse_x=100; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->mouse_x=0; d->sh.icon_scroll=0; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->sh.icon_scroll=32; d->power.state=DESK_POWER_BUSY;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->power.state=0; d->shell=0; d->sh.gate=0; d->sh.band=0; d->sh.icon_scroll=0;
     assert(desktop_pause_ns(d,now,1,UINT64_MAX)==0);
     assert(desktop_pause_ns(d,now,0,now+500000ull)==500000ull);
     d->damage.count=1; d->next_frame_ns=now+2000000ull;

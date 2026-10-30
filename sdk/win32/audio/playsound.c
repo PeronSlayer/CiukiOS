@@ -1,5 +1,6 @@
 /* WAV convenience playback over the same source registry. LGPL-2.1-or-later. */
 #include "audio.h"
+#include <ciuki/abi.h>
 #include <w32/kernel32.h>
 extern HANDLE wa_file_open(const void *, int);
 extern void W32API Sleep(DWORD);
@@ -135,6 +136,7 @@ static int play(const void *name, void *module, uint32_t flags, int wide) {
   sound = s;
   owned = m;
   CiukiAudioUnlock();
+  CiukiAudioNotify(CIUKI_SOUND_PLAYSOUND,0);
   if (!(flags & 1)) {
     while (1) {
       CiukiAudioLock();

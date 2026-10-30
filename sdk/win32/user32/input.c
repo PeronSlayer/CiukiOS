@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../apps/desktop/input_text.h"
 #include "internal.h"
+#include <w32/controls.h>
 static uint8_t async_keys[256], lock_keys[256], key_vks[0x201];
 UINT u32_pointer_changing;
 
@@ -86,7 +87,11 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   struct u32_thread *t = u32_thread();
   if (!root || !t)
     return;
-  HWND h = t->focus ? t->focus : root->handle;
+  /* The desktop has already chosen the top-level recipient. A queued key
+   * for the old root must not migrate to a newly activated window on the
+   * same thread; only that root's focused descendant refines the target. */
+  HWND h = t->focus && u32_root(u32_window(t->focus)) == root ?
+             t->focus : root->handle;
   DWORD time = (DWORD)(e->monotonic_ns / 1000000);
   UINT m = 0, mask = QS_KEY;
   WPARAM wp = 0;
@@ -98,7 +103,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   if (e->type != CIUKI_INPUT_MOTION)
     u32_input_notify(root->handle, e, 0);
   if (e->type == CIUKI_INPUT_KEY) {
-    UINT key = u32_scan_vk(u32_layout, e->code);
+    UINT key = u32_scan_vk(u32_thread_layout(t), e->code);
     if (e->code >= 0x47 && e->code <= 0x53 && key >= 0x60 && key <= 0x6e &&
         key != 0x6b && key != 0x6d &&
         (!(lock_keys[144] & 1) != !!(async_keys[16] & 128))) {
@@ -159,13 +164,27 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   } else if (e->type == CIUKI_INPUT_TEXT) {
     BOOL system=(async_keys[18]&128) && !(async_keys[165]&128);
     m=system ? WM_SYSCHAR : WM_CHAR;
-    unsigned chars[2];
-    unsigned count=ciuki_input_compose(&t->dead_accent,(unsigned)e->code,
-        u32_layout==1 && t->key_scan==0x0d && (async_keys[16]&128),chars);
-    if(!count) {chars[0]=(unsigned)e->code;count=1;m=system ? 0x107 : 0x103;}
-    lp = t->key_lparam ? t->key_lparam : 1;
-    HWND target = t->key_window ? t->key_window : h;
-    BOOL immediate=!t->key_window || (t->translate_window==target && t->translate_time==t->key_time);
+    unsigned chars[2],layout=u32_thread_layout(t);
+    unsigned mods=(async_keys[16]&128 ? CIUKI_KEYMAP_SHIFT : 0) |
+        (async_keys[165]&128 || ((async_keys[17]&128) && (async_keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0) |
+        (async_keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0);
+    unsigned ch=(unsigned)e->code;
+    BOOL paired=t->key_window && u32_root(u32_window(t->key_window))==root;
+    unsigned scan=paired ? t->key_scan : 0;
+    BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
+        (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
+        scan==0x39 || scan==0x56 || scan==0x73;
+    if (e->source!=2 && paired && printable) {
+      ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
+      if (!ch) return;
+    }
+    if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
+    unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
+        e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
+    if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
+    lp = paired && t->key_lparam ? t->key_lparam : 1;
+    HWND target = paired ? t->key_window : h;
+    BOOL immediate=!paired || (t->translate_window==target && t->translate_time==t->key_time);
     for(unsigned k=0;k<count;k++) {
       wp=u32_ansi(chars[k]);
       if(immediate)u32_queue(GetWindowThreadProcessId(target,0),target,m,wp,lp,QS_POSTMESSAGE,time,u32_pointer);
@@ -234,7 +253,10 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       if (e->value) {
         struct u32_window *w = u32_window(h);
         int dx = p.x - click_pos.x, dy = p.y - click_pos.y;
-        if (w && (w->cls->c.style & 8) && h == click_window &&
+        /* fx-mdi: non-client double clicks need no CS_DBLCLKS (a child's
+         * caption maximizes on a double click; Wine 10.0 win32u/message.c
+         * process_mouse_message). */
+        if (w && ((w->cls->c.style & 8) || hit > 1) && h == click_window &&
             click_button == button &&
             (DWORD)(time - click_time) <= GetDoubleClickTime() && dx >= -2 && dx <= 2 &&
             dy >= -2 && dy <= 2) {
@@ -338,8 +360,19 @@ HWND W32API SetActiveWindow(HWND h) {
     uint8_t b[8];
     desk_put32(b, 1);
     desk_put32(b + 4, 1);
-    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1))
+    /* fx-filedlg: an explicit activation of a hidden window is honoured. */
+    if (!(w->style & WS_VISIBLE))
+      w->focus_requested = 1;
+    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
+      w->focus_requested = 0;
       return 0;
+    }
+    /* The desktop gave this window the focus while it was hidden and
+     * sends no new event for it: the deferred activation happens now. */
+    if (w->focus_pending && u32_window(h) == w) {
+      BOOL app = w->focus_pending > 1;
+      u32_activate(w, 1, app);
+    }
   }
   return old;
 }
@@ -358,6 +391,17 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return;
+  /* fx-filedlg: a hidden window is not activated (no WM_ACTIVATE,
+   * WM_SETFOCUS or focus moves into its controls) until ShowWindow,
+   * SetWindowPos or SetActiveWindow activates it: the Open dialog's
+   * WM_INITDIALOG creates another top-level window (OleInitialize) and
+   * the desktop events dispatched meanwhile must not run the dialog's
+   * focus code before its WM_INITDIALOG has stored its state. */
+  if (focused && !(w->style & WS_VISIBLE) && !w->focus_requested) {
+    w->focus_pending = active ? 2 : 1;
+    return;
+  }
+  w->focus_pending = w->focus_requested = 0;
   HWND old = t->active;
   BOOL was_app = !!u32_foreground;
   /* fx-hlrun: WH_CBT HCBT_ACTIVATE before the window becomes the active
@@ -568,6 +612,11 @@ BOOL W32API GetCursorPos(POINT *p) {
   *p = u32_pointer;
   return 1;
 }
+/* fx-mdi: the topmost top-level window under the point, then down its
+ * tree: the highest visible, enabled child under the point inside its
+ * parent's client area, and so on (Microsoft Learn, WindowFromPoint and
+ * ChildWindowFromPoint). Overlapping children (MDI documents) follow their
+ * own stacking, not the order of creation of their descendants. */
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
   HWND best = 0;
@@ -575,13 +624,83 @@ HWND W32API WindowFromPoint(POINT p) {
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     RECT r;
-    if (w->handle && IsWindowVisible(w->handle) && IsWindowEnabled(w->handle) &&
+    if (w->handle && !w->parent && (w->style & WS_VISIBLE) && !(w->style & WS_DISABLED) &&
         GetWindowRect(w->handle, &r) && PtInRect(&r, p)) {
-      UINT rank = w->z + (w->exstyle & WS_EX_TOPMOST ? 0x40000000 : 0) +
-                  (w->parent ? 0x20000000 : 0);
+      UINT rank = w->z + (w->exstyle & WS_EX_TOPMOST ? 0x40000000 : 0);
       if (!best || rank >= z)
         best = w->handle, z = rank;
     }
   }
+  for (UINT depth = 0; best && depth < U32_WINDOWS; depth++) {
+    struct u32_window *parent = u32_window(best);
+    RECT client;
+    GetClientRect(best, &client);
+    POINT o = u32_origin(parent);
+    OffsetRect(&client, o.x, o.y);
+    if (!PtInRect(&client, p))
+      break;
+    HWND next = 0;
+    UINT nz = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *c = &u32_windows[i];
+      RECT r;
+      if (c->handle && c->parent == best && (c->style & WS_VISIBLE) &&
+          !(c->style & WS_DISABLED) && GetWindowRect(c->handle, &r) && PtInRect(&r, p) &&
+          (!next || c->z >= nz))
+        next = c->handle, nz = c->z;
+    }
+    if (!next)
+      break;
+    best = next;
+  }
   return best;
+}
+/* fx-mdi: a mouse button pressed over a child window sends WM_PARENTNOTIFY
+ * to each ancestor in turn (point in that ancestor's client coordinates),
+ * until a window with WS_EX_NOPARENTNOTIFY or a top-level window; double
+ * and non-client clicks report the plain button-down message. Sent when
+ * the message is removed from the queue, not while the mouse is captured,
+ * and only for real input: a posted mouse message is no hardware message
+ * (Microsoft Learn, WM_PARENTNOTIFY; Wine 10.0 win32u/message.c
+ * process_mouse_message, send_parent_notify; fx-winpos, MDI review
+ * finding 3). The MDI client activates the child under the point this way. */
+void u32_mouse_notify(const MSG *m) {
+  UINT event;
+  switch (m->message) {
+  case WM_LBUTTONDOWN:
+  case WM_LBUTTONDBLCLK:
+  case WM_NCLBUTTONDOWN:
+  case WM_NCLBUTTONDBLCLK:
+    event = WM_LBUTTONDOWN;
+    break;
+  case WM_RBUTTONDOWN:
+  case WM_RBUTTONDBLCLK:
+  case WM_NCRBUTTONDOWN:
+  case 0xa6u: /* WM_NCRBUTTONDBLCLK */
+    event = WM_RBUTTONDOWN;
+    break;
+  case WM_MBUTTONDOWN:
+  case WM_MBUTTONDBLCLK:
+  case 0xa7u: /* WM_NCMBUTTONDOWN */
+  case 0xa9u: /* WM_NCMBUTTONDBLCLK */
+    event = WM_MBUTTONDOWN;
+    break;
+  default:
+    return;
+  }
+  if (u32_capture)
+    return;
+  HWND h = m->hwnd;
+  for (UINT depth = 0; depth < U32_WINDOWS; depth++) {
+    struct u32_window *w = u32_window(h);
+    if (!w || w->tid != u32_tid() || (w->style & (WS_CHILD | WS_POPUP)) != WS_CHILD ||
+        (w->exstyle & WS_EX_NOPARENTNOTIFY) || !w->parent)
+      return;
+    HWND parent = w->parent;
+    POINT q = m->pt;
+    ScreenToClient(parent, &q);
+    SendMessageA(parent, WM_PARENTNOTIFY, event,
+                 (uint16_t)q.x | ((uint32_t)(uint16_t)q.y << 16));
+    h = parent;
+  }
 }

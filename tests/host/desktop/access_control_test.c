@@ -52,7 +52,7 @@ enum { TABS = 2000, OK, CANCEL, STICKY_ON, STICKY_SET, FILTER_ON, FILTER_SET, TO
        NOTE0, NOTE1, NOTE2, NOTE3, NOTE4, HOTKEY, CONFIRM, SOUND, INDICATOR, S_LOCK, S_TWO, S_AUDIBLE,
        F_MODE0, F_MODE1, F_MODE2, F_WAIT, F_WAIT_V, F_DELAY, F_DELAY_V, F_REPEAT, F_REPEAT_V, F_BOUNCE, F_BOUNCE_V, F_NOREPEAT, F_CLICK,
        SS0, SS1, SS2, SS3, SCHEMES, M_NUM0, M_NUM1, M_MOD, M_SPEED, M_SPEED_V, M_TIME, M_TIME_V, M_CTRL, M_CTRL_V,
-       G_LEVEL, G_LEVEL_V, G_MOUSE, G_FOCUS, G_TEXT, G_INVERT, G_TOP, G_BOTTOM, G_SIZE, G_SIZE_V, G_ON };
+       G_LEVEL, G_LEVEL_V, G_MOUSE, G_FOCUS, G_TEXT, G_INVERT, G_TOP, G_BOTTOM, G_SIZE, G_SIZE_V, G_ON, DOS0, DOS2, DOS3 };
 
 static void main_tabs(void)
 {
@@ -129,6 +129,10 @@ int main(int argc, char **argv)
     click(SENTRY_ON); assert((file().access.sentry & ACC_ON) && file().access.sentry_effect == ACC_SS_DISPLAY);
     click(SENTRY_SET);
     assert(widget(SS3)->value && !widget(SS0)->value);
+    assert(widget(DOS2)->value && file().access.sentry_dos==2);
+    click(DOS3); assert(file().access.sentry_dos==3);
+    click(DOS0); assert(file().access.sentry_dos==0);
+    click(DOS2); assert(file().access.sentry_dos==2);
     click(SS1); assert(file().access.sentry_effect == ACC_SS_TITLE);
     click(SS0); assert(file().access.sentry_effect == ACC_SS_NONE);
     click(OK);
@@ -141,8 +145,14 @@ int main(int argc, char **argv)
     click(HC_ON); assert(file().access.contrast & ACC_ON);
     { char name[32]; assert(!desk_settings_theme(saved, saved_n, name, sizeof(name)) && !strcmp(name, "High Contrast Black")); }
     click(HC_SET);
-    assert(widget(SCHEMES)->count == 4 && widget(HOTKEY)->value);
+    assert(widget(SCHEMES)->count == HC_COUNT && widget(HOTKEY)->value);
     render("access-contrast");
+    for(unsigned k=0;k<HC_COUNT;k++) {
+        du_post(&ui,DU_EV_SELECT,SCHEMES,(int)k);
+        char name[ACC_SCHEME_MAX];
+        assert(!strcmp(file().access.scheme,acc_high_contrast_names[k]));
+        assert(!desk_settings_theme(saved,saved_n,name,sizeof(name)) && !strcmp(name,acc_high_contrast_names[k]));
+    }
     du_post(&ui, DU_EV_SELECT, SCHEMES, 1);
     { char name[32]; assert(!strcmp(file().access.scheme, "High Contrast White") && !desk_settings_theme(saved, saved_n, name, sizeof(name)) && !strcmp(name, "High Contrast White")); }
     click(OK);

@@ -125,7 +125,7 @@ cat > "$out/abi_m32_probe.c" <<'C'
 #include <stdio.h>
 int main(void) { return sizeof(uintptr_t) != 4; }
 C
-abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror)
+abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror -DW32_HOST_MODEL -I "$root/sdk/win32/include")
 abi_m32=0
 if clang -m32 "${abi_flags[@]}" "$out/abi_m32_probe.c" -o "$out/abi_m32_probe" \
         > "$out/abi_m32_probe.log" 2>&1; then
@@ -153,7 +153,7 @@ else
     echo "abi layout: native -m32 unavailable; checking target JSON with native fixed-width records"
 fi
 clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
-    "$root/tests/host/abi_layout_test.c" -o "$out/abi_layout_test"
+    "$root/tests/host/abi_layout_test.c" "$root/sdk/win32/input/formats.c" -o "$out/abi_layout_test"
 "$out/abi_layout_test" "$out/abi-layout.json"
 
 # f1-114: physical LPT register/8237, native and INT17 models.
@@ -472,7 +472,7 @@ read -r -a vm_profile_args <<< "$vm_profile"
 # at mode 13h, the user's Alt+Enter returns and is remembered as Window).
 launch="$out/game-launch"
 mkdir -p "$launch/include/ciuki"
-for name in dosvm.h channel.h surface.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
+for name in dosvm.h channel.h surface.h font.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
 cp "$root/apps/desktop/protocol.h" "$launch/include/ciuki/desktop.h"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -D_POSIX_C_SOURCE=200809L \
     "-DDOSBOX_SETTINGS_DIR=\"$launch/prefs\"" -I "$launch/include" -I "$root/src/kernel/include" \
@@ -488,10 +488,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "$launch/app.o" "$launch/protocol.o" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$launch/game-launch"
-for mode in frame exit close fullscreen; do
+for mode in frame exit close fullscreen pif; do
     rm -rf "$launch/prefs"
     result="$(ASAN_OPTIONS=detect_leaks=0 "$launch/game-launch" "$mode")" || { printf '%s\n' "$result"; exit 1; }
-    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen)' <<< "$result"
+    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen|game PIF settings)' <<< "$result"
 done
 
 # F4-28: optimized VM-source callback cost (the sanitized full suite above

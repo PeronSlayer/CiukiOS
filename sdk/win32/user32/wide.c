@@ -275,6 +275,12 @@ HICON W32API LoadIconW(HINSTANCE instance, const WCHAR *name) {
   u32_text_free(n);
   return h;
 }
+HCURSOR W32API LoadCursorFromFileW(const WCHAR *path) {
+  U32_GUARD;
+  NAME_IN(path,n);
+  HCURSOR h=LoadCursorFromFileA(n);
+  u32_text_free(n); return h;
+}
 HANDLE W32API LoadImageW(HINSTANCE instance, const WCHAR *name, UINT type,
                          int cx, int cy, UINT flags) {
   U32_GUARD;

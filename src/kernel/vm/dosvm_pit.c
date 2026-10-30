@@ -73,7 +73,11 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     if (width != 1) return -V86_EPERM;
     uint8_t b = *value;
     if (port == 0x61) {
-        if (write) { v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1); }
+        if (write) {
+            bool started=(b&3)==3 && v->pit.speaker!=3;
+            v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1);
+            if (started && dosvm_sound_played) dosvm_sound_played(v->info.key);
+        }
         else *value = v->pit.speaker | (v->pit.channel[1].out ? 0x10 : 0) | (v->pit.channel[2].out ? 0x20 : 0);
         return 0;
     }
