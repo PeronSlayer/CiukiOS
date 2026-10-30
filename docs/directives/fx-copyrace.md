@@ -33,3 +33,17 @@ unified_ifs_cpu: tests/host/dos/unified_perf_test.inc:442: void perf_cleanup(voi
 - Never commit or stage. No QEMU, `systemd-run` or image builds.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-copyrace-report.md`.
+
+## Lead decision (2026-10-30 15:53): one unexplained failure, diagnostics merged, block turned into a sentinel
+
+The single failure at 14:30 did not recur:
+- 150 loaded copies across integration 11b and fx-lfn2, with seeded sleeps at the writer, capacity, commit and replay boundaries and CPU burners;
+- new deterministic audits of all 11 physical write/barrier stops and of the full-capacity EAGAIN/refill/retire/replay case;
+- the lead's two focused reruns at 14:47.
+
+No production cause was found.
+
+**Decision.**
+- **What merges.** The diagnostics and audits merge into integration 11b: test-only changes, plus the shared `client_desc` declaration glue.
+- **Every later run carries the evidence.** From now on every H57 run on every line reports a replay mismatch with its offset, logical LBA, journal header offset, batch ordinal and journal byte.
+- **The block becomes a sentinel.** The Beta-image block is lifted, with a standing rule: any recurrence of a replay data mismatch, in a host suite, a calibration or an acceptance run, blocks the image again and reopens this directive with that evidence.
