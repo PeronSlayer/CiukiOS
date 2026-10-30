@@ -210,17 +210,28 @@
         ],
         "extender": "native",
         "music": [
-          "digital"
+          "cd-audio"
         ],
         "mouse": true,
         "joystick": true
       },
       "audio": "digital",
       "enter": [
+        {
+          "wait": 45
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 15
+        }
       ],
       "play": [
         "up",
@@ -228,6 +239,9 @@
       ],
       "quit": [
         "grave_accent",
+        {
+          "wait": 2
+        },
         "q",
         "u",
         "i",
@@ -242,7 +256,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:31:48Z",
+        "run_id": "27d0fa4a",
+        "steps_identity": "a141f424f587fa1c8de0ffb9c6c013f9b80c0ee774cbc63f49ca95476259f67e",
+        "captures": {
+          "checkpoint.log": "e89ca945ce1b8d939ef80e90af32e3490ab82a0e09640a1244a561122fb792a1",
+          "checkpoint.png": "8d7b7fe2411e29112bb654da95c1c13a11c21a3caacc5e070e7d98384ee2bc0e",
+          "checkpoint.ppm": "973fdb7b02df4cc1016f401567af3eb942b0d5e80c649da2850650e5a933fe3c"
+        },
+        "single": {
+          "region": [
+            272,
+            350,
+            368,
+            50
+          ],
+          "sha256": "ba80b1f474b24eb079f7a2de727a78e22b6aaead5b633944764ba513530738a4"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/quake-installed",
         "files": [
@@ -334,7 +371,8 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "digital"
+      "music": "cd-audio",
+      "music_note": "Quake plays its music from red-book CD tracks; the shareware QUAKE101 package has no CD tracks, so this edition has no music to check. The SB16 digital effects check stays required; CD audio is verified with a title that ships audio tracks."
     },
     {
       "id": "wolf3d",
@@ -1389,7 +1427,7 @@
           {
             "path": "DESCENT.CFG",
             "size": 288,
-            "sha256": "a9e20c384faf7e7fd0676d8431324d00b087a9bbcfebdc5777f160b9428310c1"
+            "sha256": "177dc8888e0c6485942dc07f0181b43453a86b617ebfaa94f959f2a68e30add1"
           },
           {
             "path": "DESCENTG.INI",

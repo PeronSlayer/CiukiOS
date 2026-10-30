@@ -197,6 +197,26 @@ class CatalogTests(unittest.TestCase):
             save_title(root, started)
             self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
 
+    def test_cd_audio_music_needs_a_note_and_keeps_the_effects_check(self):
+        # Lead 2026-10-30: Quake's music is red-book CD audio and the shareware edition carries no
+        # tracks; the catalog says so in music_note, no music check applies, the SB digital stays.
+        titles, _ = games.load()
+        quake = next(t for t in titles if t['id'] == 'quake')
+        self.assertEqual((quake['audio'], quake['music']), ('digital', 'cd-audio'))
+        self.assertIn('CD', quake['music_note'])
+        names = [st.get('name') for st in games.acceptance_case(quake, 'single')['steps']]
+        self.assertIn('digital', names)
+        self.assertFalse({'opl', 'midi', 'menu-digital', 'menu-music-1'} & set(names))
+        self.assertEqual([t['id'] for t in titles if 'music_note' in t], ['quake'])
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for broken in ({k: v for k, v in quake.items() if k != 'music_note'},
+                           {**quake, 'music': 'digital'},
+                           {**quake, 'music_note': 'short'}):
+                save_title(root, broken)
+                with self.subTest(broken=sorted(broken)), self.assertRaises(ValueError):
+                    games.load(root)
+
     def test_begin_phase_proves_menu_music_before_entering_the_game(self):
         # Lead 2026-10-30: a title whose music is mixed into the digital stream (Terminal Velocity)
         # must play it at the main menu, continuously, before any action; `begin` then enters the game.

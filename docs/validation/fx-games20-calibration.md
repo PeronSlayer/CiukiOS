@@ -901,6 +901,36 @@ Bio Menace:
   panel) is identical: `7af18418…`.
 - Recorded: `86bb7de8`.
 
+**Quake gameplay and its music** (lead 2026-10-30).
+
+Quake plays its music from red-book CD tracks. The shareware QUAKE101 package
+carries no CD tracks: the VM's CD-audio service reports `cdaudio … result=no_tracks`.
+So this edition has no music to check. The catalog now records:
+- `"music": "cd-audio"` and coverage music `cd-audio`, with a `music_note`
+  that gives the reason;
+- `dos_games` accepts `cd-audio` only together with a `music_note`, and adds
+  no music check for it;
+- the SB16 digital effects check stays required.
+
+Red-book CD audio itself will be verified with a title that ships audio
+tracks.
+
+The gameplay route:
+- Enter: `w45, esc, w4, ret, w4, ret, w15` goes from demo1 through Esc, Single
+  Player and New Game to the start map.
+- Play: `up, ctrl`.
+- Quit: through the console, `grave_accent, w2, q, u, i, t, ret`.
+
+Pair `2756f1af` / `27d0fa4a` (343a6682):
+- Every step passes: fullscreen 13h, digital `play_dma=5 hz=11025
+  units=2048` (16-bit DMA 5), checkpoint, play, quit, `returned early=0`,
+  `cleanup data_loss=0`, desktop.
+- The tree: 17 files, unchanged, sealed.
+
+The region `[272,350,368,50]` (health 100, the shells icon and ammo 25) is
+identical in both runs (`ba80b1f4…`). The face animates and the 3D view
+depends on timing, so both are left out. Recorded: `27d0fa4a`.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."

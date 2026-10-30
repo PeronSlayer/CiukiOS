@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "title": "quake",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 45
+    },
+    "esc",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 15
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "grave_accent",
+    {
+      "wait": 2
+    },
+    "q",
+    "u",
+    "i",
+    "t",
+    "ret"
+  ],
+  "region": [
+    272,
+    350,
+    368,
+    50
+  ],
+  "verified": true
+}
