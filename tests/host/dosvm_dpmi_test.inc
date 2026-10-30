@@ -1244,8 +1244,9 @@ static void test_dpmi_nested_flags_images(void)
     puts("nested PUSHF/CLI regions (Warcraft II demo): two armed images, each POPF trap host-owned, no #DB reaches the client PASS");
 }
 
-#ifdef CIUKI_DOSVM_GUEST_CPU
+/* The lock fixture also uses this helper without the optional guest CPU. */
 static void client_desc(struct dosvm *, unsigned, uint32_t, uint32_t, uint8_t, uint8_t);
+#ifdef CIUKI_DOSVM_GUEST_CPU
 static struct dosvm *if_cpu_vm;
 static bool if_cpu_read(uint32_t at, void *buffer, unsigned bytes)
 { return !dosvm_read(if_cpu_vm, at, buffer, bytes); }
