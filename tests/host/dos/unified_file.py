@@ -469,6 +469,8 @@ def main():
     print("H57 install: kernel=unified guest = fork kernel + CIUKIDF.SYS + DEVICE line; tampered records and "
           "a corrupted driver refused", flush=True)
     production_vm(installed, identity)
+    quakeopen = module("h57_quakeopen", ROOT / "tests/host/dos/quakeopen.py")
+    check(quakeopen.run(kernel, driver), "quakeopen: EXEC/DPMI host-stack file calls")
     if failures:
         QUALIFIED.unlink(missing_ok=True)
         print(f"H57 FAIL: {len(failures)} checks failed")
