@@ -62,6 +62,9 @@ extern void savage3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
 static bool recover_pending;
 static unsigned recoveries;
+/* fx-selftest2: bounded stop resets this boot and the last one's result. */
+static unsigned stop_resets;
+static int stop_reset_error;
 /* fx-accellost: this activation completed; only its runtime faults earn the
  * stop's bounded reset (an activation's unsafe guard keeps refusing). */
 static bool activated;
@@ -1404,7 +1407,39 @@ static int stop_reset(struct savage2d *s)
     klog("[accel] savage stop_reset error=%d reason=%s status=%08x cpu_safe=%u ports=%s",
         e, s->reason ? s->reason : "none", s->status, s->cpu_safe, claimed ? "reclaimed" : "held");
     if (claimed && port_claim >= 0) release_access(&port_claim, port_generation, port_idle);
+    stop_resets++; stop_reset_error = e;
     return e;
+}
+/* fx-selftest2: the hardware cursor enable read back for the self-test: CR45
+ * bit 0, the bit cursor_show writes and verifies (X.Org savage_cursor.c
+ * SavageShowCursor/SavageHideCursor). The access is this driver's own. With
+ * its VGA port lease (an activation, or a quarantine that still owes the
+ * hide) it is cursor_show's read. Without it the colour ports are claimed for
+ * the read alone, like stop_reset (a conflict leaves them to their owner), and
+ * a firmware mode set may have locked the extensions again: the keys CR38/CR39
+ * are saved, set as start_chip_config sets them (RE046-B) and restored, as
+ * savage2d_hardware_sweep does. Presenter held. */
+static int cursor_readback(void)
+{
+    struct savage2d *s = &engine;
+    if (!s->io.read_port || !s->io.write_port) return -ENODEV;
+    if (port_claim >= 0) return port_cr_read(s, 0x45) & 1u;
+    int h = registry_claim(RES_PORT, CIUKI_VGA_COLOR_FIRST, CIUKI_VGA_COLOR_END, "savage-vga", false);
+    if (h < 0) return h;
+    port_claim = h; port_generation = registry_get(h)->generation;
+    if (registry_activate(h, port_generation)) { registry_quarantine(h, port_generation); port_claim = -1; return -EIO; }
+    uint8_t cr38 = port_cr_read(s, 0x38), cr39 = port_cr_read(s, 0x39);
+    port_cr_write(s, 0x38, 0x48); port_cr_write(s, 0x39, 0xa0);
+    int enabled = port_cr_read(s, 0x45) & 1u;
+    port_cr_write(s, 0x39, cr39); port_cr_write(s, 0x38, cr38);
+    release_access(&port_claim, port_generation, port_idle);
+    return enabled;
+}
+void savage2d_evidence(struct display_driver_evidence *out, bool read_cursor)
+{
+    out->stop_resets = stop_resets; out->stop_reset_error = stop_reset_error;
+    out->recoveries = recoveries;
+    out->cursor = read_cursor ? cursor_readback() : -ENODEV;
 }
 static int runtime_stop(void *ctx)
 {

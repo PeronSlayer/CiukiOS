@@ -6,6 +6,7 @@
 #undef main
 #include <ciuki/win32.h>
 #include <ciuki/present_abi.h>
+#include <ciuki/selftest.h>
 
 bool w32_service_desktop_client(struct process *p,uint32_t pid)
 { return p==&desktop && pid==other.pid; }
@@ -80,8 +81,33 @@ int main(void)
     a.action=W32_DISPLAY_REVOKE;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result && !display_present_active() && !suspended);
     assert(switches==2 && called[1]==0x118 && fbdev_get()->mode_id==0x118 && native_begins==1);
+    /* fx-selftest2: the self-test's lease transaction without a client runs
+     * the same suspend, delegated mode set, restore, resume and repaint request. */
+    fixture(); is_supersavage=native_supported=prepare_failure=true;
+    g_boot.display.modes[1].pitch=1280;
+    acceleration=&test_acceleration;accel_ports_owned=true;
+    desktop.state=PROC_LIVE; present_wait=true;
+    struct display_lease_selftest l;
+    uint32_t before=fbdev_get()->generation;
+    assert(!display_present_selftest(0x111,1,&l));
+    assert(!l.suspend && !l.set && !l.restore && !l.resume && l.mode==0x111 && l.desktop_mode==0x118);
+    assert(l.width==640 && l.height==480 && l.bpp==16 && l.restored_mode==0x118 && l.before_generation==before);
+    assert(l.lease_generation!=before && fbdev_get()->generation!=l.lease_generation);
+    assert(native_begins==1 && native_ends==1 && native_completes==1 && native_recovered && !switches);
+    assert(!suspended && !display_present_active() && fbdev_get()->mode_id==0x118 && awaiting_frame);
+    g_ticks+=10000;display_watchdog_poll();
+    assert(!switches && fbdev_get()->mode_id==0x118);
+    /* A full screen (or a lease) in progress refuses it before any step. */
+    fullscreen_display=true;
+    assert(display_present_selftest(0x111,1,&l)==-EBUSY && !l.suspend && !l.set && native_begins==1);
+    fullscreen_display=false;
+    /* The desktop's grant suspended by someone else: the suspend refuses. */
+    suspended=true; present_step=500;
+    assert(display_present_selftest(0x111,1,&l)==-EBUSY && l.suspend==-EBUSY && native_begins==1);
+    suspended=false; present_step=0; present_wait=false;
     free(aperture);free(window);
     free(firmware_window);
+    puts("PASS fx-selftest2 lease transaction: native packed set and restore, repaint request, refusals before any step");
     puts("PASS fx-biosvm actual Win32 leases: grant/revoke of boot-layout alias makes zero mode sets; native packed lease restores desktop without BIOS");
     return 0;
 }

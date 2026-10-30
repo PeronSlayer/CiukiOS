@@ -30,6 +30,10 @@ static bool baseline_taken;
  * proves the DOS box removed it, so the run leaves no file but its log. */
 static char overlay_path[sizeof(((struct dosvm *)0)->overlay_path)];
 static struct vfs_table overlay_table;
+/* fx-selftest2: storage.large_read uses the DOS file path only in a run
+ * that started a DOS VM. */
+static bool dos_ran;
+bool selftest_dos_ran(void) { return dos_ran; }
 
 static uint64_t now(void) { return g_ticks; }
 static bool vm_live(void) { return vm && dosvm_valid(key); }
@@ -92,7 +96,7 @@ void selftest_dos_window(void *ctx, const struct selftest_check *c, uint64_t unt
     }
     selftest_figures(r, "vms_before=%u launch_ms=%llu", baseline.vms, (unsigned long long)(now() - t0));
     if (!v) { selftest_device_running(); fail(r, "no_dos_window"); return; }
-    vm = v; key = dosvm_key(v);
+    vm = v; key = dosvm_key(v); dos_ran = true;
     uint64_t t1 = now();
     while (!at_prompt()) {
         if (!vm_live() || now() + 300 >= until) break;

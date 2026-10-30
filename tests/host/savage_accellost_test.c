@@ -80,6 +80,65 @@ static void software_frame(void)
     struct fb_rect r={16,16,4,4};
     CHECK(!fbdev_fill(&r,0x123456)); /* desktop draws; unlock refresh and record run */
 }
+#ifndef FX_ACCELLOST_BEFORE
+/* fx-selftest2: the self-test's view (fbdev_selftest, display_driver.evidence). */
+static struct fbdev_selftest view(bool read_cursor)
+{
+    struct fbdev_selftest v; CHECK(!fbdev_selftest(&v,read_cursor)); return v;
+}
+static void selftest_view(void)
+{
+    /* The T23 order with the lost-device owner refusing every stop. A 3D
+     * fault without the presenter owes the hide: the read-back sees the
+     * frozen copy, enabled beside a software pointer (no cursor capability). */
+    start(); m.cr[0x45]|=1;
+    struct fbdev_selftest before=view(false);
+    CHECK(before.driver_evidence && before.accelerated && (before.capabilities&1u) && before.cursor==-ENODEV);
+    owner_error=-EIO;
+    quarantine3d(&engine,false);
+    struct fbdev_selftest v=view(true);
+    CHECK(v.cursor==1 && !(v.capabilities&2u) && (m.cr[0x45]&1) && m.cr[0x38]==0x48 && m.cr[0x39]==0xa0);
+    /* The desktop's hide takes the owed one. */
+    CHECK(!cursor_request(CIUKI_ACCEL_CURSOR_SHOW,0));
+    software_frame(); /* the record's recovery meets the refusing owner */
+    v=view(true);
+    CHECK(v.cursor==0 && !(m.cr[0x45]&1));
+    /* A mode change in progress keeps the read-back out. */
+    changing=true; v=view(true); changing=false;
+    CHECK(v.cursor==-EBUSY);
+    v=view(true);
+    CHECK(v.quarantine_latches==before.quarantine_latches+1 && v.blocked && v.quarantine_block && !v.capabilities);
+    CHECK(v.recover_refused>before.recover_refused && !strcmp(v.last_recover_why,"stop_refused") &&
+          !strcmp(v.last_recover_trigger,"render3d_fault") && v.last_recover_error);
+    /* A mode set: the refused stop is abandoned (continuation=abandon). */
+    CHECK(fbdev_change_begin()!=-EIO);
+    v=view(true);
+    CHECK(v.stop_abandoned==before.stop_abandoned+1 && v.stop_failures==before.stop_failures+1 &&
+          v.last_stop_error==-EIO && !v.accelerated && v.blocks>before.blocks);
+    /* The abandon freed the VGA port lease: the read-back claims the colour
+     * ports for the read alone, sets the extension keys and restores them. */
+    if (!changing) {
+        unsigned claims=binding_claims; m.cr[0x38]=0x68; m.cr[0x39]=0xa8; m.cr[0x45]|=1;
+        CHECK(port_claim<0);
+        v=view(true);
+        CHECK(v.cursor==1 && binding_claims==claims+1 && port_claim<0 && binding_resources[1].state==RS_RELEASED);
+        CHECK(m.cr[0x38]==0x68 && m.cr[0x39]==0xa8);
+        binding_port_conflict=true; v=view(true); binding_port_conflict=false;
+        CHECK(v.cursor==-EBUSY && port_claim<0);   /* another owner keeps the ports */
+    } else CHECK(!"the abandoned change is still in progress");
+    finish();
+    /* A stop that cannot prove idle resets the engine first (stop_reset). */
+    start();
+    unsigned resets=view(false).stop_resets;
+    m.stuck=true; quarantine3d(&engine,false);
+    CHECK(recover("refused_stop")!=0);
+    v=view(false);
+    CHECK(v.stop_resets==resets+1 && v.stop_reset_error && v.recover_refused>=1);
+    finish();
+    printf("Self-test evidence: cursor read-back of the owed hide, abandon, stop reset and recovery counters %s\n",
+        failures ? "FAIL" : "PASS");
+}
+#endif
 int main(void)
 {
     /* 1. Pointer ownership. An entered 3D job's fault (presenter held): the
@@ -202,5 +261,8 @@ int main(void)
     finish();
     printf("Savage recovery refusals: unproven idle and 2D faults keep recorded quarantines %s\n",
         failures ? "FAIL" : "PASS");
+#ifndef FX_ACCELLOST_BEFORE
+    selftest_view();
+#endif
     return failures ? 1 : 0;
 }

@@ -24,6 +24,9 @@ CHECK_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,23}')
 TOKEN = re.compile(r'([a-z][a-z0-9_]*)=([A-Za-z0-9_:.,/+\-]+)')
 STATUS = {'PASS': 'pass', 'FAIL': 'fail', 'SKIP': 'skip'}
 ENVELOPE = ('v', 'run', 'seq', 'probe', 'event')
+# fx-selftest2: the basics a working OS must keep, summarized on one line.
+BASICS = ('display.win32_mode', 'display.accel_after', 'display.pointer', 'desktop.frame_time',
+          'storage.large_read', 'system.idle')
 
 
 class ReportError(ValueError):
@@ -258,6 +261,11 @@ def summary_text(report):
     took = f' in {seconds:.1f} s' if seconds is not None else ''
     lines.append(f'Result: {c["passed"]} passed, {c["failed"]} failed, {c["skipped"]} skipped '
                  f'of {c["checks"]} checks{took} ({state})')
+    basics = [check for check in report['checks'] if check['id'] in BASICS]
+    if basics:
+        lines.append('Basics: ' + ', '.join(
+            f'{check["id"]} {check["status"].upper()}' +
+            (f' ({check["figures"]["reason"]})' if 'reason' in check['figures'] else '') for check in basics))
     # Failures with every figure, skips with their reason only.
     for check in report['checks']:
         if check['status'] == 'fail':
