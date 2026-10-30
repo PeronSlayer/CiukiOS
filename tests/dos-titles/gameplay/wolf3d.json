@@ -6,6 +6,9 @@
     "ret",
     "ret",
     "ret",
+    "shift",
+    "shift",
+    "shift",
     "up",
     "up",
     "up",
@@ -13,7 +16,11 @@
     "up",
     "ret",
     "ret",
-    "ret"
+    "ret",
+    "shift",
+    "shift",
+    "shift",
+    "ctrl"
   ],
   "play": [
     "up",

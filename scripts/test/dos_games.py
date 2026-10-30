@@ -678,6 +678,9 @@ def fetch(title, pin, root=ROOT, lead_pin=False):
     return {'id': title['id'], 'size': total, 'sha256': digest, 'path': str(target)}
 
 
+GAME_HOLD = 0.2   # seconds a game key stays down (acceptance KEY_HOLD is 0.06)
+
+
 def acceptance_case(title, role='single'):
     """One menu launch and natural return; no kill can substitute for quitting."""
     ident = title['id']
@@ -703,7 +706,10 @@ def acceptance_case(title, role='single'):
          'wait': r'^\[dosvm\] fullscreen_request vm=(?P<game_vm>\d+) generation=(?P<game_gen>\d+) mode=\d+$'},
         {'name': 'fullscreen', 'check': 'fullscreen', 'timeout': 120,
          'wait': r'^\[dosvm\] fullscreen=1 vm=<<game_vm>> generation=<<game_gen>> mode=\d+$'},
-        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': [{'keys': title['enter'], 'pause': 1}]},
+        # DOS games poll their key state once per frame (Wolf3D's menu reads Keyboard[], not a
+        # key buffer): a 60 ms press is missed under TCG (wolf3d gameplay c7bd00bf, 67674443:
+        # one of five ups registered). Held 0.2 s, as the installer calibrations do.
+        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': [{'keys': title['enter'], 'pause': 1, 'hold': GAME_HOLD}]},
     ]
     if title['audio'] in ('digital', 'both'):
         steps.append({'name': 'digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
@@ -721,8 +727,8 @@ def acceptance_case(title, role='single'):
     steps += [
         {'name': 'gameplay', 'check': 'gameplay', 'settle': 10, 'screen': {'desktop': False},
          'note': 'precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role'},
-        {'name': 'play', 'check': 'gameplay', 'actions': [{'keys': title['play'], 'pause': 1}, {'sleep': 30}]},
-        {'name': 'quit', 'check': 'exit', 'actions': [{'keys': title['quit'], 'pause': 1}]},
+        {'name': 'play', 'check': 'gameplay', 'actions': [{'keys': title['play'], 'pause': 1, 'hold': GAME_HOLD}, {'sleep': 30}]},
+        {'name': 'quit', 'check': 'exit', 'actions': [{'keys': title['quit'], 'pause': 1, 'hold': GAME_HOLD}]},
         {'name': 'returned', 'check': 'exit', 'timeout': 120,
          'wait': r'^\[console\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$'},
         {'name': 'cleanup', 'check': 'cleanup', 'timeout': 120,

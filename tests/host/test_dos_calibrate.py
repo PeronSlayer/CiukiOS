@@ -33,6 +33,7 @@ import resources as res  # noqa: E402
 import run as runner  # noqa: E402
 from test_acceptance import FakeQMP, boot_lines, drive, ppm  # noqa: E402
 from test_dos_games20 import catalog_root, ready_title, save_title  # noqa: E402
+from test_normal_boot import frame as desktop_frame  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
 
 SCRATCH = ROOT / 'build/host/dos-calibrate'
@@ -1217,6 +1218,95 @@ class RunnerExplorationTests(Base):
         shutil.rmtree(self.root / cal.OUTPUT / 'doom')
         result, _ = self.explore({})
         self.assertIn('doom-installed exists', result['reason'])
+
+
+@unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+class GameplayRunnerTreeTests(Base):
+    """A gameplay exploration through run.run_case and the scripted QEMU: the
+    pinned tree is staged on D:, the guest's G20RUN.BAT copy is simulated as a
+    production desktop C: journal at teardown, and run.py's verify_copied hook
+    decides (option A, lead 2026-10-30)."""
+    FAST = False
+
+    def setUp(self):
+        super().setUp()
+        self.root = catalog_root(self.root)
+        self.title, _ = ready_title(self.root)          # heretic, pinned synthetic tree
+        self.title['calibration'] = None
+        save_title(self.root, self.title)
+        self.exe = (self.root / self.title['installed']['directory'] / self.title['executable']).read_bytes()
+        cal.main(['generate', '--gameplay', '--title', 'heretic'], self.root)
+        self.value = gameplay.load_steps('heretic', self.root)
+        self.value['region'] = [0, 0, 4, 4]
+        cal.write_json(self.root / gameplay.PLANS / 'heretic.json', self.value)
+        work = self.root / 'fixture'; work.mkdir()
+        self.work = work
+        self.image = disk_image(work, nested_image(work))
+        self.disk = work / 'overlay-content.raw'; shutil.copyfile(self.image, self.disk)
+        self.firmware = work / 'bios.bin'; self.firmware.write_bytes(b'firmware fixture')
+        self.cgroup = work / 'cgroup'; self.cgroup.mkdir(); (self.cgroup / 'memory.events').write_text('oom 0\noom_kill 0\n')
+        self.img = work / 'fake-img'
+        self.img.write_text('#!/usr/bin/env python3\nimport pathlib,sys\nassert sys.argv[1:4]==["create","-f","qcow2"]\n'
+                            'pathlib.Path(sys.argv[-1]).write_bytes(b"fixture overlay")\n')
+        self.img.chmod(0o755)
+        self.script = work / 'scenario.json'
+        frame = work / 'frame.ppm'; frame.write_bytes(desktop_frame())   # the final desktop check needs the shell layout
+        records = ['[launch-stage] name=dosbox pid=12 stage=vm-create window=' + self.title['name'],
+                   '[dosvm] fullscreen_request vm=1 generation=7 mode=19',
+                   '[dosvm] fullscreen=1 vm=1 generation=7 mode=19',
+                   '[vm-audio] vm=1 play_dma=1 hz=22050 units=1024',
+                   '[vm-audio] vm=1 gen=7 opl_writes=2 key_writes=1']
+        returned = ['[console] dosbox: program returned vm=1 generation=7 early=0',
+                    '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'], 'screens': [str(frame)],
+                         'on_key': {'n#1': boot_lines(), 'ret#2': records, 'y#1': returned}}
+        self.patches = [patch.object(runner, 'git_identity', return_value={'revision': 'fixture', 'dirty': False}),
+                        patch.dict(os.environ, {'CIUKI_FAKE_SCRIPT': str(self.script)})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        super().tearDown()
+
+    def explore(self, guest_files):
+        self.script.write_text(json.dumps(self.scenario))
+        directories = ['/GAME', '/GAME/HERETIC']
+        host = RunnerHost(self.cgroup, self.disk,
+                          (lambda disk: write_nested(disk, guest_files, self.work, directories)) if guest_files is not None else None)
+        case = gameplay.recipe(self.value, False, self.root)
+        profile = runner.load(ROOT / 'tests/profiles/qemu-t23.json')
+        with res.ExclusiveLock(self.root / 'shared.lock'):
+            result, directory = runner.run_case(self.root, cal.SUITE, case, profile, self.image,
+                                                str(ROOT / 'tests/host/fake_qemu.py'), self.firmware, host=host, qemu_img=str(self.img))
+        if getattr(host, 'tx', None) is not None:
+            os.close(host.tx); os.close(host.rx)
+        return result, directory
+
+    def test_a_verified_copy_keeps_the_exploration_complete(self):
+        result, _ = self.explore({'/GAME/HERETIC/HERETIC.EXE': self.exe, '/GAME/HERETIC/HERETIC.CFG': b'written by the game'})
+        report = result['dos_gameplay_calibration']
+        self.assertEqual(result['outcome'], 'not_run', (result['reason'], result.get('dos_game_tree')))
+        self.assertTrue(report['complete'])
+        staged = {r['path'] for r in result['dos_calibration_fixture']['files']}
+        self.assertTrue({'/SYSTEM/MEDIA/HERETIC/HERETIC.EXE', '/SYSTEM/MEDIA/HERETIC/G20RUN.BAT'} <= staged)
+        self.assertEqual((report['tree']['files'], report['tree']['added']), (1, ['HERETIC.CFG']))
+        self.assertEqual(result['dos_game_tree'], report['tree'])
+
+    def test_a_missing_or_changed_copy_fails_the_run(self):
+        # (No journal at all: CutBaseGameplayStagingTests; each scripted run here takes about 90 s.)
+        for label, files, reason in (('missing', {'/GAME/HERETIC/OTHER.BIN': b'x'}, r"missing \['HERETIC.EXE'\]"),
+                                     ('changed', {'/GAME/HERETIC/HERETIC.EXE': self.exe + b'!'}, r"changed \['HERETIC.EXE'\]")):
+            with self.subTest(label):
+                shutil.copyfile(self.image, self.disk)
+                shutil.rmtree(self.root / gameplay.OUTPUT / 'heretic', ignore_errors=True)
+                result, _ = self.explore(files)
+                self.assertEqual(result['outcome'], 'fail', result['reason'])
+                self.assertIn('installed tree on C: not verified', result['reason'])
+                self.assertRegex(result['reason'], reason)
+                self.assertFalse(result['dos_gameplay_calibration']['complete'])
+                self.assertIn('error', result['dos_game_tree'])
 
 
 # ---- review and promote refusals ------------------------------------------------------------------
