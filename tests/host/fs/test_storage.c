@@ -314,7 +314,7 @@ static void reserved_log_io(void) {
     uint32_t dir_sector=v->data_sector+(node->entry.parent-2)*v->spc+(node->entry.index/16)%v->spc;
     unsigned events=media[0].events, writes=media[0].writes;
     bootlog_capture("reserved log data\n",18); OK(bootlog_drain());
-    CHECK(media[0].writes-writes==BOOTLOG_BATCH/512);
+    CHECK(media[0].writes-writes==4096u/512);
     CHECK(v->free_clusters==free_before && node->entry.first==first && node->entry.size==18);
     for(unsigned i=events;i<media[0].events;i++) if(media[0].trace[i].kind=='W') {
         CHECK(media[0].trace[i].lba>=v->data_sector);

@@ -93,7 +93,9 @@ def build(out):
             '\n'.join(stub_signatures.wide_gate(dll,n,b,i) for i,(n,b) in enumerate(wide))+'\n')
         obj=out/(stem+'-wide.obj')
         run(['clang',*flags,'-c',gates,'-o',obj]);objects.append(obj)
-        unresolved = names.get(dll,set()) - implemented
+        # Windows version API language names share KERNEL32's NLS data.
+        forwards = {n: 'kernel32.'+n for n in ('VerLanguageNameA','VerLanguageNameW')} if stem == 'version' else {}
+        unresolved = names.get(dll,set()) - implemented - forwards.keys()
         source = out/(stem+'-stubs.c')
         bodies=[stub_signatures.body(dll,n,f'stub{i}',i) for i,n in enumerate(sorted(unresolved))]
         source.write_text(stub_signatures.DECLARATIONS+'\n'+'\n'.join(b[0] for b in bodies))
@@ -102,6 +104,7 @@ def build(out):
         objects.append(obj)
         definition = out/(stem+'.def')
         definition.write_text('LIBRARY '+dll+'\nEXPORTS\n'+''.join(' '+n+'\n' for n in sorted(implemented))+
+                              ''.join(f' {n}={target}\n' for n,target in sorted(forwards.items()))+
                               ''.join(f' {n}={bodies[i][1]}\n' for i,n in enumerate(sorted(unresolved))))
         resource = out/(stem+'.res')
         rc = out/(stem+'.rc')
@@ -114,7 +117,8 @@ def build(out):
              out/'ntdll.lib',out/'kernel32.lib'])
         raw = image.read_bytes()
         pe = census.PE(raw)
-        coverage[dll] = {n: 'implemented' if n in implemented else 'W21 stub' for n in sorted(names.get(dll,()))}
+        coverage[dll] = {n: 'implemented' if n in implemented else 'forwarder '+forwards[n] if n in forwards else 'W21 stub'
+                         for n in sorted(names.get(dll,set()) | forwards.keys())}
         actual = {n for e in census.inspect(raw)['exports'] for n in e['names']}
         if not set(coverage[dll]) <= actual:
             raise ValueError('missing census exports')

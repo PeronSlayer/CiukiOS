@@ -48,6 +48,49 @@ int main(void) {
     CHECK(!strcmp(w32_wait_name(0,1,W32_MESSAGE),"message"));
     CHECK(!strcmp(w32_wait_name(0,0,W32_WAIT),"none"));
     CHECK(!strcmp(w32_call_name(W32_OBJECT,W32_OBJ_CLOSE),"CloseHandle"));
+    /* Trial waits: exact finite deadlines, events, unbounded server/IPC
+     * waits, and actual overruns retain the same diagnostic grammar. */
+    struct ciuki_w32_wait_args wait={.header.operation=W32_WAIT,.timeout=1000};
+    w32_latency_begin(&task,0); w32_latency_expect(&task,&wait);
+    CHECK(!w32_latency_slow(&task,1000,1000));
+    CHECK(!w32_latency_slow(&task,1250,1250));
+    CHECK(w32_latency_slow(&task,1251,1251));
+    CHECK(!w32_latency_slow(&task,800,799)); /* signalled early */
+    CHECK(w32_latency_slow(&task,800,549)); /* execution outside wait */
+    wait.timeout=W32_INFINITE; w32_latency_expect(&task,&wait);
+    CHECK(!w32_latency_slow(&task,7200000,7200000));
+    CHECK(w32_latency_slow(&task,7200000,7199749));
+    wait.timeout=0; w32_latency_expect(&task,&wait);
+    CHECK(w32_latency_slow(&task,251,251)); /* zero-time poll cannot sleep */
+    wait.timeout=UINT32_MAX-1; w32_latency_expect(&task,&wait);
+    CHECK(!w32_latency_slow(&task,(uint64_t)UINT32_MAX+249,UINT64_MAX));
+    CHECK(w32_latency_slow(&task,(uint64_t)UINT32_MAX+250,UINT64_MAX));
+    struct ciuki_w32_service_args svc={.header.operation=W32_SERVICE,.action=W32_SVC_WAIT,.pid=1000};
+    w32_latency_begin(&task,0);w32_latency_expect(&task,&svc);
+    CHECK(!w32_latency_slow(&task,1000,999));
+    CHECK(w32_latency_slow(&task,1251,1251));
+    svc.pid=W32_INFINITE;w32_latency_expect(&task,&svc);
+    CHECK(!w32_latency_slow(&task,3600000,3600000));
+    svc.action=W32_SVC_CONNECT;w32_latency_begin(&task,0);w32_latency_expect(&task,&svc);
+    CHECK(w32_latency_slow(&task,251,251));
+    struct ciuki_w32_word_args word={.header.operation=W32_WORD};
+    w32_latency_begin(&task,0);w32_latency_expect(&task,&word);
+    CHECK(!w32_latency_slow(&task,3600000,3600000));
+    word.wake=1;w32_latency_begin(&task,0);w32_latency_expect(&task,&word);
+    CHECK(w32_latency_slow(&task,251,251));
+    /* Expected waits never consume the slow-record budget or suppression
+     * counters. A subsequent file delay still appears. */
+    task=(struct task){.id=56}; slow=suppressed=0;
+    wait.timeout=1000;
+    for (unsigned i=0;i<3600;i++) {
+        w32_latency_begin(&task,i*1000); w32_latency_expect(&task,&wait);
+        uint64_t before=task.blocked_ticks; task.blocked_ticks+=1000;
+        w32_latency_record(&task,&thread,i*1000,(i+1)*1000,before,W32_WAIT,0);
+    }
+    CHECK(!slow && !suppressed && !task.w32_slow_count);
+    w32_latency_begin(&task,3600000);
+    w32_latency_record(&task,&thread,3600000,3600251,task.blocked_ticks,W32_FILE,W32_F_READ);
+    CHECK(slow==1 && strstr(last,"name=ReadFile"));
     /* Seven seconds of user work without a single syscall return. IRQ0
      * captures bounded records even while the log worker is not running. */
     task=(struct task){.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23}; activity=0; g_ticks=1000;

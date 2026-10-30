@@ -57,7 +57,7 @@ static void log_line(const char *fmt, va_list ap, bool periodic, bool verbose)
         n = sizeof(buf) - 2;
     buf[n] = '\n';
     buf[n + 1] = 0;
-    /* A tiny periodic tail still rewrites a whole aligned 32 KiB log batch.
+    /* A tiny periodic tail still requires aligned log I/O and a barrier.
      * Suppress it before every sink in ordinary boots, except an admitted
      * CPU/watchdog diagnostic window. Logged/test boots keep all records. */
     if (periodic && !verbose && periodic_statistic(buf) &&

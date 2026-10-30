@@ -21,7 +21,7 @@ void klog(const char *fmt,...) {
 struct proc_thread *proc_thread_for(const struct task *task) { return task==g_current?&thread:NULL; }
 uint64_t w32_now(void) { return g_ticks; }
 #include "syscall_latency_policy.inc"
-void w32_native_call_begin(uint64_t *,uint64_t *) __attribute__((weak));
+void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
 #include "native_latency_hooks.inc"
 static void syscall_dispatch_inner(struct trap_frame *tf) {
@@ -33,13 +33,22 @@ int main(void) {
     g_current=&task;thread=(struct proc_thread){.tid=23,.process=&process,.task=&task};
     struct trap_frame tf={.eax=CIUKI_SYS_CHANNEL_RECV};
     syscall_dispatch(&tf);
-    CHECK(slow==1 && calls==1 && tf.eax==123);
-    CHECK(strstr(last,"name=IPCReceive") && strstr(last,"wait=ipc") && strstr(last,"blocked_ms=300"));
-    delay_ms=100;tf.eax=CIUKI_SYS_SLEEP_MS;syscall_dispatch(&tf);
-    CHECK(slow==1 && calls==2 && tf.eax==123 && !task.w32_wait_kind);
-    delay_ms=300;tf.eax=CIUKI_SYS_W32;syscall_dispatch(&tf);CHECK(slow==1 && calls==3);
+    CHECK(slow==0 && calls==1 && tf.eax==123 && task.w32_wait_kind==6);
+    delay_ms=100;tf.eax=CIUKI_SYS_SLEEP_MS;tf.ebx=100;syscall_dispatch(&tf);
+    CHECK(slow==0 && calls==2 && tf.eax==123 && !task.w32_wait_kind);
+    delay_ms=300;tf.eax=CIUKI_SYS_W32;syscall_dispatch(&tf);CHECK(slow==0 && calls==3);
     task.win32=false;tf.eax=CIUKI_SYS_CHANNEL_RECV;syscall_dispatch(&tf);
-    CHECK(slow==1 && calls==4 && tf.eax==123);
+    CHECK(slow==0 && calls==4 && tf.eax==123);
+    task.win32=true;
+    delay_ms=1250;tf=(struct trap_frame){.eax=CIUKI_SYS_SLEEP_MS,.ebx=1000};syscall_dispatch(&tf);CHECK(!slow);
+    delay_ms=1251;tf=(struct trap_frame){.eax=CIUKI_SYS_SLEEP_MS,.ebx=1000};syscall_dispatch(&tf);
+    CHECK(slow==1 && strstr(last,"name=Sleep"));
+    delay_ms=1000;tf=(struct trap_frame){.eax=CIUKI_SYS_POLL,.edx=1000};syscall_dispatch(&tf);CHECK(slow==1);
+    delay_ms=1251;tf=(struct trap_frame){.eax=CIUKI_SYS_POLL,.edx=1000};syscall_dispatch(&tf);CHECK(slow==2);
+    delay_ms=300;tf=(struct trap_frame){.eax=CIUKI_SYS_CHANNEL_RECV,.edx=1};syscall_dispatch(&tf);
+    CHECK(slow==3 && strstr(last,"name=IPCReceive")); /* nonblocking receive */
+    tf=(struct trap_frame){.eax=CIUKI_SYS_CHANNEL_SEND};syscall_dispatch(&tf);
+    CHECK(slow==4 && strstr(last,"name=IPCSend")); /* transport transaction */
     puts("PASS Win32 native syscall attribution: IPCReceive, blocked time, short Sleep, no double record for call 96, native callers unchanged");
     return 0;
 }
