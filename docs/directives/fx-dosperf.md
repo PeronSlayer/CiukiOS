@@ -169,3 +169,9 @@ About 3,120 data sectors is close to 3 MiB of journal records (header plus data 
   - `scripts/test/host_fs_tests.sh`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf3-report.md`.
+
+**Amendment 3, addendum (2026-10-30 05:23).** The same class appears in two more runs on `4e093628`:
+- **descent2:** `ifs-fail fn=1109 err=-205 name=D2DEMO.HOG dos=29` (2,292,566 bytes; the unarchiver calls it "Error reading descent2.adv").
+- **duke3d:** a variant, `ifs-fail fn=1109 err=-11 name=DN3DSW13.SHR dos=21` ("drive not ready") on a 5.8 MB copy. EAGAIN reaches DOS, probably from the 2 s capacity admission bound.
+
+A capacity wait must never surface as EAGAIN or "drive not ready" to a DOS program either.
