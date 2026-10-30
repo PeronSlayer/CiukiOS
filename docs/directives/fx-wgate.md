@@ -129,3 +129,20 @@ The review found the cache, FAT, VFS, mount and journal classification, the lock
   - the storage/FS section of `scripts/test/host_kernel_tests.sh` (from "F2 native files use the same mkfs" to before "f9-01");
   - the dosvm section.
 - Write the report to `build/codex/fx-wgate2-report.md`.
+
+## Amendment 3 (2026-10-30 01:31, lead): from the Codex review of `1b389b180`
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`, in `/home/peronslayer/Desktop/CiukiOS-wt-fx-wgate2` (`wt/fx-wgate2`, HEAD `1b389b180`). The review is `build/lead-scratch/fx-wgate2-review-0124.md`. It found the four amendment-2 fixes correct; one P2 remains.
+
+1. **P2: a cancellation by the waiter first hides generation loss or quarantine.**
+   - **Where:** `src/kernel/fs/blkreq.c:542`. `blk_request_cancel()` retires a queued request as `EAGAIN` without checking that the device is still valid.
+   - **Effect:** after generation loss or quarantine, the waiter-first order returns `-205` (`ETIMEOUT`), while the worker-first order correctly returns `-5` (`EIO`).
+   - **Required:** queued cancellation shares the worker's pre-dispatch classification, and generation loss and quarantine take precedence.
+   - **Tests:** add both orderings × both conditions to the ordering regression.
+2. **Keep the reviewer's extra case as a regression.** A timeout injected during an actual repair write leaves the intent and the committed frontier unchanged, another task retries without deadlock, and the reopened volume stays writable.
+
+**Rules:**
+- Do not commit or stage.
+- Run `tests/host/fs/test_blkreq.c` through its runner, `run_persistent_saves.sh` and `run_file_api.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Append to `build/codex/fx-wgate2-report.md`.

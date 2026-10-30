@@ -351,6 +351,13 @@ static void unlink_request(struct blk_queue *q,struct blk_request *r) {
     if (*at) *at=r->next;
     r->next=0;
 }
+static int pre_dispatch_error(const struct blk_request *r,uint32_t now) {
+    /* Device invalidation wins even if the waiter cancels before the worker
+     * runs. An undispatched command's queue age alone is not an I/O error. */
+    if (r->generation!=r->device->media_generation || r->device->quarantined) return -FS_EIO;
+    if (r->cancel) return -FS_EAGAIN;
+    return now-r->enqueued>=r->timeout ? -VFS_ETIMEOUT : 0;
+}
 bool blk_queue_run_one(struct blk_queue *q) {
     fs_lock_take(&q->lock);
     if (q->busy || !q->head) { fs_lock_drop(&q->lock); return false; }
@@ -359,14 +366,10 @@ bool blk_queue_run_one(struct blk_queue *q) {
         if (eligible(q,p) && better(q,p,r,now)) r=p;
     if (!r) { fs_lock_drop(&q->lock); return false; }
     unlink_request(q,r);
-    if (r->cancel || r->generation!=r->device->media_generation || r->device->quarantined || now-r->enqueued>=r->timeout) {
-        /* An undispatched command cannot establish a transport failure.
-         * Generation loss/quarantine remain device failures even if the
-         * caller or the queue deadline expires at the same time. */
-        int e=r->generation!=r->device->media_generation || r->device->quarantined ? -FS_EIO :
-            r->cancel ? -FS_EAGAIN : -VFS_ETIMEOUT;
+    int pre_error=pre_dispatch_error(r,now);
+    if (pre_error) {
         if (now-r->enqueued>=r->timeout) q->stats.timeouts++;
-        q->stats.cancelled++; q->record_dirty=true; finish(r,e); fs_event_wake(&q->changed); fs_lock_drop(&q->lock); return true;
+        q->stats.cancelled++; q->record_dirty=true; finish(r,pre_error); fs_event_wake(&q->changed); fs_lock_drop(&q->lock); return true;
     }
     q->busy=true; q->active=r; r->state=BLK_ISSUED; if (!r->bytes) r->started=now;
     uint32_t bytes=r->length-r->bytes;
@@ -539,7 +542,8 @@ bool blk_request_cancel(struct blk_request *r) {
         r->cancel=true;
         if (r->state==BLK_PREPARED) finish(r,-FS_EAGAIN);
         else if (q && r->state==BLK_QUEUED) {
-            unlink_request(q,r); q->stats.cancelled++; q->record_dirty=true; finish(r,-FS_EAGAIN);
+            unlink_request(q,r); q->stats.cancelled++; q->record_dirty=true;
+            finish(r,pre_dispatch_error(r,fs_now_ms()));
         }
     }
     if (q) { fs_event_wake(&q->changed); fs_lock_drop(&q->lock); }
