@@ -345,22 +345,25 @@ static void idle_telemetry(void) {
     puts("PASS f1-86 idle queue telemetry: completed DMA burst published at next 5s boundary, no empty duplicates, later PIO completion retained");
 }
 static void queue_expiry_orderings(void) {
+    for (unsigned fault=0;fault<3;fault++)
     for (unsigned first=0;first<2;first++) for (unsigned ambient=0;ambient<2;ambient++) {
         struct disk m; init(&m); uint8_t b[512]={0}; fake_clock=true; clock_ms=1000000;
         struct vfs_request request={.deadline=urgent_now(0)+30000000,.now=urgent_now,.pause=urgent_pause};
         struct fs_request_scope scope; fs_request_enter(&scope,ambient ? &request : 0);
         struct blk_request *r=prepare(&m,BLK_WRITE,0,512,b,BLK_BACKGROUND,1);
         assert(!blk_request_submit(r)); clock_ms+=30001;
+        if (fault==1) m.dev.media_generation++;
+        if (fault==2) m.dev.quarantined=true;
         if (first) assert(blk_queue_run_one(&m.queue)); /* worker retires first */
         else if (!ambient) assert(blk_request_cancel(r)); /* waiter retires first */
-        drop(r,ambient || first ? -VFS_ETIMEOUT : -FS_EAGAIN);
+        drop(r,fault ? -FS_EIO : ambient || first ? -VFS_ETIMEOUT : -FS_EAGAIN);
         fs_request_leave(&scope);
-        assert(!m.calls && !m.dev.quarantined && !m.queue.stats.issued);
+        assert(!m.calls && m.dev.quarantined==(fault==2) && !m.queue.stats.issued);
         /* Admission debt has no effect on the next healthy write. */
-        assert(!blkdev_write(&m.dev,0,1,b) && m.calls==1);
+        if (!fault) assert(!blkdev_write(&m.dev,0,1,b) && m.calls==1);
         assert(!blk_queue_destroy(&m.queue)); fake_clock=false;
     }
-    puts("PASS queued write expiry: worker/waiter first, with/without caller deadline, no dispatch or sticky device failure, retry succeeds");
+    puts("PASS queued write expiry: worker/waiter first, with/without caller deadline, generation loss/quarantine win without dispatch; healthy timeout retries");
 }
 int main(void) {
     queue_expiry_orderings();

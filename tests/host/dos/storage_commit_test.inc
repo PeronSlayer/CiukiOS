@@ -253,8 +253,30 @@ static void interrupted_mirror_tests(void) {
         dos_storage_leave(&interrupted); fs_request_leave(&scope);
         assert(s->committed==frontier && commit_volume->fat.mirror_pending && !s->failed);
         commit_volume->table.request=0; mirror_cancelled=false;
+        if (fault==1 && retry==0) {
+            /* Start with a live storage scope, then expire it only after a
+             * repair write actually reaches the journal, not at admission. */
+            uint32_t cluster=commit_volume->fat.mirror_cluster;
+            uint32_t value=commit_volume->fat.mirror_value;
+            uint32_t generation=commit_volume->fat.mirror_generation;
+            request.deadline=durability_clock+DOS_FILE_WRITE_BUDGET_US;
+            fs_request_enter(&scope,&request); dos_storage_enter(&interrupted,0);
+            mirror_interrupt=1;
+            assert(dos_file_volume_flush(commit_volume)==-VFS_ETIMEOUT);
+            dos_storage_leave(&interrupted); fs_request_leave(&scope);
+            assert(!mirror_interrupt && commit_volume->fat.mirror_pending);
+            assert(commit_volume->fat.mirror_cluster==cluster && commit_volume->fat.mirror_value==value &&
+                commit_volume->fat.mirror_generation==generation);
+            assert(s->committed==frontier && !s->failed && !s->readonly && !commit_volume->fat.readonly);
+        }
         OK(dos_save_read(s,1,a)); OK(dos_save_read(s,1+DISK_SECTORS/256u,b)); assert(memcmp(a,b,512));
-        if (retry==0) OK(dos_file_volume_flush(commit_volume)); /* lazy path */
+        if (retry==0) {
+            /* Another task must acquire the released turn and repair/commit
+             * successfully after either an admission or actual write timeout. */
+            pthread_t flusher; mirror_commit_fd=-1;
+            assert(!pthread_create(&flusher,0,mirror_flush,commit_volume));
+            assert(!pthread_join(flusher,0));
+        }
         else if (retry==1) OK(vfs_commit(&commit_volume->table,fd));
         else if (retry==2) {
             OK(dos_file_volume_close(commit_volume)); /* unmount before seal */
@@ -267,10 +289,13 @@ static void interrupted_mirror_tests(void) {
         }
         commit_abandon(); commit_reopen();
         assert(!commit_volume->fat.readonly && !(commit_volume->fat.ro_reasons&FAT_RO_COPIES));
+        s=durability_provider_save();
+        OK(dos_save_read(s,1,a)); OK(dos_save_read(s,1+DISK_SECTORS/256u,b)); assert(!memcmp(a,b,512));
         write_file(&commit_volume->table,"C:\\AFTER.DAT","writable after interrupted mirror");
         commit_abandon();
     }
     puts("PASS interrupted mirrors: timeout/cancellation after first copy; lazy, explicit, unmount/seal repair and pre-repair power cuts reopen with matching writable FATs");
+    puts("PASS repair write timeout: intent and committed frontier retained; another task retries without deadlock; power-cut reopen has matching writable FATs");
 }
 
 struct budget_clock {

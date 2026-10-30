@@ -110,3 +110,23 @@ inside the implementer's ptrace-restricted sandbox. The supplementary full
 storage power-cut matrix was stopped while still active after over 16 minutes;
 no completed result is claimed for it. The lead must rerun that matrix and
 the leak-enabled sections before claiming green integration validation.
+
+## Amendment 3: queued cancellation and device validity
+
+The [Microsoft IOS Guide](https://docshare01.docshare.tips/files/5609/56093391.pdf),
+section 6, printed pp. 23–25, was checked again: queued requests, hardware
+dispatch and completion have separate lifetimes. The owner's Resource Kit
+`wrkc28_5.htm` identifies IOS as the request queue/routing layer;
+`wrkc10_6.htm` describes VFAT's separate VCACHE layer. Neither source defines
+CiukiOS media generations or quarantine. The implementation decision is to
+classify those existing device-invalid states before caller cancellation,
+under the queue lock, in a helper shared by the worker and queued cancellation.
+Healthy queue expiry remains retryable, with no transport command issued.
+
+The ordering regression now covers both worker/waiter orders and both
+generation loss/quarantine, with and without an ambient caller deadline.
+The persistent-save regression also expires a live storage scope during an
+actual mirror repair write, checks the retained intent and unchanged commit
+frontier, retries from another thread, and compares both FAT copies after
+power-cut reopen. Exact commands and results are appended to
+`build/codex/fx-wgate2-report.md`; no image or guest validation is claimed.
