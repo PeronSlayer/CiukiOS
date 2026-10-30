@@ -358,13 +358,43 @@ static int read_range(void *arg,uint64_t position,size_t bytes)
     struct read_range_check *check=arg;
     return check->error=px_description_range_locked(check->description,position,bytes,false);
 }
-/* fx-chainwalk: the furthest file cluster index a cursor has verified. */
-static uint32_t cursor_reach(const struct fat_cursor *c)
+/* fx-chainwalk round 2: before a FAT read through an idle cursor, import the
+ * identity's shared runs and the checkpoint nearest before position; returns
+ * a table to lend to the read when it would still walk a checkpoint stride.
+ * Namespace lock. */
+static struct fat_points *share_import(struct px_node *n, struct fat_cursor *c, uint64_t position)
 {
-    uint32_t reach=c->index;
-    for (unsigned i=0;i<FAT_CURSOR_RUNS;i++)
-        if (c->runs[i].count && c->runs[i].index+c->runs[i].count-1>reach) reach=c->runs[i].index+c->runs[i].count-1;
-    return reach;
+    if (n->runs) n->runs->used = ++n->space->share_clock;
+    if (!fat_share_import(n->volume, &n->entry, c, n->runs, position)) return 0;
+    size_t bytes = fat_points_bytes(n->volume, &n->entry);
+    struct fat_points *lent = bytes ? kzalloc(bytes) : 0;
+    if (lent) fat_points_init(n->volume, &n->entry, lent);
+    return lent;
+}
+/* Bounded memory: at most PX_SHARED_POINTS checkpoint tables per namespace
+ * (2 KiB each at most); one more drops the least recently used other one. */
+#define PX_SHARED_POINTS 16u
+static void share_bound(struct px_node *keep)
+{
+    unsigned tables = 0; struct px_node *oldest = 0;
+    for (struct px_node *n = keep->space->nodes; n; n = n->next) if (n->runs && n->runs->points) {
+        tables++;
+        if (n != keep && (!oldest || n->runs->used < oldest->runs->used)) oldest = n;
+    }
+    if (tables > PX_SHARED_POINTS && oldest) { kfree(oldest->runs->points); oldest->runs->points = 0; }
+}
+/* After that read: merge its runs, and the lent table if the read succeeded,
+ * into the identity once a reader verified FAT_SHARE_CLUSTERS clusters. */
+static void share_merge(struct px_node *n, const struct fat_cursor *c, struct fat_points *lent, bool ok)
+{
+    if (!ok) { kfree(lent); lent = 0; }
+    if ((n->runs || lent || fat_cursor_reach(c) >= FAT_SHARE_CLUSTERS) &&
+        (n->runs || (n->runs = kzalloc(sizeof(*n->runs))))) {
+        bool had = n->runs->points != 0;
+        kfree(fat_share_merge(n->volume, &n->entry, n->runs, c, &lent));
+        if (!had && n->runs->points) share_bound(n);
+    }
+    kfree(lent);
 }
 static int description_io_locked(struct file_description *d, void *buffer, size_t bytes, bool write,
                     bool positioned, uint64_t offset, size_t *done, bool section)
@@ -418,18 +448,17 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     struct read_range_check read_check={d,0};
     /* fx-chainwalk: never while another thread reads this description unlocked. */
     bool share=!write && n->volume && !n->ro;
-    if (share && n->runs && !d->lock_description.io_active) fat_cursor_share(n->volume,&n->entry,&d->fat_cursor,n->runs);
+    struct fat_points *lent=share && !d->lock_description.io_active ? share_import(n,&d->fat_cursor,position) : 0;
     int err = n->ro ? VFS_IO(d->node->space->vfs,fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
         write ? native_write_transaction(d,&position,positioned,buffer,bytes,done,section) :
-                vfs_read_identity_locked(n->space->vfs,d->identity,n->volume,&n->entry,
-                    &d->fat_cursor,&d->lock_description.stream,&d->lock_description.io_active,&position,&d->position,positioned,
+                vfs_read_identity_lent_locked(n->space->vfs,d->identity,n->volume,&n->entry,
+                    &d->fat_cursor,lent,&d->lock_description.stream,&d->lock_description.io_active,&position,&d->position,positioned,
                     section ? 0 : read_range,&read_check,buffer,bytes,done);
+    if (share && !d->lock_description.io_active) share_merge(n,&d->fat_cursor,lent,!err && !read_check.error);
+    else kfree(lent);
     /* A mandatory-lock denial is already in the caller's ABI. Preserve it
      * just as the reserved precheck does, before FAT's attribute mapping. */
     if (read_check.error) return read_check.error;
-    if (share && !d->lock_description.io_active && (n->runs || cursor_reach(&d->fat_cursor)>=FAT_SHARE_CLUSTERS) &&
-        (n->runs || (n->runs=kzalloc(sizeof(*n->runs)))))
-        fat_cursor_share(n->volume,&n->entry,n->runs,&d->fat_cursor);
     if(write && *done && w32_file_changed)w32_file_changed(n,position,buffer,(uint32_t)*done);
     if (!write) proc_launch_volume_read((uint32_t)bytes, *done);
     /* fat_write reports the committed count even if the later FSInfo hint
@@ -775,8 +804,13 @@ static int image_fat_read(struct image_source *src, uint32_t offset, uint32_t by
     struct px_node *n = src->node;
     struct image_range range = { n };
     uint64_t position = offset; size_t done = 0;
-    int err = px_error(vfs_read_identity_locked(src->space->vfs, src->id, n->volume, &n->entry, &src->cursor,
-        0, &src->busy, &position, &position, true, image_range_check, &range, src->buffer, bytes, &done));
+    /* fx-chainwalk round 2: image runs use the identity's shared state too. */
+    bool share = n->volume && !n->ro && !src->busy;
+    struct fat_points *lent = share ? share_import(n, &src->cursor, position) : 0;
+    int err = px_error(vfs_read_identity_lent_locked(src->space->vfs, src->id, n->volume, &n->entry, &src->cursor,
+        lent, 0, &src->busy, &position, &position, true, image_range_check, &range, src->buffer, bytes, &done));
+    if (share && !src->busy) share_merge(n, &src->cursor, lent, !err);
+    else kfree(lent);
     proc_launch_volume_read(bytes, done);
     if (!err && done) {
         uint32_t unit=(uint32_t)n->volume->spc*512;

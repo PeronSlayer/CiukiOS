@@ -721,29 +721,59 @@ static bool cursor_run_valid(struct fat_volume *v,const struct fat_cursor_run *r
     int64_t last=(int64_t)r->cluster+(int64_t)(r->count-1)*r->stride;
     return (r->count==1 || r->stride) && last>=2 && last<(int64_t)v->clusters+2;
 }
+/* The nearest known position at or before index: the cursor position, the
+ * entry's write position or the end of any cached run, else the first
+ * cluster. Returns its index; *from is its cluster. */
+static uint32_t cursor_near(struct fat_volume *v, const struct fat_entry *file,
+                            const struct fat_cursor *cursor, uint32_t index, uint32_t *from) {
+    uint32_t at=0; *from=file->first;
+    bool known=cursor_valid(v,file,cursor);
+    if (known && cursor->index<=index) { *from=cursor->cluster; at=cursor->index; }
+    if (write_cursor_valid(v,file) && file->write_cursor.index<=index && file->write_cursor.index>=at) {
+        *from=file->write_cursor.cluster; at=file->write_cursor.index;
+    }
+    for (unsigned j=0;known && j<FAT_CURSOR_RUNS;j++) {
+        const struct fat_cursor_run *r=&cursor->runs[j];
+        if (!cursor_run_valid(v,r) || r->index>index) continue;
+        uint32_t delta=index-r->index; if (delta>=r->count) delta=r->count-1;
+        if (r->index+delta>=at) { at=r->index+delta; *from=run_cluster(r,delta); }
+    }
+    return at;
+}
+/* fx-chainwalk round 2: a chain of FAT_SHARE_CLUSTERS or more clusters gets
+ * one checkpoint slot per 1<<shift clusters, at most FAT_POINTS_MAX slots. */
+_Static_assert(sizeof(struct fat_points)+FAT_POINTS_MAX*sizeof(uint32_t)<=KHEAP_MAX_REQUEST,"checkpoint table kheap class");
+static bool points_geometry(struct fat_volume *v, const struct fat_entry *file, uint32_t *shift, uint32_t *count) {
+    uint32_t cb=(uint32_t)v->spc*512u;
+    if (!cb || !valid(v,file->first) || !file->size) return false;
+    uint32_t clusters=(file->size-1u)/cb+1u;
+    if (clusters<FAT_SHARE_CLUSTERS) return false;
+    *shift=FAT_POINT_SHIFT;
+    while (((clusters-1u)>>*shift)+1u>FAT_POINTS_MAX) ++*shift;
+    *count=((clusters-1u)>>*shift)+1u; return true;
+}
+static bool points_valid(struct fat_volume *v, const struct fat_entry *file, const struct fat_points *p) {
+    uint32_t shift,count;
+    return p && p->first==file->first && p->generation==file->chain_generation &&
+        points_geometry(v,file,&shift,&count) && p->shift==shift && p->count==count;
+}
 /* Position at the nearest known cluster at or before index, including the
  * end of every cached run. Unknown links are still decoded and validated.
  * Initial learning is O(distance); subsequent random reads within retained
- * runs use O(FAT_CURSOR_RUNS) arithmetic, independent of file size. */
+ * runs use O(FAT_CURSOR_RUNS) arithmetic, independent of file size. A table
+ * lent through the reader's view records every checkpoint the walk verifies. */
 static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
                         struct fat_cursor *cursor, uint32_t index, uint32_t *out) {
     if (!cursor || !valid(v,file->first) || index>=v->clusters) return file_cluster(v,file,cursor,index,out);
     if (!cursor_valid(v,file,cursor))
         *cursor=(struct fat_cursor){.generation=file->chain_generation,.first=file->first,.cluster=file->first};
-    uint32_t from=file->first,at=0;
-    if (cursor->index<=index) { from=cursor->cluster; at=cursor->index; }
-    if (write_cursor_valid(v,file) && file->write_cursor.index<=index && file->write_cursor.index>=at) {
-        from=file->write_cursor.cluster; at=file->write_cursor.index;
-    }
-    for (unsigned j=0;j<FAT_CURSOR_RUNS;j++) {
-        const struct fat_cursor_run *r=&cursor->runs[j];
-        if (!cursor_run_valid(v,r) || r->index>index) continue;
-        uint32_t delta=index-r->index; if (delta>=r->count) delta=r->count-1;
-        if (r->index+delta>=at) { at=r->index+delta; from=run_cluster(r,delta); }
-    }
+    uint32_t from,at=cursor_near(v,file,cursor,index,&from);
     cursor_record(cursor,at,from,1,0);
+    struct fat_points *lent=points_valid(v,file,v->points) ? v->points : 0;
+    uint32_t mask=lent ? (1u<<lent->shift)-1u : 0;
     uint32_t c=from;
     for (uint32_t i=at;i<index;i++) {
+        if (lent && !(i&mask) && (i>>lent->shift)<lent->count) lent->cluster[i>>lent->shift]=c;
         FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
         if (eoc(v,n)) return -FS_ENOENT;
@@ -751,6 +781,7 @@ static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
         cursor_record(cursor,i,c,2,(int32_t)n-(int32_t)c);
         c=n;
     }
+    if (lent && !(index&mask) && (index>>lent->shift)<lent->count) lent->cluster[index>>lent->shift]=c;
     *out=c; return 0;
 }
 /* Span and speculative planning follow the same verified run mappings.
@@ -779,6 +810,79 @@ void fat_cursor_share(struct fat_volume *v,const struct fat_entry *file,struct f
         if (cursor_run_valid(v,r)) cursor_record(into,r->index,r->cluster,r->count,r->stride);
     }
     into->index=index; into->cluster=cluster;
+}
+uint32_t fat_cursor_reach(const struct fat_cursor *c) {
+    uint32_t reach=c->index;
+    for (unsigned i=0;i<FAT_CURSOR_RUNS;i++)
+        if (c->runs[i].count && c->runs[i].index+c->runs[i].count-1>reach) reach=c->runs[i].index+c->runs[i].count-1;
+    return reach;
+}
+/* fx-chainwalk round 2: the runs map every index from 0 to the furthest one
+ * they know without a gap, so checkpoints would add nothing. */
+static bool runs_cover(struct fat_volume *v, const struct fat_entry *file, const struct fat_cursor *c) {
+    if (!cursor_valid(v,file,c)) return false;
+    uint32_t next=0;
+    for (bool grown=true;grown;) {
+        grown=false;
+        for (unsigned i=0;i<FAT_CURSOR_RUNS;i++) {
+            const struct fat_cursor_run *r=&c->runs[i];
+            if (cursor_run_valid(v,r) && r->index<=next && r->index+r->count>next) { next=r->index+r->count; grown=true; }
+        }
+    }
+    for (unsigned i=0;i<FAT_CURSOR_RUNS;i++)
+        if (cursor_run_valid(v,&c->runs[i]) && c->runs[i].index+c->runs[i].count>next) return false;
+    return next>0;
+}
+size_t fat_points_bytes(struct fat_volume *v, const struct fat_entry *file) {
+    uint32_t shift,count;
+    return points_geometry(v,file,&shift,&count) ? sizeof(struct fat_points)+(size_t)count*sizeof(uint32_t) : 0;
+}
+void fat_points_init(struct fat_volume *v, const struct fat_entry *file, struct fat_points *p) {
+    uint32_t shift=0,count=0;
+    if (!points_geometry(v,file,&shift,&count)) { memset(p,0,sizeof(*p)); return; }
+    *p=(struct fat_points){.generation=file->chain_generation,.first=file->first,.shift=shift,.count=count};
+    memset(p->cluster,0,(size_t)count*sizeof(uint32_t));
+}
+bool fat_share_import(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *into,
+                      const struct fat_share *from, uint64_t pos) {
+    uint32_t shift,count,cb=(uint32_t)v->spc*512u;
+    if (!into || pos>=file->size || !points_geometry(v,file,&shift,&count)) {
+        if (into && from) fat_cursor_share(v,file,into,&from->runs);
+        return false;
+    }
+    if (from) fat_cursor_share(v,file,into,&from->runs);
+    uint32_t index=(uint32_t)(pos/cb),cluster,at=cursor_near(v,file,into,index,&cluster);
+    const struct fat_points *p=from && points_valid(v,file,from->points) ? from->points : 0;
+    for (uint32_t k=index>>shift;p && index-at>=(1u<<shift) && (k<<shift)>at;k--) {
+        uint32_t c=p->cluster[k];
+        if (c && valid(v,c)) {
+            if (!cursor_valid(v,file,into))
+                *into=(struct fat_cursor){.generation=file->chain_generation,.first=file->first,.cluster=file->first};
+            cursor_record(into,k<<shift,c,1,0); at=k<<shift; break;
+        }
+    }
+    return index-at>=(1u<<shift);
+}
+struct fat_points *fat_share_merge(struct fat_volume *v, const struct fat_entry *file, struct fat_share *s,
+                                   const struct fat_cursor *from, struct fat_points **lent) {
+    struct fat_points *drop=0,*p=lent ? *lent : 0;
+    if (!s) return 0;
+    if (s->points && !points_valid(v,file,s->points)) { drop=s->points; s->points=0; }
+    if (from) fat_cursor_share(v,file,&s->runs,from);
+    if (!p || !points_valid(v,file,p)) return drop;
+    if (s->points) {
+        for (uint32_t k=0;k<p->count;k++) if (p->cluster[k] && !s->points->cluster[k]) s->points->cluster[k]=p->cluster[k];
+        return drop;
+    }
+    bool learned=false;
+    for (uint32_t k=0;k<p->count && !learned;k++) learned=p->cluster[k]!=0;
+    if (learned && !runs_cover(v,file,&s->runs)) { s->points=p; *lent=0; }
+    return drop;
+}
+void fat_share_restamp(const struct fat_entry *file, struct fat_share *s) {
+    if (!s || !file->first || s->runs.first!=file->first) return;
+    s->runs.generation=file->chain_generation;
+    if (s->points && s->points->first==file->first) s->points->generation=file->chain_generation;
 }
 static int dir_sector(struct fat_volume *v, uint32_t dir, uint32_t index, uint32_t *sec) {
     if (!dir && v->type!=32) {

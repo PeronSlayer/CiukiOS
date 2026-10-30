@@ -1112,9 +1112,14 @@ static int remount_from_disk(struct storage *s, struct storage_volume *v)
     void (*observer)(void *,uint64_t,enum fat_publication_stage,char,int)=v->fat.publication_observer;
     void *observer_ctx=v->fat.publication_ctx;
     cache_invalidate(&s->cache, &v->io, true);
+    vfs_chains_moved_locked(&s->vfs,&v->fat); /* fx-chainwalk: the checker rewrote chains */
+    /* fx-chainwalk round 3: the kept epochs include the chain stamps; a
+     * restart from zero could reissue a generation a kept copy still holds. */
+    uint64_t stamp=v->fat.chain_stamp;
     int e=VFS_IO(&s->vfs,fat_mount(&v->fat,&s->cache,&v->io,0,v->io.capacity,false));
     if (!e && generation!=v->io.media_generation) e=-FS_EIO;
     if (e) { vfs_identity_expire(&s->vfs,&v->fat); return e; }
+    if (v->fat.chain_stamp<stamp) v->fat.chain_stamp=stamp;
     v->fat.identity_mount_generation=identity_epoch;
     v->fat.identity_changed=changed; v->fat.identity_ctx=identity_ctx;
     v->fat.publication_count=v->fat.publication_group=v->fat.publication_durable=groups;
@@ -1639,6 +1644,14 @@ int storage_boot_cfg(struct storage *s, const char *request)
     if (!e && !(directory.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;
     if (!e) e = VFS_IO(&s->vfs,fat_lookup(&v->fat, directory.first, "BOOT.CFG", &file));
     if (!e && (file.attr & (FAT_ATTR_RO | FAT_ATTR_DIR) || file.size > 127)) e = -FS_EROFS;
+    /* fx-chainwalk round 3: the rewrite below relocates the chain (COW
+     * truncate) outside the legacy and px paths: never while it is open. */
+    for (unsigned i = 0; !e && i < VFS_NODES; i++) {
+        const struct vfs_node *n = &s->vfs.nodes[i];
+        if (n->refs && n->volume == &v->fat && n->entry.parent == file.parent && n->entry.index == file.index) e = -FS_EBUSY;
+    }
+    if (!e && px_legacy_busy && px_legacy_busy(&s->vfs, &v->fat, &file)) e = -FS_EBUSY;
+    struct fat_entry before = {0}; bool rewritten = false;
     if (!e && file.size) e = VFS_IO(&s->vfs,fat_read(&v->fat, &file, 0, original, file.size, &done));
     if (!e && done != file.size) e = -FS_EIO;
     if (!e) for (unsigned i = 0; i < file.size;) {
@@ -1668,11 +1681,14 @@ int storage_boot_cfg(struct storage *s, const char *request)
     if (!e) cursor_volume = v;
     if (!e) e = VFS_IO(&s->vfs,fat_enable_write(&v->fat));
     bool recovered = v->fat.dirty_recovered;
+    if (!e) { before = file; rewritten = true; }
     if (!e && used) {
         e = VFS_IO(&s->vfs,fat_write(&v->fat, &file, 0, output, used, &done));
         if (!e && done != used) e = -FS_EIO;
     }
     if (!e) e = VFS_IO(&s->vfs,fat_truncate(&v->fat, &file, used));
+    /* A closed px node of BOOT.CFG takes the new entry and chain generation. */
+    if (rewritten && px_legacy_changed) px_legacy_changed(&s->vfs, &v->fat, &before, &file, true);
     if (!e) e = VFS_IO(&s->vfs,fat_commit(&v->fat));
     /* Restore a closed gate. Never set a clean flag following an I/O error. */
     if (!e && (!mounted || readonly)) {
@@ -1687,9 +1703,11 @@ int storage_boot_cfg(struct storage *s, const char *request)
             void *identity_ctx=v->fat.identity_ctx;
             void (*observer)(void *,uint64_t,enum fat_publication_stage,char,int)=v->fat.publication_observer;
             void *observer_ctx=v->fat.publication_ctx;
+            uint64_t stamp=v->fat.chain_stamp; /* fx-chainwalk round 3, as remount_from_disk */
             e=VFS_IO(&s->vfs,fat_mount(&v->fat,&s->cache,&v->io,0,v->io.capacity,false));
             if (!e && generation!=v->io.media_generation) e=-FS_EIO;
             if (!e) {
+                if (v->fat.chain_stamp<stamp) v->fat.chain_stamp=stamp;
                 v->fat.identity_mount_generation=identity_epoch;
                 v->fat.identity_changed=changed; v->fat.identity_ctx=identity_ctx;
                 v->fat.publication_count=v->fat.publication_group=v->fat.publication_durable=groups;
@@ -2066,6 +2084,9 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
         for (unsigned i=0;!e && i<VFS_NODES;i++)
             if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) e=-FS_EBUSY;
         if (!e && px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) e=-FS_EBUSY;
+        /* fx-chainwalk round 3: nor while a named file is resolved, retained
+         * or awaiting its delete; their entries would name the old chain. */
+        if (!e && vfs_chains_pinned_locked(&s->vfs,&v->fat)) e=-FS_EBUSY;
         for (unsigned i=0;!e && i<VFS_TABLES;i++)
             if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) e=-FS_EBUSY;
         if (!e && v->fat.readonly) e=-FS_EROFS;
@@ -2078,6 +2099,9 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             } else e=VFS_IO(&s->vfs,fat_defrag_step(&v->fat,r->ordinal,r->sequence,&moved));
             r->finished=e==1; if (e==1) e=0;
             r->moved=moved;
+            /* fx-chainwalk: a moved chain records no location change and no
+             * closed node's entry follows it (round 3). */
+            if (moved) vfs_chains_moved_locked(&s->vfs,&v->fat);
             if (!e && !r->finished) r->ordinal++;
         }
     } else if (!e) {

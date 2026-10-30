@@ -171,6 +171,7 @@ void vfs_init(struct vfs *v) {
 }
 void vfs_destroy(struct vfs *v) {
     if (files_detach) files_detach(v);
+    vfs_chain_forget(v,0);
     for (unsigned d=0;d<26;d++) fs_lock_destroy(&v->volume_lock[d]);
     fs_event_destroy(&v->startup_event);
     fs_event_destroy(&v->volume_changed); fs_lock_destroy(&v->identity_lock); fs_lock_destroy(&v->lock);
@@ -714,6 +715,7 @@ void vfs_page_put(struct vfs *v, struct vfs_page_identity *page) {
     fs_lock_drop(&v->identity_lock);
 }
 void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
+    vfs_chain_forget(v,vol); /* fx-chainwalk round 2 */
     for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
         struct vfs_description *d=&v->descriptions[i];
         if (d->refs && d->node->volume==vol) cache_stream_cancel(&d->stream);
@@ -729,7 +731,99 @@ void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
         v->version_watches[i].sequence=v->change_floor;
     fs_lock_drop(&v->identity_lock);
 }
-void vfs_raw_changed(struct vfs *v, struct fat_volume *vol) { vfs_identity_expire(v,vol); }
+void vfs_raw_changed(struct vfs *v, struct fat_volume *vol) {
+    vfs_identity_expire(v,vol);
+    if (px_volume_changed) px_volume_changed(v,vol); /* fx-chainwalk round 3 */
+}
+/* fx-chainwalk round 2: the legacy chain table (struct vfs_chain). */
+static void chain_free(struct vfs *v, unsigned i) {
+    struct vfs_chain *c=v->chains[i];
+    if (c) { fs_free(c->share.points); fs_free(c); v->chains[i]=0; }
+}
+void vfs_chain_forget(struct vfs *v, struct fat_volume *vol) {
+    for (unsigned i=0;i<VFS_CHAINS;i++) if (v->chains[i] && (!vol || v->chains[i]->volume==vol)) chain_free(v,i);
+}
+bool vfs_chains_pinned_locked(struct vfs *v, struct fat_volume *vol) {
+    return px_volume_pinned && px_volume_pinned(v,vol);
+}
+void vfs_chains_moved_locked(struct vfs *v, struct fat_volume *vol) {
+    vfs_chain_forget(v,vol);
+    if (px_volume_changed) px_volume_changed(v,vol);
+}
+/* An open legacy file's identity still owns its location (no unlink or
+ * rename moved it, same mount); *w is that location's write generation. */
+static bool chain_owner(struct vfs *v, const struct vfs_node *node, uint64_t *w) {
+    const struct fat_entry *e=&node->entry; struct fat_volume *vol=node->volume;
+    struct vfs_file_identity *id=node->identity;
+    if (!vol || node->ro || !id || e->index==UINT32_MAX || !e->first) return false;
+    fs_lock_take(&v->identity_lock);
+    bool owned=id->valid && id->linked && id->volume==vol && id->generation==identity_generation(v,vol) &&
+        id->parent==e->parent && id->index==e->index;
+    *w=change_generation(v,vol,e->parent,e->index);
+    fs_lock_drop(&v->identity_lock); return owned;
+}
+/* The record of that location, used only while nothing changed there since it
+ * was stored: every write, truncate, rename or unlink advances the write
+ * generation (identity_change), a chain move changes the first cluster or the
+ * size, a remount or media change the mount. It is then rebound to the node's
+ * chain generation, fresh at every decode. A record failing the proof is
+ * freed. Namespace lock. */
+static struct vfs_chain *chain_find(struct vfs *v, const struct vfs_node *node, uint64_t w) {
+    const struct fat_entry *e=&node->entry; uint64_t mount=identity_generation(v,node->volume);
+    for (unsigned i=0;i<VFS_CHAINS;i++) {
+        struct vfs_chain *c=v->chains[i];
+        if (!c || c->volume!=node->volume) continue;
+        if (c->mount!=mount) { chain_free(v,i); continue; }
+        if (c->parent!=e->parent || c->index!=e->index) continue;
+        if (c->first==e->first && c->size==e->size && c->write_generation==w) {
+            fat_share_restamp(e,&c->share); return c;
+        }
+        chain_free(v,i); return 0;
+    }
+    return 0;
+}
+/* Before a legacy read at position: the record's runs and nearest checkpoint
+ * go into the description's cursor; returns a table to lend to the read when
+ * it would still walk a checkpoint stride. The reader owns the cursor. */
+static struct fat_points *chain_import(struct vfs *v, struct vfs_description *d, uint64_t position) {
+    struct vfs_node *node=d->node; uint64_t w;
+    if (!node->volume || node->ro) return 0;
+    struct vfs_chain *c=chain_owner(v,node,&w) ? chain_find(v,node,w) : 0;
+    if (c) c->share.used=++v->chain_clock;
+    if (!fat_share_import(node->volume,&node->entry,&d->cursor,c ? &c->share : 0,position)) return 0;
+    size_t bytes=fat_points_bytes(node->volume,&node->entry);
+    struct fat_points *lent=bytes ? fs_alloc(bytes) : 0;
+    if (lent) fat_points_init(node->volume,&node->entry,lent);
+    return lent;
+}
+/* After that read: merge the cursor's runs and the lent table, and record the
+ * location's current proof. At most VFS_CHAINS records; the least recently
+ * used one is reused. */
+static void chain_merge(struct vfs *v, struct vfs_description *d, struct fat_points *lent, bool ok) {
+    struct vfs_node *node=d->node; struct fat_volume *vol=node->volume; uint64_t w=0;
+    bool live=ok && vol && !node->ro && node->drive<26 && v->volumes[node->drive]==vol &&
+        node->generation==v->generation[node->drive] && chain_owner(v,node,&w);
+    struct vfs_chain *c=live ? chain_find(v,node,w) : 0;
+    if (live && !c && (lent || fat_cursor_reach(&d->cursor)>=FAT_SHARE_CLUSTERS)) {
+        unsigned slot=0;
+        for (unsigned i=0;i<VFS_CHAINS;i++) {
+            if (!v->chains[i]) { slot=i; break; }
+            if (v->chains[i]->share.used<v->chains[slot]->share.used) slot=i;
+        }
+        chain_free(v,slot);
+        if ((c=fs_alloc(sizeof(*c)))) {
+            *c=(struct vfs_chain){.volume=vol,.mount=identity_generation(v,vol),
+                .parent=node->entry.parent,.index=node->entry.index};
+            v->chains[slot]=c;
+        }
+    }
+    if (c) {
+        fs_free(fat_share_merge(vol,&node->entry,&c->share,&d->cursor,&lent));
+        c->first=node->entry.first; c->size=node->entry.size; c->write_generation=w;
+        c->share.used=++v->chain_clock;
+    }
+    fs_free(lent);
+}
 bool vfs_identity_busy(struct vfs *v, struct fat_volume *vol) {
     fs_lock_take(&v->identity_lock); bool busy=false;
     uint64_t generation=identity_generation(v,vol);
@@ -2074,6 +2168,11 @@ static void read_evidence_pause(void *arg) {
 int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
     const struct fat_entry *entry,struct fat_cursor *cursor,struct cache_stream *stream,bool *busy,uint64_t *pos,const uint64_t *current,
     bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
+    return vfs_read_identity_lent_locked(v,id,vol,entry,cursor,0,stream,busy,pos,current,positioned,validate,arg,buf,n,done);
+}
+int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
+    const struct fat_entry *entry,struct fat_cursor *cursor,struct fat_points *lent,struct cache_stream *stream,bool *busy,uint64_t *pos,
+    const uint64_t *current,bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
     const struct vfs_request *original=fs_request_current();
     /* fx-chaincache: chain steps of a local evidence propagate to the caller's
      * at scope exit; fx-q3shortcut: a caller's own evidence is used directly. */
@@ -2108,6 +2207,7 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
         if (saved) vfs_reserve_locked(v,saved); return -FS_EIO;
     }
     struct fat_volume view=read_view(vol); struct fat_entry snapshot=*entry;
+    view.points=lent; /* fx-chainwalk round 2: only this private view */
     if (!positioned) *pos=*current; /* shared-description offset after admission */
     int permission=validate ? validate(arg,*pos,n) : 0;
     if (permission) { if (saved) vfs_reserve_locked(v,saved); return permission; }
@@ -2422,10 +2522,13 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
         struct vfs_reader reader; reader_begin(v,&reader,drive,&d->io_active,n);
         d->io_active=true; d->refs++; v->readers[drive]++; uint64_t position=d->position;
         struct fat_entry entry=node->entry;
+        /* fx-chainwalk round 2: a reopen starts from the file's known runs. */
+        view.points=chain_import(v,d,position);
         vfs_unlock(v);
         int e=fat_read_stream(&view,&entry,position,buf,n,done,&d->stream,&d->cursor);
         (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
         reader_end(v,&reader); d->position+=*done; d->io_active=false; v->readers[drive]--;
+        chain_merge(v,d,view.points,!e);
         if (view.readonly_reason) {
             fs_event_wake(&v->volume_changed);
             vfs_reserve_locked(v,mask);

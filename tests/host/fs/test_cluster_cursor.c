@@ -38,7 +38,10 @@ static struct vfs_description *desc(struct vfs_table *table, int h) { return tab
 struct pass { uint64_t lookups, ns; char sha[65]; uint32_t reads; };
 /* legacy: the pre-f3-51c demand+stream path, no cursor anywhere (the entry
  * was decoded by the open, so it carries no write cursor either). */
-static struct pass sequential(uint32_t limit, bool legacy) {
+static struct pass sequential(uint32_t limit, bool legacy, bool cold) {
+    /* fx-chainwalk round 2: a reopen of the unchanged file starts from the
+     * legacy chain record of the previous pass; a cold pass forgets it. */
+    if (cold) { vfs_lock(&space,0); vfs_chain_forget(&space,0); vfs_unlock(&space); }
     int h=vfs_open(&t,GAME,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
     struct vfs_description *d=desc(&t,h);
     CHECK(d->node->entry.size==GAME_BYTES && !d->node->entry.write_cursor.cluster);
@@ -60,9 +63,12 @@ static struct pass sequential(uint32_t limit, bool legacy) {
 }
 static void sequential_reads(const char *expected) {
     const uint32_t clusters=GAME_BYTES/4096u, half=GAME_BYTES/2u&~(BLOCK-1);
-    struct pass before=sequential(GAME_BYTES,true), after=sequential(GAME_BYTES,false);
-    struct pass before_half=sequential(half,true), after_half=sequential(half,false);
-    CHECK(!strcmp(before.sha,expected) && !strcmp(after.sha,expected));
+    struct pass before=sequential(GAME_BYTES,true,true), after=sequential(GAME_BYTES,false,true);
+    struct pass warm=sequential(GAME_BYTES,false,false);
+    struct pass before_half=sequential(half,true,true), after_half=sequential(half,false,true);
+    CHECK(!strcmp(before.sha,expected) && !strcmp(after.sha,expected) && !strcmp(warm.sha,expected));
+    printf("TRACE fx-chainwalk reopen fat_lookups cold=%llu warm=%llu\n",(unsigned long long)after.lookups,(unsigned long long)warm.lookups);
+    CHECK(warm.lookups*10u<=after.lookups); /* the reopen imported the cold pass's runs */
     /* Linear: about two lookups per cluster (the run's contiguity checks
      * plus the stream planner's window), versus a walk from the first
      * cluster for every 64 KiB read before. */

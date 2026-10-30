@@ -163,6 +163,12 @@ static int px_lpt_refresh_locked(struct px_namespace *s)
     }
     return 0;
 }
+/* fx-chainwalk: shared runs and their checkpoint table go with the node. */
+static void node_runs_free(struct px_node *n)
+{
+    if (n->runs) kfree(n->runs->points);
+    kfree(n->runs); n->runs = 0;
+}
 /* Named identities survive close until mount teardown. Removed identities
  * need only their monotonically allocated number, not a permanent heap node.
  * Keep a removed parent while an open-unlinked child still points to it. */
@@ -176,7 +182,7 @@ static void node_forget(struct px_node *n)
         while (*at && *at != n) at = &(*at)->next;
         if (*at) *at = n->next;
         struct px_node *parent = n->parent;
-        kfree(n->runs); kfree(n); n = parent;
+        node_runs_free(n); kfree(n); n = parent;
     }
 }
 static bool entry_same(const struct fat_entry *a, const struct fat_entry *b)
@@ -189,10 +195,24 @@ static struct px_node *node_find(struct px_namespace *s, struct fat_volume *v, c
         if (n->linked && n->volume == v && entry_same(&n->entry, entry)) return n;
     return 0;
 }
+/* fx-chainwalk round 3: a stale node takes the lookup's fresh decode (fresh
+ * chain generation), or the open legacy node's copy as a new node would, and
+ * drops its shared runs. Never under a px operation that owns the entry. */
+static void node_refresh(struct px_node *n, const struct fat_entry *entry)
+{
+    if (n->writing || n->namespace_busy) return;
+    node_runs_free(n); n->entry = *entry; n->stale = false;
+    for (unsigned i = 0; i < VFS_NODES; i++) {
+        struct vfs_node *old = &n->space->vfs->nodes[i];
+        if (old->refs && old->volume == n->volume && entry_same(&old->entry, entry)) {
+            n->legacy = old; n->entry = old->entry; break;
+        }
+    }
+}
 static struct px_node *node_entry(struct px_namespace *s, struct px_node *parent, const struct fat_entry *entry)
 {
     struct px_node *n = node_find(s, parent->volume, entry);
-    if (n) { n->parent = parent; return n; }
+    if (n) { n->parent = parent; if (n->stale) node_refresh(n, entry); return n; }
     n = node_new(s, parent, entry->attr & FAT_ATTR_DIR ? PX_DIRECTORY : PX_FILE);
     if (!n) return 0;
     n->volume = parent->volume; n->drive = parent->drive; n->generation = parent->generation;
@@ -314,7 +334,7 @@ void files_detach(struct vfs *v)
     while (s->nodes) {
         struct px_node *n = s->nodes; s->nodes = n->next;
         if (n->refs) panic("files: pinned namespace at detach");
-        kfree(n->runs); kfree(n);
+        node_runs_free(n); kfree(n);
     }
     kfree(s);
 }
@@ -2036,7 +2056,7 @@ void px_legacy_changed(struct vfs *v, struct fat_volume *vol, const struct fat_e
     if (!committed_write && entry && !memcmp(old, entry, sizeof(*entry))) return;
     if (!entry) { n->linked = false; n->entry.index = UINT32_MAX; } /* open-unlinked, f1-89 item 2 */
     else {
-        n->entry = *entry;
+        n->entry = *entry; n->stale = false; /* fx-chainwalk round 3: current again */
         if (entry->parent != old->parent) {
             for (struct px_node *parent = s->nodes; parent; parent = parent->next)
                 if (parent->linked && parent->volume == vol && directory(parent) && parent->entry.first == entry->parent) {
@@ -2072,6 +2092,24 @@ bool px_volume_busy(struct vfs *v, struct fat_volume *vol)
     for (struct file_description *d = s->descriptions; d; d = d->next)
         if (d->node->volume == vol) return true;
     return false;
+}
+bool px_volume_pinned(struct vfs *v, struct fat_volume *vol)
+{
+    struct px_namespace *s = space_find(v); if (!s) return false;
+    /* A pending delete also releases the chain its node names. */
+    for (struct px_node *n = s->nodes; n; n = n->next)
+        if (n->volume == vol && n->kind == PX_FILE &&
+            (n->refs || n->writing || n->namespace_busy || n->delete_pending)) return true;
+    return false;
+}
+void px_volume_changed(struct vfs *v, struct fat_volume *vol)
+{
+    struct px_namespace *s = space_find(v); if (!s) return;
+    for (struct px_node *n = s->nodes; n; n = n->next) if (n->volume == vol) {
+        node_runs_free(n);
+        if (n->linked && !n->mountpoint && !n->refs && !n->writing && !n->namespace_busy && !legacy_open(n) &&
+            (n->kind == PX_FILE || n->kind == PX_DIRECTORY)) n->stale = true;
+    }
 }
 void px_volume_detached(struct vfs *v, unsigned drive)
 {
