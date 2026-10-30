@@ -231,3 +231,50 @@ region/hash) into `games20.json`. `acc-dos-<id>` then uses that checkpoint;
 gameplay checkpoints remain specific to their calibrated image. No checkpoint
 is invented by a host test. IPX host/join calibration remains a separate lead
 procedure; this single-player tool leaves those roles null.
+
+### Gameplay staging on cut images (lead decision 2026-10-30, option A)
+
+Images since fx-calstage ship a cut DOS base: on image 67674443
+`SYSTEM\DOS\UNIFIED.IMG` is 54,607,872 bytes while its MBR declares a FAT16
+partition at LBA 63 of 262,081 sectors (134,217,728 bytes); the VM reads zeros
+past the file. The former `dos_games.stage()` wrote the installed tree into that
+nested FAT16 and refused the geometry ("nested partition bounds", wolf3d
+gameplay run 3483eeca), so neither the gameplay exploration nor the `acc-dos-*`
+cases could run.
+
+`stage()` now stages the pinned installed tree read-only at
+`D:\SYSTEM\MEDIA\<DIR>` (the system view, as fx-calstage stages installer
+media) with a generated `G20RUN.BAT` there: it creates `C:\GAME\<DIR>` and its
+subdirectories, copies every pinned file with one `COPY /B` line each (exact
+names, no wildcards; the DOS base has no XCOPY), changes to `C:\GAME\<DIR>` and
+starts the game. The Games-menu link starts `D:\SYSTEM\MEDIA\<DIR>\G20RUN.BAT`
+(apps/dosbox/autorun.h types it as `D:`, `CD …`, `G20RUN.BAT`). The base and
+`UNIFIED.SHA` are only read. The copy runs in the DOS Box, so the kernel writes
+the desktop C: journal over the untouched base, as for a user's installed game.
+After the verified teardown, `run.py` calls `dos_games.verify_copied()`: the
+journal (read with `desktop_c`, as `extract_installed` does) must hold every
+pinned file byte for byte, except the plan's `config`/`installer_only` names,
+which the game may rewrite; files the game adds are reported
+(`result['dos_game_tree']`, and the gameplay report's `tree`). A missing
+journal, a missing or a changed file fails the run. Host evidence:
+`CutBaseGameplayStagingTests` in `tests/host/test_dos_calibrate.py` (the real
+cut geometry, journals written by the production `dos_save.c`).
+
+Rejected:
+
+- B, a journal pre-staged in the profile before boot: the desktop DOS Box's
+  journal lives under `C:\Windows\Profiles\u000003e8\Settings\DOS`, and the
+  canonical image holds only an empty `PROFILES`. The account service
+  provisions the profile at first boot of every run (`[owner] store open …
+  fresh=1 profiles=0`, `[accounts] first boot: provisioning seed promoted`);
+  `dos_identity_prepare` creates only below a provisioned profile, and the
+  owner service stages a fresh profile tree that refuses existing entries
+  (apps/accounts/owner_kernel.c `stage_fresh`). A pre-created profile would
+  collide with provisioning or need a product hook.
+- C, growing `UNIFIED.IMG` in the overlay and writing the nested FAT16: it
+  changes the shipped base (and its sidecar) and needs the outer file to stay
+  contiguous; excluded by the lead.
+
+Cost: the copy runs in every gameplay run (wolf3d 1.3 MB, keen4 0.8 MB, jazz
+3.3 MB). Titles whose copy hits an open write defect (Quake's 18 MB PAK0) wait
+for fx-dosperf amendment 6.

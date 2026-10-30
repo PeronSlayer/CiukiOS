@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -929,6 +930,118 @@ class ExtractionTests(Base):
                 self.assertTrue(facts['sealed'])
 
 
+@unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+class CutBaseGameplayStagingTests(Base):
+    """Gameplay staging (option A, lead 2026-10-30) on the production cut geometry
+    of image 67674443: UNIFIED.IMG is 54,607,872 bytes while its MBR declares a FAT16
+    partition at LBA 63 of 262,081 sectors (134,217,728 bytes with the MBR)."""
+    CUT = 54607872
+
+    def setUp(self):
+        super().setUp()
+        self.catalog = catalog_root(self.root)
+        self.title, _ = ready_title(self.catalog, 'wolf3d')
+        directory = self.catalog / self.title['installed']['directory']
+        self.config = b'wolf3d config before the game'
+        (directory / 'CONFIG.WL1').write_bytes(self.config)
+        self.title['installed']['files'].append({'path': 'CONFIG.WL1', 'size': len(self.config), 'sha256': sha(self.config)})
+        save_title(self.catalog, self.title)
+        self.exe = (directory / self.title['executable']).read_bytes()
+        self.work = self.root / 'build/test-runs/dos-calibration/cafe0001'; self.work.mkdir(parents=True)
+        # The production layout: an MBR at LBA 0, FAT16 at LBA 63 for 262,081 sectors, and
+        # a base cut at 54,607,872 bytes. A filler file allocates every cluster below
+        # the cut (as the shipped base's content does), so the guest's new clusters
+        # lie past the cut, where the VM reads zeros under the journal.
+        part = self.work / 'nested.part'
+        with part.open('wb') as stream:
+            stream.truncate(262081 * 512)
+        mtools('mkfs.fat', '--invariant', '-F', '16', '-s', '4', part)
+        boot = part.read_bytes()[:512]
+        sectors = struct.unpack_from('<H', boot, 14)[0] + boot[16] * struct.unpack_from('<H', boot, 22)[0] + \
+            struct.unpack_from('<H', boot, 17)[0] * 32 // 512
+        filler = (self.CUT - 63 * 512 - sectors * 512) // 2048 * 2048
+        games.copy_files(str(part), {'/FILLER.BIN': b'\x01' * filler}, self.work)
+        mbr = bytearray(63 * 512); mbr[450] = 14
+        struct.pack_into('<II', mbr, 454, 63, 262081); mbr[510:512] = b'\x55\xaa'
+        with part.open('rb') as stream:
+            self.base = bytes(mbr) + stream.read(self.CUT - len(mbr))
+        part.unlink()
+        self.assertEqual((len(self.base), struct.unpack_from('<II', self.base, 454)), (self.CUT, (63, 262081)))
+        self.assertEqual((63 + 262081) * 512, 134217728)
+        outer = self.work / 'outer.part'
+        with outer.open('wb') as stream:
+            stream.truncate(72 * 1024 ** 2)
+        # FAT32 by cluster count (Microsoft FAT specification): 512-byte clusters.
+        mtools('mkfs.fat', '--invariant', '-F', '32', '-s', '1', '-S', '512', outer)
+        mtools('mmd', '-i', outer, '::/Windows')
+        mtools('mmd', '-i', outer, '::/Windows/Profiles')
+        games.copy_files(outer, {'/SYSTEM/DOS/UNIFIED.IMG': self.base, '/SYSTEM/DOS/UNIFIED.SHA': sha(self.base).encode() + b'\n'}, self.work)
+        data = outer.read_bytes(); outer.unlink()
+        mbr = bytearray(512); mbr[450] = 0x0c; struct.pack_into('<II', mbr, 454, 1, len(data) // 512); mbr[510:] = b'\x55\xaa'
+        self.image = self.work / 'image.raw'; self.image.write_bytes(bytes(mbr) + data)
+        self.backing = self.work / 'overlay-content.raw'; shutil.copyfile(self.image, self.backing)
+        self.spec = {'title': 'wolf3d', 'role': 'single'}
+
+    def stage(self):
+        return games.stage(SliceHost(self.backing), self.spec, self.image, self.work / 'run.qcow2', self.work, self.catalog,
+                           calibrating=True)
+
+    def test_the_cut_base_is_refused_by_the_nested_route_and_staged_on_d(self):
+        offset, size = games.partition(self.image)
+        with SliceHost(self.image).export_readonly(self.image, self.work, offset, size) as view:
+            # What the nested-FAT16 route did on 67674443 (wolf3d 3483eeca).
+            with self.assertRaisesRegex(ValueError, 'nested partition bounds'):
+                games.nested_extent(view)
+        staged = self.stage()
+        self.assertEqual(staged['media'], 'D:\\SYSTEM\\MEDIA\\WOLF3D')
+        self.assertEqual(staged['base_sha256'], sha(self.base))
+        with SliceHost(self.backing).export_readonly(self.backing, self.work, offset, size) as view:
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, self.base)   # base untouched
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.SHA').stdout, sha(self.base).encode() + b'\n')
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/WOLF3D.EXE').stdout, self.exe)
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/CONFIG.WL1').stdout, self.config)
+            script = mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/G20RUN.BAT').stdout.decode('ascii').split('\r\n')
+            link = mtools('mtype', '-i', view, '::/Windows/Start Menu/Programs/Games/Trial.lnk').stdout
+            with view.open('rb') as stream:
+                self.assertIsNone(games.desktop_c(stream))        # nothing pre-staged in a profile (first-boot provisioning)
+        self.assertEqual(script[:5], ['@ECHO OFF', 'C:', 'IF NOT EXIST C:\\GAME\\NUL MD C:\\GAME',
+                                      'IF NOT EXIST C:\\GAME\\WOLF3D\\NUL MD C:\\GAME\\WOLF3D',
+                                      'COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\CONFIG.WL1 C:\\GAME\\WOLF3D\\CONFIG.WL1 > NUL'])
+        self.assertEqual(script[5:], ['COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\WOLF3D.EXE C:\\GAME\\WOLF3D\\WOLF3D.EXE > NUL',
+                                      'CD \\GAME\\WOLF3D', 'WOLF3D.EXE', ''])
+        self.assertEqual(link, games.shortcut(self.title, 'single'))
+        command = re.search(rb'"(D:\\[^"]+)"', link)[1].decode()
+        self.assertEqual(command, 'D:\\SYSTEM\\MEDIA\\WOLF3D\\G20RUN.BAT')
+        self.assertLessEqual(len(command), 96); self.assertFalse(set(command) & set(';|><&'))   # apps/dosbox/autorun.h
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.stage()
+
+    def test_the_copy_is_verified_in_the_desktop_c_journal(self):
+        self.stage()
+        with self.assertRaisesRegex(ValueError, 'no desktop C: journal'):
+            games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
+        # What the guest's G20RUN.BAT and the game leave, written by the production dos_save.c
+        # (past the cut: the copied clusters lie beyond the base's 54,607,872 bytes).
+        played = b'wolf3d config after the game'
+        write_nested(self.backing, {'/GAME/WOLF3D/WOLF3D.EXE': self.exe, '/GAME/WOLF3D/CONFIG.WL1': played,
+                                    '/GAME/WOLF3D/SAVEGAM0.WL1': b'a save'}, self.work, directories=['/GAME', '/GAME/WOLF3D'])
+        report = games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
+        self.assertEqual((report['files'], report['rewritten_config'], report['added']), (2, ['CONFIG.WL1'], ['SAVEGAM0.WL1']))
+        self.assertTrue(report['sealed'])
+        offset, size = games.partition(self.backing)
+        with SliceHost(self.backing).export_readonly(self.backing, self.work, offset, size) as view:
+            with view.open('rb') as stream:
+                merged, _, _ = games.desktop_c(stream)
+                self.assertTrue(any(lba * 512 >= self.CUT for lba in merged.sectors))
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, self.base)
+
+    def test_a_missing_or_changed_pinned_file_fails_the_check(self):
+        self.stage()
+        write_nested(self.backing, {'/GAME/WOLF3D/WOLF3D.EXE': self.exe[:-1] + b'X'}, self.work, directories=['/GAME', '/GAME/WOLF3D'])
+        with self.assertRaisesRegex(ValueError, r"missing \['CONFIG.WL1'\], changed \['WOLF3D.EXE'\]"):
+            games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
+
+
 # ---- the exploration through run.py and the fake QEMU ------------------------------------------------
 
 @unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
@@ -1343,8 +1456,11 @@ class GameplayTests(Base):
         paths = {r['path'] for r in staged['files']}
         title, _ = games.title_for('heretic', self.root)
         self.assertIsNone(title['calibration'])
-        self.assertIn('/GAME/' + title['target'] + '/' + title['executable'], paths)
+        # Option A: the pinned tree and G20RUN.BAT on D:\\SYSTEM\\MEDIA\\<DIR>, nothing in the base.
+        self.assertIn('/SYSTEM/MEDIA/' + title['target'] + '/' + title['executable'], paths)
+        self.assertIn('/SYSTEM/MEDIA/' + title['target'] + '/G20RUN.BAT', paths)
         self.assertIn('/Windows/Start Menu/Programs/Games/Trial.lnk', paths)
+        self.assertFalse(any(p.startswith('/GAME/') or p.startswith('/SYSTEM/DOS/') for p in paths))
         self.assertEqual(before, sha(image.read_bytes()))
 
 

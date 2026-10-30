@@ -2628,6 +2628,18 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     selftest={'check':'selftest','required':True,'status':'fail','checks':[],
                               'counts':{'PASS':0,'SKIP':0,'PASS*':0,'FAIL':0},
                               'first_failure':'evidence: '+str(e),'problems':[str(e)]}
+            if case.get('dos_game') or '_dos_gameplay' in case:
+                # Gameplay staging (option A, 2026-10-30): G20RUN.BAT copied the pinned
+                # tree from D: to C:; the desktop C: journal must hold it byte for byte.
+                spec=case.get('dos_game') or {'title':case['_dos_gameplay']['title'],'role':'single'}
+                try:
+                    if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the C: tree check')
+                    if not overlay.is_file():raise EvidenceError('no overlay for the C: tree check')
+                    result['dos_game_tree']=dos_games.verify_copied(host,image,overlay,directory,spec,root)
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                    result['dos_game_tree']={'error':str(e)}
+                    if result['outcome']=='pass':
+                        result['outcome']='fail';result['reason']='installed tree on C: not verified: '+str(e)
             try:accept_session.finish(result,disk,selftest)
             except (OSError,ValueError,RuntimeError,KeyError) as e:
                 result['outcome']='fail';result['reason']='acceptance summary failed: '+str(e)

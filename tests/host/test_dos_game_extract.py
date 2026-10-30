@@ -245,7 +245,8 @@ class InstallPlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(EvidenceNotRun, 'needs-lead-calibration') as error: session.precheck()
                 self.assertEqual(acceptance.verdict([{'case': case['id'], 'outcome': 'not_run', 'reason': str(error.exception)}])[0], 'INCOMPLETE')
             self.assertIn(b'\\GAME\\' + title['target'].encode(), games.batch(title, 'single'))
-            self.assertIn(b'\\GAME\\' + title['target'].encode(), games.shortcut(title, 'single'))
+            # Gameplay staging (option A): the link starts G20RUN.BAT from the read-only media on D:.
+            self.assertIn(b'D:\\SYSTEM\\MEDIA\\' + title['target'].encode() + b'\\G20RUN.BAT', games.shortcut(title, 'single'))
 
     def test_invalid_install_plans_fail_closed(self):
         data = json.loads((ROOT / games.INSTALL_PLANS).read_text())

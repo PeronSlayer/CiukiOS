@@ -121,6 +121,7 @@ class Session(acceptance.Session):
                   'run_id': self.run_id, 'image_sha256': result['image']['sha256'],
                   'steps_identity': steps_identity(self.spec['steps']), 'installed': self.installed,
                   'checkpoint': self.checkpoint, 'acceptance': result['acceptance'],
+                  'tree': result.get('dos_game_tree'),
                   'runner': {'outcome': result['outcome'], 'reason': result['reason'],
                              'clean': bool(result.get('cleanup', {}).get('clean'))},
                   'complete': bool(result['outcome'] == 'pass' and result.get('cleanup', {}).get('clean')

@@ -278,20 +278,51 @@ def precheck(spec, root=ROOT, image_sha256=None):
     return title, pin, files
 
 
+# Gameplay staging (lead decision 2026-10-30, option A of fx-acccases follow-up): the
+# pinned installed tree lies read-only on D: (the system view, as fx-calstage stages
+# installer media); G20RUN.BAT copies it to the user's C:\\GAME\\<DIR> through DOS, so the
+# kernel writes the desktop C: journal over the untouched (possibly cut) base, then runs
+# the game. See docs/validation/fx-calibrate-tool.md "Gameplay staging".
+MEDIA = '/SYSTEM/MEDIA/'
+
+
+def media_dos(title):
+    return 'D:' + (MEDIA + title['target']).replace('/', '\\')
+
+
 def shortcut(title, role):
     # CiukiOS CIUKLNK3 (apps/desktop/shell_link.h), not MS-SHLLINK.
     # Each private overlay has one "Trial" entry, with a unique mnemonic.
+    # apps/dosbox/autorun.h types a drive-qualified program as "D:", "CD <dir>", "<file>".
     args = '"--name=' + title['name'] + '" ' + ('--network=ipx ' if role != 'single' else '')
-    args += '"\\GAME\\' + title['target'] + '\\G20RUN.BAT"'
+    args += '"' + media_dos(title) + '\\G20RUN.BAT"'
     fields = ['Trial ' + title['name'], '/Programs/dosbox', args, '', '']
     parts = [f.encode('utf-8') for f in fields]
     return b'CIUKLNK3' + struct.pack('<7Ii', 1, 0, *(len(p) for p in parts), 0) + b''.join(parts)
 
 
-def batch(title, role):
+def batch(title, role, files=()):
+    """G20RUN.BAT on D:: create C:\\GAME\\<DIR> (and its subdirectories), copy every pinned
+    file from the read-only media to it, then start the game from C:. Exact names from
+    the pins, one COPY per file (no wildcards, no XCOPY in the DOS base)."""
     args = '' if role == 'single' else title['lan'][role + '_args']
     executable = title['executable'] if role == 'single' else title['lan'][role + '_executable']
-    return ('@ECHO OFF\r\nC:\r\nCD \\GAME\\' + title['target'] + '\r\n' + executable + (' ' + args if args else '') + '\r\n').encode('ascii')
+    target = 'C:\\GAME\\' + title['target']
+    folders = {'C:\\GAME', target}
+    for name in files:
+        parent = Path(name).parent
+        while str(parent) != '.':
+            folders.add(target + '\\' + str(parent).replace('/', '\\')); parent = parent.parent
+    lines = ['@ECHO OFF', 'C:']
+    lines += ['IF NOT EXIST ' + f + '\\NUL MD ' + f for f in sorted(folders, key=lambda f: (f.count('\\'), f))]
+    source = media_dos(title)
+    for name in sorted(files):
+        dos = name.replace('/', '\\')
+        line = 'COPY /B ' + source + '\\' + dos + ' ' + target + '\\' + dos + ' > NUL'
+        require(len(line) <= 120, 'copy line exceeds the DOS command tail: ' + name)
+        lines.append(line)
+    lines += ['CD \\GAME\\' + title['target'], executable + (' ' + args if args else '')]
+    return ('\r\n'.join(lines) + '\r\n').encode('ascii')
 
 
 def partition(image):
@@ -553,26 +584,65 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
         title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
     directory = dos_fixtures.check_output(directory, root)
     require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
-    offset, size = partition(image)
-    with host.export_writable(overlay, directory, offset, size) as volume:
-        inner_offset, inner_size = nested_extent(volume)
-    nested = {'/GAME/' + title['target'] + '/' + path: source for path, source in files.items()}
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
-    nested['/GAME/' + title['target'] + '/G20RUN.BAT'] = batch(title, spec['role'])
-    with host.export_writable(overlay, directory, offset + inner_offset, inner_size) as volume:
-        records = copy_files(volume, nested, directory, cancel_event)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
+    folder = MEDIA + title['target']
+    staged = {folder + '/' + path: source for path, source in files.items()}
+    staged[folder + '/G20RUN.BAT'] = batch(title, spec['role'], files)
+    staged['/Windows/Start Menu/Programs/Games/Trial.lnk'] = shortcut(title, spec['role'])
+    if identity is not None:
+        require(isinstance(identity, bytes) and len(identity) == 16 and any(identity), 'LAN host identity')
+        staged['/System/NETID.BIN'] = identity
+    offset, size = partition(image)
+    from win32_inventory import FatVolume
     with host.export_writable(overlay, directory, offset, size) as volume:
+        with open(volume, 'rb') as stream:
+            require(('C:' + folder.replace('/', '\\')).upper() not in FatVolume(stream).walk(),
+                    media_dos(title) + ' already exists in the system volume of the canonical image')
+        # The base and its sidecar are only read: the DOS Box's C: writes go to the
+        # desktop journal (fx-dosc); a cut base (fx-calstage) stays as shipped.
         base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        outer = {'/SYSTEM/DOS/UNIFIED.SHA': (base_sha + '\n').encode(),
-                 '/Windows/Start Menu/Programs/Games/Trial.lnk': shortcut(title, spec['role'])}
-        if identity is not None:
-            require(isinstance(identity, bytes) and len(identity) == 16 and any(identity), 'LAN host identity')
-            outer['/System/NETID.BIN'] = identity
-        records += copy_files(volume, outer, directory, cancel_event)
+        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+                (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
+        records = copy_files(volume, staged, directory, cancel_event)
         dos_fixtures.run(['fsck.fat', '-n', volume])
-    return {'title': title['id'], 'role': spec['role'], 'archive_sha256': pin['sha256'],
+    return {'title': title['id'], 'role': spec['role'], 'archive_sha256': pin['sha256'], 'media': media_dos(title),
             'base_sha256': base_sha, 'redistribution': 'private-test-only', 'files': records}
+
+
+def verify_copied(host, image, overlay, directory, spec, root=ROOT):
+    """After the verified teardown: the pinned tree that G20RUN.BAT copied must be
+    in the desktop C: journal (desktop_c over the base, as dos_calibrate's
+    extract_installed reads it). Byte-identical except the files the plan's
+    comparison names as configuration or installer output (the game may rewrite
+    them); files the game added are reported. Raises ValueError on a missing or
+    changed file, or without a journal."""
+    from win32_inventory import FatVolume
+    title, _ = title_for(spec['title'], root)
+    plan = installation_plans(root)[title['id']]
+    mutable = set(plan['comparison']['config']) | set(plan['comparison']['installer_only'])
+    offset, size = partition(image)
+    with host.export_readonly(overlay, directory, offset, size) as view:
+        with open(view, 'rb') as stream:
+            found = desktop_c(stream)
+            require(found is not None, 'no desktop C: journal: G20RUN.BAT never wrote C:')
+            disk, part_offset, facts = found
+            volume = FatVolume(disk, part_offset)
+            entries = volume.walk()
+            prefix = 'C:\\GAME\\' + title['target'] + '\\'
+            present = {key[len(prefix):].replace('\\', '/'): record for key, record in entries.items()
+                       if key.startswith(prefix) and not record['directory']}
+            missing, changed, rewritten = [], [], []
+            for row in title['installed']['files']:
+                record = present.get(row['path'].upper())
+                if record is None:
+                    missing.append(row['path']); continue
+                if hashlib.sha256(volume.content(record)).hexdigest() != row['sha256']:
+                    (rewritten if row['path'] in mutable else changed).append(row['path'])
+    pinned = {row['path'].upper() for row in title['installed']['files']}
+    added = sorted(path for path in present if path not in pinned)
+    require(not missing and not changed, 'installed tree on C: differs from the pins: missing %s, changed %s' % (missing, changed))
+    return {'title': title['id'], 'files': len(pinned), 'rewritten_config': sorted(rewritten), 'added': added,
+            'journal': facts['journal'], 'committed': facts['committed'], 'sealed': facts['sealed']}
 
 
 def fetch(title, pin, root=ROOT, lead_pin=False):
