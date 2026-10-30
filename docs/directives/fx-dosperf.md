@@ -307,3 +307,10 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path.**
 **Amendment 6, addendum (2026-10-30 09:34).** duke3d run `5bca5584` on the same image hits the same deadline after 7.2 MB, while copying DN3DSW13.SHR to C:\MEDIA. Two of its records look inconsistent; explain them and fix them if they are defects:
 - `lazy-run ms=11598 pending=0->0 committed_bytes=7237120`: an 11.6 s commit that reports nothing pending, yet commits 3.6 MB. It is probably a frozen batch that the pending counter no longer shows.
 - An earlier lazy run of 2 s left `pending` stuck at 11.
+
+**Amendment 6, addendum 2 (2026-10-30 09:38).** More round-7 runs on `90e64163` show the same deadline during the D: to C:\MEDIA copies:
+- raptor `4169540a`, after 11.1 MB and 3 capacity cycles of about 6.1–6.3 s;
+- rott `1b7d15d3`, after 11.1 MB and 3 cycles;
+- shadowwarrior `7dd85646`, after 3.9 MB and 1 cycle.
+
+Every run also starts with a `lazy-run ms=1001-2001 pending=11->11`: a commit that commits nothing, yet occupies the lazy worker for 1–2 s. Explain it and remove it. It is probably the mirror/publication wait of an open file at the idle deadline.
