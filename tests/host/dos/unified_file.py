@@ -105,7 +105,7 @@ def passed(run, test):
     return re.search(rf"^H57 {re.escape(test)} PASS$", run.e9, re.M) is not None
 
 
-H57_TESTS = ("classify", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
+H57_TESTS = ("classify", "local-drive-queries", "deice-drive-sequence", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
              "fcb-close-metadata", "readonly-d", "absolute-sectors", "critical-retry", "critical-fail", "nocrit",
              "critical-abort", "after-abort")
 

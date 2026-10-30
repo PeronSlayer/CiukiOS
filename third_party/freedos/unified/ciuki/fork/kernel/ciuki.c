@@ -19,6 +19,9 @@
 /* Initialised data, not BSS: the image itself carries the zero state. */
 struct ciuki_hooks ASM CiukiHooks = { 0 };
 
+/* Query-only DPBs: never a guest FAT or absolute-sector device binding. */
+UBYTE ASM CiukiDriveDPB[26][61] = { { 0 } };
+
 /* Called from int21_syscall (AH=50h) on the caller's stack: no locals whose
    address is taken, the driver switches to its own stack at once. */
 int ciuki_event(UWORD event, UWORD psp, UWORD parent, UWORD kind)

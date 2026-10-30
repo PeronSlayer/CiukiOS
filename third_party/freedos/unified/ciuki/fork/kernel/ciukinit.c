@@ -33,6 +33,8 @@ extern BYTE DOSFAR ASM nlsCollHardcoded[];
 extern BYTE DOSFAR ASM nlsDBCSHardcoded[];
 extern UWORD DOSFAR ASM cu_psp;
 
+extern UBYTE DOSFAR ASM CiukiDriveDPB[26][61];
+
 STATIC UBYTE ciuki_record[CIUKI_BIND_BYTES];
 
 #ifdef __WATCOMC__
@@ -153,6 +155,10 @@ VOID CiukiLateBind(VOID)
   putfar(0x9c, DOSDATA(nlsFnameTermHardcoded));
   putfar(0xa0, DOSDATA(nlsCollHardcoded));
   putfar(0xa4, DOSDATA(nlsDBCSHardcoded));
+  /* fx-dosdrive: resident query-only extended DPB bank. */
+  putfar(0xa8, DOSDATA(CiukiDriveDPB));
+  put16(0xac, 26);
+  put16(0xae, sizeof(struct dpb));
 
   {
     iregs r;

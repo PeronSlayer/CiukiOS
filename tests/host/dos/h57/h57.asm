@@ -49,6 +49,8 @@ start:
     jmp finish
 .full:
     TEST t_classify, 'classify'
+    TEST t_drive_queries, 'local-drive-queries'
+    TEST t_deice, 'deice-drive-sequence'
     TEST t_files, 'files'
     TEST t_dup, 'dup'
     TEST t_find, 'find'
@@ -177,19 +179,19 @@ t_classify:
     cmp ax, 0x0300
     EXPECT je, 2
     test dx, 0x1000
-    EXPECT jnz, 3
+    EXPECT jz, 3
     mov ax, 0x4408
     mov bl, 3
     int 0x21
-    EXPECT jc, 4
-    cmp ax, 0x000f
+    EXPECT jnc, 4
+    cmp ax, 1
     EXPECT je, 5
     push ds
     mov ah, 0x32
     mov dl, 3
     int 0x21
     pop ds
-    cmp al, 0xff
+    cmp al, 0
     EXPECT je, 6
     mov ax, 0x1100
     int 0x2f
@@ -206,6 +208,146 @@ t_classify:
     EXPECT jnc, 9
     cmp byte [buf2], 0
     EXPECT je, 10
+    xor ax, ax
+    ret
+
+t_drive_queries:
+    ; C: and protected D: are local, fixed, and have query DPBs.
+    mov byte [query_drive], 3
+.drive:
+    mov bl, [query_drive]
+    mov ax, 0x4408
+    int 0x21
+    EXPECT jnc, 1
+    cmp ax, 1
+    EXPECT je, 2
+    mov ax, 0x4409
+    int 0x21
+    EXPECT jnc, 3
+    test dx, 0x1000
+    EXPECT jz, 4
+    mov ax, 0x440e
+    int 0x21
+    EXPECT jnc, 5
+    cmp al, 0
+    EXPECT je, 6
+    push ds
+    mov dl, [query_drive]
+    mov ah, 0x32
+    int 0x21
+    push ds
+    pop es
+    pop ds
+    cmp al, 0
+    EXPECT je, 7
+    cmp word [es:bx+2], 512
+    EXPECT je, 8
+    cmp byte [es:bx+4], 7
+    EXPECT je, 9
+    cmp byte [es:bx+5], 3
+    EXPECT je, 10
+    cmp word [es:bx+6], 73
+    EXPECT je, 11
+    cmp byte [es:bx+8], 2
+    EXPECT je, 12
+    cmp word [es:bx+0xf], 128
+    EXPECT je, 13
+    cmp word [es:bx+0xb], 361
+    EXPECT je, 14
+    cmp byte [es:bx+0x17], 0xf8
+    EXPECT je, 15
+    ; INT 2Fh/1217h returns the same physical/local CDS via the LoL.
+    push ds
+    xor ax, ax
+    mov al, [query_drive]
+    dec ax
+    push ax
+    mov ax, 0x1217
+    int 0x2f
+    pop ax
+    push ds
+    pop es
+    pop ds
+    EXPECT jnc, 16
+    cmp word [es:si+0x43], 0x4000
+    EXPECT je, 17
+    cmp byte [es:si+0x51], 2
+    EXPECT je, 18
+    mov ah, 0x1c
+    mov dl, [query_drive]
+    push ds
+    int 0x21
+    mov dl, [bx]
+    pop ds
+    cmp dl, 0xf8
+    EXPECT je, 19
+    cmp al, 8
+    EXPECT je, 20
+    cmp cx, 512
+    EXPECT je, 21
+    inc byte [query_drive]
+    cmp byte [query_drive], 5
+    jb .drive
+    ; A: uses the real guest floppy device: removable and local.
+    mov bl, 1
+    mov ax, 0x4408
+    int 0x21
+    EXPECT jnc, 22
+    cmp ax, 0
+    EXPECT je, 23
+    mov ax, 0x4409
+    int 0x21
+    EXPECT jnc, 24
+    test dx, 0x1000
+    EXPECT jz, 25
+    push cs
+    pop es
+    xor ax, ax
+    ret
+
+t_deice:
+    ; Equivalent to De-ICE's _chdrive/_getdrive/_dos_getdiskfree/getcwd.
+    mov ah, 0x0e
+    mov dl, 2
+    int 0x21
+    cmp al, 3
+    EXPECT jae, 1
+    mov ah, 0x19
+    int 0x21
+    cmp al, 2
+    EXPECT je, 2
+    add al, 'A'
+    mov [deice_path], al
+    mov ah, 0x36
+    mov dl, 3
+    int 0x21
+    cmp ax, 0xffff
+    EXPECT jne, 3
+    cmp bx, dx
+    EXPECT jbe, 4
+    mov ah, 0x47
+    xor dl, dl
+    mov si, buf2
+    int 0x21
+    EXPECT jnc, 5
+    cmp byte [buf2], 0
+    EXPECT je, 6
+    mov dx, deice_path
+    mov ah, 0x39
+    int 0x21
+    EXPECT jnc, 7
+    mov dx, deice_path
+    mov ah, 0x3b
+    int 0x21
+    EXPECT jnc, 8
+    mov dx, sp_root
+    mov ah, 0x3b
+    int 0x21
+    EXPECT jnc, 9
+    mov dx, deice_path
+    mov ah, 0x3a
+    int 0x21
+    EXPECT jnc, 10
     xor ax, ax
     ret
 
@@ -227,6 +369,16 @@ t_files:
     int 0x21
     EXPECT jnc, 2
     mov bx, ax
+    mov ax, 0x4400
+    int 0x21
+    EXPECT jnc, 30
+    test dx, 0x8000
+    EXPECT jz, 31
+    mov ax, 0x440a
+    int 0x21
+    EXPECT jnc, 32
+    test dx, 0x8000
+    EXPECT jz, 33
     mov dx, buf
     mov cx, 1000
     mov ah, 0x40
@@ -772,7 +924,7 @@ t_readonly:
     int 0x21
     EXPECT jnc, 7
     test dx, 0x1000
-    EXPECT jnz, 8
+    EXPECT jz, 8
     xor ax, ax
     ret
 
@@ -1158,6 +1310,8 @@ t_local:                        ; activation refused with /LOCAL: C: is local FA
     ret
 
 msg_h57 db 'H57 ', 0
+query_drive db 0
+deice_path db 'C:\DOOMS', 0
 msg_pass db ' PASS', 13, 10, 0
 msg_fail db ' FAIL ', 0
 msg_ax db ' ax=', 0
