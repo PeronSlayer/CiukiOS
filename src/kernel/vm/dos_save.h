@@ -36,6 +36,13 @@ struct dos_save {
     void (*release)(void *, void *);
     void *memory;
     uint32_t end, committed, rows, pending, quota, recovered_bytes, index_pages;
+    /* Optional bounded journal write-behind, charged to the VM's existing
+     * private commitment through alloc/release. No new memory admission cap. */
+    struct dos_save_buffer *buffer;
+    unsigned buffer_pages;
+    bool buffering;
+    int (*append)(struct dos_save *,uint32_t,unsigned,
+                  void (*)(void *,uint32_t,void *,unsigned),void *);
     bool readonly, failed, sealed, full;
 };
 /* Zero-initialized; caller supplies alloc/release/memory and quota (zero =
@@ -47,4 +54,6 @@ int dos_save_read(struct dos_save *, uint32_t lba, void *); /* ENOENT = base */
 int dos_save_write(struct dos_save *, uint32_t lba, const void *);
 int dos_save_commit(struct dos_save *, bool seal);
 void dos_save_release(struct dos_save *);
+void dos_save_buffer_enable(struct dos_save *);
+bool dos_save_buffer_pressure(const struct dos_save *);
 #endif

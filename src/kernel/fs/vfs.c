@@ -2513,6 +2513,44 @@ int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size
     }
     writer_unlock(t->vfs,turn); return e;
 }
+struct journal_reader { void (*read)(void *,uint32_t,void *,unsigned); void *arg; uint32_t base; };
+static void journal_read(void *arg,uint32_t at,void *out,unsigned n) {
+    struct journal_reader *r=arg; r->read(r->arg,r->base+at,out,n);
+}
+int vfs_journal_append(struct vfs_table *t,int h,uint32_t at,unsigned n,
+                       void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    if (!read_data || !n || (at&511) || (n&511) || n>UINT32_MAX-at) return -FS_EINVAL;
+    int e=table_live(t); if (e) return e;
+    uint32_t turn; e=handle_lock_writer(t,h,&turn); if (e) return e;
+    operation_tag(t->vfs,"journal_append");
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro) e=-FS_EROFS;
+    else if (d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity || d->node->volume->dev->logical) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    else if (at>d->node->entry.size) e=-FS_EINVAL;
+    else e=table_range_check(t,d->node,d,at,n,true);
+    if (!e) {
+        /* At most one existing claim page (1024 clusters). Ordinary file
+         * writes retain their 256-cluster steps and initialization rules. */
+        unsigned limit=(unsigned)d->node->volume->spc*512u*1024u;
+        cache_stream_cancel(&d->stream);
+        for (unsigned sent=0;sent<n && !e;) {
+            unsigned step=n-sent; if (step>limit) step=limit;
+            size_t done=0;
+            struct journal_reader reader={read_data,arg,sent};
+            e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                .op=FAT_TX_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,.position=at+sent,
+                .size=step,.done=&done,.read_data=journal_read,.read_data_ctx=&reader});
+            if (!e && done!=step) e=-FS_EIO;
+            sent+=(unsigned)done;
+        }
+    }
+    writer_unlock(t->vfs,turn); return e;
+}
 int vfs_log_publish(struct vfs_table *t, int h, bool finish) {
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"commit");

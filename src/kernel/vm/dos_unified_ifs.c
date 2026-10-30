@@ -262,18 +262,23 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
         total+=done; if (done<n) break;
     }
     if (writing && total) r->dirty=true;
+    /* Admission/deadline failures are retryable, not disk-full short writes.
+     * Keep the original SFT position: Retry replays the same byte range. */
+    if (writing && e && e!=-FS_ENOSPC && !fs_error_device(e)) return e;
     if (e && !(writing && total)) return e;      /* a partial write reports its count */
     struct fat_entry ent; uint64_t now_pos;
     int st=vfs_handle_stat(r->table,r->handle,&ent,&now_pos);
     w32(f.b+0x15,pos+(uint32_t)total);
     if (!st) w32(f.b+0x11,ent.size);
     if (writing) w16(f.b+5,u16(f.b+5)&~SFT_FCLEAN);
-    if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
-    if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
+    /* O_SYNC failure must also retain the original position for INT24
+     * Retry; publish the SFT only after durable completion succeeds. */
     if (writing && (u16(f.b+2)&O_SYNC)) {
         e=dos_storage_commit(r->table,r->handle,&s->request); if (e) return e;
         r->dirty=false;
     }
+    if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
+    if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
     k->cx=(uint16_t)total; return 0;
 }
 static int do_lock(struct dfv2_ifs *s,struct dfv2_call *k) {
@@ -572,7 +577,9 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     s->retry.armed=false;
     begin(s,deadline,start);
     struct fs_request_scope scope; fs_request_enter(&scope,&s->request);
-    int e=dispatch(s,k,sub);
+    bool mutation=durable && sub!=0x06 && sub!=0x07 && sub!=0x20;
+    int e=mutation && s->write_ready ? s->write_ready(s->host.arg) : 0;
+    if (!e) e=dispatch(s,k,sub);
     fs_request_leave(&scope);
     if (e==IFS_CHAIN) { *k=original; s->stats.chained++; return DOS_FILE_CHAIN; }
     s->stats.owned++;
@@ -593,7 +600,8 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     } else if (sub==0x2e) {
         uint8_t m[2]; if (grd(s,sda(s,DFV2_SDA_EXT_MODE),m,2)) nocrit=(u16(m)&O_NOCRIT)!=0;
     }
-    if (critical_error(e,sub) && !nocrit && !vfs_request_check(&s->request)) {
+    bool timed_out=e==-VFS_ETIMEOUT && !(s->request.cancelled && s->request.cancelled(s->request.arg));
+    if (critical_error(e,sub) && !nocrit && (timed_out || !vfs_request_check(&s->request))) {
         unsigned g=2; char native[FS_PATH_BYTES]; struct sft f; int i=slot(s,k->es,k->di);
         if (i>=0 && sft_read(s,(unsigned)i,&f) && (u16(f.b+5)&SFT_FSHARED)) g=u16(f.b+5)&0x3f;
         else { unsigned pg=2; int pe=path(s,DFV2_SDA_FN1,native,&pg); if (pe!=IFS_CHAIN && pe!=IFS_BAD_POINTER) g=pg; }
@@ -601,6 +609,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         c->ax=(uint16_t)(flags<<8|(g&0x1f)); c->di=(uint16_t)(code>=19 && code<=36 ? code-19 : 12);
         c->bp=layout(s)->driver_seg; c->si=0; c->raise=true;
         s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1; s->retry.deadline=s->request.deadline;
+        if (timed_out) s->retry.deadline=now(s)+budget;
         s->stats.critical++;
     }
     return DOS_FILE_DONE;

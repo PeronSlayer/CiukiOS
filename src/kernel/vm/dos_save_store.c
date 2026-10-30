@@ -27,6 +27,11 @@ static int save_file_flush(void *arg)
 { struct dos_save_file *f=arg; return f->writable ? vfs_commit(f->table,f->fd) : 0; }
 static int save_file_resize(void *arg,uint32_t size)
 { struct dos_save_file *f=arg; return f->writable ? vfs_pagefile_trim(f->table,f->fd,size) : 0; }
+static int save_file_append(struct dos_save *s,uint32_t at,unsigned n,
+                             void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    struct dos_save_file *f=s->io.arg;
+    return f->writable ? vfs_journal_append(f->table,f->fd,at,n,read_data,arg) : -FS_EROFS;
+}
 void dos_save_file_io(struct dos_save_file *f,struct dos_save_io *io)
 { *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
 /* Every name below a root fits DOS_SAVE_PATH with this root bound. */
@@ -108,6 +113,7 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
         e=dos_save_open(s,&io,id,0);
     }
     if (!e && !file->writable) s->readonly=true;
+    if (!e) s->append=save_file_append;
     if (e) { dos_save_release(s); (void)vfs_close(t,file->fd); file->fd=-1; }
     return e;
 }

@@ -9,6 +9,7 @@
 bool fat_native_ready(void) { return true; }
 #define FAT_TX_SECTORS CACHE_RESERVE_MAX
 #define FAT_TX_CLUSTERS FAT_TRANSACTION_CLUSTERS
+#define FAT_JOURNAL_CLUSTERS (4096u/sizeof(uint32_t))
 /* f1-89 Amendment 1 item 3: a transaction is built from ordinary 4 KiB
  * pages, never from contiguous frames. Every transaction has the head page
  * below; a mutation adds an entries page, two image pages (16 sectors),
@@ -38,6 +39,9 @@ struct fat_transaction {
     uint32_t *clusters;
     uint64_t sequence, dependency, durable_group;
     uint32_t generation, count, allocated;
+    unsigned cluster_limit;
+    void (*read_data)(void *,uint32_t,void *,unsigned);
+    void *read_data_ctx;
     uint64_t sectors[FAT_TX_SECTORS];
     int error;
     bool read_only, visible_pending;
@@ -161,7 +165,7 @@ static int transaction_cluster(struct fat_volume *v, uint32_t c) {
     else {
         unsigned i=0; while (i<t->allocated && t->clusters[i]!=c) i++;
         if (i==t->allocated) {
-            if (i==FAT_TX_CLUSTERS) e=-FS_ENOSPC;
+            if (i==t->cluster_limit) e=-FS_ENOSPC;
             else t->clusters[t->allocated++]=c;
         }
     }
@@ -1243,7 +1247,11 @@ static int write_data(struct fat_volume *v, uint32_t c, uint64_t base,
         } else memset(b,0,sizeof(b));
         memset(b+(size_t)(lo-at),0,(size_t)(hi-lo));
         lo=lo>pos ? lo : pos; hi=hi<pos+size ? hi : pos+size;
-        if (lo<hi) memcpy(b+(size_t)(lo-at),(const uint8_t *)data+(size_t)(lo-pos),(size_t)(hi-lo));
+        if (lo<hi) {
+            if (v->transaction && v->transaction->read_data)
+                v->transaction->read_data(v->transaction->read_data_ctx,(uint32_t)(lo-pos),b+(size_t)(lo-at),(unsigned)(hi-lo));
+            else memcpy(b+(size_t)(lo-at),(const uint8_t *)data+(size_t)(lo-pos),(size_t)(hi-lo));
+        }
         if ((e=writesec(v,cluster_sector(v,c)+(uint32_t)((at-base)/512),b))) return e;
     }
     return 0;
@@ -1255,7 +1263,7 @@ int fat_write_cursor(struct fat_volume *v, struct fat_entry *file, struct fat_cu
     *done=0; int e=writable(v); if (e) return e;
     if (file->attr&FAT_ATTR_DIR) return -FS_EISDIR;
     if (file->attr&FAT_ATTR_RO) return -FS_EACCES;
-    if (!data && size) return -FS_EINVAL;
+    if (!data && size && !(v->transaction && v->transaction->read_data)) return -FS_EINVAL;
     if (pos>UINT32_MAX || size>UINT32_MAX-pos) return -FS_EFBIG;
     if (!size) return 0;
     e=write_span(v,file,cursor,pos,data,size,(uint32_t)(pos+size),done,true);
@@ -1308,8 +1316,10 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
     if (extra>v->free_clusters) return -FS_ENOSPC;
     if (extra && tail && split12(v,tail)) return -FS_EOPNOTSUPP;
     uint32_t free_cursor=v->next_free, scanned=0, c=0;
-    uint32_t selected[FAT_TX_CLUSTERS];
-    if (v->transaction && extra>FAT_TX_CLUSTERS) return -FS_ENOSPC;
+    /* Claims already live in the transaction's page. Reuse them rather
+     * than duplicating the journal's potentially large set on the stack. */
+    uint32_t *selected=v->transaction ? v->transaction->clusters+v->transaction->allocated : 0;
+    if (v->transaction && extra>v->transaction->cluster_limit-v->transaction->allocated) return -FS_ENOSPC;
     /* Preflight ENOSPC, including excluded FAT12 split entries, before data. */
     for (uint32_t i=0;i<extra;i++) {
         if ((e=write_free(v,&free_cursor,&scanned,&c))) return e;
@@ -2288,7 +2298,13 @@ int fat_commit(struct fat_volume *v) {
     if (!v->mounted) return -FS_EINVAL;
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (v->readonly) return v->writable_session ? -FS_EROFS : 0;
-    return barrier(v);
+    int committed=barrier(v);
+    if (!committed && v->dev->logical && v->logical_commit) {
+        committed=v->io_window && !v->preparing ?
+            v->io_window(v->io_window_ctx,v,false,v->logical_commit,v->logical_commit_ctx) :
+            v->logical_commit(v->logical_commit_ctx);
+    }
+    return write_error(v,committed);
 }
 int fat_unmount(struct fat_volume *v) {
     int e=fat_commit(v); if (e) return e;
@@ -2655,6 +2671,8 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     if (!t) return -FS_ENOMEM;
     t->source=source; t->guard=*guard;
     t->op=a->op;
+    t->read_data=a->read_data; t->read_data_ctx=a->read_data_ctx;
+    t->cluster_limit=a->read_data ? FAT_JOURNAL_CLUSTERS : FAT_TX_CLUSTERS;
     int e;
     while ((e=guard->enter(guard->ctx))==-FS_EBUSY) {
         if ((e=fs_request_check())) break;

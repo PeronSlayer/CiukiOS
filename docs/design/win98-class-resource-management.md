@@ -319,6 +319,29 @@ tail is trimmed by existing validated replay. Ordinary files and reserved
 boot-log writes retain their existing durability semantics. See
 [fx-wgate validation and sources](../validation/fx-wgate.md).
 
+**fx-dosperf private DOS journal.** The private logical FAT's C2 flush is a
+consistent publication point, backed by the journal rather than a physical
+commit. Explicit commit, lazy service and seal still wait for full durability
+after mirror repair under the writer turn. The physical outer FAT retains
+all ordered C2 barriers. A bounded, VM-private page-backed journal buffer
+coalesces only uncommitted sector versions, then generates the unchanged
+records into a single native append. Data initializes newly allocated outer
+clusters directly; it is not first written as a durable zero-filled extent.
+The append uses one existing cluster-claim page, at most 1024 entries, and
+16-sector publication steps. Ordinary file and boot-log paths keep their
+previous claim limits and barriers. Buffer pages consume the VM's existing
+commitment and are counted in the ledger; no memory cap is raised.
+
+The lazy idle timer is three seconds after the last successful buffered
+write, with earlier capacity-pressure wakeup and a two-second capacity wait
+before entering IFS volume reservations. Interrupted large publications keep
+repair capacity. Timeout/retry returns a critical error and preserves the
+original transfer range, never a disk-full short count. Strict 2x total write
+amplification needs a record-packing decision: the retained format's payload
+floor is already 2x. The single provider gate still serializes writes arriving
+during an in-flight idle commit. Those two fx-dosperf targets remain open;
+see the measurements and limitations in the validation record.
+
 Propose write-through completion for removable-media ordinary writes by
 default; any later write-behind option requires explicit media policy and
 the same safe-remove drain. Resolved by P29/P30 on 2026-10-19: Windows 98

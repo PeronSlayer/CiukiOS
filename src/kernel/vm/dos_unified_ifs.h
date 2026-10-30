@@ -56,6 +56,7 @@ struct dfv2_ifs {
     struct dos_unified *unified;
     struct dos_file_ops ops;
     struct dfv2_ifs_host host;
+    int (*write_ready)(void *); /* journal capacity wait, before any VFS lock */
     uint32_t vm,generation,stamp,nonce;
     struct dfv2_ifs_view view[26];
     uint32_t owned;               /* drives whose CDS this binding converted */
