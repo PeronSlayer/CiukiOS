@@ -94,10 +94,14 @@ def boot(cpu, name, kernel, shell, files, device=b"DEVICE=C:\\CIUKIDF.SYS\r\n", 
               b"SHELL=C:\\" + shell.encode() + b"\r\n")
     image = files | {"/KERNEL.SYS": kernel, "/FDCONFIG.SYS": config}
     path = h56.disk(OUT / f"{name}.img", image, directories)
-    result = subprocess.run([str(cpu), str(path), *args], cwd=ROOT, capture_output=True, text=True, timeout=900)
-    (OUT / f"{name}.log").write_text(result.stdout + result.stderr)
-    path.unlink()
-    run = h56.Boot(result.stdout + result.stderr)
+    log = OUT / f"{name}.log"
+    try:
+        with log.open("w") as stream:
+            result = subprocess.run([str(cpu), str(path), *args], cwd=ROOT, stdout=stream,
+                                    stderr=subprocess.STDOUT, timeout=900)
+    finally:
+        path.unlink(missing_ok=True)
+    run = h56.Boot(log.read_text())
     run.returncode = result.returncode
     cpu_line = run.field("CPU")
     print(f"H57 boot {name}: exit={result.returncode} instructions={cpu_line['instructions']} "
@@ -326,6 +330,12 @@ def main():
     if "--deice" in sys.argv[1:]:
         originals = module("h57_deice", ROOT / "tests/host/dos/deice.py")
         check(originals.run(cpu, kernel, driver), "deice-originals: optional pinned installers")
+
+    descent2 = module("h57_descent2", ROOT / "tests/host/dos/descent2.py")
+    check(descent2.regression(cpu, kernel, driver), "descent2: independent buffer regression")
+    boots += 1
+    if "--descent2" in sys.argv[1:]:
+        check(descent2.run(cpu, kernel, driver), "descent2: optional pinned installer")
 
     # The f3-56 guest suite over the live backend (EXEC, TSR, PSP, internals).
     run = boot(cpu, "ifs-h56", kernel, "H56.COM N", files)

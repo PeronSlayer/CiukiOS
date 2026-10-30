@@ -672,12 +672,55 @@ static int query_mount(void *arg,struct dfv2_ifs *s) {
     int e=dfv2_ifs_map(s,2,&table,2,false);
     return e ? e : dfv2_ifs_map(s,3,&table,2,true);
 }
+/* Archive-independent caller buffers: the installer uses FC98:1000h for a
+ * short read; larger transfers also cross between the IFS's 4 KiB chunks. */
+static void unified_buffer_tests(struct dfv2_backend *back) {
+    uint8_t *sft=guest+0x95000,*dta=guest+0x92000+DFV2_SDA_DTA;
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\BUFFER.BIN");
+    memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+2,2); fs_wr16(sft+0x31,0x2000);
+    struct dfv2_call k={.ax=0x1117,.es=0x9500}; struct dfv2_critical crit={0};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    uint8_t expected[9000];
+    for (unsigned i=0;i<sizeof(expected);i++) expected[i]=(uint8_t)(i*37u+11u);
+    memcpy(guest+0x5fc98,expected,sizeof(expected));
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(fs_rd32(sft+0x15)==sizeof(expected) && fs_rd32(sft+0x11)==sizeof(expected));
+    fs_wr32(sft+0x15,0);
+    memset(guest+0x6fc98,0xcc,sizeof(expected)+16); memset(guest+0x60000,0xa5,16);
+    fs_wr16(dta+2,0x6000);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(!memcmp(guest+0x6fc98,expected,sizeof(expected)));
+    for (unsigned i=0;i<16;i++) CHECK(guest[0x60000+i]==0xa5 && guest[0x6fc98+sizeof(expected)+i]==0xcc);
+    /* The exact failing short-read pattern, followed by EOF and a rejected
+     * range. Reject before moving the SFT/native position or touching data. */
+    fs_wr32(sft+0x15,1267); k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    fs_wr32(sft+0x15,0); memset(guest+0x6fc98,0xcc,4096);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==1267);
+    CHECK(!memcmp(guest+0x6fc98,expected,1267) && guest[0x6fc98+1267]==0xcc);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=64};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==1267 && fs_rd32(sft+0x11)==1267);
+    }
+    k=(struct dfv2_call){.ax=0x1106,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");
+}
 static void unified_drive_tests(void) {
     setup();
     struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
     struct dfv2_layout *l=&u.layout;
     l->cds=(struct dos_file_far){0,0x9000}; l->cds_count=26; l->cds_stride=88;
     l->sda=(struct dos_file_far){0,0x9200}; l->sda_bytes=0x78c;
+    l->sft_count=1; l->slot[0]=(struct dos_file_far){0,0x9500};
     l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,0x9200};
     l->drive_dpb=(struct dos_file_far){0,0x9300}; l->lol=(struct dos_file_far){0,0x9400};
     memset(guest+0x90000,0,88*26); memset(guest+0x92000,0,0x78c);
@@ -694,6 +737,7 @@ static void unified_drive_tests(void) {
     u.staged=l; CHECK(!back.prepare(back.arg,DFV2_EVENT_BIND,0x2000,0));
     back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0;
     CHECK(ifs.active && ifs.owned==12);
+    unified_buffer_tests(&back);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
     for (unsigned drive=3;drive<=4;drive++) {

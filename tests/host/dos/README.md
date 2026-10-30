@@ -42,6 +42,25 @@ the current native adapter, and runs the independent and original cases.
 It does not publish `fork-qualified.json` or replace full H57 qualification.
 Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
 
+H57 also always runs an independent Descent II file-buffer sequence: a
+1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
+then 9,000-byte reads/writes across the segment and native chunk boundaries.
+The optional original Descent II installer runs from the pinned local archive:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice --descent2
+```
+
+It installs into `C:\GAME\DESCENT2`, stops at the success prompt before
+launching SETUP, verifies the copied control file and both bound executables,
+and logs every INT 21h/2Fh entry/return and returned read bytes. The input
+stop is explicit in the trace; it does not simulate completion of SETUP.
+Linked worktrees may read the same pinned archive from the primary checkout’s
+ignored cache. The supplemental command
+`nice -n 19 python3 -B tests/host/dos/descent2.py --fork-build /path/to/fork-a`
+checks the cached fork’s hashes and runs both sequences with the current IFS;
+it never publishes qualification. See [fx-d2adv](../../../docs/validation/fx-d2adv.md).
+
 DOS Box memory (what a real-mode program started at the DOS Box prompt sees:
 XMS through INT 2Fh, the MCB chain with the UMBs DOS=UMB links and SHARE
 loaded high, FreeCOM's XMS swap, HMA, EMS by both LIM EMS 4.0 tests including

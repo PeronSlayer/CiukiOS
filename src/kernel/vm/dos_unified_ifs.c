@@ -266,7 +266,11 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
         if (denied) return gate_denied(s,denied); }
     uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
     struct dos_file_far data=at(u16(d+2),u16(d)); unsigned want=k->cx; uint32_t pos=u32(f.b+0x15);
-    if (want && (want>65536u-data.off || !s->ops.check(s->ops.arg,lin(data),want,!writing))) return IFS_BAD_POINTER;
+    /* Handle I/O buffers advance linearly across offset FFFFh, as K2043's
+     * rwblock/adjust_far does. The SDA DTA is not a fixed segmented record.
+     * Validate the complete guest range before any transfer or mutation. */
+    uint32_t buffer=lin(data);
+    if (want && !s->ops.check(s->ops.arg,buffer,want,!writing)) return IFS_BAD_POINTER;
     uint64_t position; int e=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position); if (e) return e;
     size_t total=0;
     if (writing && !want) {
@@ -277,9 +281,9 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     while (!e && total<want) {
         if ((e=vfs_request_check(&s->request))) break;
         size_t n=want-total,done=0; if (n>sizeof(s->io)) n=sizeof(s->io);
-        if (writing) { s->ops.read(s->ops.arg,lin(plus(data,(unsigned)total)),s->io,n); e=vfs_write(r->table,r->handle,s->io,n,&done); }
+        if (writing) { s->ops.read(s->ops.arg,buffer+(uint32_t)total,s->io,n); e=vfs_write(r->table,r->handle,s->io,n,&done); }
         else { e=vfs_read(r->table,r->handle,s->io,n,&done);
-            if (done && !vfs_request_check(&s->request)) s->ops.write(s->ops.arg,lin(plus(data,(unsigned)total)),s->io,done); }
+            if (done && !vfs_request_check(&s->request)) s->ops.write(s->ops.arg,buffer+(uint32_t)total,s->io,done); }
         total+=done;
         if (writing && retry_write(s,r,&e,pos+(uint32_t)total)) continue;
         if (done<n) break;

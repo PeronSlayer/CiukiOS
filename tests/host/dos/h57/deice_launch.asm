@@ -4,6 +4,9 @@
 bits 16
 cpu 386
 org 0x100
+%ifndef H57_INSTALLER
+%define H57_INSTALLER 'D:\MEDIA\INSTALL\DEICE.EXE'
+%endif
     mov sp, stack_top
     mov bx, (image_end-$$+0x100+15)>>4
     mov ah, 0x4a
@@ -53,7 +56,7 @@ failed:
     out 0xea, al
     hlt
 directory db 'D:\MEDIA\INSTALL',0
-executable db 'D:\MEDIA\INSTALL\DEICE.EXE',0
+executable db H57_INSTALLER,0
 tail db 0,13
 block dw 0,tail,0,0x5c,0,0x6c,0
 saved_sp dw 0
