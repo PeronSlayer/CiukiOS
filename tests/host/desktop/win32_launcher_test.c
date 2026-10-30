@@ -28,6 +28,9 @@ ciuki_pid_t ciuki_spawn(const char *p,char *const argv[],char *const env[],const
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {assert(fd==4 && !flags && m->length==8);sent++;reply_result=(int32_t)desk_get32(m->data);return 0;}
 int fixture_close(int fd){assert(fd==3 || fd==4);return 0;}
+int desk_w32_launch_origin(enum desk_w32_kind k,const struct desk_launch_record *r,unsigned origin)
+{(void)origin;return desk_w32_launch(k,r);}
+
 int desk_w32_launch_wait(enum desk_w32_kind k,const struct desk_launch_record *r)
 {return desk_w32_launch(k,r);}
 int desk_w32_launch(enum desk_w32_kind kind,const struct desk_launch_record *record)

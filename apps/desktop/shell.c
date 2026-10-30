@@ -2036,7 +2036,7 @@ static void power_alarm(struct desktop *d, int kind)
                  action == PP_ACTION_SHUTDOWN ? "CiukiOS will now shut down. Programs are asked to save your work first." :
                  action == PP_ACTION_STANDBY ? "CiukiOS will now stand by." :
                  "Connect the computer to AC power, or save your work and shut down.");
-        desk_shell_message_class(d, kind == PP_ALARM_CRITICAL ? "Critical Battery Alarm" : "Low Battery Alarm", text, DU_DLG_ICON_WARNING);
+        desk_shell_notice_class(d, kind == PP_ALARM_CRITICAL ? "Critical Battery Alarm" : "Low Battery Alarm", text, DU_DLG_ICON_WARNING);
     }
     if (kind == PP_ALARM_LOW) desk_power_broadcast(d, PP_PBT_BATTERYLOW, 0);
     power_choice(d, action, a->force);
@@ -4200,17 +4200,24 @@ static int internal_find(const struct desktop *d, int kind)
     for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].internal == kind) return i;
     return -1;
 }
-int desk_internal_open(struct desktop *d, int kind)
+static int internal_open(struct desktop *d, int kind, int notice)
 {
-    desk_v3_revoke(d); desk_v3_pointer_release(d);
-    uint32_t owner=kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
+    int foreground=d->menu_open ? d->menu_focus : d->focus;
+    int background=notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].window && !d->clients[foreground].minimized) ||
+        d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen);
+    if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
+    uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
     int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
-        if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
+        if (!notice) {
+            if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
+        }
         return i;
     }
     if (i >= 0) desk_drop_client(d, i);   /* one message at a time: the newest wins */
+    if (notice) foreground=d->menu_open ? d->menu_focus : d->focus;
     for (i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].channel < 0 && !d->clients[i].internal) break;
     /* T23 c42f556e, review P2-5: the slots programs leave free
      * (DESK_SYSTEM_SLOTS) are for the system dialogs: End Task, Shut Down,
@@ -4251,17 +4258,39 @@ int desk_internal_open(struct desktop *d, int kind)
     int32_t x = ((int32_t)d->width - c->frame.w) / 2, y = DESK_BAR + 20;
     if (kind == DESK_INTERNAL_RUN) { x = 8; y = DESK_BAR + 8; }   /* under the Ciuki button and its menu */
     else if (kind != DESK_INTERNAL_ABOUT) y = ((int32_t)d->height - c->frame.h) / 2 - 20;
-    if (owner) for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==owner) {
+    /* Keep message placement relative to the foreground as before, without
+     * making a background service notice modal to that application. */
+    uint32_t anchor=owner;
+    if (notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].window) anchor=d->clients[foreground].window_id;
+    if (anchor) for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==anchor) {
         struct desk_box f=d->clients[k].frame;
         x=f.x+(f.w-c->frame.w)/2; y=f.y+(f.h-c->frame.h)/2;
     }
     desk_move(d, i, x, y);
-    if (d->sh.levels) desk_menu_close(d);
-    desk_focus(d, i);
+    if (!background) {
+        if (d->sh.levels) desk_menu_close(d);
+        desk_focus(d, i);
+    } else {
+        /* Insert below the foreground without activating either window or
+         * making the notice modal to the program whose input we protect. */
+        foreground=d->menu_open ? d->menu_focus : d->focus;
+        uint64_t order=foreground>=0 && d->clients[foreground].window ? d->clients[foreground].order : d->order+1;
+        for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && d->clients[k].order>=order)
+            d->clients[k].order++;
+        if (d->sh.bar_order>=order) d->sh.bar_order++;
+        d->order++; c->order=order;
+        c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull;
+        desk_v3_restack(d);
+    }
     damage(d, desk_outer(c));
     damage(d, desk_taskbar(d));
     return i;
 }
+int desk_internal_open(struct desktop *d, int kind)
+{ return internal_open(d,kind,0); }
+int desk_internal_notice(struct desktop *d, int kind)
+{ return internal_open(d,kind,1); }
 void desk_internal_closed(struct desktop *d, int index)
 {
     if(d->clients[index].console_view)dc_release(d,index);
@@ -4302,7 +4331,8 @@ void desk_shell_confirm(struct desktop *d, const char *title, const char *text, 
     desk_sound(d,du_message_sound(icon));
     if (!d->shell) { d->sh.confirm = 0; desk_folder_cancelled(d); return; }
     shell_notice_record("message",icon,title,text);
-    desk_internal_open(d, DESK_INTERNAL_MESSAGE);
+    if (action==SH_CONFIRM_CLEANUP) desk_internal_notice(d, DESK_INTERNAL_MESSAGE);
+    else desk_internal_open(d, DESK_INTERNAL_MESSAGE);
 }
 void desk_shell_bin_state(struct desktop *d, int full)
 {
@@ -4327,16 +4357,68 @@ static void confirm_answer(struct desktop *d, int index, int yes)
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
 }
-void desk_shell_message_class(struct desktop *d, const char *title, const char *text, int error)
+static void message_class(struct desktop *d, const char *title, const char *text, int error, int notice)
 {
+    if (notice) {
+        desk_shell_notice_dialog(d,title,text,error,0,0,0,NULL);
+        return;
+    }
+    /* Run the old dialog's callbacks before installing this dialog's data. */
+    int old=internal_find(d,DESK_INTERNAL_MESSAGE);
+    if (old>=0) desk_drop_client(d,old);
     snprintf(d->sh.message_title, sizeof(d->sh.message_title), "%s", title);
     snprintf(d->sh.message_text, sizeof(d->sh.message_text), "%s", text);
     d->sh.message_kind = error;
     desk_sound(d,du_message_sound(error));
     if (!d->shell) return;
     shell_notice_record("message",error,title,text);
-    desk_internal_open(d, DESK_INTERNAL_MESSAGE);
+    internal_open(d, DESK_INTERNAL_MESSAGE, notice);
 }
+static void service_notice_next(struct desktop *d)
+{
+    if (!d->sh.notice_count || internal_find(d,DESK_INTERNAL_MESSAGE)>=0 ||
+        d->sh.confirm || d->v3_dialog_kind || d->power.state) return;
+    const struct sh_service_notice *n=&d->sh.notices[d->sh.notice_head];
+    snprintf(d->sh.message_title,sizeof(d->sh.message_title),"%s",n->title);
+    snprintf(d->sh.message_text,sizeof(d->sh.message_text),"%s",n->text);
+    d->sh.message_kind=n->icon;
+    d->v3_dialog_kind=n->dialog_kind; d->v3_dialog_pid=n->pid; d->v3_restart_flags=n->flags;
+    d->v3_details_open=0; snprintf(d->v3_details,sizeof(d->v3_details),"%s",n->details);
+    if (internal_open(d,DESK_INTERNAL_MESSAGE,1)<0) {
+        d->v3_dialog_kind=0; d->v3_dialog_pid=0;
+        return;
+    }
+    desk_sound(d,du_message_sound(n->icon));
+    shell_notice_record("message",n->icon,n->title,n->text);
+    d->sh.notice_head=(d->sh.notice_head+1)%SH_NOTICE_QUEUE; d->sh.notice_count--;
+}
+void desk_shell_notice_dialog(struct desktop *d, const char *title, const char *text,
+                             int icon, int kind, uint32_t pid, uint32_t flags, const char *details)
+{
+    if (!d->shell) {
+        snprintf(d->sh.message_title,sizeof(d->sh.message_title),"%s",title);
+        snprintf(d->sh.message_text,sizeof(d->sh.message_text),"%s",text);
+        d->sh.message_kind=icon;
+        return;
+    }
+    if (d->sh.notice_count==SH_NOTICE_QUEUE) {
+        fprintf(stderr,"[desktop] service notice queue full title=%.47s\n",title);
+        return;
+    }
+    unsigned at=(d->sh.notice_head+d->sh.notice_count)%SH_NOTICE_QUEUE;
+    struct sh_service_notice *n=&d->sh.notices[at];
+    snprintf(n->title,sizeof(n->title),"%s",title); snprintf(n->text,sizeof(n->text),"%s",text);
+    snprintf(n->details,sizeof(n->details),"%s",details ? details : "");
+    n->icon=icon; n->dialog_kind=kind; n->pid=pid; n->flags=flags;
+    d->sh.notice_count++;
+    service_notice_next(d);
+}
+void desk_shell_message_class(struct desktop *d, const char *title, const char *text, int icon)
+{ message_class(d,title,text,icon,0); }
+void desk_shell_notice_class(struct desktop *d, const char *title, const char *text, int icon)
+{ message_class(d,title,text,icon,1); }
+void desk_shell_notice(struct desktop *d, const char *title, const char *text, int error)
+{ desk_shell_notice_class(d,title,text,error ? DU_DLG_ICON_ERROR : DU_DLG_ICON_INFO); }
 void desk_shell_lowres_present(struct desktop *d)
 {
     struct lr_state *s=&d->sh.lowres;
@@ -4359,7 +4441,7 @@ void desk_shell_lowres_present(struct desktop *d)
             if (used<0 || (size_t)used>=sizeof(text)-n) break;
             n+=(size_t)used;
         }
-        desk_shell_message_class(d,title,text,DU_DLG_ICON_WARNING);
+        desk_shell_notice_class(d,title,text,DU_DLG_ICON_WARNING);
     } else {
         title=kind==LR_FULL_DISK ? "Out of disk space" : "Low disk space";
         snprintf(text,sizeof(text),"Drive %c: %s\nTo free space by deleting old or unnecessary files, click Disk Cleanup.",
@@ -4376,12 +4458,17 @@ void desk_shell_lowres_present(struct desktop *d)
 static void lowres_notice(struct desktop *d)
 {
     int index=internal_find(d,DESK_INTERNAL_MESSAGE);
+    if (index<0) {
+        if (d->sh.lowres.notice_drive>=2)
+            desk_shell_confirm(d,d->sh.notification.title,d->sh.notification.text,
+                               DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+        else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,DU_DLG_ICON_WARNING);
+        index=internal_find(d,DESK_INTERNAL_MESSAGE);
+    }
+    /* This route is an explicit balloon/tray click, including recreation. */
     if (index>=0) {
         if (d->clients[index].minimized) desk_minimize(d,index); else desk_focus(d,index);
-    } else if (d->sh.lowres.notice_drive>=2) {
-        desk_shell_confirm(d,d->sh.notification.title,d->sh.notification.text,
-                           DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
-    } else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,DU_DLG_ICON_WARNING);
+    }
 }
 static struct desk_box button_box(struct desk_box content, int index, int count)
 {
@@ -5374,6 +5461,14 @@ void desk_shell_motion(struct desktop *d)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    service_notice_next(d);
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (c->window && c->notice_flash_ns && d->now_ns>=c->notice_flash_ns) {
+            c->flash^=1; c->notice_flash_ns=d->now_ns+500000000ull;
+            damage(d,desk_task_button(d,i));
+        }
+    }
     band_scroll(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
@@ -6259,7 +6354,8 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->sh.volume_open && code == DU_KEY_ESC) { if (value) { d->sh.volume_open = 0; damage(d, outer(volume_popup(d))); } return 1; }
     if (d->sh.notification.active && code==DU_KEY_ESC) {
         if (value) { program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); d->sh.notification.active=0; damage(d,notification_icon_box(d)); }
-        return 1;
+        /* A balloon may dismiss itself, but cannot consume a program's Esc. */
+        if (d->focus<0 || d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE) return 1;
     }
     if (d->focus >= 0 && d->clients[d->focus].internal) {
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */

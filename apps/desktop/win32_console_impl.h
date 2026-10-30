@@ -161,6 +161,10 @@ static void dc_paste_tick(struct desk_console_view *v) {
   }
 }
 void desk_console_poll(struct desktop *d) {
+  /* Console enumeration has no launch token until its first snapshot. Keep
+   * server-side consoles pending while an exclusive session owns display. */
+  if (d->sh.lowres.memory.fullscreen || d->v3_lease_state)
+    return;
   int changed=desk_w32_console_ready ? desk_w32_console_ready() : 0;
   if (!changed && !d->console_dirty)
     return;

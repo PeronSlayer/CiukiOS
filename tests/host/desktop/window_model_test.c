@@ -141,6 +141,7 @@ static int fake_launch(struct desktop *dd, const struct desk_program *program)
     struct desk_client *c=&dd->clients[a->slot];
     snprintf(c->application,sizeof(c->application),"%s",program->name);
     c->program=desk_program_kind(program->name);
+    c->launch_origin=dd->launch_request.origin;
     c->awaiting_frame=desk_program_graphical(program->name);
     c->gfxdemo=!strcmp(program->name,"gfxdemo"); c->dosbox=!strcmp(program->name,"dosbox");
     c->launched_ns=c->launch_input_ns=dd->now_ns; c->spawn_pending=1;

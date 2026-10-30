@@ -1,5 +1,6 @@
 /* Native f5-04 service/channel transport. SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "../libdeskui/deskui.h"
 #include "win32_adapter.h"
 #include "win32_restart.h"
 #include <ciuki/channel.h>
@@ -245,10 +246,49 @@ static const struct desk_w32_supervisor_ops supervision={spawn_service,record_se
 static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned launch_inflight;
 static int launch_published;
-static struct {int ready,fd,pid,kind;uint32_t show;char title[64];struct desk_launch_record record;} pending;
-static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait)
+static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;} pending;
+/* Published before the frame thread may admit a PE transport. No frame-thread
+ * wait on the sleeping launch worker, and no origin inferred from focus. */
+static unsigned autoplay_inflight;
+static uint32_t autoplay_pids[CIUKI_PROCESS_MAX];
+static void autoplay_reap_origins(void)
+{
+    /* PE children belong to the shell helper/broker, so their exits need not
+     * be waitpid children of this desktop. Reap stale bindings off-thread. */
+    struct origin_snapshot { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; };
+    struct origin_snapshot *list=malloc(sizeof(*list));
+    if (!list) return;
+    int count=ciuki_proc_list(list,sizeof(*list));
+    if (count>=0 && (unsigned)count==list->system.records && list->system.records<=CIUKI_PROCESS_MAX) {
+        for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+            uint32_t pid=__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE);
+            if (!pid) continue;
+            int live=0;
+            for (unsigned k=0;k<list->system.records;k++) if (list->records[k].pid==pid)
+                live=list->records[k].state==CIUKI_PROC_LIVE || list->records[k].state==CIUKI_PROC_STOPPING;
+            if (!live) (void)__atomic_compare_exchange_n(&autoplay_pids[i],&pid,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        }
+    }
+    free(list);
+}
+static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
+{
+    (void)d;
+    if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE);
+    for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
+        if (__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid) return DESK_LAUNCH_AUTOPLAY;
+    return DESK_LAUNCH_SHELL;
+}
+static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin)
 {
     int pair[2]={-1,-1},report[2]={-1,-1},helper=-1;
+    unsigned origin_slot=CIUKI_PROCESS_MAX;
+    if (kind==DESK_W32_PE && origin==DESK_LAUNCH_AUTOPLAY) {
+        autoplay_reap_origins();
+        for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
+            if (!__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)) { origin_slot=i; break; }
+        if (origin_slot==CIUKI_PROCESS_MAX) return -EAGAIN;
+    }
     if(wait && kind!=DESK_W32_PE)return -EOPNOTSUPP;
     if(kind==DESK_W32_PE){
         struct {struct w32r_request r;char empty[2];} ping={.r={.version=1,.op=W32R_OPEN,.key=W32R_HKLM,.access=0x20019,.path_bytes=1,.name_bytes=1}};
@@ -272,7 +312,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     if(pending.ready){pthread_mutex_unlock(&launch_lock);return -EBUSY;}
     int result=-EIO;
     if(kind==DESK_W32_ELF || kind==DESK_W32_DOS){
-        pending.ready=1;pending.kind=kind;pending.record=*r;
+        pending.ready=1;pending.kind=kind;pending.record=*r;pending.origin=origin;
         pthread_mutex_unlock(&launch_lock);
         __atomic_store_n(&launch_published,1,__ATOMIC_RELEASE);desk_wake(owner);return 0;
     }
@@ -299,8 +339,11 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
         if(n==0 || (n<0 && errno!=EINTR && errno!=EAGAIN)){result=-EIO;break;}
         if(clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
     }
+    if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
+        __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
+        pending.origin=origin;
         snprintf(pending.title,sizeof(pending.title),"%s",r->label);pair[0]=-1;
     }
 done:
@@ -314,16 +357,23 @@ done:
     return result;
 }
 int desk_w32_launch(enum desk_w32_kind kind,const struct desk_launch_record *r)
+{ return desk_w32_launch_origin(kind,r,DESK_LAUNCH_SHELL); }
+int desk_w32_launch_origin(enum desk_w32_kind kind,const struct desk_launch_record *r,unsigned origin)
 {
+    if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_add_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    int result=launch_execute(kind,r,0);
+    int result=launch_execute(kind,r,0,origin);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
+    if (origin==DESK_LAUNCH_AUTOPLAY) {
+        __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
+        if (owner) desk_wake(owner);
+    }
     return result;
 }
 int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record *r)
 {
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    int result=launch_execute(kind,r,1);
+    int result=launch_execute(kind,r,1,DESK_LAUNCH_SHELL);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     return result;
 }
@@ -464,9 +514,7 @@ static void restart_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
     (void)ctx;if(!owner)return;
     if(desk_restart_fixture_notice)desk_restart_fixture_notice(kind,pid,flags);
     if(kind==1){
-        if(desk_v3_revoke)desk_v3_revoke(owner);if(desk_v3_pointer_release)desk_v3_pointer_release(owner);
-        owner->v3_dialog_kind=2;owner->v3_dialog_pid=pid;owner->v3_restart_flags=flags;
-        desk_shell_message(owner,"Restart CiukiOS","Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation.",0);
+        desk_shell_notice_dialog(owner,"Restart CiukiOS","Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation.",DU_DLG_ICON_INFO,2,pid,flags,NULL);
     }else if(kind==2){
         if(desk_v3_revoke)desk_v3_revoke(owner);if(desk_v3_pointer_release)desk_v3_pointer_release(owner);
         restart_closing_pending=1;
@@ -677,6 +725,7 @@ static void launch_feedback_poll(struct desktop *d,uint32_t presented)
 }
 void desk_w32_start(struct desktop *d)
 {
+    d->launch_pid_origin=launch_pid_origin;
     owner=d;struct w32r_service a;uint32_t e=service(1,1,&a);
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e);return;}
     role_server=d->logon_session;
@@ -689,10 +738,15 @@ void desk_w32_poll(struct desktop *d)
     if(!authorized)return;
     if(desk_console_poll)desk_console_poll(d);
     fault_poll(d);
-    if(restart_closing_pending && !d->v3_dialog_kind){
-        desk_shell_message(d,"Restart CiukiOS","Closing Windows programs...",0);
+    int message_present=0;
+    for (unsigned i=0;i<DESK_CLIENTS;i++)
+        if (d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE) message_present=1;
+    /* Do not bind restart progress to an unrelated confirmation, or leave a
+     * queued progress dialog to appear after restart cancellation. */
+    if(restart_closing_pending && !d->v3_dialog_kind && !message_present && !d->sh.notice_count){
+        desk_shell_notice(d,"Restart CiukiOS","Closing Windows programs...",0);
         for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)restart_progress_window=d->clients[i].window_id;
-        restart_closing_pending=0;
+        if (restart_progress_window) restart_closing_pending=0;
     }
     uint64_t ms=clock_ns()/1000000;
     restart_idle_poll(d,ms);
@@ -705,18 +759,21 @@ void desk_w32_poll(struct desktop *d)
     }
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,now);
     struct w32r_service a;
-    for(unsigned k=0;k<DESK_CLIENTS;k++){
+    for(unsigned k=0;!__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
         if(service(3,1,&a) || !a.result)break;
         int i=desk_add_client(d,(int)a.endpoint);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
             c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1;
+            c->launch_origin=launch_pid_origin(d,a.pid);
+            c->launch_origin_pending=!!launch_pid_origin(d,0);
             c->launched_ns=now;
         }
     }
     if(__atomic_load_n(&launch_published,__ATOMIC_ACQUIRE)){
         pthread_mutex_lock(&launch_lock);
         if(pending.ready && (pending.kind==DESK_W32_ELF || pending.kind==DESK_W32_DOS)){
+            desk_launch_origin(d,pending.origin,NULL);
             int result;
             if(pending.kind==DESK_W32_DOS){
                 char command[260];result=desk_w32_dos_command(&pending.record,command,sizeof(command));
@@ -724,7 +781,8 @@ void desk_w32_poll(struct desktop *d)
                 if(!result)result=desk_task_launch(d,"dosbox",command);
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
-            if(result<0)desk_shell_message(d,"Programs","The program could not be started with its requested arguments or working directory.",1);
+            memset(&d->launch_request,0,sizeof(d->launch_request));
+            if(result<0)desk_shell_notice(d,"Programs","The program could not be started with its requested arguments or working directory.",1);
             pending.ready=0;
         }
         if(pending.ready){
@@ -732,6 +790,7 @@ void desk_w32_poll(struct desktop *d)
             if(i<0)close(pending.fd);
             else{
                 d->clients[i].pid=(uint32_t)pending.pid;d->clients[i].awaiting_frame=1;
+                d->clients[i].launch_origin=pending.origin;
                 snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",pending.title);
                 d->clients[i].dosbox=pending.kind==DESK_W32_DOS;
                 d->clients[i].initial_show=(int)pending.show;
@@ -746,6 +805,10 @@ void desk_w32_poll(struct desktop *d)
 }
 void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 {
+    for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        uint32_t expected=pid;
+        (void)__atomic_compare_exchange_n(&autoplay_pids[i],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
     (void)d;
     if(desk_w32_service_exited(&supervisor,&supervision,pid,status,clock_ns())){
         restart.boot_checked=0;

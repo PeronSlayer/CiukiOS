@@ -4,6 +4,7 @@
 #pragma weak desk_schedsvc_exited
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "../libdeskui/deskui.h"
 #include "gate.h"
 #include "help_request.h"
 #include "browser_launch.h"
@@ -142,6 +143,27 @@ int desk_add_client_tier(struct desktop *d, int fd, int tier)
     return -1;
 }
 int desk_add_client(struct desktop *d, int fd) { return desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM); }
+int desk_autoplay_present_blocked(const struct desktop *d, const struct desk_client *c)
+{
+    return c->launch_origin==DESK_LAUNCH_AUTOPLAY &&
+        ((d->v3_lease_state && d->v3_lease_pid!=c->pid) ||
+         (d->sh.lowres.memory.fullscreen &&
+          (d->focus<0 || d->clients[d->focus].pid!=c->pid)));
+}
+/* A late AutoPlay window must not release foreground input or a lease. */
+void desk_background(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    int foreground=d->menu_open ? d->menu_focus : d->focus;
+    uint64_t order=foreground>=0 && d->clients[foreground].window ? d->clients[foreground].order : d->order+1;
+    for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && d->clients[k].order>=order)
+        d->clients[k].order++;
+    if (d->sh.bar_order>=order) d->sh.bar_order++;
+    d->order++; c->order=order;
+    c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull;
+    desk_v3_restack(d);
+    desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+}
 /* Review P2-6: a program being closed, asked to end the session or caught by
  * the power sequence may show one modal prompt ("Save changes?") from the
  * emergency reserve; an owned window is such a prompt. */
@@ -178,7 +200,7 @@ void desk_drop_client(struct desktop *d, int i)
     uint32_t pid=c->pid, owner=c->owner_id, id=c->window_id;
     if (id) desk_shell_program_remove(d,id);
     char application[sizeof(c->application)]; memcpy(application,c->application,sizeof(application));
-    int was_focused=d->focus==i;
+    int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0;
     if (d->focus == i) desk_focus(d, -1);
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     if (d->drag == i) { d->drag = -1; d->resize_edges=0; d->keyboard_geometry=0; }
@@ -209,7 +231,7 @@ void desk_drop_client(struct desktop *d, int i)
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
-    if (was_focused || d->focus < 0) {
+    if (was_focused || (d->focus < 0 && !background_notice)) {
         int next=desk_next_window(d,i,pid,application);
         for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
             d->clients[j].window && !d->clients[j].minimized) next=j;
@@ -588,7 +610,7 @@ void desk_display_start_recover(struct desktop *d)
     d->sh.want_save=1;
     char text[256];
     snprintf(text,sizeof(text),"CiukiOS could not use your saved display settings.\nThe desktop is using %ux%u.\nChoose a different mode in Display Properties if needed.",d->width,d->height);
-    desk_shell_message(d,"Display Settings",text,0);
+    desk_shell_notice(d,"Display Settings",text,0);
 }
 /* A completed frame acknowledges scanout, never a preference change. Games,
  * DOS returns and watchdog rollbacks all deliver the same notification.
@@ -1002,7 +1024,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         configure(d, i, 1);
         if (c->awaiting_frame) c->window_ns=client_clock(d);
         if (c->awaiting_frame && d->launch_mark) d->launch_mark(CIUKI_LAUNCH_CONFIGURE,c->pid,0);
-        if (d->shell && d->menu_open) {
+        if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+        else if (d->shell && d->menu_open) {
             c->order=++d->order; desk_v3_restack(d); d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
         } else desk_focus(d, i);
@@ -1558,6 +1581,11 @@ void desk_receive_turn(struct desktop *d, int i,
     if (i<0 || i>=DESK_CLIENTS || !receive) return;
     struct desk_client *c=&d->clients[i];
     if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
+    if (c->launch_origin_pending && d->launch_pid_origin) {
+        if (d->launch_pid_origin(d,0)) return;
+        c->launch_origin=d->launch_pid_origin(d,c->pid);
+        c->launch_origin_pending=0;
+    }
     c->rx_tracked=1;
     c->rx_empty_ns=0;
     for (unsigned n=0;n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending;n++) {
@@ -2367,13 +2395,13 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
         }
         if (result<0) {
             snprintf(text,sizeof(text),"'%s' could not be started.\n%s (%d)",name,strerror(-result),-result);
-            desk_shell_message(d,"Run",text,1);
+            desk_shell_notice(d,"Run",text,1);
         }
         return;
     case DESK_LAUNCH_GAME:
         if (result<0) {
             snprintf(text,sizeof(text),"'%s' could not be started (error %d).",r->label[0] ? r->label : name,-result);
-            desk_shell_message(d,"Games",text,1);
+            desk_shell_notice(d,"Games",text,1);
         }
         return;
     case DESK_LAUNCH_SCHEDULE:
@@ -2381,7 +2409,7 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
         if (result < 0) desk_shell_notify_error(d, "Scheduled task did not start", -result);
         return;
     case DESK_LAUNCH_AUTOPLAY:
-        if (result<0) desk_shell_message(d,"AutoPlay","The selected program could not be started.",1);
+        if (result<0) desk_shell_notice(d,"AutoPlay","The selected program could not be started.",1);
         return;
     default:
         if (result<0) desk_shell_notify_error(d,"Program did not start",-result);
@@ -3317,6 +3345,7 @@ static unsigned stack_band(const struct desktop *d, int i, int v3)
 {
     if (i==DESK_CLIENTS) return d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
+    if (c->notice_flash_ns) return 0; /* unactivated service notices stay below applications */
     return (c->taskman && d->sh.close_program) ? 2u : (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) ? (v3 ? 2u : 0u) : !!(c->v3_style&DESK_V3_TOPMOST);
 }
 void desk_v3_restack(struct desktop *d)
@@ -3557,28 +3586,24 @@ int desk_v3_dialog_accept(struct desktop *d)
 #include "fault_text.h"
 void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
 {
-    char text[320];
-    d->v3_details_open=0;d->v3_details[0]=0;d->v3_dialog_pid=f->pid;
+    char text[320], details[640]={0};
     if(f->kind==W32_REPORT_CRASH){
-        d->v3_dialog_kind=1;
         snprintf(text,sizeof(text),"%.63s has performed an illegal operation and will be shut down.",f->exe);
-        int n=snprintf(d->v3_details,sizeof(d->v3_details),
+        int n=snprintf(details,sizeof(details),
             "Exception: %08x\nModule: %.63s + %08x\nEIP: %08x\nEAX: %08x  EBX: %08x  ECX: %08x\nEDX: %08x  ESI: %08x  EDI: %08x\nEBP: %08x  ESP: %08x  EFLAGS: %08x\nStack:",
             f->code,f->module,f->offset,f->eip,f->registers[0],f->registers[1],f->registers[2],f->registers[3],f->registers[4],f->registers[5],f->registers[6],f->registers[7],f->registers[8]);
-        for(unsigned i=0;i<8&&n>0&&(unsigned)n<sizeof(d->v3_details);i++){
-            int k=f->valid&(1u<<i)?snprintf(d->v3_details+n,sizeof(d->v3_details)-(unsigned)n,"%s%08x",i%4?" ":"\n",f->stack[i]):
-                snprintf(d->v3_details+n,sizeof(d->v3_details)-(unsigned)n,"%s????????",i%4?" ":"\n");n+=k;
+        for(unsigned i=0;i<8&&n>0&&(unsigned)n<sizeof(details);i++){
+            int k=f->valid&(1u<<i)?snprintf(details+n,sizeof(details)-(unsigned)n,"%s%08x",i%4?" ":"\n",f->stack[i]):
+                snprintf(details+n,sizeof(details)-(unsigned)n,"%s????????",i%4?" ":"\n");n+=k;
         }
-        desk_shell_message(d,"Windows program error",text,1);return;
+        desk_shell_notice_dialog(d,"Windows program error",text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
     if(f->kind==W32_REPORT_NATIVE_FAULT){
         /* G13: Windows 9x wording for a native program's fault; the program is already shut down. */
-        d->v3_dialog_kind=1;
         char title[64];snprintf(title,sizeof(title),"%.40s",f->exe);
-        if(desk_native_fault_text(f,d->v3_details,sizeof(d->v3_details))<0)snprintf(d->v3_details,sizeof(d->v3_details),"Details are not available.");
-        desk_shell_message(d,title,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor.",1);return;
+        if(desk_native_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"Details are not available.");
+        desk_shell_notice_dialog(d,title,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor.",DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
-    d->v3_dialog_kind=3;
     switch(f->code){
     case W32_REFUSE_MSI:snprintf(text,sizeof(text),"This program uses Windows Installer, which CiukiOS does not support");break;
     case W32_REFUSE_DRIVER:snprintf(text,sizeof(text),"This program requires a Windows device driver, which CiukiOS does not support.");break;
@@ -3591,7 +3616,7 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
     case W32_REFUSE_WIN16:snprintf(text,sizeof(text),"%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include.",f->exe);break;
     default:snprintf(text,sizeof(text),"%.63s is not a valid Win32 application.",f->exe);break;
     }
-    desk_shell_message(d,"Error Starting Program",text,1);
+    desk_shell_notice_dialog(d,"Error Starting Program",text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);
 }
 static int v3_order(struct desktop *d, int peer, int i, const struct desk_packet *p)
 {
@@ -3850,6 +3875,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->slot_tier=tier;
                     c->channel=anchor->channel; c->surface=m->fds[0]; c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
+                    c->launch_origin=anchor->launch_origin;
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
                     c->v3_style=p.style; c->next_ping_ns=d->now_ns+1000000000ull;
                     if (!++d->next_window_id) ++d->next_window_id;
@@ -3859,7 +3885,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
                     if (anchor->awaiting_frame && !anchor->window_ns) anchor->window_ns=client_clock(d);
                     v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i));
-                    if (!c->minimized) desk_focus(d,i);
+                    if (!c->minimized) {
+                        if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+                        else desk_focus(d,i);
+                    }
                     /* fx-2: its task button, as for a native window. */
                     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
                     return 0;
@@ -3995,7 +4024,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
          * gave the focus back to its owner at the hiding PLACE; shown later
          * without an activation request, it stayed inactive with its owner
          * active under it (acceptance run c634b7c6, Quake III's Welcome page). */
-        else if (was && !c->minimized && (c->v3_style&DESK_V3_MODAL) && d->focus>=0 && d->focus!=i &&
+        else if (was && !c->minimized && !desk_autoplay_present_blocked(d,c) && (c->v3_style&DESK_V3_MODAL) && d->focus>=0 && d->focus!=i &&
                  desk_modal_target(d,d->focus)==i) desk_focus(d,d->focus);
         break;
     }
@@ -4020,7 +4049,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_ACTIVATE:
         /* Activation alone must never show a hidden window. */
         if (p.focused && c->minimized==2) { error=-EINVAL; break; }
-        if (p.focused) { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
+        if (p.focused) {
+            if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+            else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
+        }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;
     case DESK_SET_TITLE:
@@ -4087,8 +4119,6 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_CRASH: case DESK_V3_RESTART: {
         if (d->v3_dialog_kind) { error=-EBUSY; break; }
         if (p.opcode==DESK_V3_RESTART && !d->v3_restart) { error=-ENOSYS; break; }
-        desk_v3_revoke(d); desk_v3_pointer_release(d);
-        d->v3_dialog_kind=p.opcode==DESK_V3_CRASH ? 1 : 2; d->v3_dialog_pid=c->pid; d->v3_restart_flags=p.flags;
         char text[320];
         if (p.opcode==DESK_V3_CRASH) {
             struct ciuki_w32_fault fault={.kind=W32_REPORT_CRASH,.pid=c->pid,.code=p.flags,.eip=p.values[0]};
@@ -4096,7 +4126,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_w32_fault_dialog(d,&fault);break;
         }
         else snprintf(text,sizeof(text),"Setup wants to restart Windows. CiukiOS will close all Windows programs and finish the installation.");
-        desk_shell_message(d,p.opcode==DESK_V3_CRASH ? "Windows program error" : "Restart CiukiOS",text,p.opcode==DESK_V3_CRASH);
+        desk_shell_notice_dialog(d,"Restart CiukiOS",text,DU_DLG_ICON_INFO,2,c->pid,p.flags,NULL);
         break;
     }
     case DESK_CLOSE:
