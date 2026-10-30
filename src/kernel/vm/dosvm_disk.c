@@ -538,10 +538,17 @@ int dosvm_disk_write_ready(struct dosvm *v)
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
         save_deferred(v,SAVE_DEFER_CAPACITY);
-        uint32_t flags=irq_save(); v->save_lazy_next=g_ticks; irq_restore(flags);
+        /* The PIT tick that normally notifies the supervisor runs on this
+         * VM's own thread, which is waiting here: kick the lazy commit
+         * ourselves, or nothing drains the buffer (real image, 2026-10-30). */
+        uint32_t flags=irq_save(); v->save_lazy_next=g_ticks;
+        bool kick=!v->save_lazy_busy && !v->save_lazy_notified;
+        if (kick) v->save_lazy_notified=true;
+        irq_restore(flags);
+        if (kick && proc_notify) proc_notify();
         int e=fs_request_check(); if (e) return e;
         uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
-        if (now-begin>=DOS_FILE_BUDGET_US) return -VFS_ETIMEOUT;
+        if (now-begin>=DOS_FILE_WRITE_BUDGET_US) return -VFS_ETIMEOUT;
         if (r) r->pause(r->arg); else task_sleep_ms(1);
     }
     return 0;
