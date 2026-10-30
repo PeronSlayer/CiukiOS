@@ -225,14 +225,36 @@ unsupported:
     ah(f,0x86); carry(f,true); return 0;
 }
 
+/* Independent BIOS/DOS wall clock: IRQ0 coalescing must neither lose time
+ * nor replay guest handlers. Fractional ticks survive every clock turn.
+ * Use the BIOS day scale, also used by dosvm_rtc_ticks at POST. */
+void dosvm_bios_clock(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    uint64_t now = g_ticks, elapsed = now - v->bios_tick_at;
+    if (!elapsed) { irq_restore(flags); return; }
+    v->bios_tick_at = now;
+    uint64_t fraction = elapsed % 86400000u * 0x1800B0u + v->bios_fraction;
+    uint64_t ticks = fraction / 86400000u + v->bios_ticks;
+    v->bios_fraction = fraction % 86400000u;
+    v->midnight += (uint8_t)(elapsed / 86400000u + ticks / 0x1800B0u);
+    uint32_t count = ticks % 0x1800B0u;
+    if (count != v->bios_ticks) {
+        v->bios_ticks = count;
+        dosvm_write(v, 0x46C, &v->bios_ticks, 4);
+    }
+    if (elapsed / 86400000u || ticks >= 0x1800B0u)
+        dosvm_write(v, 0x470, &v->midnight, 1);
+    irq_restore(flags);
+}
+
 int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
 {
     uint16_t ax = f->tf.eax;
     uint8_t fn = ax >> 8;
     switch (vector) {
     case 8: {
-        if (++v->bios_ticks >= 0x1800B0) { v->bios_ticks = 0; v->midnight++; }
-        dosvm_write(v, 0x46C, &v->bios_ticks, 4); dosvm_write(v, 0x470, &v->midnight, 1);
+        dosvm_bios_clock(v);
         return 0;
     }
     case 9: return dosvm_kbd_bios(v);
@@ -311,12 +333,15 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         carry(f, true); return 0;
     case 0x19: dosvm_stop(v->info.key, DOSVM_RESET); return 0;
     case 0x1A:
+        dosvm_bios_clock(v);
         if (fn == 0) {
             low(&f->tf.ecx, v->bios_ticks >> 16); low(&f->tf.edx, v->bios_ticks);
-            f->tf.eax = (f->tf.eax & ~255u) | v->midnight; v->midnight = 0; carry(f, false); return 0;
+            f->tf.eax = (f->tf.eax & ~255u) | v->midnight; v->midnight = 0;
+            dosvm_write(v, 0x470, &v->midnight, 1); carry(f, false); return 0;
         }
         if (fn == 1) {
             v->bios_ticks = (((uint32_t)(uint16_t)f->tf.ecx << 16) | (uint16_t)f->tf.edx) % 0x1800B0;
+            v->bios_fraction = 0;
             dosvm_write(v, 0x46C, &v->bios_ticks, 4); carry(f, false); return 0;
         }
         int64_t local, changed;
@@ -382,6 +407,7 @@ int dosvm_bios_init(struct dosvm *v)
     bda16(v, 0x485, 16);
     /* G1: the tick count starts at the local time of day, as after POST. */
     int64_t local;
+    v->bios_tick_at = g_ticks;
     if (vm_local(v, &local)) { v->bios_ticks = dosvm_rtc_ticks(local); dosvm_write(v, 0x46C, &v->bios_ticks, 4); }
     for (unsigned i = 0; i < 2000; i++) v->text[i] = 0x0720;
     /* Text output belongs to the VGA model (dosvm_vga_init); no text buffer flush. */

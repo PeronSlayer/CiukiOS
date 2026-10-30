@@ -180,3 +180,78 @@ sandbox; leak detection was not disabled. Exact commands, every nonzero
 exit, additional audio/latency results and remaining runtime work are in
 `build/codex/fx-gameport2-report.md`. No QEMU or image-build evidence is
 claimed for this amendment.
+
+## Amendment 2: bounded IRQ0 delivery under CPU contention
+
+Research and implementation decision (2026-10-30):
+
+- [DOSBox Staging timer.cpp](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/timer.cpp),
+  `PIT0_Event` and `counter_output`, use the same emulated PIC timeline for
+  interrupts and count readback. [dosbox.cpp](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/dosbox.cpp)
+  runs CPU work between emulated ticks and limits wall-clock catch-up.
+- The [Microsoft Windows 95 DDK VPICD descriptor](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S34DA.HTM)
+  separates EOI, IRET and timeout; its [VITD sample description](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S3188.HTM)
+  uses VM execution time for interval timing. The earlier
+  [Microsoft enhanced-mode DDK, chapters 27/37/39](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+  distinguishes VM execution time from system time and documents VTD system
+  clock updates. [Microsoft Q81592](https://jeffpar.github.io/kbarchive/kb/081/Q81592/)
+  likewise distinguishes VTD system time from cumulative active-VM time.
+- Windows 98 Resource Kit, local read-only `build/rskt/wrkc28_3.htm`,
+  “The Virtualization Driver”, confirms per-application device-state
+  virtualization. It does not specify an IRQ0 queue length or pacing quantum.
+  These references describe Windows enhanced-mode/9x, not NTVDM; they do
+  not establish that Windows 98 uses the exact policy chosen below.
+
+Use the directive's equivalent-bound option: retain the common wall/device
+timeline for PIT count/latch readback, SB/DMA, OPL status and audio events,
+but require foreground guest execution after IRQ0 completion before raising
+another PIT request, including a newly generated edge. Reserve the smaller
+of half a PIT period and 100 microseconds of foreground execution; monitor,
+ISR and descheduled time cannot pay this budget. Existing scheduler/exit
+TSC accounting supplies that execution clock. Without calibrated TSC, retain
+the half-period clock bound. Keep at most two pending edges (PIC plus owed),
+coalescing excess edges with the existing lost-edge counter. Thus overload
+reduces delivered INT 8 frequency without changing device frequency or
+replaying a long ISR backlog. Normal timer/PIC priority and other IRQs keep
+their existing behavior. This supersedes the four-edge/lossless catch-up
+policy recorded above and in fx-dospic for overload.
+
+Maintain BIOS time independently from wall milliseconds, with a retained
+fraction and the BIOS day modulus. Update BDA 40:6Ch/70h directly; the ROM
+INT 8 service synchronizes this clock instead of adding another tick. INT
+1Ah reads/sets use the same clock, so chaining the ROM, replacing INT 8,
+masking IRQ0 or descheduling cannot lose or double-count DOS/BIOS time.
+PIT counters advance analytically over the complete elapsed gap with 64-bit
+intermediates; remove the old 64 ms PIT time clamp. Otherwise a 500 ms
+deschedule would move OPL/audio by 500 ms but PIT readback by only 64 ms.
+The legacy `dropped_ticks` ABI statistic remains present, but no PIT time is
+discarded. Audio advancement and sample/event pacing retain their existing
+elapsed wall milliseconds and caps. The BIOS/DOS fallback clock also
+includes parked wall time, while PIT/audio remain frozen during an explicit
+full-screen suspension as before.
+
+Host verification: the default DOS VM harness passes 63282462 assertions
+with ASan/UBSan, and the canonical optimized build of that harness exits 0
+with the same count. There are 72 independent calibration cases: six IRQ
+routes, speeds 1/1, 1/10 and 1/50, and gaps 0/50/100/500 ms. Each finishes
+ten calibrations with exactly twenty delivered ticks, no tick at IRET or
+after off-CPU time alone, and foreground work between deliveries. PIT and
+audio elapsed clocks agree over the entire gap. BIOS time is checked at
+each minute for an hour (within one physical PIT tick), with IRQ0 masked,
+repeated chained BIOS calls, clock setting, multi-day rollover and parking.
+The 140 Hz late-service replay still delivers 704/704 edges without loss.
+The 20 ms ISR-stall replay now delivers 654 and coalesces 50 of 704 edges,
+in all six modes, with at most two pending requests and no recursive IRQ0.
+
+The unchanged latency limits pass all fifteen tests. Real-mode ISR activity
+is tracked by a bitmap, avoiding a sixteen-record scan on every accounting
+boundary. The snapshot fixture now closes a nonzero guest interval; its
+guest-phase snapshot uses 223 basic blocks against the existing 256 limit.
+The three changed C translation units pass i686 syntax checks with the
+canonical kernel flags. Audio passes 58756603 assertions; joystick storage,
+persistence and RC/HID pass 99, 5077 and 24747 respectively. Sanitized DOS,
+audio and joystick scripts still exit nonzero at shutdown because
+LeakSanitizer cannot inspect processes under this sandbox's ptrace policy;
+leak detection was not disabled. Full commands, intermediate failures,
+optimized evidence and remaining lead-owned validation are recorded in
+`build/codex/fx-gameport3-report.md`.

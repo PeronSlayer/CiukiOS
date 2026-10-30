@@ -2181,6 +2181,7 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     dosvm_uart_service(v,g_ticks); /* wakes a halted COM client, no hard-IRQ I/O */
     v->monitor.ticks = g_ticks;
     uint64_t elapsed = g_ticks - v->ticks;
+    v->clock_ms += elapsed; /* BIOS/DOS wall time also runs while parked */
     /* fx-16: a VM parked at its full-screen checkpoint (the switch, or a
      * background full-screen VM suspended by its settings) is a suspended
      * VM: VPICD simulates no interrupt into it (Win95 DDK,
@@ -2201,8 +2202,8 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     }
     dosvm_pool_irq_sample(v, elapsed);
     v->ticks = g_ticks;
-    v->clock_ms += elapsed;
     uint64_t begin = dosvm_perf_clock();
+    dosvm_bios_clock(v);
     if (elapsed) dosvm_pit_advance(v, elapsed);
     dosvm_irq_release(v);
     uint64_t audio = dosvm_perf_clock();
