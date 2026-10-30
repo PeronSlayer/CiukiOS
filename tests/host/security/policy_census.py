@@ -362,6 +362,9 @@ MAP['devctl'] = {
     'AUDIO_GET_CAPS': ('own stream (audio fd)', 'tests/host/desktop/sound_runtime_test.c::AUDIO_GET_CAPS'),
     'AUDIO_CAPTURE_READ': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_READ'),
     'AUDIO_CAPTURE_STOP': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_STOP'),
+    'AUDIO_NOTIFY_SOUND': ('own audio stream; kernel supplies caller pid', AUD + '::AUDIO_NOTIFY_SOUND'),
+    **{n: ('designated desktop only (mixer fd; SoundSentry session routing)', AUD + '::' + n)
+       for n in ('MIXER_GET_SOUND', 'MIXER_REPORT_SOUND', 'MIXER_SET_SENTRY')},
     'MIXER_GET_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_MASTER'),
     'MIXER_GET_DIAGNOSTICS': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_DIAGNOSTICS'),
     'MIXER_REFRESH_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_REFRESH_MASTER'),

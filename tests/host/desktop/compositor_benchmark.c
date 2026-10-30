@@ -35,8 +35,8 @@ static uint64_t ticks(void)
 
 #ifdef DESK_PROFILE
 static const char *const painter_names[]={"background_rows","windows","captions","shadows",
-    "icons","text","cursor","bars_menus","present_front_copy"};
-static uint64_t painter_cycles[9], painter_calls[9], profile_last;
+    "icons","text","cursor","bars_menus","present_front_copy","cursor_raster","cursor_state"};
+static uint64_t painter_cycles[11], painter_calls[11], profile_last;
 static int profile_stack[32], profile_depth, profiling;
 void compositor_profile_enter(const char *name)
 {
@@ -44,8 +44,8 @@ void compositor_profile_enter(const char *name)
     uint64_t now=ticks();
     if (profile_depth) painter_cycles[profile_stack[profile_depth-1]]+=now-profile_last;
     unsigned k=0;
-    while (k<9 && strcmp(name,painter_names[k])) k++;
-    assert(k<9 && profile_depth<32);
+    while (k<11 && strcmp(name,painter_names[k])) k++;
+    assert(k<11 && profile_depth<32);
     profile_stack[profile_depth++]=(int)k; painter_calls[k]++; profile_last=ticks();
 }
 void compositor_profile_leave(void)
@@ -225,6 +225,8 @@ static uint64_t damage_union(struct desktop *d, const struct desk_box *allowed, 
         for (unsigned k=0;k<d->damage.count;k++) dirty+=(unsigned)desk_contains(d->damage.boxes[k],x,y);
         for (unsigned k=0;k<d->move_damage.count;k++) dirty+=(unsigned)desk_contains(d->move_damage.boxes[k],x,y);
         for (unsigned k=0;k<n;k++) wanted|=(unsigned)desk_contains(allowed[k],x,y);
+        if (dirty>1 || (dirty && !wanted))
+            fprintf(stderr,"damage outside expected union at %d,%d dirty=%u allowed=%u\n",x,y,dirty,wanted);
         assert(dirty<=1 && (!dirty || wanted)); count+=dirty;
     }
     return count;
@@ -244,7 +246,7 @@ static void drag_and_menu_damage(struct desktop *d)
     desk_input(d,&e);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
     desk_input(d,&e); assert(d->drag==3); redraw_exact(d);
-    struct desk_box regions[8]; regions[0]=desk_outer(c);
+    struct desk_box regions[9]; regions[0]=desk_outer(c);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=64,.value2=32};
     desk_input(d,&e); regions[1]=desk_outer(c);
     uint64_t area=damage_union(d,regions,2);
@@ -268,10 +270,11 @@ static void drag_and_menu_damage(struct desktop *d)
     regions[3]=regions[2]; regions[3].x=c->frame.x+c->frame.w-DESK_BORDER;
     regions[4]=(struct desk_box){c->frame.x,c->frame.y+c->frame.h-DESK_BORDER,c->frame.w,DESK_BORDER};
     regions[5]=desk_task_button(d,3); regions[6]=(struct desk_box){0,0,W,DESK_BAR}; regions[7]=desk_start_bounds(d);
-    area=damage_union(d,regions,8); redraw_exact(d);
+    regions[8]=desk_taskbar(d); /* Start activates the shared topmost taskbar band. */
+    area=damage_union(d,regions,9); redraw_exact(d);
     assert(d->frame_stats.scene_px==area && area<=W*H/4);
     printf("DAMAGE theme=%s action=start_open scene_px=%llu menu_and_focus_cues=1\n",desk_theme->name,(unsigned long long)area);
-    desk_menu_close(d); area=damage_union(d,regions,8); redraw_exact(d);
+    desk_menu_close(d); area=damage_union(d,regions,9); redraw_exact(d);
     assert(d->frame_stats.scene_px==area && area<=W*H/4);
     printf("DAMAGE theme=%s action=start_close scene_px=%llu menu_and_focus_cues=1\n",desk_theme->name,(unsigned long long)area);
 }
@@ -310,15 +313,15 @@ int main(int argc, char **argv)
                (unsigned long long)(cycles[0] * 1000 / pixels % 1000),
                (unsigned long long)(times[SAMPLES / 2] / frames));
 #ifdef DESK_PROFILE
-        uint64_t breakdown[9][SAMPLES];
+        uint64_t breakdown[11][SAMPLES];
         for (int sample=0;sample<SAMPLES;sample++) {
             memset(painter_cycles,0,sizeof(painter_cycles)); memset(painter_calls,0,sizeof(painter_calls));
             profiling=1;
             for (unsigned n=0; n<frames; n++) desk_composite(d,screen);
             profiling=0; assert(!profile_depth);
-            for (unsigned k=0;k<9;k++) breakdown[k][sample]=painter_cycles[k]/frames;
+            for (unsigned k=0;k<11;k++) breakdown[k][sample]=painter_cycles[k]/frames;
         }
-        for (unsigned k=0;k<9;k++) {
+        for (unsigned k=0;k<11;k++) {
             qsort(breakdown[k],SAMPLES,sizeof(uint64_t),compare);
             printf("PAINTER theme=%s name=%s cycles_per_frame=%llu calls_per_frame=%llu\n",argv[3],painter_names[k],
                    (unsigned long long)breakdown[k][SAMPLES/2],(unsigned long long)(painter_calls[k]/frames));

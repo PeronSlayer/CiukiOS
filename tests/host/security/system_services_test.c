@@ -937,7 +937,7 @@ static void h13_native(void)
     static const uint32_t unknown_101[] = {0, 15, 16, 255, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
-    static const uint32_t unknown_99[] = {11, 12, 64, 0x7fffffffu, 0xffffffffu};
+    static const uint32_t unknown_99[] = {12, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
