@@ -271,7 +271,9 @@ static uint64_t h_wall(void *a) { (void)a;
 static bool h_stopped(void *a) { (void)a; return false; }
 static void h_pause(void *a) { (void)a;
 #ifdef H57_DOSPERF
-    if (perf_enabled) perf_schedule(1);
+    if (perf_enabled) {
+        if (perf_threaded) durability_provider_pause(); else perf_schedule(1);
+    }
 #endif
 }
 static bool hreq_cancelled(void *a) { (void)a; return false; }
@@ -285,7 +287,7 @@ static unsigned sector_delta(void) {
 }
 static void ifs_control(unsigned v) {
 #ifdef H57_DOSPERF
-    if (perf_enabled && v==0x30) { durability_provider_due(); return; }
+    if (perf_enabled && v==0x30) { if (!perf_threaded) durability_provider_due(); return; }
 #endif
     if (v==0x20) { if (held_n<64) held_samples[held_n++]=dfv2_ifs_held(&IFS); return; }
     if (v==0x21) { sector_snapshot=provider_sectors+int13_after; return; }
@@ -588,6 +590,8 @@ int main(int argc,char **argv) {
 #ifdef H57_DOSPERF
         else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
+        else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
+        else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
 #endif
 #endif
         else return 2;

@@ -48,7 +48,7 @@ def compile_ifs():
                     "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
                     "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
     subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
-                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify",
                     "tests/host/dos/unified_cpu_test.c", *VM, *h56.FS,
                     "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c",
                     "src/kernel/vm/dos_save.c", "src/kernel/vm/dos_save_store.c",
@@ -197,6 +197,7 @@ def released(run, name):
 
 
 def growing_file_tests(cpu, kernel, driver):
+    notification_tests(cpu, kernel, driver)
     cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
         (12, 512, False), (12, 2048, False), (12, 32768, False),
         (12, 512, True), (12, 32768, True))
@@ -213,6 +214,34 @@ def growing_file_tests(cpu, kernel, driver):
               f"growing-{chunk}: replay/census/data")
         check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
         print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
+def notification_tests(cpu, kernel, driver):
+    # Same 6 MiB open-file workload and production capacity wait on two
+    # tasks. No PIT is delivered; only proc_notify can dispatch the worker.
+    for chunk in (2048, 32768):
+        program = OUT / f"programs/NOTIFY{chunk}.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", f"-DCHUNK={chunk}", "-DTOTAL=6291456",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        for kick in (False, True):
+            run = boot(cpu, f"notify-{chunk}-{'kick' if kick else 'no-kick'}", kernel, "GROW.COM",
+                       {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                       args=("--dosperf-notify" if kick else "--dosperf-no-kick",))
+            check(run.field("CPU")["stop"] == ("0" if kick else "1"),
+                  f"notify-{chunk}: {'complete' if kick else 'watermark failure without kick'}")
+            if kick:
+                check("replay_size=6291456 live_size=6291456" in run.text and
+                      "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                      f"notify-{chunk}: full file/replay/census/data")
+                check("err=-205" not in run.text, f"notify-{chunk}: no timeout")
+            else:
+                check("negative=watermark-timeout assertions=complete" in run.text and
+                      "ifs-fail fn=1109 err=-205" in run.text,
+                      f"notify-{chunk}: negative control reproduced capacity deadline")
+            check("PIT_ticks=0" in run.text, f"notify-{chunk}: no PIT while waiting")
+            print("\n".join(line for line in run.text.splitlines()
+                            if line.startswith(("H57 DOSPERF", "H57 NOTIFY"))), flush=True)
 
 
 def main():

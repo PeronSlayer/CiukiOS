@@ -14,8 +14,21 @@ void durability_provider_tick(unsigned);
 void durability_provider_poll(void);
 void durability_provider_due(void);
 unsigned durability_provider_notifications(void);
+void durability_provider_supervisor_start(void);
+void durability_provider_supervisor_stop(void);
+void durability_provider_pause(void);
+unsigned durability_provider_runs(void);
+unsigned durability_provider_pauses(void);
+unsigned durability_provider_ticks(void);
 int durability_provider_ready(void *);
 static bool perf_enabled,perf_cut,perf_counting;
+static bool perf_threaded,perf_no_kick;
+static unsigned perf_suppressed;
+void __real_proc_notify(void);
+void __wrap_proc_notify(void) {
+    if (perf_no_kick) { perf_suppressed++; return; }
+    __real_proc_notify();
+}
 static uint8_t *perf_disk;
 static struct blkdev perf_device;
 static struct fat_volume perf_fat;
@@ -81,7 +94,9 @@ static struct blkdev *perf_open(void) {
     size_t done=0; PERF_OK(vfs_write(&perf_table,h,base,base_bytes,&done)); assert(done==base_bytes); free(base);
     PERF_OK(vfs_commit(&perf_table,h)); PERF_OK(vfs_close(&perf_table,h));
     memset(perf_id.base,'a',64); perf_id.base[64]=0;
-    return perf_source();
+    struct blkdev *source=perf_source();
+    if (perf_threaded) durability_provider_supervisor_start();
+    return source;
 }
 static void perf_schedule(unsigned ms) {
     /* A runnable supervisor consumes a notification once, even when the
@@ -95,16 +110,39 @@ static void perf_after_gate(void) {
     struct dos_save *s=durability_provider_save();
     if (s->pending>perf_max_pending) perf_max_pending=s->pending;
     perf_counting=true;
-    perf_schedule(35); /* observed reflected-interrupt spacing, not ATA time */
+    if (perf_threaded) g_ticks+=35; /* no PIT and no supervisor dispatch */
+    else perf_schedule(35); /* observed reflected-interrupt spacing, not ATA time */
     if (perf_cut && IFS.stats.written_bytes>=6u*1024*1024 && s->pending) { stopped=0; x86emu_stop(E); }
 }
 static void perf_finish(void) {
+    if (perf_threaded) durability_provider_supervisor_stop();
     struct fat_entry entry; CVOL.table.request=0;
     PERF_OK(vfs_stat(&CVOL.table,"C:\\GROW.DAT",&entry)); perf_live_size=entry.size;
     printf("H57 DOSPERF live_size=%u pending=%u max_pending=%u notifications=%u committed_bytes=%u cache_bytes=%u ATA_commands=%llu physical_bytes=%llu barriers=%llu ATA_model_us=%llu longest_request_us=%llu\n",
         perf_live_size,durability_provider_save()->pending,perf_max_pending,durability_provider_notifications(),
         durability_provider_save()->committed,8u*1024*1024,(unsigned long long)perf_commands,
         (unsigned long long)perf_bytes,(unsigned long long)perf_flushes,(unsigned long long)perf_ata_us,(unsigned long long)perf_longest);
+    if (perf_threaded) {
+        printf("H57 NOTIFY kick=%u pauses=%u supervisor_runs=%u suppressed=%u PIT_ticks=%u\n",
+            !perf_no_kick,durability_provider_pauses(),durability_provider_runs(),perf_suppressed,
+            durability_provider_ticks());
+        assert(!durability_provider_ticks());
+        assert(durability_provider_pauses());
+        if (perf_no_kick) {
+            /* Same request sequence, with only the capacity proc_notify
+             * removed: no supervisor service, then a watermark timeout. */
+            assert(stopped==1 && IFS.stats.failed==1 && IFS.stats.critical==1);
+            assert(perf_live_size>=1500000 && perf_live_size<2u*1024*1024);
+            assert(dos_save_buffer_pressure(durability_provider_save()));
+            assert(!durability_provider_notifications() && !durability_provider_runs());
+            assert(perf_suppressed==1 && !perf_flushes && !perf_commands);
+            assert(perf_longest>=DOS_FILE_WRITE_BUDGET_US);
+            puts("H57 NOTIFY negative=watermark-timeout assertions=complete");
+            return;
+        }
+        assert(durability_provider_runs() && durability_provider_notifications());
+        assert(!perf_suppressed);
+    }
     assert(perf_longest<=2000000);
     assert(perf_max_pending<=3584 && !durability_provider_save()->failed);
     if (stopped==0 && !perf_cut) {

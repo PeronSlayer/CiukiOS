@@ -538,9 +538,9 @@ int dosvm_disk_write_ready(struct dosvm *v)
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
         save_deferred(v,SAVE_DEFER_CAPACITY);
-        /* The PIT tick that normally notifies the supervisor runs on this
-         * VM's own thread, which is waiting here: kick the lazy commit
-         * ourselves, or nothing drains the buffer (real image, 2026-10-30). */
+        /* Wake the supervisor directly before sleeping for capacity. Do not
+         * rely on a later PIT notification to drain this buffer. The global
+         * scheduler tick also serves idle and halted VMs independently. */
         uint32_t flags=irq_save(); v->save_lazy_next=g_ticks;
         bool kick=!v->save_lazy_busy && !v->save_lazy_notified;
         if (kick) v->save_lazy_notified=true;
