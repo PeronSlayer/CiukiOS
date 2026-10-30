@@ -269,9 +269,8 @@ def released(run, name):
 
 
 def growing_file_tests(cpu, kernel, driver):
-    space_tests(cpu, kernel, driver)
-    notification_tests(cpu, kernel, driver)
-    progress_tests(cpu, kernel, driver)
+    for name, action in (("space", space_tests), ("notifications", notification_tests), ("progress", progress_tests)):
+        independent_group(name, lambda action=action: action(cpu, kernel, driver))
     cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
         (12, 512, False), (12, 2048, False), (12, 32768, False),
         (12, 512, True), (12, 32768, True))
@@ -369,6 +368,21 @@ def notification_tests(cpu, kernel, driver):
                         if line.startswith(("H57 DOSPERF", "H57 CAPACITY", "H57 TOTAL"))), flush=True)
 
 
+group_results = []
+
+
+def independent_group(name, action):
+    """Keep independent regressions running after a failed check or harness."""
+    before = len(failures)
+    try:
+        action()
+    except (Exception, SystemExit) as error:
+        check(False, f"{name}: {type(error).__name__}: {error}")
+    added = failures[before:]
+    group_results.append((name, added[0] if added else None))
+    print(f"H57 GROUP {name}: {'FAIL first=' + added[0] if added else 'PASS'}", flush=True)
+
+
 def main():
     if "--lfn-fork-build" in sys.argv[1:]:
         # Same source/binary hash validation as the De-ICE supplemental
@@ -412,125 +426,167 @@ def main():
     files = guest | {"/CIUKIDF.SYS": driver}
     boots = 0
     pakread = module("h57_pakread", ROOT / "tests/host/dos/pakread.py")
-    check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads")
+    independent_group("pakread", lambda: check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads"))
     boots += 5
-    growing_file_tests(cpu, kernel, driver)
+    independent_group("growing-files", lambda: growing_file_tests(cpu, kernel, driver))
 
-    lfn_regression(cpu, kernel, driver)
+    independent_group("lfn", lambda: lfn_regression(cpu, kernel, driver))
 
-    # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
-    run = boot(cpu, "ifs", kernel, "H57.COM F", files, args=("--d=" + str(dvol),))
-    boots += 1
-    for test in H57_TESTS:
-        check(passed(run, test), f"ifs: guest test {test}")
-    check("H57 END fails=0000" in run.e9, "ifs: guest failures")
-    ifs, io = field(run, "IFS"), field(run, "IO")
-    check(ifs["active"] == "1" and ifs["owned"] == "c" and ifs["activations"] == "1" and ifs["refusals"] == "0",
-          f"ifs: activation {ifs}")
-    check(io["int13_after"] == "0" and int(io["int13_before"]) > 0, f"ifs: guest INT 13h after activation {io}")
-    check(ifs["critical"] == "3" and ifs["retries"] == "1" and io["critical_status"] == "3" and
-          io["adapter_retries"] == "1" and ifs["forged"] == "0", f"ifs: critical producers {ifs} {io}")
-    check(ifs["opens"] == ifs["closes"], f"ifs: every native description closed by DOS {ifs}")
-    held = field(run, "HELD")
-    check(held["final"] == "1", f"ifs: one retained search (no file) before VM stop {held}")
-    native = run.field("NATIVE")
-    check(native["bound"] == "1" and native["refused"] == "0", f"ifs: binding {native}")
-    released(run, "ifs")
-
-    # Genuine unowned A: takes K2043's own 69h/IOCTL path. Compare errors,
-    # carry, INT 24h count and the complete guarded packet against pristine.
-    floppy_serial = {}
-    for name, kern, device in (("serial-floppy-pristine", pristine, b""),
-                               ("serial-floppy-ifs", kernel, None)):
-        extra = {} if device is None else {"device": device}
-        run = boot(cpu, name, kern, "H57.COM P", files, **extra)
+    def group_ifs():
+        nonlocal boots
+        # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
+        run = boot(cpu, "ifs", kernel, "H57.COM F", files, args=("--d=" + str(dvol),))
         boots += 1
-        check(passed(run, "serial-floppy") and "H57 END fails=0000" in run.e9,
-              f"{name}: guest completion")
-        floppy_serial[name] = re.findall(r"^H57 SERIAL ([0-9A-F]+)$", run.e9, re.M)
-        check(len(floppy_serial[name]) == 2, f"{name}: get/set serial results")
-        released(run, name)
-    check(floppy_serial["serial-floppy-pristine"] == floppy_serial["serial-floppy-ifs"],
-          f"unowned floppy serial results differ: {floppy_serial}")
+        for test in H57_TESTS:
+            check(passed(run, test), f"ifs: guest test {test}")
+        check("H57 END fails=0000" in run.e9, "ifs: guest failures")
+        ifs, io = field(run, "IFS"), field(run, "IO")
+        check(ifs["active"] == "1" and ifs["owned"] == "c" and ifs["activations"] == "1" and ifs["refusals"] == "0",
+              f"ifs: activation {ifs}")
+        check(io["int13_after"] == "0" and int(io["int13_before"]) > 0, f"ifs: guest INT 13h after activation {io}")
+        check(ifs["critical"] == "3" and ifs["retries"] == "1" and io["critical_status"] == "3" and
+              io["adapter_retries"] == "1" and ifs["forged"] == "0", f"ifs: critical producers {ifs} {io}")
+        check(ifs["opens"] == ifs["closes"], f"ifs: every native description closed by DOS {ifs}")
+        held = field(run, "HELD")
+        check(held["final"] == "1", f"ifs: one retained search (no file) before VM stop {held}")
+        native = run.field("NATIVE")
+        check(native["bound"] == "1" and native["refused"] == "0", f"ifs: binding {native}")
+        released(run, "ifs")
 
-    # Independent replay of the original installers' pathname/drive calls,
-    # including the valid-path and missing-parent outcomes. No game media.
-    regression = h56.assemble(ROOT / "tests/host/dos/h57/deice.asm", OUT / "programs/DEICESEQ.COM")
-    run = boot(cpu, "deice-regression", kernel, "DEICESEQ.COM", files | {"/DEICESEQ.COM": regression},
-               args=("--d=" + str(dvol), "--trace-ints"))
-    boots += 1
-    check(passed(run, "deice-path-sequence") and run.field("CPU")["stop"] == "0", "deice-regression: call sequence")
-    check(field(run, "IO")["int13_after"] == "0", "deice-regression: no guest sectors after activation")
-    released(run, "deice-regression")
+    independent_group("ifs", group_ifs)
 
-    if "--deice" in sys.argv[1:]:
-        originals = module("h57_deice", ROOT / "tests/host/dos/deice.py")
-        check(originals.run(cpu, kernel, driver), "deice-originals: optional pinned installers")
+    def group_serial_packets():
+        nonlocal boots
+        # Genuine unowned A: takes K2043's own 69h/IOCTL path. Compare errors,
+        # carry, INT 24h count and the complete guarded packet against pristine.
+        floppy_serial = {}
+        for name, kern, device in (("serial-floppy-pristine", pristine, b""),
+                                   ("serial-floppy-ifs", kernel, None)):
+            extra = {} if device is None else {"device": device}
+            run = boot(cpu, name, kern, "H57.COM P", files, **extra)
+            boots += 1
+            check(passed(run, "serial-floppy") and "H57 END fails=0000" in run.e9,
+                  f"{name}: guest completion")
+            floppy_serial[name] = re.findall(r"^H57 SERIAL ([0-9A-F]+)$", run.e9, re.M)
+            check(len(floppy_serial[name]) == 2, f"{name}: get/set serial results")
+            released(run, name)
+        check(floppy_serial["serial-floppy-pristine"] == floppy_serial["serial-floppy-ifs"],
+              f"unowned floppy serial results differ: {floppy_serial}")
 
-    descent2 = module("h57_descent2", ROOT / "tests/host/dos/descent2.py")
-    check(descent2.regression(cpu, kernel, driver), "descent2: independent buffer regression")
-    boots += 1
-    if "--descent2" in sys.argv[1:]:
-        check(descent2.run(cpu, kernel, driver), "descent2: optional pinned installer")
+    independent_group("serial-packets", group_serial_packets)
 
-    # The f3-56 guest suite over the live backend (EXEC, TSR, PSP, internals).
-    run = boot(cpu, "ifs-h56", kernel, "H56.COM N", files)
-    boots += 1
-    h56.common_pass(run, "ifs-h56", ("spoof", "exec-after-spoof"))
-    check(field(run, "IO")["int13_after"] == "0", "ifs-h56: guest INT 13h after activation")
-    released(run, "ifs-h56")
-
-    # Activation barrier (f3-57 Amendment 1): a refused activation stops the
-    # VM at the lifecycle gate with one record, before INSTALL/shell and
-    # without a halted guest; /LOCAL keeps the local FAT; a view beyond
-    # LASTDRIVE is refused after the mount and unwound.
-    run = boot(cpu, "strict-mount", kernel, "H57.COM F", files, args=("--ifs-fail=mount",))
-    boots += 1
-    check("H56 VMSTOP stopped=1 record=[dosvm] unified_activation_refused reason=native_mount_failed" in run.text and
-          "failure=none" in run.text and "system stopped" not in run.con and not run.e9.strip(),
-          "strict-mount: VM stopped at the gate with one record")
-    ifs, io = field(run, "IFS"), field(run, "IO")
-    check(ifs["active"] == "0" and ifs["refusals"] == "1" and io["mounts"] == "0" and
-          run.field("GATES")["local"] == "0", f"strict-mount: nothing published {ifs} {io}")
-    run = boot(cpu, "local-mount", kernel, "H57.COM U", files, args=("--ifs-fail=mount",),
-               device=b"DEVICE=C:\\CIUKIDF.SYS /LOCAL\r\n")
-    boots += 1
-    check("H56 VMSTOP stopped=0" in run.text, "local-mount: /LOCAL does not stop the VM")
-    check(passed(run, "local") and "H57 END fails=0000" in run.e9 and
-          "CiukiDOS: DFV2 binding refused (error 31); continuing unbound" in run.con, "local-mount: local FAT")
-    check(run.field("GATES")["local"] == "0" and field(run, "IFS")["active"] == "0", "local-mount: unbound")
-    run = boot(cpu, "lastdrive", kernel, "H57.COM F", files, args=("--d=" + str(dvol), "--ifs-fail=lastdrive"),
-               lastdrive=b"Y")
-    boots += 1
-    ifs, io = field(run, "IFS"), field(run, "IO")
-    check("record=[dosvm] unified_activation_refused reason=owned_drive_beyond_lastdrive" in run.text and
-          io["mounts"] == "1" and io["unmounts"] == "1" and ifs["active"] == "0" and
-          "system stopped" not in run.con and not run.e9.strip(),
-          f"lastdrive: refused after the mount, unwound, VM stopped {ifs} {io}")
-
-    # The unchanged f3-48 basic-fixture battery: pristine kernel (local FAT,
-    # no driver) against the fork with the live IFS.
-    probes = h56.conformance_probes()
-    results = {}
-    for name, kern, device in (("battery-pristine", pristine, b""), ("battery-ifs", kernel, None)):
-        args = {} if device is None else {"device": device}
-        run = boot(cpu, name, kern, "RUNALL.COM", files | probes["files"], directories=probes["directories"], **args)
+    def group_deice_regression():
+        nonlocal boots
+        # Independent replay of the original installers' pathname/drive calls,
+        # including the valid-path and missing-parent outcomes. No game media.
+        regression = h56.assemble(ROOT / "tests/host/dos/h57/deice.asm", OUT / "programs/DEICESEQ.COM")
+        run = boot(cpu, "deice-regression", kernel, "DEICESEQ.COM", files | {"/DEICESEQ.COM": regression},
+                   args=("--d=" + str(dvol), "--trace-ints"))
         boots += 1
-        results[name] = dict(re.findall(r"^(D48\d{3}) (PASS|FAIL) [0-9A-F]{4}$", run.e9, re.M))
-        check("RUNALL END" in run.e9 and "RUNALL EXECFAIL" not in run.e9 and "RUNALL CDFAIL" not in run.e9,
-              f"{name}: runner")
-        check(len(results[name]) == len(probes["tags"]), f"{name}: {len(results[name])} results")
-        if device is None:
-            check(field(run, "IFS")["active"] == "1" and field(run, "IO")["int13_after"] == "0",
-                  f"{name}: live IFS without guest INT 13h")
-    differ = sorted(k for k in results["battery-pristine"] if results["battery-pristine"][k] != results["battery-ifs"].get(k))
-    check(not differ, f"battery differs on {differ}")
-    passed_count = sum(v == "PASS" for v in results["battery-ifs"].values())
-    print(f"H57 battery: {len(probes['tags'])} basic f3-48 probes; pristine vs live IFS differences: {differ or 'none'}; "
-          f"{passed_count} PASS on the IFS", flush=True)
+        check(passed(run, "deice-path-sequence") and run.field("CPU")["stop"] == "0", "deice-regression: call sequence")
+        check(field(run, "IO")["int13_after"] == "0", "deice-regression: no guest sectors after activation")
+        released(run, "deice-regression")
 
+    independent_group("deice-regression", group_deice_regression)
+
+    def group_deice_originals():
+        nonlocal boots
+        if "--deice" in sys.argv[1:]:
+            originals = module("h57_deice", ROOT / "tests/host/dos/deice.py")
+            check(originals.run(cpu, kernel, driver), "deice-originals: optional pinned installers")
+
+    independent_group("deice-originals", group_deice_originals)
+
+    def group_descent2():
+        nonlocal boots
+        descent2 = module("h57_descent2", ROOT / "tests/host/dos/descent2.py")
+        check(descent2.regression(cpu, kernel, driver), "descent2: independent buffer regression")
+        boots += 1
+        if "--descent2" in sys.argv[1:]:
+            check(descent2.run(cpu, kernel, driver), "descent2: optional pinned installer")
+
+    independent_group("descent2", group_descent2)
+
+    def group_ifs_h56():
+        nonlocal boots
+        # The f3-56 guest suite over the live backend (EXEC, TSR, PSP, internals).
+        run = boot(cpu, "ifs-h56", kernel, "H56.COM N", files)
+        boots += 1
+        h56.common_pass(run, "ifs-h56", ("spoof", "exec-after-spoof"))
+        check(field(run, "IO")["int13_after"] == "0", "ifs-h56: guest INT 13h after activation")
+        released(run, "ifs-h56")
+
+    independent_group("ifs-h56", group_ifs_h56)
+
+    def group_strict_mount():
+        nonlocal boots
+        # Activation barrier (f3-57 Amendment 1): a refused activation stops the
+        # VM at the lifecycle gate with one record, before INSTALL/shell and
+        # without a halted guest; /LOCAL keeps the local FAT; a view beyond
+        # LASTDRIVE is refused after the mount and unwound.
+        run = boot(cpu, "strict-mount", kernel, "H57.COM F", files, args=("--ifs-fail=mount",))
+        boots += 1
+        check("H56 VMSTOP stopped=1 record=[dosvm] unified_activation_refused reason=native_mount_failed" in run.text and
+              "failure=none" in run.text and "system stopped" not in run.con and not run.e9.strip(),
+              "strict-mount: VM stopped at the gate with one record")
+        ifs, io = field(run, "IFS"), field(run, "IO")
+        check(ifs["active"] == "0" and ifs["refusals"] == "1" and io["mounts"] == "0" and
+              run.field("GATES")["local"] == "0", f"strict-mount: nothing published {ifs} {io}")
+    independent_group("strict-mount", group_strict_mount)
+
+    def group_local_mount():
+        nonlocal boots
+        run = boot(cpu, "local-mount", kernel, "H57.COM U", files, args=("--ifs-fail=mount",),
+                   device=b"DEVICE=C:\\CIUKIDF.SYS /LOCAL\r\n")
+        boots += 1
+        check("H56 VMSTOP stopped=0" in run.text, "local-mount: /LOCAL does not stop the VM")
+        check(passed(run, "local") and "H57 END fails=0000" in run.e9 and
+              "CiukiDOS: DFV2 binding refused (error 31); continuing unbound" in run.con, "local-mount: local FAT")
+        check(run.field("GATES")["local"] == "0" and field(run, "IFS")["active"] == "0", "local-mount: unbound")
+    independent_group("local-mount", group_local_mount)
+
+    def group_lastdrive():
+        nonlocal boots
+        run = boot(cpu, "lastdrive", kernel, "H57.COM F", files, args=("--d=" + str(dvol), "--ifs-fail=lastdrive"),
+                   lastdrive=b"Y")
+        boots += 1
+        ifs, io = field(run, "IFS"), field(run, "IO")
+        check("record=[dosvm] unified_activation_refused reason=owned_drive_beyond_lastdrive" in run.text and
+              io["mounts"] == "1" and io["unmounts"] == "1" and ifs["active"] == "0" and
+              "system stopped" not in run.con and not run.e9.strip(),
+              f"lastdrive: refused after the mount, unwound, VM stopped {ifs} {io}")
+
+    independent_group("lastdrive", group_lastdrive)
+
+    def group_conformance():
+        nonlocal boots
+        # The unchanged f3-48 basic-fixture battery: pristine kernel (local FAT,
+        # no driver) against the fork with the live IFS.
+        probes = h56.conformance_probes()
+        results = {}
+        for name, kern, device in (("battery-pristine", pristine, b""), ("battery-ifs", kernel, None)):
+            args = {} if device is None else {"device": device}
+            run = boot(cpu, name, kern, "RUNALL.COM", files | probes["files"], directories=probes["directories"], **args)
+            boots += 1
+            results[name] = dict(re.findall(r"^(D48\d{3}) (PASS|FAIL) [0-9A-F]{4}$", run.e9, re.M))
+            check("RUNALL END" in run.e9 and "RUNALL EXECFAIL" not in run.e9 and "RUNALL CDFAIL" not in run.e9,
+                  f"{name}: runner")
+            check(len(results[name]) == len(probes["tags"]), f"{name}: {len(results[name])} results")
+            if device is None:
+                check(field(run, "IFS")["active"] == "1" and field(run, "IO")["int13_after"] == "0",
+                      f"{name}: live IFS without guest INT 13h")
+        differ = sorted(k for k in results["battery-pristine"] if results["battery-pristine"][k] != results["battery-ifs"].get(k))
+        check(not differ, f"battery differs on {differ}")
+        passed_count = sum(v == "PASS" for v in results["battery-ifs"].values())
+        print(f"H57 battery: {len(probes['tags'])} basic f3-48 probes; pristine vs live IFS differences: {differ or 'none'}; "
+              f"{passed_count} PASS on the IFS", flush=True)
+
+    independent_group("conformance", group_conformance)
+
+    quakeopen = module("h57_quakeopen", ROOT / "tests/host/dos/quakeopen.py")
+    independent_group("quakeopen", lambda: check(quakeopen.run(kernel, driver), "quakeopen: EXEC/DPMI host-stack file calls"))
     if failures:
-        print(f"H57 FAIL: {len(failures)} checks failed")
+        print(f"H57 FAIL: {len(failures)} checks failed; first={failures[0]}")
         return 1
     record = dict(first=str(fork_a / "build.json"), second=str(fork_b / "build.json"), cpu_boot="PASS",
                   ifs="PASS", boots=boots, runtime_acceptance="pending-lead-f3-48-qemu-and-t23")
@@ -574,8 +630,6 @@ def main():
     print("H57 install: kernel=unified guest = fork kernel + CIUKIDF.SYS + DEVICE line; tampered records and "
           "a corrupted driver refused", flush=True)
     production_vm(installed, identity)
-    quakeopen = module("h57_quakeopen", ROOT / "tests/host/dos/quakeopen.py")
-    check(quakeopen.run(kernel, driver), "quakeopen: EXEC/DPMI host-stack file calls")
     if failures:
         QUALIFIED.unlink(missing_ok=True)
         print(f"H57 FAIL: {len(failures)} checks failed")
@@ -586,4 +640,13 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    exit_status = 1
+    try:
+        exit_status = main()
+    finally:
+        failed_groups = [(name, first) for name, first in group_results if first]
+        print(f"SUMMARY H57: groups={len(group_results)} failed={len(failed_groups)} checks_failed={len(failures)} exit={exit_status}", flush=True)
+        for name, first in failed_groups:
+            print(f"FAILED H57 {name}: first={first}", flush=True)
+
+    sys.exit(exit_status)
