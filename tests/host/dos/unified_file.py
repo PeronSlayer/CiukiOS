@@ -202,6 +202,7 @@ def released(run, name):
 
 def growing_file_tests(cpu, kernel, driver):
     notification_tests(cpu, kernel, driver)
+    progress_tests(cpu, kernel, driver)
     cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
         (12, 512, False), (12, 2048, False), (12, 32768, False),
         (12, 512, True), (12, 32768, True))
@@ -218,6 +219,27 @@ def growing_file_tests(cpu, kernel, driver):
               f"growing-{chunk}: replay/census/data")
         check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
         print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
+def progress_tests(cpu, kernel, driver):
+    program = OUT / "programs/PROGRESS.COM"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["nasm", "-f", "bin", "-DCHUNK=32768", "-DTOTAL=12582912",
+                    "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+    for stalled in (False, True):
+        run = boot(cpu, "progress-stalled" if stalled else "progress-slow", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-stall" if stalled else "--dosperf-slow",))
+        if stalled:
+            check(run.field("CPU")["stop"] == "1" and "stalled_ms=30000 error=ETIMEOUT" in run.text,
+                  "progress: stopped device expires after 30 s and raises retryable INT24")
+        else:
+            check(run.field("CPU")["stop"] == "0" and "result=complete" in run.text and
+                  "replay_size=12582912 live_size=12582912" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "progress: 12 MiB COPY, six-second commits, calls over 30 s, replay/data")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 PROGRESS", "H57 COMMIT", "[dosvm] lazy-run"))), flush=True)
 
 
 def notification_tests(cpu, kernel, driver):

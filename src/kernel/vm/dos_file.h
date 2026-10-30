@@ -13,6 +13,7 @@
 #define DOS_FILE_DEVICES 22u
 #define DOS_FILE_BUDGET_US 2000000u
 #define DOS_FILE_WRITE_BUDGET_US 30000000u
+#define DOS_FILE_WRITE_LIMIT_US 600000000u
 #define DOS_FILE_FCBS 32u
 struct dos_file_far { uint16_t off, seg; };
 struct dos_file_frame {

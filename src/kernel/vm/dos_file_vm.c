@@ -202,10 +202,13 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     dosvm_disk_view_leave(v,view);
 }
 static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
+static uint32_t unified_write_progress(void *arg,uint64_t *completed) { return dosvm_disk_write_progress(arg,completed); }
 static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified;
     struct storage *storage=storage_get();
     s->write_ready=unified_write_ready;
+    s->write_progress=unified_write_progress;
+    v->save_progress_clock=file_wall;
     if (!storage || !storage->ready || v->file_volume) return -FS_EIO;
     dosvm_disk_provider_init(v,&r->provider);
     int e=dos_file_volume_open(&r->volume,&storage->cache,unified_source(r),file_disk_writable(v));

@@ -349,6 +349,11 @@ ordinary DOS queries and lock waits, but not as a lifetime limit for a write
 or durable close on a slow disk. Unified IFS mutations, close, explicit
 commit, reset and synchronous opens use a 30 s total request budget; read
 queries retain 2 s. INT 24h retries share the original operation's deadline.
+fx-dosperf amendment 6 changes redirector writes to a 30 s no-progress
+deadline: accepted native write slices and successful nonempty journal
+commits renew it. A fixed ten-minute wall-clock ceiling bounds each attempt,
+including nested storage scopes. Empty polls and failed commits do not renew
+it. Queries and other mutation budgets are unchanged.
 These values are CiukiOS policy, not claimed Windows 98 constants. Journal
 append and commit replace a DOS file deadline with a 30 s storage context,
 preserving task identity and VM cancellation. Nested storage and journal
@@ -498,7 +503,7 @@ the old deadline still holds. Timer callbacks only wake the supervisor;
 snapshot capture and durable writeback retain their existing ownership.
 A transient native `EAGAIN` during a later write slice unwinds native
 ownership and retries capacity admission plus the unfinished byte offset
-under the original deadline. A capacity wake is never exposed as DOS
+under the request's progress deadline and fixed wall-clock ceiling. A capacity wake is never exposed as DOS
 "drive not ready"; terminal/device and media-generation errors retain
 normal handling. Zero-length write/truncate retries use the same rule.
 Rate-limited `lazy-defer` records distinguish capacity waits, unfinished
