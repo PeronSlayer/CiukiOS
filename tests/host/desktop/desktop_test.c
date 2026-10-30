@@ -1466,8 +1466,12 @@ static void test_power_policy(void)
            !power_sounds[SOUND_INFORMATION] && power_sounds[SOUND_ERROR]==1);   /* the message window's warning */
     assert(!d.sh.want_power); power_drain(); assert(begins(PP_PBT_BATTERYLOW)==1);
     power_poll(t23(3,0),3);
-    assert(!strcmp(d.sh.message_title,"Critical Battery Alarm") && strstr(d.sh.message_text,"will now shut down") && power_sounds[SOUND_ERROR]==2);
+    /* Service alarms queue without replacing the message being read. Their
+     * power action still takes effect independently of dialog presentation. */
+    assert(!strcmp(d.sh.message_title,"Low Battery Alarm") && d.sh.notice_count==1 && power_sounds[SOUND_ERROR]==1);
     assert(d.sh.want_power==2 && !d.sh.want_power_force && !d.sh.want_standby);
+    desk_request_close(&d,d.focus); desk_shell_tick(&d);
+    assert(!strcmp(d.sh.message_title,"Critical Battery Alarm") && strstr(d.sh.message_text,"will now shut down") && power_sounds[SOUND_ERROR]==2);
     d.sh.want_power=0; power_poll(t23(2,0),3); assert(!d.sh.want_power);   /* once per discharge */
     /* Stand by qualified: the critical action stands by, with Force. */
     d.sh.power_cfg.critical.force=1; d.sh.power_alarm=(struct pp_alarm_state){0};

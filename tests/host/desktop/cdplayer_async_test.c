@@ -8,6 +8,8 @@
 static DWORD (W32API *pending)(void *);
 static void *pending_arg;
 static unsigned worker,complete,shown,hidden,boxes,destroyed,calls,fail_open,have_disc,closes;
+static unsigned plays,resumes,loads,swap_during_position,swap_during_load;
+static const char *fail_query;
 static uintptr_t next_window=1;
 static char displayed[160];
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *a,DWORD stack,DWORD(W32API *fn)(void *),void *arg,DWORD flags,DWORD *id)
@@ -21,16 +23,36 @@ uint32_t W32API mciSendStringA(const char *s,char *out,uint32_t cap,uintptr_t ca
     (void)callback;assert(worker);calls++;
     if (!strcmp(s,"close cd")) { closes++;return 0; }
     if (!strcmp(s,"pause cd")) return MCIERR_HARDWARE;
+    if (!strcmp(s,"resume cd")) { resumes++;return 0; }
     if (!strncmp(s,"open ",5)) { assert(shown);return fail_open ? MCIERR_DEVICE_NOT_READY : 0; }
     if (!strcmp(s,"set cd time format tmsf")) return 0;
+    if (fail_query && !strcmp(s,fail_query)) return MCIERR_HARDWARE;
+    if (!strcmp(s,"info cd identity")) {
+        if (!have_disc) return MCIERR_DEVICE_NOT_READY;
+        snprintf(out,cap,"disc-%u",have_disc);return 0;
+    }
     if (!strcmp(s,"status cd number of tracks")) {
         if (!have_disc) return MCIERR_DEVICE_NOT_READY;
-        snprintf(out,cap,"1");return 0;
+        loads++;snprintf(out,cap,"%u",have_disc==1 ? 1 : 2);return 0;
     }
-    if (!strcmp(s,"status cd type track 01")) { snprintf(out,cap,"audio");return 0; }
-    if (!strcmp(s,"status cd position track 01") || !strcmp(s,"status cd position") || !strcmp(s,"status cd length track 01")) {
-        snprintf(out,cap,"01:00:00");return 0;
+    unsigned track=0;
+    if (sscanf(s,"status cd type track %u",&track)==1) {
+        snprintf(out,cap,have_disc==2 && track==1 ? "other" : "audio");return 0;
     }
+    if (sscanf(s,"status cd length track %u",&track)==1) {
+        snprintf(out,cap,"%02u:00:00",have_disc);return 0;
+    }
+    if (sscanf(s,"status cd position track %u",&track)==1) {
+        snprintf(out,cap,"%02u:00:00",track);
+        if (swap_during_load) { swap_during_load=0;have_disc=2; }
+        return 0;
+    }
+    if (!strcmp(s,"status cd position")) {
+        snprintf(out,cap,"01:00:00");
+        if (swap_during_position) { swap_during_position=0;have_disc=2; }
+        return 0;
+    }
+    if (!strncmp(s,"play cd from ",13)) plays++;
     return 0;
 }
 BOOL W32API mciGetErrorStringA(uint32_t e,char *s,uint32_t cap)
@@ -82,6 +104,37 @@ int main(void)
     finish();window_proc(h,0x111,1,0);assert(io.operation==IO_PLAY && !complete);
     finish();window_proc(h,0x113,0,0);
     finish();CloseHandle(io_thread);io_thread=0;
+    /* Replacement while a position request is pending, without an empty
+     * result: drop old metadata, selection and completion notification. */
+    strcpy(cd.title,"Previous disc");strcpy(cd.names[1],"Previous track");
+    unsigned before_loads=loads;
+    assert(device_start(h,IO_POSITION,0));swap_during_position=1;advance_pending=1;
+    finish();device_poll(h,0);
+    assert(cd.tracks==2 && cd.track==2 && !cd.audio[1] && cd.audio[2]);
+    assert(!strcmp(cd.length[2],"02:00:00") && !cd.title[0] && !cd.names[1][0]);
+    assert(!advance_pending && !strcmp(displayed,"Audio CD") && loads==before_loads+1);
+    assert(device_start(h,IO_POSITION,0));finish();device_poll(h,0);
+    assert(loads==before_loads+1); /* unchanged identity does not reload TOC */
+    /* A failed request can race a replacement as well. Its actual error
+     * survives, while the published model must still describe the new disc. */
+    assert(device_start(h,IO_POSITION,0));have_disc=1;fail_query="status cd position";
+    finish();device_poll(h,0);fail_query=0;
+    assert(io.error==MCIERR_HARDWARE && cd.tracks==1 && !strcmp(cd.length[1],"01:00:00"));
+    have_disc=2;refresh(h);finish();device_poll(h,0);
+    /* A Play queued from disc 2 cannot start a track on disc 1. */
+    unsigned before_plays=plays;
+    assert(device_start(h,IO_PLAY,0));have_disc=1;finish();device_poll(h,0);
+    assert(plays==before_plays && cd.tracks==1 && cd.track==1);
+    /* Replacement in the middle of a TOC read invalidates the mixed load. */
+    swap_during_load=1;refresh(h);finish();device_poll(h,0);
+    assert(io.error && !cd.tracks && !cd.track && !cd.audio[1]);
+    /* An incomplete TOC must preserve the actual error and clear its prefix. */
+    fail_query="status cd length track 02";refresh(h);finish();device_poll(h,0);
+    assert(io.error==MCIERR_HARDWARE && !cd.tracks && !cd.track && !cd.audio[1] && !cd.disc_key[0]);
+    assert(!boxes);fail_query=0;refresh(h);finish();device_poll(h,0);
+    assert(cd.tracks==2 && cd.track==2);
+    command(h,"resume cd");have_disc=1;finish();device_poll(h,0);
+    assert(!resumes && cd.tracks==1 && cd.track==1);
     command(h,"pause cd");finish(); /* late failure must not surface after Close */
     window_proc(h,WM_CLOSE,0,0);assert(hidden==1 && !destroyed && io.operation==IO_CLOSE && !boxes);
     finish();window_proc(h,0x113,0,0);assert(destroyed==1 && closes==1 && !boxes && !io_thread);
@@ -90,6 +143,6 @@ int main(void)
     closing=0;opened=0;fail_open=1;refresh(h);before=calls;
     window_proc(h,WM_CLOSE,0,0);assert(hidden==2 && destroyed==1 && calls==before && !boxes);
     finish();window_proc(h,0x113,0,0);assert(destroyed==2 && !io_thread && !boxes);
-    puts("PASS CD Player: deferred open/refresh/play/poll, no-disc state, Close during blocked open, no late message box");
+    puts("PASS CD Player: deferred I/O, no-disc/Close, replacement during pending I/O and TOC load, stale Play discarded, incomplete TOC error preserved");
     return 0;
 }

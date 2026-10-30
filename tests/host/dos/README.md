@@ -9,6 +9,18 @@ conformance from assembly checks. The contract is
 
 ## Host checks available now
 
+The independent DOS/4GW LE DPMI lock probe exercises relocated code/data,
+selector bases, untouched 0501h memory, conventional memory and 260 nested
+locks. It uses the production VM and keeps ASan/UBSan leak checking enabled:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/dpmilock.py
+```
+
+If the current unified fork cannot build in the sandbox, `--reference`
+selects the pinned FreeDOS 1.3 reference guest with the same production VM
+and DPMI code. That fallback does not qualify the unified DOS kernel.
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 
@@ -27,6 +39,22 @@ SHA-pinned archives (no implicit downloads), run:
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
 ```
+
+When Watcom cannot execute in the sandbox, add `--fork-artifacts=/path/to/fork-a`
+to run the full H57 suite against matching existing `fork-a`, sibling `fork-b`
+and `pristine` builds. The runner checks the pinned source/manifest and binary
+hashes and both determinism records, never modifies the supplied directories,
+and compiles the current host code. All guest checks and leak settings remain
+the same. This replays existing DOS build evidence; it does not rebuild DOS.
+
+H57 also always runs `h57/lfn.asm`, an archive-independent DOS Box LFN
+regression over the live native FAT: mixed-case creation, ordinary DOS
+I/O/dup/close, colliding aliases, both search time formats, explicit FindClose,
+truename, rename/delete, SUBST shared with the short-name dispatcher, read-only
+D:, volume information, alias basis and FILETIME conversion. A supplemental
+run against a source/binary-hash-matching existing fork is available with
+`nice -n 19 python3 -B tests/host/dos/unified_file.py --lfn-fork-build DIR`.
+It keeps leak detection enabled and never publishes fork qualification.
 
 The optional replay checks both default and edited destinations, hashes the
 copied payload, and reproduces the missing-parent error when text is appended
@@ -442,7 +470,27 @@ For a focused rerun after a successful fork build, use
 after checking every current pinned source hash and both binary hashes;
 this mode does not write a fork qualification record or claim a fresh build.
 `--reproduce` selects the two 4 MiB/2 KiB–32 KiB cases used before the fix.
+
+Amendment 9's focused production regressions run with
+`nice -n 19 bash tests/host/dos/run_persistent_saves.sh --admission` and are
+also part of the default saves suite. They fill the real outer FAT without
+freeing space before orderly volume/disk close, exercise retained close
+ownership after timeout, shrink 12 MiB to 6 MiB across repeated drains with
+an exact cluster census, and place capacity failures after sectors 0 through
+8 of a 4 KiB IFS slice. The latter checks one journal data record for each
+offset-distinct sector and exact replay data. Leak detection stays enabled.
 Leak detection stays at the runner's default in every mode.
+
+For COPY replay diagnosis, `CIUKI_COPY_SEED=<nonzero integer>` enables seeded
+host sleeps at writer entry, capacity rejection, commit entry/exit and replay
+teardown. It does not advance the modeled clock or change any I/O result.
+A replay byte failure prints `H57 COPY mismatch` with the first file offset,
+expected/actual byte, logical LBA, indexed journal header offset, batch ordinal
+and the journal's byte before retaining the original assertion.
+`run_persistent_saves.sh --snapshot` also forces cached foreground reads and
+overwrites at every stopped writeback write/barrier, and forces a shared-cap
+rejection with a repair-reserve overwrite, cache refill, retirement and retry.
+Those interleavings use condition-variable handoffs, independently of sleeps.
 
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh

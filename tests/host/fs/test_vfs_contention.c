@@ -77,6 +77,7 @@ void vfs_hold_observer(char drive,uint32_t ms,const struct vfs_hold_info *h,uint
     if (drive=='D') {
         assert(fake_clock && !waiters && h->task.id==43 && !strcmp(h->task.name,"abcdefghijklmno"));
         assert(!strcmp(h->op,"log_reserve") && ms==(threshold_holds ? 75u : 50u));
+        assert(h->read_bytes==28 && h->chain_steps==3);
         threshold_holds++; return;
     }
     if (strcmp(h->op,"write")) return;
@@ -181,13 +182,15 @@ int main(void) {
     memset(diagnostic.task.name,'x',sizeof(diagnostic.task.name));
     memcpy(diagnostic.task.name,"abcdefghijklmno",15); diagnostic.task.id=43;
     diagnostic.operation="log_reserve";
+    struct fs_read_evidence read_evidence={.bytes=28,.chain_steps=17};
+    diagnostic.read_evidence=&read_evidence;
     fake_clock=true; clock_ms=1000;
     struct fs_request_scope scope; fs_request_enter(&scope,&diagnostic);
     vfs_lock(&v,1u<<3); assert(namespace_locks==1 && volume_locks==1);
-    clock_ms+=49; vfs_unlock(&v); assert(!threshold_holds && !namespace_locks && !volume_locks);
-    vfs_lock(&v,1u<<3); clock_ms+=50; vfs_unlock(&v); assert(threshold_holds==1);
+    read_evidence.chain_steps+=3; clock_ms+=49; vfs_unlock(&v); assert(!threshold_holds && !namespace_locks && !volume_locks);
+    vfs_lock(&v,1u<<3); read_evidence.chain_steps+=3; clock_ms+=50; vfs_unlock(&v); assert(threshold_holds==1);
     vfs_lock(&v,1u<<3); struct vfs_io_state io=vfs_io_begin_locked(&v);
-    clock_ms+=75; vfs_io_end_locked(&v,io); vfs_unlock(&v); assert(threshold_holds==2);
+    read_evidence.chain_steps+=3; clock_ms+=75; vfs_io_end_locked(&v,io); vfs_unlock(&v); assert(threshold_holds==2);
     fs_request_leave(&scope);
     /* Failed namespace admission has no lock to release; a cancelled volume
      * ticket must defer its captured wait until the namespace is dropped. */

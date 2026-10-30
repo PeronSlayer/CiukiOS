@@ -267,6 +267,37 @@ static void perf_if_live(struct dosvm *v, unsigned n)
                   v->info.key.id, v->info.key.generation, n, enable[0], enable[1], enable[2], enable[3], enable[4], enable[5],
                   samples, clear, outside, depth, retired, expired, c0, m0, c5, m5, c7, m7);
 }
+/* fx-rottirq: the ordinary serial profile identifies an RM INT exit but
+ * not its vector. Reuse the disk window's existing ranking only while a
+ * DSP cause has been unacknowledged for 500 ms. Snapshot gates/PC together;
+ * formatting stays outside the IF-clear transaction. No IRQ repair here. */
+static void perf_sb_wait_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n)
+{
+    uint32_t flags = irq_save();
+    const struct dosvm_sb16 *sb = &v->audio.sb;
+    uint64_t age = g_ticks - sb->irq_tick;
+    if (!(flags & V86_IF) || !(sb->causes & 3) || age < 500 || v->info.state >= DOSVM_STOPPING) {
+        irq_restore(flags); return;
+    }
+    uint16_t cs = v->frame.tf.cs, ax = v->frame.tf.eax, owed = v->irq.owed;
+    uint32_t ip = v->frame.tf.eip;
+    uint16_t irr = v->monitor.pic[0].irr | (uint16_t)v->monitor.pic[1].irr << 8;
+    uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
+    uint16_t imr = v->monitor.pic[0].imr | (uint16_t)v->monitor.pic[1].imr << 8;
+    unsigned irq = sb->irq, cause = sb->causes, depth = v->dpmi.depth;
+    bool vif = v->monitor.vif, pm = v->frame_pm;
+    irq_restore(flags);
+    klog_periodic("[dosvm] irq_wait vm=%u gen=%u n=%u ms=%llu irq=%u cause=%u vif=%u pm=%u depth=%u pc=%04x:%08x ax=%04x irr=%04x isr=%04x imr=%04x owed=%04x",
+        v->info.key.id, v->info.key.generation, n, age, irq, cause, vif, pm, depth,
+        cs, ip, ax, irr, isr, imr, owed);
+    for (unsigned i = 0; i < 3 && i < DOSVM_PERF_TOP; i++) {
+        const struct dosvm_hot_cost *q = &s->top_vector[i];
+        if (q->count) klog_periodic("[dosvm] perf_vector vm=%u gen=%u n=%u window_ms=%u rank=%u path=%s vector=%02x calls=%u us=%llu",
+            v->info.key.id, v->info.key.generation, n, s->ms, i + 1,
+            q->id < 256 ? "int" : q->id < 512 ? "bios" : "pm",
+            q->id & 255, q->count, perf_us(q->cycles));
+    }
+}
 static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n,
                       const struct dosvm_disk_cost *disk)
 {
@@ -343,6 +374,7 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                       id, gen, n, i + 1, q->id < 256 ? "int" : q->id < 512 ? "bios" : "pm",
                       q->id & 255, q->count, perf_us(q->cycles));
     }
+    perf_sb_wait_live(v, s, n);
 }
 
 static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)

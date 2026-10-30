@@ -7,6 +7,10 @@ static void episodes(void)
     struct lr_state s={0}; unsigned drive=0;
     const uint64_t capacity=512*LR_MIB, threshold=lr_disk_threshold(capacity);
     assert(threshold==capacity/10);
+    assert(lr_disk_threshold(0)==0);
+    assert(lr_disk_threshold(256*LR_MIB)==256*LR_MIB/10);
+    assert(lr_disk_threshold(510*LR_MIB)==510*LR_MIB/10);
+    assert(lr_disk_threshold(512*LR_MIB+1)==(512*LR_MIB+1)/20);
     assert(lr_disk_threshold(1024*LR_MIB)==1024*LR_MIB/20);
     assert(lr_disk_threshold(2048*LR_MIB)==2048*LR_MIB/40);
     assert(lr_disk_threshold(4096*LR_MIB)==4096*LR_MIB*12/1000);
@@ -156,12 +160,181 @@ static void delivery(unsigned mode)
     assert(!d.sh.notification.active && !s->memory_pending);
     wm_end();
 }
+/* Full production input/IPC and compositing paths for DOS and Win32. */
+static void foreground_notice(unsigned mode, int win32, int kind)
+{
+    wm_begin(mode,1);
+    int foreground=win32 ? wm_v3_window(DESK_V3_OVERLAPPED,-1,12,54,180,100) :
+        app_open("dosbox",180,100,12,54)->slot;
+    assert(foreground>=0); desk_focus(&d,foreground);
+    struct desk_client *app=&d.clients[foreground];
+    int channel=win32 ? d.clients[v3_root].channel : app->channel;
+    for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    fake_sent=0;
+    key(0x1e,1); /* The notice must not synthesize a release of held input. */
+    int notice=-1;
+    struct lr_state *s=&d.sh.lowres; s->memory.interactive=1;
+    if (kind==LR_LOW_DISK || kind==LR_FULL_DISK) {
+        lr_disk_sample(s,2,1,1,1,512*LR_MIB,kind==LR_FULL_DISK ? 0 : LR_MIB);
+        desk_shell_lowres_present(&d);
+    } else if (kind==LR_MEMORY) {
+        s->memory_pending=1; desk_shell_lowres_present(&d);
+    } else if (kind==4) {
+        d.autoplay_fs=&wm_vfs; assert(!desk_autoplay_prepare(&d));
+        app->awaiting_frame=app->launch_frame_pending=0;
+        struct desk_autoplay *a=&d.sh.autoplay;
+        a->phase=AP_READY; a->saved=-1; a->active.drive=3;
+        a->active.generation=a->seen[3]=1;
+        snprintf(a->content.root,sizeof(a->content.root),"/mnt/d");
+        desk_autoplay_service(&d); assert(a->open);
+        for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_AUTOPLAY) notice=i;
+    }
+    else desk_shell_notice(&d,"Service error","An asynchronous service failed.",1);
+    if (notice<0) for (int i=0;i<DESK_CLIENTS;i++)
+        if (d.clients[i].window && d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus==foreground && d.keys[0x1e]);
+    struct desk_client *n=&d.clients[notice];
+    assert(!n->minimized && !n->owner_id && n->flash && n->notice_flash_ns);
+    assert(n->order<app->order && desk_modal_target(&d,foreground)==foreground);
+    struct desk_box button=desk_task_button(&d,notice); assert(button.w>0 && button.h>0);
+    wm_frame("background notice below foreground");
+    tap(DU_KEY_ENTER); tap(DU_KEY_ESC); key(0x1e,0);
+    assert(d.focus==foreground && n->window && (kind!=4 || !d.sh.autoplay.want_commit));
+    for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    unsigned held=0, enter=0, escape=0;
+    for (unsigned i=0;i<fake_sent;i++) {
+        struct desk_packet packet; assert(desk_parse(&fake_messages[i],0,NULL,&packet));
+        if (packet.opcode!=DESK_KEY) continue;
+        assert(fake_destinations[i]==channel);
+        if (win32) assert(packet.window_id==app->v3_id && packet.generation==app->v3_generation);
+        if (packet.event.code==0x1e) { assert(packet.event.value==(held==0)); held++; }
+        if (packet.event.code==DU_KEY_ENTER) { assert(packet.event.value==(enter==0)); enter++; }
+        if (packet.event.code==DU_KEY_ESC) { assert(packet.event.value==(escape==0)); escape++; }
+    }
+    assert(held==2 && enter==2 && escape==2);
+    d.now_ns=n->notice_flash_ns; desk_shell_tick(&d);
+    assert(!n->flash && d.focus==foreground); wm_frame("notice taskbar flash off");
+    d.now_ns=n->notice_flash_ns; desk_shell_tick(&d);
+    assert(n->flash && d.focus==foreground); wm_frame("notice taskbar flash on");
+    if (kind==5) /* An exposed caption also activates the notice directly. */
+        click(n->frame.x+n->frame.w-80,n->frame.y+DESK_TITLE/2,CIUKI_BUTTON_LEFT);
+    else click(button.x+button.w/2,button.y+button.h/2,CIUKI_BUTTON_LEFT);
+    assert(d.focus==notice && !n->flash && !n->notice_flash_ns && n->order>app->order);
+    wm_frame("user activates notice");
+    tap(DU_KEY_ESC); if (d.sh.notification.active) tap(DU_KEY_ESC);
+    if (kind==LR_LOW_DISK || kind==LR_FULL_DISK) {
+        assert(d.focus==foreground);
+        struct desk_box tray=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION);
+        click(tray.x+tray.w/2,tray.y+tray.h/2,CIUKI_BUTTON_LEFT);
+        assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE &&
+            !d.clients[d.focus].notice_flash_ns && d.sh.confirm==SH_CONFIRM_CLEANUP);
+        tap(DU_KEY_ESC);
+    }
+    if (kind==4) desk_autoplay_stop(&d);
+    wm_end();
+}
+static void menu_notice(unsigned mode)
+{
+    wm_begin(mode,1);
+    int foreground=app_open("dosbox",180,100,12,54)->slot;
+    desk_menu_open(&d,SH_MENU_START,0,0);
+    assert(d.menu_open && d.focus<0 && d.menu_focus==foreground);
+    desk_shell_notice(&d,"Service error","A delayed error during a menu command.",1);
+    assert(d.menu_open && d.sh.levels && d.focus<0 && d.menu_focus==foreground);
+    wm_frame("service notice preserves menu command");
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE)
+        desk_drop_client(&d,i);
+    assert(d.menu_open && d.focus<0); /* disappearance cannot activate a program either */
+    desk_menu_close(&d); assert(d.focus==foreground);
+    wm_end();
+}
+/* A delayed service failure must not answer or replace a user's question. */
+static void confirmation_notice(unsigned mode, int yes)
+{
+    wm_begin(mode,1);
+    int owner=app_open("files",180,100,12,54)->slot;
+    char *paths[]={"/Documents/Desktop/delete-me.txt"};
+    assert(!desk_folder_delete_request(&d,paths,1,0));
+    int question=d.focus; uint32_t id=d.clients[question].window_id;
+    assert(d.sh.confirm==SH_CONFIRM_DELETE && d.clients[question].owner_id==d.clients[owner].window_id);
+    assert(d.sh.folder->pending_count==1);
+    char text[320]; snprintf(text,sizeof(text),"%s",d.sh.message_text);
+    desk_shell_notice(&d,"Service error","A delayed launch failed.",1);
+    desk_shell_notice_dialog(&d,"Restart CiukiOS","A delayed restart request.",DU_DLG_ICON_INFO,2,700,9,NULL);
+    desk_shell_notice(&d,"Service info","Another delayed result.",0);
+    desk_shell_tick(&d);
+    assert(d.focus==question && d.clients[question].window_id==id && d.sh.confirm==SH_CONFIRM_DELETE);
+    assert(!strcmp(text,d.sh.message_text) && d.sh.folder->pending_count==1 && !d.v3_dialog_kind);
+    assert(d.sh.notice_count==3 && desk_modal_target(&d,owner)==question);
+    wm_frame("service results preserve Delete confirmation");
+    /* Yes queues the deletion; No leaves the worker idle. */
+    if (yes) {
+        struct desk_box b=desk_content(&d.clients[question]);
+        assert(desk_internal_click(&d,question,b.x+b.w-130,b.y+b.h-22));
+    } else tap(DU_KEY_ESC);
+    assert(!d.sh.confirm && !d.sh.folder->pending_count);
+    assert(!!d.sh.folder->busy==!!yes && d.focus==owner);
+    desk_shell_tick(&d);
+    assert(d.focus==owner && d.sh.notice_count==2 && !strcmp(d.sh.message_title,"Service error"));
+    int notice=-1;
+    for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal==DESK_INTERNAL_MESSAGE) notice=k;
+    assert(notice>=0 && !d.clients[notice].owner_id && d.clients[notice].flash);
+    desk_drop_client(&d,notice); desk_shell_tick(&d);
+    assert(d.focus==owner && d.v3_dialog_kind==2 && d.v3_dialog_pid==700 && d.v3_restart_flags==9);
+    for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal==DESK_INTERNAL_MESSAGE) desk_drop_client(&d,k);
+    desk_shell_tick(&d); assert(!d.v3_dialog_kind && !strcmp(d.sh.message_title,"Service info"));
+    assert(!d.sh.notice_count && d.focus==owner);
+    wm_frame("queued notices retain independent action state");
+    wm_end();
+}
+static void late_autoplay_window(unsigned mode, int win32, int exclusive)
+{
+    wm_begin(mode,1);
+    int foreground=app_open("dosbox",180,100,12,54)->slot;
+    uint32_t pid=d.clients[foreground].pid;
+    struct fake_app *a=NULL;
+    /* Begin the launch before the foreground application becomes exclusive. */
+    if (win32) {
+        v3_peer(take_fd()); d.clients[v3_root].launch_origin=DESK_LAUNCH_AUTOPLAY;
+    } else {
+        desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL);
+        assert(!desk_task_launch(&d,"files","/mnt/d")); a=last_app; app_spawned(a);
+    }
+    key(0x1e,1);
+    d.sh.lowres.memory.fullscreen=!exclusive;
+    if (exclusive) { d.v3_lease_state=1; d.v3_lease_pid=pid; d.v3_lease_window=d.clients[foreground].window_id; }
+    int notice;
+    if (win32) notice=wm_v3_window(DESK_V3_OVERLAPPED,-1,220,70,180,100);
+    else { app_create_window(a); notice=a->slot; }
+    assert(notice>=0 && d.clients[notice].launch_origin==DESK_LAUNCH_AUTOPLAY);
+    assert(d.focus==foreground && d.keys[0x1e] && d.clients[notice].order<d.clients[foreground].order);
+    assert(d.clients[notice].flash && d.clients[notice].notice_flash_ns && d.v3_lease_state==(unsigned)exclusive);
+    if (win32) {
+        wm_v3_activate(notice,1);
+        assert(d.focus==foreground && d.keys[0x1e] && d.v3_lease_state==(unsigned)exclusive);
+    }
+    d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
+    key(0x1e,0); wm_frame("late AutoPlay window is shown without activation");
+    struct desk_box button=desk_task_button(&d,notice);
+    click(button.x+button.w/2,button.y+button.h/2,CIUKI_BUTTON_LEFT);
+    assert(d.focus==notice && !d.clients[notice].flash && !d.clients[notice].notice_flash_ns);
+    wm_end();
+}
+
 int main(void)
 {
     (void)wm_rows; (void)wm_fuzz; (void)report;
     (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz;
     episodes(); sampling();
-    for (unsigned m=0;m<WM_MODES;m++) delivery(m);
+    for (unsigned m=0;m<WM_MODES;m++) {
+        delivery(m);
+        menu_notice(m);
+        confirmation_notice(m,0); confirmation_notice(m,1);
+        for (int win32=0;win32<2;win32++) for (int exclusive=0;exclusive<2;exclusive++)
+            late_autoplay_window(m,win32,exclusive);
+        for (int win32=0;win32<2;win32++) for (int kind=LR_LOW_DISK;kind<=5;kind++)
+            foreground_notice(m,win32,kind);
+    }
     puts("PASS ER-6 thresholds, hysteresis, episodes, deferral, largest programs and Cleanup action");
     fflush(stdout);
     return 0;

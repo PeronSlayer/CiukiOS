@@ -431,6 +431,13 @@ static int pin_page(struct dosvm *v, uint32_t index)
     if (d) d->pins++;
     return 0;
 }
+/* Read-only refusal diagnostics; UINT32_MAX means outside the pool. */
+uint32_t dosvm_pool_page_state(const struct dosvm *v, uint32_t linear)
+{
+    uint32_t index;
+    if (linear < VM_POOL_BASE || pool_index(v, linear, &index)) return UINT32_MAX;
+    return page_at(v, index)->state;
+}
 /* Pins cover whole pool pages in [linear, linear + pages * 4 KiB); low
  * pages are always resident and need none. All or nothing. */
 int dosvm_pool_pin(struct dosvm *v, uint32_t linear, uint32_t pages)

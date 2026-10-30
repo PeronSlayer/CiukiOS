@@ -123,6 +123,20 @@ static int block(struct fs_ro_volume *v, uint64_t lba, uint8_t *buf)
                          s->blocks ? s->blocks - 1 : v->start + v->sectors - 1, 1, v->start + v->sectors);
     return 0;
 }
+/* ECMA-119 9.1.5: binary calendar and signed 15-minute UTC offset.
+ * Unspecified or malformed optional dates remain unavailable. */
+static uint64_t recording_time(const uint8_t *p) {
+    unsigned year=1900+p[0],month=p[1],day=p[2]; int zone=(int8_t)p[6];
+    static const uint8_t months[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    bool leap=!(year%4) && (year%100 || !(year%400));
+    if (!month || month>12 || !day || day>months[month-1]+(month==2 && leap) ||
+        p[3]>23 || p[4]>59 || p[5]>59 || zone<-48 || zone>52) return 0;
+    int64_t days=0;
+    for (unsigned y=1900;y<year;y++) days+=365+(!(y%4) && (y%100 || !(y%400)));
+    for (unsigned m=1;m<month;m++) days+=months[m-1]+(m==2 && leap);
+    int64_t seconds=(days+day-1)*86400+p[3]*3600+p[4]*60+p[5]-zone*900;
+    return (uint64_t)(seconds+9435484800LL)*10000000u; /* 1601 -> 1900 */
+}
 static __attribute__((noinline)) int record_named(struct fs_ro_volume *v, uint64_t id, struct iso_record *r, const char *source)
 {
     uint64_t lba = id / ISO_BLOCK;
@@ -169,6 +183,7 @@ static __attribute__((noinline)) int record_named(struct fs_ro_volume *v, uint64
         values(v, lba, source, ISO_DATA_LENGTH, 0, 2, r->bytes, be32(p + 14),
                1, available * ISO_BLOCK, ISO_BLOCK, available);
     r->node.id = id; r->node.size = r->bytes;
+    r->node.write_time=recording_time(p+18);
     r->node.attr = FS_RO_READONLY | (r->flags & 2 ? FS_RO_DIRECTORY : 0) | (r->flags & 1 ? 2 : 0);
     if (r->name_length == 1 && r->identifier[0] <= 1) {
         memcpy(r->node.name, r->identifier[0] ? ".." : ".", r->identifier[0] ? 3 : 2);

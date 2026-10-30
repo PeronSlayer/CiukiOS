@@ -1,7 +1,7 @@
 {
   "added": {
     "ciuki/ciukidf.asm": {
-      "sha256": "499c8bec5e9bd01f92ffdc23097afa76e4eea87cc8d9f28ded744735e9480bc2",
+      "sha256": "e2f9145229ddf9adda89c755389c28ab9ca0b8a2cb6ced8cf5dc2582542b26bf",
       "source": "ciuki/fork/drivers/ciukidf.asm"
     },
     "hdr/ciuki.h": {

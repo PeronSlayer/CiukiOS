@@ -539,6 +539,7 @@ struct dosvm {
     } ports[DOSVM_PORTS];
     uint8_t port_hint[4]; /* checked slot hints: PIT, keyboard, VGA, other */
     struct dpmi dpmi;        /* f3-04 kernel DPMI host, idle until the first entry */
+    struct dpmi_fail_log dpmi_fail;
     /* f3-12: routine UART diagnostics wait for the outermost guest IRQ to
      * return. Fixed storage, independent of guest memory and PIC state. */
     struct {

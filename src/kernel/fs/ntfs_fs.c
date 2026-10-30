@@ -24,6 +24,7 @@
 
 struct raw {
     uint64_t ref, size;
+    uint64_t create_time, access_time, write_time;
     uint32_t name, alias, attrs;
     int32_t status;
     uint8_t ns, directory, keep;
@@ -94,6 +95,9 @@ static int mount_ntfs(struct fs_ro_volume *v)
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
     int e = ntfs_ro_mount((uint8_t *)s + workspace_offset(), ws, lib_read, s, 512, v->sectors, &s->lib, &reason);
     if (!e) {
+        uint8_t boot[512];
+        e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
+        v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
         v->diagnostic = "ntfs"; return 0;
     }
@@ -125,6 +129,7 @@ static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
     s->io_error = 0;
     int e = result(s, ntfs_ro_root(s->lib, &n)); if (e) return e;
     fill(out, n.reference, n.reference, 0, true, 0); memcpy(out->name, "/", 2);
+    out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
     return 0;
 }
 /* Validates an id (sequence number included) and reports its authoritative
@@ -136,6 +141,7 @@ static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
     s->io_error = 0;
     int e = result(s, ntfs_ro_open(s->lib, id, &n)); if (e) return e;
     fill(out, id, 0, n.size, n.directory, 0);
+    out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
     return 0;
 }
 
@@ -212,7 +218,10 @@ static int resolve_nodes(struct ntfs_fs *s)
         s->io_error = 0;
         int e = ntfs_ro_open(s->lib, r->ref, &n);
         if (s->io_error) return result(s, e);
-        if (!e) { r->size = n.size; r->directory = n.directory != 0; r->status = 0; }
+        if (!e) {
+            r->size=n.size; r->directory=n.directory!=0; r->status=0;
+            r->create_time=n.create_time; r->access_time=n.access_time; r->write_time=n.write_time;
+        }
         else { r->size = 0; r->status = e; }
     }
     return 0;
@@ -242,6 +251,7 @@ static int readdir_ntfs(struct fs_ro_volume *v, uint64_t directory, struct fs_ro
     if (index >= s->order_used) { c->opaque[0] = s->order_used; return -FS_ENOENT; }
     struct raw *r = &s->raw[s->order[index]];
     fill(out, r->ref, directory, r->size, r->directory, (uint8_t)r->attrs);
+    out->create_time=r->create_time; out->access_time=r->access_time; out->write_time=r->write_time;
     size_t length = strlen(s->pool + r->name) + 1;
     if (length > sizeof(out->name)) return -FS_ENAMETOOLONG;
     memcpy(out->name, s->pool + r->name, length);

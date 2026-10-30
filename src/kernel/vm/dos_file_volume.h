@@ -17,9 +17,11 @@ struct dos_file_volume {
 };
 int dos_file_volume_open(struct dos_file_volume *,struct block_cache *workspace,struct blkdev *logical_provider,bool writable);
 int dos_file_volume_close(struct dos_file_volume *);
+/* Quiesced teardown: complete all fallible work before retiring handles. */
+int dos_file_volume_quiesce(struct dos_file_volume *);
 int dos_file_volume_flush(struct dos_file_volume *);
-/* After a failed close, discard this quiescent private logical mount without
- * I/O. Refuses other tables/claims/in-flight operations; caller retains and
+/* After a device-failed close, retire the owned table and discard this
+ * quiescent private logical mount without I/O. Refuses foreign claims; caller retains and
  * reports the original durability error. Never applies to native volumes. */
 int dos_file_volume_discard(struct dos_file_volume *);
 /* Forced session end, after the guest worker/descriptions are quiescent:

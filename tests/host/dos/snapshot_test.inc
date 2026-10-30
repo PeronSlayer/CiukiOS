@@ -6,6 +6,8 @@ static unsigned snapshot_events,snapshot_block,snapshot_cut;
 static bool snapshot_paused,snapshot_resume,snapshot_inject,snapshot_torn;
 static int snapshot_error,snapshot_result;
 static uint8_t snapshot_old[512],snapshot_new[512],snapshot_later[512];
+static bool snapshot_cached;
+void durability_provider_read_cache(void);
 static int snapshot_probe(struct blkdev *d,uint64_t lba,const void *bytes,bool barrier) {
     unsigned at=++snapshot_events;
     if (snapshot_inject) {
@@ -30,6 +32,7 @@ static int snapshot_probe(struct blkdev *d,uint64_t lba,const void *bytes,bool b
 }
 static void snapshot_setup(void) {
     commit_setup();
+    if (snapshot_cached) durability_provider_read_cache();
     memset(snapshot_old,0x11,512); memset(snapshot_new,0x22,512); memset(snapshot_later,0x33,512);
     struct blkdev *p=commit_volume->provider;
     for (unsigned i=0;i<3;i++) OK(p->write(p,7000+i,1,snapshot_old));
@@ -69,6 +72,8 @@ static unsigned snapshot_overlap(unsigned block) {
     assert(!pthread_join(worker,0)); OK(snapshot_result);
     unsigned events=snapshot_events; snapshot_io=0;
     assert(!s->writing && !s->frozen && s->buffer && s->pending);
+    OK(p->read(p,7001,1,got)); assert(!memcmp(got,snapshot_later,512));
+    OK(p->read(p,7002,1,got)); assert(!memcmp(got,snapshot_new,512));
     /* Explicit close commits both the newer FAT publication and overwrite. */
     k=commit_ifs_call(0x06,0,false,&c); assert(!(k.flags&1));
     assert(!s->pending && !s->buffer_pages);
@@ -141,6 +146,55 @@ static void snapshot_reader_order_test(void) {
     commit_abandon();
     puts("PASS incremental journal digest: out-of-order, partial and repeated callback reads replay identical committed sectors");
 }
+static void snapshot_cached_capacity_test(void) {
+    snapshot_cached=true; snapshot_setup();
+    struct dos_save *s=durability_provider_save();
+    struct blkdev *p=commit_volume->provider;
+    uint8_t got[512];
+    OK(p->read(p,7001,1,got)); assert(!memcmp(got,snapshot_new,512));
+    unsigned row=8000; int e;
+    while (!(e=p->write(p,row++,1,snapshot_old))) { }
+    assert(e==-FS_EAGAIN && s->pending==3520);
+    snapshot_block=1;
+    pthread_t worker; assert(!pthread_create(&worker,0,snapshot_flush,commit_volume));
+    pthread_mutex_lock(&snapshot_lock);
+    struct timespec until; clock_gettime(CLOCK_REALTIME,&until); until.tv_sec+=10;
+    while (!snapshot_paused) assert(!pthread_cond_timedwait(&snapshot_event,&snapshot_lock,&until));
+    pthread_mutex_unlock(&snapshot_lock);
+    assert(s->writing && dos_save_frozen_sectors(s)==3520);
+    /* Repair capacity permits a newer version of the cached frozen sector.
+     * The following ordinary write must still reject shared capacity. Its
+     * error invalidates that same 64 KiB block; the refill must merge the
+     * committed prefix, frozen data and newer active version correctly. */
+    struct vfs_request request={.storage=true,.deadline=UINT64_MAX,
+        .now=durability_wall,.pause=durability_pause};
+    struct fs_request_scope scope; fs_request_enter(&scope,&request);
+    OK(p->write(p,7001,1,snapshot_later));
+    fs_request_leave(&scope);
+    assert(p->write(p,7002,1,snapshot_later)==-FS_EAGAIN);
+    OK(p->read(p,7000,1,got)); assert(!memcmp(got,snapshot_old,512));
+    OK(p->read(p,7001,1,got)); assert(!memcmp(got,snapshot_later,512));
+    OK(p->read(p,7002,1,got)); assert(!memcmp(got,snapshot_new,512));
+    assert(s->pending==3521 && s->buffer_pages<=458);
+    pthread_mutex_lock(&snapshot_lock); snapshot_resume=true;
+    pthread_cond_broadcast(&snapshot_event); pthread_mutex_unlock(&snapshot_lock);
+    assert(!pthread_join(worker,0)); OK(snapshot_result); snapshot_io=0;
+    assert(!s->frozen && s->pending==1);
+    /* Retry the rejected sector only after the frozen batch retires. */
+    OK(p->write(p,7002,1,snapshot_later));
+    OK(p->read(p,7001,1,got)); assert(!memcmp(got,snapshot_later,512));
+    OK(dos_file_volume_flush(commit_volume));
+    assert(!s->pending && !s->buffer_pages);
+    commit_abandon(); commit_reopen(); p=commit_volume->provider;
+    for (unsigned lba=7001;lba<=7002;lba++) {
+        OK(p->read(p,lba,1,got)); assert(!memcmp(got,snapshot_later,512));
+    }
+    for (unsigned lba=8000;lba<row-1;lba++) {
+        OK(p->read(p,lba,1,got)); assert(!memcmp(got,snapshot_old,512));
+    }
+    commit_abandon(); snapshot_cached=false;
+    puts("PASS cached capacity overlap: 3520 frozen + 1 repair sector, ordinary EAGAIN, cache invalidation/refill, retirement/retry and replay verified");
+}
 static void snapshot_tests(void) {
     snapshot_reader_order_test();
     unsigned events=snapshot_overlap(1);
@@ -176,10 +230,10 @@ static void snapshot_tests(void) {
     }
     printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN/ENOSPC retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,(unsigned)(events*sizeof(errors)/sizeof(*errors)));
     snapshot_mirror_test();
-    /* Quota includes both markers, and capacity is shared, not doubled. */
+    /* Quota includes both markers and unmount flags; capacity is shared. */
     snapshot_setup(); struct dos_save *s=durability_provider_save();
     snapshot_io=0; OK(dos_save_freeze(s,false)); uint32_t marker_end=s->end;
-    s->quota=marker_end+2048u;
+    s->quota=marker_end+2048u+s->close_sectors*1024u;
     OK(dos_save_write(s,7001,snapshot_later));
     assert(dos_save_write(s,7004,snapshot_later)==-FS_ENOSPC);
     OK(dos_save_retire(s,dos_save_writeback(s)));
@@ -207,4 +261,15 @@ static void snapshot_tests(void) {
         assert(fs_host_memory_live()==live);
     }
     puts("PASS overlap allocation failures: index/head/data/LBA admission retries retain frozen data, exact row accounting and zero owned-page debt");
+    /* fx-copyrace: repeat each stopped physical write/barrier with the
+     * production resident VM cache. The foreground reads a committed row,
+     * overwrites a frozen row into the active batch and reads both versions
+     * before the old batch retires; close drains the newer batch and a fresh
+     * mount verifies replay. No sleep decides the interleaving. */
+    snapshot_cached=true;
+    events=snapshot_overlap(1);
+    for (unsigned at=2;at<=events;at++) assert(snapshot_overlap(at)==events);
+    snapshot_cached=false;
+    printf("PASS cached idle overlap: committed/frozen/active reads and overwrite at all %u stopped physical writes/barriers; newer batch replays\n",events);
+    snapshot_cached_capacity_test();
 }

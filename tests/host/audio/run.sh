@@ -3,7 +3,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
-python3 "$root/tests/host/vm_creation_model.py" "$out/vm_creation_model.inc"
+source "$root/tests/host/runner.sh"
+target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
+ -fno-pic -fno-pie -fno-builtin -mno-sse -mno-sse2 -mno-mmx -mno-80387
+ -fstack-protector-strong -mstack-protector-guard=global -mstack-alignment=4
+ -fno-omit-frame-pointer -Wall -Wextra -Werror -Wframe-larger-than=4096
+ -I "$root/src/kernel/include")
+host_run_group audio-model python3 "$root/tests/host/vm_creation_model.py" "$out/vm_creation_model.inc"
 build_test() {
  local binary="$1"; shift
  clang -std=c17 -g -Wall -Wextra -Werror "$@" \
@@ -18,31 +24,56 @@ build_test() {
  "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/tests/host/fs/fake.c" \
  "$root/src/kernel/probes/f2_probes_files.c" -o "$binary"
 }
+group_audio() {
 build_test "$out/audio_test" -O1 -fsanitize=address,undefined
 python3 "$root/tests/host/fs/fixtures.py"
 "$out/audio_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
+
+}
+host_run_group audio group_audio
+group_recovery() {
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  -ffunction-sections -fdata-sections -Wl,--gc-sections -DCIUKI_HOST_OPL3 \
  -I "$root/src/kernel/include" "$root/tests/host/audio/vm_recovery_test.c" \
  "$root/src/kernel/audio/opl3.c" -o "$out/vm_recovery_test"
 "$out/vm_recovery_test"
+
+}
+host_run_group recovery group_recovery
+group_late_unit() {
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  -ffunction-sections -fdata-sections -Wl,--gc-sections -DCIUKI_HOST_OPL3 \
  -I "$root/src/kernel/include" "$root/tests/host/audio/vm_late_unit_test.c" \
  "$root/src/kernel/audio/opl3.c" -o "$out/vm_late_unit_test"
 "$out/vm_late_unit_test"
+
+}
+host_run_group late-unit group_late_unit
+group_audio_cost() {
 build_test "$out/audio_cost_test" -O2
 CIUKI_AUDIO_COST=1 "$out/audio_cost_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
+
+}
+host_run_group audio-cost group_audio_cost
+group_arithmetic() {
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  -D_POSIX_C_SOURCE=200809L -ffunction-sections -fdata-sections -Wl,--gc-sections \
  -DCIUKI_HOST_OPL3 -I "$root/src/kernel/include" \
  "$root/tests/host/audio/vm_cost_test.c" "$root/src/kernel/audio/opl3.c" -o "$out/vm_arithmetic_test"
 "$out/vm_arithmetic_test"
+
+}
+host_run_group arithmetic group_arithmetic
+group_vm_cost() {
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
  -ffunction-sections -fdata-sections -Wl,--gc-sections -DCIUKI_HOST_OPL3 \
  -I "$root/src/kernel/include" "$root/tests/host/audio/vm_cost_test.c" \
  "$root/src/kernel/audio/opl3.c" -o "$out/vm_cost_test"
 "$out/vm_cost_test"
+
+}
+host_run_group vm-cost group_vm_cost
+group_midi() {
 # G22C bounded native MIDI byte queue and FM synthesis, independent of VMs.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  -fno-sanitize-recover=all -I "$root/src/kernel/include" \
@@ -51,11 +82,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 "$out/midi_test"
 # Inspect the actual kernel target: x86_64 host division timings alone hide
 # the i686 runtime-helper overhead that caused the double-refill misses.
-target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
- -fno-pic -fno-pie -fno-builtin -mno-sse -mno-sse2 -mno-mmx -mno-80387
- -fstack-protector-strong -mstack-protector-guard=global -mstack-alignment=4
- -fno-omit-frame-pointer -Wall -Wextra -Werror -Wframe-larger-than=4096
- -I "$root/src/kernel/include")
+
+}
+host_run_group midi group_midi
+group_wide_helpers() {
 for unit in mixer vm_source opl3; do
  clang "${target_flags[@]}" -c "$root/src/kernel/audio/$unit.c" -o "$out/audio_${unit}_i686.o"
  if nm -u "$out/audio_${unit}_i686.o" | rg '__[u]?(div|mod)di3|__muldi3'; then
@@ -63,9 +93,17 @@ for unit in mixer vm_source opl3; do
   exit 1
  fi
 done
+
+}
+host_run_group wide-helpers group_wide_helpers
+group_maestro() {
 # The separately compiled Maestro driver must also satisfy the kernel target
 # and bounded stack rules; host inclusion alone would miss target-only errors.
 clang "${target_flags[@]}" -c "$root/src/kernel/drivers/maestro.c" -o "$out/audio_maestro_i686.o"
+
+}
+host_run_group maestro group_maestro
+group_render_codegen() {
 # Pin the gain operation's actual lowering, including the high half needed
 # by +18 dB. Widening two 32-bit operands must be one native IMUL, no helper.
 cat > "$out/audio_gain_i686.c" <<'C'
@@ -91,8 +129,14 @@ assert not re.search(r'\bcalll?\b', body), 'Q16 gain must not call a helper'
 print('audio i686 VM/native/OPL and SB16 render APIs: no wide arithmetic helpers, 4 KiB frame bound PASS')
 PY
 
+}
+host_run_group render-codegen group_render_codegen
+group_sentry() {
 # fx-shell-gaps5 A: queue pressure and full-screen VGA effect register contract.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  -fno-sanitize-recover=all -I "$root/src/kernel/include" \
  "$root/tests/host/audio/sentry_test.c" -o "$out/sentry_test"
 "$out/sentry_test"
+}
+host_run_group sentry group_sentry
+host_summary audio

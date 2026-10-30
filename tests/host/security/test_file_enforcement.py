@@ -64,7 +64,12 @@ class FileEnforcementTests(unittest.TestCase):
         loader = (ROOT / 'src/kernel/proc/win32/loader.c').read_text()
         self.assertIn('file_image_authorize(p->cwd, p->subject, native)', loader)
         vfs = (ROOT / 'src/kernel/fs/vfs.c').read_text()
-        for function in ('int vfs_open_claim(', 'int vfs_stat(', 'static int metadata(',
+        # fx-lfn: both public open entry points delegate to open_claim(), which authorizes.
+        for function in ('int vfs_open_claim(', 'int vfs_open_lfn_claim('):
+            body = vfs[vfs.index(function):]
+            body = body[:body.index('\n}\n')]
+            self.assertIn('return open_claim(', body, function)
+        for function in ('static int open_claim(', 'int vfs_stat(', 'static int metadata(',
                          'int vfs_find_first(', 'static int remove_path(', 'int vfs_mkdir(',
                          'int vfs_rename(', 'int vfs_chdir('):
             body = vfs[vfs.index(function):]

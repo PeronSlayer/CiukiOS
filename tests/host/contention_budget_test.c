@@ -20,7 +20,7 @@ void serial_write(const char *s,size_t n) {
     serial_rows++; serial_bytes+=(unsigned)n;
     if (!strncmp(s,"[storage] vfs_hold ",19)) {
         hold_rows++;
-        if(strstr(s,"scope=file")){CHECK(strstr(s,"read_bytes=4096 cache_hits=8"));file_rows++;}
+        if(strstr(s,"scope=file")){CHECK(strstr(s,"read_bytes=4096 cache_hits=8 chain_steps=13"));file_rows++;}
     }
     if (!strncmp(s,"[storage] vfs_wait ",19)) wait_rows++;
     if (!strncmp(s,"[storage] vfs_contention ",25)) {
@@ -117,7 +117,7 @@ int main(void) {
     for(unsigned i=0;i<9;i++){
         vfs_lock(&budget_vfs,0);
         budget_vfs.read_report=(struct vfs_hold_info){.task={.name="reader",.id=17},.op="read",.site="native",
-            .file_read=true,.read_bytes=4096,.cache_hits=8,.attribution=VFS_ATTR_COMPLETE};
+            .file_read=true,.read_bytes=4096,.cache_hits=8,.chain_steps=13,.attribution=VFS_ATTR_COMPLETE};
         budget_vfs.read_report_ms=900;budget_vfs.read_report_drive=2;budget_vfs.read_report_valid=true;
         vfs_unlock(&budget_vfs);
     }

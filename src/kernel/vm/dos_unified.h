@@ -31,7 +31,7 @@
 #define DFV2_ROLE_EVENT 3u
 #define DFV2_STATUS_CHAIN 0u
 #define DFV2_STATUS_DONE 1u
-/* f3-57: a local request ended in a DOS critical error. The driver raises it
+/* A direct or local request ended in a DOS critical error. The driver raises it
  * through the kernel's own INT 2Fh/1206h (genuine INT 24h frame, Abort via
  * the kernel's 4C00h restart) with AX/DI/BP:SI from the record; Retry
  * re-enters the gate with call word +2Ah = 1 and the original registers. */
@@ -82,7 +82,7 @@ struct dfv2_critical { uint16_t ax,di,bp,si; bool raise; };
  * always followed by exactly one commit and nothing can fail in between;
  * a failing prepare must leave nothing reserved (its DOS error is
  * returned). request/complete return CHAIN, DONE or PENDING; they may
- * update the call's register fields and FLAGS only for DONE. A local
+ * update the call's register fields and FLAGS only for DONE. A direct/local
  * request that returns DONE with critical->raise set completes with
  * DFV2_STATUS_CRITICAL and critical's AX/DI/BP:SI (f3-57). */
 struct dfv2_backend {

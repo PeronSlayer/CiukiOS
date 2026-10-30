@@ -169,7 +169,10 @@ struct desk_client {
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
     int flash;                    /* G18: visual inversion, never activation */
+    uint64_t notice_flash_ns;     /* service notice attention until explicit activation */
     int initial_show;             /* shortcut Run state, consumed on CREATE */
+    unsigned launch_origin;      /* retained through asynchronous presentation */
+    int launch_origin_pending;   /* Win32 PID result has not been published yet */
     /* G3: session_aware: the window registered for QUERY_END_SESSION;
      * session_end: 1 send END_SESSION(1) at the end of the session, 2 the
      * Win32 broker delivered WM_ENDSESSION (no close message); close_sent_ns:
@@ -599,6 +602,8 @@ struct desktop {
     char help_pending[DESK_ARG_MAX+1];
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
+    /* Win32 launch binding; pid 0 queries an AutoPlay handoff in flight. */
+    unsigned (*launch_pid_origin)(struct desktop *, uint32_t pid);
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);
     /* fx-15: a launched program's first frame reached the screen (quiet
      * boots too): click, process, window, first frame and present times. */
@@ -901,6 +906,8 @@ void desk_recovery_paint(struct desktop *, struct desk_box clip);
 int desk_recovery_win(struct desktop *);
 int desk_recovery_startup_allowed(const struct desktop *);
 void desk_launch_origin(struct desktop *, unsigned origin, const char *label);
+int desk_autoplay_present_blocked(const struct desktop *, const struct desk_client *);
+void desk_background(struct desktop *, int index);
 void desk_launch_completed(struct desktop *, const struct desk_launch_request *, const char *name, int result);
 /* Launch with several arguments after the desktop's own (Programs > Games: /Programs/dosbox). */
 int desk_task_launch_args(struct desktop *, const char *name, const char *const *args, unsigned count);

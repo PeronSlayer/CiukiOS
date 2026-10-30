@@ -436,6 +436,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
             if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) e=-FS_EACCES;
             if (e) return e;
             dos_save_buffer_enable(&v->save);
+            v->save.close_sectors=2; /* one clean-flag sector per private FAT mirror */
             v->overlay=v->save_file.fd; v->overlay_open=true;
             v->sector_count=v->save.rows;
             if (v->save.recovered_bytes || !v->save.sealed)
@@ -773,6 +774,11 @@ static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
 {
     if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
     disk_access(v, lba);
+    const struct vfs_request *request=fs_request_current();
+    if (request && request->bypass_vm_cache) {
+        disk_cache_result(v,false);
+        return read_sector_uncached(v,lba,sector);
+    }
     unsigned slot = read_find(v, lba);
     if (slot < v->read_capacity) {
         memcpy(sector, (uint8_t *)P2V(v->read_cache[slot].phys) + (lba - v->read_cache[slot].lba) * 512u, 512);
@@ -956,17 +962,25 @@ static int provider_writeback(void *arg)
     disk_gate_drop(v);
     return e;
 }
+static int provider_admit(void *arg,unsigned sectors) {
+    struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
+    if (!sectors) e=dos_save_begin_close(&v->save);
+    else e=dos_save_admit(&v->save,sectors);
+    disk_gate_drop(v); return e;
+}
 void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
 {
     volume->fat.logical_commit=provider_commit;
     volume->fat.logical_commit_ctx=v;
     if (v->persistent && v->save.buffering) {
+        volume->fat.logical_admit=provider_admit;
         volume->snapshot=provider_snapshot; volume->writeback=provider_writeback;
         volume->snapshot_ctx=v;
     }
 }
 void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
 {
+    if (v->save.reserve) v->save.close_sectors=2;
     v->save.progressed=disk_progress_record; v->save.progress_arg=v;
     *provider=(struct blkdev){.read=provider_read,.write=provider_write,.flush=provider_flush,
         .capacity=DOSVM_SECTORS,.sector_size=512,.media_generation=v->info.key.generation,
@@ -989,6 +1003,11 @@ int dosvm_disk_close(struct dosvm *v, bool forced)
     if (v->overlay_open) {
         if (v->persistent) {
             if (!forced && !v->save_discarding && v->save_file.writable) error=dos_save_commit(&v->save,true);
+            /* Admission/cancellation can interrupt the seal. Keep the
+             * table, files and immutable batch owned for an orderly retry. */
+            if (!forced && !v->save_discarding && error && !v->save.failed) {
+                disk_gate_drop(v); return error;
+            }
             if (forced || v->save_discarding || error) {
                 v->info.data_loss=v->save.pending!=0 || v->save.failed;
                 klog("[dosvm] game-data game=%u reason=forced-session-end lost_records=%u committed_bytes=%u error=%d volatile_loss=unknown",

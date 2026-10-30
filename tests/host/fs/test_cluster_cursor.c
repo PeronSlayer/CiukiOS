@@ -66,7 +66,7 @@ static void sequential_reads(const char *expected) {
     /* Linear: about two lookups per cluster (the run's contiguity checks
      * plus the stream planner's window), versus a walk from the first
      * cluster for every 64 KiB read before. */
-    CHECK(after.lookups<=3u*clusters && after.lookups>=clusters);
+    CHECK(after.lookups<=3u*clusters && after.lookups>=clusters-1);
     CHECK(before.lookups>=50u*after.lookups);
     CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*350u);
     /* Launch identity: a cached relaunch only reads the version. */
@@ -164,10 +164,10 @@ static void cursor_rules(void) {
     }
     uint64_t sequential=lookups-begin; CHECK(sequential<=4u*64u);
     CHECK(rd->cursor.index==63 && rd->cursor.cluster==cluster_of(&node->entry,63));
-    /* Backward: from the first cluster; forward: from the cursor. */
+    /* Both directions reuse the verified interleaved (stride 2) run. */
     read_check(r,40u*4096u+7u,100,0); begin=lookups;
     read_check(r,10u*4096u+5u,100,0); uint64_t backward=lookups-begin;
-    CHECK(rd->cursor.index==10 && backward>=10);
+    CHECK(rd->cursor.index==10 && backward<=2);
     begin=lookups; read_check(r,11u*4096u+1u,100,0); uint64_t forward=lookups-begin;
     CHECK(forward<=2 && rd->cursor.index==11);
     /* In-place overwrite: no FAT mutation, the cursor stays valid. */
@@ -231,7 +231,7 @@ static void cursor_rules(void) {
     CHECK(!fat_lookup(&vol,vol.root,"CURSOR.LOG",&from) && !fat_lookup(&vol,vol.root,"FILL.BIN",&over));
     generation=over.chain_generation;
     CHECK(!fat_rename_replace(&vol,&from,&over,vol.root,"FILL.BIN",false) && !over.first && over.chain_generation!=generation);
-    puts("PASS f3-51c cursor: fragmented linear reads, backward fallback, in-place keep, append/truncate/relocation/log cut/remove/replace restamp, stale and forged cursors ignored");
+    puts("PASS f3-51c cursor: fragmented linear reads, backward run hit, in-place keep, append/truncate/relocation/log cut/remove/replace restamp, stale and forged cursors ignored");
 }
 static struct vfs_file_version version_of(const char *path) {
     int h=vfs_open(&t,path,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);

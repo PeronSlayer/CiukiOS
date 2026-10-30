@@ -672,6 +672,8 @@ static void test_dpmi_dos_memory(void)
     for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) used += d->kind[i] != DPMI_FREE;
     cur.tf.ebx = 0x100; int31(v, 0x0100); dos_roundtrip(v);
     CHECK(cf() && r16(cur.tf.eax) == 8 && r16(cur.tf.ebx) == 0x4000);
+    CHECK(strstr(last_dpmi_fail_log, "fn=0100 bx=00000100") &&
+          strstr(last_dpmi_fail_log, "error=0008 check=dos_memory"));
     unsigned now = 0; for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) now += d->kind[i] != DPMI_FREE;
     CHECK(now == used); dos_fail = false;
     cur.tf.edx = sel + 8; int31(v, 0x0101); CHECK(cf() && r16(cur.tf.eax) == 9);   /* not a block selector */
@@ -1242,8 +1244,9 @@ static void test_dpmi_nested_flags_images(void)
     puts("nested PUSHF/CLI regions (Warcraft II demo): two armed images, each POPF trap host-owned, no #DB reaches the client PASS");
 }
 
-#ifdef CIUKI_DOSVM_GUEST_CPU
+/* The lock fixture also uses this helper without the optional guest CPU. */
 static void client_desc(struct dosvm *, unsigned, uint32_t, uint32_t, uint8_t, uint8_t);
+#ifdef CIUKI_DOSVM_GUEST_CPU
 static struct dosvm *if_cpu_vm;
 static bool if_cpu_read(uint32_t at, void *buffer, unsigned bytes)
 { return !dosvm_read(if_cpu_vm, at, buffer, bytes); }

@@ -14,6 +14,9 @@ enum fat_ro_reason { FAT_RO_REQUEST=1, FAT_RO_DURABILITY=2, FAT_RO_DIRTY=4,
     FAT_RO_IO_FLAG=8, FAT_RO_COPIES=16, FAT_RO_CORRUPT=32, FAT_RO_LOST=64, FAT_RO_WRITE_ERROR=128,
     FAT_RO_ACTIVE_ONLY=256, FAT_RO_DMF=512, FAT_RO_WRITE_PROTECTED=1024 };
 struct fat_times { uint16_t create_date, create_time, access_date, write_date, write_time; uint8_t create_tenths; };
+/* Numeric-tail-free basis shared with INT 21h/71A8h. 0 exact, 1 lossy,
+ * negative FS error. Collision handling remains private to FAT creation. */
+int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK };
@@ -22,9 +25,18 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * the target is at or after it, else from sf_firclus). It is a hint, valid
  * only while the entry still names the same first cluster and chain
  * generation; volatile, never encoded on disk. A zero cursor is empty. */
-/* run0 (fx-16): clusters 0..run0-1 of the chain are first..first+run0-1,
- * learned by a read walk under this chain generation (0 = not known). */
-struct fat_cursor { uint64_t generation; uint32_t first, index, cluster, run0; };
+/* fx-chaincache: eight verified constant-stride runs per open file, most recent
+ * first. count includes the first cluster. The generation also retires these
+ * runs; no allocation, on-disk metadata or independent write state. */
+#define FAT_CURSOR_RUNS 8u
+/* Entries retain only a write position; read runs belong to open objects. */
+struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
+struct fat_cursor_run { uint32_t index, cluster, count; int32_t stride; };
+struct fat_cursor {
+    uint64_t generation;
+    uint32_t first, index, cluster;
+    struct fat_cursor_run runs[FAT_CURSOR_RUNS];
+};
 /* f1-93b: a directory walk position, the (cluster index -> cluster) pair of
  * a directory chain, carried across directory steps (a readdir cursor, a
  * resumed lookup). Valid only while the volume's mutation_sequence and
@@ -33,25 +45,36 @@ struct fat_cursor { uint64_t generation; uint32_t first, index, cluster, run0; }
  * stale link. Without it each slot resolved its cluster from the chain
  * start, O(slots x clusters) per directory scan. Volatile, never on disk. */
 struct fat_dir_hint { uint64_t sequence; uint32_t generation, first, index, cluster; bool valid; };
+/* Private logical DOS truncation; retained by the owning VFS node. */
+struct fat_shrink { uint32_t size, last, tail, next; unsigned phase; };
 struct fat_entry {
     char name[FS_NAME_BYTES], alias[40];
     uint32_t parent, index, first, size, lfn_index;
     uint64_t identity; /* volatile VFS file identity; never encoded on disk */
     uint8_t lfn_count, attr;
+    bool provider_times; /* selects the read-only metadata arm below */
     struct fat_times times;
-    /* f3-51c: volume-unique stamp of the cluster chain this copy names,
-     * assigned when the entry is decoded or created and on every FAT
-     * mutation of its chain (link, relocation, truncate, release). Cursors
-     * taken under another stamp are never followed. Not encoded on disk. */
-    uint64_t chain_generation;
-    /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
-    struct fat_cursor write_cursor;
+    union {
+        /* Read-only providers have no FAT chain or write cursor. Keep their
+         * UTC metadata here without growing the bounded FAT transaction head. */
+        struct { uint64_t create_filetime, access_filetime, write_filetime; };
+        struct {
+            /* f3-51c: volume-unique stamp of the cluster chain this copy names,
+             * assigned when the entry is decoded or created and on every FAT
+             * mutation of its chain (link, relocation, truncate, release). Cursors
+             * taken under another stamp are never followed. Not encoded on disk. */
+            uint64_t chain_generation;
+            /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
+            struct fat_write_cursor write_cursor;
+        };
+    };
 };
 struct fat_volume {
     struct block_cache *cache; struct blkdev *dev;
     uint64_t start, sectors;
     uint32_t reserved, fat_sectors, root_sector, data_sector, clusters, root, root_entries;
     uint32_t free_clusters, next_free, ro_reasons, lost_clusters;
+    uint32_t capacity_reserved; /* journal promises plus unpublished allocation claims */
     uint32_t volume_serial;
     char volume_label[12];
     uint16_t fsinfo, backup; uint8_t type, spc, fats, media, active_fat;
@@ -91,6 +114,10 @@ struct fat_volume {
      * writer turn serializes repair with mutations and durable commits. */
     uint32_t mirror_cluster, mirror_value, mirror_generation;
     bool mirror_pending;
+    /* Reclamation owns its cluster until mirror repair, accounting and the
+     * owning shrink cursor have advanced together under the writer turn. */
+    struct fat_shrink *reclaim_shrink;
+    unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */
@@ -124,6 +151,7 @@ struct fat_volume {
      * through the same reservation-free device window as ordinary I/O. */
     int (*logical_commit)(void *);
     void *logical_commit_ctx;
+    int (*logical_admit)(void *,unsigned); /* whole publication; 0 spends unmount reserve */
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -171,8 +199,10 @@ struct fat_transaction_args {
     uint64_t sequence; /* caller's guarded snapshot, checked before planning */
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
+    uint32_t *capacity_claim; /* exclusive journal's unconsumed cluster promises */
+    uint16_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
-    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA */
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -300,6 +330,8 @@ int fat_next(struct fat_volume *, uint32_t directory, uint32_t *cursor, struct f
 int fat_next_dos(struct fat_volume *, uint32_t directory, uint32_t *cursor, struct fat_entry *);
 int fat_lookup(struct fat_volume *, uint32_t directory, const char *, struct fat_entry *);
 int fat_create(struct fat_volume *, uint32_t directory, const char *, uint8_t attr, struct fat_entry *);
+int fat_create_hint(struct fat_volume *,uint32_t,const char *,uint8_t,unsigned,struct fat_entry *);
+int fat_recreate(struct fat_volume *,struct fat_entry *,uint8_t);
 /* Without a cursor every call resolves its first cluster from the chain start. */
 int fat_read(struct fat_volume *, const struct fat_entry *, uint64_t position, void *, size_t, size_t *done);
 /* f3-51c: the same read continuing from the open file's cursor when the
@@ -316,6 +348,7 @@ int fat_write(struct fat_volume *, struct fat_entry *, uint64_t position, const 
 int fat_write_cursor(struct fat_volume *, struct fat_entry *, struct fat_cursor *,
                      uint64_t position, const void *, size_t, size_t *done);
 int fat_truncate(struct fat_volume *, struct fat_entry *, uint64_t size);
+int fat_dos_shrink(struct fat_volume *,struct fat_entry *,struct fat_shrink *,uint32_t);
 /* f0-49 pagefile growth: zero-filled in-place extension to size bytes via the
  * append publication order; live clusters are never relocated. */
 int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);
