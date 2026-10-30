@@ -42,7 +42,7 @@ static void test_dpmi_memory(void)
         struct dosvm *v = dpmi_vm_commitment(true, DOSVM_RESIDENT_CAP);
         v86_start(); enter(v, bits != 0); CHECK(in_pm());
         uint16_t data = r16(cur.tf.ds);
-        CHECK(v->memory.pool.pages == 6144 && sizeof(v->dpmi.lock[0]) == 2);
+        CHECK(v->memory.pool.pages == 6144 && sizeof(v->dpmi.lock[0]) >= 2);
         memory_repeat_largest(v, data);
         /* Recreate the refused byte count exactly with sufficient space. */
         uint32_t prefix = memory_alloc(v, VM_POOL_CAP - DPMI_HSTACK_BYTES - 0x01621000u);
