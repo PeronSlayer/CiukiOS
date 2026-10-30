@@ -445,3 +445,19 @@ The lead verified amendment 8 green with leak detection: H57 10, file API 77, sa
 - Run sequentially with `nice -n 19` and leak detection: H57 (`--deice` and `--dosperf-only`), the file API, the unified fork, the saves test, the DOS desktop C test, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-dosperf10-report.md`.
+
+## Amendment 10 (2026-10-30 14:11, lead): review of amendment 9, round 11 in the same worktree
+
+Amendment 9 (`1d0648dfc`, merged with integration 11b as `c278f848b` in `wt/fx-dosperf10`) is **not merged**. The lead's rerun is green: H57 11, file API 93, saves 41, identity 60, dosvm 631. But the review (`build/codex/fx-dosperf10-review-1403.md`) found three P1 defects, and the third is new data damage from the shrink. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf10` on top of the current branch head, effort `xhigh`.
+
+1. **P1: unified teardown abandons ownership on a retryable close failure** (`dos_file_vm.c:504` calls `unified_release()` before the retention check; the unmount callback clears `file_volume` and `volume_open` at `:189`; `dosvm_destroy()` then force-closes the disk at `dosvm.c:1812`, discarding acknowledged records).
+   - Propagate orderly unified-close errors before clearing ownership or freeing the runtime. Keep the mount, the pending shrink, the handles and the journal for Retry. Abandon only on an explicit forced teardown or the defined device-failure path.
+   - **Test:** the real production teardown chain (not stubs), with a retryable failure and then a successful retry, with every acknowledged byte intact.
+2. **P1: unmount can need 512 bytes beyond its promised close capacity** (`dos_save.c:326` promises E+3072; `dosvm_disk.c:967` clears `close_sectors` before the unmount commit, and admission of the second clean-flag record demands E+3584).
+   - Model and spend the unmount reservation explicitly, including its marker transitions, so close never needs fresh capacity.
+   - **Test:** exhaustion with both marker parities and every endpoint alignment within an outer cluster.
+3. **P1: an interrupted shrink can free a cluster that another file has since allocated** (`fat.c:1517`, phase 4 with the same `tail`: a later `writable()` completes the mirror intent and frees the cluster without advancing the shrink, another file allocates it, and resuming the shrink clears it again).
+   - Keep the pending reclamation cluster out of allocation until mirror completion, accounting and shrink state are reconciled, or finish the reclamation before any other allocation.
+   - **Test:** an interruption between the actual FAT mirror writes, drain and repair, an allocation by another file, then shrink resumption. Check ownership, free counts, replay and an independent fsck.
+
+**Rules.** The same as amendment 9. Write the report to `build/codex/fx-dosperf11-report.md`.
