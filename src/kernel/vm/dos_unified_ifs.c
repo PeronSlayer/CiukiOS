@@ -5,6 +5,7 @@
 #include "dos_unified_ifs.h"
 #include "dos_drive.h"
 #include "dos_storage_request.h"
+extern void klog(const char *,...) __attribute__((weak));
 /* dos_file_error_from_fs() shares dos_file.c's internal error namespace. */
 #define IFS_BAD_POINTER (-207)
 #define IFS_BAD_DRIVE (-208)
@@ -658,10 +659,19 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
     bool writing=!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17);
     unsigned code; *k=original; dos_error(k,e,writing,&code);
-    if (s->stats.failed<DFV2_IFS_FAILURES) {
-        struct dfv2_ifs_failure *x=&s->failure[s->stats.failed];
-        x->fn=(uint16_t)original.ax; x->error=k->ax;
-        if (direct) x->name[0]=0; else failure_name(s,&original,sub,x->name);
+    struct dfv2_ifs_failure failure={.fn=original.ax,.error=k->ax};
+    if (!direct) failure_name(s,&original,sub,failure.name);
+    if (s->stats.failed<DFV2_IFS_FAILURES) s->failure[s->stats.failed]=failure;
+    uint64_t log_time=now(s);
+    if (klog && (s->stats.failed<DFV2_IFS_FAILURES || log_time>=s->failure_log_next)) {
+        /* Guest-owned names must not inject control characters into serial.
+         * Continue sampling after the evidence table fills, so a later disk
+         * failure is still visible without an unbounded error-log burst. */
+        for (unsigned i=0;failure.name[i];i++)
+            if ((uint8_t)failure.name[i]<32 || (uint8_t)failure.name[i]>126) failure.name[i]='?';
+        klog("[dosvm] ifs-fail fn=%04x err=%d name=%s dos=%u vm=%u generation=%u",
+             (unsigned)failure.fn,e,failure.name,(unsigned)failure.error,s->vm,s->generation);
+        s->failure_log_next=log_time+1000000u;
     }
     s->stats.failed++;
     /* DOS critical-error producers (f3-49 DF5 set): genuine INT 24h through

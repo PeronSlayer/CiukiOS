@@ -461,7 +461,9 @@ coalesce uncommitted versions of a sector in a bounded page-backed journal
 buffer. Committed records are immutable. The buffer uses the VM's existing
 private allocation callbacks and commitment; head, LBA and data pages appear
 in the VM ledger and are freed after successful commit or teardown. Capacity
-is 3584 sectors (448 data pages, four LBA pages and one head page at most).
+is 3584 sectors shared across the active and frozen batches. At most 458
+buffer pages cover both heads, rounded data/LBA pages and partially failed
+allocations; the index remains at most 256 pages.
 3072 pending sectors requests lazy service before a new IFS mutation takes
 any VFS lock or writer turn. That wait is bounded to two seconds; a small
 reserve permits interrupted mirror repair and orderly unmount at capacity.
@@ -480,12 +482,45 @@ A timeout renews Retry's admission budget and never becomes write protection.
 
 The production 4 KiB-cluster host model measures six barriers and 2.0103x
 physical writes for a 1 MiB copy including close, and 18 barriers/2.0087x
-for a 4 MiB copy with concurrent lazy service. The strict <=2x requirement
-remains open: the unchanged wire format already requires 1024 bytes per
-512-byte payload before metadata. A packed-record extension needs a lead
-decision. The existing writer turn/provider gate also serializes a write
-arriving during an already-running idle commit; this concurrency limitation
-is not claimed to satisfy fx-dosperf's stronger no-wait requirement.
+for a 4 MiB copy with concurrent lazy service. The lead accepts this wire
+format overhead in fx-dosperf amendment 1; packed records are deferred.
+
+Lazy flush completes interrupted mirror repair under the private writer
+turn, freezes a complete-publication snapshot under the provider gate, and
+releases both before append and durability. The snapshot owns its original
+bytes, previous committed frontier, hash prefix and reserved marker offset.
+New writes own a separate batch, including new versions of frozen sectors;
+reads prefer the newer versions. Both batches share sector capacity and
+quota. Retirement updates only index slots still naming the frozen batch,
+publishes its hash/frontier and frees its pages under the gate. Retryable
+errors retain the identical snapshot; device errors/ENOSPC keep their prior
+classification. A newer incomplete mirror can never enter the old marker.
+Explicit commit/close joins an active snapshot, then commits the newer tail;
+seal finishes any retained attempt before adding a sealed frontier.
+
+The amendment-2 regression copies one 12 MiB file in 16 KiB FreeCOM
+requests through the production IFS, provider, journal, outer FAT/VFS and
+cache. Capacity waits run before any private writer turn/provider gate;
+retirement needs neither of those foreground reservations. Assertions require
+full counts without critical errors, at most two modeled seconds per write
+(including transfer during that request), and at most one modeled second per
+MiB overall at 8 ms per physical flush. The entire payload is verified after
+written close. These limits are host-model acceptance, not hardware timings.
+The 03:41 addendum additionally runs 12 MiB as three sequential 4 MiB files
+at each of 512 B, 1 KiB, 2 KiB and 4 KiB per write, retaining one journal and
+lazy worker across all files. Every close and create is included in the same
+request/time counters; each file's distinct payload and exact EOF are checked.
+IFS failures log their function, underlying error, DOS error and 8.3 leaf:
+the first eight failures per binding, then at most one per second. Sampling
+continues after the eight-entry failure table fills; names cannot inject
+serial control characters.
+
+Committed journal-prefix reads use a reader-owned positioned FAT cursor and
+a pinned description/mount, independent of the appender's cursor and busy
+state. Append never rewrites or relocates that prefix. Thus foreground FAT
+reads during a DOS write do not join idle commit barriers either. A volume
+transaction reference pins the private mount throughout detached durability;
+VM teardown continues to join the lazy worker before releasing ownership.
 
 **Historical sizing before fx-dosperf.** These figures were measured on the
 host with the production FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).

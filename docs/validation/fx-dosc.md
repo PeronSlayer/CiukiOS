@@ -39,9 +39,15 @@ in [fx-wgate.md](fx-wgate.md#fx-dosperf-research-and-baseline-2026-10-30).
 For a 1 MiB copy the new path uses six barriers, one commit and 2,107,904
 physical write bytes (2.0103x); a 4 MiB copy with concurrent lazy service uses
 18 barriers, three commits and 8,424,960 bytes (2.0087x). Close is included.
-The strict 2x target remains a record-format decision; the existing provider
-gate also serializes new writes during an in-flight idle commit. These are
-host-model results, not measurements of the titles listed below or hardware.
+The lead accepted the approximately 2.01x wire-format overhead in amendment
+1. The follow-up freezes complete publications and releases the private
+writer turn/provider gate during lazy durability, admitting newer writes
+into a separate bounded batch. The amendment-2 regression also copies one
+12 MiB file with concurrent lazy service, checks every returned count and
+payload byte, and asserts <=2 s per modeled INT 21h request including transfer
+and close. Counter details and overlap recovery are in
+[fx-wgate.md](fx-wgate.md). These are host-model results, not measurements of
+the titles listed below or hardware.
 
 The scratch harness used the production `fat.c`/`vfs.c`/`cache.c`,
 `dos_file_volume.c` and `dos_save.c` on the unified C: geometry

@@ -2294,11 +2294,15 @@ int fat_enable_write_removable(struct fat_volume *v) {
     v->diagnostic=dirty ? "removable writable; dirty indication kept" : "removable writable";
     return 0;
 }
-int fat_commit(struct fat_volume *v) {
+int fat_consistent(struct fat_volume *v) {
     if (!v->mounted) return -FS_EINVAL;
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (v->readonly) return v->writable_session ? -FS_EROFS : 0;
-    int committed=barrier(v);
+    return write_error(v,barrier(v));
+}
+int fat_commit(struct fat_volume *v) {
+    int committed=fat_consistent(v);
+    if (v->readonly) return committed;
     if (!committed && v->dev->logical && v->logical_commit) {
         committed=v->io_window && !v->preparing ?
             v->io_window(v->io_window_ctx,v,false,v->logical_commit,v->logical_commit_ctx) :

@@ -256,6 +256,8 @@ int fat_census_start(struct fat_volume *v); /* read-only volumes: count free spa
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
 int fat_commit(struct fat_volume *);
+/* Complete C2/mirror repair, without the logical provider's durable commit. */
+int fat_consistent(struct fat_volume *);
 int fat_scan(struct fat_volume *); /* bounded read-only ownership scan */
 /* G29b: caller holds exclusive volume reservation. No open-file identities,
  * cwd or paging dependencies may exist during a move. Directories stay put.

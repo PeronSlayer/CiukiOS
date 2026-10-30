@@ -11,7 +11,12 @@
 #define DOS_SAVE_ROOT "C:\\SYSTEM\\DOS\\SAVES"
 #define DOS_SAVE_EXPORT_ROOT "C:\\Documents\\Saves"
 #define DOS_SAVE_PATH 192u
-struct dos_save_file { struct vfs_table *table; int fd; bool writable, absent; };
+struct dos_save_file {
+    struct vfs_table *table;
+    int fd;
+    bool writable, absent;
+    struct fat_cursor read_cursor; /* reader-owned, independent of append */
+};
 void dos_save_file_io(struct dos_save_file *,struct dos_save_io *);
 /* Archive stale namespaces before returning the new/current file. root is a
  * DOS-spelled directory on the table's volume, at most 96 bytes. Sharing

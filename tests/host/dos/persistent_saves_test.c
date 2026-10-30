@@ -9,6 +9,7 @@
 #include <ciuki/blkpart.h>
 #include <assert.h>
 #include <stdio.h>
+#include <stdarg.h>
 static _Atomic uint64_t durability_clock=1000;
 static unsigned durability_slow_flush_us,durability_slow_flushes;
 #define OK(x) do { int result_=(x); if (result_) fprintf(stderr,"line %u: %s = %d\n",__LINE__,#x,result_); assert(!result_); } while (0)
@@ -152,15 +153,24 @@ static void interrupted_journal_tests(void)
 static uint8_t system_disk[SYSTEM_SECTORS*512u],base_disk[DISK_SECTORS*512u];
 static unsigned physical_writes,physical_cut_at,physical_torn;
 static bool physical_stopped;
-static uint64_t physical_bytes, barrier_bytes, barrier_max_bytes;
+static _Atomic uint64_t physical_bytes;
+static uint64_t barrier_bytes, barrier_max_bytes;
 static unsigned physical_flushes;
 static bool copy_measuring;
-static uint64_t copy_commands,copy_read_bytes;
+static _Atomic uint64_t copy_commands,copy_read_bytes;
 static unsigned readonly_records,slow_flushes;
 static uint64_t slow_time;
 static bool slow_flush;
+static int (*snapshot_io)(struct blkdev *,uint64_t,const void *,bool);
+static unsigned ifs_failure_logs;
+static char ifs_failure_log[256];
 void klog(const char *format_,...) {
     if (strstr(format_,"[storage] readonly")) readonly_records++;
+    if (strstr(format_,"[dosvm] ifs-fail")) {
+        va_list args; va_start(args,format_);
+        vsnprintf(ifs_failure_log,sizeof(ifs_failure_log),format_,args); va_end(args);
+        ifs_failure_logs++;
+    }
 }
 static uint64_t slow_now(void *arg) { (void)arg; return slow_time; }
 static void slow_pause(void *arg) { (void)arg; slow_time+=1000; }
@@ -180,6 +190,7 @@ static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void 
     int e=blkdev_range(d,lba,count); if (e) return e;
     if (copy_measuring) { copy_commands++; durability_clock+=100; }
     for (unsigned i=0;i<count;i++) {
+        if (snapshot_io) { e=snapshot_io(d,lba+i,(const uint8_t *)buf+i*512u,false); if (e) return e; }
         if (physical_stopped) return -FS_EIO;
         if (++physical_writes==physical_cut_at) {
             if (physical_torn) memcpy((uint8_t *)d->ctx+(lba+i)*512u,(const uint8_t *)buf+i*512u,physical_torn);
@@ -191,7 +202,9 @@ static int memory_write(struct blkdev *d,uint64_t lba,uint32_t count,const void 
     return 0;
 }
 static int memory_flush(struct blkdev *d) {
-    (void)d; physical_flushes++;
+    if (snapshot_io) { int e=snapshot_io(d,0,0,true); if (e) return e; }
+    if (physical_stopped) return -FS_EIO;
+    physical_flushes++;
     if (copy_measuring) { copy_commands++; durability_clock+=8000; }
     uint64_t bytes=physical_bytes-barrier_bytes; barrier_bytes=physical_bytes;
     if (bytes>barrier_max_bytes) barrier_max_bytes=bytes;
@@ -743,11 +756,13 @@ static void desktop_store_tests(void)
 #include "durability_test.inc"
 #include "storage_commit_test.inc"
 #include "copy_perf_test.inc"
+#include "snapshot_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
-    if (argc==2 && !strcmp(argv[1],"--copy-accept")) { copy_strict_acceptance=true; copy_perf_tests(); }
+    if (argc==2 && !strcmp(argv[1],"--copy-accept")) copy_perf_tests();
     else if (argc==2 && !strcmp(argv[1],"--copy-bench")) copy_perf_tests();
+    else if (argc==2 && !strcmp(argv[1],"--snapshot")) snapshot_tests();
     else if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
-    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); copy_perf_tests(); }
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); copy_perf_tests(); snapshot_tests(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

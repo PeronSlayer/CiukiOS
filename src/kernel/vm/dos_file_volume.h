@@ -8,6 +8,11 @@ struct dos_file_volume {
     struct vfs_table table;
     struct fat_volume fat;
     struct blkdev *provider;
+    /* Lazy durability: capture under the writer turn; drain after releasing
+     * admission. The provider serializes capture/retirement with its gate. */
+    int (*snapshot)(void *);
+    int (*writeback)(void *);
+    void *snapshot_ctx;
     bool mounted,table_ready;
 };
 int dos_file_volume_open(struct dos_file_volume *,struct block_cache *workspace,struct blkdev *logical_provider,bool writable);
