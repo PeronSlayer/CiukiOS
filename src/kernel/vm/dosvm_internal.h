@@ -277,6 +277,7 @@ struct dosvm {
     uint64_t save_defer_next[3]; /* capacity, unfinished publication, idle deadline */
     bool save_lazy_notified, save_lazy_busy, save_flush_debt;
     bool save_view_busy; /* mount/unmount has not published a stable FAT view */
+    uint32_t save_lazy_logged; /* g_ticks of the last lazy-run record */
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */

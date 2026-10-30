@@ -578,8 +578,17 @@ void dosvm_disk_poll_one(struct dosvm *v)
             save_deferred(v,v->save_view_busy ? SAVE_DEFER_PUBLICATION : SAVE_DEFER_IDLE);
         return;
     }
+    uint32_t started=g_ticks; unsigned before=v->save.pending;
     int e=dosvm_disk_flush(v);
     v->save_flush_debt=e!=0;
+    /* Diagnosis of the real-image capacity stall: one record per second
+     * per VM naming each lazy run's duration and what it drained. */
+    if (g_ticks-v->save_lazy_logged>=1000) {
+        v->save_lazy_logged=g_ticks;
+        klog("[dosvm] lazy-run vm=%u generation=%u ms=%u result=%d pending=%u->%u committed_bytes=%u",
+             v->info.key.id,v->info.key.generation,(unsigned)(g_ticks-started),e,before,
+             v->save.pending,v->save.committed);
+    }
     if (e) {
         if (v->file_volume && (v->file_volume->fat.publication_pending || v->file_volume->fat.mirror_pending))
             save_deferred(v,SAVE_DEFER_PUBLICATION);
