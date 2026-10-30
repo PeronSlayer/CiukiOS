@@ -13,6 +13,42 @@ static void fit_frame(const char *folder, const char *name, const uint32_t *pixe
     }
     assert(!fclose(f));
 }
+static void fit_text_geometry(const uint8_t glyphs[95*32],unsigned columns,unsigned rows)
+{
+    static uint32_t guest[640*480],pixels[640*480];
+    memset(guest,0,sizeof(guest)); memset(pixels,0,sizeof(pixels));
+    struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
+    struct dosbox_window w={0}; w.columns=columns; w.rows=rows;
+    unsigned height=rows==50 ? 8 : 16, scale=columns==40 ? 2 : 1;
+    const char *line="= . : ;  SET BLASTER=A220  INSTALL.EXE";
+    for (unsigned row=0;row<rows;row++) for (unsigned col=0;line[col];col++)
+        for (unsigned y=0;y<height;y++) {
+            unsigned at=((unsigned char)line[col]-32)*32+y*(height==8 ? 4 : 2)+1;
+            unsigned bits=glyphs[at];
+            if (height==8) bits|=glyphs[at+2]; /* production VGA 8-row font */
+            for (unsigned x=0;x<8;x++) if (bits&(128u>>x))
+                for (unsigned dx=0;dx<scale;dx++)
+                    guest[(40+row*height+y)*640+(col*8+x)*scale+dx]=0xAAAAAA;
+        }
+    db_paint_rows(&w,&canvas,guest,NULL,NULL);
+    for (unsigned y=0;y<452;y++) for (unsigned x=0;x<640;x++)
+        assert(pixels[(y+28)*640+x]==fit_reference(guest,x,y));
+    unsigned ink_rows=0;
+    for (unsigned row=0;row<rows;row++) for (unsigned col=0;line[col];col++) {
+        if (!strchr("=.:;",line[col])) continue;
+        for (unsigned sy=40+row*height;sy<40+(row+1)*height;sy++) {
+            unsigned ink=0,seen=0;
+            for (unsigned x=col*8*scale;x<(col+1)*8*scale;x++) if (guest[sy*640+x]) {
+                ink++;
+                for (unsigned dy=sy*452/480;dy*480<(sy+1)*452;dy++)
+                    seen+=pixels[(dy+28)*640+x]!=0;
+            }
+            if (ink) { assert(seen); ink_rows++; }
+        }
+    }
+    assert(ink_rows);
+    printf("PASS fx-dosfit text %ux%u: = . : ; ink_rows=%u, full viewport oracle\n",columns,rows,ink_rows);
+}
 static void fit_tests(const char *folder)
 {
     static uint32_t guest[640*480],pixels[640*480],nearest[640*480];
@@ -91,4 +127,6 @@ static void fit_tests(const char *folder)
     db_paint_rows(&w,&canvas,guest,empty,damage);
     for (unsigned i=0;i<15;i++) assert(!damage[i]);
     puts("PASS fx-dosfit graphics: all 480 single-pixel lines, RGB, edges, three-row coverage, sparse erase, idle damage");
+    fit_text_geometry(glyphs,80,50);
+    fit_text_geometry(glyphs,40,25);
 }
