@@ -61,7 +61,7 @@ static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 void dosvm_pit_init(struct dosvm *v)
 {
     memset(&v->pit, 0, sizeof(v->pit));
-    v->pit.guest_at = dosvm_guest_clock(v);
+    v->pit.guest_at = dosvm_guest_clock(v) + dosvm_io_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
         c->reload = c->pending = 65536; c->access = 3;
@@ -267,7 +267,9 @@ void dosvm_pit_sync(struct dosvm *v)
 {
     if (!g_tsc_per_ms) return;
     uint32_t flags = irq_save();
-    uint64_t guest = dosvm_guest_clock(v), cycles = guest - v->pit.guest_at;
+    /* A polled IN/OUT executes in the monitor. Excluding that execution
+     * makes the oscillator run slower as polling becomes more frequent. */
+    uint64_t guest = dosvm_guest_clock(v) + dosvm_io_clock(v), cycles = guest - v->pit.guest_at;
     v->pit.guest_at = guest;
     if (v->pit.halted) {
         uint64_t now = dosvm_perf_clock();

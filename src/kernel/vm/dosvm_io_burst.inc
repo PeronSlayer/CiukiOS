@@ -33,8 +33,9 @@ static bool io_burst_fetch(struct dosvm *v, const struct v86_frame *f, unsigned 
  * checks; an exception that emulator reflects is the one stack change on
  * this path (the same as the ordinary path's) and ends the burst at the
  * CS:EIP comparison below. */
-static bool burst_blocked(const struct dosvm *v, const struct v86_frame *f)
+static bool burst_blocked(struct dosvm *v, const struct v86_frame *f)
 {
+    dosvm_pit_sync(v); /* every retired I/O boundary can expose IRQ 0 */
     return v->info.state >= DOSVM_STOPPING || g_need_resched || (f->tf.eflags & V86_TF) ||
         v->dpmi.dr7 || v->dpmi.return_steps || v->monitor.shadow || v->dpmi.shadow ||
         (v->monitor.vif && v86_irq_pending(&v->monitor) >= 0);
