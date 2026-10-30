@@ -391,3 +391,9 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path: the last six 
 - no cluster is allocated twice.
 
 Assert that journal bytes per file byte stay at about 2× through 20 capacity cycles. Then re-check the ENOSPC with the amplification gone.
+
+**Amendment 8, addendum 2 (2026-10-30 11:46).** rott `dbc7e8d5` on `af6a3cec` fails the same way: `ifs-fail fn=1109 err=-28 name=ROTTSW13.SHR dos=39`.
+- The file is 3,595,834 B; the COPY step took 311 s, with 98 lazy runs.
+- Its journal stopped at 76,036,096 committed bytes, almost exactly where terminal stopped (76,064,256), about 10× the file in both cases.
+
+Two unrelated copies of 3.6–3.7 MB stopping at the same ~72.5 MiB point to a fixed ceiling, on the journal or on the inner volume as the replays allocate, not to a random failure. Find that ceiling as part of the reproduction.
