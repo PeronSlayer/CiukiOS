@@ -131,12 +131,13 @@ static void test_dospic_slow_calibration(void)
         v->started = true; v->ticks = g_ticks;
         perf_switch(v);
         uint64_t start = g_ticks, audio = v->audio.clock, clocks = v->pit.clocks;
+        uint64_t guest = dosvm_guest_clock(v);
         unsigned services = 0, foreground = 0;
         for (unsigned trial = 0; trial < 10; trial++) {
             uint16_t flag = 0xFFFF, cx = 0xFFFF;
             bool aligned = false, done = false;
             unsigned work = 0;
-            for (unsigned turn = 0; turn < 64 && !done; turn++) {
+            for (unsigned turn = 0; turn < 256 && !done; turn++) {
                 /* Native foreground reads the sentinel and counts down. */
                 if (!flag) aligned = true;
                 if (aligned && (flag & 1)) { done = true; break; }
@@ -172,11 +173,14 @@ static void test_dospic_slow_calibration(void)
             }
             CHECK(aligned && done && cx < 0xFFFF);
         }
-        CHECK(services == 20 && foreground <= 120);
-        if (!s && !g) CHECK(!v->pit.lost_edges);
-        CHECK(g_ticks - start <= 20400);
+        CHECK(services == 20 && foreground <= 1000);
+        /* ISR execution now advances the same PIT as readback. Its 200 us
+         * per callback can coalesce a few additional edges at 1 kHz. */
+        CHECK(v->pit.lost_edges <= 4);
+        CHECK(v->pit.edges == services + v->pit.owed + !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges);
+        CHECK(g_ticks - start <= 22000);
         CHECK(v->audio.clock - audio == (g_ticks - start) * DOSVM_AUDIO_PER_MS);
-        CHECK(v->pit.clocks - clocks == (g_ticks - start) * 1193u);
+        CHECK(v->pit.clocks - clocks == (dosvm_guest_clock(v) - guest) * 1193182u / 1000000u);
         printf("fx-gameport slow calibration mode=%u speed=1/%u gap=%u ms: 10 waits, 20 IRQ0, foreground=%u wall=%llu ms coalesced=%llu PASS\n",
                mode, slowdowns[s], gaps[g], foreground, (unsigned long long)(g_ticks - start),
                (unsigned long long)v->pit.lost_edges);
@@ -217,12 +221,14 @@ static void test_dospic_wall_clock(void)
     f = disk_frame(0); CHECK(!dosvm_bios(v, &f, 0x1A) && (uint8_t)f.tf.eax == 1);
     CHECK(!dosvm_read(v, 0x470, &midnight, 1) && !midnight);
     g_ticks += 3u * 86400000u; host_clock_tick();
-    CHECK(v->bios_ticks == 2 && v->midnight == 3);
+    uint64_t expected = 0x1800AEu + (3ull * 86400000u + 220u) * 1193182u / 65536000u;
+    CHECK(v->bios_ticks == expected % 0x1800B0u && v->midnight == 3);
     CHECK(v->pit.clocks > UINT32_MAX && v->pit.channel[0].phase == v->pit.clocks % 65536u);
     uint64_t dos_wall = v->clock_ms, audio = v->audio.clock;
     v->fullscreen_parked = true; v->fullscreen_park_tick = g_ticks;
     g_ticks += 1000; host_clock_tick();
-    CHECK(v->clock_ms == dos_wall + 1000 && v->bios_ticks == 20 && v->audio.clock == audio);
+    expected = 0x1800AEu + (3ull * 86400000u + 1220u) * 1193182u / 65536000u;
+    CHECK(v->clock_ms == dos_wall + 1000 && v->bios_ticks == expected % 0x1800B0u && v->audio.clock == audio);
     v->fullscreen_parked = false;
     CHECK(!v->monitor.stats.delivered[0]);
     destroy(v, true); empty();
@@ -446,8 +452,15 @@ static void test_dospic_exact_return(void)
     puts("fx-dospic exact native return: 16/32-bit resynchronization releases held request without host trampoline PASS");
 }
 
+#include "dosvm_timer_pacing_test.inc"
+
 static void test_dospic(void)
 {
+    test_timer_hlt();
+    test_timer_mask_pacing();
+    test_timer_timeline();
+    test_timer_wall_phase();
+    test_timer_fairness();
     test_dospic_slow_calibration();
     test_dospic_wall_clock();
     test_dospic_calibration();

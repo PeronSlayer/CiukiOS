@@ -62,6 +62,7 @@ void dosvm_irq_release(struct dosvm *v)
     /* No guest ISR can complete while suspended. Keep owed IRQ/PIT state
      * intact until the VM resumes, even after the wall-time guard passes. */
     if (v->fullscreen_parked) { irq_restore(flags); return; }
+    dosvm_pit_sync(v);
     uint16_t owed = v->irq.owed;
     while (owed) {
         unsigned irq = (unsigned)__builtin_ctz((unsigned)owed);

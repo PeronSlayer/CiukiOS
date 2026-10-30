@@ -1087,7 +1087,7 @@ static uint64_t idle_deadline(const struct dosvm *v)
         if (c->pending && c->pending < clocks) clocks = c->pending;
         if (c->load) clocks = c->pending + 1; /* count transfer consumes a CLK */
     }
-    uint32_t ms = (clocks + 1192u) / 1193u;
+    uint32_t ms = ((uint64_t)clocks * 1000u + DOSVM_PIT_HZ - 1) / DOSVM_PIT_HZ;
     if (!ms) ms = 1;
     if (ms > 55) ms = 55;
     uint64_t until = g_ticks + ms;
@@ -1242,6 +1242,7 @@ static void stack_prefault(struct dosvm *v, const struct v86_frame *f)
  * return after scheduling/reporting. Physical PIC programming is unchanged. */
 static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
 {
+    if (v->monitor.state == V86_HALTED && !v->pit.halted) dosvm_pit_halt(v, true);
     dosvm_uart_service(v,g_ticks);
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     if (read_eflags() & 0x200) dosvm_network_service(v, g_ticks);
@@ -1264,6 +1265,7 @@ static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
         v->trace.injected_cs = (uint16_t)f->tf.cs;
         v->trace.injected_eip = f->tf.eip;
     }
+    if (v->pit.halted && v->monitor.state != V86_HALTED) dosvm_pit_halt(v, false);
     return e;
 }
 
@@ -2203,8 +2205,9 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     dosvm_pool_irq_sample(v, elapsed);
     v->ticks = g_ticks;
     uint64_t begin = dosvm_perf_clock();
+    if (g_tsc_per_ms) dosvm_pit_sync(v);
+    else if (elapsed) dosvm_pit_advance(v, elapsed);
     dosvm_bios_clock(v);
-    if (elapsed) dosvm_pit_advance(v, elapsed);
     dosvm_irq_release(v);
     uint64_t audio = dosvm_perf_clock();
     bool pending = dosvm_audio_advance(v, elapsed);
