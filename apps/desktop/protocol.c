@@ -385,8 +385,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         expected=n; break;
     }
     case DESK_V3_WIN32_HWND:
-        if(!client || n!=4 || !(p->flags=desk_get32(b)))return 0;
-        expected=4;break;
+        if(!client || (n!=4 && n!=8) || !(p->flags=desk_get32(b)))return 0;
+        if(n==8 && !(p->index=desk_get32(b+4)))return 0;
+        expected=n;break;
     case DESK_V3_SOUND:
         if(!client || n!=4 || (p->flags=desk_get32(b))>=32)return 0;
         expected=4;break;

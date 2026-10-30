@@ -101,6 +101,7 @@ static void wait_case(unsigned which)
     CHECK(g_current==waiter && errors==1 && device_reads==3 && other_reads>=25);
     CHECK(!ui.preempt_holds && !hog.preempt_holds && !normal.preempt_holds);
     CHECK(ui.run_cycles==waiter_cpu && ui.max_stretch<=4*per_ms());
+    CHECK(ui.blocked_ticks && !ui.blocked_open); /* independent of zero CPU samples */
     CHECK(hog.max_stretch<=4*per_ms() && normal.max_stretch<=4*per_ms());
     CHECK(!waiters && !space.reserved && !space.active);
     printf("F1-80 production wait=%s device_reads=%u errors=%u other_volume_reads=%u elapsed_ms=%llu waiter_cpu_ms=%u stretch_max_ms=%u PASS\n",

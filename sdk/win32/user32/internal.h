@@ -23,6 +23,7 @@ HANDLE u32_clip_handle_unpack(UINT,const uint8_t *,DWORD);
 void u32_clip_abandon(DWORD);
 void u32_clip_render_all(HWND, BOOL);
 #define U32_WINDOWS 128
+#define U32_MESSAGE ((HWND)(intptr_t)-3) /* HWND_MESSAGE, no desktop surface */
 #define U32_CLASSES 64
 #define U32_THREADS 64
 #define U32_TIMERS 128

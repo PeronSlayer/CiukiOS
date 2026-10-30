@@ -56,3 +56,23 @@ data = boot.read_bytes()
 assert len(data) == 512 and data[510:] == b"\x55\xaa"
 (out / "dosvm_boot.inc").write_text("static const uint8_t startup_boot_sector[] = {" +
     ",".join(str(b) for b in data) + "};\n")
+# fx-gameport amendment 4: replay the production scheduler beside the real
+# VM harness. Namespace its public functions to retain the ordinary harness
+# transports; copy policy/functions verbatim, as test_kernel_latency.py does.
+import re
+source = (root / "src/kernel/core/task.c").read_text()
+scheduler = source[source.index("static struct task *rq_head"):source.index("void task_stack_init")]
+for name in ("schedule", "sched_tick", "task_start", "sched_tasks", "kpreempt_point"):
+    match = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^\n]*\)\s*\{", source, re.M)
+    assert match, name
+    depth, end = 1, match.end()
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    scheduler += source[match.start():end] + "\n"
+declarations = re.findall(r"^((?!static |extern )\w[^\n]*?\b(\w+)\([^\n]*\))\s*\{", scheduler, re.M)
+namespace = "".join("#define %s replay_%s\n" % (name, name) for _, name in declarations)
+prototypes = "".join(signature + ";\n" for signature, _ in declarations)
+sync = (root / "src/kernel/core/sync.c").read_text()
+timers = sync[sync.index("/* F0-46 timers:"):sync.index("/* End F0-46 timers. */")]
+(out / "dosvm_scheduler.inc").write_text(namespace + prototypes + scheduler + timers)

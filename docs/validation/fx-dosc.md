@@ -1,5 +1,17 @@
 # fx-dosc: a desktop DOS Box keeps its C: across sessions
 
+fx-dosperf amendment 8 adds the FreeCOM preallocation sequence omitted by
+the earlier append-only models. A 60 MiB COPY with exactly 34,683 free 4 KiB
+outer clusters completes 35 capacity drains: journal 126,259,200 bytes,
+physical writes 126,879,744 bytes, replayed payload 62,914,560 bytes. The
+inner FAT census finds no lost clusters or cross-links; 3,874 outer clusters
+remain free. A real outer-space shortage preserves the pending batch and
+old frontier; freeing space permits a same-session commit and clears `full`.
+ENOSPC no longer permanently revokes writes. Quota and device-error limits
+remain enforced. See [amendment 8 research and measurements](fx-dosperf.md#amendment-8-retry-amplification-and-free-space)
+and `build/codex/fx-dosperf9-report.md` for functional results and nonzero
+sanitizer/runner statuses; these are host measurements.
+
 fx-dosperf amendment 5 qualifies one 12 MiB open file through the pinned fork,
 IFS, VM provider/read cache, journal and fragmented outer FAT32. Both
 mid-file cuts replay a complete committed size with matching FATs, no lost

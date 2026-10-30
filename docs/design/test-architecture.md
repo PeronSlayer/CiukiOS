@@ -262,6 +262,16 @@ failing item blocks the image. The suite is `tests/suites/acc-t23.json`
 `build/test-runs/acc-t23/summary.txt` (verdict ACCEPTED, BLOCKED or
 INCOMPLETE, one line per trial item, key figures and evidence paths).
 
+For `acc-quake3` under QEMU TCG, the lead's `fx-q3shortcut` rule distinguishes
+CiukiOS blocking from the application's user CPU work. The assertions retain
+every raw not-responding interval and its CPU split. Only complete activity
+coverage for the window's own TID, with zero blocked time and predominantly
+user CPU, exempts an interval. An overlapping syscall over 250 ms, a drive,
+lock, desktop/server wait, suppressed attribution, or incomplete evidence
+fails. Guest monotonic times correlate records across serial scheduling;
+another thread's CPU use cannot exempt the window. Hardware retains the
+owner's unchanged trial limit. See [the research and record contract](../validation/fx-q3shortcut.md).
+
 - **Case kind `acceptance`** (`scripts/test/acceptance.py`): a boot without a
   test request, driven like a user. The runner presses `n` at
   `SELECT_READY` (Normal at once: the menu's 3 s wait costs about 270 host

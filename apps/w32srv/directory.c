@@ -246,11 +246,11 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         out->key=a->id;if(r->op==W32R_ATOM_NAME){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);}return 0;
     }
     if(r->op==W32R_WINDOW_ALLOC){
-        if(!r->index)return 87;
+        if(!r->index || (r->key && r->key!=0xfffffffdu))return 87;
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,0,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
+        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,r->key,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
         w->next=d->windows;d->windows=w;d->bytes+=cost;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;

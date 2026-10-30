@@ -123,7 +123,7 @@ int32_t entropy_syscall(struct trap_frame *) __attribute__((weak));
 int32_t time_syscall(struct trap_frame *) __attribute__((weak)); /* G1 */
 int32_t recovery_syscall(struct trap_frame *) __attribute__((weak)); /* G14 */
 
-void syscall_dispatch(struct trap_frame *tf)
+static void syscall_dispatch_inner(struct trap_frame *tf)
 {
     int32_t r;
     uint32_t nr = tf->eax;
@@ -220,4 +220,21 @@ void syscall_dispatch(struct trap_frame *tf)
         sys_log(nr, r, side);
     }
     tf->eax = (uint32_t)r;
+}
+
+/* USER's desktop transport and KERNEL32's Sleep/file helpers also use native
+ * calls. Attribute those for Win32 threads, without double-counting call 96. */
+extern void w32_native_call_begin(uint64_t *,uint64_t *) __attribute__((weak));
+extern void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
+void syscall_dispatch(struct trap_frame *tf)
+{
+    struct task *task=g_current;
+    uint32_t nr=tf->eax;
+    if (!task->win32 || nr==CIUKI_SYS_W32 || !w32_native_call_begin || !w32_native_call_end) {
+        syscall_dispatch_inner(tf); return;
+    }
+    uint64_t start,blocked;
+    w32_native_call_begin(&start,&blocked);
+    syscall_dispatch_inner(tf);
+    w32_native_call_end(nr,start,blocked);
 }

@@ -15,6 +15,23 @@ org 0x100
     int 0x21
     jc failed
     mov bx, ax
+%ifdef PREALLOC
+    ; FreeCOM COPY first seeks to source length and writes zero bytes.
+    mov ax, 0x4200
+    mov cx, TOTAL >> 16
+    mov dx, TOTAL & 0xffff
+    int 0x21
+    jc failed
+    mov ah, 0x40
+    xor cx, cx
+    int 0x21
+    jc failed
+    mov ax, 0x4200
+    xor cx, cx
+    xor dx, dx
+    int 0x21
+    jc failed
+%endif
     mov cx, CHUNK
     mov dx, buffer
     mov ah, 0x40
@@ -34,6 +51,13 @@ org 0x100
     jne failed
     dec si
     jnz .loop
+%ifdef PREALLOC
+    ; FreeCOM also truncates to the final copied position on success.
+    mov ah, 0x40
+    xor cx, cx
+    int 0x21
+    jc failed
+%endif
     mov ah, 0x3e
     int 0x21
     jc failed

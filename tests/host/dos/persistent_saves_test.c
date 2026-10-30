@@ -91,8 +91,7 @@ static void crash_tests(void)
         s=(struct dos_save){0}; io=cut_ops(f); OK(dos_save_open(&s,&io,&id,f->size));
         uint32_t frontier=s.committed;
         int e=dos_save_write(&s,7,next); if (!e) e=dos_save_commit(&s,false);
-        assert(e==-FS_ENOSPC && s.failed && s.readonly && s.full && s.committed==frontier);
-        assert(dos_save_write(&s,8,next)==-FS_EROFS);
+        assert(e==-FS_ENOSPC && !s.failed && !s.readonly && s.full && s.committed==frontier);
         dos_save_release(&s);
         /* Simulate losing the uncommitted cache, then verify the old data. */
         memcpy(f->live,f->stable,f->stable_size); f->size=f->stable_size;
@@ -100,12 +99,12 @@ static void crash_tests(void)
         OK(dos_save_open(&s,&io,&id,f->size)); assert(s.committed==frontier);
         OK(dos_save_read(&s,7,got)); assert(!memcmp(got,old,512)); dos_save_release(&s);
     }
-    puts("PASS ENOSPC: append metadata/data, marker allocation and both barriers keep committed frontier, full/read-only");
+    puts("PASS ENOSPC: append metadata/data, marker allocation and both barriers keep committed frontier, retryable full");
     *f=*baseline; s=(struct dos_save){.quota=8192}; io=cut_ops(f);
     OK(dos_save_open(&s,&io,&id,f->size));
     while (dos_save_write(&s,7,next)==0) { }
-    unsigned writes=f->events; assert(s.full && s.readonly && s.end<=s.quota-512);
-    assert(dos_save_write(&s,8,next)==-FS_EROFS && f->events==writes);
+    unsigned writes=f->events; assert(s.full && !s.readonly && s.end<=s.quota-512);
+    assert(dos_save_write(&s,8,next)==-FS_ENOSPC && f->events==writes);
     OK(dos_save_read(&s,7,got)); OK(dos_save_commit(&s,false)); OK(dos_save_commit(&s,true)); dos_save_release(&s);
     s=(struct dos_save){.quota=8192}; OK(dos_save_open(&s,&io,&id,f->size));
     OK(dos_save_read(&s,7,got)); assert(!memcmp(got,next,512)); dos_save_release(&s);
@@ -126,7 +125,7 @@ static void crash_tests(void)
 static void interrupted_journal_tests(void)
 {
     struct cut_file *f=calloc(1,sizeof(*f)); assert(f);
-    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_EIO};
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_ENOSPC,-FS_EIO};
     struct dos_save_identity id=identity(1,'a');
     uint8_t next[512],got[512]; memset(next,0x92,sizeof(next));
     for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned cut=1;cut<=5;cut++) {
@@ -139,6 +138,7 @@ static void interrupted_journal_tests(void)
         f->stopped=false; f->cut=0; f->error=0;
         if (!s.failed) {
             OK(dos_save_write(&s,7,next)); OK(dos_save_commit(&s,true));
+            assert(!s.full);
             dos_save_release(&s); s=(struct dos_save){0};
             OK(dos_save_open(&s,&io,&id,f->size));
             OK(dos_save_read(&s,7,got)); assert(!memcmp(got,next,512));
@@ -146,7 +146,7 @@ static void interrupted_journal_tests(void)
         dos_save_release(&s);
     }
     free(f);
-    puts("PASS journal interruption: header/data/marker writes and both flushes retry timeout/cancel/EAGAIN; EIO stays failed; replay validates");
+    puts("PASS journal interruption: header/data/marker writes and both flushes retry timeout/cancel/EAGAIN/ENOSPC; EIO stays failed; replay validates");
 }
 #define DISK_SECTORS 8192u
 #define SYSTEM_SECTORS 32768u
@@ -745,13 +745,13 @@ static void desktop_store_tests(void)
     }
     OK(vfs_close(&table,filler));
     assert(dos_save_commit(&save,false)==-FS_ENOSPC);
-    assert(save.failed && save.full && save.readonly && save.committed==frontier);
+    assert(!save.failed && save.full && !save.readonly && save.committed==frontier);
     namespace_close(false); OK(vfs_delete(&table,"C:\\FILL.BIN"));
     save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
     OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived));
     assert(save.committed==frontier && !save.rows && !archived);
     assert(dos_save_read(&save,7001,sector)==-FS_ENOENT); namespace_close(true);
-    puts("PASS real FAT ENOSPC: marker allocation freezes old frontier, full/read-only; reopen discards pending data");
+    puts("PASS real FAT ENOSPC: marker allocation freezes old frontier, retryable full; reopen discards pending data");
     /* Quota bounds: titles keep 64 MiB, the desktop C: allows 256 MiB. */
     struct cut_file *f=calloc(1,sizeof(*f)); assert(f); struct dos_save_io io=cut_ops(f); struct dos_save s={.quota=DOS_SAVE_DESKTOP_QUOTA};
     assert(dos_save_open(&s,&io,&title,0)==-FS_EINVAL); s=(struct dos_save){.quota=DOS_SAVE_DESKTOP_QUOTA+512u};

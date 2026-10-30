@@ -353,6 +353,18 @@ capacity and existing quota/VM commitment, with at most 458 buffer pages
 including allocation-failure rounding. Each snapshot reserves its marker
 before newer records are admitted. Its hash/index/frontier are retired under
 the provider gate; interrupted attempts retain identical bytes for retry.
+Amendment 8 also qualifies FreeCOM's seek/zero-byte-write/rewind preallocation
+sequence. DOS growth reserves and publishes bounded chain extensions on its
+private logical disk, matching upstream FreeDOS's metadata-only `dos_extend`;
+retry resumes the published size instead of relocating another whole file.
+Native POSIX and physical host-file initialization remain unchanged. An outer ENOSPC
+retains the frozen batch/frontier without a permanent read-only transition;
+a successful retry after space is freed clears `full` if quota permits new
+records. Device errors still revoke writes. The production host model starts
+with 34,683 free 4 KiB outer FAT32 clusters and checks a 60 MiB preallocated
+copy across more than 20 capacity drains, including journal/physical-byte
+amplification, replay and allocation ownership; see
+[fx-dosperf validation](../validation/fx-dosperf.md).
 Immutable-prefix positioned reads bypass append-description serialization.
 Explicit commits join the old snapshot and drain newer writes synchronously.
 An open DOS file is eligible for writeback after each completed native FAT

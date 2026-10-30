@@ -231,6 +231,7 @@ static unsigned preempt_points;
 static void (*guest_enter_hook)(const struct v86_frame *);
 static unsigned native_progress, guest_enters;
 static bool guest_halt;
+static bool sleep_tsc_clock;
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     CHECK(!strcmp(name,"dosvm") && prio == P_NORMAL);
@@ -278,7 +279,10 @@ void crit_begin(void) { }
 void crit_end(void) { }
 void task_sleep_ms(uint32_t ms)
 {
-    CHECK(cpu_flags & V86_IF); g_ticks += ms; host_clock_tick(); native_progress++;
+    CHECK(cpu_flags & V86_IF);
+    if (sleep_tsc_clock && ms)
+        fake_tsc += (uint64_t)ms * g_tsc_per_ms - fake_tsc % g_tsc_per_ms;
+    g_ticks += ms; host_clock_tick(); native_progress++;
     if (sleep_hook) sleep_hook();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) if (tasks[i].t) {
         struct dosvm *v = tasks[i].arg;
@@ -1140,6 +1144,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_opl_detection_test.inc"
 #include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE

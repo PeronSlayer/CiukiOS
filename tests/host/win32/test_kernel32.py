@@ -148,8 +148,9 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
+        self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
         for line in result.stdout.splitlines():
-            if line.startswith('PASS fx-q3resp '): print(line)
+            if line.startswith(('PASS fx-q3resp ', 'PASS fx-q3shortcut ')): print(line)
     def test_f7_hardware_64bit_division_helpers(self):
         """f7: __aulldiv/__aullrem/__alldiv/__allrem use DIVL (the bit loop
         took 81% of Quake III's menu CPU time); i386 stdcall when the host

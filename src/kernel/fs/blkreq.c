@@ -43,6 +43,9 @@ int fs_request_check(void) {
     return now>=end ? -VFS_ETIMEOUT : 0;
 }
 void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
+#ifndef FS_HOST
+    if (g_current && g_current->win32) g_current->w32_wait_kind=reason;
+#endif
     const struct vfs_request *r=fs_request_current(); if (!r || !r->wait) return;
     uint64_t elapsed=r->now(r->arg)-begin;
     if ((elapsed || error) && (!r->wait->valid || !r->wait->outcome)) {

@@ -652,6 +652,8 @@ int main(int argc,char **argv) {
         else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
         else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
         else if (!strcmp(argv[i],"--dosperf-hard-cap")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=true;
+        else if (!strcmp(argv[i],"--dosperf-space")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=true;
+        else if (!strcmp(argv[i],"--dosperf-exhaust")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=perf_exhaust=true;
         else if (!strcmp(argv[i],"--dosperf-slow")) perf_enabled=perf_slow=perf_threaded=perf_no_kick=true;
         else if (!strcmp(argv[i],"--dosperf-stall")) perf_enabled=perf_slow=perf_stall=perf_threaded=perf_no_kick=true;
 #endif

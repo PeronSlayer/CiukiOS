@@ -50,6 +50,25 @@ cases expire the clock only after a native header/directory chunk completes;
 the reported count must still match the bytes copied to the guest. Two
 physical-placement cases put the exact 18,276,119-byte
 pak after a 34 MiB file, with its directory near the base's physical end.
+
+H57 also runs `h57/quakeopen.asm` through the production DOS Box VM. Its
+independent pak fixture has the shareware directory offset/length. It covers
+EXEC PSPs, inherited console handles, client/host stacks, five path spellings,
+0300h/0301h/0302h, default IOCTL reflection, INT 2Fh JFT queries and the
+DJGPP file-call family. The eight regular-file IOCTL results must match V86.
+For supplemental replay of a source/hash-matching existing fork, use:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a --negative-control
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a
+```
+
+The negative control links the DFV2 adapter from directive base `04dbc9433`.
+It must reproduce 4400h error 1Fh followed by 3D00h error 1, while the client
+stack and each isolated path spelling work. Both commands keep leak
+detection enabled and remove their fixture disk. They do not publish fork
+qualification. See [fx-quakeopen](../../../docs/validation/fx-quakeopen.md).
+
 For a hash-checked supplemental replay with an existing matching fork, run:
 
 ```sh
