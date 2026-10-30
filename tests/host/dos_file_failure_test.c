@@ -28,6 +28,13 @@ int main(void) {
     memcpy(memory+0x10400,"./id1/pak0.pak",14);
     dos_failure_enter(&v,&s,0,0x3000,&in,DOS_FILE_DPMI_0300);
     struct dos_file_frame out=in; out.ax=0x7100; out.flags=1;
+    for (unsigned i=0;i<2;i++) {
+        in.ax=i ? 0x7147 : 0x7160;
+        dos_failure_enter(&v,&s,0,0x3000,&in,0); out=in; out.ax=0x7100; out.flags=1;
+        dos_failure_return(&v,&s,0,&out); assert(!records && s.count==1);
+    }
+    in.ax=0x716c;
+    out=in; out.ax=0x7100; out.flags=1;
     dos_failure_return(&v,&s,0,&out);
     assert(records==1 && !s.count && strstr(last,"fn=716c name=./id1/pak0.pak dos=28928") &&
            strstr(last,"bx=0040 origin=1 psp=3000 vm=3 generation=17"));

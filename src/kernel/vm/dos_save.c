@@ -47,15 +47,18 @@ static bool save_valid(const uint8_t *block)
 { uint8_t hash[32]; sha256(block,480,hash); return !memcmp(hash,block+480,32); }
 static int save_failed(struct dos_save *s,int e)
 {
-    if (!fs_error_device(e) && e!=-FS_ENOSPC) return e;
+    /* Space can be freed without replacing the media. Keep an immutable
+     * batch/frontier available for retry instead of revoking the session. */
+    if (e==-FS_ENOSPC) { s->full=true; return e; }
+    if (!fs_error_device(e)) return e;
     s->failed=true; s->readonly=true;
-    if (e==-FS_ENOSPC) s->full=true;
     return e;
 }
 static int save_io(struct dos_save *s,uint32_t offset,void *data,unsigned bytes,bool write)
 {
     int e=write ? s->io.write(s->io.arg,offset,data,bytes) : s->io.read(s->io.arg,offset,data,bytes);
     if (e && write) return save_failed(s,e);
+    if (!e && write) s->full=false;
     return e;
 }
 static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
@@ -170,6 +173,7 @@ int dos_save_retire(struct dos_save *s,int e) {
             if (s->progressed) s->progressed(s->progress_arg);
         }
         s->sealed=b->seal && !s->buffer;
+        s->full=s->end>s->quota-2048u;
         s->frozen=0; buffer_release(s,b);
     }
     s->writing=false;
@@ -194,6 +198,7 @@ static int save_commit(struct dos_save *s,bool seal)
     bool advanced=s->pending!=0;
     if (advanced) __atomic_add_fetch(&s->progress,1,__ATOMIC_RELEASE);
     __atomic_store_n(&s->pending,0,__ATOMIC_RELEASE); s->sealed=seal;
+    s->full=s->end>s->quota-2048u;
     if (advanced && s->progressed) s->progressed(s->progress_arg);
     return 0;
 }
@@ -315,7 +320,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     }
     /* Reserve a data commit and the orderly-close seal. Quota rejection
      * issues no data write and can never prevent sealing a full session. */
-    if (s->end>s->quota-2048u) { s->readonly=s->full=true; return -FS_ENOSPC; }
+    if (s->end>s->quota-2048u) { s->full=true; return -FS_ENOSPC; }
     uint32_t *slot=save_slot(s,lba,true); if (!slot) return -FS_ENOMEM;
     if (s->buffering) {
         if (!s->buffer) {

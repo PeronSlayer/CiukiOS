@@ -1,5 +1,19 @@
 # fx-wgate validation
 
+fx-dosperf amendment 8 reproduces the missing FreeCOM zero-byte extension:
+the old whole-file replacement exhausts the inner disk before writing any
+payload, after 36,050,944 journal bytes for a requested 12 MiB file. Bounded
+DOS metadata-only growth removes this retry amplification. The new 60 MiB
+preallocated COPY, on fragmented FAT32 with 34,683 free 4 KiB clusters,
+uses 126,259,200 journal bytes (2.00684x), 126,879,744 physical bytes
+(2.01670x), 252 barriers and 34,806 ATA commands over 35 capacity drains.
+Maximum request model cost is 399,947 us; ATA model cost is 9,376,032 us.
+Replay/census validates all bytes and unique cluster ownership. The real
+space-exhaustion control retains its immutable batch and commits after the
+fixture frees disk space; ENOSPC is retryable without permanent read-only
+revocation. See [fx-dosperf amendment 8](fx-dosperf.md#amendment-8-retry-amplification-and-free-space)
+and `build/codex/fx-dosperf9-report.md` for exact commands and nonzero exits.
+
 Amendment 5's fragmented outer FAT32 model now includes the production VM
 read cache. The 12 MiB single-open-file cases retain <=2.02x physical writes
 and <=8 barriers per commit, including FAT32 FSInfo publication. The original
