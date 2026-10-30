@@ -57,6 +57,19 @@ static void failure_record(struct dosvm *v, unsigned ax, const struct v86_frame 
          input->tf.esi, input->tf.edi, (uint16_t)output->tf.eax, why->check,
          why->page << 12, name,
          v->memory.pool.pinned, v->memory.pool.pages, why->pin_error);
+    if (ax == 0x0501) {
+        uint32_t largest, total;
+        dosvm_pool_query(v, &largest, &total);
+        unsigned handles = 0;
+        for (unsigned i = 0; i < DPMI_BLOCKS; i++) handles += v->dpmi.block[i].b.used;
+        /* Same bounded budget as the refusal above. Preserve the last
+         * successful query so the next title replay can compare sizes. */
+        klog("[dpmi] memory vm=%u request=%08x queries=%u reported=%08x largest=%08x free=%08x room=%08x handles=%u/%u commit=%u reserve=%u",
+             v->info.key.id, ((uint32_t)(uint16_t)input->tf.ebx << 16) | (uint16_t)input->tf.ecx,
+             v->perf.memory.queries, v->perf.memory.largest, largest, total,
+             dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes), handles, DPMI_BLOCKS,
+             v->memory.pool.commit, v->memory.pool.reserve);
+    }
 }
 
 /* ROM stubs: "INT FEh; HLT; HLT" real-mode entries at F000:1040h-11FFh and
@@ -498,8 +511,13 @@ static uint32_t new_handle(struct dosvm *v, unsigned slot)
 { return ((++v->dpmi.serial & 0xFFFFFFu) << 8) | (slot + 1); }
 static void put32(uint32_t *hi, uint32_t *lo, uint32_t value) { dpmi_low(hi, value >> 16); dpmi_low(lo, value); }
 static uint32_t get32(uint32_t hi, uint32_t lo) { return ((uint32_t)(uint16_t)hi << 16) | (uint16_t)lo; }
+static int block_slot(const struct dpmi *d)
+{
+    for (unsigned i = 0; i < DPMI_BLOCKS; i++) if (!d->block[i].b.used) return (int)i;
+    return -1;
+}
 
-static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     if (ax == 0x0500) {
@@ -512,6 +530,9 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         if (span > v->memory.quota) span = v->memory.quota;
         if (largest > room) largest = room;
         if (total > room) total = room;
+        /* 0501h also needs a handle, even with committed free pool pages.
+         * Keep free-space totals separate from the largest allocation. */
+        if (block_slot(d) < 0) largest = 0;
         for (unsigned i = 0; i < 12; i++) info[i] = 0xFFFFFFFFu;
         info[0] = largest;
         info[1] = info[2] = largest / PAGE_SIZE;
@@ -529,10 +550,15 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     }
     uint32_t size = get32(f->tf.ebx, f->tf.ecx), handle = get32(f->tf.esi, f->tf.edi);
     if (ax == 0x0501) {
-        int slot = -1;
-        for (unsigned i = 0; i < DPMI_BLOCKS && slot < 0; i++) if (!d->block[i].b.used) slot = (int)i;
-        if (!size || slot < 0 || size > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes) ||
-            !dosvm_pool_alloc(v, &d->block[slot].b, size)) return 1;
+        int slot = block_slot(d);
+        if (!size) { why->check = "memory_size"; return 1; }
+        if (slot < 0) { why->check = "memory_handles"; return 1; }
+        if (size > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes)) {
+            why->check = "memory_limit"; return 1;
+        }
+        if (!dosvm_pool_alloc(v, &d->block[slot].b, size)) {
+            why->check = "memory_pool"; return 1;
+        }
         v->memory.dpmi_bytes += d->block[slot].b.bytes;
         d->block[slot].owner = dpmi_id(v);
         d->block[slot].handle = new_handle(v, (unsigned)slot);
@@ -818,7 +844,7 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
         dpmi_low(&f->tf.edx, ((uint16_t)v->monitor.pic[0].base << 8) | v->monitor.pic[1].base);
         return 0;
     case 0x05:
-        if (ax <= 0x0503) { why->check = "memory"; return memory_service(v, f, ax); }
+        if (ax <= 0x0503) { why->check = "memory"; return memory_service(v, f, ax, why); }
         return 1;
     case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax, why) : 1;
     case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax, why) : 1;
