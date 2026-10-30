@@ -127,3 +127,51 @@ Same implementer and worktree as amendment 1. The worktree already holds a parti
 - A single 1 MB `COPY` works.
 
 So the failure depends on the accumulated dirty data or elapsed time, not on the size of one request. The 12 MB test must also run with small writes (512 B to 4 KiB, PKSFX/PKUNZIP-style), with several files in sequence.
+
+## Amendment 3 (2026-10-30 05:00, lead): one growing open file stops at a fixed size on the real image
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf3`, branch `wt/fx-dosperf3` from `wt/integ11b` (`57da2401b`). That base contains amendments 1 and 2 (`f5ab8834f`), fx-wgate 1–3, fx-dosdrive 1, fx-gameport 1 and fx-q3resp 1.
+
+**QEMU evidence**, image `4e093628…` (qemu-t23 profile, 512 MiB RAM). Serial logs are under `/home/peronslayer/Desktop/CiukiOS-wt-dos-cal/build/test-runs/dos-calibration/<run>/serial.log`.
+
+The new record names every failure: a redirector write (INT 2Fh 1109h) ends with VFS_ETIMEOUT, which DOS reports as error 29, write fault. The cases:
+- **duke2 `794cd714`:** `[dosvm] ifs-fail fn=1109 err=-205 name=NUKEM2.CMP dos=29`. NUKEM2.CMP (PKSFX inflation) stops at exactly **1,597,208 bytes (0x186218)**. Image `a41f1240` stopped at the same byte, before amendments 1 and 2.
+- **hexen `1f2a2ca4`:** `ifs-fail fn=1109 err=-205 name=HEXEN.WAD` (COPY /B, 10.6 MB), after about 44 s of busy VM.
+- **doom:** De-ICE copies `DOOMS_19.EXE` (2,433,820 bytes) and gets "Big problems writing to disk!" at about 1.58 MB, `ifs-fail fn=1109 err=-205 name=DOOMS_19.EXE`.
+
+Writes spread over several files pass, even when larger in total. duke2 wrote about 1.29 MB in closed files (a 1,074,843-byte COPY and others), then failed only inside NUKEM2.CMP. So **the limit is about 1.5 MiB written into one file that stays open**, deterministic to the byte.
+
+During the wait:
+- the disk is idle: ata0 depth 0, `issued` barely moves;
+- each reflected interrupt costs about 35 ms (`perf_cost cause=rm_int exits=40 us=1391002`);
+- no lazy-commit record appears.
+
+About 3,120 data sectors is close to 3 MiB of journal records (header plus data per 512-byte sector), plus FAT and directory sectors.
+
+**Likely mechanism (lead and calibration reading).** While a file stays open and grows, its FAT publication (the cluster chain extension, and the directory entry size that FreeDOS updates at close or commit) is never "complete". The lazy commit can then never freeze a snapshot (fx-wgate amendment 2 / fx-dosperf amendment 1 rule). The journal's uncommitted capacity (a cap near 3 MiB of records) fills, and the INT 21h write waits for capacity until the 30 s deadline. The host 12 MiB copy model passes, so it does not reproduce the real order of operations. Possible differences:
+- the redirector call sequence (FreeDOS fork 1109h writes through the DFV2 adapter);
+- when the directory entry is published;
+- the kernel's lazy-worker scheduling against a busy VM;
+- the cache sizing of a 512 MiB machine.
+
+**Required:**
+1. **Reproduce first.** Write one 4 MiB file kept open, in 2 KiB–32 KiB redirector writes through the production FreeDOS-fork path in the H57 harness or the dosvm harness, with the production cache sizing of a 512 MiB profile and the kernel's lazy-worker scheduling. It must fail at the same kind of byte limit. Report the limit and its constant (which cap is reached and where it is defined).
+2. **Fix it as a class.** A growing open file must be committable: either commit consistent points that include the open file's published clusters with its size as of the last consistent point (the Windows 98 model, where VCACHE writes back data and FAT of an open file), or let the capacity drain without needing the file closed. A commit point must never leave the FAT inconsistent.
+   - **Test:** a 12 MiB single open file in PKSFX-style small writes and in COPY-style 32 KiB writes, plus a power cut mid-file. Replay gives a consistent FAT with the file at a committed size, never cross-linked or lost clusters.
+3. **Logging.** Log the reason when a lazy commit is deferred (unfinished publication, capacity), rate-limited, so the next QEMU run shows it.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run sequentially with `nice -n 19`:
+  - the persistent saves, file API, desktop C:, DOS identity and dosvm-section tests;
+  - H57 (`run_unified_file.sh`);
+  - `scripts/test/host_fs_tests.sh`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf3-report.md`.
+
+**Amendment 3, addendum (2026-10-30 05:23).** The same class appears in two more runs on `4e093628`:
+- **descent2:** `ifs-fail fn=1109 err=-205 name=D2DEMO.HOG dos=29` (2,292,566 bytes; the unarchiver calls it "Error reading descent2.adv").
+- **duke3d:** a variant, `ifs-fail fn=1109 err=-11 name=DN3DSW13.SHR dos=21` ("drive not ready") on a 5.8 MB copy. EAGAIN reaches DOS, probably from the 2 s capacity admission bound.
+
+A capacity wait must never surface as EAGAIN or "drive not ready" to a DOS program either.

@@ -8,6 +8,8 @@ struct dos_save *durability_provider_save(void);
 void durability_provider_close(void);
 void durability_provider_bind(struct dos_file_volume *);
 void durability_provider_buffer(void);
+void durability_provider_due(void);
+void durability_provider_poll(void);
 static struct dos_file_volume *commit_volume;
 static struct dos_unified commit_unified;
 static struct dfv2_ifs commit_ifs;
@@ -256,6 +258,11 @@ static void interrupted_mirror_tests(void) {
          * commit the first copy alone. Retain it for another retry. */
         if (fault==1) durability_clock=interrupted.request.deadline;
         assert(dos_file_volume_flush(commit_volume)==e);
+        unsigned deferred=lazy_defer_logs[1];
+        durability_provider_due(); durability_provider_poll();
+        assert(lazy_defer_logs[1]==deferred+1);
+        /* The production supervisor observes the same incomplete mirror,
+         * retains the old frontier and names why it cannot freeze it. */
         dos_storage_leave(&interrupted); fs_request_leave(&scope);
         assert(s->committed==frontier && commit_volume->fat.mirror_pending && !s->failed);
         commit_volume->table.request=0; mirror_cancelled=false;

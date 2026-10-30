@@ -162,9 +162,17 @@ static unsigned readonly_records,slow_flushes;
 static uint64_t slow_time;
 static bool slow_flush;
 static int (*snapshot_io)(struct blkdev *,uint64_t,const void *,bool);
-static unsigned ifs_failure_logs;
+static unsigned ifs_failure_logs,lazy_defer_logs[3];
 static char ifs_failure_log[256];
 void klog(const char *format_,...) {
+    if (strstr(format_,"[dosvm] lazy-defer")) {
+        char record[256]; va_list args; va_start(args,format_);
+        vsnprintf(record,sizeof(record),format_,args); va_end(args);
+        if (strstr(record,"reason=capacity")) lazy_defer_logs[0]++;
+        else if (strstr(record,"reason=unfinished-publication")) lazy_defer_logs[1]++;
+        else if (strstr(record,"reason=idle-deadline")) lazy_defer_logs[2]++;
+        else assert(0);
+    }
     if (strstr(format_,"[storage] readonly")) readonly_records++;
     if (strstr(format_,"[dosvm] ifs-fail")) {
         va_list args; va_start(args,format_);

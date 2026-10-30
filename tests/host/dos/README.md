@@ -354,6 +354,23 @@ and decisions: `docs/validation/f3-56-unified-binding.md`.
 
 ## Unified CiukiDOS local IFS (f3-57)
 
+The suite also runs `h57/growing.asm` through the real FreeDOS-fork
+1109h/DFV2 path over the persistent journal provider and the production
+per-VM PIT/supervisor scheduling functions. A delayed supervisor dispatch
+after a new write postpones the idle deadline reproduces the fx-dosperf
+amendment 3 lost wakeup. Tests keep a 12 MiB file open for 512-byte, 2 KiB
+and 32 KiB writes, then replay normal closes and mid-file power cuts with
+a complete FAT chain census and data verification. The cache uses the
+512 MiB profile's production initial sizing; ATA flushes cost 8 ms.
+
+For a focused rerun after a successful fork build, use
+`nice -n 19 bash tests/host/dos/run_unified_file.sh --dosperf-only`.
+`--fork-artifacts=/absolute/path/to/fork-a` accepts existing artifacts only
+after checking every current pinned source hash and both binary hashes;
+this mode does not write a fork qualification record or claim a fresh build.
+`--reproduce` selects the two 4 MiB/2 KiB–32 KiB cases used before the fix.
+Leak detection stays at the runner's default in every mode.
+
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh
 ```

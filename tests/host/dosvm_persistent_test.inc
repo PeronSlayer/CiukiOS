@@ -69,6 +69,7 @@ static void test_persistent_provider(void)
  * monitor harness replaces only that boundary, checking selection/lifetime. */
 static unsigned lazy_file_flushes;
 static int lazy_file_error;
+static struct dos_file_volume lazy_volume;
 int dosvm_file_flush(struct dosvm *v)
 {
     CHECK(v->file_volume && v->save_lazy_busy && !v->disk_busy);
@@ -100,7 +101,7 @@ static void test_lazy_provider(void)
     CHECK(!dosvm_disk_read(v,73,got) && !memcmp(got,first,512));
     /* A native mount must be flushed before the journal provider; the
      * callback runs pinned and outside the provider's disk gate. */
-    v->started=true; v->save_lazy_next=g_ticks; v->file_volume=(void *)(uintptr_t)1;
+    v->started=true; v->save_lazy_next=g_ticks; v->file_volume=&lazy_volume;
     unsigned flushed=lazy_file_flushes;
     CHECK(!dosvm_disk_write(v,70,last)); dosvm_disk_poll();
     CHECK(lazy_file_flushes==flushed+1 && !v->save.pending && !v->save_lazy_busy);
@@ -114,7 +115,7 @@ static void test_lazy_provider(void)
     /* No journal I/O was admitted: the dirty frontier is a retry debt,
      * not confirmed loss. A later successful flush clears just that debt. */
     memset(&vm_save_disk,0,sizeof(vm_save_disk));
-    v=create(); vm_save_attach(v); v->started=true; v->file_volume=(void *)(uintptr_t)1;
+    v=create(); vm_save_attach(v); v->started=true; v->file_volume=&lazy_volume;
     CHECK(!dosvm_disk_write(v,71,first)); frontier=v->save.committed;
     lazy_file_error=-VFS_ETIMEOUT; v->save_lazy_next=g_ticks; dosvm_disk_poll();
     CHECK(v->save_flush_debt && !v->info.data_loss && v->save.committed==frontier && v->save.pending);
@@ -147,6 +148,20 @@ static void test_lazy_provider(void)
     v=create(); vm_save_attach(v);
     CHECK(!dosvm_disk_read(v,71,got) && !memcmp(got,last,512)); destroy(v,false); empty();
     puts("PASS failed activation: unpublished buffered tail discarded even on orderly close; older committed view survives");
+    /* PIT wakes the supervisor; a new write postpones the idle deadline
+     * before that supervisor runs. Its consumed notification must rearm. */
+    memset(&vm_save_disk,0,sizeof(vm_save_disk)); v=create(); vm_save_attach(v);
+    v->save.append=vm_save_append; dos_save_buffer_enable(&v->save); v->started=true;
+    CHECK(!dosvm_disk_write(v,71,first));
+    g_ticks=v->save_lazy_next; unsigned wakes=lazy_notifications;
+    dosvm_tick(); CHECK(v->save_lazy_notified && lazy_notifications==wakes+1);
+    CHECK(!dosvm_disk_write(v,71,last)); dosvm_disk_poll();
+    CHECK(!v->save_lazy_notified && v->save.pending==1);
+    g_ticks=v->save_lazy_next; dosvm_tick();
+    CHECK(v->save_lazy_notified && lazy_notifications==wakes+2);
+    dosvm_disk_poll(); CHECK(!v->save.pending && !v->save_lazy_notified);
+    destroy(v,false); empty();
+    puts("PASS lazy notification race: consumed postponed wake rearms PIT, next deadline drains open journal");
     puts("PASS buffered VM provider: coalesced sector, 3 s after last write, charged buffer pages, lazy release, committed read and zero teardown ledger");
     puts("PASS lazy DOS durability: 3 s deadline, coalesced frontier, forced-end delay bound, FAT-first pin, committed reopen, teardown retention");
 }

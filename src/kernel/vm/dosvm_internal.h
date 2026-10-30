@@ -273,6 +273,7 @@ struct dosvm {
     /* fx-dosc-commit: supervisor task owns lazy I/O; PIT only notifies it.
      * Teardown waits for busy before unmounting the private FAT view. */
     uint64_t save_lazy_next;
+    uint64_t save_defer_next[3]; /* capacity, unfinished publication, idle deadline */
     bool save_lazy_notified, save_lazy_busy, save_flush_debt;
     bool save_view_busy; /* mount/unmount has not published a stable FAT view */
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
@@ -582,6 +583,8 @@ int dosvm_disk_write_ready(struct dosvm *);
 bool dosvm_disk_view_enter(struct dosvm *);
 void dosvm_disk_view_leave(struct dosvm *,bool);
 void dosvm_disk_poll(void);
+void dosvm_disk_poll_one(struct dosvm *);
+void dosvm_disk_tick_one(struct dosvm *);
 int dosvm_disk_gate_enter(struct dosvm *);
 void dosvm_disk_gate_leave(struct dosvm *);
 void dosvm_file_rom_init(struct dosvm *) __attribute__((weak));

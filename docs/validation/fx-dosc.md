@@ -304,3 +304,30 @@ fx-wgate's retryable timeout classification and rerun those gates outside
 this sandbox before calibration/acceptance. No new decision is needed
 within this amendment. No ABI/SDK change, vendored code, QEMU, systemd scope,
 image build, staging, commit, merge or diary edit was performed.
+
+## fx-dosperf amendment 3: one open desktop C: file
+
+The former roughly 1.5 MiB per-open-file stall is reproduced through the
+actual FreeDOS fork/1109h/DFV2 path. A stale coalesced lazy-worker notification
+strands the journal at its 3,072-sector high watermark; native FAT size
+publication already occurs during open-file writes. Consuming postponed
+notifications and making pressure service immediately due allows a single
+12 MiB open file to complete in 512-byte, 2 KiB and 32 KiB writes.
+
+The retained 8 ms ATA-flush model measures 48–54 barriers and
+25,268,224–25,274,880 physical bytes per 12 MiB file, below 2.02x
+amplification. Both mid-file power cuts replay a committed prefix with
+matching FAT copies, exact chain sizes, no cross-links or lost clusters,
+and verified data. See [the reproduction, sources and measurements](fx-wgate.md#fx-dosperf-amendment-3-growing-open-files).
+
+The five focused H57 cases finish all functional assertions before default
+LeakSanitizer fails under ptrace. Fresh H57 fork rebuilding is blocked by
+Open Watcom SIGSYS; the focused tests validate existing integration binaries
+against the current pinned source and binary hashes. These are qualified
+functional results, not green leak/fresh-build or hardware gates. Full
+command/status evidence is in `build/codex/fx-dosperf3-report.md`.
+
+The amendment 3 addendum is covered by a forced post-admission journal-full
+regression before the first and second write slices: native `EAGAIN` drains
+and retries internally, preserves the completed prefix, returns the full
+count and never raises DOS 21/INT 24h. Close/replay data remains exact.

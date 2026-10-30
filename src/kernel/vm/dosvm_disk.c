@@ -11,6 +11,8 @@
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
 #pragma weak dosvm_image_publish
+extern void proc_notify(void);
+#pragma weak proc_notify
 
 /* f3-06: base names a read-only image of the same private geometry (a
  * local workload disk built by scripts/test/dos_fixtures.py, or the bundled
@@ -513,6 +515,19 @@ void dosvm_disk_view_leave(struct dosvm *v,bool nested)
 {
     uint32_t flags=irq_save(); v->save_view_busy=nested; irq_restore(flags);
 }
+enum save_defer { SAVE_DEFER_CAPACITY, SAVE_DEFER_PUBLICATION, SAVE_DEFER_IDLE };
+static void save_deferred(struct dosvm *v,enum save_defer reason)
+{
+    uint32_t flags=irq_save();
+    bool log=g_ticks>=v->save_defer_next[reason];
+    if (log) v->save_defer_next[reason]=g_ticks+1000u;
+    irq_restore(flags);
+    if (log) {
+        static const char *const names[]={"capacity","unfinished-publication","idle-deadline"};
+        klog("[dosvm] lazy-defer vm=%u generation=%u reason=%s committed_bytes=%u pending=%u",
+             v->info.key.id,v->info.key.generation,names[reason],v->save.committed,v->save.pending);
+    }
+}
 int dosvm_disk_write_ready(struct dosvm *v)
 {
     /* Called before the IFS takes any volume/description/turn. The lazy
@@ -522,6 +537,7 @@ int dosvm_disk_write_ready(struct dosvm *v)
     while (dos_save_buffer_pressure(&v->save)) {
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
+        save_deferred(v,SAVE_DEFER_CAPACITY);
         uint32_t flags=irq_save(); v->save_lazy_next=g_ticks; irq_restore(flags);
         int e=fs_request_check(); if (e) return e;
         uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
@@ -529,6 +545,52 @@ int dosvm_disk_write_ready(struct dosvm *v)
         if (r) r->pause(r->arg); else task_sleep_ms(1);
     }
     return 0;
+}
+/* Supervisor work and PIT notification are separate: neither the VM clock
+ * nor a guest write performs durable I/O. Kept here for production-provider
+ * host qualification of the exact notification/worker ordering. */
+void dosvm_disk_poll_one(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    /* A notification means the supervisor must re-evaluate this VM, not
+     * that its old idle deadline still holds. A write may have postponed
+     * it after the PIT wake. Consume the notification even when not due,
+     * so the next deadline/capacity kick can wake the supervisor again. */
+    bool notified=v->save_lazy_notified;
+    v->save_lazy_notified=false;
+    bool due=v->started && v->persistent && v->overlay_open &&
+        v->save_file.writable && !v->save.failed && !v->save_discarding &&
+        !v->save_view_busy && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
+    if (due) {
+        v->save_lazy_busy=true;
+        v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+    }
+    irq_restore(flags);
+    if (!due) {
+        if (notified && v->save.pending)
+            save_deferred(v,v->save_view_busy ? SAVE_DEFER_PUBLICATION : SAVE_DEFER_IDLE);
+        return;
+    }
+    int e=dosvm_disk_flush(v);
+    v->save_flush_debt=e!=0;
+    if (e) {
+        if (v->file_volume && (v->file_volume->fat.publication_pending || v->file_volume->fat.mirror_pending))
+            save_deferred(v,SAVE_DEFER_PUBLICATION);
+        if (fs_error_device(e) || v->save.failed) v->info.data_loss=true;
+        klog("[dosvm] lazy-commit vm=%u generation=%u error=%d committed_bytes=%u pending=%u",
+             v->info.key.id,v->info.key.generation,e,v->save.committed,v->save.pending);
+    }
+    v->save_lazy_busy=false;
+}
+void dosvm_disk_tick_one(struct dosvm *v)
+{
+    if (v->persistent && v->overlay_open && v->save_file.writable &&
+        !v->save_discarding && !v->save.failed && !v->save_view_busy &&
+        !v->save_lazy_busy && !v->save_lazy_notified &&
+        g_ticks>=v->save_lazy_next && proc_notify) {
+        v->save_lazy_notified=true;
+        proc_notify();
+    }
 }
 static void disk_access(struct dosvm *v, uint32_t lba)
 {
@@ -683,7 +745,9 @@ static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
             v->info.dirty=true; v->sector_count=v->save.rows;
             if (v->save.buffering) {
                 uint32_t flags=irq_save();
-                v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+                /* Pressure is runnable work even while a file stays open
+                 * and writes keep postponing the ordinary idle deadline. */
+                v->save_lazy_next=g_ticks+(dos_save_buffer_pressure(&v->save) ? 0 : DOSVM_SAVE_INTERVAL_MS);
                 irq_restore(flags);
             }
         }

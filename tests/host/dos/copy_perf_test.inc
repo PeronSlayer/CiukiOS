@@ -33,14 +33,26 @@ static void *copy_lazy(void *arg) {
     pthread_mutex_unlock(&copy_lazy_lock); return 0;
 }
 static int copy_timeout_after=-1;
+static int copy_fill_after=-1;
+static unsigned copy_capacity_errors;
 int __real_vfs_write(struct vfs_table *,int,const void *,size_t,size_t *);
 int __wrap_vfs_write(struct vfs_table *t,int h,const void *data,size_t n,size_t *done) {
+    bool filled=false;
+    if (copy_fill_after==0) {
+        copy_fill_after=-1; filled=true;
+        struct blkdev *p=commit_volume->provider;
+        uint8_t sector[512]={0x7b}; unsigned at=8000; int e;
+        while (!(e=p->write(p,at++,1,sector))) { }
+        assert(e==-FS_EAGAIN && dos_save_buffer_pressure(durability_provider_save()));
+    } else if (copy_fill_after>0) copy_fill_after--;
     if (copy_timeout_after==0) {
         copy_timeout_after=-1; const struct vfs_request *r=fs_request_current(); assert(r);
         durability_clock=r->deadline; *done=0; return -VFS_ETIMEOUT;
     }
     if (copy_timeout_after>0) copy_timeout_after--;
-    return __real_vfs_write(t,h,data,n,done);
+    int e=__real_vfs_write(t,h,data,n,done);
+    if (filled) { assert(e==-FS_EAGAIN); copy_capacity_errors++; }
+    return e;
 }
 int __real_dos_save_commit(struct dos_save *,bool);
 static _Thread_local bool copy_in_commit;
@@ -115,8 +127,10 @@ static void buffer_capacity_tests(void) {
     struct vfs_request request={.deadline=durability_clock+30000000,.now=durability_wall,.pause=durability_pause};
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     uint64_t start=durability_clock;
+    unsigned deferred=lazy_defer_logs[0];
     assert(durability_provider_ready(0)==-VFS_ETIMEOUT && durability_clock-start==2000000);
     fs_request_leave(&scope);
+    assert(lazy_defer_logs[0]==deferred+1); /* thousands of pauses, one record */
     request.storage=true; request.deadline=durability_clock+30000000; fs_request_enter(&scope,&request);
     unsigned repair=0;
     while (!(e=provider->write(provider,8000+count+repair,1,bytes))) repair++;
@@ -133,6 +147,33 @@ static void buffer_capacity_tests(void) {
     puts("PASS journal capacity: bounded 2 s admission, retryable EAGAIN, 64 repair sectors, full batch commit and zero buffer debt");
 }
 static int copy_not_ready(void *arg) { (void)arg; return -FS_EAGAIN; }
+static void capacity_slice_retry_test(void) {
+    for (unsigned prefix=0;prefix<=1;prefix++) {
+        commit_setup(); durability_provider_buffer(); durability_provider_bind(commit_volume);
+        commit_ifs_start(); commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
+        struct dfv2_critical c;
+        struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
+        for (unsigned i=0;i<8192;i++) durability_guest[0x50800+i]=(uint8_t)(i*37u+i/512);
+        pthread_t worker; copy_lazy_due=copy_lazy_stop=false; copy_lazy_runs=copy_capacity_waits=0;
+        assert(!pthread_create(&worker,0,copy_lazy,0));
+        unsigned errors=copy_capacity_errors,failed=commit_ifs.stats.failed;
+        copy_fill_after=(int)prefix;
+        k=commit_ifs_call(0x09,8192,false,&c);
+        assert(!(k.flags&1) && k.cx==8192 && !c.raise && copy_capacity_errors==errors+1);
+        assert(commit_ifs.stats.failed==failed && copy_capacity_waits);
+        k=commit_ifs_call(0x06,0,false,&c); assert(!(k.flags&1));
+        pthread_mutex_lock(&copy_lazy_lock); copy_lazy_stop=true; pthread_cond_signal(&copy_lazy_event);
+        pthread_mutex_unlock(&copy_lazy_lock); assert(!pthread_join(worker,0));
+        assert(copy_lazy_runs);
+        commit_abandon(); commit_reopen();
+        int h=vfs_open(&commit_volume->table,"C:\\SLOW.DAT",VFS_READ,VFS_DENY_NONE,0); assert(h>=0);
+        uint8_t data[8192]; size_t got=0; OK(vfs_read(&commit_volume->table,h,data,sizeof(data),&got));
+        assert(got==8192);
+        for (unsigned i=0;i<8192;i++) assert(data[i]==(uint8_t)(i*37u+i/512));
+        OK(vfs_close(&commit_volume->table,h)); commit_abandon();
+    }
+    puts("PASS capacity EAGAIN stays internal: full production journal before first/second slice, lazy drain without VFS ownership, full count/no DOS 21 or INT24, exact replay data");
+}
 static void journal_reader_fault_test(void) {
     commit_setup();
     int h=vfs_open(&table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(h>=0);
@@ -184,6 +225,7 @@ static struct dfv2_call copy_timed_call(unsigned sub,unsigned count,struct dfv2_
 }
 static void copy_perf_tests(void) {
     buffer_capacity_tests();
+    capacity_slice_retry_test();
     journal_reader_fault_test();
     ifs_failure_log_tests();
     const unsigned outer_sectors=131072,inner_sectors=65536;

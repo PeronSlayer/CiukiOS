@@ -287,3 +287,105 @@ actual mirror repair write, checks the retained intent and unchanged commit
 frontier, retries from another thread, and compares both FAT copies after
 power-cut reopen. Exact commands and results are appended to
 `build/codex/fx-wgate2-report.md`; no image or guest validation is claimed.
+
+## fx-dosperf amendment 3: growing open files
+
+Primary-source check: the owner's Windows 98 Resource Kit,
+`build/rskt/wrkc10_6.htm` (VCACHE) and `wrkc10_7.htm` (VFAT), describes
+dynamic caching and writes accepted into cache before later disk writeback.
+Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+distinguishes write-behind from the normally synchronous File-Commit API.
+These sources support draining a growing open file; they do not specify
+CiukiOS's timer or journal publication protocol.
+
+Investigation decision: reproduce the timer/supervisor notification ordering
+with the production FreeDOS fork, IFS, journal provider and FAT, retaining
+the existing complete-publication snapshot and two-barrier marker protocol.
+The direct COPY model's private condition-variable wakeup bypasses the
+production notification coalescing and cannot qualify that ordering.
+
+The lead's amendment 3 addendum also requires capacity `EAGAIN` to remain
+internal. A journal can fill between admission and a later write slice.
+Decision: after native write unwinds all VFS/provider ownership, retry its
+unfinished byte range through capacity admission, retaining the same bounded
+request and original SFT position. No capacity wait runs under the private
+writer turn. Terminal/device errors and media-generation changes keep the
+normal DOS error path; transient native retries retain the same deadline.
+
+The H57 regression executes the pinned FreeDOS fork and CIUKIDF.SYS on
+libx86emu, with actual INT 21h writes reaching INT 2Fh/1109h, DFV2, the
+production IFS, VM provider, journal, outer FAT/VFS and block cache. Its
+512 MiB profile uses `cache_initial_bytes()` (8 MiB initial cache). Only the
+physical device, guest CPU/BIOS, clock and supervisor dispatch are modeled.
+The per-VM PIT admission and supervisor poll are production functions, also
+called by `dosvm_tick()` and `dosvm_disk_poll()`. No private condition-variable
+wakeup substitutes for those functions.
+
+Before the fix, a 4 MiB open-file attempt stops at 1,570,816 bytes with
+2 KiB writes (3,073 pending sectors) or 1,572,864 bytes with 32 KiB writes
+(3,077 pending). One notification is issued; there are zero measured ATA
+commands or flushes. `SAVE_BUFFER_HIGH=3072` in `dos_save.c` triggers admission
+pressure. Each record occupies 1,024 wire bytes, so this is about 3 MiB of
+journal records / 1.5 MiB of distinct sector data. `SAVE_BUFFER_SECTORS=3584`
+is the hard shared capacity; ordinary writes stop at 3,520, retaining 64
+repair sectors. Metadata and request boundaries account for the precise
+payload offset. This is the same class of fixed-size stall as the calibration,
+not a claim to reproduce its exact PKSFX byte offset.
+
+Cause: PIT notification sets `save_lazy_notified`; the next successful
+write postpones `save_lazy_next` before the supervisor runs. The old poll
+finds nothing due and leaves the notification set. Future PIT notifications,
+including those needed for capacity service, are suppressed indefinitely.
+The native FAT already publishes the growing file's size on each write;
+it does not require close to make a complete-publication snapshot.
+
+Decision: consume the notification whenever the supervisor polls, even when
+not due, and make service due immediately at the existing high watermark.
+Keep journal capacity, quota, mirror repair, snapshot freeze/overlap and both
+marker barriers unchanged. The direct VM regression additionally checks a
+postponed wake followed by a fresh PIT notification and successful drain.
+
+H57 fixed-path measurements (one open file, no intermediate close):
+
+| Bytes | DOS write size | Outer barriers | Physical write bytes | ATA commands | Storage model us | Longest native request us |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12,582,912 | 512 | 54 | 25,274,880 | 906 | 1,285,800 | 50,487 |
+| 12,582,912 | 2,048 | 54 | 25,274,880 | 906 | 1,285,799 | 49,990 |
+| 12,582,912 | 32,768 | 48 | 25,268,224 | 893 | 1,236,901 | 230 |
+
+The ATA model charges 8 ms per flush, 100 us per command and 33 MB/s
+transfer. Synthetic 35 ms guest interrupt pacing schedules PIT/supervisor
+opportunities separately; it is not included in the storage throughput
+column. Every write returns its full count, no critical error is raised,
+close/replay preserves every byte, amplification stays below 2.02x and
+pending sectors remain bounded (observed maxima 3,072/3,075/3,079).
+
+Power cuts without close discard the live cache and buffered tail, then
+remount/replay the physical journal. A 512-byte-write cut at live size
+6,291,456 replays size 6,279,168; a 32 KiB-write cut at 6,324,224 replays
+6,291,456. The complete directory/chain census checks every allocated FAT16
+cluster, detects cycles/cross-links/lost clusters, checks exact chain sizes
+and compares file data. Both replayed volumes have matching FAT copies and
+remain writable. Existing exhaustive journal/mirror/overlap power-cut
+matrices are retained.
+
+All five H57 functional cases reach their final replay assertions, then
+exit 1 at default LeakSanitizer teardown (ptrace unavailable). The ordinary
+H57 fresh fork build is separately blocked by Open Watcom `wmake` receiving
+SIGSYS in this sandbox. Focused runs use the integration checkout's existing
+fork artifacts only after checking every pinned source hash and both binary
+hashes. This is host functional evidence; fresh-build, leak, QEMU and hardware
+qualification remain with the lead. Exact commands and all nonzero results
+are recorded in `build/codex/fx-dosperf3-report.md`.
+
+
+Addendum regression: the production journal is filled to its ordinary hard
+limit after IFS admission, immediately before either the first or second
+4 KiB slice of an 8 KiB redirector write. Both native calls really return
+`EAGAIN`. The IFS unwinds native ownership, re-enters capacity admission,
+lets the lazy worker drain, seeks to the unfinished byte offset and retries
+under the original request budget. Both DOS calls return all 8 KiB without
+DOS 21, INT 24h or a failure-table record; close/replay verifies every byte.
+The second case preserves the already completed 4 KiB prefix. The same
+bounded retry helper applies to transient zero-length write/truncate calls.
+No error code is merely relabeled to hide a capacity failure.

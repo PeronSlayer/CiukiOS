@@ -43,8 +43,18 @@ check = h56.check
 
 def compile_ifs():
     cpu = OUT / "unified_ifs_cpu"
-    subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-pthread", "tests/host/dos/unified_cpu_test.c", *VM,
-                    *h56.FS, "src/kernel/lib/sha256.c", "-lx86emu", "-o", str(cpu)], cwd=ROOT, check=True)
+    disk = OUT / "durability_disk.o"
+    subprocess.run(["clang", *h56.CFLAGS, "-ffunction-sections", "-fdata-sections",
+                    "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
+                    "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
+    subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                    "tests/host/dos/unified_cpu_test.c", *VM, *h56.FS,
+                    "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c",
+                    "src/kernel/vm/dos_save.c", "src/kernel/vm/dos_save_store.c",
+                    "tests/host/dos/durability_provider.c", str(disk),
+                    "src/kernel/lib/fmt.c", "src/kernel/lib/sha256.c", "-lx86emu", "-o", str(cpu)],
+                   cwd=ROOT, check=True)
     return cpu
 
 
@@ -186,7 +196,40 @@ def released(run, name):
           f"{name}: native state after VM stop {destroy}")
 
 
+def growing_file_tests(cpu, kernel, driver):
+    cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
+        (12, 512, False), (12, 2048, False), (12, 32768, False),
+        (12, 512, True), (12, 32768, True))
+    for mib, chunk, cut in cases:
+        program = OUT / f"programs/GROW{chunk}.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", f"-DCHUNK={chunk}", f"-DTOTAL={mib * 1024 * 1024}",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        run = boot(cpu, f"growing-{chunk}-{'cut' if cut else 'close'}", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-cut" if cut else "--dosperf",))
+        check(run.field("CPU")["stop"] == "0", f"growing-{chunk}: no error/short write")
+        check("FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+              f"growing-{chunk}: replay/census/data")
+        check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
+        print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
 def main():
+    if "--dosperf-only" in sys.argv[1:]:
+        artifact_arg = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--fork-artifacts=")), None)
+        artifacts = Path(artifact_arg) if artifact_arg else OUT / "fork-a"
+        record = json.loads((artifacts / "build.json").read_text())
+        expected = {name: fork.sha(data) for name, data in fork.fork_sources().items()}
+        if record["status"] != "ok" or record["source_hashes"] != expected:
+            raise SystemExit("H57 DOSPERF: fork artifacts do not match current pinned sources")
+        for name, key in (("KERNEL.SYS", "kernel_sha256"), ("CIUKIDF.SYS", "driver_sha256")):
+            if fork.sha((artifacts / name).read_bytes()) != record[key]:
+                raise SystemExit("H57 DOSPERF: artifact hash mismatch: " + name)
+        cpu = compile_ifs()
+        growing_file_tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
+                           (artifacts / "CIUKIDF.SYS").read_bytes())
+        return 1 if failures else 0
     if not Path("/usr/include/x86emu.h").exists():
         print("H57: unavailable (libx86emu development headers missing)")
         return 1
@@ -204,6 +247,7 @@ def main():
                                   ("RUNALL.COM", "h56/runall"))}
     files = guest | {"/CIUKIDF.SYS": driver}
     boots = 0
+    growing_file_tests(cpu, kernel, driver)
 
     # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
     run = boot(cpu, "ifs", kernel, "H57.COM F", files, args=("--d=" + str(dvol),))

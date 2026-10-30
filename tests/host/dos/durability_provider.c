@@ -8,6 +8,22 @@
 static struct dosvm vm;
 volatile uint64_t g_ticks;
 static struct blkdev provider;
+static bool supervisor_pending;
+static unsigned supervisor_notifications;
+void proc_notify(void) { supervisor_pending=true; supervisor_notifications++; }
+/* These are scheduler seams only: timer admission and supervisor work are
+ * the same production functions called by dosvm_tick/dosvm_disk_poll. */
+void durability_provider_tick(unsigned ms) {
+    g_ticks+=ms; dosvm_disk_tick_one(&vm);
+}
+void durability_provider_poll(void) {
+    if (!supervisor_pending) return;
+    supervisor_pending=false; dosvm_disk_poll_one(&vm);
+}
+unsigned durability_provider_notifications(void) { return supervisor_notifications; }
+void durability_provider_due(void) {
+    g_ticks=vm.save_lazy_next; dosvm_disk_tick_one(&vm);
+}
 /* Provider callbacks are entered on two host threads by the mirror test. */
 static pthread_mutex_t irq_lock=PTHREAD_MUTEX_INITIALIZER;
 uint32_t durability_irq_save(void) { pthread_mutex_lock(&irq_lock); return 0; }
@@ -26,6 +42,7 @@ void *(kmalloc)(size_t bytes) { (void)bytes; assert(0); return 0; }
 void kfree(void *p) { (void)p; assert(0); }
 struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_identity *id) {
     memset(&vm,0,sizeof(vm)); vm.info.key.generation=1;
+    supervisor_pending=false; supervisor_notifications=0;
     assert(!vfs_table_init(outer,&vm.disk_table,2));
     vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
     struct fat_entry entry; assert(!vfs_handle_stat(&vm.disk_table,vm.base,&entry,0));
@@ -36,7 +53,10 @@ struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_
     vm.overlay_open=true; dosvm_disk_provider_init(&vm,&provider); return &provider;
 }
 struct dos_save *durability_provider_save(void) { return &vm.save; }
-void durability_provider_bind(struct dos_file_volume *volume) { dosvm_disk_bind_volume(&vm,volume); }
+void durability_provider_bind(struct dos_file_volume *volume) {
+    dosvm_disk_bind_volume(&vm,volume); vm.file_volume=volume; vm.started=true;
+}
+int dosvm_file_flush(struct dosvm *v) { return dos_file_volume_flush(v->file_volume); }
 void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
 int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
 void durability_provider_close(void) {

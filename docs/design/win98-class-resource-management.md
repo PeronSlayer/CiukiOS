@@ -348,6 +348,19 @@ before newer records are admitted. Its hash/index/frontier are retired under
 the provider gate; interrupted attempts retain identical bytes for retry.
 Immutable-prefix positioned reads bypass append-description serialization.
 Explicit commits join the old snapshot and drain newer writes synchronously.
+An open DOS file is eligible for writeback after each completed native FAT
+publication, including its size at that point. The supervisor consumes a
+coalesced PIT notification on every poll, even if a newer write postponed
+the idle deadline; a future idle/capacity deadline can then wake it again.
+At the journal high watermark, successful writes make capacity service due
+immediately. This avoids a lost notification that otherwise stranded an
+open file at roughly 1.5 MiB. Neither buffer limits nor C2 completeness
+requirements change. If a native write slice transiently exhausts capacity
+after admission, the IFS retries its unfinished range only after native locks
+and the provider gate have unwound, using the same bounded request. It does
+not surface capacity `EAGAIN` as DOS "drive not ready".
+`lazy-defer` records are bounded to one per second per
+VM and reason (capacity, unfinished publication, postponed idle deadline).
 The 12 MiB single-file IFS regression exercises repeated capacity admission
 with concurrent lazy writeback and asserts full counts, no critical errors,
 <=2 s per modeled request and <=1 s/MiB overall (8 ms flush model). Each wait
