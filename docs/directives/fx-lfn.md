@@ -81,3 +81,23 @@ H61 runs `TYPE C:\NOFILE.TXT` on the production VM and expects the IFS failed-re
 4. **Rerun H57 `--deice` end to end**, then the file API, with leak detection.
 
 Write the result into the same report under "Round 3".
+
+## Amendment 3 (2026-10-30 13:03, lead): the shell never goes idle with LFN on
+
+The lead reran round 3 with leak detection: file API 86 and NTFS 10 are green. H57 still fails the same check (`build/codex/lead-r3-h57.log`). The H61 production-VM logs show the real cause, and it is not failure attribution. Compare `build/codex/lead-r3-h61-unified-lfn.log` (this branch) with `build/codex/lead-r3-h61-unified-integ11b.log` (base):
+
+| | this branch | integration 11b |
+| --- | --- | --- |
+| `H61 IFS boot requests` | 122 | 132 |
+| `H61 SHELL … shell_idle` | **0** | 1 |
+| `H61 IFS end requests` | 122 (unchanged) | 141 |
+| `TYPE C:\FDAUTO.BAT` output | none | printed |
+| failed list | empty | `fn=1116 error=2 name=NOFILE.TXT` |
+
+With the LFN API answering, FreeCOM at boot or at its first prompt takes a different path: 10 fewer IFS requests before the prompt. It then never reaches the shell idle point, so the injected `TYPE` commands are never executed and no request reaches the IFS.
+
+1. **Find the call.** Trace every INT 21h 71xxh call FreeCOM makes from AUTOEXEC to the first prompt and at the prompt, through the production VM replay (H61), with the function, inputs and results. Candidates are 71A0h (volume information: buffer size, flags, max lengths), 7147h (current directory), 7160h (truename) and 714Eh/71A1h (FindFirst/close for prompt or path completion). Compare each result with RBIL, Microsoft's LFN specification and Windows 98. Look for a wrong field, a buffer overrun, a search handle never closed, or a call that blocks. Use the FreeCOM sources at `third_party/freedos/unified/freecom-0.85a-sources.zip`.
+2. **Fix the result,** not the harness. With LFN on, H61 must reach `shell_idle=1`, print `FDAUTO.BAT`, and list `NOFILE.TXT` with error 2 or 18, through 7160h or 716Ch as your round 3 attribution allows.
+3. **Run H57 end to end yourself.** If Open Watcom `wmake` cannot run in your sandbox, run H57 against the lead's fork build (`--fork-artifacts=/home/peronslayer/Desktop/CiukiOS-wt-integ11b/build/host/dos/h57/fork-a`, as fx-dosperf9 did). The H61 step runs from the same script; report its `shell_idle` value and the full `H61 IFS end` lines.
+
+Write the result into the same report under "Round 4".
