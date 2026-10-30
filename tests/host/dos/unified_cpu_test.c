@@ -263,7 +263,7 @@ static int h_mount(void *a,struct dfv2_ifs *s) {
 #endif
     int e=dos_file_volume_open(&CVOL,&CACHE,source,true);
 #ifdef H57_DOSPERF
-    if (!e && perf_enabled) { durability_provider_bind(&CVOL); s->write_ready=durability_provider_ready; }
+    if (!e && perf_enabled) { durability_provider_bind(&CVOL); s->write_ready=perf_ready; }
 #endif
     if (e) return e;
     e=dfv2_ifs_map(s,2,&CVOL.table,2,false);
@@ -630,6 +630,7 @@ int main(int argc,char **argv) {
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
         else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
         else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
+        else if (!strcmp(argv[i],"--dosperf-hard-cap")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=true;
 #endif
 #endif
         else return 2;

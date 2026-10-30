@@ -44,7 +44,7 @@ check = h56.check
 def compile_ifs():
     cpu = OUT / "unified_ifs_cpu"
     disk = OUT / "durability_disk.o"
-    subprocess.run(["clang", *h56.CFLAGS, "-ffunction-sections", "-fdata-sections",
+    subprocess.run(["clang", *h56.CFLAGS, "-DH57_DOSPERF", "-ffunction-sections", "-fdata-sections",
                     "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
                     "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
     subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
@@ -232,20 +232,26 @@ def notification_tests(cpu, kernel, driver):
             run = boot(cpu, f"notify-{chunk}-{'kick' if kick else 'no-kick'}", kernel, "GROW.COM",
                        {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
                        args=("--dosperf-notify" if kick else "--dosperf-no-kick",))
-            check(run.field("CPU")["stop"] == ("0" if kick else "1"),
-                  f"notify-{chunk}: {'complete' if kick else 'watermark failure without kick'}")
+            check(run.field("CPU")["stop"] == "0", f"notify-{chunk}: complete")
             if kick:
                 check("replay_size=6291456 live_size=6291456" in run.text and
                       "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
                       f"notify-{chunk}: full file/replay/census/data")
                 check("err=-205" not in run.text, f"notify-{chunk}: no timeout")
             else:
-                check("negative=watermark-timeout assertions=complete" in run.text and
-                      "ifs-fail fn=1109 err=-205" in run.text,
-                      f"notify-{chunk}: negative control reproduced capacity deadline")
+                check("fallback=writer-drain assertions=complete" in run.text and
+                      "replay_size=6291456 live_size=6291456" in run.text,
+                      f"notify-{chunk}: writer drains without supervisor service")
             check("PIT_ticks=0" in run.text, f"notify-{chunk}: no PIT while waiting")
             print("\n".join(line for line in run.text.splitlines()
                             if line.startswith(("H57 DOSPERF", "H57 NOTIFY"))), flush=True)
+        run = boot(cpu, f"hard-cap-{chunk}", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver}, args=("--dosperf-hard-cap",))
+        check(run.field("CPU")["stop"] == "0" and "ownership=released" in run.text and
+              "replay_size=6291456 live_size=6291456" in run.text,
+              f"hard-cap-{chunk}: mid-transaction capacity rejection unwinds and drains on writer")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 DOSPERF", "H57 CAPACITY", "H57 TOTAL"))), flush=True)
 
 
 def main():

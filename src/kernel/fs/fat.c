@@ -483,6 +483,7 @@ static int fat_bytes(struct fat_volume *v, unsigned copy, uint32_t off, uint8_t 
     uint8_t b[512];
     while (n) {
         uint32_t s=v->reserved+copy*v->fat_sectors+off/512;
+        FS_WORK(FS_WORK_FAT_READ,v->dev->logical,1);
         unsigned take=512-off%512; if (take>n) take=n;
         /* A write stores bytes computed from an earlier read (a FAT12 pair
          * shares a nibble with its neighbour): no turn suspension between. */
@@ -501,6 +502,7 @@ static int fat_bytes(struct fat_volume *v, unsigned copy, uint32_t off, uint8_t 
  * entries spanning sectors retain the byte decoder. */
 static int cache_charge(struct fat_volume *v, unsigned units);
 static int get_copy(struct fat_volume *v, unsigned copy, uint32_t c, uint32_t *out) {
+    FS_WORK(FS_WORK_FAT_ENTRY,v->dev->logical,1);
     /* Cached entry decode: 128 * 1 us = 128 us. This also covers callers
      * whose outer loops skip allocated clusters or follow fragmented links.
      * The volume reservation retains FAT ordering across fs_service.
@@ -580,6 +582,7 @@ static uint32_t cluster_sector(struct fat_volume *v, uint32_t c) { return v->dat
 /* hops links after c (c already validated). */
 static int chain_from(struct fat_volume *v, uint32_t c, uint32_t hops, uint32_t *out) {
     for (uint32_t i=0;i<hops;i++) {
+        FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
         if (eoc(v,n)) return -FS_ENOENT;
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
@@ -657,6 +660,7 @@ static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
     bool extending=at==run-1;
     uint32_t c=from;
     for (uint32_t i=at;i<index;i++) {
+        FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
         if (eoc(v,n)) return -FS_ENOENT;
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
@@ -675,11 +679,13 @@ static int dir_sector(struct fat_volume *v, uint32_t dir, uint32_t index, uint32
     *sec=cluster_sector(v,c)+(index/16)%v->spc; return 0;
 }
 static int dir_read(struct fat_volume *v, uint32_t dir, uint32_t i, uint8_t out[32]) {
+    FS_WORK(FS_WORK_DIR_READ,v->dev->logical,1);
     uint32_t s; uint8_t b[512]; int e=dir_sector(v,dir,i,&s); if (e) return e;
     if ((e=readsec(v,s,b))) return e; memcpy(out,b+(i%16)*32,32); return 0;
 }
 static int dir_write(struct fat_volume *v, uint32_t dir, uint32_t i, const uint8_t in[32]) {
     uint32_t s; uint8_t b[512]; int e=dir_sector(v,dir,i,&s); if (e) return e;
+    FS_WORK(FS_WORK_DIR_READ,v->dev->logical,1);
     if ((e=readsec(v,s,b))) return write_error(v,e);
     memcpy(b+(i%16)*32,in,32); return writesec(v,s,b);
 }
@@ -733,6 +739,7 @@ static int walk_sector(struct fat_volume *v, struct dir_walk *w, uint32_t dir, u
 static int walk_read(struct fat_volume *v, struct dir_walk *w, uint32_t dir, uint32_t i, uint8_t out[32]) {
     uint32_t s; int e=walk_sector(v,w,dir,i,&s); if (e) return e;
     if (!w->buffered || w->sector!=s) {
+        FS_WORK(FS_WORK_DIR_READ,v->dev->logical,1);
         w->buffered=false;
         if (v->cache_only && v->cache_progress && (e=cache_charge(v,2))) return e;
         if ((e=readsec(v,s,w->data))) return e;

@@ -8,6 +8,24 @@
 static struct dosvm vm;
 volatile uint64_t g_ticks;
 static struct blkdev provider;
+static uint8_t *read_memory;
+void *durability_phys(uint32_t phys) {
+    assert(read_memory && phys && phys<=DOSVM_READ_BLOCKS);
+    return read_memory+(phys-1u)*DOSVM_READ_SECTORS*512u;
+}
+void durability_provider_read_cache(void) {
+    /* Same block count and refill/overlay merge as read_cache_open, with
+     * admitted host RAM in place of physical-page accounting. */
+    unsigned blocks=(vm.base_sectors+DOSVM_READ_SECTORS-1)/DOSVM_READ_SECTORS;
+    if (blocks>DOSVM_READ_BLOCKS) blocks=DOSVM_READ_BLOCKS;
+    read_memory=calloc(blocks,DOSVM_READ_SECTORS*512u); assert(read_memory);
+    vm.read_capacity=blocks; vm.read_recent=0; vm.read_oldest=blocks-1;
+    for (unsigned i=0;i<blocks;i++) {
+        vm.read_cache[i].phys=i+1;
+        vm.read_cache[i].previous=i ? i-1 : blocks;
+        vm.read_cache[i].next=i+1;
+    }
+}
 static bool supervisor_pending;
 static unsigned supervisor_notifications,vm_tick_calls;
 static pthread_mutex_t supervisor_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -65,6 +83,7 @@ void durability_provider_supervisor_stop(void) {
 unsigned durability_provider_runs(void) { return supervisor_runs; }
 unsigned durability_provider_pauses(void) { return vm_pauses; }
 unsigned durability_provider_ticks(void) { return vm_tick_calls; }
+bool durability_provider_gate_busy(void) { return vm.disk_busy; }
 /* These are scheduler seams only: timer admission and supervisor work are
  * the same production functions called by dosvm_tick/dosvm_disk_poll. */
 void durability_provider_tick(unsigned ms) {
@@ -73,8 +92,10 @@ void durability_provider_tick(unsigned ms) {
 }
 void durability_provider_poll(void) {
     assert(!supervisor_threaded);
-    if (!supervisor_pending) return;
-    supervisor_pending=false; dosvm_disk_poll_one(&vm);
+    pthread_mutex_lock(&supervisor_lock);
+    bool pending=supervisor_pending; supervisor_pending=false;
+    pthread_mutex_unlock(&supervisor_lock);
+    if (pending) dosvm_disk_poll_one(&vm);
 }
 unsigned durability_provider_notifications(void) { return supervisor_notifications; }
 void durability_provider_due(void) {
@@ -117,6 +138,7 @@ int dosvm_file_flush(struct dosvm *v) { return dos_file_volume_flush(v->file_vol
 void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
 int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
 void durability_provider_close(void) {
+    free(read_memory); read_memory=0; vm.read_capacity=0;
     dos_save_release(&vm.save); vm.disk_table.request=0;
     vfs_table_destroy(&vm.disk_table); vm.base_open=vm.overlay_open=false;
 }

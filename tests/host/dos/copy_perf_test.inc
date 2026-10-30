@@ -4,6 +4,7 @@ static unsigned copy_commits,copy_transactions,copy_growth_barriers,copy_commit_
 static bool copy_commit_timeout;
 void durability_provider_buffer(void);
 int durability_provider_ready(void *);
+void durability_provider_poll(void);
 static pthread_mutex_t copy_lazy_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t copy_lazy_event=PTHREAD_COND_INITIALIZER;
 static bool copy_lazy_due,copy_lazy_stop;
@@ -27,7 +28,9 @@ static void *copy_lazy(void *arg) {
         while (!copy_lazy_due && !copy_lazy_stop) pthread_cond_wait(&copy_lazy_event,&copy_lazy_lock);
         if (copy_lazy_stop) break;
         copy_lazy_due=false; pthread_mutex_unlock(&copy_lazy_lock);
-        OK(dos_file_volume_flush(commit_volume)); copy_lazy_runs++;
+        /* Use the production lazy-busy claim: a writer may already be
+         * draining. Two uncoordinated volume flushes are not the supervisor. */
+        durability_provider_poll(); copy_lazy_runs++;
         pthread_mutex_lock(&copy_lazy_lock);
     }
     pthread_mutex_unlock(&copy_lazy_lock); return 0;
@@ -125,20 +128,22 @@ static void buffer_capacity_tests(void) {
     s->failed=false; assert(durability_provider_ready(0)==-FS_ENOSPC);
     s->failed=s->full=false;
     struct vfs_request request={.deadline=durability_clock+30000000,.now=durability_wall,.pause=durability_pause};
-    struct fs_request_scope scope; fs_request_enter(&scope,&request);
-    uint64_t start=durability_clock;
-    unsigned deferred=lazy_defer_logs[0];
-    /* Capacity waits up to the 30 s write budget (the kick may need the
-     * supervisor); this fixture has none, so the request deadline ends it. */
-    assert(durability_provider_ready(0)==-VFS_ETIMEOUT && durability_clock-start==30000000);
-    fs_request_leave(&scope);
-    assert(lazy_defer_logs[0]==deferred+1); /* thousands of pauses, one record */
+    struct fs_request_scope scope;
     request.storage=true; request.deadline=durability_clock+30000000; fs_request_enter(&scope,&request);
     unsigned repair=0;
     while (!(e=provider->write(provider,8000+count+repair,1,bytes))) repair++;
     fs_request_leave(&scope);
     assert(e==-FS_EAGAIN && repair==64 && !s->readonly && !s->failed && !s->full);
-    OK(dos_file_volume_flush(commit_volume)); assert(!s->pending && !s->buffer_pages);
+    request.storage=false; request.deadline=durability_clock+30000000;
+    fs_request_enter(&scope,&request);
+    uint64_t start=durability_clock;
+    unsigned deferred=lazy_defer_logs[0];
+    /* With no supervisor running, the throttled writer drains the batch
+     * itself. It must also admit a buffer filled through the repair reserve. */
+    OK(durability_provider_ready(0));
+    assert(durability_clock-start<2000000 && !s->pending && !s->buffer_pages);
+    fs_request_leave(&scope);
+    assert(lazy_defer_logs[0]==deferred+1);
     char path[DOS_SAVE_PATH];
     struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
     snprintf(path,sizeof(path),"%s\\G0K2%s.COW",DOS_SAVE_ROOT,id.base);
@@ -146,7 +151,7 @@ static void buffer_capacity_tests(void) {
     struct dos_save_io io=s->io; dos_save_release(s);
     OK(dos_save_open(s,&io,&id,entry.size)); assert(!s->buffering && !s->append && s->rows);
     commit_abandon();
-    puts("PASS journal capacity: bounded 2 s admission, retryable EAGAIN, 64 repair sectors, full batch commit and zero buffer debt");
+    puts("PASS journal capacity: writer drain without supervisor, retryable EAGAIN, 64 repair sectors, full batch commit and zero buffer debt");
 }
 static int copy_not_ready(void *arg) { (void)arg; return -FS_EAGAIN; }
 static void capacity_slice_retry_test(void) {
@@ -166,7 +171,7 @@ static void capacity_slice_retry_test(void) {
         k=commit_ifs_call(0x06,0,false,&c); assert(!(k.flags&1));
         pthread_mutex_lock(&copy_lazy_lock); copy_lazy_stop=true; pthread_cond_signal(&copy_lazy_event);
         pthread_mutex_unlock(&copy_lazy_lock); assert(!pthread_join(worker,0));
-        assert(copy_lazy_runs);
+        assert(!durability_provider_save()->pending);
         commit_abandon(); commit_reopen();
         int h=vfs_open(&commit_volume->table,"C:\\SLOW.DAT",VFS_READ,VFS_DENY_NONE,0); assert(h>=0);
         uint8_t data[8192]; size_t got=0; OK(vfs_read(&commit_volume->table,h,data,sizeof(data),&got));

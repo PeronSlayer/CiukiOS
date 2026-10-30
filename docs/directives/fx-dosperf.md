@@ -206,3 +206,69 @@ Implementer: Codex `gpt-6.1-sol`, effort `high`.
 - Run the persistent saves test, H57 (`--deice` and `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf5-report.md`.
+
+## Amendment 5 (2026-10-30 07:29, lead): a single write's CPU cost grows with the file's size
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path of the Beta DOS titles.**
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf6`, branch `wt/fx-dosperf6` from `wt/integ11b` (`10fbc59ca`). That base contains amendments 1–4, the lead's capacity kick and the `[dosvm] lazy-run` records.
+
+**QEMU evidence**, image `67674443…`, hexen run `a479c701`, generation 7372. Serial records, in order:
+- `lazy-run ms=19 result=0 pending=2->0`, then lazy runs with 0->0;
+- CALCOPY creates DM.DOC, DM.EXE, HEXEN.EXE and HEXEN.WAD (10,644,136 bytes, `COPY /B`);
+- `lazy-defer reason=idle-deadline committed_bytes=1851392 pending=1`;
+- `ifs-fail fn=1109 err=-205 name=HEXEN.WAD dos=29` (INT 24h write fault);
+- `lazy-run ms=71 result=0 pending=17->0`; the Retry fails the same way, then `lazy-run ms=48 pending=10->0`.
+
+What this rules out and points to:
+- **Not journal capacity.** Between the idle defer and the fault there is no capacity defer and no lazy run, and only 17 sectors were pending.
+- **CPU-bound inside one request.** For about 44 s (22 perf windows) the VM shows exits=0 and busy_pm 520–690: its thread is busy inside one INT 2Fh 1109h write until the 30 s request deadline. Meanwhile the ATA counter rises only by about 110 commands.
+- **A size-dependent cut-off.** The cut-offs in every title fall at about the same file size: 1,570,816–1,597,464 bytes across DESCENT.HOG, NUKEM2.CMP, VSWAP.BS1, HOCUS.DAT, DOOMS_19.EXE and HEXEN.WAD, on several images.
+
+So the CPU cost of one redirector write grows with the file's size or offset, and crosses 30 s near 1.5 MiB. Candidates:
+- the cluster chain walked from the start for each write: the absolute `vfs_seek` in `dos_unified_ifs.c` `do_rw`, cursor invalidation, or the write cursor;
+- the free-cluster search restarting on every extension;
+- FAT or directory updates per chunk that rescan;
+- journal index or replay lookups for every nested FAT sector read through the provider;
+- the outer journal file's own cluster chain walked on every provider read or write.
+
+Each nested FAT sector read goes through the provider, the journal index and the outer FAT32 file, so a linear walk costs far more than in a plain FAT.
+
+**Required:**
+1. **Measure.** In the H57 harness (fork redirector, production IFS, provider, journal, outer FAT32 file and cache), write one 12 MiB file in COPY-style chunks and in PKSFX-style small chunks. Record per write against the file offset:
+   - FAT sector reads and directory reads;
+   - provider reads;
+   - journal index lookups;
+   - outer-file cluster walks;
+   - CPU instructions or model time.
+
+   Find what grows with the offset.
+2. **Fix it as a class.** The cost of one write must be independent of the file's size, as with VFAT's cached cluster position, a sequential append in O(1) per chunk:
+   - keep or restore the cluster cursor across the IFS seek to the current position;
+   - keep a next-free hint;
+   - cache the outer journal file's cluster run;
+   - cache whatever else the measurement shows.
+3. **Assert it.** Add a test that asserts the per-write cost at 10 MiB is within a small factor of the cost at 64 KiB, and that a 12 MiB copy completes with no request over 2 s of model time.
+4. Update `docs/validation/fx-dosperf.md`.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf6-report.md`.
+
+**Amendment 5, addendum (2026-10-30 07:39): the second failure class on the same image.** The worktree may hold partial work from a first start of this amendment: review it and continue it.
+
+- **duke3d `c510369b`** (generation 7365, COPY of DN3DSW13.SHR, 5.8 MB, to C:\MEDIA):
+  - `lazy-defer reason=capacity committed_bytes=27136 pending=3520` (the hard cap) repeats about once per second;
+  - meanwhile the VM waits, it does not compute (exits=0, busy_pm 391 → 17 → 15);
+  - **no lazy run happens during the whole wait**;
+  - then `ifs-fail fn=1109 err=-205 name=DN3DSW13.SHR dos=29`, and on the very next line `lazy-run ms=6373 result=0 pending=3095->0 committed_bytes=3632128`.
+
+  The supervisor's lazy commit can start only after the waiting request has left. Something the waiting writer holds still blocks it, despite the capacity kick: the provider gate, the private volume writer turn or reservations, a FAT transaction, the request scope, or the provider-level EAGAIN path at the 3,520-sector hard cap rather than at `dosvm_disk_write_ready`.
+- **duke2** (generation 7418) got through the same point. Its lazy runs took 5.6 s, 12.5 s and 3.6 s while the writer waited, so the outcome is a race between the waiter and slow commits.
+- **shadowwarrior `d2747668`:** the fault (`SWSW12.SHR`) comes with no capacity defer and only 0.37 MB committed.
+
+**Required, in addition to the measurement above:**
+1. Find what the waiting writer holds at the hard-cap path. Make the commit independent of it: release before waiting, or let the waiter run the commit itself on its own thread, as Windows 98's write throttling makes the writer flush.
+2. Bound a lazy commit's own duration. 6–12 s for about 3,000 sectors is too slow; measure where that time goes.
+3. **Test:** a writer that reaches the hard cap in mid-transaction completes, and the commit runs while it waits.

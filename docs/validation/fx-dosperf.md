@@ -1,4 +1,114 @@
-# fx-dosperf amendment 4: capacity notification
+# fx-dosperf: write-behind performance and capacity notification
+
+## Amendment 5 investigation
+
+The Resource Kit chapters and Microsoft KB 247485 cited below were re-read
+before implementation. They support write-behind with synchronous explicit
+commits. Linux's upstream [FAT chain cache](https://raw.githubusercontent.com/torvalds/linux/master/fs/fat/cache.c)
+also demonstrates generation-checked file/physical cluster positions and
+bounded cached runs; this is a performance reference, not Windows 98 code.
+
+Initial review finds that `vfs_seek` retains its cursor and allocation already
+advances `next_free`. H57 previously omitted the VM's optional 64 KiB read
+cache. Its production refill merges every journal sector in the block, which
+can read older outer-file offsets in a different order than direct sector
+reads. Qualification must include that path and fragmented outer FAT32 files
+before deciding what chain cache is needed. A provider capacity error must
+also unwind the private writer turn before admission waits; no wait inside
+the provider may depend on a supervisor that needs that same turn.
+
+### Cause and implementation
+
+The growing cost is reproduced only after enabling the production VM read
+cache in H57. Every successful persistent provider write used to invalidate
+its entire 128-sector block. The next FAT/directory read refilled the base
+block and merged every journal sector in it. On a fragmented outer file,
+those older record offsets repeatedly walked from the outer chain's start.
+The IFS seek, private write cursor and next-free hint are already preserved;
+the measured inner chain walk is zero. No new cluster map is needed to make
+the sequential write path independent of file size.
+
+Successful writes now copy the changed sector into the resident VM block,
+as the transient provider already does. Errors still invalidate it. This
+uses existing resident RAM and does not change journal ownership, C2
+publication barriers, snapshot capture, quota, cache sizing or wire format.
+H57's outer fixture is FAT32 with 4 KiB clusters and an owned interleaved
+file forcing fragmentation. It retains the production 512 MiB profile's
+8 MiB filesystem cache and the production VM block-refill/merge path.
+
+The hard-cap path returns `EAGAIN` from `dos_save_write` at 3520 pending
+sectors (3584 total minus 64 repair sectors). The provider releases its gate;
+`vfs_write` unwinds its private writer turn/reservations; IFS `retry_write`
+then enters `dosvm_disk_write_ready`. The regression asserts ownership both
+at the rejected provider sector and after unwind. No retained private turn
+was found at this admission point in the current source. Progress still
+depended entirely on a supervisor which may be delayed in its preceding work.
+The waiter now invokes the same production lazy worker after native ownership
+has unwound. The IRQ-protected `save_lazy_busy` claim excludes a concurrent
+supervisor and preserves an already frozen batch. This removes the dependency
+on supervisor dispatch without performing a commit inside a FAT publication.
+The exact scheduling interleaving of the reported image remains lead evidence.
+
+### Measurements
+
+The work model charges one microsecond per FAT-entry decode, FAT/directory
+read, chain link, provider sector and journal-index lookup, including hot
+cache work. Physical ATA commands cost 100 us plus transfer at 33 MB/s;
+each flush costs 8000 us. Host thread CPU time is also recorded per write
+and per commit. These are host measurements, not T23 or QEMU cycle timings.
+
+| 12 MiB file, write bytes | Before: cost at 64 KiB / 10 MiB (us) | After: cost at 64 KiB / 10 MiB (us) | After: outer links at either offset |
+| ---: | ---: | ---: | ---: |
+| 512 | 941 / 37454 | 39 / 39 | 0 |
+| 32768 | 8784 / 396912 | 424 / 424 | 0 |
+
+For 32768-byte writes, FAT reads remain 96, directory reads 16 and provider
+reads 112 at both offsets. Index lookups fall from 5288 to 168; outer walks
+fall from 280 / 129656 to zero. Host write CPU at the sampled offsets falls
+from approximately 1.75 / 43.7 ms to 0.72 / 0.72 ms. The cost assertion requires
+the 10 MiB write to cost at most four times the 64 KiB write, and every
+request and every measured batch commit to stay below two model seconds.
+
+| Write bytes | Physical bytes | Barriers / commits | ATA commands | Total work + ATA (us) | Max batch commit (us) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 25353216 | 63 / 9 | 6970 | 2427183 | 252218 |
+| 2048 | 25353216 | 63 / 9 | 6970 | 2279854 | 252311 |
+| 32768 | 25346048 | 56 / 8 | 6954 | 2199880 | 250608 |
+
+Amplification is 2.0143–2.0149x. The original 2.02x bound remains; the FAT16
+fixture's 54-barrier bound becomes <=8 per commit for fragmented outer FAT32
+with its additional FSInfo publication. Typical 3077-sector commits cost
+about 9 ms of counted metadata work and 240 ms of ATA model time, with
+roughly 65–68 ms of measured host CPU. These model commits do not reproduce
+the reported image's 6–12 s; the lead must remeasure that image path.
+
+Two 6 MiB tests bypass watermark admission until an actual provider hard-cap
+rejection occurs inside a FAT write. Each hits/drains the real 3520-sector
+cap three times, with zero PIT ticks and zero supervisor runs/notifications.
+The writer commits while the DOS request remains active and then retries
+the unpublished slice. Worst requests are 287224 us (2 KiB) and 287603 us
+(32 KiB); max batch commit is 278123 us (host CPU below 79 ms). All bytes and
+FAT ownership are verified after replay. The former no-kick negative control
+now succeeds through writer assistance; amendment 4's pre-fix failure below
+is retained as historical evidence. Both 12 MiB mid-file cuts also pass:
+committed sizes 6279168 and 6291456, with no cross-links or lost clusters.
+
+Paired negative controls use scratch copies of the production disk unit;
+neither changes the checked-in source. Restoring only whole-block
+invalidation makes both 12 MiB workloads fail the four-times cost assertion.
+Removing only writer assistance, with supervisor notifications suppressed,
+stops at 1798144 bytes / 3520 pending sectors, raises `1109h` / `ETIMEOUT`
+after 30000388 model us, and issues zero ATA commands or barriers. The
+control driver asserts these expected failures and exits zero. This proves
+the cost and capacity tests detect their respective defects independently.
+
+The persistent-save model retains 6 barriers / 2107904 physical bytes for
+1 MiB, and 18 barriers / 8424960 bytes for 4 MiB. Its 12 MiB copies and all
+publication, mirror, overlap, retry, quota and allocation-failure matrices
+complete their assertions. Suite exit statuses and first failures, including
+earlier corrected test assumptions, are in `build/codex/fx-dosperf6-report.md`.
+
+## Amendment 4: prior notification evidence
 
 Research and scheduling review, 2026-10-30.
 

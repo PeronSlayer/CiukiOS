@@ -5,6 +5,17 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ciuki/kheap_limits.h>
+/* H57 work accounting includes cache hits and nested logical I/O. It is
+ * absent from target builds and from other host qualifications. */
+#ifdef H57_DOSPERF
+enum fs_work_kind { FS_WORK_FAT_READ, FS_WORK_DIR_READ, FS_WORK_PROVIDER,
+    FS_WORK_INDEX, FS_WORK_CHAIN, FS_WORK_FAT_ENTRY, FS_WORK_COUNT,
+    FS_WORK_COMMIT_BEGIN, FS_WORK_COMMIT_END, FS_WORK_CAPACITY };
+void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
+#define FS_WORK(kind,logical,units) fs_host_work(kind,logical,units)
+#else
+#define FS_WORK(kind,logical,units) ((void)0)
+#endif
 /* Request context is task scoped and follows f1-83 calldowns, including a
  * controller worker. The caller keeps it alive until transport retirement. */
 #define VFS_ETIMEOUT 205

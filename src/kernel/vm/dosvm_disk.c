@@ -537,6 +537,7 @@ int dosvm_disk_write_ready(struct dosvm *v)
     while (dos_save_buffer_pressure(&v->save)) {
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
+        int e=fs_request_check(); if (e) return e;
         save_deferred(v,SAVE_DEFER_CAPACITY);
         /* Wake the supervisor directly before sleeping for capacity. Do not
          * rely on a later PIT notification to drain this buffer. The global
@@ -546,16 +547,21 @@ int dosvm_disk_write_ready(struct dosvm *v)
         if (kick) v->save_lazy_notified=true;
         irq_restore(flags);
         if (kick && proc_notify) proc_notify();
-        int e=fs_request_check(); if (e) return e;
+        /* We own no private turn, reservation or provider gate here. A
+         * supervisor may be delayed in unrelated work; the throttled writer
+         * can capture and drain the same complete-publication snapshot.
+         * poll_one atomically claims save_lazy_busy, so an existing worker
+         * retains its immutable batch and we only wait for its retirement. */
+        dosvm_disk_poll_one(v);
+        e=fs_request_check(); if (e) return e;
         uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
         if (now-begin>=DOS_FILE_WRITE_BUDGET_US) return -VFS_ETIMEOUT;
         if (r) r->pause(r->arg); else task_sleep_ms(1);
     }
     return 0;
 }
-/* Supervisor work and PIT notification are separate: neither the VM clock
- * nor a guest write performs durable I/O. Kept here for production-provider
- * host qualification of the exact notification/worker ordering. */
+/* The PIT only notifies. The supervisor, or a throttled writer outside its
+ * file operation, owns capture/writeback. Admission uses this same claim. */
 void dosvm_disk_poll_one(struct dosvm *v)
 {
     uint32_t flags=irq_save();
@@ -768,7 +774,14 @@ static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
             }
         }
         unsigned slot=read_find(v,lba);
-        if (slot<v->read_capacity) v->read_cache[slot].count=0;
+        if (slot<v->read_capacity) {
+            /* Keep the other 127 sectors resident. Invalidating the block
+             * on every successful FAT/directory write made its next read
+             * replay all older journal records through the outer FAT. */
+            if (e) v->read_cache[slot].count=0;
+            else memcpy((uint8_t *)P2V(v->read_cache[slot].phys)+
+                (lba-v->read_cache[slot].lba)*512u,sector,512);
+        }
         return e;
     }
     unsigned i;
@@ -832,6 +845,7 @@ int dosvm_disk_write(struct dosvm *v, uint32_t lba, const void *sector)
  * the mount adapter or introducing another resident cache. */
 static int provider_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buffer)
 {
+    FS_WORK(FS_WORK_PROVIDER,true,count);
     int e=blkdev_range(dev,lba,count); if (e) return e;
     struct dosvm *v=dev->ctx; int admission=disk_gate_request(v); if (admission) return admission;
     for (uint32_t i=0;!e && i<count;i++) e=disk_read_locked(v,(uint32_t)lba+i,(uint8_t *)buffer+i*512u);
