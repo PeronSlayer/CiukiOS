@@ -32,3 +32,13 @@ Duke Nukem II's gameplay calibration ran on the Beta image `3a7c03d8…`, run `c
   - `test_kernel_latency.py`;
   - the desktop DOS box tests.
 - Write the report to `build/codex/fx-fsframe-report.md`.
+
+## Merge note (2026-10-30 17:57, lead): scenario renumbering
+
+Round 1 is committed (`a3acd5ef8`). Merging `wt/integ-beta` into `wt/fx-fsframe` (in progress in the worktree) conflicts in `tests/host/desktop/dosbox_loading_test.c` and `tests/host/desktop/test_desktop.py`. Integration 12's fx-dosmode already uses scenarios 42–44 (MS-DOS mode prompt, EXIT at the prompt, custom configuration).
+- **The renumbering.** Resolve the markers by keeping integration 12's 42–44 unchanged and renumbering fx-fsframe's scenarios 42–46 to 45–49 everywhere: the C fixture's branches and `assert(scenario>=0 && scenario<=49)`, plus every Python caller and expected record.
+- **Nothing lost.** Both sides' assertions survive.
+- **Tests.** Run the desktop DOS Box loading tests and `tests/host/desktop/test_desktop.py` with `nice -n 19`.
+- **Rules.** No commit or `git add`; the lead stages and commits the merge. Report in `build/codex/fx-fsframe-merge-report.md`.
+
+**Lead decision on the absolute bound.** The provisional 120 s ceiling for a guest that progresses but never draws is accepted: Duke II, Quake, Descent and Terminal Velocity draw well within it, even on QEMU TCG with four guests. Revisit it only if a calibration or acceptance run shows a loader that exceeds it.
