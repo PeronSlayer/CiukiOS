@@ -5,10 +5,27 @@ Directive: `docs/directives/fx-calibrate-tool.md`. Tool:
 `review`, `promote`), step files `tests/dos-titles/calibrate/<id>.json`, host
 tests `tests/host/test_dos_calibrate.py`. It turns steps 3–5 of
 `docs/validation/fx-games20.md` into one unattended QEMU run per title plus a
-review. Captures are proposals for the lead, never acceptance evidence; the
-`acc-install-<id>` cases stay blocked.
+review. Captures are proposals for the lead, never acceptance evidence. After
+all phases are promoted, `write-cases` produces a runnable `acc-install-<id>`;
+unpromoted titles remain blocking pending cases.
 
 ## Sources and decisions
+
+fx-acccases repository check: installer promotions already contain executable
+keys, settles and expectations, but `installation_case()` still emits a pending
+case. Gameplay has only a manual manifest-edit procedure. Reuse the installer
+session for strict acceptance replay, including the same media staging and
+`desktop_c()` extraction after clean teardown; compare that tree to the installed
+pin, allowing content changes only for named `config` files and extra files only
+for named `installer_only` files. Missing pinned files still fail. Record the
+promotion's image as provenance; a later image must run and face the comparison.
+Gameplay exploration will use the existing complete Games-menu acceptance
+recipe, replacing only the checkpoint assertion with a capture for review.
+The QEMU QAPI, FUSE export documentation and Microsoft FAT specification linked
+below were rechecked for these paths. The local Windows 98 Resource Kit chapter
+25 (`build/rskt/wrkc25_3.htm`, “Running Games” and “Understanding the Apps.inf
+File”) supports retaining the per-program full-screen behavior and orderly
+return. No device, filesystem or DOS architecture change is needed.
 
 * [QEMU QAPI `qapi/ui.json`](https://github.com/qemu/qemu/blob/master/qapi/ui.json):
   `screendump` takes `format` (`ImageFormat`: `ppm`, `png`; since 7.1, default
@@ -148,3 +165,69 @@ sent, still ends the exploration incomplete (`vm_stopped`, steps `not_run`).
    captures, non-PNG frames, a missing or changed installed tree, and any phase
    already calibrated (a calibration is never overwritten). Then
    `dos_games.py pin-installed`, `compare-installed` and `write-cases`.
+
+## Promoted installation acceptance (fx-acccases)
+
+`dos_games.py write-cases` embeds the reviewed actions, settles and expectations
+of every phase, in order, in `dos_install.steps`. All phases must come from the
+same image/run/step identity. The generated bootstrap opens the same desktop
+DOS Box; staging calls the same `dos_calibrate.stage` function. Original media
+remain at `D:\SYSTEM\MEDIA`; any `C:\MEDIA` copy is executed by the reviewed
+steps themselves. The acceptance validator refuses edited or shortened recipes.
+
+The session fails on an unmatched settle, incomplete replay, unexpected VM
+stop, or missing orderly EXIT/cleanup. After verified teardown it reads
+`desktop_c()` and extracts to this run's `installed-tree/`, preserving the
+lead's cached installed tree. It compares every path/size/hash to the pin:
+missing files always fail, named `config` files may differ, and only named
+`installer_only` additions are allowed. `reference_only` describes absent
+archive files and does not exempt missing installed pins. Results record the
+promotion's image/run and this run's actual image independently. A newer image
+runs these checks; image mismatch does not block installer replay.
+Promoted cases retain the explorer's 7200 s session deadline. Their reviewed
+worst-case budgets (including boot and input) are 5932.91 s for Wolf3D,
+6651.19 s for Keen 4 and 5073.63 s for Jazz; the earlier pending-case 2400 s
+placeholder would truncate valid reviewed settles. Other DOS cases keep their
+2400 s limit, and host suite-budget checks account for the three promoted cases.
+
+## Single-player gameplay calibration (fx-acccases)
+
+Gameplay previously required hand-editing `games20.json`. Use the same CLI
+with `--gameplay`:
+
+```sh
+python3 -B scripts/test/dos_calibrate.py generate --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py validate --gameplay
+python3 -B scripts/test/dos_calibrate.py explore --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py review --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py promote --gameplay --title keen4 --reviewer NAME
+python3 -B scripts/test/dos_games.py write-cases
+```
+
+Generation never overwrites `tests/dos-titles/gameplay/<id>.json`. The draft
+contains `enter`, `play`, `quit` key arrays from the catalog, a proposed pixel
+`region: [x,y,width,height]`, `profile: qemu-t23`, and `verified: false`. Edit
+the keys and region before exploring. The default region is only a proposal;
+choose an identifying, deterministic portion of the first in-game screen that
+fits the actual full-screen geometry. Fixed pacing is the acceptance recipe's
+own pacing (enter settle 5 s, checkpoint settle 10 s, play 30 s).
+
+Exploration stages the pinned installed tree and the temporary Games shortcut,
+then executes the complete single-player acceptance recipe, including actual
+fullscreen, digital/OPL/MIDI observations, play, natural return, VM cleanup and
+desktop. At the gameplay checkpoint it captures pixels instead of asserting an
+unreviewed hash. `build/calibration/gameplay/<id>/` contains `checkpoint.ppm`
+(the exact hashed pixels), `checkpoint.png` (explicit QAPI PNG), serial excerpt,
+`run.json` and the generated `review.html`. `--replace` and `--image PATH`
+work as for installer exploration. An exploration always reports NOT_RUN,
+never an acceptance pass. Failed checks prevent promotion.
+
+Review the first in-game checkpoint, input and all acceptance checks, then set
+`verified: true` in the step file and promote. Promotion refuses changed input,
+changed region/captures/installed pins, incomplete or unclean runs, and existing
+calibrations. It atomically copies the keys and `calibration` (reviewer, date
+from `date -u`, image, profile, run ID, step identity, capture hashes and `single`
+region/hash) into `games20.json`. `acc-dos-<id>` then uses that checkpoint;
+gameplay checkpoints remain specific to their calibrated image. No checkpoint
+is invented by a host test. IPX host/join calibration remains a separate lead
+procedure; this single-player tool leaves those roles null.

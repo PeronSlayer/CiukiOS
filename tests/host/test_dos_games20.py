@@ -93,6 +93,42 @@ def ready_title(root, ident='heretic', image_sha='a' * 64):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_only_complete_promotions_are_runnable_and_inputs_are_preserved(self):
+        titles, _ = games.load()
+        plans = games.installation_plans()
+        for title in titles:
+            plan = plans[title['id']]
+            case = games.installation_case(title, plan)
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz'):
+                self.assertTrue(case['pending']['blocking'])
+                continue
+            self.assertNotIn('pending', case)
+            self.assertEqual(case['dos_install']['steps'], [
+                {**{k: s[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': p['name']}
+                for p in plan['steps'] for s in p['calibration']['steps']])
+            for field in ('actions', 'settle', 'expectation'):
+                altered = copy.deepcopy(case)
+                altered['dos_install']['steps'][0][field] = 'unreviewed expectation' if field == 'expectation' else None
+                with self.assertRaises(res.Refusal):
+                    acceptance.validate_case(altered)
+            partial = copy.deepcopy(plan)
+            partial['steps'][-1]['status'] = 'needs-lead-calibration'
+            del partial['steps'][-1]['calibration']
+            self.assertTrue(games.installation_case(title, partial)['pending']['blocking'])
+
+    def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
+        title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
+        plan = {'comparison': {'config': ['GAME.CFG'], 'installer_only': ['SETUP.LOG', 'NEW.LOG'], 'reference_only': []}}
+        actual = copy.deepcopy(title['installed']['files'])
+        actual[1]['sha256'] = 'b' * 64
+        actual.append({'path': 'NEW.LOG', 'size': 1, 'sha256': 'a' * 64})
+        self.assertEqual(games.compare_pinned(title, plan, actual)['status'], 'PASS')
+        for name in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG'):
+            with self.subTest(missing=name):
+                self.assertEqual(games.compare_pinned(title, plan, [r for r in actual if r['path'] != name])['errors']['missing'], [name])
+        actual[0]['sha256'] = 'b' * 64
+        self.assertEqual(games.compare_pinned(title, plan, actual)['errors']['changed'], ['GAME.EXE'])
+
     def test_twenty_original_editions_coverage_and_static_case_wiring(self):
         titles, pins = games.load()
         tracked = dos_titles.load(ROOT / 'tests/dos-titles/tracked.json', True)['titles']

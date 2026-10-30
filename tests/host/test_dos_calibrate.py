@@ -27,10 +27,11 @@ import acceptance  # noqa: E402
 import dos_calibrate as cal  # noqa: E402
 import dos_fixtures  # noqa: E402
 import dos_games as games  # noqa: E402
+import dos_gameplay as gameplay  # noqa: E402
 import resources as res  # noqa: E402
 import run as runner  # noqa: E402
 from test_acceptance import FakeQMP, boot_lines, drive, ppm  # noqa: E402
-from test_dos_games20 import catalog_root  # noqa: E402
+from test_dos_games20 import catalog_root, ready_title, save_title  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
 
 SCRATCH = ROOT / 'build/host/dos-calibrate'
@@ -1011,7 +1012,9 @@ class RunnerExplorationTests(Base):
                             and s['calibration']['when'] == '2026-10-29T16:00:00Z' and s['calibration']['run_id'] == report['run_id']
                             for s in plan['steps']))
         self.assertEqual(plan['steps'][0]['calibration']['steps'][0]['actions'], self.value['steps'][0]['actions'])
-        self.assertTrue(games.installation_case(games.title_for('doom', self.root)[0], plan)['pending']['blocking'])
+        promoted_case = games.installation_case(games.title_for('doom', self.root)[0], plan)
+        self.assertNotIn('pending', promoted_case)
+        self.assertEqual(promoted_case['dos_install']['image_sha256'], report['image_sha256'])
         once = path.read_bytes()
         with self.assertRaisesRegex(ValueError, 'never overwritten'):
             cal.promote('doom', 'Lead', self.root)
@@ -1038,6 +1041,50 @@ class RunnerExplorationTests(Base):
             cal.promote('doom', 'Lead', self.root)
         last = games.installation_plans(self.root)['doom']['steps'][-1]['calibration']['steps'][-1]
         self.assertEqual((last['actions'], last['result']), (self.value['steps'][-1]['actions'], 'matched'))
+
+    def test_promoted_installer_replays_on_a_new_image_and_compares_journal_to_pin(self):
+        self.value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        write_steps(self.root, self.value)
+        self.scenario['on_key']['ret#5'] = [
+            '[dosvm] lifecycle stage=stop vm=1 generation=7 reason=0 vector=0 eip=00000000',
+            '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        guest = {'/GAME/DOOM/DOOM.EXE': b'MZ installed', '/GAME/DOOM/DEFAULT.CFG': b'sound settings'}
+        first, _ = self.explore(guest)
+        for step in self.value['steps']:
+            step['verified'] = True
+        write_steps(self.root, self.value)
+        cal.promote('doom', 'Host fixture', self.root)
+        title, _ = games.title_for('doom', self.root)
+        title['installed']['files'] = first['dos_calibration']['installed']
+        save_title(self.root, title)
+        plans = json.loads((self.root / games.INSTALL_PLANS).read_text())
+        next(p for p in plans['titles'] if p['id'] == 'doom')['comparison']['config'] = ['DEFAULT.CFG']
+        cal.write_json(self.root / games.INSTALL_PLANS, plans)
+        original = (self.root / title['installed']['directory'] / 'DEFAULT.CFG').read_bytes()
+        case = games.installation_case(title, games.installation_plans(self.root)['doom'])
+        # A later image must run, not be refused for differing from provenance.
+        with self.image.open('ab') as stream:
+            stream.write(b'new image')
+        self.assertNotEqual(sha(self.image.read_bytes()), case['dos_install']['image_sha256'])
+        for changed_executable in (False, True):
+            shutil.copyfile(self.image, self.disk)   # a fresh synthetic overlay for each run
+            observed = dict(guest)
+            observed['/GAME/DOOM/DEFAULT.CFG'] = b'new runtime config'
+            if changed_executable:
+                observed['/GAME/DOOM/DOOM.EXE'] = b'corrupt executable'
+            host = RunnerHost(self.cgroup, self.disk, lambda disk: write_nested(disk, observed, self.root / 'fixture'))
+            profile = runner.load(ROOT / 'tests/profiles/qemu-t23.json')
+            with patch.object(runner, 'case_kind', side_effect=lambda c: acceptance.validate_case(c, self.root)), res.ExclusiveLock(self.root / 'shared.lock'):
+                result, _ = runner.run_case(self.root, 'acc-t23', case, profile, self.image,
+                                           str(ROOT / 'tests/host/fake_qemu.py'), self.firmware, host=host, qemu_img=str(self.img))
+            if getattr(host, 'tx', None) is not None:
+                os.close(host.tx); os.close(host.rx)
+            with self.subTest(changed_executable=changed_executable):
+                self.assertEqual(result['outcome'], 'fail' if changed_executable else 'pass', result['reason'])
+                comparison = result['dos_installation']['comparison']
+                self.assertEqual(comparison['errors']['changed'], ['DOOM.EXE'] if changed_executable else [])
+                self.assertIn('G0K2', result['dos_installation']['extraction']['desktop_c']['journal'])
+                self.assertEqual((self.root / title['installed']['directory'] / 'DEFAULT.CFG').read_bytes(), original)
 
     def test_a_session_whose_writes_never_reach_the_overlay_keeps_it_for_diagnosis(self):
         result, directory = self.explore({})
@@ -1176,6 +1223,129 @@ class PromoteTests(Base):
         cal.promote('doom', 'Lead', self.root)
         self.plans = (self.root / games.INSTALL_PLANS).read_bytes()
         self.refused('already calibrated')
+
+
+class GameplayTests(Base):
+    def setUp(self):
+        super().setUp()
+        catalog_root(self.root)
+        title, _ = ready_title(self.root)
+        title['calibration'] = None
+        save_title(self.root, title)
+        cal.main(['generate', '--gameplay', '--title', 'heretic'], self.root)
+        self.value = gameplay.load_steps('heretic', self.root)
+        self.value['region'] = [0, 0, 4, 4]
+        self.path = self.root / gameplay.PLANS / 'heretic.json'
+        cal.write_json(self.path, self.value)
+
+    def exploration(self):
+        case = gameplay.recipe(self.value, root=self.root)
+        gameplay.validate_case(case, self.root)
+        session = gameplay.Session(case, 'abcd1234', self.root, self.root, image=self.root / 'unused.raw', read_ppm=runner.read_ppm)
+        session.precheck()
+
+        class GameQMP(FakeQMP):
+            def input_events(self, events):
+                if all(e['type'] == 'key' for e in events):
+                    return super().input_events(events)
+                self.inputs.append(events)
+
+            def command(self, name, arguments=None):
+                if name == 'screendump' and arguments.get('format') == 'png':
+                    self.commands.append((name, arguments))
+                    Path(arguments['filename']).write_bytes(PNG + b'synthetic frame')
+                    return {}
+                return super().command(name, arguments)
+
+        records = ['[launch-stage] name=dosbox pid=12 stage=vm-create window=Heretic shareware',
+                   '[dosvm] fullscreen_request vm=1 generation=7 mode=19',
+                   '[dosvm] fullscreen=1 vm=1 generation=7 mode=19',
+                   '[vm-audio] vm=1 play_dma=1 hz=22050 units=1024',
+                   '[vm-audio] vm=1 gen=7 opl_writes=2 key_writes=1']
+        # Use the exact configured window title in the launch record.
+        title, _ = games.title_for('heretic', self.root)
+        records[0] = '[launch-stage] name=dosbox pid=12 stage=vm-create window=' + title['name']
+        returned = ['[console] dosbox: program returned vm=1 generation=7 early=0',
+                    '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        qmp = GameQMP([ppm((10, 20, 30), 1024, 768)], {'n#1': boot_lines(), 'ret#2': records, 'y#1': returned}, session.parser)
+        drive(session, qmp, until=600, lines=[(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')])
+        self.assertTrue(session.done, session.failed or session.pending())
+        self.assertIsNone(session.failed)
+        result = {'outcome': 'pass', 'reason': 'complete', 'image': {'sha256': 'a' * 64}, 'cleanup': {'clean': True}}
+        report = session.finish(result)
+        return result, report
+
+    def test_explore_review_promote_unblocks_single_gameplay_and_preserves_strict_checks(self):
+        result, report = self.exploration()
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertTrue(report['complete'])
+        self.assertEqual(set(report['captures']), gameplay.ARTIFACTS)
+        with self.assertRaisesRegex(ValueError, 'not confirmed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        self.value['verified'] = True
+        cal.write_json(self.path, self.value)
+        with patch.object(cal, 'utc_now', return_value='2026-10-30T00:00:00Z'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        title, _, _ = games.precheck({'title': 'heretic', 'role': 'single'}, self.root, 'a' * 64)
+        self.assertEqual(title['calibration']['single'], report['checkpoint'])
+        self.assertEqual(title['calibration']['run_id'], 'abcd1234')
+        self.assertIsNone(title['calibration']['host'])
+        with self.assertRaisesRegex(ValueError, 'never overwritten'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        checks = {s.get('check') for s in games.acceptance_case(title)['steps']}
+        self.assertTrue({'fullscreen', 'sound', 'gameplay', 'exit', 'cleanup'} <= checks)
+        self.assertEqual(cal.main(['review', '--gameplay', '--title', 'heretic'], self.root), 0)
+        self.assertTrue((self.root / gameplay.OUTPUT / 'heretic/review.html').is_file())
+
+    def test_refuses_changed_steps_changed_captures_and_incomplete_exploration(self):
+        _, report = self.exploration()
+        self.value.update(verified=True)
+        cal.write_json(self.path, self.value)
+        output = self.root / gameplay.OUTPUT / 'heretic'
+        changed = copy.deepcopy(self.value)
+        changed['enter'] = ['esc']
+        cal.write_json(self.path, changed)
+        with self.assertRaisesRegex(ValueError, 'steps changed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        cal.write_json(self.path, self.value)
+        modified = copy.deepcopy(report); modified['complete'] = False
+        cal.write_json(output / 'run.json', modified)
+        with self.assertRaisesRegex(ValueError, 'incomplete or unclean'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        cal.write_json(output / 'run.json', report)
+        (output / 'checkpoint.ppm').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'capture changed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+
+    def test_gameplay_cannot_drop_acceptance_predicates_or_stage_without_pins(self):
+        case = gameplay.recipe(self.value, root=self.root)
+        case['steps'] = [s for s in case['steps'] if s.get('check') != 'sound']
+        with self.assertRaisesRegex(ValueError, 'complete acceptance recipe'):
+            gameplay.validate_case(case, self.root)
+        title, _ = games.title_for('heretic', self.root)
+        (self.root / title['installed']['directory'] / title['executable']).write_bytes(b'changed')
+        session = gameplay.Session(gameplay.recipe(self.value, root=self.root), 'abcd1234', self.root, self.root,
+                                   image=self.root / 'unused.raw', read_ppm=runner.read_ppm)
+        with self.assertRaisesRegex(ValueError, 'installed pin mismatch'):
+            session.precheck()
+
+    @unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+    def test_gameplay_stages_pinned_tree_and_games_link_without_a_checkpoint(self):
+        work = self.root / 'build/host/gameplay-stage'; work.mkdir(parents=True)
+        image = disk_image(work, nested_image(work))
+        before = sha(image.read_bytes())
+        backing = work / 'overlay-content.raw'; shutil.copyfile(image, backing)
+        host = SliceHost(backing)
+        session = gameplay.Session(gameplay.recipe(self.value, root=self.root), 'abcd1234', work, self.root,
+                                   image=image, host=host, read_ppm=runner.read_ppm)
+        session.precheck()
+        staged = session.stage(work / 'run.qcow2')
+        paths = {r['path'] for r in staged['files']}
+        title, _ = games.title_for('heretic', self.root)
+        self.assertIsNone(title['calibration'])
+        self.assertIn('/GAME/' + title['target'] + '/' + title['executable'], paths)
+        self.assertIn('/Windows/Start Menu/Programs/Games/Trial.lnk', paths)
+        self.assertEqual(before, sha(image.read_bytes()))
 
 
 class InstallPlanTests(unittest.TestCase):

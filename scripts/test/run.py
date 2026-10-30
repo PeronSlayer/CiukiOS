@@ -1213,6 +1213,9 @@ def case_kind(case):
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
+        if '_dos_gameplay' in case:
+            import dos_gameplay
+            return dos_gameplay.validate_case(case,ROOT)
         if '_dos_calibrate' in case:
             # fx-calibrate-tool: an installer exploration (dos_calibrate.py explore).
             import dos_calibrate
@@ -2053,12 +2056,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     launched=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
     if accept:
-        if '_dos_calibrate' in case:
+        if '_dos_gameplay' in case:
+            import dos_gameplay
+            accept_session=dos_gameplay.Session(case,run_id,directory,root,read_ppm=read_ppm,
+                                                observe_screen=observe_normal_boot_screen,host=host,image=image)
+        elif '_dos_calibrate' in case:
             # fx-calibrate-tool: the acceptance boot, then the explorer's own
             # nonfatal per-step settles, captures and the installed-tree copy.
             import dos_calibrate
             accept_session=dos_calibrate.Session(case,run_id,directory,root,read_ppm=read_ppm,
                                                  observe_screen=observe_normal_boot_screen,host=host,image=image)
+        elif 'dos_install' in case:
+            import dos_calibrate
+            accept_session=dos_calibrate.InstallSession(case,run_id,directory,root,read_ppm=read_ppm,
+                                                        observe_screen=observe_normal_boot_screen,host=host,image=image)
         elif 'lan_fixture' in case:
             import lan_live
             accept_session=lan_live.Session(case,run_id,directory,root,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen,
@@ -2107,7 +2118,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if shared_overlay is not None:raise res.Refusal('crash marker is placed only before the first boot')
             result['marker_manifest']=[place_marker(host,overlay,directory,image.stat().st_size,case['preboot_marker'])]
         result['overlay_path']=str(overlay)
-        if '_dos_calibrate' in case:
+        if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
         if case.get('dos_game'):
             identity=bytes.fromhex(case['_lan']['identity']) if '_lan' in case else None
