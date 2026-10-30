@@ -528,15 +528,39 @@ static void save_deferred(struct dosvm *v,enum save_defer reason)
              v->info.key.id,v->info.key.generation,names[reason],v->save.committed,v->save.pending);
     }
 }
+/* Called under the provider gate after durable retirement, never on an
+ * empty/failed poll. Use the IFS clock itself, not g_ticks' different epoch. */
+static void disk_progress_record(void *arg)
+{
+    struct dosvm *v=arg;
+    uint32_t sequence=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
+    if (sequence==v->save_progress_sequence) return;
+    uint64_t completed=v->save_progress_clock ? v->save_progress_clock(v) : (uint64_t)fs_now_ms()*1000u;
+    uint32_t flags=irq_save();
+    v->save_progress_time=completed; v->save_progress_sequence=sequence;
+    irq_restore(flags);
+}
+uint32_t dosvm_disk_write_progress(struct dosvm *v,uint64_t *completed)
+{
+    uint32_t flags=irq_save(),sequence=v->save_progress_sequence;
+    *completed=v->save_progress_time;
+    irq_restore(flags); return sequence;
+}
 int dosvm_disk_write_ready(struct dosvm *v)
 {
     /* Called before the IFS takes any volume/description/turn. The lazy
      * writer must be able to acquire that turn while we wait for capacity. */
     const struct vfs_request *r=fs_request_current();
     uint64_t begin=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+    uint64_t advanced=begin;
+    uint32_t progress=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
     while (dos_save_buffer_pressure(&v->save)) {
         if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
+        uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+        uint32_t current=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
+        if (current!=progress) { progress=current; advanced=now; }
+        if (now-advanced>=DOS_FILE_WRITE_BUDGET_US || now-begin>=DOS_FILE_WRITE_LIMIT_US) return -VFS_ETIMEOUT;
         int e=fs_request_check(); if (e) return e;
         save_deferred(v,SAVE_DEFER_CAPACITY);
         /* Wake the supervisor directly before sleeping for capacity. Do not
@@ -554,8 +578,6 @@ int dosvm_disk_write_ready(struct dosvm *v)
          * retains its immutable batch and we only wait for its retirement. */
         dosvm_disk_poll_one(v);
         e=fs_request_check(); if (e) return e;
-        uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
-        if (now-begin>=DOS_FILE_WRITE_BUDGET_US) return -VFS_ETIMEOUT;
         if (r) r->pause(r->arg); else task_sleep_ms(1);
     }
     return 0;
@@ -584,16 +606,25 @@ void dosvm_disk_poll_one(struct dosvm *v)
             save_deferred(v,v->save_view_busy ? SAVE_DEFER_PUBLICATION : SAVE_DEFER_IDLE);
         return;
     }
-    uint32_t started=g_ticks; unsigned before=v->save.pending;
+    uint32_t started=g_ticks;
+    disk_gate_take(v);
+    unsigned before=v->save.pending, frozen=dos_save_frozen_sectors(&v->save);
+    uint32_t committed=v->save.committed,drained=v->save.committed_sectors,io_ms=v->save_writeback_ms;
+    disk_gate_drop(v);
     int e=dosvm_disk_flush(v);
     v->save_flush_debt=e!=0;
     /* Diagnosis of the real-image capacity stall: one record per second
      * per VM naming each lazy run's duration and what it drained. */
     if (g_ticks-v->save_lazy_logged>=1000) {
         v->save_lazy_logged=g_ticks;
-        klog("[dosvm] lazy-run vm=%u generation=%u ms=%u result=%d pending=%u->%u committed_bytes=%u",
-             v->info.key.id,v->info.key.generation,(unsigned)(g_ticks-started),e,before,
-             v->save.pending,v->save.committed);
+        disk_gate_take(v);
+        unsigned after=v->save.pending,after_frozen=dos_save_frozen_sectors(&v->save);
+        uint32_t frontier=v->save.committed,sectors=v->save.committed_sectors-drained;
+        uint32_t io_elapsed=v->save_writeback_ms-io_ms;
+        disk_gate_drop(v);
+        klog("[dosvm] lazy-run vm=%u generation=%u ms=%u io_ms=%u result=%d pending=%u->%u active=%u->%u frozen=%u->%u drained=%u advanced_bytes=%u committed_bytes=%u",
+             v->info.key.id,v->info.key.generation,(unsigned)(g_ticks-started),io_elapsed,e,before,
+             after,before-frozen,after-after_frozen,frozen,after_frozen,sectors,frontier-committed,frontier);
     }
     if (e) {
         if (v->file_volume && (v->file_volume->fat.publication_pending || v->file_volume->fat.mirror_pending))
@@ -893,9 +924,12 @@ static int provider_snapshot(void *arg)
 static int provider_writeback(void *arg)
 {
     struct dosvm *v=arg;
+    uint32_t started=g_ticks;
     int e=dos_save_writeback(&v->save);
     /* Retirement is mandatory even if the request expired during I/O. */
-    disk_gate_take(v); e=dos_save_retire(&v->save,e); disk_gate_drop(v);
+    disk_gate_take(v); e=dos_save_retire(&v->save,e);
+    v->save_writeback_ms+=(uint32_t)g_ticks-started;
+    disk_gate_drop(v);
     return e;
 }
 void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
@@ -909,6 +943,7 @@ void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
 }
 void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
 {
+    v->save.progressed=disk_progress_record; v->save.progress_arg=v;
     *provider=(struct blkdev){.read=provider_read,.write=provider_write,.flush=provider_flush,
         .capacity=DOSVM_SECTORS,.sector_size=512,.media_generation=v->info.key.generation,
         .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true,.ctx=v};
