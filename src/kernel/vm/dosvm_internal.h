@@ -711,6 +711,8 @@ int dosvm_disk_open(struct dosvm *, const char *base);
 /* fx-4: the same, naming the failed step (a static string) for the
  * creation refusal record. */
 int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
+/* Fallible orderly preparation; retains all files and provider ownership. */
+int dosvm_disk_seal(struct dosvm *);
 int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);
