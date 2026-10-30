@@ -551,6 +551,14 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
     unsigned kind=type&~0xffu;
     if (kind==X86EMU_MEMIO_O) {
         if (addr==0xe9) {
+#if defined(H57_IFS) && defined(H57_DOSPERF)
+            /* Test-only phase markers bracket actual fork INT 21h reads. */
+            if (perf_pakread && (*val==0xf8 || *val==0xf9)) {
+                pakread_hot=*val==0xf8;
+                if (pakread_hot) pakread_hot_windows++;
+                return 0;
+            }
+#endif
             if (e9n<sizeof(e9)-1) e9[e9n++]=(char)*val;
             if (opt.stop_on && *val=='\n' && strstr(e9,opt.stop_on)) { stopped=0; x86emu_stop(E); }
         }
@@ -646,6 +654,8 @@ int main(int argc,char **argv) {
 #ifdef H57_DOSPERF
         else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
         else if (!strcmp(argv[i],"--pakread")) perf_enabled=perf_pakread=true;
+        else if (!strcmp(argv[i],"--chaincache-exact")) pakread_exact=true;
+        else if (!strcmp(argv[i],"--chaincache-measure")) pakread_measure=true;
         else if (!strcmp(argv[i],"--pakread-late-header")) { perf_enabled=perf_pakread=true; perf_pakread_late=1; }
         else if (!strcmp(argv[i],"--pakread-late-directory")) { perf_enabled=perf_pakread=true; perf_pakread_late=2; }
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;

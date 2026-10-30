@@ -15,7 +15,7 @@ bool fat_native_ready(void) { return true; }
  * below; a mutation adds an entries page, two image pages (16 sectors),
  * their two base and two snapshot pages and a cluster-claim page (nine
  * pages in all); a lookup adds read-copy pages only as it reads. */
-struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry; };
+struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry; struct fat_cursor cursor; };
 #define FAT_TX_READ_PAGES 4u
 #define FAT_TX_PAGE_SECTORS 8u
 struct fat_transaction {
@@ -25,7 +25,6 @@ struct fat_transaction {
     struct fat_entry entry;
     struct fat_entry *target;
     struct fat_entry *replacement_target;
-    struct fat_cursor cursor;
     struct fat_tx_meta *meta;
     uint8_t *image_pages[FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS];
     /* Shared (non-fill) images keep the bytes they were built from (base)
@@ -528,6 +527,7 @@ static int get_copy(struct fat_volume *v, unsigned copy, uint32_t c, uint32_t *o
     *out=x&mask(v); return 0;
 }
 int fat_get_cluster(struct fat_volume *v, uint32_t c, uint32_t *out) {
+    fs_read_chain_step();
     if (c>=v->clusters+2) return corrupt(v,"fat_bounds",c);
     return get_copy(v,v->active_fat,c,out);
 }
@@ -605,70 +605,126 @@ static uint64_t chain_stamp(struct fat_volume *v) {
     struct fat_volume *source=v->transaction ? v->transaction->source : v;
     return __atomic_add_fetch(&source->chain_stamp,1,__ATOMIC_RELAXED);
 }
-static bool cursor_valid(struct fat_volume *v, const struct fat_entry *file, const struct fat_cursor *c) {
-    return c && c->first && c->first==file->first && c->generation==file->chain_generation &&
-        c->index<v->clusters && valid(v,c->cluster) && (c->index || c->cluster==c->first);
+static bool position_valid(struct fat_volume *v,const struct fat_entry *file,
+                           uint64_t generation,uint32_t first,uint32_t index,uint32_t cluster) {
+    return first && first==file->first && generation==file->chain_generation &&
+        index<v->clusters && valid(v,cluster) && (index || cluster==first);
 }
-/* Resolve cluster index of a file from the nearest valid pair at or before
- * it: the open file's cursor, the entry's write cursor, else the first
- * cluster (MS-DOS FNDCLUS: from sf_lstclus when the target is not before
- * sf_cluspos, otherwise from sf_firclus). Same bounds/corruption rules. */
+static bool cursor_valid(struct fat_volume *v, const struct fat_entry *file, const struct fat_cursor *c) {
+    return c && position_valid(v,file,c->generation,c->first,c->index,c->cluster);
+}
+static bool write_cursor_valid(struct fat_volume *v,const struct fat_entry *file) {
+    const struct fat_write_cursor *c=&file->write_cursor;
+    return position_valid(v,file,c->generation,c->first,c->index,c->cluster);
+}
+/* Writes retain MS-DOS FNDCLUS positioning semantics: nearest current
+ * position at or before the target, otherwise the first cluster. */
 static int file_cluster(struct fat_volume *v, const struct fat_entry *file,
                         const struct fat_cursor *cursor, uint32_t index, uint32_t *out) {
     if (index>=v->clusters || !valid(v,file->first)) return corrupt(v,"chain_bounds",file->first);
     uint32_t from=file->first, at=0;
-    const struct fat_cursor *hints[2]={cursor,&file->write_cursor};
-    for (unsigned i=0;i<2;i++)
-        if (cursor_valid(v,file,hints[i]) && hints[i]->index<=index && hints[i]->index>=at) {
-            from=hints[i]->cluster; at=hints[i]->index;
-        }
+    if (cursor_valid(v,file,cursor) && cursor->index<=index) { from=cursor->cluster; at=cursor->index; }
+    if (write_cursor_valid(v,file) && file->write_cursor.index<=index && file->write_cursor.index>=at) {
+        from=file->write_cursor.cluster; at=file->write_cursor.index;
+    }
     return chain_at(v,from,index-at,out);
 }
 static void cursor_set(struct fat_cursor *cursor, const struct fat_entry *file, uint32_t index, uint32_t cluster) {
     if (!cursor) return;
-    /* fx-16: the leading run belongs to the chain generation, not to the position. */
-    uint32_t run0=cursor->generation==file->chain_generation && cursor->first==file->first ? cursor->run0 : 0;
-    *cursor=(struct fat_cursor){.generation=file->chain_generation,.first=file->first,.index=index,.cluster=cluster,.run0=run0};
+    if (cursor->generation!=file->chain_generation || cursor->first!=file->first)
+        *cursor=(struct fat_cursor){.generation=file->chain_generation,.first=file->first};
+    cursor->index=index; cursor->cluster=cluster;
 }
-/* fx-16: a read seek resolves its cluster in O(1) inside the file's leading
- * contiguous run and learns that run from the walks it already makes.
- * file_cluster follows MS-DOS FNDCLUS: from the open file's cursor when the
- * target is not before it, otherwise from the first cluster. DOOM reads its
- * lumps with lseek+read in WAD order, not file order, so about half of the
- * reads walked the chain from the start: an 11-12 MB DOOM.WAD on a 4 KiB
- * cluster FAT32 is ~3000 links, 1 us each on the T23 (get_copy's own cost
- * note), synchronously inside the guest's INT 21h/IFS call. T23 trial
- * e831e685 BOOT.LOG vm_perf_vector n=6: INT FEh 619 calls, 736 ms in 5 s,
- * while the SB16 IRQ waited up to 69-178 ms (no virtual interrupt is served
- * during a monitor service). Linux keeps per-inode contiguous runs for the
- * same reason (fs/fat/cache.c: fat_cache_lookup, nr_contig). Every chain
- * mutation stamps a new chain_generation (f3-51c), which retires run0. */
+/* A run maps file indices to a verified arithmetic sequence of clusters.
+ * Stride 1 is physically contiguous; stride 2 also compresses interleaved
+ * allocation without pretending it can be transferred as one device run. */
+static uint32_t run_cluster(const struct fat_cursor_run *r,uint32_t delta) {
+    return (uint32_t)((int64_t)r->cluster+(int64_t)delta*r->stride);
+}
+/* Learn only a verified position or link. Merge matching mappings, retaining
+ * at most eight recent runs. A singleton has no stride until a link proves it. */
+static void cursor_record(struct fat_cursor *cursor,uint32_t index,uint32_t cluster,uint32_t count,int32_t stride) {
+    if (!cursor) return;
+    struct fat_cursor_run run={index,cluster,count,stride}; unsigned slot=FAT_CURSOR_RUNS-1;
+    for (unsigned i=0;i<FAT_CURSOR_RUNS;i++) {
+        const struct fat_cursor_run *r=&cursor->runs[i];
+        if (!r->count) { slot=i; break; }
+        bool same=count==1 || r->count==1 || stride==r->stride;
+        if (!same) continue;
+        /* A singleton inside an existing run refreshes it. A two-cluster
+         * link can establish the stride of a previously known singleton. */
+        if (r->index<=index && index-r->index<=r->count) {
+            struct fat_cursor_run merged=*r;
+            if (merged.count==1) merged.stride=stride;
+            if (cluster!=run_cluster(&merged,index-r->index)) continue;
+            uint32_t end=index-r->index+count;
+            if (merged.count<end) merged.count=end;
+            run=merged; slot=i; break;
+        }
+        if (index<=r->index && r->index-index<=count) {
+            if (count==1) run.stride=r->stride;
+            if (r->cluster!=run_cluster(&run,r->index-index)) continue;
+            uint32_t end=r->index-index+r->count;
+            if (run.count<end) run.count=end;
+            slot=i; break;
+        }
+    }
+    for (unsigned i=slot;i;i--) cursor->runs[i]=cursor->runs[i-1];
+    cursor->runs[0]=run;
+}
+static bool cursor_run_valid(struct fat_volume *v,const struct fat_cursor_run *r) {
+    if (!r->count || r->index>=v->clusters || r->count>v->clusters-r->index || !valid(v,r->cluster)) return false;
+    int64_t last=(int64_t)r->cluster+(int64_t)(r->count-1)*r->stride;
+    return (r->count==1 || r->stride) && last>=2 && last<(int64_t)v->clusters+2;
+}
+/* Position at the nearest known cluster at or before index, including the
+ * end of every cached run. Unknown links are still decoded and validated.
+ * Initial learning is O(distance); subsequent random reads within retained
+ * runs use O(FAT_CURSOR_RUNS) arithmetic, independent of file size. */
 static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
                         struct fat_cursor *cursor, uint32_t index, uint32_t *out) {
     if (!cursor || !valid(v,file->first) || index>=v->clusters) return file_cluster(v,file,cursor,index,out);
-    if (cursor->generation!=file->chain_generation || cursor->first!=file->first)
-        *cursor=(struct fat_cursor){.generation=file->chain_generation,.first=file->first,.index=0,.cluster=file->first};
-    uint32_t run=cursor->run0 ? cursor->run0 : 1;
-    if (index<run) { *out=file->first+index; return 0; }
-    /* Nearest valid pair at or before the target, the run's end included. */
-    uint32_t from=file->first+run-1, at=run-1;
-    const struct fat_cursor *hints[2]={cursor,&file->write_cursor};
-    for (unsigned i=0;i<2;i++)
-        if (cursor_valid(v,file,hints[i]) && hints[i]->index<=index && hints[i]->index>at) {
-            from=hints[i]->cluster; at=hints[i]->index;
-        }
-    bool extending=at==run-1;
+    if (!cursor_valid(v,file,cursor))
+        *cursor=(struct fat_cursor){.generation=file->chain_generation,.first=file->first,.cluster=file->first};
+    uint32_t from=file->first,at=0;
+    if (cursor->index<=index) { from=cursor->cluster; at=cursor->index; }
+    if (write_cursor_valid(v,file) && file->write_cursor.index<=index && file->write_cursor.index>=at) {
+        from=file->write_cursor.cluster; at=file->write_cursor.index;
+    }
+    for (unsigned j=0;j<FAT_CURSOR_RUNS;j++) {
+        const struct fat_cursor_run *r=&cursor->runs[j];
+        if (!cursor_run_valid(v,r) || r->index>index) continue;
+        uint32_t delta=index-r->index; if (delta>=r->count) delta=r->count-1;
+        if (r->index+delta>=at) { at=r->index+delta; from=run_cluster(r,delta); }
+    }
+    cursor_record(cursor,at,from,1,0);
     uint32_t c=from;
     for (uint32_t i=at;i<index;i++) {
         FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
         if (eoc(v,n)) return -FS_ENOENT;
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
-        if (extending && n==c+1) run=i+2; else extending=false;
+        cursor_record(cursor,i,c,2,(int32_t)n-(int32_t)c);
         c=n;
     }
-    cursor->run0=run;
     *out=c; return 0;
+}
+/* Span and speculative planning follow the same verified run mappings.
+ * Leave the demand cursor position to read_span; a planner only learns runs. */
+static int read_next_cluster(struct fat_volume *v,const struct fat_entry *file,
+                             struct fat_cursor *cursor,uint32_t index,uint32_t c,uint32_t *next) {
+    if (cursor_valid(v,file,cursor)) {
+        for (unsigned i=0;i<FAT_CURSOR_RUNS;i++) {
+            const struct fat_cursor_run *r=&cursor->runs[i];
+            if (cursor_run_valid(v,r) && index>=r->index && index-r->index+1<r->count &&
+                c==run_cluster(r,index-r->index)) { *next=run_cluster(r,index-r->index+1); return 0; }
+        }
+    }
+    int e=fat_get_cluster(v,c,next);
+    if (!e && valid(v,*next)) {
+        cursor_record(cursor,index,c,2,(int32_t)*next-(int32_t)c);
+    }
+    return e;
 }
 static int dir_sector(struct fat_volume *v, uint32_t dir, uint32_t index, uint32_t *sec) {
     if (!dir && v->type!=32) {
@@ -1107,7 +1163,7 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
                 n+=take; off+=take*512;
                 if (n==limit) break;
                 uint32_t next;
-                if ((e=fat_get_cluster(v,c,&next))) return e;
+                if ((e=read_next_cluster(v,file,cursor,index,c,&next))) return e;
                 if (!valid(v,next) || walked+1>=v->clusters) return corrupt(v,"read_chain",next);
                 if (next!=c+1) break;
                 walked++; index++; c=next; off=0;
@@ -1126,7 +1182,7 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
             *done+=n*512; size-=n*512;
         }
         if (off==cluster_bytes && size) {
-            uint32_t next; if ((e=fat_get_cluster(v,c,&next))) return e;
+            uint32_t next; if ((e=read_next_cluster(v,file,cursor,index,c,&next))) return e;
             if (!valid(v,next) || ++walked>=v->clusters) return corrupt(v,"read_chain",next);
             index++; c=next; off=0;
         }
@@ -1165,7 +1221,8 @@ int fat_read_stream(struct fat_volume *v, const struct fat_entry *file, uint64_t
     if (first>=file->size || file->size-first<512) return e;
     uint32_t cb=(uint32_t)v->spc*512, c;
     /* The demand read left the cursor on its last cluster: zero or one link. */
-    if (file_cluster(v,file,cursor,(uint32_t)(first/cb),&c)) return e;
+    uint32_t index=(uint32_t)(first/cb);
+    if (read_cluster(v,file,cursor,index,&c)) return e;
     uint32_t off=(uint32_t)(first%cb), count=0, walked=0;
     uint32_t limit=(uint32_t)((file->size-first)/512);
     if (limit>window/512) limit=window/512;
@@ -1175,8 +1232,8 @@ int fat_read_stream(struct fat_volume *v, const struct fat_entry *file, uint64_t
         count+=n; off+=n*512;
         if (count==limit) break;
         uint32_t next;
-        if (fat_get_cluster(v,c,&next) || !valid(v,next) || ++walked>=v->clusters || next!=c+1) break;
-        c=next; off=0;
+        if (read_next_cluster(v,file,cursor,index,c,&next) || !valid(v,next) || ++walked>=v->clusters || next!=c+1) break;
+        c=next; index++; off=0;
     }
     if (sector<v->sectors && count<=v->sectors-sector)
         cache_stream_queue(stream,v->start+sector,count);
@@ -1215,7 +1272,7 @@ static int replace(struct fat_volume *v, struct fat_entry *file, uint32_t size, 
     if ((e=barrier(v))) return e;
     struct fat_entry changed=*file; changed.first=first; changed.size=size; changed.attr|=FAT_ATTR_ARCHIVE;
     /* f3-51c: relocation; every cursor of the former chain is now foreign. */
-    changed.chain_generation=chain_stamp(v); changed.write_cursor=(struct fat_cursor){0};
+    changed.chain_generation=chain_stamp(v); changed.write_cursor=(struct fat_write_cursor){0};
     uint8_t tenths; fs_timestamp(&changed.times.write_date,&changed.times.write_time,&tenths);
     if ((e=update(v,&changed))) return e;
     uint32_t old=file->first; *file=changed;
@@ -1385,12 +1442,16 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
     if (!changed.first) changed.first=first;
     if (end>changed.size) changed.size=end;
     changed.attr|=FAT_ATTR_ARCHIVE;
-    changed.write_cursor=(struct fat_cursor){0};
-    if (last) cursor_set(&changed.write_cursor,&changed,last_index,last);
+    changed.write_cursor=(struct fat_write_cursor){0};
+    if (last) changed.write_cursor=(struct fat_write_cursor){.generation=changed.chain_generation,
+        .first=changed.first,.index=last_index,.cluster=last};
     uint8_t tenths; fs_timestamp(&changed.times.write_date,&changed.times.write_time,&tenths);
     if ((e=update(v,&changed))) return e; /* chain before directory length */
     *file=changed; *done=size;
-    if (cursor) *cursor=changed.write_cursor; /* the last cluster written */
+    if (cursor) {
+        if (last) cursor_set(cursor,&changed,last_index,last); /* the last cluster written */
+        else *cursor=(struct fat_cursor){0};
+    }
     return extra ? hints(v) : 0;
 }
 int fat_truncate(struct fat_volume *v, struct fat_entry *file, uint64_t size) {
@@ -1453,7 +1514,7 @@ int fat_publish_reserved(struct fat_volume *v, struct fat_entry *file, bool fini
         else if (!valid(v,tail)) return corrupt(v,"reserved_tail",tail);
     } else file->first=0;
     /* f3-51c: cutting the reserved tail mutates this file's chain. */
-    if (tail) { file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_cursor){0}; }
+    if (tail) { file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_write_cursor){0}; }
     /* Publish the smaller length before unlinking the reserved tail. A
      * crash between these barriers leaves owned excess, never a short chain. */
     if ((e=update(v,file))) return e;
@@ -1558,7 +1619,7 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
         if (!retain_replacement) {
             uint32_t chain=replacement->first;
             replacement->first=0; replacement->size=0;
-            replacement->chain_generation=chain_stamp(v); replacement->write_cursor=(struct fat_cursor){0};
+            replacement->chain_generation=chain_stamp(v); replacement->write_cursor=(struct fat_write_cursor){0};
             if ((e=release_chain(v,chain))) return e;
         }
     }
@@ -2661,6 +2722,7 @@ int fat_chain_clusters(struct fat_volume *v, struct fat_chain_walk *w, bool cach
             uint32_t x=v->type==32 ? fs_rd32(b+off%512) : fs_rd16(b+off%512);
             if (v->type==12 && (c&1)) x>>=4;
             next=x&mask(v);
+            fs_read_chain_step();
         }
         w->count++;
         if (eoc(v,next)) { c=0; break; }
@@ -2711,7 +2773,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     t->on_visible=a->visible; t->visible_ctx=a->visible_ctx;
     t->on_unlinked=a->unlinked; t->replacement_target=a->replacement;
     if (a->replacement && t->meta) t->meta->replacement=*a->replacement;
-    if (a->cursor) t->cursor=*a->cursor;
+    if (a->cursor && t->meta) t->meta->cursor=*a->cursor;
     t->next=source->transactions; source->transactions=t;
     guard->leave(guard->ctx);
     struct fat_volume *v=&t->view;
@@ -2720,9 +2782,9 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     case FAT_TX_LOOKUP: e=lookup_dependency(v,a); if (!e) e=fat_lookup(v,a->directory,a->name,&t->entry); break;
     case FAT_TX_NEXT: e=lookup_dependency(v,a); if (!e) e=fat_next(v,a->directory,a->directory_cursor,&t->entry); break;
     case FAT_TX_WRITE:
-        e=fat_write_cursor(v,&t->entry,&t->cursor,a->position,a->data,a->size,a->done); break;
+        e=fat_write_cursor(v,&t->entry,&t->meta->cursor,a->position,a->data,a->size,a->done); break;
     case FAT_TX_LOG_WRITE:
-        e=fat_write_reserved_cursor(v,&t->entry,&t->cursor,a->capacity,a->position,a->data,a->size,a->done); break;
+        e=fat_write_reserved_cursor(v,&t->entry,&t->meta->cursor,a->capacity,a->position,a->data,a->size,a->done); break;
     case FAT_TX_PUBLISH: e=fat_publish_reserved(v,&t->entry,a->flag); break;
     case FAT_TX_EXTEND: e=fat_extend(v,&t->entry,a->capacity); break;
     case FAT_TX_TRUNCATE: e=fat_truncate(v,&t->entry,a->position); break;
@@ -2755,7 +2817,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
         if (!e) {
             if (a->entry && a->op!=FAT_TX_COMMIT && a->op!=FAT_TX_REMOVE) *a->entry=t->entry;
             if (a->replacement && t->meta) *a->replacement=t->meta->replacement;
-            if (a->cursor) *a->cursor=t->cursor;
+            if (a->cursor && t->meta) *a->cursor=t->meta->cursor;
             if (a->op!=FAT_TX_LOOKUP) source->completion=v->completion;
             if (a->op==FAT_TX_SET_LABEL) memcpy(source->volume_label,v->volume_label,sizeof(source->volume_label));
         }

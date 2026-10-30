@@ -27,6 +27,7 @@ static struct vfs_hold_info holder_snapshot(const struct vfs_hold_info *h) {
     out.file_read=__atomic_load_n(&h->file_read,__ATOMIC_RELAXED);
     out.read_bytes=__atomic_load_n(&h->read_bytes,__ATOMIC_RELAXED);
     out.cache_hits=__atomic_load_n(&h->cache_hits,__ATOMIC_RELAXED);
+    out.chain_steps=__atomic_load_n(&h->chain_steps,__ATOMIC_RELAXED);
     out.started=__atomic_load_n(&h->started,__ATOMIC_RELAXED);
     out.attribution=__atomic_load_n(&h->attribution,__ATOMIC_RELAXED);
     return out;
@@ -130,8 +131,8 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
             d<26 ? 'A'+d : '-',summary[d].hold_suppressed,summary[d].wait_suppressed,summary[d].hold_max_ms,summary[d].wait_max_ms);
     }
     for (unsigned i=0;i<count;i++) if (hold_allowed[i]) {
-        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u scope=%s",
-            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.file_read?"file":"drive");
+        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u scope=%s",
+            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.file_read?"file":"drive");
         if (vfs_hold_observer) vfs_hold_observer(holds[i].drive,holds[i].ms,&holds[i].owner,holds[i].waiters);
     }
     for (unsigned i=0;i<pending->count;i++) if (wait_allowed[i]) {
@@ -318,7 +319,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         v->hold_token[d]=waiter.token;
         v->holds[d]=(struct vfs_hold_info){.task=task,.started=fs_now_ms(),.attribution=attribution};
         const struct vfs_request *r=fs_request_current();
-        if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;}
+        if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;v->holds[d].chain_steps=r->read_evidence->chain_steps;}
         memcpy(v->holds[d].op,operation,sizeof(operation));
         memcpy(v->holds[d].site,site,sizeof(site));
     }
@@ -336,9 +337,21 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
 static int reserve_request(struct vfs *v,uint32_t mask,const struct vfs_request *request) {
     return reserve_file_request(v,mask,request,0);
 }
+/* Void cleanup reservations suppress cancellation, but a new hold still
+ * starts at the caller's current evidence frontier, not at counter zero. */
+static void legacy_read_baseline(struct vfs *v,uint32_t prior,const struct vfs_request *r) {
+    if (!r || !r->read_evidence) return;
+    for (unsigned d=0;d<26;d++) if ((v->active&~prior)&(1u<<d)) {
+        v->holds[d].read_bytes=r->read_evidence->bytes;
+        v->holds[d].cache_hits=r->read_evidence->hits;
+        v->holds[d].chain_steps=r->read_evidence->chain_steps;
+    }
+}
 void vfs_reserve_file_locked(struct vfs *v,uint32_t mask,struct vfs_file_identity *file) {
+    const struct vfs_request *r=fs_request_current(); uint32_t prior=v->active;
     struct fs_request_scope scope; fs_request_enter(&scope,0);
     (void)reserve_file_request(v,mask,0,file); fs_request_leave(&scope);
+    legacy_read_baseline(v,prior,r);
 }
 /* T23 c42f556e: an admission-style reservation that ends at the request's
  * deadline (cleanly withdrawn, nothing reserved) for a caller that already
@@ -351,8 +364,10 @@ int vfs_reserve_request_locked(struct vfs *v,uint32_t mask,const struct vfs_requ
 void vfs_reserve_locked(struct vfs *v,uint32_t mask) {
     /* Legacy void helpers cannot return partial admission. They are also used
      * to retire published references; only int-returning admission may cancel. */
+    const struct vfs_request *r=fs_request_current(); uint32_t prior=v->active;
     struct fs_request_scope scope; fs_request_enter(&scope,0);
     (void)reserve_request(v,mask,0); fs_request_leave(&scope);
+    legacy_read_baseline(v,prior,r);
 }
 static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *request) {
     if (!request) request=fs_request_current();
@@ -407,7 +422,7 @@ void vfs_unlock(struct vfs *v) {
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started;
         const struct vfs_request *r=fs_request_current();
-        if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;}
+        if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;h.chain_steps=r->read_evidence->chain_steps-h.chain_steps;}
         if (held>=50) {
             holds[count].owner=h; holds[count].ms=held;
             holds[count].waiters=v->diagnostic_waiters[d]; holds[count++].drive='A'+d;
@@ -486,7 +501,7 @@ static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved) {
     *saved=v->holds[d];
     struct vfs_hold_info report=*saved;
     const struct vfs_request *r=fs_request_current();
-    if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;}
+    if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;report.chain_steps=r->read_evidence->chain_steps-saved->chain_steps;}
     uint32_t held=fs_now_ms()-saved->started;
     if (held>=50) { record=(struct hold_record){report,held,v->diagnostic_waiters[d],(char)('A'+d)}; count=1; }
     memset(&v->holds[d],0,sizeof(v->holds[d]));
@@ -1995,7 +2010,8 @@ static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,
     *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,
         .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION,
             .file_read=true,.read_bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n,
-            .cache_hits=r && r->read_evidence?r->read_evidence->hits:0}};
+            .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
+            .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0}};
     tag_copy(reader->owner.op,"read");
     tag_copy(reader->owner.site,r && r->site && *r->site ? r->site : "vfs");
     if (r && r->site && *r->site) reader->owner.attribution|=VFS_ATTR_SITE;
@@ -2010,6 +2026,7 @@ static void reader_end(struct vfs *v,struct vfs_reader *reader) {
         v->read_report=reader->owner;v->read_report_ms=ms;v->read_report_drive=reader->drive;v->read_report_valid=true;
         const struct vfs_request *r=fs_request_current();
         v->read_report.cache_hits=r && r->read_evidence?r->read_evidence->hits-reader->owner.cache_hits:0;
+        v->read_report.chain_steps=r && r->read_evidence?r->read_evidence->chain_steps-reader->owner.chain_steps:0;
     }
 }
 static struct fat_volume read_view(const struct fat_volume *v) {
@@ -2023,7 +2040,7 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
     const struct fat_entry *entry,struct fat_cursor *cursor,struct cache_stream *stream,bool *busy,uint64_t *pos,const uint64_t *current,
     bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
     const struct vfs_request *original=fs_request_current();
-    struct fs_read_evidence evidence_read={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
+    struct fs_read_evidence evidence_read __attribute__((cleanup(fs_read_evidence_finish)))={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
     struct vfs_request request;
     struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
     /* fs_request_enter accepts NULL and still pairs with leave. */
@@ -2306,7 +2323,7 @@ int vfs_read(struct vfs_table *t,int h,void *buf,size_t n,size_t *done)
 {
     const struct vfs_request *r=t->request?t->request:fs_request_current();
     if(!r)return read_impl(t,h,buf,n,done);
-    struct fs_read_evidence evidence={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
+    struct fs_read_evidence evidence __attribute__((cleanup(fs_read_evidence_finish)))={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
     struct vfs_request request=*r;request.read_evidence=&evidence;
     struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
     fs_request_enter(&scope,&request);return read_impl(t,h,buf,n,done);

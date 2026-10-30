@@ -284,10 +284,13 @@ static void attributed_hits(void)
     struct vfs_request ra={.deadline=UINT64_MAX,.now=evidence_now,.read_evidence=&a},rb=ra;rb.read_evidence=&b;
     struct fs_request_scope sa,sb;fs_request_enter(&sa,&ra);
     CHECK(!cache_read(&c,&m.dev,0,buf) && a.hits==1);
-    fs_request_enter(&sb,&rb);CHECK(!cache_read(&c,&m.dev,0,buf) && b.hits==1 && a.hits==1);fs_request_leave(&sb);
+    fs_read_chain_step(); CHECK(a.chain_steps==1);
+    fs_request_enter(&sb,&rb);CHECK(!cache_read(&c,&m.dev,0,buf) && b.hits==1 && a.hits==1);
+    fs_read_chain_step(); fs_read_chain_step(); CHECK(b.chain_steps==2 && a.chain_steps==1);
+    fs_request_leave(&sb); fs_read_evidence_finish(&b); CHECK(a.chain_steps==3);
     CHECK(!cache_read_run(&c,&m.dev,0,2,buf) && a.hits==3 && b.hits==1);
     fs_request_leave(&sa);cache_destroy(&c);mem_free(&m);
-    puts("PASS fx-q3resp cache hits: single/run reads, nested caller isolation, no global counter delta");
+    puts("PASS fx-q3resp cache hits: single/run reads, nested caller isolation, nested FAT steps returned once, no global counter delta");
 }
 int main(void) {
     attributed_hits();
