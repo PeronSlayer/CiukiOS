@@ -246,6 +246,7 @@ void klog(const char *f,...) {(void)f;}
         self.assertIn('PASS F2-79 desktop gate',result.stdout)
         # f2-95: idle wake/stall observer (every run) and the shortcut scan policy.
         self.assertIn('PASS F2-95 idle wake: ',result.stdout)
+        self.assertIn('PASS fx-accellost watchdog: ',result.stdout) # turn stamp, labelled shell calls
         result=subprocess.run([str(binary),'--links'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan: ',result.stdout)

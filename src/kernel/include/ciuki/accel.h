@@ -47,6 +47,10 @@ struct accel_ops {
     /* Optional exact edge-sampled SCALED (CIUKI_CAP_STRETCH). A clean refusal
      * precedes every fragment. Same retained targets/clip union as command. */
     int (*stretch_rect)(void *, const struct swdib_command *);
+    /* fx-accellost, optional, presenter held: hide the hardware cursor of an
+     * engine that no longer offers it (capability bit 1 cleared by a
+     * quarantine). The cursor is not an engine writer. 0: hidden or none. */
+    int (*cursor_off)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Success

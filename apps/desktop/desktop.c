@@ -921,6 +921,15 @@ static void desktop_watchdog_loop(uint64_t now_ns,int standby)
     __atomic_store_n(&desktop_watchdog.standby,standby ? 1u : 0u,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
 }
+/* fx-accellost: a turn stamps its own start before leaving the idle stage.
+ * With only the pre-sleep stamp, the first blocking call after a one-second
+ * idle sleep already looked 500 ms old: T23 74f361b1 recorded 5,186 shell
+ * "stalls" with no input or work pending and the CPU 77 % idle. */
+static void desktop_turn_begin(uint64_t now_ns)
+{
+    __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
+    desktop_stage(STALL_SHELL);
+}
 /* Publish only from the desktop thread; the observer never traverses its
  * mutable damage lists or clients. Refresh before potentially slow stages
  * as well as after rendering so newly owed work is visible immediately. */
@@ -2460,21 +2469,27 @@ int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "low_resources_runtime.inc"
 static void shell_service(struct desktop *d)
 {
-    lowres_service(d);
+    /* fx-accellost: every call before "mixer-result" carries its own label,
+     * so a watchdog record names the call that blocks (all of them are
+     * cached kernel snapshots or mailbox locks; none reaches firmware/EC). */
+    desktop_wait("lowres"); lowres_service(d);
     struct desk_shell *sh=&d->sh;
     if (!d->shell) return;
     if (d->now_ns >= sh->power_poll_ns) {
         sh->power_poll_ns = d->now_ns + 1000000000ull;
         struct ciuki_power_status status;
-        if (!ciuki_power_status(&status)) (void)desk_shell_power_update(d,&status);
+        desktop_wait("power-status");
+        if (!ciuki_power_status(&status)) { desktop_wait("power-update"); (void)desk_shell_power_update(d,&status); }
         /* G11: cached EVENTS and QUERY (no firmware call), then the drive
          * timer of the current power source when it changed. */
         struct ciuki_power_events events;
-        int events_ok=!ciuki_power_events(&events), query=ciuki_power(CIUKI_POWER_QUERY);
-        desk_shell_power_events(d,events_ok ? &events : NULL,query);
+        desktop_wait("power-events"); int events_ok=!ciuki_power_events(&events);
+        desktop_wait("power-query"); int query=ciuki_power(CIUKI_POWER_QUERY);
+        desktop_wait("power-apply"); desk_shell_power_events(d,events_ok ? &events : NULL,query);
         uint32_t disks=pp_timer(&sh->power_cfg,&sh->power_summary,PP_DISKS);
         if (disks!=sh->power_disk_sent && !sh->gate) {
             struct ciuki_power_policy policy={.disk_seconds=disks};
+            desktop_wait("power-policy");
             int r=ciuki_power_policy(&policy);
             sh->power_disk_sent=disks;   /* sent once per value; refusals are kernel records */
             fprintf(stderr,"[desktop] power policy disk_seconds=%u result=%d\n",disks,r ? -errno : 0);
@@ -3561,10 +3576,10 @@ int main(int argc, char **argv)
     for (;;) {
         uint64_t now = monotonic();
         d->now_ns=now;
-        desktop_stage(STALL_SHELL);
+        desktop_turn_begin(now);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
-        if (!gate || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
+        if (!gate || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;

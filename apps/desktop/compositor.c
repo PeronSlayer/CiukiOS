@@ -1899,7 +1899,9 @@ void desk_accel_reset(struct desktop *d, uint32_t generation)
     struct ciuki_accel_request q={.operation=CIUKI_ACCEL_QUERY};
     int caps=accel_call(d,&q);
     d->accel_caps=caps>0 ? (uint32_t)caps : 0;
-    if (!(d->accel_caps&2u) && !(d->command_caps&CIUKI_CAP_CURSOR_ARGB) && !accel_retry(caps)) d->hw_cursor_shown=0;
+    /* fx-accellost: same generation, no cursor any more: ask the kernel to
+     * hide it (a 3D quarantine can leave it enabled) instead of assuming. */
+    if (!(d->accel_caps&2u) && !(d->command_caps&CIUKI_CAP_CURSOR_ARGB) && !accel_retry(caps)) pointer_hide(d);
     vram_reset(d);
     d->cursor_loaded=DESK_CURSOR_COUNT;
     if (pointer_capable(d) && !d->v3_cursor_id && !d->v3_cursor_hidden) (void)pointer_load(d);
@@ -1925,7 +1927,7 @@ static int screen_copy(struct desktop *d, const struct ciuki_rect *r)
         d->frame_stats.accel_fallback++;
         d->scanout_valid=0;
         d->accel_caps=accel_query(d);
-        if (!pointer_capable(d)) d->hw_cursor=d->hw_cursor_shown=0; /* engine loss hid it */
+        if (!pointer_capable(d)) { d->hw_cursor=0; pointer_hide(d); } /* engine loss: hide, then software */
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
         return -1;
     }
@@ -2761,7 +2763,7 @@ int desk_redraw(struct desktop *d)
              * software frame), otherwise window moves never use the engine. */
             desk_accel_reset(d,d->accel_generation);
         } else if ((d->hw_cursor || d->hw_cursor_shown) && !pointer_capable(d)) {
-            /* Engine loss: the kernel hid the cursor; software returns. */
+            /* Engine loss: hide the cursor (owed by a quarantine), then software. */
             d->hw_cursor=0; pointer_hide(d); d->cursor_dirty=1; d->scanout_valid=0;
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         } else if (!d->hw_cursor && pointer_capable(d) && !d->v3_cursor_id && !d->v3_cursor_hidden &&
@@ -2858,10 +2860,11 @@ int desk_redraw(struct desktop *d)
     d->direct_settling=0;
     /* Faults hide the hardware pointer (the kernel clears it when it stops
      * or quarantines the engine). Reconstruct with a software cursor before
-     * acknowledging either launch or a display-mode change. */
+     * acknowledging either launch or a display-mode change. fx-accellost: a
+     * quarantine taken without the presenter owes that hide: always ask. */
     if (d->hw_cursor) {
         d->accel_caps=accel_query(d);
-        if (!pointer_capable(d)) { d->hw_cursor=d->hw_cursor_shown=0; d->cursor_dirty=1; complete=0; }
+        if (!pointer_capable(d)) { d->hw_cursor=0; pointer_hide(d); d->cursor_dirty=1; complete=0; }
     }
     if (d->hw_cursor && d->cursor_dirty && complete) {
         /* f2-96: busy/stale answers keep the hardware owner and retry on the

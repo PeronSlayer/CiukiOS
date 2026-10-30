@@ -69,6 +69,11 @@ static struct savage2d *pending_engine;
 static struct fb_device pending_fb;
 static struct task *probe_task;
 static bool probe_finished;
+/* fx-accellost: one deferred retry of a contended background attempt. */
+#define SAVAGE3D_PROBE_RETRY_MS 10000u
+static bool background_run, probe_deferred, probe_retried;
+/* A read-only refusal is deterministic for the device: once per boot. */
+static bool state_unreadable;
 static struct kwait probe_wait;
 static bool desktop_ready;
 static uint32_t desktop_generation;
@@ -355,6 +360,21 @@ int savage3d_owner_stop(struct savage2d *engine)
     /* Mode revokes all old resources/grants. Only raster evidence survives. */
     stopping=true;
     device.qualified=false; engine->render3d_qualified=false;
+    /* fx-accellost: a lost device keeps its claims quarantined and its
+     * service retained for the boot (render3d_device_lost). Once 2D idle is
+     * proven nothing of it can still write, so it never blocks the 2D stop;
+     * refusing here left the T23 desktop unaccelerated for the session. */
+    if (device.lost) {
+        stopping=false; layout_key.valid=false;
+        if (!engine->cpu_safe || engine->event_pending) {
+            klog("[3d] stop_failed reason=device-lost error=%d generation=%u cpu_safe=%u event_pending=%u lost=1 quarantined=%u",
+                -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
+            return -EIO;
+        }
+        klog("[3d] stop state=lost-retained generation=%u consumer=%u claims=%d/%d quarantined=%u",
+            device.generation,device.consumer!=0,claims[0],claims[1],engine->quarantined);
+        return 0;
+    }
     if (device.consumer) {
         int e=render3d_close(device.consumer);
         if (e) {
@@ -365,12 +385,13 @@ int savage3d_owner_stop(struct savage2d *engine)
         device.consumer=0;
     }
     stopping=false;
-    if (device.lost || engine->quarantined || !engine->cpu_safe || engine->event_pending) {
-        klog("[3d] stop_failed reason=%s error=%d generation=%u cpu_safe=%u event_pending=%u lost=%u quarantined=%u",
-            device.lost ? "device-lost" : engine->quarantined ? "engine-quarantined" : "engine-not-idle",
-            -EIO,device.generation,engine->cpu_safe,engine->event_pending,device.lost,engine->quarantined);
+    /* A 2D quarantine with proven idle (release_proof) releases normally. */
+    if (!engine->cpu_safe || engine->event_pending) {
+        klog("[3d] stop_failed reason=engine-not-idle error=%d generation=%u cpu_safe=%u event_pending=%u lost=0 quarantined=%u",
+            -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
         layout_key.valid=false; return -EIO;
     }
+    if (engine->quarantined) layout_key.valid=false;
     int e=release_claims();
     if (!e) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
     else layout_key.valid=false;
@@ -685,7 +706,7 @@ static void qualification(void)
         device.consumer=scratch;
         if (layout_key.valid) revalidate_deadline=probe_now()+SAVAGE3D_REVALIDATE_US;
         probe_phase(0,"minimum",0,true,0);
-        e=savage3d_probe(&device); reason="engine_probe";
+        e=savage3d_probe(&device); reason=e==-ENXIO ? "state_unreadable" : "engine_probe";
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
         device.consumer=0;
@@ -770,10 +791,17 @@ static void qualification(void)
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
     device.probe_checkpoint=0; device.probe_phase=0;
+    /* fx-accellost: a budget overrun before any marker or hardware command
+     * is boot contention (T23: 500 ms preflight), not a result. The
+     * background worker retries it once (probe_main). */
+    probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device.lost &&
+        !marker_fresh && !marker_retained && !marker_unknown && !device.packets;
+    const char *result=!e ? "qualified" : device.lost ? "failed" : probe_deferred ? "deferred" : "blocked";
+    if (e==-ENXIO) state_unreadable=true;
     {
         struct render3d_qualification_report *r=&last_report;
         r->qualified=!e && engine->render3d_qualified; r->lost=device.lost; r->error=e;
-        r->result=!e ? "qualified" : device.lost ? "failed" : "blocked";
+        r->result=result;
         r->reason=!e ? "pixel_depth_copy_guards_restore" : reason;
         r->marker=marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear";
         r->elapsed_us=probe_now()-probe_started; r->packets=device.packets; r->triangles=device.triangles;
@@ -783,7 +811,7 @@ static void qualification(void)
         r->finished=true;
     }
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s elapsed_us=%llu",
-        !e ? "qualified" : device.lost ? "failed" : "blocked",!e ? "pixel_depth_copy_guards_restore" : reason,e,
+        result,!e ? "pixel_depth_copy_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         engine->status,device.packets,device.triangles,device.copies,
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",probe_now()-probe_started);
@@ -793,7 +821,22 @@ static void probe_main(void *ctx)
 {
     (void)ctx;
     (void)kwait_wait_until(&probe_wait,probe_ready,0,UINT64_MAX);
+    background_run=true;
     qualification();
+    if (probe_deferred) {
+        /* Once, past the start-up burst and inside the self-test's 60 s 3D
+         * check; a new mode gets its own probe after this worker is reaped. */
+        probe_retried=true; probe_deferred=false;
+        klog("[3d] probe phase=deferred reason=%s retry_ms=%u generation=%u",
+            last_report.reason,SAVAGE3D_PROBE_RETRY_MS,pending_fb.generation);
+        task_sleep_ms(SAVAGE3D_PROBE_RETRY_MS);
+        const struct fb_device *fb=fbdev_get();
+        if (fb && fb->generation==pending_fb.generation && pending_engine->active && !pending_engine->quarantined)
+            qualification();
+        else klog("[3d] probe phase=deferred result=skipped generation=%u current=%u active=%u",
+            pending_fb.generation,fb ? fb->generation : 0,pending_engine->active);
+    }
+    background_run=false;
     __atomic_store_n(&probe_finished,true,__ATOMIC_RELEASE);
 }
 /* A task cannot reap itself: its return reaches task_exit and leaves a
@@ -821,7 +864,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     if (cache_return_pending) return_heap(0);
     if (!token() || !engine || !engine->active || !fb ||
         (reported && scheduled_generation==fb->generation) || probe_task ||
-        marker_fresh || marker_retained || marker_unknown || device.lost) return;
+        marker_fresh || marker_retained || marker_unknown || device.lost || state_unreadable) return;
     reported=true; scheduled_generation=fb->generation;
     pending_engine=engine; pending_fb=*fb;
     const struct pci_func *pci=display_driver_owner();

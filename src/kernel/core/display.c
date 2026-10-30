@@ -863,7 +863,11 @@ int display_fullscreen_begin(uint16_t mode)
          * successful revoke. Commit the driver's precise refusal as well. */
         klog("[display] fullscreen_refused reason=desktop-revoke mode=%u error=%d",mode,e);
         (void)display_fullscreen_checkpoint("desktop-revoke",e);
-        grants_display_suspend(false); switching=false; return fullscreen_windowed(e);
+        grants_display_suspend(false); switching=false;
+        /* fx-accellost: the window resumes; a refused stop must not leave
+         * the session unaccelerated (T23 74f361b1). The driver decides. */
+        (void)fbdev_accel_recover("refused_stop");
+        return fullscreen_windowed(e);
     }
     awaiting_frame=false; /* the DOS transfer now supersedes the returned lease's repaint */
     fullscreen_native=native;

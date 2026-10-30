@@ -101,6 +101,14 @@ struct display_driver {
     /* Immutable kernel-only 3D nomination. NULL means software-only.
      * Potential features never authorize hardware without boot qualification. */
     const struct render3d_family *render3d;
+    /* fx-accellost, optional, presenter held, cached state only. recoverable:
+     * may the quarantined accelerator be stopped and started again (trigger
+     * is a static label)? *why names a refusal, NULL when there is nothing to
+     * recover. recover runs after its successful stop: it clears the driver's
+     * quarantine latch for one new production activation (marker, start,
+     * self-test); 0 or a refusal with *why. */
+    bool (*recoverable)(const char *trigger, const char **why);
+    int (*recover)(const char **why);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

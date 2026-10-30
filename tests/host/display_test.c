@@ -33,7 +33,7 @@ static bool prepare_failure, suspended, fs_begin_failure, fs_end_failure;
 static bool accel_ports_owned;
 static unsigned accel_stops;
 static int accel_stop_error;
-static char revoke_record[256];
+static char revoke_record[256], recover_record_line[256];
 static const char *entry_steps[32];
 static int entry_results[32];
 static unsigned entry_step_count,failed_revoke_commits;
@@ -157,7 +157,7 @@ void klog(const char *fmt, ...) {
         }
     }
     char *out=strstr(fmt,"mode_failure mode=") ? mode_failure_record :
-        strstr(fmt,"revoke_failed ") ? revoke_record :
+        strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :
         strstr(fmt,"desktop_frame_ms=") ? frame_timing : NULL;
@@ -575,13 +575,62 @@ static void panel_firmware_tests(void)
     assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && !fullscreen_lfb.mapped);
     puts("PASS Review round 1 panel routing: Win32 firmware fallback, fx-q3vise 112h lease by the video BIOS with its mode_path record; DOS BIOS VBE 101/103/111/114, checked aperture/format, bounded copies, direct LFB metadata, revoke-before-restore, bad layouts and firmware failure stay windowed");
 }
+/* fx-accellost: the bound driver decides whether the resumed window may
+ * re-run its activation; this one records the trigger and refuses. */
+static const char *recover_trigger;
+static unsigned recover_asks;
+static bool test_recoverable(const char *trigger,const char **why)
+{ recover_trigger=trigger; recover_asks++; *why="test_refused"; return false; }
+static int test_recover(const char **why) { *why="unexpected"; assert(0); return -EIO; }
+static const struct display_driver recover_driver={.id="test",.recoverable=test_recoverable,.recover=test_recover};
+/* fx-accellost (b): a driver abandoned after an unprovable stop gives up its
+ * VGA port lease in its quarantine hook (savage2d_quarantine, hw_fault). */
+static unsigned t23_quarantines;
+static void t23_quarantine(const char *reason)
+{ assert(!strcmp(reason,"stop_failed") && presenter.owner); t23_quarantines++; accel_ports_owned=false; }
+static const struct display_driver t23_driver={.id="s3savage",.quarantine=t23_quarantine};
 static void savage_revoke_tests(void)
 {
     static const char *steps[]={"vm-park","vga-save","request","grant-suspend","desktop-revoke","desktop-revoke"};
-    const int errors[]={-EIO,-EBUSY};
+    /* fx-accellost (b)(c), T23 74f361b1 disk log: after the runtime 3D probe
+     * failed at its minimum phase (capabilities 0), the lost-device owner
+     * refused every accelerator stop with EIO, so the Warcraft II full screen
+     * and every later Win32 lease (Quake III 274/273) failed at
+     * framebuffer-begin for three hours. Both the fixed driver (its stop
+     * succeeds) and a driver that still refuses (abandoned, recorded) now
+     * enter and leave the full screen and then set 274 and 273. */
+    for (unsigned refusing=0;refusing<2;refusing++) {
+        fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+        g_boot.display.mode_count=3;
+        g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
+        acceleration=&test_acceleration; accel_ports_owned=true; accel_stop_error=refusing ? -EIO : 0;
+        adapter=&t23_driver; t23_quarantines=0;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(!display_fullscreen_begin(0x13));
+        assert(fullscreen_display && !accel_ports_owned && accel_stops==1 && !acceleration);
+        if (refusing) assert(strstr(revoke_record,"step=accel-stop driver=s3savage error=-5 continuation=abandon") &&
+                             accel_blocked && t23_quarantines==1);
+        else assert(!revoke_record[0] && !t23_quarantines);
+        assert(!display_fullscreen_end() && fbdev_get()->present);
+        display_frame_complete(fbdev_get()->generation,true);
+        suspended=true; /* the Win32 present lease holds the grants */
+        assert(!display_set_for_present(&desktop,0x112,true) && fbdev_get()->width==640 && fbdev_get()->bpp==32);
+        assert(strstr(mode_paths,"mode_path mode=274 path=firmware-vbe result=0"));
+        assert(!display_set_for_present(&desktop,0x118,true) && fbdev_get()->width==1024);
+        assert(!display_set_for_present(&desktop,0x111,true) && fbdev_get()->width==640 && fbdev_get()->bpp==16);
+        assert(!mode_failure_record[0] && accel_stops==1);
+        adapter=0;
+    }
+    puts("PASS fx-accellost T23 sequence: 3D-faulted accelerator, refused or fixed stop, full screen 13h in and out, Win32 274 and 273 set");
+    /* fx-accellost (b): only a busy owner still refuses the revoke; an EIO
+     * stop is abandoned (the T23 sequence above). */
+    const int errors[]={-EBUSY};
     for (unsigned failure=0;failure<ARRAY_SIZE(errors);failure++) {
         fixture(); is_supersavage=native_supported=true;
         acceleration=&test_acceleration; accel_ports_owned=true; accel_stop_error=errors[failure];
+        adapter=&recover_driver; recover_asks=0; recover_trigger=0; recover_record_line[0]=0;
         gen_t original=fbdev_get()->generation;
         display_fullscreen_entry_request();
         assert(!display_fullscreen_checkpoint("vm-park",0));
@@ -598,13 +647,17 @@ static void savage_revoke_tests(void)
         assert(fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->generation==original);
         assert(acceleration==&test_acceleration && accel_ports_owned && accel_stops==1);
         assert(strstr(revoke_record,"step=accel-stop"));
-        assert(strstr(revoke_record,failure ? "error=-16" : "error=-5"));
+        assert(strstr(revoke_record,"error=-16 continuation=refused"));
+        /* fx-accellost: the resumed window asks the driver to recover once. */
+        assert(recover_asks==1 && !strcmp(recover_trigger,"refused_stop"));
+        assert(strstr(recover_record_line,"[accel] recover trigger=refused_stop driver=test result=refused reason=test_refused"));
         struct fb_rect pixel={16,16,1,1};
         assert(!fbdev_fill(&pixel,0x123456)); /* window drawing resumes */
         accel_stop_error=0; native_begin_error=-EOPNOTSUPP;
         assert(!display_fullscreen_begin(0x13)); /* no poisoned entry state */
         assert(!display_fullscreen_end());
         display_frame_complete(fbdev_get()->generation,true);
+        adapter=0;
     }
     fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
     const uint16_t modes[]={0x13,0x101,0x13,0x101};
