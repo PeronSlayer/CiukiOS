@@ -16,6 +16,7 @@
 #include "vm/dos_unified.h"
 #ifdef H57_IFS
 #include "vm/dos_unified_ifs.h"
+#include "native_rw_fault.inc"
 #include "vm/dos_file_volume.h"
 #include "ciuki/sha256.h"
 #endif
@@ -184,8 +185,14 @@ static void b_destroy(void *a) {
 }
 
 /* ---- guest memory for the adapter ---- */
-static bool m_check(void *a,uint32_t lin,size_t n,bool w) { (void)a; (void)w; return n && lin<MEM_TOP && n<=MEM_TOP-lin; }
-static void m_read(void *a,uint32_t lin,void *b,size_t n) { (void)a; for (size_t i=0;i<n;i++) ((uint8_t *)b)[i]=(uint8_t)x86emu_read_byte_noperm(E,lin+(unsigned)i); }
+static bool test_a20=true;
+static unsigned memory_address(unsigned lin) { return test_a20 ? lin : lin&0xfffff; }
+static bool m_check(void *a,uint32_t lin,size_t n,bool w) {
+    (void)a;
+    return n && lin<0x10fff0 && n<=0x10fff0-lin &&
+        !(w && lin<0x100000 && lin+n>0xf0000);
+}
+static void m_read(void *a,uint32_t lin,void *b,size_t n) { (void)a; for (size_t i=0;i<n;i++) ((uint8_t *)b)[i]=(uint8_t)x86emu_read_byte_noperm(E,memory_address(lin+(unsigned)i)); }
 /* Every native guest write is classified: the registered call record, the
  * claim output of the final bind record, or a violation. */
 static unsigned writes_call,writes_claim,writes_other;
@@ -196,7 +203,7 @@ static void m_write(void *a,uint32_t lin,const void *b,size_t n) {
     else if (n==32) writes_claim++;
     else if (!U.registered && n==22) writes_call++;   /* registration result, before publication */
     else writes_other++;
-    for (size_t i=0;i<n;i++) x86emu_write_byte_noperm(E,lin+(unsigned)i,((const uint8_t *)b)[i]);
+    for (size_t i=0;i<n;i++) x86emu_write_byte_noperm(E,memory_address(lin+(unsigned)i),((const uint8_t *)b)[i]);
 }
 static void m_release(void *a) { (void)a; }
 
@@ -318,6 +325,11 @@ static void ifs_control(unsigned v) {
 #ifdef H57_DOSPERF
     if (perf_enabled && v==0x30) { if (!perf_threaded) durability_provider_due(); return; }
 #endif
+    if (v>=0x40 && v<=0x43) {
+        native_read_fail=v<0x42 ? 1+(v&1) : 0;
+        native_write_fail=v>=0x42 ? 1+(v&1) : 0;
+        return;
+    }
     if (v==0x20) { if (held_n<64) held_samples[held_n++]=dfv2_ifs_held(&IFS); return; }
     if (v==0x21) { sector_snapshot=provider_sectors+int13_after; return; }
     if (!v) { fault_reads=0; fault_sticky=false; return; }
@@ -538,6 +550,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
             if (e9n<sizeof(e9)-1) e9[e9n++]=(char)*val;
             if (opt.stop_on && *val=='\n' && strstr(e9,opt.stop_on)) { stopped=0; x86emu_stop(E); }
         }
+        else if (addr==0x92) test_a20=(*val&2)!=0;
         else if (addr==0xea) { stopped=(int)(*val&255); x86emu_stop(E); }
         else if (addr==0xec && keys) keys_active=true; /* fixture arms input just before EXEC */
 #ifdef H57_IFS
@@ -556,6 +569,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
             static unsigned byte; uint16_t counter=(uint16_t)(0xffffu-(unsigned)E->x86.R_TSC*59u);
             *val=(byte++&1u) ? counter>>8 : counter&255u; return 0;
         }
+        if (addr==0x92) { *val=test_a20 ? 2 : 0; return 0; }
         *val=addr==0x3fd ? 0x60 : 0xffffffffu;
 #ifdef H57_IFS
         if (addr==0xeb) { *val=sector_delta(); return 0; }
@@ -563,7 +577,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
         if (!(addr>=0x3f8 && addr<=0x3ff)) ports_unknown++;
         return 0;
     }
-    return default_memio(e,addr,val,type);
+    return default_memio(e,memory_address(addr),val,type);
 }
 
 /* libx86emu's real-mode PUSHF masks FLAGS bits 12-15. A 386 pushes IOPL

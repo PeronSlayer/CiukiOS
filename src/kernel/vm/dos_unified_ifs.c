@@ -292,7 +292,10 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     /* Admission/deadline failures are retryable, not disk-full short writes.
      * Keep the original SFT position: Retry replays the same byte range. */
     if (writing && e && e!=-FS_ENOSPC && !fs_error_device(e)) return e;
-    if (e && !(writing && total)) return e;      /* a partial write reports its count */
+    /* A completed prefix is a short transfer, including reads whose next
+     * native chunk failed. Publish its position/count instead of replaying
+     * already delivered bytes. Zero progress still returns the error. */
+    if (e && !total) return e;
     struct fat_entry ent; uint64_t now_pos;
     int st=vfs_handle_stat(r->table,r->handle,&ent,&now_pos);
     w32(f.b+0x15,pos+(uint32_t)total);

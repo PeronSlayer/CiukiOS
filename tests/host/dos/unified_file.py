@@ -48,7 +48,7 @@ def compile_ifs():
                     "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
                     "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
     subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
-                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify", "-Wl,--wrap=vfs_read,--wrap=vfs_write",
                     "tests/host/dos/unified_cpu_test.c", *VM, *h56.FS,
                     "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c",
                     "src/kernel/vm/dos_save.c", "src/kernel/vm/dos_save_store.c",
