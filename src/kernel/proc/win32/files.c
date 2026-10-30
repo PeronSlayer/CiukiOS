@@ -514,6 +514,17 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
     }
     w32_retain(o);
     struct file_description *d = o->u.file.description;
+    bool relay_owned=false;
+    if (d->node->kind==PX_FILE && a->action!=W32_F_COMM && a->action!=W32_F_LOCK && a->action!=W32_F_UNLOCK) {
+      /* Synchronous calls on duplicated handles share a file pointer. Keep
+       * that serialization per description while FAT drops namespace for
+       * demand I/O; unrelated files and desktop transport remain runnable. */
+      vfs_lock(s->vfs,0);
+      int admission=vfs_file_wait_locked(s->vfs,&d->win32_relay_active);
+      if (!admission) { d->win32_relay_active=true; relay_owned=true; }
+      vfs_unlock(s->vfs);
+      if (admission) { error=dos_error(px_error(admission)); goto release; }
+    }
     if (a->action == W32_F_COMM) {
       if(d->node->kind!=PX_COM) {error=6;goto release;}
       if(!security_device_session(p) && !security_device_system(p)) {error=5;goto release;}
@@ -584,7 +595,7 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
         error = dos_error(e);
         goto release;
       }
-      uint32_t n = a->bytes < CIUKI_IO_MAX ? a->bytes : CIUKI_IO_MAX;
+      uint32_t n = a->bytes < BLKDEV_READ_BYTES ? a->bytes : BLKDEV_READ_BYTES;
       void *buffer = n ? w32_alloc(n) : 0;
       if (n && !buffer) {
         error = 8;
@@ -593,10 +604,10 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
         goto release;
       }
       uint32_t total = 0;
-      /* Hold the description's VFS transaction across all relay chunks so a
-       * shared synchronous file pointer cannot interleave mid-call. Pinning
-       * the entire user span above validates it before the first mutation. */
-      vfs_lock(s->vfs, vfs_drive_mask(d->node->drive));
+      /* Only legacy read-only providers still need their volume window.
+       * FAT reads use the pinned identity/private view, with no drive hold
+       * across data transfer, read-ahead planning or copying to the caller. */
+      vfs_lock(s->vfs, d->node->ro ? vfs_drive_mask(d->node->drive) : 0);
       if (write && system_node(d->node)) e=-EACCES;
       do {
         uint32_t chunk = a->bytes - total;
@@ -685,6 +696,12 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
       error = dos_error(e);
     }
   release:
+    if (relay_owned) {
+      vfs_lock(s->vfs,0);
+      d->win32_relay_active=false;
+      fs_event_wake(&s->vfs->volume_changed);
+      vfs_unlock(s->vfs);
+    }
     w32_release(o);
     goto done;
   }

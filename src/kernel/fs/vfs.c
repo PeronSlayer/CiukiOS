@@ -1992,7 +1992,7 @@ static struct fat_volume read_view(const struct fat_volume *v) {
         .media=v->media,.active_fat=v->active_fat,.mounted=true};
 }
 int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
-    const struct fat_entry *entry,struct fat_cursor *cursor,bool *busy,uint64_t *pos,const uint64_t *current,
+    const struct fat_entry *entry,struct fat_cursor *cursor,struct cache_stream *stream,bool *busy,uint64_t *pos,const uint64_t *current,
     bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
     uint32_t saved=v->active,mask=0; unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; mask=1u<<d; break; }
@@ -2024,7 +2024,8 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
     if (permission) { if (saved) vfs_reserve_locked(v,saved); return permission; }
     struct vfs_reader reader; reader_begin(v,&reader,drive,busy);
     *busy=true; v->readers[drive]++; vfs_unlock(v);
-    int e=fat_read_cursor(&view,&snapshot,cursor,*pos,buf,n,done);
+    int e=stream ? fat_read_stream(&view,&snapshot,*pos,buf,n,done,stream,cursor) :
+        fat_read_cursor(&view,&snapshot,cursor,*pos,buf,n,done);
     vfs_lock(v,0); reader_end(v,&reader); *busy=false; v->readers[drive]--; fs_event_wake(&v->volume_changed);
     /* Do not erase corruption observed in the private reader workspace. */
     if (view.readonly_reason) {

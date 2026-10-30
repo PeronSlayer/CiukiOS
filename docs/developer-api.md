@@ -7320,6 +7320,14 @@ DESK_V3_WINDOW_ICON = 97
 
 G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
 flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 11 u32 values, changed key, flags.
+V3 optionally appends serial, part (0/1), and half the binary appearance.
+Both parts share a serial; all-zero bytes select defaults.
+A key-0 query with DESK_INPUT_APPEARANCE opts the connection into this
+extension. Other V3 clients keep the original snapshot extent.
+The 324 appearance bytes are big-endian dpi/effects u16, then 20 items:
+colour/gradient/text u32, size/font/points/style u8 (the canonical hex
+appearance value decoded to octets). All-zero bytes select defaults.
+The desktop publishes resident settings; message retrieval requires no disk.
 Reply uses the request/window identity of the request; unsolicited snapshots
 use request 0. Appended after main's existing clipboard and limits opcodes (80â€“82).
 
@@ -7327,6 +7335,8 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_VALUES 11u
+#define DESK_INPUT_APPEARANCE 4u
+#define DESK_APPEARANCE_PART_BYTES 162u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
     DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE };
@@ -7836,6 +7846,9 @@ optional 84-byte FRAME
 
 ```c
 uint32_t input_settings[DESK_INPUT_VALUES];
+    uint8_t appearance[DESK_APPEARANCE_PART_BYTES];
+    uint32_t appearance_serial;
+    uint32_t appearance_part;
     uint64_t convert_ns,copy_ns,slot_ns,refresh_ns;
 ```
 

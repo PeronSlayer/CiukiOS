@@ -136,6 +136,45 @@ static void cleanup(void)
 }
 static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
+static void appearance_snapshots(void)
+{
+    setup();int root=peer(10,42);struct ciuki_message m;struct desk_packet p;
+    ap_default(&d.sh.cfg.appearance,0);d.sh.cfg.appearance.dpi=144;d.sh.cfg.appearance_set=1;
+    unsigned before=fake_sent;
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0);
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    unsigned states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==68 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+    }
+    assert(states==1 && !d.clients[root].v3_appearance); /* existing V3 clients */
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE);
+    assert(desk_parse(&m,1,NULL,&p));
+    struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m;desk_put32(bad.data+24,8);assert(!desk_parse(&bad,1,NULL,&p));
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==238 && desk_parse(&fake_messages[k],0,NULL,&p));
+        assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
+        for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
+            uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);
+        }
+        states++;
+    }
+    assert(states==2 && d.clients[root].v3_appearance);
+    create(root,20,1,1,0,0);flush();before=fake_sent;desk_preferences_changed(&d);flush();states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==238 && desk_parse(&fake_messages[k],0,NULL,&p));states++;
+    }
+    assert(states==2); /* window inherits its transport's negotiation */
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);assert(!desk_v3_receive(&d,root,&m));flush();states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==68 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+    }
+    assert(states==1 && !d.clients[root].v3_appearance);
+    cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, two bounded parts, per-window updates, opt-out");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 static unsigned leases, revokes, restart_count, terminated;
@@ -899,6 +938,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    protocol(); appearance_snapshots(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

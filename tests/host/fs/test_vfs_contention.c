@@ -65,7 +65,7 @@ static void *native_read_thread(void *arg) {
     struct vfs_description *d=peer.handles[peer_handle];
     vfs_lock(&v,0);
     assert(!vfs_read_identity_locked(&v,d->node->identity,d->node->volume,&d->node->entry,
-        &d->cursor,&d->io_active,&pos,&d->position,false,0,0,bytes,sizeof(bytes),&done));
+        &d->cursor,&d->stream,&d->io_active,&pos,&d->position,false,0,0,bytes,sizeof(bytes),&done));
     assert(!v.active && !d->io_active && v.readers[2]==(arg ? 1u : 0u) && done==sizeof(bytes));
     vfs_unlock(&v);
     fs_request_leave(&scope);

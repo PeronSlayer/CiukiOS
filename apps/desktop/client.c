@@ -3292,10 +3292,13 @@ static int v3_order(struct desktop *d, int peer, int i, const struct desk_packet
 }
 static void input_state(struct desktop *d, int i, uint32_t request)
 {
+    _Static_assert(4u*DESK_APPEARANCE_PART_BYTES==AP_HEX_BYTES,"appearance wire extent");
     struct desk_client *c=&d->clients[i];
     struct ciuki_message m;
     unsigned offset=c->version==DESK_V3_VERSION ? 16 : 4;
-    desk_message(&m,DESK_INPUT_STATE,offset+DESK_INPUT_VALUES*4+8);
+    struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+    int appearance=offset==16 && peer->v3_appearance;
+    desk_message(&m,DESK_INPUT_STATE,offset+DESK_INPUT_VALUES*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
     if(offset==16) {
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
         desk_put32(m.data+8,c->v3_id);desk_put32(m.data+12,c->v3_generation);
@@ -3303,7 +3306,24 @@ static void input_state(struct desktop *d, int i, uint32_t request)
     for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)desk_put32(m.data+offset+(k-1)*4,(unsigned)*cfg_input_field(&d->sh.cfg,k));
     desk_put32(m.data+offset+DESK_INPUT_VALUES*4,d->input_change_key);
     desk_put32(m.data+offset+DESK_INPUT_VALUES*4+4,d->input_change_flags);
-    desk_queue(d,i,&m);
+    if(appearance) {
+        /* Two bounded packets fit the 256-byte channel. A serial prevents
+         * mixed revisions if a nested USER callback refreshes preferences. */
+        static uint32_t serial;
+        if(!++serial) ++serial;
+        char encoded[AP_HEX_BYTES+1]={0};
+        if(d->sh.cfg.appearance_set) ap_encode(&d->sh.cfg.appearance,encoded);
+        unsigned at=offset+DESK_INPUT_VALUES*4+8;
+        for(unsigned part=0;part<2;part++) {
+            desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
+            for(unsigned k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+                uint32_t value=0;
+                if(encoded[0]) ap_unhex(encoded+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&value);
+                m.data[at+8+k]=(uint8_t)value;
+            }
+            desk_queue(d,i,&m);
+        }
+    } else desk_queue(d,i,&m);
 }
 void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *out)
 {
@@ -3425,6 +3445,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,&p);
+        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
@@ -3541,6 +3562,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_INPUT_SETTINGS:
         error=input_setting(d,&p);
+        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
         if(!error)input_state(d,i,p.request);
         break;
     case DESK_DAMAGE: case DESK_V3_PRESENT: {
