@@ -41,11 +41,18 @@ static unsigned slot[PEERS];
 static int client = ADMIN;
 /* The client's transport (sdk/libreg/transport.h) reaches the broker on the
  * slot of the current peer. */
-void reg_remote_close(struct reg_remote *r) { r->fd = -1; }
+static unsigned checker_connections,checker_closes;
+void reg_remote_close(struct reg_remote *r)
+{ if(r->fd>=0){rb_disconnect(&broker,(unsigned)r->fd);checker_closes++;}r->fd=-1; }
 int reg_registry_rpc(struct reg_remote *r, unsigned op, const void *in, size_t n, void *out, size_t cap, size_t *used)
 {
-    (void)r;
-    int e = rb_exchange(&broker, slot[client], op, in, n, out, cap, used);
+    /* Every operation must start with a fresh authenticated link. A cached
+     * startup lease would fail here before the later self-test backup. */
+    CHECK(r->fd==-1);
+    unsigned fresh=0;int e=rb_connect(&broker,(uintptr_t)client+1,&fresh);
+    if(e)return reg_fail(-e);
+    r->fd=(int)fresh;checker_connections++;
+    e = rb_exchange(&broker, fresh, op, in, n, out, cap, used);
     return e ? reg_fail(-e) : 0;
 }
 struct rt *reg_hardware(uint64_t previous) { (void)previous; reg_fail(EROFS); return NULL; }
@@ -263,6 +270,7 @@ static void test_wire(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     if (argc != 2) return 2;
     setvbuf(stdout, NULL, _IONBF, 0);
     root = argv[1]; checker.root = root;
@@ -289,6 +297,7 @@ int main(int argc, char **argv)
     test_backup_and_restore();
     test_damaged_roots();
     test_wire();
+    CHECK(checker_connections==checker_closes);
     for (int i = 0; i < PEERS; i++) rb_disconnect(&broker, slot[i]);
     rb_destroy(&broker);
     printf("H07 sec-sysvc2 Registry Checker broker: checks=%u failures=%u\n", checks, failures);

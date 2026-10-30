@@ -138,7 +138,15 @@ void grants_console_timing(struct grants_console_timing *out)
     }
     *out = gate;
 }
-void selftest_request_registry_backup(void) { CHECK(t23 && desktop_running); backup_requested = true; backup_at = g_ticks; }
+void selftest_request_registry_backup(void)
+{
+    CHECK(t23 && desktop_running);
+    /* fx-accfix5: backup is requested only after all production DOS-window
+     * checks have passed and their fullscreen/VM/overlay state is gone. */
+    CHECK(strstr(log_text,"PASS dos.window ") && strstr(log_text,"PASS dos.return "));
+    CHECK(vm_created && !vm_live_flag && !fs_active && !overlay_exists);
+    backup_requested = true; backup_at = g_ticks;
+}
 bool selftest_figure(const char *name, char *tokens, size_t size)
 {
     if (!backup_requested || g_ticks - backup_at < 1500 || strcmp(name, "registry_backup")) return false;

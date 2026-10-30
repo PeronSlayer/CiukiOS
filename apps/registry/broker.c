@@ -126,9 +126,15 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
 }
 static int current(struct rb_broker *b,struct rb_link *l,struct rb_identity *c)
 {
-    int e=b->authority.inspect(b->authority.context,l->retained,c);if(e)return e;
+    int e=b->authority.inspect(b->authority.context,l->retained,c);
+    if(e){fprintf(stderr,"[registry] link refused id=%u check=inspect error=%d\n",l->id,e);return e;}
     if(c->group_count>8||c->uid!=l->identity.uid||c->session!=l->identity.session||
-       c->process_generation!=l->identity.process_generation)return -ESRCH;
+       c->process_generation!=l->identity.process_generation){
+        fprintf(stderr,"[registry] link refused id=%u check=identity groups=%u uid=%u/%u session=%u/%u process_generation=%u/%u\n",
+                l->id,c->group_count,c->uid,l->identity.uid,c->session,l->identity.session,
+                c->process_generation,l->identity.process_generation);
+        return -ESRCH;
+    }
     return 0;
 }
 static int tree_read(struct rb_broker *b,unsigned root,const struct rb_identity *c,char **text,size_t *n,struct rt **tree)

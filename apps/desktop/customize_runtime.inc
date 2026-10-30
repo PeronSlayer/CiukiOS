@@ -77,7 +77,10 @@ static int custom_open_path(const char *path)
                 snprintf(r->target,sizeof(r->target),"/Programs/%s",program);
             }
         }
-        if (!error) error=ciuki_win32_shell_launch(r);
+        if (!error) {
+            int pid=ciuki_win32_shell_launch(r);
+            if (pid<0) error=pid;
+        }
     }
     free(r);return error;
 }

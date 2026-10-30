@@ -15,12 +15,16 @@ static inline char *cdp_text(char *out,const char *text)
 { while (*text) *out++=*text++; *out=0; return out; }
 static inline char *cdp_track(char *out,unsigned track)
 { *out++=(char)('0'+track/10); *out++=(char)('0'+track%10); *out=0; return out; }
+static inline void cdp_clear(struct cdp_player *p)
+{
+    p->tracks=p->track=0; p->disc_key[0]=p->artist[0]=p->title[0]=0;
+    for (unsigned i=0;i<100;i++) { p->audio[i]=p->visited[i]=0; p->length[i][0]=p->names[i][0]=0; }
+}
 static inline uint32_t cdp_load(struct cdp_player *p)
 {
     char count[32]={0};
     uint32_t e=p->command(p->ctx,"status cd number of tracks",count,sizeof(count));
-    p->tracks=p->track=0; p->disc_key[0]=p->artist[0]=p->title[0]=0;
-    for (unsigned i=0;i<100;i++) { p->audio[i]=p->visited[i]=0; p->length[i][0]=p->names[i][0]=0; }
+    cdp_clear(p);
     if (e) return e;
     for (const char *c=count;*c;c++) {
         if (*c<'0' || *c>'9' || p->tracks>9) return 1;
