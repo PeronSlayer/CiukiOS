@@ -80,6 +80,10 @@ static void dos_failure_return(struct dosvm *v,struct dos_failure_state *s,uint3
         bool fcb=dos_failure_path_kind(in->ax)==3;
         bool error=fcb ? (f->ax&255)==255 : ah==0x36 ? f->ax==0xffff : (f->flags&1)!=0;
         if (!error || failed!=e->ifs_failed) return; /* the IFS already records its own errors */
+        /* COMMAND probes these LFN services before using the short-name
+         * API. CF=1/AX=7100h is the documented unsupported answer, not a
+         * file/device failure. Retire it without consuming the log quota. */
+        if ((in->ax==0x7160 || in->ax==0x7147) && f->ax==0x7100) return;
         uint64_t now=file_wall(v);
         if (s->logged>=8 && now<s->next) return;
         if (s->logged<8) s->logged++;

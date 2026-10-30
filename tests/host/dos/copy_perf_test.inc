@@ -126,8 +126,7 @@ static void buffer_capacity_tests(void) {
     while (!(e=provider->write(provider,8000+count,1,bytes))) count++;
     assert(e==-FS_EAGAIN && count && dos_save_buffer_pressure(s) && !s->readonly && !s->failed && !s->full);
     s->failed=true; assert(durability_provider_ready(0)==-FS_EIO);
-    s->full=true; assert(durability_provider_ready(0)==-FS_ENOSPC);
-    s->failed=false; assert(durability_provider_ready(0)==-FS_ENOSPC);
+    s->full=true; assert(durability_provider_ready(0)==-FS_EIO);
     s->failed=s->full=false;
     struct vfs_request request={.deadline=durability_clock+30000000,.now=durability_wall,.pause=durability_pause};
     struct fs_request_scope scope;

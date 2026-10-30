@@ -16,6 +16,12 @@ static struct w32_object *handles[64];
 static unsigned core_allocations;
 static bool probe_win32_allocs;
 static uint32_t relay_buffer_max;
+static uint32_t observed_read_hits,observed_read_wait;
+void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));
+void w32_file_observer(uint32_t action,uint32_t ms,uint32_t bytes,uint32_t hits,uint32_t wait) {
+  (void)ms; (void)bytes;
+  if(action==W32_F_READ){observed_read_hits=hits;observed_read_wait=wait;}
+}
 /* Hardware boundary only: retain the production Win32 handles, copied user
  * records, credentials and file descriptions for the COM transport check. */
 int com_control(unsigned,uint32_t,uint32_t,void *,unsigned,bool) __attribute__((weak));
@@ -303,6 +309,17 @@ static void sequential_win32_reads(void) {
   CHECK(!w32_file_call(client_thread,&a) && !a.error);
   a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=2*block};
   CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==2*block && d->position==2*block);
+  /* A 4-byte seek/read into the resident working set must make no device
+   * call, barrier or timed wait. Charge the real hash probes at 1 us and
+   * copies at 1 us/sector, matching the bounded cache-work qualification. */
+  unsigned reads=disk[0].read_calls,flushes=disk[0].flush_calls;
+  uint64_t probes=cache.lookup_probes;
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=4,.flags=0x10000u};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==4);
+  uint64_t model_us=cache.lookup_probes-probes+1;
+  CHECK(disk[0].read_calls==reads && disk[0].flush_calls==flushes && !observed_read_wait);
+  CHECK(observed_read_hits && model_us<1000);
+  printf("PASS fx-q3shortcut warm Win32 read bytes=4 model_us=%llu cache_hits=%u device_reads=0 barriers=0 waits=0\n",(unsigned long long)model_us,observed_read_hits);
   uint64_t hits=cache.prefetch_useful-useful, commands=cache.prefetch_commands-prefetch;
   close_handle(h);CHECK(!cache.streams);probe_win32_allocs=false;CHECK(relay_buffer_max==block);sequential_probe=false;disk[0].dev.read=sequential_disk_read;
   CHECK(!ua_munmap(client->memory,user,2*block));

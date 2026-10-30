@@ -562,8 +562,9 @@ int dosvm_disk_write_ready(struct dosvm *v)
     uint64_t advanced=begin;
     uint32_t progress=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
     while (dos_save_buffer_pressure(&v->save)) {
+        /* Amendment 7: cancellation first. Amendment 8: a full buffer waits
+         * for the capacity drain; only the drain reports real exhaustion. */
         int e=fs_request_check(); if (e) return e;
-        if (v->save.full) return -FS_ENOSPC;
         if (v->save.failed) return -FS_EIO;
         uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
         uint32_t current=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
@@ -585,6 +586,7 @@ int dosvm_disk_write_ready(struct dosvm *v)
          * retains its immutable batch and we only wait for its retirement. */
         dosvm_disk_poll_one(v);
         e=fs_request_check(); if (e) return e;
+        if (v->save.full) return -FS_ENOSPC;
         if (r) r->pause(r->arg); else task_sleep_ms(1);
     }
     return 0;
@@ -771,6 +773,11 @@ static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
 {
     if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
     disk_access(v, lba);
+    const struct vfs_request *request=fs_request_current();
+    if (request && request->bypass_vm_cache) {
+        disk_cache_result(v,false);
+        return read_sector_uncached(v,lba,sector);
+    }
     unsigned slot = read_find(v, lba);
     if (slot < v->read_capacity) {
         memcpy(sector, (uint8_t *)P2V(v->read_cache[slot].phys) + (lba - v->read_cache[slot].lba) * 512u, 512);

@@ -98,6 +98,9 @@ struct dosvm_opl {
     uint8_t regs[512];
     struct dosvm_opl_timer timer[2];
     uint32_t io_us; /* virtual ISA I/O time inside the current millisecond */
+    /* FM timers run during monitor waits/descheduling, independently of
+     * guest PIT pacing and PCM timestamps. Rebased across suspension. */
+    uint64_t timer_us, timer_at, timer_fraction, timer_rate;
 };
 
 struct dosvm_audio_queue {
@@ -179,6 +182,7 @@ int dosvm_dma_read(struct dosvm *, unsigned channel, uint8_t *buffer, unsigned t
 bool dosvm_dma_window(struct dosvm *, unsigned channel, uint32_t *linear, uint32_t *bytes);
 /* OPL3 */
 void dosvm_opl_init(struct dosvm *);
+void dosvm_opl_sync(struct dosvm *);
 uint8_t dosvm_opl_io(struct dosvm *, unsigned port, bool write, uint8_t value);
 uint8_t dosvm_opl_status(struct dosvm *);
 void dosvm_audio_event(struct dosvm *, uint8_t kind, uint16_t reg, uint8_t value);

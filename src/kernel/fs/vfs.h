@@ -23,6 +23,7 @@
 #define VFS_TRUNCATE 16u
 #define VFS_FAIL_EXISTING 32u /* extended-open action 00, atomic existence error */
 #define VFS_FIND_DOS 128u
+#define VFS_FIND_LFN 64u /* long-name matching with DOS volume-label attributes */
 /* Bitmask of access denied to other opens, checked in BOTH directions. */
 enum vfs_share { VFS_DENY_NONE=0, VFS_DENY_READ=1, VFS_DENY_WRITE=2, VFS_DENY_ALL=3 };
 enum vfs_owner_type { VFS_OWNER_NATIVE, VFS_OWNER_WIN32, VFS_OWNER_DOS, VFS_OWNER_TYPES };
@@ -430,6 +431,9 @@ int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_shar
  * 255 denotes native explicit sharing. status receives 1/2/3 only on success. */
 int vfs_open_claim(struct vfs_table *, const char *, unsigned flags, enum vfs_share,
                    uint8_t attr, unsigned mode, unsigned *status);
+/* LFN-only DOS metadata defaults; hint is consumed by the native allocator. */
+int vfs_open_lfn_claim(struct vfs_table *,const char *,unsigned,enum vfs_share,
+                       uint8_t,unsigned,unsigned *,unsigned hint,bool access_date);
 int vfs_lock_range(struct vfs_table *, int, uint32_t start, uint32_t length, bool unlock);
 /* Namespace held. Native and Win32 descriptions use the same identity/owner
  * table as DOS; ranges are 64-bit, including locks beyond EOF. */
@@ -471,6 +475,9 @@ int vfs_read(struct vfs_table *, int, void *, size_t, size_t *done);
 int vfs_write(struct vfs_table *, int, const void *, size_t, size_t *done);
 int vfs_seek(struct vfs_table *, int, int64_t offset, enum vfs_whence, uint64_t *position);
 int vfs_truncate(struct vfs_table *, int, uint64_t size);
+/* DOS AH=40h/CX=0: private logical-volume growth allocates without writing
+ * data, as DOS does. Ordinary/native and physical-volume truncation is unchanged. */
+int vfs_dos_resize(struct vfs_table *, int, uint64_t size);
 int vfs_commit(struct vfs_table *, int);
 int vfs_flush_volume_until(struct vfs *, unsigned, const struct vfs_request *);
 int vfs_completion(struct vfs_table *, int, struct cache_completion *);

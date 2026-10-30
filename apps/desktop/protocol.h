@@ -71,7 +71,10 @@ enum desk_v3_opcode {
     DESK_V3_POINTER, DESK_V3_WARP, DESK_V3_LEASE, DESK_V3_RESULT,
     DESK_V3_ACTIVATE, DESK_V3_LEASE_EVENT, DESK_V3_RELATIVE_EVENT,
     DESK_V3_CRASH, DESK_V3_RESTART, DESK_V3_POINTER_STATE,
-    DESK_V3_WINDOW_ORDER, DESK_V3_WIN32_HWND,
+    DESK_V3_WINDOW_ORDER,
+    /* Win32 identity: HWND (4 bytes), optionally followed by owning TID
+     * (4 bytes). The TID correlates desktop gaps with kernel activity. */
+    DESK_V3_WIN32_HWND,
     DESK_V3_PRESENT, /* 16-byte damage; RESULT after frame, immediate if covered/identical */
     /* G5 system clipboard on the v3 transport: window 0, generation 0,
      * payload exactly as the v2 CLIPBOARD/CLIPBOARD_EVENT below. */

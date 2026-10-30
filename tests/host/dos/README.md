@@ -9,6 +9,18 @@ conformance from assembly checks. The contract is
 
 ## Host checks available now
 
+The independent DOS/4GW LE DPMI lock probe exercises relocated code/data,
+selector bases, untouched 0501h memory, conventional memory and 260 nested
+locks. It uses the production VM and keeps ASan/UBSan leak checking enabled:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/dpmilock.py
+```
+
+If the current unified fork cannot build in the sandbox, `--reference`
+selects the pinned FreeDOS 1.3 reference guest with the same production VM
+and DPMI code. That fallback does not qualify the unified DOS kernel.
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 
@@ -27,6 +39,22 @@ SHA-pinned archives (no implicit downloads), run:
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
 ```
+
+When Watcom cannot execute in the sandbox, add `--fork-artifacts=/path/to/fork-a`
+to run the full H57 suite against matching existing `fork-a`, sibling `fork-b`
+and `pristine` builds. The runner checks the pinned source/manifest and binary
+hashes and both determinism records, never modifies the supplied directories,
+and compiles the current host code. All guest checks and leak settings remain
+the same. This replays existing DOS build evidence; it does not rebuild DOS.
+
+H57 also always runs `h57/lfn.asm`, an archive-independent DOS Box LFN
+regression over the live native FAT: mixed-case creation, ordinary DOS
+I/O/dup/close, colliding aliases, both search time formats, explicit FindClose,
+truename, rename/delete, SUBST shared with the short-name dispatcher, read-only
+D:, volume information, alias basis and FILETIME conversion. A supplemental
+run against a source/binary-hash-matching existing fork is available with
+`nice -n 19 python3 -B tests/host/dos/unified_file.py --lfn-fork-build DIR`.
+It keeps leak detection enabled and never publishes fork qualification.
 
 The optional replay checks both default and edited destinations, hashes the
 copied payload, and reproduces the missing-parent error when text is appended
@@ -50,6 +78,25 @@ cases expire the clock only after a native header/directory chunk completes;
 the reported count must still match the bytes copied to the guest. Two
 physical-placement cases put the exact 18,276,119-byte
 pak after a 34 MiB file, with its directory near the base's physical end.
+
+H57 also runs `h57/quakeopen.asm` through the production DOS Box VM. Its
+independent pak fixture has the shareware directory offset/length. It covers
+EXEC PSPs, inherited console handles, client/host stacks, five path spellings,
+0300h/0301h/0302h, default IOCTL reflection, INT 2Fh JFT queries and the
+DJGPP file-call family. The eight regular-file IOCTL results must match V86.
+For supplemental replay of a source/hash-matching existing fork, use:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a --negative-control
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a
+```
+
+The negative control links the DFV2 adapter from directive base `04dbc9433`.
+It must reproduce 4400h error 1Fh followed by 3D00h error 1, while the client
+stack and each isolated path spelling work. Both commands keep leak
+detection enabled and remove their fixture disk. They do not publish fork
+qualification. See [fx-quakeopen](../../../docs/validation/fx-quakeopen.md).
+
 For a hash-checked supplemental replay with an existing matching fork, run:
 
 ```sh

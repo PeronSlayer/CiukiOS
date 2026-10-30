@@ -25,6 +25,7 @@ enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VF
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
 struct fs_read_evidence { uint32_t bytes,hits,chain_steps; };
+struct fs_flush_evidence { uint64_t bytes; uint32_t ms; };
 struct vfs_request {
     void *arg; uint64_t deadline;
     /* Optional caller-owned progress budget. Storage scopes use a fixed
@@ -49,7 +50,9 @@ struct vfs_request {
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
     bool storage; /* owns a total durability budget; nested scopes retain it */
+    bool bypass_vm_cache; /* DOS unbuffered transfer: authoritative image/overlay reads */
     struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
+    struct fs_flush_evidence *flush_evidence;
 };
 static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
     uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;

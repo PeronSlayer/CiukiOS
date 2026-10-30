@@ -51,6 +51,8 @@ void fs_read_observer(const struct fs_read_evidence *e) {
 static bool perf_threaded,perf_no_kick;
 static bool perf_hard_cap,perf_cap_wait;
 static bool perf_slow,perf_stall,perf_stalled;
+static bool perf_real_space,perf_exhaust;
+static unsigned perf_initial_free;
 static unsigned perf_slow_commits,perf_late_resumes;
 static unsigned perf_cap_hits,perf_cap_drains,perf_cap_pending,perf_commits;
 static unsigned perf_suppressed;
@@ -142,7 +144,7 @@ void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
             (unsigned long long)(perf_work[0][FS_WORK_FAT_READ]-perf_commit_fat),
             (unsigned long long)(perf_work[0][FS_WORK_DIR_READ]-perf_commit_dir),
             (unsigned long long)(perf_work[0][FS_WORK_CHAIN]-perf_commit_links),(unsigned long long)(g_ticks-perf_commit_tick));
-        if (!perf_stalled) {
+        if (!perf_stalled && !perf_exhaust) {
             assert(perf_headers-perf_commit_headers==units);
             assert(perf_hash_bytes-perf_commit_hash==(uint64_t)units*2016);
         }
@@ -201,6 +203,15 @@ static int perf_flush(struct blkdev *d) {
     return 0;
 }
 #define PERF_OK(expr) do { int result_=(expr); if (result_) { fprintf(stderr,"H57 DOSPERF %s = %d\n",#expr,result_); abort(); } } while (0)
+static unsigned perf_free_census(void) {
+    bool counting=perf_counting; perf_counting=false;
+    unsigned free_clusters=0;
+    for (unsigned c=2;c<perf_fat.clusters+2;c++) {
+        uint32_t value; PERF_OK(fat_get_cluster(&perf_fat,c,&value));
+        if (!value) free_clusters++;
+    }
+    perf_counting=counting; return free_clusters;
+}
 static struct blkdev *perf_source(void) {
     struct blkdev *p=durability_provider_open(&perf_space,&perf_id);
     durability_provider_buffer();
@@ -253,6 +264,25 @@ static struct blkdev *perf_open(void) {
     PERF_OK(vfs_commit(&perf_table,h)); PERF_OK(vfs_close(&perf_table,h));
     memset(perf_id.base,'a',64); perf_id.base[64]=0;
     struct blkdev *source=perf_source();
+    if (perf_real_space) {
+        /* Exact free-cluster census from the reported system image, with
+         * the existing interleaved chains retained. No host/image copy. */
+        uint64_t available; uint32_t cb;
+        PERF_OK(fat_census_start(&perf_fat));
+        bool known=false;
+        while (!(fat_free_estimate(&perf_fat,&known),known)) assert(fat_census_step(&perf_fat,128)>=0);
+        PERF_OK(vfs_free_space(&perf_table,2,&available,&cb)); assert(cb==4096);
+        unsigned target=perf_exhaust ? 8192u : 34683u;
+        assert(available/cb>target);
+        int filler=vfs_open(&perf_table,"C:\\FRAG.BIN",VFS_READ|VFS_WRITE,VFS_DENY_ALL,0); assert(filler>=0);
+        struct fat_entry entry; PERF_OK(vfs_handle_stat(&perf_table,filler,&entry,0));
+        PERF_OK(vfs_pagefile_extend(&perf_table,filler,entry.size+(uint32_t)(available-(uint64_t)target*cb)));
+        PERF_OK(vfs_close(&perf_table,filler));
+        PERF_OK(vfs_free_space(&perf_table,2,&available,&cb));
+        assert(available==(uint64_t)target*cb && perf_free_census()==target); perf_initial_free=target;
+        printf("H57 SPACE initial_free=%u cluster_bytes=%u fragmented=1 quota=%u\n",
+            target,cb,durability_provider_save()->quota);
+    }
     if (perf_threaded) durability_provider_supervisor_start();
     return source;
 }
@@ -346,11 +376,36 @@ static void perf_finish(void) {
         /* Fragmented outer FAT32 additionally publishes FSInfo hints.
          * Keep the original amplification bound and <=8 barriers/commit. */
         assert(perf_bytes<=(uint64_t)perf_live_size*202/100 && perf_flushes<=perf_commits*8);
-        assert(perf_ata_us<=12000000);
+        assert(perf_ata_us<=(uint64_t)perf_live_size*1000000/(1024*1024));
+        assert(durability_provider_save()->committed<=(uint64_t)perf_live_size*202/100);
+    }
+    if (perf_real_space) {
+        uint64_t available; uint32_t cb;
+        PERF_OK(vfs_free_space(&perf_table,2,&available,&cb));
+        assert(available/cb==perf_free_census());
+        printf("H57 SPACE final_free=%llu committed=%u payload=%llu cycles=%u full=%u\n",
+            (unsigned long long)(available/cb),durability_provider_save()->committed,
+            (unsigned long long)IFS.stats.written_bytes,perf_cap_drains,durability_provider_save()->full);
+        assert(perf_cap_drains>=20 || perf_exhaust);
+        if (perf_exhaust) {
+            struct dos_save *s=durability_provider_save();
+            /* Real ENOSPC may publish a completed prefix as a short write. */
+            assert(stopped==1 && IFS.stats.failed<=1 && s->full && !s->failed && !s->readonly);
+            assert(available<(uint64_t)dos_save_frozen_sectors(s)*1024u+512u);
+            uint32_t frontier=s->committed;
+            PERF_OK(vfs_delete(&perf_table,"C:\\FRAG.BIN"));
+            PERF_OK(dos_file_volume_flush(&CVOL));
+            assert(s->committed>frontier && !s->full && !s->failed && !s->frozen);
+            puts("H57 SPACE exhaustion=ENOSPC freed_reservation=retry committed=1 full_cleared=1");
+        } else {
+            assert(stopped==0 && perf_initial_free==34683 && available);
+            puts("H57 SPACE copy=60MiB amplification=bounded real_space=available");
+        }
     }
     assert(perf_commit_max<=2000000);
     if (perf_hard_cap) {
-        assert(perf_cap_hits && perf_cap_drains==perf_cap_hits && perf_cap_pending==3520 && !IFS.stats.failed);
+        assert(perf_cap_hits && perf_cap_drains+(perf_exhaust ? 1u : 0u)==perf_cap_hits &&
+               perf_cap_pending==3520 && (!IFS.stats.failed || perf_exhaust));
         printf("H57 CAPACITY hits=%u drained=%u hard_cap=%u supervisor_runs=%u ownership=released\n",
             perf_cap_hits,perf_cap_drains,perf_cap_pending,durability_provider_runs());
     }

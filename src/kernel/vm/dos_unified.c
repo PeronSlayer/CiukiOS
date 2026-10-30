@@ -30,9 +30,10 @@ static bool rd(struct dos_unified *d,struct dos_file_far p,void *b,uint32_t n) {
     if (!conv(p,n) || !d->memory.check(d->memory.arg,lin(p),n,false)) return false;
     d->memory.read(d->memory.arg,lin(p),b,n); return true;
 }
-/* Process memory (DOS=UMB, LOADHIGH; 2026-10-25): a PSP, its arena header
- * and its JFT may also lie in the upper memory blocks the VM manager hands
- * out through XMS 10h, [upper_first, upper_end) set by dos_unified_upper.
+/* Process memory (DOS=UMB, LOADHIGH; 2026-10-25): a PSP, its arena header,
+ * JFT and saved caller registers may also lie in the upper memory blocks
+ * the VM manager hands out through XMS 10h, [upper_first, upper_end) set
+ * by dos_unified_upper.
  * Kernel text and data, SDA, SFT, CDS, device headers, NLS tables and the
  * root PSP stay conventional (DOS=LOW, f3-56 Amendment 1). */
 static bool upper(const struct dos_unified *d,struct dos_file_far p,uint32_t n) {
@@ -41,6 +42,18 @@ static bool upper(const struct dos_unified *d,struct dos_file_far p,uint32_t n) 
 static bool prd(struct dos_unified *d,struct dos_file_far p,void *b,uint32_t n) {
     if (!(conv(p,n) || upper(d,p,n)) || !d->memory.check(d->memory.arg,lin(p),n,false)) return false;
     d->memory.read(d->memory.arg,lin(p),b,n); return true;
+}
+/* The fork saves direct INT21 iregs on the incoming caller stack, before
+ * switching to DGROUP. DPMI translation/reflection supplies private UMA
+ * stack RAM; DOS=UMB clients can also supply their own upper-memory stack.
+ * Only this caller frame may use those spans. Kernel/control-area readers
+ * remain conventional, and redirector frames remain inside kernel data. */
+static bool frame_rd(struct dos_unified *d,struct dos_file_far p,void *b,uint32_t n) {
+    uint32_t a=lin(p);
+    bool host=n && a>=d->rm_stack_first && a<d->rm_stack_end &&
+              n<=d->rm_stack_end-a && n<=65536u-p.off;
+    if (!(conv(p,n) || upper(d,p,n) || host) || !d->memory.check(d->memory.arg,a,n,true)) return false;
+    d->memory.read(d->memory.arg,a,b,n); return true;
 }
 struct span { uint32_t base,bytes; };
 static struct span sp(struct dos_file_far p,uint32_t n) { return (struct span){lin(p),n}; }
@@ -415,9 +428,11 @@ enum dfv2_outcome dos_unified_gate(struct dos_unified *d,const struct dos_file_f
         uint8_t f[24];
         REFUSE(d->bound,"unbound direct/local gate");
         if (role==DFV2_ROLE_DIRECT) {
-            /* FreeDOS iregs on the caller's stack: AX..ES, IP, CS, FLAGS. */
+            /* FreeDOS iregs on the caller's stack: AX..ES, IP, CS, FLAGS.
+             * FreeCOM can relocate its caller stack into a published UMB;
+             * this is process memory, like its PSP/JFT, not kernel data. */
             const uint16_t r[9]={k.ax,k.bx,k.cx,k.dx,k.si,k.di,k.bp,k.ds,k.es};
-            REFUSE(!k.arg && rd(d,at(k.frame_ss,k.frame_sp),f,24) && u16(f+22)==k.flags,"direct iregs frame");
+            REFUSE(!k.arg && frame_rd(d,at(k.frame_ss,k.frame_sp),f,24) && u16(f+22)==k.flags,"direct iregs frame");
             for (unsigned i=0;i<9;i++) REFUSE(u16(f+2*i)==r[i],"direct registers differ from iregs");
         } else {
             /* Redirector callout: IP, CS, FLAGS, 11xxh stack word on a

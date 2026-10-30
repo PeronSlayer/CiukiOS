@@ -1043,8 +1043,8 @@ static __attribute__((noinline)) int alias_exists(struct fat_volume *v, uint32_t
     }
     return e==-FS_ENOENT ? 0 : e;
 }
-static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore) {
-    uint8_t basis[11]; memset(basis,' ',11); unsigned begin=0,last=n;
+int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
+    memset(basis,' ',11); unsigned begin=0,last=n;
     while (begin<n && (u[begin]==' ' || u[begin]=='.')) begin++;
     for (unsigned i=begin;i<n;i++) if (u[i]=='.') last=i;
     bool lossy=begin!=0; unsigned b=0,x=0; bool dot=false;
@@ -1061,10 +1061,17 @@ static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, uns
     }
     if (!b) { basis[0]='_'; b=1; lossy=true; }
     if (basis[0]==0xe5) basis[0]=5;
+    return lossy ? 1 : 0;
+}
+static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
+    uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;
+    unsigned b=8; while (b && basis[b-1]==' ') b--;
     memcpy(alias,basis,11);
     int e=alias_exists(v,dir,alias,ignore); if (e<0) return e;
     if (!lossy && !e) return 0;
-    for (unsigned tail=1;tail<=999999;tail++) {
+    for (unsigned attempt=0;attempt<=999999;attempt++) {
+        unsigned tail=attempt ? attempt : hint;
+        if (!tail || tail>999999 || (attempt && tail==hint)) continue;
         char digits[6]; unsigned k=0,t=tail; do { digits[k++]=(char)('0'+t%10); t/=10; } while (t);
         memcpy(alias,basis,11); unsigned keep=b; if (keep>7-k) keep=7-k;
         memset(alias+keep,' ',8-keep); alias[keep++]='~';
@@ -1108,13 +1115,13 @@ static int unlink_entry(struct fat_volume *v, const struct fat_entry *e) {
     }
     return barrier(v);
 }
-int fat_create(struct fat_volume *v, uint32_t dir, const char *name, uint8_t attr, struct fat_entry *out) {
+int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_t attr, unsigned hint, struct fat_entry *out) {
     context(v,name);
     int e=writable(v); if (e) return e;
     if (attr&~0x37u) return -FS_EINVAL;
     uint16_t u[256]; unsigned n; if ((e=path_validate_name(name,u,&n))) return e;
     e=fat_lookup(v,dir,name,out); if (!e) return -FS_EEXIST; if (e!=-FS_ENOENT) return e;
-    uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0))) return e;
+    uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0,hint))) return e;
     memset(out,0,sizeof(*out)); out->parent=dir; out->attr=attr; out->chain_generation=chain_stamp(v);
     /* Always preserve exact case in LFN; even a short spelling may mix case. */
     out->lfn_count=(uint8_t)((n+12)/13);
@@ -1133,6 +1140,9 @@ int fat_create(struct fat_volume *v, uint32_t dir, const char *name, uint8_t att
     }
     if ((e=publish(v,out,u,n,alias))) return e;
     return hints(v);
+}
+int fat_create(struct fat_volume *v,uint32_t dir,const char *name,uint8_t attr,struct fat_entry *out) {
+    return fat_create_hint(v,dir,name,attr,0,out);
 }
 static int read_span(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *cursor,
                      uint64_t pos, void *buf, size_t size, size_t *done) {
@@ -1241,7 +1251,7 @@ int fat_read_stream(struct fat_volume *v, const struct fat_entry *file, uint64_t
 }
 /* Full-file COW gives one atomic owning-entry switch, including FAT12 packed
  * entries and shrinking. No private data cache, buffers or heap allocation. */
-static int replace(struct fat_volume *v, struct fat_entry *file, uint32_t size, uint64_t pos, const void *data, size_t amount) {
+static int replace(struct fat_volume *v, struct fat_entry *file, uint32_t size, uint64_t pos, const void *data, size_t amount, int attr) {
     uint32_t cb=(uint32_t)v->spc*512, count=size/cb+(size%cb!=0), first=0;
     int e=allocate(v,count,false,&first); if (e) return e;
     if ((e=publication_stage(v,FAT_P_DATA))) return e;
@@ -1270,7 +1280,9 @@ static int replace(struct fat_volume *v, struct fat_entry *file, uint32_t size, 
         }
     }
     if ((e=barrier(v))) return e;
-    struct fat_entry changed=*file; changed.first=first; changed.size=size; changed.attr|=FAT_ATTR_ARCHIVE;
+    struct fat_entry changed=*file; changed.first=first; changed.size=size;
+    if (attr>=0) changed.attr=(uint8_t)attr;
+    changed.attr|=FAT_ATTR_ARCHIVE;
     /* f3-51c: relocation; every cursor of the former chain is now foreign. */
     changed.chain_generation=chain_stamp(v); changed.write_cursor=(struct fat_write_cursor){0};
     uint8_t tenths; fs_timestamp(&changed.times.write_date,&changed.times.write_time,&tenths);
@@ -1349,9 +1361,9 @@ static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, b
 int fat_extend(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
     return extend(v,file,size,true);
 }
-/* Privileged pagefile reservation: only FAT/length metadata is durable.
- * Its exclusive owner never reads a slot before writing it in this boot.
- * Ordinary append/extension retains zero initialization. */
+/* Metadata-only reservation: the pagefile owner writes slots before reading;
+ * DOS preallocation on its private logical disk retains DOS's unchanged
+ * sector contents. Ordinary native append/extension initializes its data. */
 int fat_reserve(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
     return extend(v,file,size,false);
 }
@@ -1462,7 +1474,18 @@ int fat_truncate(struct fat_volume *v, struct fat_entry *file, uint64_t size) {
     /* A zero-length reserved file may still own its entire crash tail. */
     if (size==file->size && (size || !file->first)) return 0;
     identity_changed(v,file,file,FAT_ID_TRUNCATE);
-    return replace(v,file,(uint32_t)size,0,0,0);
+    return replace(v,file,(uint32_t)size,0,0,0,-1);
+}
+/* LFN replacement publishes length and attributes in the same owning
+ * entry switch. Check the old attributes before installing the new ones. */
+int fat_recreate(struct fat_volume *v,struct fat_entry *file,uint8_t attr) {
+    context(v,file->name);
+    int e=writable(v); if (e) return e;
+    if (file->attr&FAT_ATTR_DIR) return -FS_EISDIR;
+    if (file->attr&FAT_ATTR_RO) return -FS_EACCES;
+    if (attr&~0x27u) return -FS_EINVAL;
+    identity_changed(v,file,file,FAT_ID_TRUNCATE);
+    return replace(v,file,0,0,0,0,attr);
 }
 int fat_write_reserved_cursor(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *cursor, uint32_t capacity,
                        uint64_t pos, const void *data, size_t size, size_t *done) {
@@ -1547,7 +1570,7 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
     struct fat_entry dest; e=fat_lookup(v,parent,name,&dest);
     if (!e && !(parent==file->parent && dest.index==file->index)) return -FS_EEXIST;
     if (e && e!=-FS_ENOENT) return e;
-    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file))) return e;
+    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,0))) return e;
     dest=*file; dest.parent=parent; dest.lfn_count=(uint8_t)((n+12)/13);
     /* An exact short spelling needs no new LFN slot. Imported BOOT.LOG
      * commonly follows '..' with no deleted slot before its owner. */
@@ -1609,7 +1632,7 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
             if (e!=-FS_ENOENT) return e;
         }
     }
-    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file))) return e;
+    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,0))) return e;
     struct fat_entry dest=*file; dest.parent=parent; dest.lfn_count=(uint8_t)((n+12)/13);
     if ((e=slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
     dest.index=dest.lfn_index+dest.lfn_count;
@@ -2778,7 +2801,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     guard->leave(guard->ctx);
     struct fat_volume *v=&t->view;
     switch (a->op) {
-    case FAT_TX_CREATE: e=fat_create(v,a->directory,a->name,a->attr,&t->entry); break;
+    case FAT_TX_CREATE: e=fat_create_hint(v,a->directory,a->name,a->attr,a->alias_hint,&t->entry); break;
     case FAT_TX_LOOKUP: e=lookup_dependency(v,a); if (!e) e=fat_lookup(v,a->directory,a->name,&t->entry); break;
     case FAT_TX_NEXT: e=lookup_dependency(v,a); if (!e) e=fat_next(v,a->directory,a->directory_cursor,&t->entry); break;
     case FAT_TX_WRITE:
@@ -2787,7 +2810,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
         e=fat_write_reserved_cursor(v,&t->entry,&t->meta->cursor,a->capacity,a->position,a->data,a->size,a->done); break;
     case FAT_TX_PUBLISH: e=fat_publish_reserved(v,&t->entry,a->flag); break;
     case FAT_TX_EXTEND: e=fat_extend(v,&t->entry,a->capacity); break;
-    case FAT_TX_TRUNCATE: e=fat_truncate(v,&t->entry,a->position); break;
+    case FAT_TX_TRUNCATE: e=a->flag ? fat_recreate(v,&t->entry,a->attr) : fat_truncate(v,&t->entry,a->position); break;
     case FAT_TX_RESERVE: e=fat_reserve(v,&t->entry,a->capacity); break;
     case FAT_TX_REMOVE: e=fat_remove(v,&t->entry,a->flag); break;
     case FAT_TX_RENAME: e=fat_rename(v,&t->entry,a->directory,a->name); break;

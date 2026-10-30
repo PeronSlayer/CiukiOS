@@ -3,13 +3,16 @@ guest (CIUKIDF.SYS, ciukinit.c) and the native adapter must share. Fast:
 no compiler, emulator or image. The build/CPU qualification is
 tests/host/dos/run_unified_binding.sh. SPDX-License-Identifier: GPL-2.0-only
 """
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("unified_fork", ROOT / "scripts/unified_fork.py")
@@ -20,6 +23,43 @@ FORK = u.VENDOR / "ciuki/fork"
 
 
 class ForkInputs(unittest.TestCase):
+    def test_h61_failure_records_keep_lfn_function_and_leaf(self):
+        spec=importlib.util.spec_from_file_location("h61_failure_records", ROOT / "tests/host/dos/unified_file.py")
+        h=importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+        log=("H61 IFS end failed n=1 fn=7160 error=2 name=NOFILE.TXT\n"
+             "H61 IFS end failed n=2 fn=716c error=2 name=NOFILE.TXT\n"
+             "H61 IFS end failed n=3 fn=7143 error=2 name=Mixed Name.t\n"
+             "H61 IFS end failed n=4 fn=714e error=18 name=NOFILE.TXT\n"
+             "H61 IFS end failed n=5 fn=1116 error=2 name=NOFILE.TXT\n"
+             "H61 IFS end failed n=6 fn=71a7 error=87 name=-\n")
+        self.assertEqual(h.IFS_FAILURE_RECORD.findall(log),[
+            ("1","7160","2","NOFILE.TXT"),("2","716c","2","NOFILE.TXT"),
+            ("3","7143","2","Mixed Name.t"),("4","714e","18","NOFILE.TXT"),
+            ("5","1116","2","NOFILE.TXT"),("6","71a7","87","-")])
+
+    def test_lfn_probe_preserves_main_boot_d_volume(self):
+        spec=importlib.util.spec_from_file_location("h57_lfn_fixture", ROOT / "tests/host/dos/unified_file.py")
+        h=importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+             mock.patch.object(h,"OUT",Path(directory)), \
+             mock.patch.object(h.h56,"release_folder"), \
+             mock.patch.object(h.conformance,"installed_boot",return_value=(b"",None)), \
+             mock.patch.object(h.dos,"write_fat16",side_effect=lambda p,*a,**kw:p.write_bytes(b"fixture")), \
+             mock.patch.object(h.h56,"assemble",return_value=b"probe"), \
+             mock.patch.object(h,"passed",return_value=True), \
+             mock.patch.object(h,"field",return_value={"int13_after":"0"}), \
+             mock.patch.object(h,"released"), mock.patch.object(h,"boot") as boot:
+            boot.return_value.field.return_value={"stop":"0"}
+            main=h.d_volume()
+            h.lfn_regression(None,b"kernel",b"driver")
+            self.assertEqual(main.read_bytes(),b"fixture")
+            self.assertIn("lfn-d.vol",boot.call_args.kwargs["args"][0])
+            self.assertFalse((h.OUT/"lfn-d.vol").exists())
+            boot.side_effect=RuntimeError("guest failed")
+            with self.assertRaises(RuntimeError): h.lfn_regression(None,b"kernel",b"driver")
+            self.assertTrue(main.exists())
+            self.assertFalse((h.OUT/"lfn-d.vol").exists())
+
     def test_manifest_patch_and_added_files_are_pinned(self):
         data, _, patch, added = fork.manifest()
         self.assertEqual(data["base"], u.MODIFICATION)
@@ -127,7 +167,7 @@ class ForkInputs(unittest.TestCase):
         self.assertIn("                push    fs\n                push    gs\n", entry)
         self.assertIn("                pop     gs                      ; CiukiDOS fork: caller's FS/GS\n                pop     fs\n", entry)
 
-    def test_drive_controls_route_internal_ioctl_and_leave_lfn_upstream(self):
+    def test_drive_controls_and_lfn_use_the_existing_direct_hook(self):
         sources = fork.fork_sources()
         ioctl = sources["kernel/ioctl.c"].decode("latin-1")
         self.assertIn("r->AL == 0x0d || r->AL == 0x0e || r->AL == 0x11", ioctl)
@@ -136,6 +176,7 @@ class ForkInputs(unittest.TestCase):
         self.assertRegex(dispatcher, r"case 0x71:\s+lr.AL = 00;\s+goto error_carry;")
         native = (ROOT / "src/kernel/vm/dos_unified_ifs.c").read_text()
         self.assertIn("[0x69>>3]=1u<<(0x69&7)", native)
+        self.assertIn("(1u<<(0x71&7))", native)
 
     def test_v1_discovery_and_rom_are_not_redefined(self):
         """DFV2 answers CX=2 only; v1 keeps CX=1 and its own descriptor."""

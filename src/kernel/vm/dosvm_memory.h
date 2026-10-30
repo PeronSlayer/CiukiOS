@@ -105,6 +105,7 @@ void dosvm_pool_window(struct dosvm *, unsigned window_page, uint32_t pool_linea
 void dosvm_pool_zero(struct dosvm *, uint32_t linear, uint32_t pages);
 void dosvm_pool_advise(struct dosvm *, uint32_t linear, uint32_t pages);
 int dosvm_pool_pin(struct dosvm *, uint32_t linear, uint32_t pages);
+uint32_t dosvm_pool_page_state(const struct dosvm *, uint32_t linear);
 void dosvm_pool_unpin(struct dosvm *, uint32_t linear, uint32_t pages);
 void dosvm_pool_hold(struct dosvm *, bool enter);
 void dosvm_pool_settle(struct dosvm *);

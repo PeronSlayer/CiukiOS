@@ -97,7 +97,10 @@ static HRESULT W32API save(struct interface *i,const WCHAR *name,BOOL remember){
   for(unsigned k=0;k<5;k++){DWORD n=w32_strlen(fields[k]);if(n>4096-at){shell_free(bytes);return E_INVALID;}w32_put32(bytes+16+k*4,n);w32_copy(bytes+at,fields[k],n);at+=n;}
   HANDLE h=CreateFileA(filename,0x40000000u,0,0,2,128,0);
   if(h==K32_INVALID){shell_free(bytes);return failure();}
-  DWORD n=0;BOOL ok=WriteFile(h,bytes,at,&n,0) && n==at && FlushFileBuffers(h);DWORD e=GetLastError();CloseHandle(h);
+  /* Save uses the shared write-back cache, as an ordinary file stream does.
+   * A shortcut does not request whole-volume durability after each write. */
+  DWORD n=0;BOOL ok=WriteFile(h,bytes,at,&n,0) && n==at;DWORD e=ok?0:GetLastError();
+  if(!CloseHandle(h) && ok){ok=0;e=GetLastError();}
   shell_free(bytes);
   if(!ok){DeleteFileA(filename);SetLastError(e?e:112);return failure();}
   l->dirty=0;if(remember)shell_copy(l->filename,260,filename);return 0;

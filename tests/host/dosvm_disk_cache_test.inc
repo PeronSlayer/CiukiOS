@@ -40,6 +40,7 @@ static void disk_memory_charge(void)
         1 + (sizeof(struct task) + PAGE_SIZE - 1) / PAGE_SIZE, created_resident, v->info.resident);
     destroy(v, true); empty();
 }
+static uint64_t provider_test_clock(void *arg);
 static void test_disk_cache(void)
 {
     struct dosvm *v; struct dosvm_config cfg = {.dpmi = true,
@@ -61,10 +62,21 @@ static void test_disk_cache(void)
     CHECK(!dosvm_disk_read(v, 32 * 128, sector) && disk_reads == reads + 33);
     CHECK(!dosvm_disk_read(v, 0, sector) && disk_reads == reads + 33);
     CHECK(!dosvm_disk_read(v, 128, sector) && disk_reads == reads + 34);
+    /* LFN unbuffered scope bypasses a warm VM read-cache block. It reads
+     * only the requested sector and does not replace the buffered window. */
+    struct vfs_request unbuffered={.bypass_vm_cache=true,.now=provider_test_clock,.deadline=UINT64_MAX}; struct fs_request_scope scope;
+    reads=disk_reads; fs_request_enter(&scope,&unbuffered);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+1);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+2);
+    fs_request_leave(&scope);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+2);
     /* Coherent new and rewritten overlay sectors, including failed writes. */
     memset(data, 0xD4, sizeof(data));
     CHECK(!dosvm_disk_write(v, 2, data)); reads = disk_reads;
     CHECK(!dosvm_disk_read(v, 2, sector) && !memcmp(data, sector, 512) && disk_reads == reads);
+    fs_request_enter(&scope,&unbuffered); reads=disk_reads;
+    CHECK(!dosvm_disk_read(v,2,sector) && !memcmp(data,sector,512) && disk_reads==reads+1);
+    fs_request_leave(&scope);
     memset(data, 0xA8, sizeof(data)); short_write = true;
     CHECK(dosvm_disk_write(v, 2, data) == -V86_EIO); short_write = false;
     CHECK(!dosvm_disk_read(v, 2, sector) && sector[0] == 0xA8 && sector[511] == 0xD4);

@@ -58,12 +58,12 @@ static void test_persistent_provider(void)
     CHECK(!dosvm_disk_read(v,77,got) && !memcmp(second,got,512));
     unsigned writes=0; int e;
     while (!(e=dosvm_disk_write(v,78,first))) writes++;
-    CHECK(writes && e==-FS_ENOSPC && v->save.full && v->save.readonly);
+    CHECK(writes && e==-FS_ENOSPC && v->save.full && !v->save.readonly && !v->save.failed);
     uint32_t end=v->save.end;
-    CHECK(dosvm_disk_write(v,79,first)==-FS_EROFS && v->save.end==end);
+    CHECK(dosvm_disk_write(v,79,first)==-FS_ENOSPC && v->save.end==end);
     CHECK(!dosvm_disk_read(v,77,got) && !memcmp(second,got,512));
-    destroy(v,false); CHECK(v->save.sealed && !v->info.data_loss); empty();
-    puts("PASS persistent VM provider: cache merge/invalidation, committed restart, forced rollback, quota/read-only/seal, private index pages and zero teardown ledger");
+    destroy(v,false); CHECK(v->save.sealed && v->save.full && !v->info.data_loss); empty();
+    puts("PASS persistent VM provider: cache merge/invalidation, committed restart, forced rollback, quota/full/seal, private index pages and zero teardown ledger");
 }
 /* The FAT adapter is separately qualified against real VFS below; here the
  * monitor harness replaces only that boundary, checking selection/lifetime. */

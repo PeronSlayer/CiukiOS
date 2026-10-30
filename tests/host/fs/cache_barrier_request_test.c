@@ -9,6 +9,8 @@ static uint64_t now;
 static bool stopped;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"barrier request line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 static uint64_t clock_now(void *arg) { (void)arg; return now; }
+/* The cache's own clock (barrier ms evidence) follows the fixture clock. */
+uint32_t fs_host_clock_ms(void) { return (uint32_t)(now/1000); }
 static bool request_stopped(void *arg) { (void)arg; return stopped; }
 static void pause_request(void *arg) { (void)arg; now+=1000; }
 static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t count,void *buffer) {
@@ -81,13 +83,16 @@ static void interrupted_flush(int error,bool already_durable) {
     uint8_t bytes[512]={0x68}; CHECK(!cache_write(&cache,&dev,100,bytes));
     flush_error=0;
     if (already_durable) CHECK(!cache_barrier(&cache,&dev));
-    struct vfs_request request={.deadline=now+2000000,.now=clock_now,.cancelled=request_stopped,.pause=pause_request};
+    struct fs_flush_evidence flushed={0};
+    struct vfs_request request={.deadline=now+2000000,.now=clock_now,.cancelled=request_stopped,.pause=pause_request,.flush_evidence=&flushed};
     stopped=false; flush_error=error;
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     struct cache_completion completion;
     int e=cache_barrier_record(&cache,&dev,&completion);
     if (e!=(error ? error : -VFS_ETIMEOUT)) fprintf(stderr,"delayed flush injected=%d result=%d\n",error,e);
     CHECK(e==(error ? error : -VFS_ETIMEOUT));
+    CHECK(flushed.bytes==(already_durable ? 0u : 512u));
+    CHECK(flushed.ms==((!error || error==-VFS_ETIMEOUT || fs_error_device(error))?3000u:0u));
     struct cache_device *state=&cache.devices[0];
     CHECK(!state->barrier_active);
     CHECK(state->durability_lost==fs_error_device(error));

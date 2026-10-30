@@ -13,6 +13,39 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class KernelLatencyTests(unittest.TestCase):
+    def test_win32_syscall_attribution(self):
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='win32-latency-', dir=out) as directory:
+            temp = Path(directory)
+            source = (ROOT / 'src/kernel/proc/win32/syscall.c').read_text()
+            begin = source.index('static void w32_latency_begin(')
+            end = source.index('int32_t w32_syscall(', begin)
+            (temp / 'syscall_latency_policy.inc').write_text(source[begin:end])
+            (temp / 'activity_poll.inc').write_text(source[source.index('/* IRQ0 only captures'):source.index('/* Native calls issued')])
+            (temp / 'native_latency_hooks.inc').write_text(source[source.index('/* Native calls issued by the Win32 personality'):])
+            native = (ROOT / 'src/kernel/core/syscall.c').read_text()
+            (temp / 'native_latency_dispatch.inc').write_text(native[native.index("/* USER's desktop transport"):])
+            binary = temp / 'policy'
+            command = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fno-sanitize-recover=all',
+                            '-I', str(ROOT / 'src/kernel/include'), '-I', str(temp)]
+            unavailable = False
+            for unit in ('syscall_latency_test.c', 'native_syscall_latency_test.c'):
+                compile_unit = [*command, str(ROOT / 'tests/host/win32' / unit)]
+                subprocess.run([*compile_unit, '-fsanitize=undefined', '-o', str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
+                subprocess.run([*compile_unit, '-fsanitize=address,undefined', '-o', str(binary)], check=True)
+                result = subprocess.run([str(binary)], capture_output=True, text=True)
+                if ('LeakSanitizer has encountered a fatal error' in result.stderr and
+                        not any(marker in result.stderr for marker in
+                                ('ERROR: AddressSanitizer', 'runtime error:', 'latency line'))):
+                    unavailable = True
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if unavailable:
+                self.skipTest('UBSan policy passed; ASan/LSan unavailable under sandbox ptrace, leak detection remains enabled')
+
     def test_bounded_cached_filesystem_walks(self):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)

@@ -204,6 +204,10 @@ void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort();
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
 void klog(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "[dpmi] fail ", 12)) {
+        va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
+        return;
+    }
     if (getenv("GUEST_FILE_FAILURE_TRACE") && (!strncmp(fmt,"[dosvm] dos-fail ",17) || !strncmp(fmt,"[dosvm] ifs-fail ",17))) {
         va_list ap; va_start(ap,fmt); vprintf(fmt,ap); va_end(ap); putchar('\n');
     }
@@ -2225,6 +2229,11 @@ int main(int argc, char **argv)
             printf("H50 SHELL %s\n",argv[i]+6);
             type(argv[i]+6);
             CHECK(run(30000000ull,0)==2 && prompt());
+            if (guest_kernel) {
+                screen();
+                printf("H61 SHELL after %s exec_pending=%u overflow=%u shell_idle=%u\n",argv[i]+6,
+                       gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
+            }
             if (gv->files && argv[i+1][0]=='?') {
                 struct fat_entry entry;
                 int found=vfs_stat(gv->files->view[2].table,argv[i+1]+2,&entry);

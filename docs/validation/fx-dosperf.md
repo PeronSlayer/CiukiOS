@@ -42,6 +42,100 @@ snapshot overlap and replay remain covered by persistent saves and H57.
 Exact commands, outcomes and sandbox limitations are recorded in
 `build/codex/fx-dosperf8-report.md`; host results are not hardware evidence.
 
+## Amendment 8: retry amplification and free space
+
+Research, 2026-10-30. Re-read Resource Kit `wrkc10_6.htm` (VCACHE),
+`wrkc10_7.htm` (VFAT lazy writes and IFSMGR's INT 21h dispatch), and
+Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM).
+Write-behind and synchronous explicit commits remain the model.
+
+Upstream [FreeCOM COPY](https://github.com/FDOS/freecom/blob/master/cmd/copy.c)
+seeks the destination to the source length and performs a zero-byte write
+**before** copying data, then seeks back to zero. Its preferred buffer is
+60 KiB. The same sequence exists in the repository's FreeCOM sources.
+[RBIL AH=40h](https://www.delorie.com/djgpp/doc/rbinter/id/02/28.html)
+requires a zero-byte write to extend/truncate at the current position.
+The earlier H57 append-only workload omits that preallocation sequence.
+Qualification must include it before changing journal indexing or retry
+positions: `fat_truncate` currently relocates the whole file, whereas
+ordinary growing writes use bounded, resumable chain extensions.
+
+The preallocation reproduction (12 MiB, production fork/IFS/provider and
+fragmented outer FAT32) reaches inner ENOSPC with zero payload bytes written
+and a 36,050,944-byte committed journal. Repeated `fat_truncate` attempts
+allocate detached replacement chains, then hit the journal hard cap while
+initializing their data. Each drain allows another replacement allocation.
+This is actual exhaustion caused by retry amplification, not a contiguous
+outer extent requirement or a cache reservation leak.
+
+Decision: DOS zero-byte **growth** on a private logical volume uses bounded
+metadata-only chain extensions and retains each published size on retry.
+Upstream [FreeDOS `dos_extend`](https://github.com/FDOS/kernel/blob/master/kernel/fatfs.c)
+explicitly leaves newly allocated sectors uninitialized for DOS compatibility;
+the repository's pinned K2043 `fatfs.c` has the same behavior. The new path is
+restricted to the DOS VM's logical volume, containing that VM's own base and
+profile journal. Native POSIX truncation and host files keep their existing
+initialization rules. No uninitialized kernel/host memory is exposed.
+
+An outer ENOSPC retains the old committed frontier and the immutable pending
+batch, but is retryable after space is freed. It must not be treated as a
+device failure that permanently revokes writes. Device errors still do so.
+
+### Amendment 8 measurements
+
+The new H57 case includes the exact FreeCOM seek/zero-byte-write/rewind and
+final zero-byte write, using its preferred 60 KiB transfer size. The outer
+FAT32 retains interleaved occupied/free clusters, then extends an owned
+fixture file without data I/O to leave exactly **34,683 free 4 KiB clusters**
+(142,061,568 bytes). A direct FAT census independently checks the available
+space before and after the copy. The private disk and the 8 MiB shared cache
+retain the production 512 MiB profile. Costs remain 100 us/ATA command,
+33 MB/s transfer, 8 ms/barrier and 1 us/counted metadata operation.
+
+| 60 MiB preallocated COPY | Measured result |
+| --- | ---: |
+| Payload/replayed file | 62,914,560 bytes |
+| Journal frontier | 126,259,200 bytes (2.00684x) |
+| Physical writes | 126,879,744 bytes (2.01670x) |
+| Capacity drains / commits | 35 / 36 |
+| Outer barriers / ATA commands | 252 / 34,806 |
+| ATA model time | 9,376,032 us |
+| Counted metadata / combined model time | 1,401,530 / 10,777,562 us |
+| Longest request / batch model cost | 399,947 / 278,123 us |
+| Outer clusters still free | 3,874 |
+
+Replay verifies every file byte and the complete inner FAT ownership census:
+no cross-links or lost clusters. This also detects skipped/repeated slices,
+position drift and duplicate allocations across retries. Existing 1 MiB
+and 4 MiB production IFS cases retain six/eighteen barriers, one/three
+commits, 2,107,904/8,424,960 physical bytes and 119,091/429,713 model us.
+
+The real-exhaustion control leaves only 8,192 free outer clusters. The batch
+whose allocation exceeds the remaining 286 clusters returns ENOSPC at a
+32,445,952-byte frontier; 17,920,000 payload bytes have completed. The pending
+batch is retained, without `failed` or `readonly`. Deleting the fixture
+filler permits that exact batch to commit in the same session and clears
+`full`. Quota exhaustion still refuses new records while reserving the
+existing commit/seal space. Device errors still revoke writing. The
+unbuffered header/data/marker/barrier interruption matrix now also retries
+ENOSPC and validates replay after recovery.
+The frozen/active overlap matrix includes ENOSPC at all eleven physical
+write/barrier cut points: 44 timeout/cancel/EAGAIN/ENOSPC retries plus 22
+lost/torn cuts. Full is set only for the space failure, clears after its
+successful retry, and old/new snapshots retain isolated hashes and rows.
+
+The usual COMMAND LFN probes are expected: [RBIL 7147h](https://www.delorie.com/djgpp/doc/rbinter/id/15/32.html)
+and the [71xxh interface](https://www.delorie.com/djgpp/doc/rbinter/id/07/32.html)
+specify CF=1, AX=7100h for an unsupported service and fallback to the older
+API. The diagnostic observer suppresses only this expected answer to 7160h
+and 7147h; it leaves guest registers and other errors unchanged. Its host
+test covers the suppression and continued reporting of other LFN failures.
+
+Functional results, all nonzero exits and the fresh-fork `wmake` restriction
+are recorded in `build/codex/fx-dosperf9-report.md`. A host assertion's
+completion is distinct from a clean sanitizer/runner exit. No QEMU or image
+timing is inferred from these costs.
+
 ## Amendment 6: progress budgets and commit accounting
 
 Research and implementation decision, 2026-10-30. Re-read the owner's

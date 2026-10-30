@@ -668,15 +668,18 @@ static void cpu_emit(void)
 /* T23 trial 2ca3b0b6: a storage writer blocked behind C: is reported from
  * here (fs/mount.c), first in each turn, before any poll that may use the
  * VFS; it also writes the black box's sectors in the writer's place. */
+extern void w32_activity_poll(void) __attribute__((weak));
 extern unsigned storage_stall_poll(uint32_t now_ms) __attribute__((weak));
 static void cpu_worker(void *arg)
 {
     (void)arg;
-    for (;;) { task_sleep_ms(1000); if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
+    for (;;) { task_sleep_ms(1000); if (w32_activity_poll) w32_activity_poll();
+        if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks);
         if (pager_poll) pager_poll(g_ticks);
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll();
-        task_sleep_ms(1000); if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
+        task_sleep_ms(1000); if (w32_activity_poll) w32_activity_poll();
+        if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks); cpu_emit();
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll(); }
 }

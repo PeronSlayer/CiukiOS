@@ -221,7 +221,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     return 0;
   }
   struct w32r_reply r;
-  if (!u32_directory(W32R_WINDOW_ALLOC, 0, u32_tid(), c->atom, style, title, 0,
+  if (!u32_directory(W32R_WINDOW_ALLOC, parent==U32_MESSAGE?U32_MESSAGE:0, u32_tid(), c->atom, style, title, 0,
                      0, &r, 0, 0))
     return 0;
   w32_fill(w, 0, sizeof(*w));
@@ -257,6 +257,18 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     w->owner = parent;
   if (title)
     w32_copy(w->title, title, w32_strlen(title) + 1);
+#ifndef W32_HOST_MODEL
+  /* Creation diagnostics identify invisible COM/helper classes as well.
+   * Short printable tokens cannot inject another serial record. */
+  {
+    extern int wsprintfA(char *,const char *,...);
+    char token[65],line[240];UINT n=0;
+    for(;n<64 && c->name[n];n++)token[n]=(unsigned char)c->name[n]>32 && (unsigned char)c->name[n]<127?c->name[n]:'_';
+    token[n]=0;
+    wsprintfA(line,"[user32] create pid=%u tid=%u hwnd=%u parent=%u class=%s shown=%u",w->pid,w->tid,U32_PTR(w->handle),U32_PTR(w->parent),token,!!(style&WS_VISIBLE));
+    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+  }
+#endif
   c->refs++;
   if (c->c.cbWndExtra) {
     w->extra = u32_alloc(c->c.cbWndExtra);
@@ -733,7 +745,7 @@ BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,
     else if (after == HWND_NOTOPMOST)
       w->exstyle &= ~WS_EX_TOPMOST;
   }
-  if (flags & SWP_SHOWWINDOW)
+  if ((flags & SWP_SHOWWINDOW) && w->parent != U32_MESSAGE)
     w->style |= WS_VISIBLE;
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
@@ -809,6 +821,7 @@ BOOL W32API ShowWindow(HWND h, int cmd) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
+  if (w->parent == U32_MESSAGE) return 0;
   if (!w->parent) cmd=u32_startup_show(w,cmd);
   BOOL old = !!(w->style & WS_VISIBLE);
   DWORD prev = w->style;

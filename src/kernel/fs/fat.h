@@ -14,6 +14,9 @@ enum fat_ro_reason { FAT_RO_REQUEST=1, FAT_RO_DURABILITY=2, FAT_RO_DIRTY=4,
     FAT_RO_IO_FLAG=8, FAT_RO_COPIES=16, FAT_RO_CORRUPT=32, FAT_RO_LOST=64, FAT_RO_WRITE_ERROR=128,
     FAT_RO_ACTIVE_ONLY=256, FAT_RO_DMF=512, FAT_RO_WRITE_PROTECTED=1024 };
 struct fat_times { uint16_t create_date, create_time, access_date, write_date, write_time; uint8_t create_tenths; };
+/* Numeric-tail-free basis shared with INT 21h/71A8h. 0 exact, 1 lossy,
+ * negative FS error. Collision handling remains private to FAT creation. */
+int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK };
@@ -180,8 +183,9 @@ struct fat_transaction_args {
     uint64_t sequence; /* caller's guarded snapshot, checked before planning */
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
+    uint16_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
-    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA */
+    bool flag; /* PUBLISH: finish; LOG_WRITE: buffered DATA; TRUNCATE: replace attributes */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -309,6 +313,8 @@ int fat_next(struct fat_volume *, uint32_t directory, uint32_t *cursor, struct f
 int fat_next_dos(struct fat_volume *, uint32_t directory, uint32_t *cursor, struct fat_entry *);
 int fat_lookup(struct fat_volume *, uint32_t directory, const char *, struct fat_entry *);
 int fat_create(struct fat_volume *, uint32_t directory, const char *, uint8_t attr, struct fat_entry *);
+int fat_create_hint(struct fat_volume *,uint32_t,const char *,uint8_t,unsigned,struct fat_entry *);
+int fat_recreate(struct fat_volume *,struct fat_entry *,uint8_t);
 /* Without a cursor every call resolves its first cluster from the chain start. */
 int fat_read(struct fat_volume *, const struct fat_entry *, uint64_t position, void *, size_t, size_t *done);
 /* f3-51c: the same read continuing from the open file's cursor when the
@@ -328,8 +334,9 @@ int fat_truncate(struct fat_volume *, struct fat_entry *, uint64_t size);
 /* f0-49 pagefile growth: zero-filled in-place extension to size bytes via the
  * append publication order; live clusters are never relocated. */
 int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);
-/* Exclusive pagefile only: in-place metadata reservation, no data writes.
- * The caller must never expose bytes not written since opening the store. */
+/* Metadata reservation, no data writes. Pagefile owners initialize slots
+ * before reading; DOS preallocation is restricted to its private logical
+ * disk, where DOS permits the previous contents of allocated sectors. */
 int fat_reserve(struct fat_volume *, struct fat_entry *, uint32_t size);
 /* Reserved boot-log chain only: data writes do not allocate or publish
  * metadata. Caller owns the chain and bounds writes by its reservation. */

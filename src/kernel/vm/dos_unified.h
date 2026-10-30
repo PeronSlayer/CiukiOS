@@ -102,6 +102,9 @@ struct dos_unified {
     struct dfv2_process process[DFV2_PROCESSES];
     uint32_t generation,serial;
     uint32_t upper_first,upper_end; /* UMB RAM a process may occupy; empty by default */
+    /* Host-owned real-mode stack RAM, supplied by the VM adapter. Only
+     * direct caller iregs may use it; registered kernel areas stay low. */
+    uint32_t rm_stack_first,rm_stack_end;
     uint16_t selected,owning;
     bool registered,bound,dead,pending;
     uint64_t token,tokens;
