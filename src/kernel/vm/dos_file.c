@@ -613,8 +613,11 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (ah==0x44 && al==0x11) return n ? 0 : -FS_EOPNOTSUPP;
         if (!n) return dos_drive_control_error(category,minor);
         struct dos_file_far packet={f->dx,f->ds}; uint8_t b[92]={0};
-        if (!check(d,packet,n,true) || !check(d,packet,minor==0x60 ? 1 : 2,false)) return BAD_POINTER;
-        read_guest(d,packet,b,minor==0x60 ? 1 : 2);
+        /* AH=69h supplies the info level in BH, not in the output buffer.
+         * Keep IOCTL packet input validation separate from that ABI. */
+        unsigned input=ah==0x69 ? 0 : minor==0x60 ? 1 : 2;
+        if (!check(d,packet,n,true) || (input && !check(d,packet,input,false))) return BAD_POINTER;
+        if (input) read_guest(d,packet,b,input);
         t=d->view[g].table; t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
         e=dos_drive_packet(t,d->view[g].drive,d->view[g].generation,category,minor,b);
         if (!e) write_guest(d,packet,b,n);

@@ -351,8 +351,10 @@ static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
         if (ah==0x44 && al==0x11) return n ? 0 : -FS_EOPNOTSUPP;
         if (!n) return dos_drive_control_error(category,minor);
         struct dos_file_far packet=at(k->ds,k->dx); uint8_t b[92]={0};
+        /* AH=69h's input level is BH; DS:DX is an output-only record. */
+        unsigned input=ah==0x69 ? 0 : minor==0x60 ? 1 : 2;
         if (n>65536u-packet.off || !s->ops.check(s->ops.arg,lin(packet),n,true) ||
-            !grd(s,packet,b,minor==0x60 ? 1 : 2)) return IFS_BAD_POINTER;
+            (input && !grd(s,packet,b,input))) return IFS_BAD_POINTER;
         struct vfs_table *t=use(s,s->view[g].table,0);
         e=dos_drive_packet(t,s->view[g].drive,s->view[g].generation,category,minor,b);
         return e ? e : gwr(s,packet,b,n) ? 0 : IFS_BAD_POINTER;

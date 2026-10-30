@@ -41,10 +41,15 @@ static void drive_control_tests(struct dfv2_backend *back) {
                 CHECK(packet[0]==0 && packet[1]==0 && packet[2]==0xa5 && packet[95]==0xa5);
             }
         }
-        memset(packet,0,25);
-        struct dfv2_call k={.ax=0x6900,.bx=(uint16_t)drive,.cx=0xbeef,.ds=0x5000,.dx=0x400,.flags=0x203};
+        /* AH=69h takes info level zero in BH. The DS:DX destination is
+         * output-only, including its first word (Descent II call shape). */
+        memset(packet,0xa5,26);
+        struct dfv2_call k={.ax=0x440d,.bx=(uint16_t)drive,.cx=0x866,.ds=0x5000,.dx=0x400,.flags=0x203};
         k=control_call(back,k,false);
-        CHECK(!(k.flags&1) && k.cx==0xbeef && !memcmp(packet,id,25));
+        CHECK((k.flags&1) && k.ax==87 && packet[0]==0xa5 && packet[25]==0xa5);
+        k.ax=0x6900; k.cx=0xbeef;
+        k=control_call(back,k,false);
+        CHECK(!(k.flags&1) && k.cx==0xbeef && !memcmp(packet,id,25) && packet[25]==0xa5);
         unsigned before=writes; packet[2]^=1; uint8_t saved[25]; memcpy(saved,packet,25);
         k.ax=0x6901; k.flags=0x202; k=control_call(back,k,false);
         CHECK((k.flags&1) && k.ax==5 && writes==before && !memcmp(saved,packet,25));
@@ -66,16 +71,22 @@ static void drive_control_tests(struct dfv2_backend *back) {
         k.cx=0x4860; packet[0]=0; k.ax=0x440d; k=control_call(back,k,false); CHECK((k.flags&1) && k.ax==1);
     }
     /* Default drive (BL=0) and explicit C: identify the same volume. */
-    memset(packet,0,25);
+    memset(packet,0xa5,26);
     struct dfv2_call k={.ax=0x6900,.ds=0x5000,.dx=0x400}; k=control_call(back,k,false);
-    CHECK(!(k.flags&1) && fs_rd32(packet+2)==volume.volume_serial);
+    CHECK(!(k.flags&1) && fs_rd16(packet)==0 && fs_rd32(packet+2)==volume.volume_serial && packet[25]==0xa5);
+    uint8_t default_id[26]; memcpy(default_id,packet,sizeof(default_id));
+    unsigned before=writes;
+    k.ax=0x6901; k=control_call(back,k,false);
+    CHECK((k.flags&1) && k.ax==5 && writes==before && !memcmp(packet,default_id,sizeof(default_id)));
     /* Every new family on A: passes unchanged to the real guest driver. */
     for (unsigned i=0;i<sizeof(minors)/sizeof(minors[0])+3;i++) {
         unsigned minor=i<sizeof(minors)/sizeof(minors[0]) ? minors[i] : 0;
         k=(struct dfv2_call){.ax=i<sizeof(minors)/sizeof(minors[0]) ? 0x440d : i==12 ? 0x6900 : i==13 ? 0x6901 : 0x4411,
             .bx=1,.cx=(uint16_t)(0x800|minor),.ds=0x5000,.dx=0x400,.flags=0x203};
         if (minor==0x4b || minor==0x6b) k.bx=0x100;
-        struct dfv2_call original=k; k=control_call(back,k,true); CHECK(!memcmp(&k,&original,sizeof(k)));
+        memset(packet,0xa5,26); uint8_t saved[26]; memcpy(saved,packet,sizeof(saved));
+        struct dfv2_call original=k; k=control_call(back,k,true);
+        CHECK(!memcmp(&k,&original,sizeof(k)) && !memcmp(packet,saved,sizeof(saved)));
     }
     /* No adapter claims an LFN API; the fork's real dispatcher owns 7100h. */
     k=(struct dfv2_call){.ax=0x71a0,.ds=0x5000,.dx=0x400,.es=0x5000,.di=0x500,.cx=32,.flags=0x203};

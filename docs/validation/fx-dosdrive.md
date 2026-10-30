@@ -125,7 +125,7 @@ the table. It does not claim that the full Windows 98 LFN API exists.
 | 21h/52h, 2Fh/1217h | Physical/local CDS 4000h, IFS byte 2; query DPB in LoL chain | Same local flags and view DPB | Original physical CDS/DPB; chain link retained |
 | 21h/5F02h, 5F05h; 2Fh/111Eh, 111Fh | Not a network assignment | Not a network assignment | Not a network assignment |
 | 21h/60h, 2Fh/1123h | Native local canonical path; 1123h chains as before | Local canonical path; IFS path access remains gated | Original canonicalization |
-| 21h/6900h (volume ID) | Same 25-byte ID as 440Dh/0866h; BH=0, AL=0; errors returned without INT 24h | Same, read-only | Original block IOCTL 0866h |
+| 21h/6900h (volume ID) | Same 25-byte ID as 440Dh/0866h; BH=0, AL=0; DS:DX output-only; errors returned without INT 24h | Same, read-only | Original block IOCTL 0866h |
 | 21h/71A0h (LFN volume info) | Upstream CF=1, AX=7100h, buffers unchanged; no 71xxh API | Same | Same |
 | 21h/7302h | Extended DPB copy; CX<63 -> DOS 24; SI signature controls pointer fields | Same, with protected view geometry | Original K2043 extended DPB |
 | 21h/7303h | Existing K2043 extended-space path over 110Ch, spc masked to AL | Same; read-only policy unchanged | Original K2043 extended-space path |
@@ -213,3 +213,56 @@ postimage SHA-256 pins and the source licence ledger were refreshed.
 See `build/codex/fx-dosdrive2-report.md` for exact commands, failures and
 remaining qualification. Host functional assertions are distinct from a
 successful sanitizer process exit; blocked runs are not green suites.
+
+## Amendment 2: AH=69h output-buffer semantics
+
+Research checked on 2026-10-30 against
+[RBIL AH=69h](https://fd.lod.bz/rbil/interrup/dos_kernel/2169.html),
+[generic block IOCTL](https://fd.lod.bz/rbil/interrup/dos_kernel/21440d.html),
+and the SHA-verified K2043 archive's `kernel/inthndlr.c`, `kernel/ioctl.c`
+and `kernel/dsk.c` ([upstream dispatcher](https://github.com/FDOS/kernel/blob/ke2043/kernel/inthndlr.c),
+[upstream driver](https://github.com/FDOS/kernel/blob/ke2043/kernel/dsk.c)).
+AH=69h supplies the input information level in BH. Its GET destination at
+DS:DX does not supply another input level; the returned record starts with
+the level word. The upstream block driver's GET copies serial/label/type
+without validating the destination's old level word. The Resource Kit
+`wrkc29_2.htm` was checked again for local/remote IFS routing; it does not
+specify this interrupt's packet ABI.
+
+On the unified image, `int21_service()` calls `ciuki_direct()` before its
+own AH=69h switch. The live backend claims AH=69h, so `CIUKIDF.SYS` invokes
+the DFV2 direct gate, which calls `dfv2_ifs`'s direct `drive_query()`.
+Owned C:/D: never reach the fork's AH=69h-to-440Dh conversion or a local
+11xxh redirector request. This explains why the logged function remains
+6900h. The old adapter read the destination's first word and passed it to
+`dos_drive_packet()`, whose media-ID input check returned `-FS_EINVAL`
+(DOS 87) when that word was nonzero. A prefilled-buffer regression
+reproduced this failure before the fix. The evidence does not include the
+original installer's buffer bytes, so that final installer confirmation
+remains with the lead.
+
+Both native adapters now validate the writable 25-byte destination while
+providing a zero-initialized internal query record; AH=69h does not read
+the caller's old packet. BH/subfunction checks, invalid-memory and stale
+generation errors, no-INT24 handling, and 440Dh's separate packet-input
+validation remain. GET returns the existing media ID for explicit C:/D:
+and BL=0. SET retains amendment 1's existing access-denied policy on both
+managed views, without packet or disk writes. No guest fork, public ABI,
+metadata authority or raw-sector policy changed.
+
+The file-API regressions run through both production adapters, with a
+nonzero old destination word, exact 25-byte output and a guard byte,
+BL=0/3/4, denied SET and byte-exact unowned-floppy chaining. H57 adds the
+same real INT 21h sequence and compares unowned A:'s GET/SET results,
+guarded packets and INT24 counts with pristine K2043 in separate boots.
+That floppy fixture has no media; it does not qualify serial changes on
+a physical diskette. The file-API suite passes with ASan/UBSan and the
+script's existing leak-detection setting; the ten unified-fork input tests
+pass. H57 stops before any guest assertion: Open Watcom `wmake` receives
+“Bad system call” at the first build command. The new guest suite assembles,
+but fork requalification remains blocked. DOS identity's three enabled
+child programs reach their final functional checks, then exit nonzero on
+a LeakSanitizer fatal error; the suite is not green (three failures, one
+expected fork skip). Leak detection was not disabled. Exact commands,
+first failures and remaining qualification are in
+`build/codex/fx-dosdrive3-report.md`.

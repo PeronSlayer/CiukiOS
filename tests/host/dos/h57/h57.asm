@@ -3,7 +3,8 @@
 ; "H57 <test> FAIL <step> ax=<ax>"; port EAh ends the run. Port EBh is the
 ; harness control (00 disarm, 1n n provider read faults, 1F persistent,
 ; 20 sample the native ledger). Mode (first tail character): F full suite,
-; U unowned (activation refused, /LOCAL), A abort child.
+; U unowned (activation refused, /LOCAL), A abort child,
+; P serial queries on the unowned floppy (compared with pristine K2043).
 ; Every result is a genuine DOS call through the fork's own dispatcher.
 ; SPDX-License-Identifier: GPL-2.0-only
 bits 16
@@ -43,14 +44,20 @@ start:
     mov [mode], al
     cmp al, 'A'
     je child_abort
+    cmp al, 'P'
+    je .floppy
     cmp al, 'U'
     jne .full
     TEST t_local, 'local'
+    jmp finish
+.floppy:
+    TEST t_floppy_serial, 'serial-floppy'
     jmp finish
 .full:
     TEST t_classify, 'classify'
     TEST t_drive_queries, 'local-drive-queries'
     TEST t_drive_controls, 'local-drive-controls'
+    TEST t_serial, 'serial-output-buffer'
     TEST t_deice, 'deice-drive-sequence'
     TEST t_files, 'files'
     TEST t_dup, 'dup'
@@ -440,6 +447,114 @@ t_drive_controls:
     inc byte [control_root]
     jmp .lfn
 .done:
+    xor ax, ax
+    ret
+
+t_serial:
+    ; Installer shape: AX=6900h, BH=info level 0, BL=0 or 3,
+    ; DS:DX -> a reused destination whose first word is not an input.
+    ; Also qualify D: and both SET aliases without granting write access.
+    mov byte [query_drive], 0
+.drive:
+    mov ah, 0x0e
+    mov dl, 2
+    int 0x21
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_id
+    mov word [control_id], 0
+    mov ax, 0x440d
+    mov cx, 0x0866
+    int 0x21
+    EXPECT jnc, 1
+    mov di, control_packet
+    mov cx, 48
+    mov ax, 0xa5a5
+    rep stosw
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_packet
+    mov cx, 0x1357
+    mov ax, 0x6900
+    int 0x21
+    EXPECT jnc, 2
+    cmp cx, 0x1357
+    EXPECT je, 3
+    cmp word [control_packet], 0
+    EXPECT je, 4
+    cmp byte [control_packet+25], 0xa5
+    EXPECT je, 5
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 6
+    mov ax, 0x6901
+    int 0x21
+    EXPECT jc, 7
+    cmp ax, 5
+    EXPECT je, 8
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 9
+    cmp byte [control_packet+25], 0xa5
+    EXPECT je, 10
+    cmp byte [query_drive], 4
+    je .done
+    cmp byte [query_drive], 0
+    jne .next
+    mov byte [query_drive], 2
+.next:
+    inc byte [query_drive]
+    jmp .drive
+.done:
+    xor ax, ax
+    ret
+
+t_floppy_serial:
+    ; A: has no media in this fixture. Compare complete errors/packets and
+    ; INT 24h behavior with pristine K2043, outside the no-INT13 C:/D: boot.
+    mov byte [query_drive], 0
+.call:
+    mov al, 3
+    call install24
+    mov di, control_packet
+    mov cx, 48
+    mov ax, 0xa5a5
+    rep stosw
+    mov word [control_packet], 0
+    mov bx, 1                    ; A:, info level zero
+    mov dx, control_packet
+    mov ah, 0x69
+    mov al, [query_drive]
+    int 0x21
+    mov [serial_ax], ax
+    pushf
+    pop ax
+    and ax, 1
+    mov [serial_cf], ax
+    mov si, msg_serial
+    call puts
+    mov ax, [serial_ax]
+    call hex
+    mov ax, [serial_cf]
+    call hex
+    mov ax, [crit_count]
+    call hex
+    mov si, control_packet
+    mov cx, 26
+.packet:
+    xor ax, ax
+    lodsb
+    call hex
+    loop .packet
+    mov si, crlf
+    call puts
+    inc byte [query_drive]
+    cmp byte [query_drive], 2
+    jb .call
     xor ax, ax
     ret
 
@@ -1453,6 +1568,9 @@ control_denied db 0x46, 0x4a, 0x4b, 0x6a, 0x6b, 0x41, 0x61, 0
 control_root db 'C:\', 0
 control_packet times 96 db 0
 control_id times 25 db 0
+serial_ax dw 0
+serial_cf dw 0
+msg_serial db 'H57 SERIAL ', 0
 deice_path db 'C:\DOOMS', 0
 msg_pass db ' PASS', 13, 10, 0
 msg_fail db ' FAIL ', 0
