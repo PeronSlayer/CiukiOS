@@ -1304,9 +1304,9 @@ static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, b
 int fat_extend(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
     return extend(v,file,size,true);
 }
-/* Privileged pagefile reservation: only FAT/length metadata is durable.
- * Its exclusive owner never reads a slot before writing it in this boot.
- * Ordinary append/extension retains zero initialization. */
+/* Metadata-only reservation: the pagefile owner writes slots before reading;
+ * DOS preallocation on its private logical disk retains DOS's unchanged
+ * sector contents. Ordinary native append/extension initializes its data. */
 int fat_reserve(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
     return extend(v,file,size,false);
 }

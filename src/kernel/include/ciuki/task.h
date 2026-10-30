@@ -97,6 +97,15 @@ struct task {
     uint64_t device_ticks;
     uint64_t device_cycles, device_base; /* shared-budget CPU, report windows */
     uint64_t run_cycles, window_base, kernel_ticks, user_ticks;
+    /* Completed blocked intervals, independent of sampled CPU time. */
+    uint64_t blocked_ticks, blocked_since;
+    bool blocked_open;
+    uint32_t w32_wait_kind;
+    uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
+    uint64_t w32_slow_window;
+    uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
+    uint32_t w32_file_window, w32_file_count;
+    bool w32_activity_valid;
     uint64_t kernel_base, user_base, account_start, stretch_start, max_stretch;
     /* f2-96: firmware (SMM) time proven inside the open accounting interval;
      * the next charge leaves it out of the scheduler budgets (cpustat.c). */

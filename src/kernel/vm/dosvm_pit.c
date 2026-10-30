@@ -61,6 +61,7 @@ static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 void dosvm_pit_init(struct dosvm *v)
 {
     memset(&v->pit, 0, sizeof(v->pit));
+    v->pit.guest_at = dosvm_guest_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
         c->reload = c->pending = 65536; c->access = 3;
@@ -72,6 +73,7 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
 {
     (void)arg;
     if (width != 1) return -V86_EPERM;
+    dosvm_pit_sync(v);
     uint8_t b = *value;
     if (port == 0x61) {
         if (write) { v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1); }
@@ -175,17 +177,16 @@ void dosvm_pit_complete(struct dosvm *v)
     v->pit.irq0_guest = v->pit.foreground_cycles;
     v->pit.irq0_paced = true;
 }
-/* Keep readback and audio on their common device clock. Under overload,
- * flow-control IRQ0 using foreground CPU, not wall time spent in the
- * monitor, another task or the previous ISR. See fx-gameport.md. The
- * accounting is closed at guest exits/task switches, before completion.
- * Clock-task calls see only the already closed guest execution intervals. */
+/* IRQ0 completion leaves foreground time before another handler. HLT is
+ * different from descheduling: a genuinely future edge can wake it even
+ * though no more guest instructions retire. Old debt alone cannot do so. */
 static bool pit_foreground_ready(const struct dosvm *v, uint32_t half)
 {
     if (!v->pit.irq0_paced) return true;
+    if (v->pit.halted && v->pit.edges > v->pit.halt_edges) return true;
     if (!g_tsc_per_ms) return v->pit.clocks - v->pit.irq0_clock >= half;
     uint64_t budget = g_tsc_per_ms / 10u; /* at most 100 us */
-    uint64_t period_budget = g_tsc_per_ms * half / 1193u;
+    uint64_t period_budget = g_tsc_per_ms * half * 1000u / DOSVM_PIT_HZ;
     if (period_budget < budget) budget = period_budget;
     if (!budget) budget = 1;
     return v->pit.foreground_cycles - v->pit.irq0_guest >= budget;
@@ -198,20 +199,19 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
     bool in_service = v->monitor.pic[0].isr & 1u;
     bool held = dosvm_irq_held(v, 0);
     irq_restore(flags);
-    if (masked) {
-        v->pit.owed = 0;
-        if (edges) { dosvm_irq_raise(v->info.key, 0); v->pit.irq0_clock = v->pit.clocks; }
-        return;
-    }
     uint64_t owed = v->pit.owed + edges;
     if (!owed) return;
     /* New edges cannot bypass completion pacing. At most two pending
      * edges survive, including a request already latched in the PIC. */
     uint32_t half = (v->pit.channel[0].reload + 1u) / 2u; /* at least one CLK */
     bool paced = edges || (!in_service && v->pit.clocks - v->pit.irq0_clock >= half);
-    if (!held && !requested && paced && pit_foreground_ready(v, half)) {
-        dosvm_irq_raise(v->info.key, 0);
+    if (!v->fullscreen_parked && !masked && !held && !requested && paced && pit_foreground_ready(v, half)) {
+        /* PIT requests never enter generic irq.owed, including masked
+         * edges and early EOI. This is their only route into PIC IRR. */
+        v86_irq_raise(&v->monitor, 0);
+        dosvm_idle_wake(v);
         dosvm_pit_complete(v); /* consume the allowance even across timeout */
+        v->pit.halt_edges = v->pit.edges;
         if (!edges) v->pit.reinjected++;
         owed--;
     }
@@ -220,19 +220,79 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
     if (owed > v->pit.owed_max) v->pit.owed_max = owed;
     v->pit.owed = owed;
 }
-void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
+static void pit_advance_us(struct dosvm *v, uint64_t us)
 {
-    /* The VM return boundary may also drain owed edges with ticks=0. Keep
-     * it atomic with the independent VM clock task's count/queue update. */
     uint32_t flags = irq_save();
-    /* Counter/latch time must agree with OPL/SB time even after a long
-     * deschedule. Advance analytically, never once per elapsed edge.
-     * Only delivery coalesces; the device clock does not lose time. */
-    uint64_t clocks = ticks * 1193u;
+    uint64_t fraction = us % 1000000u * DOSVM_PIT_HZ + v->pit.clock_fraction;
+    uint64_t clocks = us / 1000000u * DOSVM_PIT_HZ + fraction / 1000000u;
+    v->pit.clock_fraction = fraction % 1000000u;
+    v->pit.us += us;
+    uint64_t old = v->pit.clocks;
     v->pit.clocks += clocks;
     for (unsigned i = 0; i < 3; i++) {
         uint64_t edges = pit_advance_channel(&v->pit.channel[i], clocks);
-        if (!i) { v->pit.edges += edges; pit_irq0(v, edges); }
+        if (!i) {
+            const struct dosvm_pit_channel *c = &v->pit.channel[0];
+            /* With the BIOS divisor, follow actual OUT wraps, including
+             * the one-CLK load delay. Custom divisors retain the BIOS
+             * oscillator's 65536-clock rate independently of INT 8. */
+            v->bios_guest_pending += c->reload == 65536u &&
+                (c->mode == 2 || c->mode == 3) ? edges : v->pit.clocks / 65536u - old / 65536u;
+            v->pit.edges += edges; pit_irq0(v, edges);
+        }
+    }
+    if (clocks) dosvm_bios_clock(v);
+    irq_restore(flags);
+}
+void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
+{
+    pit_advance_us(v, ticks * 1000u);
+}
+/* Retired ISA accesses consume device time even when a monitor burst
+ * retires them without returning to the CPU. This is not PCM wall time
+ * or foreground instruction credit. The uncalibrated OPL has its own
+ * existing elapsed-ms/I/O fallback. */
+void dosvm_pit_io_delay(struct dosvm *v, unsigned us)
+{
+    uint32_t flags = irq_save();
+    dosvm_pit_sync(v);
+    if (g_tsc_per_ms && !v->fullscreen_parked) pit_advance_us(v, us);
+    irq_restore(flags);
+}
+void dosvm_pit_sync(struct dosvm *v)
+{
+    if (!g_tsc_per_ms) return;
+    uint32_t flags = irq_save();
+    uint64_t guest = dosvm_guest_clock(v), cycles = guest - v->pit.guest_at;
+    v->pit.guest_at = guest;
+    if (v->pit.halted) {
+        uint64_t now = dosvm_perf_clock();
+        /* HLT begins/ends at synchronized boundaries. Use its precise
+         * interval instead of whole host ticks, which can overlap the
+         * execution preceding HLT by nearly a millisecond every cycle.
+         * No guest executes inside this interval, even if a task switch
+         * restored the guest accounting phase before its monitor woke. */
+        cycles = now - v->pit.halt_stamp;
+        v->pit.halt_stamp = now;
+    }
+    /* Rebase both clocks while suspended. Callers synchronize before
+     * setting parked and once more before clearing it, even if the clock
+     * worker never ran between those two boundaries. */
+    if (v->fullscreen_parked || !cycles) { irq_restore(flags); return; }
+    uint64_t fraction = cycles % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
+    uint64_t us = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms;
+    v->pit.cycle_fraction = fraction % g_tsc_per_ms;
+    if (us) pit_advance_us(v, us);
+    irq_restore(flags);
+}
+void dosvm_pit_halt(struct dosvm *v, bool halted)
+{
+    uint32_t flags = irq_save();
+    dosvm_pit_sync(v);
+    if (halted != v->pit.halted) {
+        v->pit.halted = halted;
+        v->pit.halt_stamp = dosvm_perf_clock();
+        v->pit.halt_edges = v->pit.edges;
     }
     irq_restore(flags);
 }

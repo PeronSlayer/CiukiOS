@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: MIT */
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
+#include <stdint.h>
+static int fixture_history_get(uint32_t,const char *,const char *,char *,unsigned);
+static int fixture_history_set(uint32_t,const char *,const char *,const char *);
+#define fm_registry_root_get fixture_history_get
+#define fm_registry_root_set fixture_history_set
 #include "fake.h"
 #ifndef __i386__
 #undef DT_UNKNOWN
@@ -41,6 +46,7 @@ static unsigned startup_display_sets;
 static uint16_t startup_display_last_mode;
 /* Keep the cfg_writer.write member out of the write() syscall macro below. */
 #include "../../../apps/desktop/settings_io.h"
+#include "../../../apps/desktop/customize_io.h"
 #define CIUKI_RUNTIME_H
 #define CIUKI_RAW_H
 #define CU_PTR(p) ((uintptr_t)(p))
@@ -143,7 +149,32 @@ static inline uint32_t shell_screen_unavailable(uintptr_t a,uintptr_t b,uintptr_
 #undef CU_CALL
 #define CU_CALL(n,a,b,c,d,e,f) shell_screen_unavailable(a,b,c,d,e,f)
 #endif
+/* Inject failures at the existing registry boundary; production history
+ * parsing, persistence order, worker completion and UI scheduling run below. */
 #include "../../../apps/desktop/desktop.c"
+#undef fm_registry_root_get
+#undef fm_registry_root_set
+extern int fm_registry_root_get(uint32_t,const char *,const char *,char *,unsigned);
+extern int fm_registry_root_set(uint32_t,const char *,const char *,const char *);
+static int history_fixture,history_fixture_error,history_fixture_set_fail;
+static unsigned history_fixture_sets;
+static char history_fixture_order[27],history_fixture_command[DESK_RUN_MAX+2];
+static int fixture_history_get(uint32_t root,const char *key,const char *name,char *out,unsigned cap)
+{
+    if (!history_fixture) return fm_registry_root_get(root,key,name,out,cap);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));
+    if (history_fixture_error) return history_fixture_error;
+    snprintf(out,cap,"%s",!strcmp(name,"MRUList") ? history_fixture_order : history_fixture_command);return 0;
+}
+static int fixture_history_set(uint32_t root,const char *key,const char *name,const char *value)
+{
+    if (!history_fixture) return fm_registry_root_set(root,key,name,value);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));history_fixture_sets++;
+    if (history_fixture_set_fail && !strcmp(name,"MRUList")) return -EPIPE;
+    if (!strcmp(name,"MRUList")) snprintf(history_fixture_order,sizeof(history_fixture_order),"%s",value);
+    else snprintf(history_fixture_command,sizeof(history_fixture_command),"%s",value);
+    return 0;
+}
 /* Lifecycle flush uses the real desktop worker; only the broker RPC is faked. */
 static pthread_mutex_t flush_fixture_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t flush_fixture_changed=PTHREAD_COND_INITIALIZER;
@@ -1559,6 +1590,23 @@ static void test_g9_run(void)
     desk_focus(&d,run); w->history_requested=0; w->history_done=1;
     strcpy(w->history.order,"a"); strcpy(w->history.commands[0],"hello");
     links_service(&d); assert(!strcmp(d.sh.run->history.order,"a"));
+    history_fixture=1;history_fixture_error=-EPIPE;
+    strcpy(w->history_save,"hello --again");w->history_requested=0;w->history_busy=1;w->history_job_epoch=w->history_epoch;
+    w->history_deadline_ns=d.now_ns+RUN_HISTORY_SAVE_NS;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !w->history_requested && !strcmp(w->history_save,"hello --again"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello") && !run_history_idle());
+    assert(!d.sh.notification.active);
+    d.now_ns=w->history_retry_ns;links_service(&d);assert(w->history_requested);
+    history_fixture_error=0;history_fixture_set_fail=1;w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !strcmp(w->history_save,"hello --again") && !history_fixture_order[0]);
+    assert(!strcmp(history_fixture_command,"hello --again\\1") && !d.sh.notification.active);
+    history_fixture_set_fail=0;d.now_ns=w->history_retry_ns;links_service(&d);w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(!w->history_retry_ns && !w->history_save[0] && !strcmp(history_fixture_order,"a"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello --again") && history_fixture_sets==4 && !d.sh.notification.active);
+    history_fixture=0;
     struct desk_launch_request request={.origin=DESK_LAUNCH_RUN}; strcpy(request.run_command,missing);
     desk_launch_completed(&d,&request,"game.exe",-ENOEXEC); assert(d.sh.run && !strcmp(d.sh.run_text,missing));
     assert(!d.sh.run_save_count);
@@ -1572,6 +1620,95 @@ static void test_g9_run(void)
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
     puts("PASS G9 production Run: case-insensitive environment, native launch/history, external worker queue/busy/completion, error correction, late native failure/success");
 }
+static void history_outage_complete(struct links_worker *w)
+{
+    assert(w->history_requested);
+    w->history_requested=0; w->history_busy=1;
+    links_history_once(w); links_service(w->desktop);
+}
+static void test_history_bounds(void)
+{
+    struct links_worker *previous=links_worker,*w=calloc(1,sizeof(*w)); assert(w);
+    assert(!pthread_mutex_init(&w->mutex,NULL)); assert(!pthread_cond_init(&w->changed,NULL));
+    static struct desktop ordinary;
+    fake_reset(); desk_init(&ordinary,&fake_ops,640,480); desk_shell_enable(&ordinary);
+    ordinary.now_ns=1000000000ull;w->desktop=&ordinary;links_worker=w;
+    history_fixture=1;history_fixture_error=-EPIPE;
+    desk_run_remember(&ordinary,"exhausted");links_service(&ordinary);
+    for (unsigned attempt=0;attempt<RUN_HISTORY_ATTEMPTS;attempt++) {
+        history_outage_complete(w);
+        if (attempt+1<RUN_HISTORY_ATTEMPTS) {
+            assert(w->history_retry_ns);ordinary.now_ns=w->history_retry_ns;links_service(&ordinary);
+        }
+    }
+    assert(run_history_idle() && !w->history_save[0] && !w->history_deadline_ns && !ordinary.sh.notification.active);
+    /* A later save gets its own full budget rather than queuing behind the
+     * exhausted one, and recovers through the production registry boundary. */
+    desk_run_remember(&ordinary,"later");links_service(&ordinary);
+    assert(w->history_attempts==0 && !strcmp(w->history_save,"later"));
+    history_fixture_error=0;history_outage_complete(w);
+    assert(run_history_idle() && !strcmp(history_fixture_command,"later\\1"));
+    /* The wall-clock budget also expires while waiting to retry. */
+    history_fixture_error=-EPIPE;desk_run_remember(&ordinary,"deadline");links_service(&ordinary);
+    history_outage_complete(w);ordinary.now_ns=w->history_deadline_ns;links_service(&ordinary);
+    assert(run_history_idle() && !w->history_save[0] && !w->history_retry_ns);
+    drop_all(&ordinary);fake_reset();
+    for (int action=2;action<=3;action++) {
+        es_setup();struct desktop *d=&shutdown_desktop;
+        w->desktop=d;d->power_request=power_request;d->session_flush=session_flush;d->logoff=es_logoff;
+        es_logoffs=0;last_power_action=0;
+        desk_run_remember(d,"outage-at-shutdown");links_service(d);history_outage_complete(w);
+        uint64_t start=d->now_ns;
+        desk_session_begin(d,action);shutdown_at(start);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        assert(w->history_drain_ns);
+        /* Include queued saves and a pending completion at the drain limit.
+         * The obsolete job cannot restore a retry after abandonment. */
+        desk_run_remember(d,"queued-during-outage");
+        d->now_ns=w->history_retry_ns;links_service(d);
+        assert(w->history_requested);w->history_requested=0;w->history_busy=1;
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS-1);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS+DESK_POWER_RETRY_NS);
+        assert(!w->history_save[0] && !w->history_retry_ns && !d->sh.run_save_count);
+        links_history_once(w); /* stale dispatched request returns after abandonment */
+        assert(!w->history_busy && !w->history_done && !w->history_retry_ns);
+        if (action==3) assert(es_logoffs==1 && last_power_action!=CIUKI_POWER_OFF && !d->power.state);
+        else {
+            unsigned done=0;
+            for (unsigned i=0;i<2000 && !done;i++) {
+                struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+                pthread_mutex_lock(&power_call_lock);done=power_call_done;pthread_mutex_unlock(&power_call_lock);
+            }
+            assert(done);shutdown_at(start+RUN_HISTORY_DRAIN_NS+2*DESK_POWER_RETRY_NS);
+            assert(last_power_action==CIUKI_POWER_OFF && !d->power.state);
+        }
+        assert(!d->power.force_power && !d->sh.notification.active && run_history_idle());
+        shutdown_cleanup();
+        w->history_drain_ns=0;
+    }
+    history_fixture=0;links_worker=previous;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
+    puts("PASS Run history bounds: four attempts, deadline, later-save recovery, ordinary shutdown and Log Off drain without Force");
+}
+#ifndef DESK_FOOTPRINT_TEST
+static void test_custom_launch_result(void)
+{
+    extern int customize_launch_result;
+    extern struct desk_launch_record customize_launched;
+    char directory[]="/tmp/ciuki-custom-launch-XXXXXX";assert(mkdtemp(directory));
+    char path[512];snprintf(path,sizeof(path),"%s/Game.lnk",directory);
+    assert(!sh_shortcut_add(directory,"C:\\Games\\quake3.exe","Game","+set r_mode 3"));
+    customize_launch_result=15;
+    assert(!custom_open_path(path) && !strcmp(customize_launched.target,"C:\\Games\\quake3.exe"));
+    assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
+    customize_launch_result=0;assert(!custom_open_path(path));
+    customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
+    assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
+    customize_launch_result=15;assert(!unlink(path));assert(!rmdir(directory));
+    puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
+}
+#endif
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -1666,6 +1803,9 @@ static void test_failed_settings_snapshot(void)
 }
 int main(int argc,char **argv)
 {
+    #ifndef DESK_FOOTPRINT_TEST
+    test_custom_launch_result();
+    #endif
     test_initial_personal_programs();
     test_failed_settings_snapshot();
     if (argc==2 && !strcmp(argv[1],"--g26c-path")) { test_g26c_path_queue();return 0; }
@@ -1825,7 +1965,7 @@ int main(int argc,char **argv)
     test_cd_player_menu();
     test_games_menu();
     test_help_launch();
-    test_menu_icons(); test_g8_open_with_record(); test_g9_run();
+    test_menu_icons(); test_g8_open_with_record(); test_g9_run(); test_history_bounds();
     test_hwreport_menu();
     test_netsurf_record();
     test_launch_timing();

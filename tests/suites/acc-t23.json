@@ -109,7 +109,7 @@
      "name": "b1-win32-closed",
      "check": "boot",
      "timeout": 30,
-     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=0 titled=0 internal=-1 app=desktop$"
+     "wait": "^\\[win32\\] exit pid=<<boot_win32>> "
     },
     {
      "name": "cd-std-insert",
@@ -458,7 +458,8 @@
     ]
    },
    "timeout": 5400,
-   "title": "Quake III Arena demo: the VISE installer from the protected installer store to its exit (files, shortcuts, never not responding), then the game from the Start menu to its first presented frame and quit",
+   "title": "Quake III Arena demo: VISE install, files and shortcuts; game from the Start menu to its first frame and quit; no CiukiOS-blocked gaps (TCG user work reported)",
+   "forbid": ["^\\[user \\d+\\] \\[desktop\\] notify icon=error "],
    "steps": [
     {
      "template": "boot",
@@ -743,6 +744,7 @@
    "assertions": [
     {
      "name": "installer-never-not-responding",
+     "tcg_user_work": true,
      "check": "install",
      "from": "setup-start",
      "to": "install",
@@ -759,8 +761,9 @@
     },
     {
      "name": "game-never-not-responding",
+     "tcg_user_work": true,
      "check": "game",
-     "from": "game-frame",
+     "from": "game-start",
      "to": "game-exit",
      "max": 0,
      "pattern": "^\\[user \\d+\\] \\[desktop\\] not-responding pid=<<q3>> window=\\d+ state=1 "
@@ -11436,7 +11439,7 @@
      "name": "b1-win32-closed",
      "check": "autologon",
      "timeout": 30,
-     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=0 titled=0 internal=-1 app=desktop$"
+     "wait": "^\\[win32\\] exit pid=<<boot_win32>> "
     },
     {
      "name": "cp1-run",

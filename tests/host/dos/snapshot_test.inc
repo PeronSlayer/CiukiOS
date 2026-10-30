@@ -108,7 +108,41 @@ static void snapshot_mirror_test(void) {
     commit_abandon();
     puts("PASS overlap mirror: old complete publication commits during newer interrupted FAT mirror; power-cut replay stays writable");
 }
+static int (*ordered_append)(struct dos_save *,uint32_t,unsigned,void (*)(void *,uint32_t,void *,unsigned),void *);
+static void scrambled_copy(void *arg,uint32_t at,void *out,unsigned n) { memcpy(out,(uint8_t *)arg+at,n); }
+static int scrambled_append(struct dos_save *s,uint32_t at,unsigned n,
+                            void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    uint8_t bytes[512];
+    /* The digest must not depend on callback order, partial header reads,
+     * repeat reads or a reader that stops part way through the batch. */
+    read_data(arg,2048,bytes,512);
+    read_data(arg,1024+123,bytes,17);
+    read_data(arg,123,bytes,17);
+    read_data(arg,123,bytes,17);
+    uint8_t *encoded=malloc(n); assert(encoded);
+    for (unsigned end=n;end;end-=512) read_data(arg,end-512,encoded+end-512,512);
+    int e=ordered_append(s,at,n,scrambled_copy,encoded);
+    free(encoded); return e;
+}
+static void snapshot_reader_order_test(void) {
+    commit_setup(); struct dos_save *s=durability_provider_save();
+    uint32_t progress=s->progress,drained=s->committed_sectors;
+    unsigned sectors=s->pending+3; /* mount may already own a FAT dirty-bit publication */
+    ordered_append=s->append; s->append=scrambled_append;
+    struct blkdev *p=commit_volume->provider; uint8_t bytes[512];
+    for (unsigned i=0;i<3;i++) { memset(bytes,0x51+i,512); OK(p->write(p,7000+i,1,bytes)); }
+    OK(dos_file_volume_flush(commit_volume));
+    assert(s->progress==progress+1 && s->committed_sectors==drained+sectors && !s->pending);
+    commit_abandon(); commit_reopen(); p=commit_volume->provider;
+    for (unsigned i=0;i<3;i++) {
+        OK(p->read(p,7000+i,1,bytes));
+        for (unsigned j=0;j<512;j++) assert(bytes[j]==0x51+i);
+    }
+    commit_abandon();
+    puts("PASS incremental journal digest: out-of-order, partial and repeated callback reads replay identical committed sectors");
+}
 static void snapshot_tests(void) {
+    snapshot_reader_order_test();
     unsigned events=snapshot_overlap(1);
     for (unsigned at=2;at<=events;at++) assert(snapshot_overlap(at)==events);
     printf("PASS idle overlap: IFS write and committed-prefix read finish at all %u stopped physical writes/barriers; close persists next batch\n",events);
@@ -125,21 +159,22 @@ static void snapshot_tests(void) {
         OK(p->read(p,7003,1,c)); uint8_t zero[512]={0}; assert(!memcmp(c,zero,512));
         commit_abandon();
     }
-    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN};
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_ENOSPC};
     for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned cut=1;cut<=events;cut++) {
         snapshot_setup(); snapshot_cut=cut; snapshot_error=errors[i]; snapshot_inject=true;
         struct dos_save *s=durability_provider_save(); uint32_t frontier=s->committed;
         assert(dos_file_volume_flush(commit_volume)==errors[i]); snapshot_io=0;
         assert(!s->failed && !s->writing && s->frozen && s->buffer && s->committed==frontier);
+        assert(!s->readonly && s->full==(errors[i]==-FS_ENOSPC));
         OK(dos_file_volume_flush(commit_volume)); /* exact old attempt, newer batch remains */
-        assert(s->pending==3 && s->buffer && !s->frozen);
+        assert(s->pending==3 && s->buffer && !s->frozen && !s->full);
         OK(dos_file_volume_flush(commit_volume)); assert(!s->pending && !s->buffer_pages);
         commit_abandon(); commit_reopen();
         uint8_t got[512]; struct blkdev *p=commit_volume->provider;
         for (unsigned row=7001;row<=7003;row++) { OK(p->read(p,row,1,got)); assert(!memcmp(got,snapshot_later,512)); }
         commit_abandon();
     }
-    printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,events*3);
+    printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN/ENOSPC retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,(unsigned)(events*sizeof(errors)/sizeof(*errors)));
     snapshot_mirror_test();
     /* Quota includes both markers, and capacity is shared, not doubled. */
     snapshot_setup(); struct dos_save *s=durability_provider_save();

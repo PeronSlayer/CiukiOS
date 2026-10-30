@@ -7,6 +7,7 @@
  * (behaviour only, no code). Research: docs/design/f3-acceptance.md, f3-05.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/timing.h>
 #include "dosvm_internal.h"
 
 static const uint32_t opl_clock_us[2] = {80, 320};
@@ -17,10 +18,13 @@ void dosvm_opl_init(struct dosvm *v)
     for (unsigned t = 0; t < 2; t++) v->audio.opl.timer[t].period = 256u * opl_clock_us[t];
 }
 
-/* VM microseconds: the elapsed host milliseconds plus the virtual ISA time
- * of OPL accesses inside the current millisecond (about 1 us per access,
- * capped below the next tick), so detection delay loops observe time. */
-static uint64_t opl_us(const struct dosvm *v) { return v->audio.ms * 1000u + v->audio.opl.io_us; }
+/* Status timers share the calibrated guest PIT/ISA timeline. Without TSC,
+ * retain the elapsed-ms plus bounded ISA-I/O fallback. PCM and register
+ * event timestamps below remain on the independent host audio clock. */
+static uint64_t opl_us(const struct dosvm *v)
+{
+    return g_tsc_per_ms ? v->pit.us : v->audio.ms * 1000u + v->audio.opl.io_us;
+}
 uint64_t dosvm_audio_now(const struct dosvm *v)
 {
     return v->audio.clock + (uint64_t)v->audio.opl.io_us * DOSVM_AUDIO_PER_MS / 1000u;
@@ -120,6 +124,7 @@ uint8_t dosvm_opl_status(struct dosvm *v)
  * select array 0 (OPL2 compatibility). */
 uint8_t dosvm_opl_io(struct dosvm *v, unsigned port, bool write, uint8_t value)
 {
+    dosvm_pit_io_delay(v, 1);
     struct dosvm_opl *o = &v->audio.opl;
     if (o->io_us < 999) o->io_us++;
     if (!write) return (port & 1) ? 0xFF : dosvm_opl_status(v);

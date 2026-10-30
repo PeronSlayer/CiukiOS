@@ -346,9 +346,14 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->x=(int32_t)desk_get32(b+12); p->y=(int32_t)desk_get32(b+16);
         p->width=desk_get32(b+20); p->height=desk_get32(b+24); p->scale=desk_get32(b+28);
         p->count=desk_get32(b+32);
-        if (p->count>DESK_TITLE_MAX || n!=36+p->count || !desk_utf8_valid(b+36,p->count) ||
+        if (p->count>DESK_TITLE_MAX || (n!=36+p->count && n!=44+p->count) || !desk_utf8_valid(b+36,p->count) ||
             (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
             (!!p->owner != !!p->owner_generation) || ((p->style&DESK_V3_MODAL) && !p->owner)) return 0;
+        if (n==44+p->count) {
+            if (desk_get32(b+36+p->count)!=DESK_V3_CREATE_STATE_VERSION) return 0;
+            p->flags=desk_get32(b+40+p->count);
+            if (p->flags>3) return 0;
+        }
         memcpy(p->title,b+36,p->count); fd=1; expected=n; break;
     case DESK_V3_PLACE:
         if (!client || n!=28) return 0;
@@ -374,8 +379,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         expected=n; break;
     }
     case DESK_V3_WIN32_HWND:
-        if(!client || n!=4 || !(p->flags=desk_get32(b)))return 0;
-        expected=4;break;
+        if(!client || (n!=4 && n!=8) || !(p->flags=desk_get32(b)))return 0;
+        if(n==8 && !(p->index=desk_get32(b+4)))return 0;
+        expected=n;break;
     case DESK_V3_SOUND:
         if(!client || n!=4 || (p->flags=desk_get32(b))>=32)return 0;
         expected=4;break;

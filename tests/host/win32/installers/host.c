@@ -60,7 +60,10 @@ DWORD W32API GetFullPathNameA(const char *w,DWORD cap,char *p,char **part){
   }
   if(n>=cap)return n+1;memcpy(p,out,n+1);if(part)*part=0;return n;
 }
+unsigned host_file_model_us,host_file_barriers;
+BOOL host_close_failure;
 HANDLE W32API CreateFileA(const char *w,DWORD access,DWORD share,SECURITY_ATTRIBUTES *sa,DWORD disposition,DWORD flags,HANDLE template){
+  host_file_model_us+=1000;
   (void)share;(void)sa;(void)flags;(void)template;char p[1400];
   if(!path(w,p))return K32_INVALID;
   if(w[0]=='D' && (access&0x40000000u)){error=19;return K32_INVALID;}
@@ -70,12 +73,15 @@ HANDLE W32API CreateFileA(const char *w,DWORD access,DWORD share,SECURITY_ATTRIB
   return (HANDLE)(intptr_t)(fd+16);
 }
 BOOL W32API CloseHandle(HANDLE h){
+  host_file_model_us+=500;
   if((uintptr_t)h>=0x100000u){host_closed++;return 1;}
-  return !close((int)(intptr_t)h-16);
+  BOOL ok=!close((int)(intptr_t)h-16);
+  if(host_close_failure){host_close_failure=0;error=1117;return 0;}
+  return ok;
 }
 BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *done,OVERLAPPED *ov){(void)ov;ssize_t r=read((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
-BOOL W32API WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,OVERLAPPED *ov){(void)ov;if(host_full){*done=0;error=112;return 0;}ssize_t r=write((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
-BOOL W32API FlushFileBuffers(HANDLE h){return !fsync((int)(intptr_t)h-16);}
+BOOL W32API WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,OVERLAPPED *ov){host_file_model_us+=500+(n+511)/512;(void)ov;if(host_full){*done=0;error=112;return 0;}ssize_t r=write((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
+BOOL W32API FlushFileBuffers(HANDLE h){host_file_model_us+=100000;host_file_barriers++;return !fsync((int)(intptr_t)h-16);}
 /* G2: drives C: and E: are fixed disks, D: is a CD-ROM, everything else removable; the clock is fixed. */
 DWORD W32API GetDriveTypeA(const char *w){return w && (w[0]=='C' || w[0]=='E')?3:w && w[0]=='D'?5:2;}
 void W32API Sleep(DWORD ms){(void)ms;}

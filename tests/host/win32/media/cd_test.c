@@ -37,8 +37,25 @@ int main(int argc, char **argv) {
   status("status c length track 2", "00:00:36"); status("status c length", "00:00:74");
   status("status c time format", "msf");
   command("info c product", 0); assert(!strcmp(result, "CiukiOS CD Audio"));
+  /* Identity follows the refreshed complete TOC, not the device handle,
+   * time format or the fact that media is still present. Keep trace stable. */
+  char identity[32], same[32];
+  assert(!mciSendStringA("info c identity", identity, sizeof(identity), 0));
+  assert(strlen(identity)==16);
+  assert(mciSendStringA("info c identity", same, 16, 0)==MCIERR_PARAM_OVERFLOW);
+  struct ciuki_media_cd_toc original_toc=cd_model.toc;
+  for (unsigned field=0;field<3;field++) {
+    if (field==0) cd_model.toc.leadout_lba++;
+    else if (field==1) cd_model.toc.tracks[1].start_lba++;
+    else cd_model.toc.tracks[1].control^=4;
+    changed();
+    assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && strcmp(identity,same));
+    cd_model.toc=original_toc; changed();
+    assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && !strcmp(identity,same));
+  }
   command("set c time format bytes", MCIERR_BAD_TIME_FORMAT);
   command("set c time format tmsf", 0);
+  assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && !strcmp(identity,same));
   status("status c position track 2", "02:00:00:00"); status("status c length track 2", "00:00:36");
   command("seek c to 2", 0); status("status c position", "02:00:00:00");
   uint32_t reads = cd_model.reads;
@@ -79,6 +96,7 @@ int main(int argc, char **argv) {
   command("seek c to 2107", 0); command("set c time format msf", 0);
   status("status c position", "00:02:09");
   command("set c door open", 0); status("status c media present", "false");
+  assert(mciSendStringA("info c identity", same, sizeof(same), 0)==MCIERR_DEVICE_NOT_READY);
   command("play c", MCIERR_DEVICE_NOT_READY); command("set c door closed", 0);
   status("status c media present", "true"); finish();
 

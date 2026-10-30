@@ -278,13 +278,18 @@ struct dosvm {
     bool save_lazy_notified, save_lazy_busy, save_flush_debt;
     bool save_view_busy; /* mount/unmount has not published a stable FAT view */
     uint32_t save_lazy_logged; /* g_ticks of the last lazy-run record */
+    uint32_t save_writeback_ms; /* cumulative snapshot I/O + retirement time */
+    uint64_t (*save_progress_clock)(void *); /* same epoch as the unified IFS wall clock */
+    uint64_t save_progress_time;
+    uint32_t save_progress_sequence;
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */
     uint8_t cmos_index;              /* G1: last port 70h index (clock registers) */
     uint32_t bios_ticks, record_lines;
     uint64_t bios_tick_at;
-    uint32_t bios_fraction;
+    uint32_t bios_fraction; /* wall oscillator numerator, denominator 1000 */
+    uint64_t bios_wall_clocks, bios_guest_pending, bios_elapsed_ticks;
     bool started, a20, table_ready, base_open, overlay_open, overlay_created;
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
@@ -584,6 +589,7 @@ void dosvm_disk_provider_init(struct dosvm *,struct blkdev *);
 int dosvm_disk_flush(struct dosvm *);
 void dosvm_disk_bind_volume(struct dosvm *,struct dos_file_volume *);
 int dosvm_disk_write_ready(struct dosvm *);
+uint32_t dosvm_disk_write_progress(struct dosvm *,uint64_t *);
 bool dosvm_disk_view_enter(struct dosvm *);
 void dosvm_disk_view_leave(struct dosvm *,bool);
 void dosvm_disk_poll(void);

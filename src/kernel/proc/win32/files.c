@@ -7,6 +7,7 @@
 #include <ciuki/w32_fonts.h>
 #include <ciuki/com.h>
 #include <ciuki/security_device.h>
+#include "latency.h"
 #pragma weak com_control
 #pragma weak com_rw_user
 /* fs/spool_ring.c; absent from host fixtures that include this file. */
@@ -285,7 +286,7 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   fs_event_wake(&v->volume_changed);
   vfs_unlock(v);
 }
-uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
+static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
   if (!cwd) {
@@ -910,4 +911,53 @@ done:
     a->error = error;
   w32_free(names, FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
   return 0;
+}
+static uint64_t win32_file_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
+static void win32_file_pause(void *arg) {
+  (void)arg;
+#ifdef FS_HOST
+  struct timespec delay={0,1000000}; nanosleep(&delay,0);
+#else
+  task_sleep_ms(1);
+#endif
+}
+uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
+{
+  struct vfs_wait_info wait={0};
+  struct fs_read_evidence read={.bytes=a->bytes};
+  struct fs_flush_evidence flush={0};
+  const struct vfs_request *outer=fs_request_current();
+  struct vfs_request request=outer ? *outer : (struct vfs_request){.deadline=UINT64_MAX,.now=win32_file_now,.pause=win32_file_pause};
+  /* Leave operation tags to each VFS phase, as before. In particular stat
+   * and lookup must retain their reader-compatible admission class. */
+  request.site="win32";
+  request.wait=&wait; request.read_evidence=&read; request.flush_evidence=&flush;
+  struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
+  fs_request_enter(&scope,&request);
+  uint32_t start=fs_now_ms();
+  uint32_t result=file_call(t,a), end=fs_now_ms();
+  if (outer && outer->wait && wait.valid) *outer->wait=wait;
+  if (outer && outer->flush_evidence) { outer->flush_evidence->bytes+=flush.bytes; outer->flush_evidence->ms+=flush.ms; }
+  extern void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));
+  if (w32_file_observer) w32_file_observer(a->action,end-start,a->result,read.hits,wait.valid?wait.reason:0);
+#ifndef FS_HOST
+  if (g_current && wait.valid) g_current->w32_wait_kind=wait.reason;
+  /* Never publish under namespace/cache/description locks. The syscall
+   * record supplies rate-limited slow-call coverage for every operation. */
+  bool log=false;
+  if (g_current) {
+    if (end-g_current->w32_file_window>=2000) { g_current->w32_file_window=end; g_current->w32_file_count=0; }
+    if (a->action==W32_F_FLUSH || (a->action==W32_F_READ && end-start>250)) log=g_current->w32_file_count++<8;
+  }
+  if (log && a->action==W32_F_FLUSH)
+    klog_periodic("[win32] flush pid=%u tid=%u start_ms=%u end_ms=%u ms=%u bytes=%llu barrier_ms=%u wait=%s error=%u",
+      t->process->pid,t->tid,start,end,end-start,flush.bytes,flush.ms,w32_wait_name(wait.valid?wait.reason:0,0,W32_FILE),a->error);
+  else if (log)
+    klog_periodic("[win32] read pid=%u tid=%u start_ms=%u end_ms=%u ms=%u bytes=%u cache_hits=%u wait=%s wait_us=%llu error=%u",
+      t->process->pid,t->tid,start,end,end-start,a->result,read.hits,
+      w32_wait_name(wait.valid?wait.reason:0,0,W32_FILE),wait.elapsed_us,a->error);
+#else
+  (void)start; (void)end;
+#endif
+  return result;
 }

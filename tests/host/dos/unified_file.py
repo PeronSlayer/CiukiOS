@@ -50,7 +50,7 @@ def compile_ifs():
                     "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
                     "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
     subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
-                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify", "-Wl,--wrap=vfs_read,--wrap=vfs_write",
                     "tests/host/dos/unified_cpu_test.c", *VM, *h56.FS,
                     "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c",
                     "src/kernel/vm/dos_save.c", "src/kernel/vm/dos_save_store.c",
@@ -269,7 +269,9 @@ def released(run, name):
 
 
 def growing_file_tests(cpu, kernel, driver):
+    space_tests(cpu, kernel, driver)
     notification_tests(cpu, kernel, driver)
+    progress_tests(cpu, kernel, driver)
     cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
         (12, 512, False), (12, 2048, False), (12, 32768, False),
         (12, 512, True), (12, 32768, True))
@@ -286,6 +288,51 @@ def growing_file_tests(cpu, kernel, driver):
               f"growing-{chunk}: replay/census/data")
         check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
         print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
+def space_tests(cpu, kernel, driver):
+    # FreeCOM COPY's omitted seek/zero-write/rewind preallocation sequence.
+    # The same workload also reaches actual outer exhaustion and retries the
+    # immutable batch after the fixture owner frees disk space.
+    for exhaust in (False, True):
+        program = OUT / "programs/SPACE.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", "-DCHUNK=61440", "-DTOTAL=62914560", "-DPREALLOC",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        run = boot(cpu, "space-exhaust" if exhaust else "space-copy", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-exhaust" if exhaust else "--dosperf-space",))
+        if exhaust:
+            check("exhaustion=ENOSPC freed_reservation=retry committed=1 full_cleared=1" in run.text,
+                  "space: real outer exhaustion and same-session retry after freeing space")
+        else:
+            check(run.field("CPU")["stop"] == "0" and
+                  "replay_size=62914560 live_size=62914560" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "space: 60 MiB preallocated COPY, 20+ hard-cap drains, amplification and replay")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 SPACE", "H57 DOSPERF", "H57 CAPACITY"))), flush=True)
+
+
+def progress_tests(cpu, kernel, driver):
+    program = OUT / "programs/PROGRESS.COM"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["nasm", "-f", "bin", "-DCHUNK=32768", "-DTOTAL=12582912",
+                    "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+    for stalled in (False, True):
+        run = boot(cpu, "progress-stalled" if stalled else "progress-slow", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-stall" if stalled else "--dosperf-slow",))
+        if stalled:
+            check(run.field("CPU")["stop"] == "1" and "stalled_ms=30000 error=ETIMEOUT" in run.text,
+                  "progress: stopped device expires after 30 s and raises retryable INT24")
+        else:
+            check(run.field("CPU")["stop"] == "0" and "result=complete" in run.text and
+                  "replay_size=12582912 live_size=12582912" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "progress: 12 MiB COPY, six-second commits, calls over 30 s, replay/data")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 PROGRESS", "H57 COMMIT", "[dosvm] lazy-run"))), flush=True)
 
 
 def notification_tests(cpu, kernel, driver):
@@ -342,8 +389,9 @@ def main():
             if fork.sha((artifacts / name).read_bytes()) != record[key]:
                 raise SystemExit("H57 DOSPERF: artifact hash mismatch: " + name)
         cpu = compile_ifs()
-        growing_file_tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
-                           (artifacts / "CIUKIDF.SYS").read_bytes())
+        tests = space_tests if "--space-only" in sys.argv else growing_file_tests
+        tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
+              (artifacts / "CIUKIDF.SYS").read_bytes())
         return 1 if failures else 0
     if not Path("/usr/include/x86emu.h").exists():
         print("H57: unavailable (libx86emu development headers missing)")
@@ -363,6 +411,9 @@ def main():
                                   ("RUNALL.COM", "h56/runall"))}
     files = guest | {"/CIUKIDF.SYS": driver}
     boots = 0
+    pakread = module("h57_pakread", ROOT / "tests/host/dos/pakread.py")
+    check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads")
+    boots += 5
     growing_file_tests(cpu, kernel, driver)
 
     lfn_regression(cpu, kernel, driver)
@@ -523,6 +574,8 @@ def main():
     print("H57 install: kernel=unified guest = fork kernel + CIUKIDF.SYS + DEVICE line; tampered records and "
           "a corrupted driver refused", flush=True)
     production_vm(installed, identity)
+    quakeopen = module("h57_quakeopen", ROOT / "tests/host/dos/quakeopen.py")
+    check(quakeopen.run(kernel, driver), "quakeopen: EXEC/DPMI host-stack file calls")
     if failures:
         QUALIFIED.unlink(missing_ok=True)
         print(f"H57 FAIL: {len(failures)} checks failed")

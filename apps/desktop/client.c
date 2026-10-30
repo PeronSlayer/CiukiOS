@@ -225,7 +225,7 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
     p->v3_busy=busy;
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
-        if (w->channel<0 || w->v3_peer!=(unsigned)pi+1 || !w->window) continue;
+        if (w->channel<0 || w->v3_peer!=(unsigned)pi+1 || !w->window || w->minimized==2) continue;
         if (busy && !w->unresponsive) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
         else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(d,w,0,"drained"); }
         else continue;
@@ -1425,7 +1425,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
-        if (c->channel < 0 || !c->hello || (c->version==DESK_V3_VERSION && !c->window)) continue;
+        if (c->channel < 0 || !c->hello || c->minimized==2 || (c->version==DESK_V3_VERSION && !c->window)) continue;
         if (!c->ping_pending && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
@@ -3170,6 +3170,11 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     else if (c->zoomed) frame=c->frame;
     c->frame=frame;
     c->minimized=p->flags==3 ? 0 : (int)p->flags; c->resize_serial++; if (!c->resize_serial) c->resize_serial++;
+    if (c->minimized==2) {
+        c->ping_pending=c->ping_queued=0; c->next_ping_ns=d->now_ns+1000000000ull;
+        c->v3_busy_mark=0;
+        if (c->unresponsive) { c->unresponsive=0; unresponsive_record(d,c,0,"hidden"); }
+    }
     if (p->flags==3 && !c->zoomed && c->resizable && !c->collapsed && !c->internal && desk_modal_target(d,i)==i) {
         c->restore=c->frame; c->zoomed=1;
         desk_resize(d,i,desk_work_area(d));
@@ -3487,7 +3492,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     if (owner>=0 && (d->clients[owner].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
                     if (anchor->awaiting_frame && !anchor->window_ns) anchor->window_ns=client_clock(d);
-                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i)); desk_focus(d,i);
+                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i));
+                    if (!c->minimized) desk_focus(d,i);
                     /* fx-2: its task button, as for a native window. */
                     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
                     return 0;
@@ -3585,7 +3591,14 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         desk_sound(d,p.flags); return 0;      /* G16 MessageBeep: no reply (the event is checked by the sound runtime) */
     case DESK_V3_WIN32_HWND:
         if(c->v3_win32_hwnd && c->v3_win32_hwnd!=p.flags)error=-EINVAL;
-        else c->v3_win32_hwnd=p.flags;
+        else {
+            c->v3_win32_hwnd=p.flags;
+            if (p.index) {
+                char line[160];
+                int n=snprintf(line,sizeof(line),"[desktop] window-thread pid=%u window=%u tid=%u hwnd=%u",c->pid,c->window_id,p.index,p.flags);
+                if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+            }
+        }
         break;
     case DESK_V3_WINDOW_ORDER:
         error=v3_order(d,peer,i,&p); break;
@@ -3633,6 +3646,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (c->closing && !p.flags) { c->closing=0; c->close_later=0; desk_damage_add(&d->damage,desk_outer(c),d->width,d->height); }
         break;
     case DESK_V3_ACTIVATE:
+        /* Activation alone must never show a hidden window. */
+        if (p.focused && c->minimized==2) { error=-EINVAL; break; }
         if (p.focused) { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;

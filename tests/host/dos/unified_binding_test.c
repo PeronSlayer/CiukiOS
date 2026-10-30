@@ -325,6 +325,49 @@ static void layout_refusals(void) {
     CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && U.bound && !out_cf() && U.layout.drive_dpb.off==0x1000);
 }
 
+static void translated_frames(void) {
+    fresh(); CHECK(do_register()==DFV2_RESUME && do_final()==DFV2_RESUME && U.bound);
+    U.rm_stack_first=0xc6000; U.rm_stack_end=0xc8000;
+    dos_unified_upper(&U,0xc9000,0xe0000);
+    uint32_t c=LIN(DRV,CALL);
+    /* The fork builds these iregs before switching to its disk stack.
+     * Every nested 200h host stack and an EXEC'd UMB caller must work.
+     * A chained IOCTL must consume its serial before the next 1116h open. */
+    for (unsigned level=0;level<17;level++) {
+        uint16_t ss=level==16 ? 0xc900 : 0xc600;
+        uint16_t off=level==16 ? 0x100 : (uint16_t)(0x2000-level*0x200-24);
+        uint32_t ir=LIN(ss,off);
+        memset(guest+ir,0,24); w16(ir,0x4400); w16(ir+2,1); w16(ir+22,0x3203);
+        prepare_call(DFV2_ROLE_DIRECT,0x4400,1,0,0);
+        w16(c+0x10,0x3203); w16(c+0x24,ss); w16(c+0x26,off);
+        B.answer=DOS_FILE_CHAIN;
+        struct dos_file_frame f=live(DFV2_ROLE_DIRECT);
+        CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && status()==0 && out_ax()==0x4400 && out_cf());
+        uint32_t lf=LIN(DATA,0x800);
+        wfar(lf,TEXT,0x1234); w16(lf+4,2); w16(lf+6,0);
+        prepare_call(DFV2_ROLE_LOCAL,0x1116,0,0,0);
+        w16(c+0x10,2); w16(c+0x24,DATA); w16(c+0x26,0x800);
+        B.answer=DOS_FILE_DONE; f=live(DFV2_ROLE_LOCAL);
+        CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && status()==1 && out_ax()==0x1234 && !out_cf());
+    }
+    /* Adjacent ROM, video, an unregistered upper span, end overflow and
+     * offset wrap remain refused. So do mismatched or unwritable frames. */
+    const uint16_t bad[][2]={{0xa000,0},{0xc500,0},{0xc800,0},{0xe000,0},{0xc600,0x1fe9},{0xc600,0xfff0}};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0])+2;i++) {
+        uint16_t ss=i<6 ? bad[i][0] : 0xc600, off=i<6 ? bad[i][1] : 0x100;
+        uint32_t ir=LIN(ss,off);
+        memset(guest+ir,0,24); w16(ir,0x4400); w16(ir+22,2);
+        prepare_call(DFV2_ROLE_DIRECT,0x4400,0,0,0);
+        w16(c+0x10,2); w16(c+0x24,ss); w16(c+0x26,off);
+        if (i==6) w16(ir+2,1);
+        if (i==7) { deny_lo=ir; deny_hi=ir+24; }
+        struct dos_file_frame f=live(DFV2_ROLE_DIRECT); snapshot();
+        CHECK(dos_unified_gate(&U,&f)==DFV2_REFUSED && unchanged());
+        deny_lo=deny_hi=0; serial--;
+    }
+    printf("H56 translated frames: %s host stack levels, UMB caller, IOCTL/open serial, bounds and writable-frame checks\n",verdict());
+}
+
 static void frames(void) {
     fresh(); CHECK(do_register()==DFV2_RESUME && do_final()==DFV2_RESUME && U.bound);
     /* direct: iregs on a caller stack at 3000:0FE8 must equal the record */
@@ -586,7 +629,7 @@ static void caller_frames(void) {
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); frames(); lifetime(); upper_memory(); caller_frames();
+    rom_and_discovery(); negotiation(); layout_refusals(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

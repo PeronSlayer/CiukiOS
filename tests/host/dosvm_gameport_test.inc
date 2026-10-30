@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void test_gameport(void)
 {
+    test_calibrated_opl_detection();
     for (unsigned pm = 0; pm < 2; pm++) {
         struct dosvm *v = fx27_vm(pm);
         /* IN/OUT + 5000-read countdown, including native arithmetic/Jcc.
@@ -24,7 +25,7 @@ static void test_gameport(void)
         CHECK(g_ticks == ticks && v->pit.clocks == clocks);
         dosvm_pit_advance(v, 20);
         CHECK(device_in(v, 0x201) == 0xFF);
-        CHECK(v->pit.clocks == clocks + 20 * 1193);
+        CHECK(v->pit.clocks == clocks + 20 * 1193182u / 1000u);
         printf("fx-gameport %s: 5000 polls, %u lean exits, virtual PIT independent, absent=FF PASS\n", pm ? "PM32" : "V86", exits);
         /* Registry replacement, width refusal and debug/scheduling gates
          * remain authoritative; no fast path may invent an absent device. */

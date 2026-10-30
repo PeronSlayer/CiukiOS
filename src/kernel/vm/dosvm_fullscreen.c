@@ -197,6 +197,7 @@ void dosvm_fullscreen_checkpoint(struct dosvm *v)
 {
     if (!v->fullscreen_hold && !v->fullscreen_suspended && !v->window_marking && !v->clipboard_mark) return;
     uint32_t flags=irq_save();
+    dosvm_pit_sync(v);
     v->fullscreen_park_tick=g_ticks;
     uint64_t cycles=dosvm_perf_clock();
     v->fullscreen_parked=true;
@@ -224,6 +225,7 @@ void dosvm_fullscreen_checkpoint(struct dosvm *v)
             r->isr_tsc+=cycles;
         }
     }
+    dosvm_pit_sync(v); /* discard the park, including an unserviced HLT */
     v->fullscreen_parked=false;
     irq_restore(flags);
 }

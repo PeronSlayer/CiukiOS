@@ -10,7 +10,8 @@
 #ifdef H57_DOSPERF
 enum fs_work_kind { FS_WORK_FAT_READ, FS_WORK_DIR_READ, FS_WORK_PROVIDER,
     FS_WORK_INDEX, FS_WORK_CHAIN, FS_WORK_FAT_ENTRY, FS_WORK_COUNT,
-    FS_WORK_COMMIT_BEGIN, FS_WORK_COMMIT_END, FS_WORK_CAPACITY };
+    FS_WORK_COMMIT_BEGIN, FS_WORK_COMMIT_END, FS_WORK_CAPACITY,
+    FS_WORK_SAVE_HEADER, FS_WORK_SAVE_HASH };
 void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
 #define FS_WORK(kind,logical,units) fs_host_work(kind,logical,units)
 #else
@@ -24,8 +25,13 @@ enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VF
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
 struct fs_read_evidence { uint32_t bytes,hits; };
+struct fs_flush_evidence { uint64_t bytes; uint32_t ms; };
 struct vfs_request {
     void *arg; uint64_t deadline;
+    /* Optional caller-owned progress budget. Storage scopes use a fixed
+     * deadline instead; the wall-clock ceiling applies to both. */
+    uint64_t (*deadline_at)(void *);
+    uint64_t hard_deadline;
     uint64_t (*now)(void *);
     bool (*cancelled)(void *);
     void (*pause)(void *);
@@ -46,7 +52,12 @@ struct vfs_request {
     bool storage; /* owns a total durability budget; nested scopes retain it */
     bool bypass_vm_cache; /* DOS unbuffered transfer: authoritative image/overlay reads */
     struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
+    struct fs_flush_evidence *flush_evidence;
 };
+static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
+    uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
+    return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
+}
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
 void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
 void fs_request_leave(struct fs_request_scope *);

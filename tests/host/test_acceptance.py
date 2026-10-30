@@ -39,6 +39,52 @@ SCRATCH.mkdir(parents=True, exist_ok=True)
 HAVE_XORRISO = shutil.which('xorriso') is not None
 
 
+class ResponsivenessAttributionTests(unittest.TestCase):
+    def replay(self, change=None):
+        texts = [D + ' window-thread pid=12 window=4 tid=23 hwnd=9']
+        texts += ['[win32] activity pid=12 tid=23 task=56 start_ms=%u end_ms=%u user_ms=800 kernel_ms=10 blocked_ms=0' % (i, i+1000)
+                  for i in range(1000, 8000, 1000)]
+        texts.insert(5, D + ' not-responding pid=12 window=4 state=1 cause=ping sent_ns=1000000000 now_ns=6000000000')
+        texts.append(D + ' not-responding pid=12 window=4 state=0 cause=pong now_ns=8000000000')
+        if change:
+            texts = change(texts)
+        rows = [{'i': i, 'boot': 1, 'text': text} for i, text in enumerate(texts)]
+        hit = next(r for r in rows if 'state=1' in r['text'])
+        return acceptance.responsiveness_gap(hit, rows)
+
+    def test_runnable_user_work_reports_the_cpu_split(self):
+        gap = self.replay()
+        self.assertEqual(gap['classification'], 'tcg-user-work')
+        self.assertEqual((gap['user_ms'], gap['kernel_ms'], gap['blocked_ms']), (5600, 70, 0))
+
+    def test_every_slow_syscall_blocks_even_without_sleep(self):
+        gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=ReadFile start_ms=7000 end_ms=7400 ms=400 wait=none blocked_ms=0'])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+
+    def test_blocked_thread_is_not_exempt(self):
+        gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=300') for s in t])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+
+    def test_missing_samples_recovery_or_thread_identity_fail_closed(self):
+        for change in (lambda t: t[1:], lambda t: t[:-1],
+                       lambda t: [s for s in t if 'start_ms=3000 ' not in s],
+                       lambda t: [s.replace('tid=23 task=', 'tid=24 task=') for s in t],
+                       lambda t: [s.replace('user_ms=800 kernel_ms=10', 'user_ms=10 kernel_ms=800') for s in t]):
+            with self.subTest(change=change):
+                self.assertEqual(self.replay(change)['classification'], 'unattributed')
+
+    def test_other_threads_do_not_hide_or_invent_a_ui_wait(self):
+        gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=99 task=70 start_ms=7000 end_ms=7400 ms=400 wait=server'])
+        self.assertEqual(gap['classification'], 'tcg-user-work')
+
+    def test_suppressed_records_and_long_aggregates_fail_closed(self):
+        gap = self.replay(lambda t: t + ['[win32] syscall-suppressed pid=12 tid=23 task=56 start_ms=6000 end_ms=8000 count=1 max_ms=400'])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+        gap = self.replay(lambda t: [s for s in t if not s.startswith('[win32] activity ')] +
+                          ['[win32] activity pid=12 tid=23 task=56 start_ms=1000 end_ms=8000 user_ms=6000 kernel_ms=0 blocked_ms=0'])
+        self.assertEqual(gap['classification'], 'unattributed')
+
+
 def struct_unpack(fmt, data, offset):
     return struct.unpack_from(fmt, data, offset)
 
@@ -196,6 +242,25 @@ class KeysAndValidationTests(Base):
 
 
 class SessionTests(Base):
+    def test_tcg_gap_assertion_retains_raw_count_and_hardware_rule(self):
+        spec = {'name': 'response', 'pattern': r'^\[user \d+\] \[desktop\] not-responding .*state=1 ', 'max': 0,
+                'tcg_user_work': True}
+        s, _ = self.session(case(steps=[{'name': 'done', 'wait': '^DONE$'}], assertions=[spec]))
+        rows = [D + ' window-thread pid=12 window=4 tid=23 hwnd=9']
+        rows += ['[win32] activity pid=12 tid=23 task=56 start_ms=%u end_ms=%u user_ms=800 kernel_ms=10 blocked_ms=0' % (i, i+1000)
+                 for i in range(1000, 8000, 1000)]
+        rows += [D + ' not-responding pid=12 window=4 state=1 cause=ping sent_ns=1000000000 now_ns=6000000000',
+                 D + ' not-responding pid=12 window=4 state=0 cause=pong now_ns=8000000000']
+        for row in rows:
+            s.parser.feed(row.encode())
+        result = s.evaluate()['assertions'][0]
+        self.assertEqual((result['status'], result['raw_count'], result['count']), ('pass', 1, 0))
+        self.assertEqual(result['gaps'][0]['classification'], 'tcg-user-work')
+        s.case['assertions'][0]['tcg_user_work'] = False
+        self.assertEqual(s.evaluate()['assertions'][0]['status'], 'fail')
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case(case(profile='hardware-t23', steps=[{'name': 'done', 'wait': '^DONE$'}], assertions=[spec | {'tcg_user_work': True}]))
+
     def boot_case(self, **fields):
         return case(steps=[{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 0.1},
                            {'name': 'b1-screen', 'check': 'boot', 'screen': {'geometry': [1024, 768], 'desktop': True}},
@@ -501,6 +566,23 @@ class SessionTests(Base):
         s.abandon('forbidden serial line 2')
         self.assertEqual(s.state[0]['status'], 'fail')
         self.assertEqual(s.failed, 'forbidden serial line 2')
+
+    def test_quake3_rejects_error_balloon_and_accounts_waits_for_exit(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        quake = next(c for c in suite['cases'] if c['id'] == 'acc-quake3')
+        s, qmp = self.session(case(steps=[{'name': 'game', 'wait': '^done$'}], forbid=quake['forbid']))
+        s.parser.feed(b'[user 40] [desktop] notify icon=error title="Taskbar & Start Menu" text=" (15)"\n')
+        self.assertIsNotNone(s.parser.failure)
+        accounts = next(c for c in suite['cases'] if c['id'] == 'acc-accounts')
+        closed = copy.deepcopy(next(x for x in accounts['steps'] if x.get('name') == 'b1-win32-closed'))
+        closed['check'] = 'boot'
+        s, qmp = self.session(case(steps=[{'name': 'start', 'wait': r'^\[win32\] start pid=(?P<boot_win32>\d+) '}, closed]))
+        drive(s, qmp, until=1, lines=[(0.0, '[win32] start pid=15 exe=C:\\WINDOWS\\CDPLAYER.EXE '),
+                                   (0.5, D + ' focus pid=0 window=0 titled=0 internal=-1 app=desktop')])
+        self.assertFalse(s.done)
+        s.parser.feed(b'[win32] exit pid=15 code=00000000 reason=normal peak_commit=1\n')
+        s.tick(2, qmp)
+        self.assertTrue(s.done, s.state)
 
     def test_wizard_presses_only_on_installer_pages_and_closes_files(self):
         focus = D + ' focus pid=%s window=%d titled=%d internal=%d app=%s'

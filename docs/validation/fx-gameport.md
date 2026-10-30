@@ -255,3 +255,133 @@ LeakSanitizer cannot inspect processes under this sandbox's ptrace policy;
 leak detection was not disabled. Full commands, intermediate failures,
 optimized evidence and remaining lead-owned validation are recorded in
 `build/codex/fx-gameport3-report.md`.
+
+## Amendment 3: execution clock, HLT wakeup and masked timer requests
+
+Research/implementation decision, 2026-10-30: the amendment 2 wall-clock
+PIT policy above is superseded. DOSBox Staging's
+[timer.cpp](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/timer.cpp)
+uses `PIC_FullIndex` for both counter latching and timer events. Microsoft's
+[DDK timing services](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+describe `Get_VM_Exec_Time` as increasing only during VM execution; the
+[VITD sample](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S3188.HTM)
+uses that service. The
+[VPICD descriptor](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S34DA.HTM)
+distinguishes mask changes, EOI, IRET and timeout. Microsoft's
+[Q81592](https://jeffpar.github.io/kbarchive/kb/081/Q81592/) distinguishes
+system time and active-VM time. The local read-only Windows 98 Resource Kit,
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc28_3.htm`, “The Virtualization
+Driver”, confirms independent application device state; it specifies no
+queue length or exact scheduling policy. These are enhanced-mode/9x
+references; this change makes no NTVDM or exact Windows implementation claim.
+
+Use the existing calibrated guest execution accounting for PIT edges and
+readback, including fractional oscillator clocks. Architectural HLT alone
+may advance to a future timer event without foreground work; descheduling
+and full-screen parking cannot earn that wakeup. All PIT-origin requests,
+including masked edges, stay in the bounded PIT queue and pass its pacing
+gate. BIOS wall-time compensation adds whole BIOS ticks separately, while
+guest oscillator wraps always advance the BIOS count so combined BDA/PIT
+timestamps cannot retreat at a wrap. OPL status timers use guest device time;
+PCM/DMA playback and synthesis event timestamps retain their host pacing.
+The no-calibrated-TSC fallback retains elapsed-millisecond timing.
+
+Verification and limitations are recorded in
+`build/codex/fx-gameport4-report.md`.
+
+Final host verification: the production DOS VM harness passes 64,736,783
+assertions with ASan/UBSan and with the optimized recipe. The new cases
+exercise 288 actual HLT-trap wakeups (two divisors in six delivery routes),
+masked early-EOI/IRET/unmask pacing in all routes, mixed INT 8/count-latch
+measurements at 1/1, 1/10 and 1/50 speed, and recurring 50/500 ms deschedules. OPL status remains clear across a
+50 ms off-CPU gap, while SB detection IRQ delivery/acknowledgement works
+without consuming PIT time.
+Three one-hour BIOS/PIT scenarios retain monotonic combined timestamps at
+wraps and wall corrections, with minute checkpoints within one tick.
+Fractional accounting survives 6000 sub-microsecond slices. Two timer-heavy
+V86 VMs each obtain 200 timer services and 2000 foreground slices under the
+host's alternating scheduler transport; this establishes timer-state
+isolation, not a physical scheduler throughput result.
+
+All fifteen existing latency tests pass unchanged; the guest-phase IRQ
+snapshot uses 225 basic blocks against its existing 256 limit. Kernel audio
+passes 58,756,603 assertions; joystick storage/persistence/RC-HID pass
+99/5077/24747. The full optimized audio and joystick recipes pass, including
+audio recovery/cost and i686 code-generation checks. Four modified C
+translation units pass i686 syntax checks with canonical kernel flags.
+Sanitized DOS/audio/joystick scripts still exit 1 only at LeakSanitizer
+shutdown because the sandbox prevents its thread inspection; leak detection
+was not disabled. No QEMU, image build or hardware evidence is claimed.
+
+## Amendment 4: ISA access time and precise HLT/parking boundaries
+
+Research decision, 2026-10-30: DOSBox Staging's
+[OPL read handler](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/audio/opl.cpp)
+charges emulated CPU cycles before reading timer status; its
+[PIT model](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/timer.cpp)
+uses the same `PIC_FullIndex` for timer events and counter readback. Retain
+CiukiOS's existing one-microsecond ISA access model and charge it into the
+shared calibrated PIT/OPL device clock for every retired OPL access, including
+burst accesses. Keep host PCM/DMA pacing independent. The old bounded
+`io_us` offset remains only for audio event stamps and the uncalibrated
+timer fallback; it cannot drive calibrated detection loops.
+The independently written regression follows the bounded timer test in id's
+[Wolf3D sound manager](https://github.com/id-Software/wolf3d/blob/master/WOLFSRC/ID_SD.C)
+(`SDL_DetectAdLib`): reset status, start timer 1 at FFh, perform 100 status
+reads and require C0h. It repeats the test beyond the legacy offset's
+saturation point. A PIT prefix starts each production burst; the burst
+decoder now admits the SB aliases at base+0..3 and base+8/9 too.
+
+Microsoft's [enhanced-mode timing services](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+distinguish VM execution from system time; the Win95 DDK
+[VITD sample](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S3188.HTM)
+uses VM execution time, and the
+[VPICD descriptor](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S34DA.HTM)
+separates IRQ mask, EOI and IRET boundaries. The local read-only Windows 98
+Resource Kit, `build/rskt/wrkc28_3.htm`, “The Virtualization Driver”, describes
+per-application virtual device state across switches. These sources motivate
+distinct execution, architectural HLT and suspension accounting; they do
+not specify the exact CiukiOS scheduling policy. HLT must use precise TSC
+intervals and retained fractions, excluding execution and full-screen
+parking. Synchronize the device timeline at both parking boundaries.
+
+Host evidence for amendment 4:
+
+- Calibrated scalar/burst detection passes in V86 and PM32 at 388h, 220h
+  and 228h: twelve repetitions per configuration, including offset saturation.
+  Each repetition group charges 1320 us into PIT/OPL time and leaves PCM/DMA
+  unchanged. Two PIT-prefixed read blocks retire in two exits instead of
+  102 scalar exits per detection.
+- All six IRQ routes complete 5999 nonzero ISR/foreground/HLT cycles in
+  60001 ms each. Device time is exactly 60001000 us, retained fractions are
+  checked, and the BDA stays within one BIOS tick. The existing HLT,
+  mask/unmask, slow-calibration, mixed-device and three one-hour phase
+  scenarios also pass.
+- Four production checkpoint cases retain unsynchronized execution at park
+  entry and discard a 500 ms park at resume: runnable/halted, with/without
+  intermediate clock service. The no-service cases specifically exercise
+  both synchronization boundaries.
+- A new replay uses production `task.c` run queues, `schedule`, `sched_tick`,
+  ordered timers and DOS VM focus/IRQ/quantum hooks with two timer-heavy VMs.
+  Across twenty focus changes and asymmetric 1/7 ms ISR costs, foreground
+  progresses 1001/251 times and IRQ0 services 999/250 times. Maximum
+  foreground gaps are 12/40 ms, pending requests never exceed two, and the
+  runnable off-CPU VM's device clock remains frozen. This is deterministic
+  scheduler evidence, not a hardware throughput measurement.
+
+The full DOS VM harness passes 66,052,715 assertions under ASan/UBSan and
+with the repository's optimized recipe; the scheduler replay also passes
+both recipes. All fifteen latency tests pass (the existing IRQ snapshot
+remains 225 blocks against its 256-block limit). Native audio passes
+58,756,603 assertions; joystick storage/persistence/RC-HID pass
+99/5077/24747. Audio recovery, arithmetic, MIDI, cost and i686 code-generation
+checks were also executed, with no assertion failures. Four changed
+production translation units pass canonical i686 syntax checks.
+
+Sanitized DOS/audio/joystick processes still exit 1 at LeakSanitizer shutdown
+because this sandbox prevents its thread inspection. Leak detection was
+never disabled. The latency suite retains its own existing sanitizer
+settings. Exact commands, every intermediate nonzero test result and
+remaining lead-owned validation are recorded in
+`build/codex/fx-gameport5-report.md`. No public ABI/SDK header or vendored code
+was changed. No QEMU, image-build or hardware evidence is claimed.

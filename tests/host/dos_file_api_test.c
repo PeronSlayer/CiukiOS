@@ -16,6 +16,7 @@ void klog(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(ifs_failure_log,sizeof(ifs_failure_log),fmt,ap); va_end(ap);
     ifs_failure_logs++;
 }
+#include "dos/native_rw_fault.inc"
 static unsigned checks;
 static unsigned allocation_calls,allocation_fail,allocations_live;
 void *__real_malloc(size_t);
@@ -79,10 +80,10 @@ static struct blkdev device={.read=block_read,.write=block_write,.flush=block_fl
 static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
     (void)arg; pins++;
     if (write && linear>=0xf0000 && linear<0x100000) return false;
-    return linear<sizeof(guest) && n<=sizeof(guest)-linear && !(linear<=0xf0000 && n>0xf0000-linear);
+    return linear<0x10fff0 && n<=0x10fff0-linear && !(linear<=0xf0000 && n>0xf0000-linear);
 }
-static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(buf,guest+linear,n); }
-static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(guest+linear,buf,n); }
+static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) ((uint8_t *)buf)[i]=guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]; }
+static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]=((const uint8_t *)buf)[i]; }
 static void memory_release(void *arg) { (void)arg; pins=0; }
 static uint64_t wall(void *arg) { (void)arg; return wall_time; }
 static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
@@ -680,6 +681,16 @@ static int query_mount(void *arg,struct dfv2_ifs *s) {
     int e=dfv2_ifs_map(s,2,&table,2,false);
     return e ? e : dfv2_ifs_map(s,3,&table,2,true);
 }
+static void expire_completed_read(struct vfs_table *t,size_t done) {
+    if (!done) return;
+    CHECK(t->request && t->request->deadline);
+    wall_time=t->request->deadline;
+    native_read_completed=0;
+}
+static void cancel_completed_read(struct vfs_table *t,size_t done) {
+    (void)t;
+    if (done) { cancel_request=true; native_read_completed=0; }
+}
 /* Archive-independent caller buffers: the installer uses FC98:1000h for a
  * short read; larger transfers also cross between the IFS's 4 KiB chunks. */
 static void unified_buffer_tests(struct dfv2_backend *back) {
@@ -718,6 +729,99 @@ static void unified_buffer_tests(struct dfv2_backend *back) {
         CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
         CHECK(fs_rd32(sft+0x15)==1267 && fs_rd32(sft+0x11)==1267);
     }
+    /* Last legal byte is inclusive: FFFF:FFF0 + 16 ends at 10FFEF.
+     * One extra byte must not call VFS or change any guest data or SFT. */
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        fs_wr32(sft+0x15,0); memset(guest+0x10ffe0,0x6d,17);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=16};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==16);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        if (!writing) CHECK(!memcmp(guest+0x10ffe0,expected,16));
+        uint8_t saved[17]; memcpy(saved,guest+0x10ffe0,sizeof(saved));
+        unsigned before_reads=native_read_calls,before_writes=native_write_calls;
+        struct dfv2_ifs *ifs=back->arg; struct fat_entry before_ent,after_ent;
+        uint64_t before_position,after_position;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&before_ent,&before_position));
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=17};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        CHECK(native_read_calls==before_reads && native_write_calls==before_writes && !memcmp(saved,guest+0x10ffe0,sizeof(saved)));
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&after_ent,&after_position));
+        CHECK(before_position==16 && after_position==before_position && after_ent.size==before_ent.size);
+    }
+    /* File writes read guest ROM + HMA (or low aliases). File reads into
+     * this crossing range are forbidden because the prefix is ROM. */
+    uint8_t low[16]; memcpy(low,guest,sizeof(low));
+    memset(guest+0xffff0,0x31,16); memset(guest+0x100000,0x72,16); memset(guest,0xb4,16);
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        bridge.a20=enabled; fs_wr16(dta,0); fs_wr16(dta+2,0xffff); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        fs_wr16(dta+2,0x6000); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        for (unsigned i=0;i<32;i++) CHECK(guest[0x60000+i]==(i<16 ? 0x31 : enabled ? 0x72 : 0xb4));
+    }
+    bridge.a20=true; memcpy(guest,low,sizeof(low));
+    /* Fault before any bytes and after exactly one real 4096-byte chunk.
+     * The guest/native positions, size, prefix and untouched tail agree. */
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    for (unsigned writing=0;writing<2;writing++) for (unsigned nth=1;nth<=2;nth++) {
+        fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        memcpy(guest+0x5fc98,expected,sizeof(expected));
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=writing ? 0 : sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        fs_wr32(sft+0x15,0);
+        if (!writing) memset(guest+0x5fc98,0xcc,sizeof(expected));
+        unsigned before=native_faults;
+        if (writing) native_write_fail=nth; else native_read_fail=nth;
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !crit.raise);
+        CHECK(native_faults==before+1 && !native_write_fail && !native_read_fail);
+        unsigned done=nth==1 ? 0 : 4096;
+        CHECK(nth==1 ? (k.flags&1) && k.ax==(writing ? 39 : 5) : !(k.flags&1) && k.cx==done);
+        CHECK(fs_rd32(sft+0x15)==done && fs_rd32(sft+0x11)==(writing ? done : sizeof(expected)));
+        struct fat_entry ent; uint64_t position;
+        struct dfv2_ifs *ifs=back->arg;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&ent,&position));
+        CHECK(position==done && ent.size==(writing ? done : sizeof(expected)));
+        if (!writing) {
+            CHECK(!memcmp(guest+0x5fc98,expected,done));
+            for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        } else if (done) {
+            fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+            k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+            CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==done);
+            CHECK(!memcmp(guest+0x5fc98,expected,done) && guest[0x5fc98+done]==0xcc);
+        }
+    }
+    puts("fx-d2adv2 IFS: PASS exact bound, one-byte overflow, A20 aliases, first/second native read/write faults");
+    /* A completed native chunk can cross the deadline while reacquiring
+     * namespace ownership. A reported byte must actually reach the guest,
+     * even when the next chunk is refused. Also cover a final short chunk. */
+    for (unsigned amount=12;amount<=8192;amount=8192) {
+        fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+        native_read_completed=expire_completed_read;
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=amount};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+        unsigned done=amount<4096 ? amount : 4096;
+        CHECK(k.cx==done && fs_rd32(sft+0x15)==done);
+        CHECK(!memcmp(guest+0x5fc98,expected,done));
+        for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        if (amount==8192) break;
+    }
+    puts("fx-quakepak IFS: PASS deadline after native completion copies exactly the reported prefix");
+    fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+    native_read_completed=cancel_completed_read;
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=12};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1));
+    CHECK(fs_rd32(sft+0x15)==0);
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+    cancel_request=false;
+    puts("fx-quakepak IFS: PASS cancellation after native completion leaves guest bytes and SFT unchanged");
     k=(struct dfv2_call){.ax=0x1106,.es=0x9500};
     CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
     puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");

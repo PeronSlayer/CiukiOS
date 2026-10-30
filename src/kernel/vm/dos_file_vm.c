@@ -154,6 +154,7 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * COW, never the host system volume); D:/E: are read-only host views whose
  * every path, listing and transfer is authorized as the VM's retained
  * subject (dos_identity.c gate) for a user VM. */
+#include "dos_file_failure.inc"
 struct unified_runtime {
     struct dos_unified unified;
     struct dfv2_ifs ifs;
@@ -161,6 +162,7 @@ struct unified_runtime {
     struct blkdev provider,removable_provider;
     struct vfs_table native;
     bool volume_open,removable_open,native_ready,active_logged;
+    struct dos_failure_state failures;
     /* f3-61: C: is a partition of the VM disk (kernel=unified base: MBR,
      * FAT16 at LBA 63); start/sectors map guest INT 13h onto the view. */
     struct partition_table table;
@@ -202,10 +204,13 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     dosvm_disk_view_leave(v,view);
 }
 static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
+static uint32_t unified_write_progress(void *arg,uint64_t *completed) { return dosvm_disk_write_progress(arg,completed); }
 static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified;
     struct storage *storage=storage_get();
     s->write_ready=unified_write_ready;
+    s->write_progress=unified_write_progress;
+    v->save_progress_clock=file_wall;
     if (!storage || !storage->ready || v->file_volume) return -FS_EIO;
     dosvm_disk_provider_init(v,&r->provider);
     int e=dos_file_volume_open(&r->volume,&storage->cache,unified_source(r),file_disk_writable(v));
@@ -253,6 +258,8 @@ static int unified_create(struct dosvm *v) {
     dfv2_ifs_init(&r->ifs,&r->unified,&ops,&host,v->info.key.id,v->info.key.generation);
     dfv2_ifs_backend(&r->ifs,&backend);
     dos_unified_init(&r->unified,v->info.key.generation,&ops,&backend);
+    r->unified.rm_stack_first=DPMI_RSTACK_SEG<<4;
+    r->unified.rm_stack_end=(DPMI_RSTACK_SEG<<4)+DPMI_RSTACK_BYTES;
     /* LOADHIGH/DOS=UMB: processes may live in the UMB arena (dosvm_umb.c). */
     uint32_t upper_first,upper_end; dosvm_umb_range(v,&upper_first,&upper_end);
     dos_unified_upper(&r->unified,upper_first,upper_end);
@@ -325,6 +332,13 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     return 0;
 }
 int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin) {
+    if (vector==0x21 && v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        if (u->ifs.active) {
+            struct dos_file_frame input=unpack(f);
+            dos_failure_enter(v,&u->failures,u->ifs.stats.failed,u->unified.selected,&input,origin);
+        }
+    }
     if (v->conformance_media.mode && vector==0x21 && (f->tf.eax&0xff00)==0x3d00) {
         static const char path[]="E:\\D48FAULT.DAT";
         char input[sizeof(path)]; struct dos_file_frame r=unpack(f);
@@ -410,6 +424,14 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
     return file_finish(v,f,&r);
 }
 int dosvm_file_reflect(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin,uint16_t image) {
+    if (vector==0x21 && v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        if (u->ifs.active) {
+            struct dos_file_frame input=unpack(f);
+            input.cs=0xf000; input.ip=DPMI_RM_RETURN; input.sp=(uint16_t)(input.sp+6);
+            dos_failure_enter(v,&u->failures,u->ifs.stats.failed,u->unified.selected,&input,origin);
+        }
+    }
     if (!v->files || v->files->personality.live || (vector!=0x21 && vector!=0x2f)) return -ENOSYS;
     struct v86_frame returned=*f;
     returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
@@ -423,6 +445,10 @@ int dosvm_file_reflect(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsign
 }
 void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
     struct dos_file_frame r=unpack(f);
+    if (v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        dos_failure_return(v,&u->failures,u->ifs.stats.failed,&r);
+    }
     d48_open_return(&v->conformance_media,&r,v->disable_file_bridge);
     if (!v->files) return;
     r.flags=(uint16_t)((r.flags&~V86_IF)|(v->monitor.vif ? V86_IF : 0));
@@ -430,8 +456,12 @@ void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
     dosvm_file_dump(v);
 }
 void dosvm_file_reflected_return(struct dosvm *v,const struct v86_frame *f,bool vif) {
-    if (!v->files) return;
     struct dos_file_frame r=unpack(f); r.ip=(uint16_t)(r.ip-2);
+    if (v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        dos_failure_return(v,&u->failures,u->ifs.stats.failed,&r);
+    }
+    if (!v->files) return;
     r.flags=(uint16_t)((r.flags&~V86_IF)|(vif ? V86_IF : 0));
     dos_file_observe_return(v->files,&r);
     dosvm_file_dump(v);

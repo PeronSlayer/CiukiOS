@@ -1518,7 +1518,7 @@ static void completion_record(struct cache_device *s, struct cache_completion *o
         .durable_completions=s->durable_completions,.generation=s->generation,
         .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->barrier_pending || s->durable<s->accepted};
 }
-static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
+static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     struct cache_device *s=device(c,d); if (!s) return -FS_ENOSPC;
     uint32_t epoch=s->epoch,generation=s->generation;
@@ -1534,7 +1534,9 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     int e=0;
     while (s->dirty_bytes) {
         if ((e=fs_request_check())) break;
-        uint32_t flushed=0; e=write_batch(c,d,&flushed); if (e) break;
+        uint32_t flushed=0; e=write_batch(c,d,&flushed);
+        if (bytes) *bytes+=flushed;
+        if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
         if (!flushed) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
         if (e) break;
@@ -1555,12 +1557,37 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     fs_event_wake(&c->changed); return e ? e : fs_request_check();
 }
 int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
+    uint32_t start=fs_now_ms(); uint64_t bytes=0;
     if (out) memset(out,0,sizeof(*out));
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE);
     if (e) { if (out) { out->error=e; out->incomplete=true; } return e; }
-    e=barrier(c,d,out);
+    e=barrier(c,d,out,&bytes);
     if (out && e) { out->error=e; out->incomplete=true; }
-    fs_lock_drop(&c->lock); return e;
+    struct cache_device *s=device(c,d);
+    bool log=false;
+    if (s) {
+        if (fs_now_ms()-s->diagnostic_start>=2000) { s->diagnostic_start=fs_now_ms(); s->diagnostic_count=0; }
+        log=s->diagnostic_count++<8;
+    }
+    uint32_t elapsed=fs_now_ms()-start;
+    fs_lock_drop(&c->lock);
+    const struct vfs_request *request=fs_request_current();
+    if (request && request->flush_evidence) {
+        request->flush_evidence->bytes+=bytes;
+        request->flush_evidence->ms+=elapsed;
+    }
+    extern void cache_barrier_observer(uint32_t,uint64_t,int) __attribute__((weak));
+    if (cache_barrier_observer) cache_barrier_observer(elapsed,bytes,e);
+#ifndef FS_HOST
+    if (log) {
+        struct fs_task_identity task=fs_request_identity(fs_request_current());
+        klog_periodic("[storage] barrier task=%s#%u start_ms=%u end_ms=%u ms=%u bytes=%llu error=%d",
+            task.name,task.id,start,start+elapsed,elapsed,bytes,e);
+    }
+#else
+    (void)log;
+#endif
+    return e;
 }
 int cache_barrier(struct block_cache *c, struct blkdev *d) { return cache_barrier_record(c,d,0); }
 int cache_completion(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
@@ -1620,7 +1647,7 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         if (s->error || (!s->dirty_bytes && !s->barrier_pending)) continue;
         if (s->barrier_pending) {
             if (s->barrier_active) continue;
-            int e=barrier(c,d,0); if (e && !result) result=e;
+            int e=barrier(c,d,0,0); if (e && !result) result=e;
             continue;
         }
         bool due=s->requested || s->dirty_bytes>=c->dirty_budget || (uint32_t)(now-s->oldest)>=cache_dirty_age();

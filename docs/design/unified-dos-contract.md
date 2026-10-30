@@ -320,9 +320,10 @@ f3-64 journal. No new store or format is added:
 - The journal limit is 256 MiB (`DOS_SAVE_DESKTOP_QUOTA` = 262144 sectors ×
   1 KiB): room for one record per sector of the private disk. Titles keep
   64 MiB.
-- At the limit, or when the system volume is full, C: becomes read-only for
-  the rest of the session. The window then says "Drive C: is full" instead
-  of the title's game-data notice.
+- At the limit, or when the system volume is full, writes report ENOSPC and
+  the window says "Drive C: is full". Amendment 8 keeps the session writable
+  so a retained batch can commit after outer space is freed. A successful
+  retry clears the full indication if quota still permits new records.
 - **One writer.** The journal is opened deny-all. A second desktop window of
   the same user, opened while the first holds it, gets the share conflict
   (`-VFS_ESHARE` or `-VFS_ECRITICAL_SHARE`) and keeps a transient overlay. That overlay is now named
@@ -342,13 +343,19 @@ Use `vfs_open_claim` with explicit DOS deny-all sharing (mode 1) to preserve
 its sharing-specific error. Only that result permits a transient desktop C:;
 authorization denials, read-only file attributes and busy policy retries
 propagate. ENOSPC from append, marker or either barrier marks the journal
-full and read-only without advancing the committed frontier.
+full without advancing the committed frontier; amendment 8 makes this
+recoverable after space is freed, preserving the immutable batch.
 
 **fx-wgate: slow writes and commit.** The 2 s budget is appropriate for
 ordinary DOS queries and lock waits, but not as a lifetime limit for a write
 or durable close on a slow disk. Unified IFS mutations, close, explicit
 commit, reset and synchronous opens use a 30 s total request budget; read
 queries retain 2 s. INT 24h retries share the original operation's deadline.
+fx-dosperf amendment 6 changes redirector writes to a 30 s no-progress
+deadline: accepted native write slices and successful nonempty journal
+commits renew it. A fixed ten-minute wall-clock ceiling bounds each attempt,
+including nested storage scopes. Empty polls and failed commits do not renew
+it. Queries and other mutation budgets are unchanged.
 These values are CiukiOS policy, not claimed Windows 98 constants. Journal
 append and commit replace a DOS file deadline with a 30 s storage context,
 preserving task identity and VM cancellation. Nested storage and journal
@@ -363,7 +370,7 @@ retriable. DOS receives its existing read/write-fault or not-ready result, never
 write protection unless the medium really is protected. A journal retry
 overwrites the tentative record/marker at the unchanged append frontier;
 hash/index/committed state advances only after successful publication. Device
-errors still fail the journal, and ENOSPC retains the existing full-session
+errors still fail the journal; ENOSPC follows amendment 8's retryable space
 policy. The outer file buffers immutable records in the shared cache and
 zero-extends by 64 KiB, avoiding a FAT transaction per record header and
 payload. The journal retains both data-before-marker barriers. The
@@ -498,9 +505,19 @@ the old deadline still holds. Timer callbacks only wake the supervisor;
 snapshot capture and durable writeback retain their existing ownership.
 A transient native `EAGAIN` during a later write slice unwinds native
 ownership and retries capacity admission plus the unfinished byte offset
-under the original deadline. A capacity wake is never exposed as DOS
+under the request's progress deadline and fixed wall-clock ceiling. A capacity wake is never exposed as DOS
 "drive not ready"; terminal/device and media-generation errors retain
 normal handling. Zero-length write/truncate retries use the same rule.
+**FreeCOM preallocation (fx-dosperf amendment 8).** COPY seeks the destination
+to the source length, writes zero bytes, then rewinds before transferring
+data. On the private logical DOS volume, zero-byte growth uses bounded FAT
+reservations, publishes each completed size, and leaves allocated sectors'
+contents unchanged, matching FreeDOS `dos_extend`. It never relocates and
+initializes another whole-file chain on retry. DOS positions advance only for completed
+data slices; zero-byte resize leaves the position unchanged. Native POSIX
+truncation and physical host-file initialization retain their existing rules.
+This is limited to that VM's own logical disk, base and per-user journal.
+See [amendment 8 research and measurements](../validation/fx-dosperf.md).
 Rate-limited `lazy-defer` records distinguish capacity waits, unfinished
 publications and consumed wakes whose idle deadlines moved forward.
 
@@ -527,8 +544,9 @@ New writes own a separate batch, including new versions of frozen sectors;
 reads prefer the newer versions. Both batches share sector capacity and
 quota. Retirement updates only index slots still naming the frozen batch,
 publishes its hash/frontier and frees its pages under the gate. Retryable
-errors retain the identical snapshot; device errors/ENOSPC keep their prior
-classification. A newer incomplete mirror can never enter the old marker.
+errors retain the identical snapshot; device errors revoke writes, while
+ENOSPC retains the snapshot for retry after space is freed (amendment 8).
+A newer incomplete mirror can never enter the old marker.
 Explicit commit/close joins an active snapshot, then commits the newer tail;
 seal finishes any retained attempt before adding a sealed frontier.
 

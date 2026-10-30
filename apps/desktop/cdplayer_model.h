@@ -9,35 +9,44 @@ struct cdp_player {
     unsigned tracks,track,repeat,random,seed;
     uint8_t audio[100],visited[100];
     char length[100][32];
-    char disc_key[24],artist[64],title[64],names[100][32];
+    char media_id[32],disc_key[24],artist[64],title[64],names[100][32];
 };
 static inline char *cdp_text(char *out,const char *text)
 { while (*text) *out++=*text++; *out=0; return out; }
 static inline char *cdp_track(char *out,unsigned track)
 { *out++=(char)('0'+track/10); *out++=(char)('0'+track%10); *out=0; return out; }
+static inline int cdp_equal(const char *a,const char *b)
+{ while (*a && *a==*b) { a++; b++; } return *a==*b; }
+static inline void cdp_clear(struct cdp_player *p)
+{
+    p->tracks=p->track=0; p->media_id[0]=p->disc_key[0]=p->artist[0]=p->title[0]=0;
+    for (unsigned i=0;i<100;i++) { p->audio[i]=p->visited[i]=0; p->length[i][0]=p->names[i][0]=0; }
+}
 static inline uint32_t cdp_load(struct cdp_player *p)
 {
     char count[32]={0};
-    uint32_t e=p->command(p->ctx,"status cd number of tracks",count,sizeof(count));
-    p->tracks=p->track=0; p->disc_key[0]=p->artist[0]=p->title[0]=0;
-    for (unsigned i=0;i<100;i++) { p->audio[i]=p->visited[i]=0; p->length[i][0]=p->names[i][0]=0; }
-    if (e) return e;
+    cdp_clear(p);
+    uint32_t e=p->command(p->ctx,"info cd identity",p->media_id,sizeof(p->media_id));
+    if (e) goto failed;
+    e=p->command(p->ctx,"status cd number of tracks",count,sizeof(count));
+    if (e) goto failed;
+    e=1;
     for (const char *c=count;*c;c++) {
-        if (*c<'0' || *c>'9' || p->tracks>9) return 1;
+        if (*c<'0' || *c>'9' || p->tracks>9) goto failed;
         p->tracks=p->tracks*10+(unsigned)(*c-'0');
     }
-    if (!p->tracks || p->tracks>99) { p->tracks=0; return 1; }
+    if (!p->tracks || p->tracks>99) goto failed;
     uint32_t hash=2166136261u,hash2=p->tracks;
     for (unsigned i=1;i<=p->tracks;i++) {
         char position[32]={0},query[64];
         cdp_track(cdp_text(query,"status cd position track "),i);
-        if (p->command(p->ctx,query,position,sizeof(position))) return 1;
+        e=p->command(p->ctx,query,position,sizeof(position)); if (e) goto failed;
         for (const char *t=position;*t;t++) { hash=(hash^(uint8_t)*t)*16777619u; hash2=hash2*65599u+(uint8_t)*t; }
         hash=(hash^i)*16777619u;
         char q[64],type[32]={0}; cdp_track(cdp_text(q,"status cd type track "),i);
-        if (p->command(p->ctx,q,type,sizeof(type))) continue;
+        e=p->command(p->ctx,q,type,sizeof(type)); if (e) goto failed;
         cdp_track(cdp_text(q,"status cd length track "),i);
-        if (p->command(p->ctx,q,p->length[i],sizeof(p->length[i]))) continue;
+        e=p->command(p->ctx,q,p->length[i],sizeof(p->length[i])); if (e) goto failed;
         for (const char *t=p->length[i];*t;t++) { hash=(hash^(uint8_t)*t)*16777619u; hash2=hash2*65599u+(uint8_t)*t; }
         hash=(hash^(uint8_t)type[0])*16777619u;
         if (type[0]!='a') continue; /* data contributes to identity, never PLAY */
@@ -47,7 +56,19 @@ static inline uint32_t cdp_load(struct cdp_player *p)
     for (unsigned i=0;i<8;i++) *key++="0123456789abcdef"[(hash>>(28-i*4))&15];
     for (unsigned i=0;i<8;i++) *key++="0123456789abcdef"[(hash2>>(28-i*4))&15];
     *key=0;
-    return p->track ? 0 : 1;
+    /* A removal/replacement between individual status calls must never
+     * publish a mixed TOC, even if no empty-media result was observed. */
+    char identity[32]={0};
+    e=p->command(p->ctx,"info cd identity",identity,sizeof(identity));
+    if (e) goto failed;
+    for (unsigned i=0;i<sizeof(identity);i++) {
+        if (identity[i]!=p->media_id[i]) { e=1; goto failed; }
+        if (!identity[i]) break;
+    }
+    if (!p->track) { e=1; goto failed; }
+    return 0;
+failed:
+    cdp_clear(p); return e;
 }
 static inline uint32_t cdp_play(struct cdp_player *p)
 {

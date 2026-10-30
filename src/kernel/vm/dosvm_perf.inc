@@ -93,6 +93,13 @@ static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
 static void perf_phase(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, false); }
 /* An exit boundary stamp (dosvm_perf_stamp). */
 static void perf_boundary(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, true); }
+/* Include an open guest interval without closing/reclassifying accounting.
+ * Caller serializes this snapshot with the phase/task-switch boundaries. */
+uint64_t dosvm_guest_clock(const struct dosvm *v)
+{
+    return v->perf.guest_cycles +
+        (v->perf.phase == 1 ? dosvm_perf_stamp() - v->perf.stamp : 0);
+}
 static struct dosvm *perf_current;
 static void perf_switch(struct dosvm *next)
 {

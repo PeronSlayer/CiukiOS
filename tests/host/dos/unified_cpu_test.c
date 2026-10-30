@@ -16,6 +16,7 @@
 #include "vm/dos_unified.h"
 #ifdef H57_IFS
 #include "vm/dos_unified_ifs.h"
+#include "native_rw_fault.inc"
 #include "vm/dos_file_volume.h"
 #include "ciuki/sha256.h"
 #endif
@@ -184,8 +185,14 @@ static void b_destroy(void *a) {
 }
 
 /* ---- guest memory for the adapter ---- */
-static bool m_check(void *a,uint32_t lin,size_t n,bool w) { (void)a; (void)w; return n && lin<MEM_TOP && n<=MEM_TOP-lin; }
-static void m_read(void *a,uint32_t lin,void *b,size_t n) { (void)a; for (size_t i=0;i<n;i++) ((uint8_t *)b)[i]=(uint8_t)x86emu_read_byte_noperm(E,lin+(unsigned)i); }
+static bool test_a20=true;
+static unsigned memory_address(unsigned lin) { return test_a20 ? lin : lin&0xfffff; }
+static bool m_check(void *a,uint32_t lin,size_t n,bool w) {
+    (void)a;
+    return n && lin<0x10fff0 && n<=0x10fff0-lin &&
+        !(w && lin<0x100000 && lin+n>0xf0000);
+}
+static void m_read(void *a,uint32_t lin,void *b,size_t n) { (void)a; for (size_t i=0;i<n;i++) ((uint8_t *)b)[i]=(uint8_t)x86emu_read_byte_noperm(E,memory_address(lin+(unsigned)i)); }
 /* Every native guest write is classified: the registered call record, the
  * claim output of the final bind record, or a violation. */
 static unsigned writes_call,writes_claim,writes_other;
@@ -196,7 +203,7 @@ static void m_write(void *a,uint32_t lin,const void *b,size_t n) {
     else if (n==32) writes_claim++;
     else if (!U.registered && n==22) writes_call++;   /* registration result, before publication */
     else writes_other++;
-    for (size_t i=0;i<n;i++) x86emu_write_byte_noperm(E,lin+(unsigned)i,((const uint8_t *)b)[i]);
+    for (size_t i=0;i<n;i++) x86emu_write_byte_noperm(E,memory_address(lin+(unsigned)i),((const uint8_t *)b)[i]);
 }
 static void m_release(void *a) { (void)a; }
 
@@ -263,7 +270,11 @@ static int h_mount(void *a,struct dfv2_ifs *s) {
 #endif
     int e=dos_file_volume_open(&CVOL,&CACHE,source,true);
 #ifdef H57_DOSPERF
-    if (!e && perf_enabled) { durability_provider_bind(&CVOL); s->write_ready=perf_ready; }
+    if (!e && perf_enabled) {
+        durability_provider_bind(&CVOL); s->write_ready=perf_ready;
+        durability_provider_clock(s->ops.wall);
+        s->write_progress=durability_provider_progress;
+    }
 #endif
     if (e) return e;
     e=dfv2_ifs_map(s,2,&CVOL.table,2,false);
@@ -318,6 +329,11 @@ static void ifs_control(unsigned v) {
 #ifdef H57_DOSPERF
     if (perf_enabled && v==0x30) { if (!perf_threaded) durability_provider_due(); return; }
 #endif
+    if (v>=0x40 && v<=0x43) {
+        native_read_fail=v<0x42 ? 1+(v&1) : 0;
+        native_write_fail=v>=0x42 ? 1+(v&1) : 0;
+        return;
+    }
     if (v==0x20) { if (held_n<64) held_samples[held_n++]=dfv2_ifs_held(&IFS); return; }
     if (v==0x21) { sector_snapshot=provider_sectors+int13_after; return; }
     if (!v) { fault_reads=0; fault_sticky=false; return; }
@@ -538,6 +554,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
             if (e9n<sizeof(e9)-1) e9[e9n++]=(char)*val;
             if (opt.stop_on && *val=='\n' && strstr(e9,opt.stop_on)) { stopped=0; x86emu_stop(E); }
         }
+        else if (addr==0x92) test_a20=(*val&2)!=0;
         else if (addr==0xea) { stopped=(int)(*val&255); x86emu_stop(E); }
         else if (addr==0xec && keys) keys_active=true; /* fixture arms input just before EXEC */
 #ifdef H57_IFS
@@ -556,6 +573,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
             static unsigned byte; uint16_t counter=(uint16_t)(0xffffu-(unsigned)E->x86.R_TSC*59u);
             *val=(byte++&1u) ? counter>>8 : counter&255u; return 0;
         }
+        if (addr==0x92) { *val=test_a20 ? 2 : 0; return 0; }
         *val=addr==0x3fd ? 0x60 : 0xffffffffu;
 #ifdef H57_IFS
         if (addr==0xeb) { *val=sector_delta(); return 0; }
@@ -563,7 +581,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
         if (!(addr>=0x3f8 && addr<=0x3ff)) ports_unknown++;
         return 0;
     }
-    return default_memio(e,addr,val,type);
+    return default_memio(e,memory_address(addr),val,type);
 }
 
 /* libx86emu's real-mode PUSHF masks FLAGS bits 12-15. A 386 pushes IOPL
@@ -627,16 +645,27 @@ int main(int argc,char **argv) {
         }
 #ifdef H57_DOSPERF
         else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
+        else if (!strcmp(argv[i],"--pakread")) perf_enabled=perf_pakread=true;
+        else if (!strcmp(argv[i],"--pakread-late-header")) { perf_enabled=perf_pakread=true; perf_pakread_late=1; }
+        else if (!strcmp(argv[i],"--pakread-late-directory")) { perf_enabled=perf_pakread=true; perf_pakread_late=2; }
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
         else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
         else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
         else if (!strcmp(argv[i],"--dosperf-hard-cap")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=true;
+        else if (!strcmp(argv[i],"--dosperf-space")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=true;
+        else if (!strcmp(argv[i],"--dosperf-exhaust")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=perf_exhaust=true;
+        else if (!strcmp(argv[i],"--dosperf-slow")) perf_enabled=perf_slow=perf_threaded=perf_no_kick=true;
+        else if (!strcmp(argv[i],"--dosperf-stall")) perf_enabled=perf_slow=perf_stall=perf_threaded=perf_no_kick=true;
 #endif
 #endif
         else return 2;
     }
     L.fail_event=L.fail_event ? L.fail_event : (L.fail_at ? 0 : 99);
     image_bytes=load(argv[1],&image,64u<<20);
+#ifdef H57_DOSPERF
+    if (perf_pakread_late) native_read_completed=pakread_completed;
+    if (perf_pakread) native_read_observe=pakread_observe;
+#endif
     if (!image_bytes || image_bytes<512 || image[510]!=0x55 || image[511]!=0xaa) { fprintf(stderr,"bad image\n"); return 3; }
     E=x86emu_new(X86EMU_PERM_RWX,X86EMU_PERM_RW); if (!E) return 4;
     default_memio=x86emu_set_memio_handler(E,memio);
@@ -763,7 +792,7 @@ int main(int argc,char **argv) {
 #endif
     /* VM stop: event 8, then a late completion must be refused. */
 #ifdef H57_DOSPERF
-    if (perf_enabled && CVOL.mounted) perf_finish();
+    if (perf_enabled && !perf_pakread && CVOL.mounted) perf_finish();
 #endif
     dos_unified_destroy(&U);
     struct dos_file_frame late={.cs=DFV2_ROM_SEG,.ip=DFV2_CRITICAL+2,.ss=U.layout.driver_seg,.sp=(uint16_t)(U.layout.stack_off+U.layout.stack_bytes-4)};

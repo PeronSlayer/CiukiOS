@@ -454,6 +454,18 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
 "$out/dosvm_test"
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
+# fx-gameport amendment 4: production scheduler with two timer-heavy VMs,
+# real focus/IRQ hints, asymmetric ISR costs and bounded foreground progress.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_scheduler_replay.c" \
+    "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
+    "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/sha256.c" \
+    "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
+    "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
+    "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
+    "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_scheduler_replay"
+"$out/dosvm_scheduler_replay"
 # Replay the actual default maximum-cache VM's charges through production
 # PMM/ledger profiles at 128/256/512 MiB; no VM/image or parallel test run.
 vm_profile="$(CIUKI_VM_MEMORY_CHARGE=1 "$out/dosvm_test")"
@@ -881,6 +893,8 @@ bash "$root/tests/host/dos/run_unified_binding.sh"
 # f3-57: unified CiukiDOS local IFS (live VFS backend, critical errors,
 # activation barrier, kernel=unified installation record).
 bash "$root/tests/host/dos/run_unified_file.sh"
+# fx-quakepak: archive-independent DPMI pak opens, host/caller RM stacks.
+python3 -B "$root/tests/host/dos/quakepak.py"
 # DOS Box memory: XMS visible in front of the guest INT 2Fh chain, FreeCOM's
 # XMS swap, free conventional memory against Wolfenstein 3-D 1.4's own check
 # and the game itself on the production VM code (uses the H57 qualification).

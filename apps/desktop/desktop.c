@@ -1954,6 +1954,7 @@ static void storage_poll(struct desktop *d, uint64_t now)
 static int run_submit(struct desktop *,const char *);
 static void links_service(struct desktop *);
 static int run_history_idle(void);
+static int run_history_drain(struct desktop *);
 static const char *run_environment(void *ctx,const char *name)
 {
     (void)ctx;
@@ -2149,6 +2150,7 @@ static void *power_call_worker(void *arg)
 static void logon_end(struct desktop *d, unsigned notice);
 static int power_request(struct desktop *d, int action)
 {
+    if (!run_history_drain(d)) { errno=EAGAIN; return -1; }
     /* sec-user-03: a LOGON session ends here after G3; LOGON collects the
      * session and then makes the orderly power call itself. */
     if (d->logon_session && (action==1 || action==2)) logon_end(d,action==1 ? LGN_NOTICE_RESTART : LGN_NOTICE_SHUTDOWN);
@@ -2163,7 +2165,6 @@ static int power_request(struct desktop *d, int action)
     } else if (power_call_running) {
         pthread_mutex_unlock(&power_call_lock); errno=EINPROGRESS; return -1;
     } else pthread_mutex_unlock(&power_call_lock);
-    if (!run_history_idle()) { errno=EAGAIN; return -1; }   /* the desktop's own worker: retried, named by the busy dialog */
     int ready=desk_w32_shutdown();
     if(ready<=0){errno=ready<0 ? -ready : EBUSY;return -1;}
     pthread_t thread; pthread_attr_t attr;
@@ -2246,6 +2247,7 @@ static void *session_flush_worker(void *arg)
  * alive; client.c bounds retries and offers Cancel or an explicit Force. */
 static int session_flush(struct desktop *d)
 {
+    if (!run_history_drain(d)) return -EAGAIN;
     if (!d->logon_session) return 0;
     if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
     pthread_mutex_lock(&session_flush_lock);
@@ -2742,6 +2744,8 @@ struct links_worker {
     int run_requested, run_busy, run_done, run_result;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
+    uint64_t history_retry_ns, history_deadline_ns, history_drain_ns;
+    unsigned history_attempts, history_epoch, history_job_epoch, history_drain_serial;
     char history_save[DESK_RUN_MAX];
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
@@ -2770,13 +2774,45 @@ static int links_profile_update(struct desktop *d)
 static unsigned char links_icon_valid[DESK_LINKS];
 static uint32_t links_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
 static char links_fallbacks[DESK_LINKS][48];
+#define RUN_HISTORY_ATTEMPTS 4u
+#define RUN_HISTORY_SAVE_NS 5000000000ull
+#define RUN_HISTORY_DRAIN_NS 2000000000ull
+/* Called with the worker mutex held. An in-flight call keeps its own command
+ * and may finish, but its obsolete completion cannot resurrect pending work. */
+static void run_history_abandon(struct links_worker *w)
+{
+    w->history_epoch++;
+    w->history_save[0]=0;
+    w->history_requested=w->history_done=0;
+    w->history_retry_ns=w->history_deadline_ns=0;
+    w->history_attempts=0;
+}
 static int run_history_idle(void)
 {
     struct links_worker *w=links_worker; if (!w) return 1;
     pthread_mutex_lock(&w->mutex);
     int idle=!w->run_requested && !w->run_busy && !w->run_done &&
-        !w->history_requested && !w->history_busy && !w->history_done && !w->desktop->sh.run_save_count;
+        !w->history_requested && !w->history_busy && !w->history_done && !w->history_retry_ns &&
+        !w->history_save[0] && !w->desktop->sh.run_save_count;
     pthread_mutex_unlock(&w->mutex); return idle;
+}
+static int run_history_drain(struct desktop *d)
+{
+    struct links_worker *w=links_worker; if (!w) return 1;
+    pthread_mutex_lock(&w->mutex);
+    if (!w->history_drain_ns || w->history_drain_serial!=d->power.serial) {
+        w->history_drain_serial=d->power.serial;
+        w->history_drain_ns=d->now_ns+RUN_HISTORY_DRAIN_NS;
+    }
+    int expired=d->now_ns>=w->history_drain_ns;
+    if (expired) {
+        run_history_abandon(w);
+        d->sh.run_save_count=d->sh.run_history_request=0;
+    }
+    /* History is best-effort. A program creation still has to complete. */
+    int run_idle=!w->run_requested && !w->run_busy && !w->run_done;
+    pthread_mutex_unlock(&w->mutex);
+    return (expired && run_idle) || run_history_idle();
 }
 static void links_scan_once(struct links_worker *w, int games)
 {
@@ -2818,6 +2854,33 @@ static int open_with_record(const char *path,struct desk_launch_record *record)
     strcpy(record->target,"/Programs/files"); record->show=1;
     int n=snprintf(record->arguments,sizeof(record->arguments),"\"--file-action=%u:%s\"",FILES_OPEN_WITH,path);
     return n<0 || (unsigned)n>=sizeof(record->arguments) ? -E2BIG : 0;
+}
+static int history_transient(int error)
+{ return error==-EPIPE || error==-ESRCH || error==-EAGAIN || error==-ETIMEDOUT || error==-EBUSY; }
+static void links_history_once(struct links_worker *w)
+{
+    char command[DESK_RUN_MAX];
+    pthread_mutex_lock(&w->mutex);
+    unsigned epoch=w->history_job_epoch;
+    if (epoch!=w->history_epoch) {
+        w->history_busy=0; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex); return;
+    }
+    strcpy(command,w->history_save);
+    w->history_attempts++;
+    pthread_mutex_unlock(&w->mutex);
+    int error=desk_run_history_load(&w->history_work);
+    pthread_mutex_lock(&w->mutex);
+    int current=epoch==w->history_epoch;
+    pthread_mutex_unlock(&w->mutex);
+    if (!error && current && command[0]) error=desk_run_history_add(&w->history_work,command);
+    pthread_mutex_lock(&w->mutex);
+    if (epoch!=w->history_epoch) {
+        w->history_busy=0; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex); return;
+    }
+    if (!error) w->history=w->history_work;
+    if (!history_transient(error)) w->history_save[0]=0;
+    w->history_busy=0; w->history_done=1; w->history_error=error;
+    desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
 }
 static void *links_thread(void *arg)
 {
@@ -2866,11 +2929,7 @@ static void *links_thread(void *arg)
             w->run_result=result; w->run_busy=0; w->run_done=1;
             desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else if (history) {
-            int error=desk_run_history_load(&w->history_work);
-            if (!error && w->history_save[0]) error=desk_run_history_add(&w->history_work,w->history_save);
-            pthread_mutex_lock(&w->mutex);
-            w->history=w->history_work; w->history_save[0]=0; w->history_busy=0; w->history_done=1; w->history_error=error;
-            desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            links_history_once(w);
         } else if (browse) {
             unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
@@ -3103,13 +3162,30 @@ static void links_service(struct desktop *d)
         strcpy(command,w->run_command); w->run_done=0;
         if (run_result>=0) desk_run_remember(d,command);
     }
-    int history_error=0;
-    if (w->history_done) { desk_run_history_ready(d,&w->history); history_error=w->history_error; w->history_done=0; }
+    if (w->history_drain_ns && (!d->power.state || w->history_drain_serial!=d->power.serial))
+        w->history_drain_ns=0; /* Cancel or a new session permits fresh saves. */
+    if (w->history_deadline_ns && d->now_ns>=w->history_deadline_ns)
+        run_history_abandon(w);
+    if (w->history_done) {
+        if (!w->history_error) desk_run_history_ready(d,&w->history);
+        if (history_transient(w->history_error) && w->history_attempts<RUN_HISTORY_ATTEMPTS)
+            w->history_retry_ns=d->now_ns+1000000000ull;
+        else run_history_abandon(w);
+        w->history_done=0;
+    }
+    int history_drained=w->history_drain_ns && d->now_ns>=w->history_drain_ns;
+    if (history_drained) {
+        run_history_abandon(w); d->sh.run_save_count=d->sh.run_history_request=0;
+    }
     if (!w->run_requested && !w->run_busy && !w->history_requested && !w->history_busy &&
-        (d->sh.run_history_request || d->sh.run_save_count)) {
+        !history_drained &&
+        (!w->history_retry_ns || d->now_ns>=w->history_retry_ns) &&
+        (d->sh.run_history_request || d->sh.run_save_count || w->history_retry_ns)) {
         w->history_requested=1; d->sh.run_history_request=0;
-        w->history_save[0]=0;
-        if (d->sh.run_save_count) {
+        w->history_job_epoch=w->history_epoch;
+        if (!w->history_deadline_ns) w->history_deadline_ns=d->now_ns+RUN_HISTORY_SAVE_NS;
+        w->history_retry_ns=0;
+        if (!w->history_save[0] && d->sh.run_save_count) {
             strcpy(w->history_save,d->sh.run_saves[0]); d->sh.run_save_count--;
             memmove(d->sh.run_saves,d->sh.run_saves+1,d->sh.run_save_count*sizeof(d->sh.run_saves[0]));
         }
@@ -3139,7 +3215,6 @@ static void links_service(struct desktop *d)
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
     else if (completed && result<0) desk_shell_message(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
-    if (history_error) desk_shell_notify_error(d,"Run history could not be saved",-history_error);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }

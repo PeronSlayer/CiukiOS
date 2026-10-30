@@ -231,6 +231,7 @@ static unsigned preempt_points;
 static void (*guest_enter_hook)(const struct v86_frame *);
 static unsigned native_progress, guest_enters;
 static bool guest_halt;
+static bool sleep_tsc_clock;
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     CHECK(!strcmp(name,"dosvm") && prio == P_NORMAL);
@@ -278,7 +279,10 @@ void crit_begin(void) { }
 void crit_end(void) { }
 void task_sleep_ms(uint32_t ms)
 {
-    CHECK(cpu_flags & V86_IF); g_ticks += ms; host_clock_tick(); native_progress++;
+    CHECK(cpu_flags & V86_IF);
+    if (sleep_tsc_clock && ms)
+        fake_tsc += (uint64_t)ms * g_tsc_per_ms - fake_tsc % g_tsc_per_ms;
+    g_ticks += ms; host_clock_tick(); native_progress++;
     if (sleep_hook) sleep_hook();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) if (tasks[i].t) {
         struct dosvm *v = tasks[i].arg;
@@ -816,6 +820,27 @@ static void test_memory_disk(void)
     CHECK(dosvm_write(a,0xBFFF0,bytes,32)==-EFAULT); CHECK(dosvm_read(a,0xBFFF0,got,16)==0 && got[0]==0x20 && got[1]==0x07); /* f3-02: cleared mode 3 text cell through the VGA model */
     uint32_t x=0x12345678,y=0; CHECK(dosvm_write(a,0,&x,4)==0 && dosvm_set_a20(a,false)==0);
     CHECK(dosvm_read(a,0x100000,&y,4)==0 && y==x); CHECK(dosvm_set_a20(a,true)==0 && dosvm_read(a,0x100000,&y,4)==0 && !y);
+    /* fx-d2adv2: same 32-byte read spans ROM/HMA with A20 on and
+     * ROM/low-memory with A20 off, using production mappings/copies. */
+    uint8_t saved_low[16],saved_hma[16],rom[16],cross[32];
+    CHECK(!dosvm_read(a,0,saved_low,16) && !dosvm_read(a,0x100000,saved_hma,16));
+    CHECK(!dosvm_read(a,0xffff0,rom,16));
+    memset(bytes,0x39,16); CHECK(!dosvm_write(a,0,bytes,16));
+    memset(bytes,0xc6,16); CHECK(!dosvm_write(a,0x100000,bytes,16));
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        CHECK(!dosvm_set_a20(a,enabled));
+        CHECK(!dosvm_read(a,0xffff0,cross,sizeof(cross)) && !memcmp(cross,rom,16));
+        for (unsigned i=16;i<32;i++) CHECK(cross[i]==(enabled ? 0xc6 : 0x39));
+        CHECK(dosvm_write(a,0xffff0,bytes,32)==-EFAULT);
+        CHECK(!dosvm_read(a,0xffff0,got,32) && !memcmp(got,cross,32));
+        CHECK(dosvm_range(a,0x10ffe0,16,true) && !dosvm_range(a,0x10ffe0,17,true));
+        memset(bytes,0x5a,17); CHECK(!dosvm_write(a,0x10ffe0,bytes,16));
+        CHECK(dosvm_write(a,0x10ffe0,bytes,17)==-EFAULT);
+        CHECK(!dosvm_read(a,0x10ffe0,got,16) && !memcmp(got,bytes,16));
+    }
+    CHECK(!dosvm_write(a,0,saved_low,16) && !dosvm_write(a,0x100000,saved_hma,16));
+    memset(bytes,0x7b,sizeof(bytes));
+    puts("fx-d2adv2 dosvm: PASS A20 crossing, ROM permissions, exact upper bound");
     CHECK(dosvm_disk_write(a,77,bytes)==0 && dosvm_disk_read(a,77,got)==0 && !memcmp(bytes,got,512));
     CHECK(dosvm_disk_read(b,77,got)==0 && memcmp(bytes,got,512));
     memset(bytes,0x42,512); CHECK(dosvm_disk_write(a,77,bytes)==0 && a->sector_count==1);
@@ -1118,6 +1143,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_opl_detection_test.inc"
 #include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE

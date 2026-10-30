@@ -58,9 +58,53 @@ the current native adapter, and runs the independent and original cases.
 It does not publish `fork-qualified.json` or replace full H57 qualification.
 Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
 
+H57 also runs `h57/pakread.asm`: the Quake open/length/header/directory
+sequence with byte verification across 16 MiB, 32 MiB and the 54 MiB file
+end, alone and after three child sessions that evict the resident VM cache.
+It uses the production provider over fragmented outer FAT32. Two additional
+cases expire the clock only after a native header/directory chunk completes;
+the reported count must still match the bytes copied to the guest. Two
+physical-placement cases put the exact 18,276,119-byte
+pak after a 34 MiB file, with its directory near the base's physical end.
+
+H57 also runs `h57/quakeopen.asm` through the production DOS Box VM. Its
+independent pak fixture has the shareware directory offset/length. It covers
+EXEC PSPs, inherited console handles, client/host stacks, five path spellings,
+0300h/0301h/0302h, default IOCTL reflection, INT 2Fh JFT queries and the
+DJGPP file-call family. The eight regular-file IOCTL results must match V86.
+For supplemental replay of a source/hash-matching existing fork, use:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a --negative-control
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a
+```
+
+The negative control links the DFV2 adapter from directive base `04dbc9433`.
+It must reproduce 4400h error 1Fh followed by 3D00h error 1, while the client
+stack and each isolated path spelling work. Both commands keep leak
+detection enabled and remove their fixture disk. They do not publish fork
+qualification. See [fx-quakeopen](../../../docs/validation/fx-quakeopen.md).
+
+For a hash-checked supplemental replay with an existing matching fork, run:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a --dpmi
+```
+
+The second command exercises the production VM's DPMI 0300h translation
+with its existing host-file base transport. Neither command publishes a
+qualification record. See [fx-quakepak](../../../docs/validation/fx-quakepak.md).
+
 H57 also always runs an independent Descent II file-buffer sequence: a
 1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
 then 9,000-byte reads/writes across the segment and native chunk boundaries.
+It also checks the exact 0x10FFEF upper bound, one-byte overflow, A20 HMA/low
+aliases, and first/second native read/write failures. Fault port EBh values
+40h/41h inject EACCES on native read 1/2; 42h/43h inject ENOSPC on write 1/2.
+Earlier chunks use real VFS/FAT. A20 port 92h changes the host fixture's
+memory alias, with production mapping coverage in `dosvm_test.c`.
+See [fx-d2adv2](../../../docs/validation/fx-d2adv2.md).
 The optional original Descent II installer runs from the pinned local archive:
 
 ```sh

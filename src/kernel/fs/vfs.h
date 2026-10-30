@@ -475,6 +475,9 @@ int vfs_read(struct vfs_table *, int, void *, size_t, size_t *done);
 int vfs_write(struct vfs_table *, int, const void *, size_t, size_t *done);
 int vfs_seek(struct vfs_table *, int, int64_t offset, enum vfs_whence, uint64_t *position);
 int vfs_truncate(struct vfs_table *, int, uint64_t size);
+/* DOS AH=40h/CX=0: private logical-volume growth allocates without writing
+ * data, as DOS does. Ordinary/native and physical-volume truncation is unchanged. */
+int vfs_dos_resize(struct vfs_table *, int, uint64_t size);
 int vfs_commit(struct vfs_table *, int);
 int vfs_flush_volume_until(struct vfs *, unsigned, const struct vfs_request *);
 int vfs_completion(struct vfs_table *, int, struct cache_completion *);
