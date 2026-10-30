@@ -78,8 +78,8 @@ void arch_debug_load(const uint32_t a[4], uint32_t dr7) { debug_dr7=dr7; for (un
 uint32_t arch_debug_take(void) { uint32_t d=debug_dr6; debug_dr6=0; return d; }
 uint8_t arch_cpu_family(void) { return 6; }
 #include "../../src/kernel/vm/dosvm_internal.h"
-static int simulated_file_cleanup;
-int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return 0; }
+static int simulated_file_cleanup,simulated_file_error;
+int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return simulated_file_error; }
 #include "dosvm_fullscreen_seams.inc"
 static bool allocation_fails(void) { return ++allocation_calls == fail_at; }
 /* Deterministic work accounting, enabled only for the F0-41 replay. */
@@ -152,6 +152,8 @@ uint32_t pmm_free_count(void) { return HOST_PAGES - 4096 - used_pages - withheld
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 void panic(const char *fmt, ...) { fprintf(stderr,"unexpected panic: %s\n",fmt); abort(); }
 static unsigned dosvm_logs;
+static unsigned dpmi_fail_logs;
+static char last_dpmi_fail_log[256];
 static char last_dosvm_log[256];
 static char last_return_log[256];       /* fx-22: [dosvm] fullscreen_return */
 static unsigned destroy_display_failures; /* fx-22 */
@@ -163,12 +165,34 @@ static char lifecycle_stop[256],lifecycle_cleanup[256];
 static char last_refusal_log[256]; /* fx-4 creation refusal record */
 static unsigned refusal_logs, refusal_sequence;
 static char last_vm_audio_log[256];
-/* f1-86: the periodic VM exit profile logs through klog_periodic; the host harness ignores it like klog. */
-void klog_periodic(const char *fmt, ...) { (void)fmt; }
+/* Ignore the ordinary periodic profile; retain the bounded SB stall rows. */
+static char rottirq_wait_record[256], rottirq_vector_record[3][256];
+static unsigned rottirq_wait_records, rottirq_vector_records;
+void klog_periodic(const char *fmt, ...)
+{
+    char *line = 0;
+    if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
+    else if (strstr(fmt, "[dosvm] perf_vector ")) {
+        line = rottirq_vector_record[rottirq_vector_records++ % 3];
+    }
+    if (!line) return;
+    CHECK(cpu_flags & V86_IF);
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(line, 256, fmt, ap); va_end(ap);
+    CHECK(n > 0 && n < 256);
+}
 
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt, "[dpmi] fail ", 12)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(last_dpmi_fail_log, sizeof(last_dpmi_fail_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(last_dpmi_fail_log));
+        dpmi_fail_logs++;
+        return;
+    }
     if (!strncmp(fmt, "[launch", 7)) {
         CHECK(cpu_flags & V86_IF);
         va_list ap; va_start(ap, fmt);
@@ -948,6 +972,13 @@ static void test_cleanup_errors(void)
     CHECK(dosvm_destroy(dosvm_key(files),true)==-VFS_ECANCELLED);
     CHECK(files->info.state==DOSVM_DEAD && files->info.cleanup_error==-VFS_ECANCELLED);
     simulated_file_cleanup=0; empty();
+    struct dosvm *retained=create(); uint8_t acknowledged[512]={9};
+    CHECK(!dosvm_disk_write(retained,5,acknowledged));
+    simulated_file_error=-VFS_ETIMEOUT;
+    CHECK(dosvm_destroy(dosvm_key(retained),false)==-VFS_ETIMEOUT);
+    CHECK(retained->info.state==DOSVM_STOPPING && !retained->info.data_loss &&
+        retained->overlay_open && used_pages && handles && tables);
+    simulated_file_error=0; destroy(retained,false); empty();
     struct dosvm *v=create(); uint8_t sector[512]={7}; CHECK(!dosvm_disk_write(v,5,sector)); unsigned committed=commits;
     fail_delete=true; CHECK(dosvm_destroy(dosvm_key(v),false)==-V86_EIO && v->info.state==DOSVM_STOPPING && !used_pages && !handles && scratch==1 && tables==1 && commits==committed+1);
     fail_delete=false; destroy(v,false); empty();
@@ -1109,6 +1140,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_video_test.inc"
 #include "dosvm_audio_test.inc"
 #include "dosvm_dpmi_test.inc"
+#include "dosvm_dpmi_lock_test.inc"
 #include "dosvm_timer_test.inc"
 #include "dosvm_vmaudio_test.inc"  /* f4-05: VM sources in the mixer (separate units) */
 #include "dosvm_game_audio_test.inc" /* f4-13: physical cursor and game protocols */
@@ -1145,6 +1177,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
 #include "dosvm_opl_detection_test.inc"
+#include "dosvm_opl_wait_test.inc"
 #include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE
@@ -1162,10 +1195,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_doswin3_test.inc"
 #endif
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
+#include "dosvm_rottirq_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE
     if (getenv("CIUKI_VM_DOSWIN3")) { test_doswin3(); free(ram); fflush(stdout); return 0; }
@@ -1195,6 +1231,8 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_OPL_FIX")) { test_opl_timer_consistency(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_OPL_WAITS")) { test_opl_waits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_GAMEPORT")) { test_gameport(); printf("fx-gameport checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
@@ -1204,7 +1242,7 @@ int main(void)
         test_wait_present(); test_client_boundary(); test_video_presenter(); test_fullscreen_vbe();
         free(ram); fflush(stdout); return 0;
     }
-    if (getenv("CIUKI_VM_MEMORY_CHARGE")) { disk_memory_charge(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_MEMORY_CHARGE")) { disk_memory_charge(); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_AUDIO_COST")) { test_vm_source_budget(); free(ram); return 0; }
     if (getenv("CIUKI_VM_QUAKE_START")) { test_quake_start(); free(ram); return 0; }
     if (getenv("CIUKI_VM_BOOT_START")) { test_startup_boot(); free(ram); return 0; }
@@ -1225,6 +1263,7 @@ int main(void)
     test_maximum_teardown();
     test_vga_transaction_bound();
     test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
+    test_dpmi_lock();
     test_video();
     test_programmatic_clipboard();
     test_wait_present();
@@ -1239,6 +1278,7 @@ int main(void)
     test_timer();
     test_fx16();
     test_dospic();
+    test_rottirq();
     test_menu();
     test_irq_stall();
     test_isr_recovery_boundary(); test_isr_nested_hardware();
@@ -1248,6 +1288,7 @@ int main(void)
     test_cost_bursts();
     test_fx27();
     test_gameport();
+    test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
 #ifndef FX_DOSWIN3_BASELINE

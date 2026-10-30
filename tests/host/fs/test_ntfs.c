@@ -68,7 +68,10 @@ static void stop(void)
     storage_destroy(storage); close(disk.fd);
 }
 static struct storage_ntfs *volume(void) { return &storage->ntfs[0]; }
-static void tables(void) { OK(vfs_table_init(&storage->vfs, &table, 2)); }
+static void tables(void) {
+    CHECK(volume()->ro.volume_identity==0x4349554B494E5446ULL);
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+}
 static void zero_writes(void)
 {
     struct storage_ntfs *n = volume();
@@ -139,6 +142,15 @@ static void mutations(const char *file)
     char p[FS_PATH_BYTES + 3]; volume_path(p, file);
     struct fat_times times = { 0 }; size_t done; uint64_t pos; uint8_t b[1] = { 0 };
     int h = vfs_open(&table, p, VFS_READ, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    struct fs_ro_node provider,root; struct fat_entry st,by_handle; uint64_t position;
+    OK(volume()->ro.ops->root(&volume()->ro,&root));
+    OK(fs_ro_lookup(&volume()->ro,root.id,"resident.txt",&provider));
+    CHECK(provider.create_time==116444736000000000ULL && provider.access_time==116444736000000000ULL &&
+          provider.write_time==116444736000000000ULL);
+    OK(vfs_stat(&table,p,&st)); OK(vfs_handle_stat(&table,h,&by_handle,&position));
+    CHECK(st.times.write_date==0x21 && !st.times.write_time && st.times.create_date==0x21 && st.times.access_date==0x21);
+    CHECK(st.create_filetime==provider.create_time && st.access_filetime==provider.access_time && st.write_filetime==provider.write_time);
+    CHECK(!memcmp(&st.times,&by_handle.times,sizeof(st.times)));
     CHECK(vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == -FS_EROFS);
     CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     CHECK(vfs_open(&table, p, VFS_WRITE | VFS_TRUNCATE, VFS_DENY_NONE, 0) == -FS_EROFS);

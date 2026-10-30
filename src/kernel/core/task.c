@@ -37,6 +37,7 @@ uint32_t g_starvation_boosts;
 volatile bool g_need_resched;
 
 static struct task *rq_head[SCHED_LEVELS], *rq_tail[SCHED_LEVELS];
+extern void w32_activity_tick(struct task *) __attribute__((weak));
 extern uint32_t dosvm_task_quantum(const struct task *, uint32_t) __attribute__((weak));
 extern const struct task *dosvm_task_focus(void) __attribute__((weak));
 extern const struct task *dosvm_task_irq(void) __attribute__((weak));
@@ -1129,6 +1130,7 @@ void schedule(void)
 
 void sched_tick(void)
 {
+    if (g_current && g_current->win32 && w32_activity_tick) w32_activity_tick(g_current);
     bool was_throttled = device_throttled();
     device_cpu_advance();
     bool charged = g_current && g_current->effective_priority >= SCHED_SERVICE_MIN &&

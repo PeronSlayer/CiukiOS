@@ -23,6 +23,7 @@
 #define VFS_TRUNCATE 16u
 #define VFS_FAIL_EXISTING 32u /* extended-open action 00, atomic existence error */
 #define VFS_FIND_DOS 128u
+#define VFS_FIND_LFN 64u /* long-name matching with DOS volume-label attributes */
 /* Bitmask of access denied to other opens, checked in BOTH directions. */
 enum vfs_share { VFS_DENY_NONE=0, VFS_DENY_READ=1, VFS_DENY_WRITE=2, VFS_DENY_ALL=3 };
 enum vfs_owner_type { VFS_OWNER_NATIVE, VFS_OWNER_WIN32, VFS_OWNER_DOS, VFS_OWNER_TYPES };
@@ -101,7 +102,9 @@ int vfs_dos_share(unsigned old_mode, unsigned old_access, uint64_t old_owner,
                   unsigned new_mode, unsigned new_access, uint64_t new_owner, bool readonly);
 struct vfs_node { struct fat_volume *volume; struct fat_entry entry; unsigned refs;
     struct fs_ro_volume *ro; uint64_t ro_id, ro_size; uint32_t drive, generation;
-    uint32_t log_capacity, pins; struct vfs_file_identity *identity; };
+    uint32_t log_capacity, pins; struct vfs_file_identity *identity;
+    uint32_t journal_limit, journal_reserved; /* clusters: high water and unconsumed promise */
+    struct fat_shrink shrink; };
 /* f3-51c: cursor is this open file's FAT cluster cursor. Only the
  * description's own serialized I/O (io_active or the handle reservation)
  * reads or writes it; fat.c validates it against the node entry. */
@@ -119,7 +122,7 @@ struct vfs_hold_info {
     struct fs_task_identity task;
     char op[12];
     char site[12];
-    uint32_t read_bytes,cache_hits; /* hits attributed to this caller and hold segment */
+    uint32_t read_bytes,cache_hits,chain_steps; /* caller's work in this hold segment */
     uint32_t started;
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
@@ -430,6 +433,9 @@ int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_shar
  * 255 denotes native explicit sharing. status receives 1/2/3 only on success. */
 int vfs_open_claim(struct vfs_table *, const char *, unsigned flags, enum vfs_share,
                    uint8_t attr, unsigned mode, unsigned *status);
+/* LFN-only DOS metadata defaults; hint is consumed by the native allocator. */
+int vfs_open_lfn_claim(struct vfs_table *,const char *,unsigned,enum vfs_share,
+                       uint8_t,unsigned,unsigned *,unsigned hint,bool access_date);
 int vfs_lock_range(struct vfs_table *, int, uint32_t start, uint32_t length, bool unlock);
 /* Namespace held. Native and Win32 descriptions use the same identity/owner
  * table as DOS; ranges are 64-bit, including locks beyond EOF. */
@@ -502,6 +508,7 @@ int vfs_log_publish(struct vfs_table *, int, bool finish);
  * must explicitly commit data before its marker, and commit the marker.
  * The on-disk EOF may include zero capacity; replay trims the unused tail. */
 int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
+int vfs_journal_reserve(struct vfs_table *,int,uint32_t);
 /* Kernel journal owner only: positioned read of an immutable prefix while
  * the same deny-all description appends. Caller excludes truncation and
  * prefix rewrites. No shared description cursor or durability wait. */

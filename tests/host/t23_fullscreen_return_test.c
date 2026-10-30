@@ -62,6 +62,9 @@ struct dosvm { struct { unsigned state; } info; bool fullscreen_hold, fullscreen
     struct { unsigned depth; struct dpmi_record rec[4]; } dpmi; };
 static uint64_t dosvm_perf_clock(void) { return 0; }
 static void dosvm_pit_sync(struct dosvm *v) { (void)v; }
+/* Peripheral clocks use their real implementations in the DOS VM harness;
+ * this fixture models only the scheduling/full-screen transport. */
+static void dosvm_opl_sync(struct dosvm *v) { (void)v; }
 #include "fullscreen_return_policy.inc"
 /* Negative control: the pre-fx-22 checkpoint of dosvm_fullscreen.c. */
 static void pre_checkpoint(struct dosvm *v)

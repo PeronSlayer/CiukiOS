@@ -132,6 +132,31 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile first-match',result.stdout)
 
+    def test_shell_save_final_close_publication_error(self):
+        out=ROOT/'build/host/win32/close-save';out.mkdir(parents=True,exist_ok=True)
+        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,capture_output=True)
+        sources=['tests/host/win32/close_save_backend.c','tests/host/win32/close_save_shell.c',
+                 'tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c',
+                 *['src/kernel/fs/'+n+'.c' for n in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','iso9660')],
+                 'tests/host/fs/fake.c','src/kernel/probes/f2_probes_files.c',
+                 'sdk/win32/shell/link.c','sdk/win32/shell/folders.c','sdk/win32/shell/strings.c',
+                 'sdk/win32/kernel32/core.c','sdk/win32/kernel32/text.c','sdk/win32/services/bytes.c']
+        binary=out/'close-save'
+        flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+               '-DFS_HOST','-DW32_HOST_MODEL','-D_POSIX_C_SOURCE=200809L','-pthread',
+               '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fno-sanitize-recover=all',
+               '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),
+               '-I'+str(ROOT/'sdk/win32/include'),*[str(ROOT/s) for s in sources]]
+        for sanitizer in ('undefined','address,undefined'):
+            subprocess.run([*flags,'-fsanitize='+sanitizer,'-o',str(binary)],check=True)
+            result=subprocess.run([binary,ROOT/'build/host/fs/fat32.img'],capture_output=True,text=True,timeout=60)
+            if (sanitizer=='address,undefined' and 'LeakSanitizer has encountered a fatal error' in result.stderr
+                    and not any(marker in result.stderr for marker in ('ERROR: AddressSanitizer','runtime error:','Assertion','FAIL '))):
+                self.skipTest('UBSan passed; LeakSanitizer unavailable under sandbox ptrace; leak detection remains enabled')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS final-close publication:',result.stdout)
+            print(result.stdout,end='')
+
     def test_drive_service_on_real_vfs(self):
         out=ROOT/'build/host/win32/files';out.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')

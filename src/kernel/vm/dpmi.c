@@ -34,6 +34,31 @@ static void mark(struct dosvm *v, unsigned ax, bool ok)
     w[r / 32] |= 1u << (r % 32);
 }
 
+struct dpmi_refusal { const char *check; uint32_t page; int pin_error; };
+static void failure_record(struct dosvm *v, unsigned ax, const struct v86_frame *input,
+                           const struct v86_frame *output, const struct dpmi_refusal *why)
+{
+    int row = dpmi_row(ax);
+    unsigned bucket = row < 0 ? DPMI_FAIL_BUCKETS - 1 : (unsigned)row;
+    struct dpmi_fail_log *log = &v->dpmi_fail;
+    uint64_t now = g_ticks;
+    /* Every function gets its first record, then at most three repeats,
+     * at least one second apart. Unknown functions share one budget. */
+    if (log->emitted[bucket] >= 4 ||
+        (log->emitted[bucket] && now - log->tick[bucket] < 1000)) return;
+    log->emitted[bucket]++;
+    log->tick[bucket] = now;
+    uint32_t state = dosvm_pool_page_state(v, why->page << 12);
+    const char *name = why->page < DOSVM_PAGES ? "low" :
+        state == VM_PAGE_ZERO ? "zero" : state == VM_PAGE_RESIDENT ? "resident" :
+        state == VM_PAGE_SWAPPED ? "swapped" : "outside";
+    klog("[dpmi] fail vm=%u fn=%04x bx=%08x cx=%08x dx=%08x si=%08x di=%08x error=%04x check=%s page=%08x state=%s pinned=%u limit=%u rc=%d",
+         v->info.key.id, ax, input->tf.ebx, input->tf.ecx, input->tf.edx,
+         input->tf.esi, input->tf.edi, (uint16_t)output->tf.eax, why->check,
+         why->page << 12, name,
+         v->memory.pool.pinned, v->memory.pool.pages, why->pin_error);
+}
+
 /* ROM stubs: "INT FEh; HLT; HLT" real-mode entries at F000:1040h-11FFh and
  * HLT-only protected-mode stubs at F1200h-F13FFh (page F1000h is shared
  * with the EMS entry F100:0000 and the INT 33h continuation F000:1020). */
@@ -454,6 +479,10 @@ int dpmi_dos_complete(struct dosvm *v, struct v86_frame *f, struct dpmi_record *
         mark(v, 0x0102, !cf);
     }
     dpmi_carry(f, cf);
+    if (cf) {
+        const struct dpmi_refusal why = {"dos_memory", 0, 0};
+        failure_record(v, (uint16_t)rec->saved.tf.eax, &rec->saved, f, &why);
+    }
     return 0;
 }
 
@@ -539,7 +568,7 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
             /* Locks follow the relocated pages: pin the new page before
              * the old one's pin returns (a failed pin drops that lock). */
             for (uint32_t p = 0; p < pages && p < b->b.pages; p++) {
-                uint8_t n = d->lock[first + p];
+                uint16_t n = d->lock[first + p];
                 if (n && !dosvm_pool_pin(v, (now + p) << 12, 1)) d->lock[now + p] = n;
                 lock_clear(v, first + p);
             }
@@ -578,15 +607,16 @@ static struct dpmi_block *block_of(struct dosvm *v, uint32_t lin, uint32_t size)
     }
     return 0;
 }
-static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     uint32_t lin = get32(f->tf.ebx, f->tf.ecx), size = get32(f->tf.esi, f->tf.edi), first, last;
+    why->page = lin >> 12;
     if (ax == 0x0604) { dpmi_low(&f->tf.ebx, 0); dpmi_low(&f->tf.ecx, PAGE_SIZE); return 0; }
     if (!size) return 0;                /* empty region: nothing to validate or change */
     if (ax == 0x0602 || ax == 0x0603) {
         /* Real-mode region: below 1 MiB; only whole pages change state. */
-        if (!size || lin >= 0x100000u || size > 0x100000u - lin) return 1;
+        if (!size || lin >= 0x100000u || size > 0x100000u - lin) { why->check = "range"; return 1; }
         uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = (lin + size) >> 12;
         for (uint32_t p = lo; p < hi; p++) {
             if (ax == 0x0602) d->pageable[p / 8] |= (uint8_t)(1u << (p % 8));
@@ -594,23 +624,32 @@ static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         }
         return 0;
     }
-    if (!range(lin, size, &first, &last)) return 1;
-    for (uint32_t p = first; p <= last; p++) if (!page_valid(v, p)) return 1;
+    if (!range(lin, size, &first, &last)) { why->check = "range"; return 1; }
+    for (uint32_t p = first; p <= last; p++) if (!page_valid(v, p)) {
+        why->check = "page_invalid"; why->page = p; return 1;
+    }
     switch (ax) {
     case 0x0600:
-        for (uint32_t p = first; p <= last; p++) if (d->lock[p] == 255) return 1;
+        for (uint32_t p = first; p <= last; p++) if (d->lock[p] == DPMI_LOCK_MAX) {
+            why->check = "lock_saturated"; why->page = p; return 1;
+        }
         /* f3-46: a first lock pins (resolving) the pool page; on any
          * failure none of the region is locked (DPMI 0.9, 0600h). */
-        for (uint32_t p = first; p <= last; p++)
-            if (!d->lock[p] && p >= DOSVM_PAGES && dosvm_pool_pin(v, p << 12, 1)) {
+        for (uint32_t p = first; p <= last; p++) {
+            int error = !d->lock[p] && p >= DOSVM_PAGES ? dosvm_pool_pin(v, p << 12, 1) : 0;
+            if (error) {
                 for (uint32_t q = first; q < p; q++)
                     if (!d->lock[q] && q >= DOSVM_PAGES) dosvm_pool_unpin(v, q << 12, 1);
+                why->check = "pin_failed"; why->page = p; why->pin_error = error;
                 return 1;
             }
+        }
         for (uint32_t p = first; p <= last; p++) d->lock[p]++;
         return 0;
     case 0x0601:
-        for (uint32_t p = first; p <= last; p++) if (!d->lock[p]) return 1;
+        for (uint32_t p = first; p <= last; p++) if (!d->lock[p]) {
+            why->check = "not_locked"; why->page = p; return 1;
+        }
         for (uint32_t p = first; p <= last; p++)
             if (!--d->lock[p] && p >= DOSVM_PAGES) dosvm_pool_unpin(v, p << 12, 1);
         return 0;
@@ -624,7 +663,7 @@ static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     case 0x0703: {
         /* Discard whole pages of the client's own memory blocks only;
          * partial edge pages keep their contents (0.9 15.3). */
-        if (!block_of(v, lin, size)) return 1;
+        if (!block_of(v, lin, size)) { why->check = "not_owned"; return 1; }
         uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = (lin + size) >> 12;
         /* f3-46: locked pages are not discarded (0.9, 0703h); others
          * return to demand-zero, releasing frame and pager slot. */
@@ -671,15 +710,20 @@ static void put_offset(struct dosvm *v, uint32_t *reg, uint32_t value)
 { if (v->dpmi.bits32) *reg = value; else dpmi_low(reg, value); }
 
 /* Returns 0 success, 1 failure (CF), 2 transition started, <0 VM fault. */
-static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     uint8_t bl = (uint8_t)f->tf.ebx;
     uint16_t cx = (uint16_t)f->tf.ecx, dx = (uint16_t)f->tf.edx;
     switch (ax >> 8) {
-    case 0x00: return dpmi_ldt_service(v, f, ax);
-    case 0x01: return ax <= 0x0102 ? dos_memory(v, f, ax) : 1;
+    case 0x00:
+        if (ax <= 0x000D && ax != 0x0004 && ax != 0x0005) why->check = "selector";
+        return dpmi_ldt_service(v, f, ax);
+    case 0x01:
+        if (ax <= 0x0102) { why->check = "dos_memory"; return dos_memory(v, f, ax); }
+        return 1;
     case 0x02:
+        why->check = ax <= 0x0205 ? "vector" : "unsupported";
         switch (ax) {
         case 0x0200: {
             uint16_t ivt[2];
@@ -716,6 +760,7 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         default: return 1;              /* 0210h-0213h are DPMI 1.0 */
         }
     case 0x03:
+        why->check = ax <= 0x0306 ? "translation" : "unsupported";
         switch (ax) {
         case 0x0300: case 0x0301: case 0x0302: {
             int e = dpmi_translation(v, f, ax);
@@ -761,10 +806,14 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         f->tf.ecx = (f->tf.ecx & ~0xFFu) | arch_cpu_family();
         dpmi_low(&f->tf.edx, ((uint16_t)v->monitor.pic[0].base << 8) | v->monitor.pic[1].base);
         return 0;
-    case 0x05: return ax <= 0x0503 ? memory_service(v, f, ax) : 1;
-    case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax) : 1;
-    case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax) : 1;
-    case 0x08: return dosvm_vbe_map(v,f,ax); /* only the private VBE token */
+    case 0x05:
+        if (ax <= 0x0503) { why->check = "memory"; return memory_service(v, f, ax); }
+        return 1;
+    case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax, why) : 1;
+    case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax, why) : 1;
+    case 0x08:
+        if (ax == 0x0800 || ax == 0x0801) why->check = "vbe_mapping";
+        return dosvm_vbe_map(v,f,ax); /* only the private VBE token */
     case 0x09: {
         if (ax > 0x0902) return 1;
         bool old = v->monitor.vif;
@@ -778,7 +827,9 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         return 0;
     }
     case 0x0A: return 1;                /* no vendor extension */
-    case 0x0B: return ax <= 0x0B03 ? watch_service(v, f, ax) : 1;
+    case 0x0B:
+        if (ax <= 0x0B03) { why->check = "watchpoint"; return watch_service(v, f, ax); }
+        return 1;
     default: return 1;                  /* unknown and 1.0-only: CF, no state change */
     }
 }
@@ -786,7 +837,9 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
 int dpmi_int31(struct dosvm *v, struct v86_frame *f)
 {
     unsigned ax = (uint16_t)f->tf.eax;
-    int r = service(v, f, ax);
+    const struct v86_frame input = *f;
+    struct dpmi_refusal why = {"unsupported", 0, 0};
+    int r = service(v, f, ax, &why);
     if (r < 0) return r;
     if (r == 2) {                       /* completion sets CF and marks DOS rows */
         if (ax > 0x0102) mark(v, ax, true);
@@ -794,6 +847,7 @@ int dpmi_int31(struct dosvm *v, struct v86_frame *f)
     }
     dpmi_carry(f, r != 0);
     mark(v, ax, r == 0);
+    if (r) failure_record(v, ax, &input, f, &why);
     return 0;
 }
 

@@ -450,6 +450,14 @@ provider gate. This prevents a commit between a logical FAT operation's
 mirror writes. The Resource Kit's IFSMGR/VFAT account above and KB 247485
 require synchronous explicit durability; neither justifies sharing the DOS
 request deadline or flushing an incomplete FAT mutation.
+Amendment 10 prepares orderly unified teardown before retiring the DFV2
+binding or any descriptions. Retryable close failures keep the mount,
+runtime, pending shrink and acknowledged journal owned for Retry. The
+private unmount spends its existing endpoint promise: remaining clean-flag
+records and commit/seal markers are accounted separately, and retries resume
+after completed marker/mirror transitions without fresh outer capacity.
+An interrupted shrink's mirror repair also advances its reclamation cursor
+and free-count accounting before another allocator can reuse that cluster.
 Amendment 2 also retains an interrupted logical FAT mirror intent after the
 writer returns. Before any later mutation or barrier, all copies of that
 entry are completed under the writer turn, preserving FAT12 adjacent nibbles

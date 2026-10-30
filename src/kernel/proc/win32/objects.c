@@ -88,10 +88,11 @@ void w32_retain(struct w32_object *o)
     if (o)
         o->refs++;
 }
-void w32_release(struct w32_object *o)
+static int w32_retire(struct w32_object *o)
 {
     if (!o || --o->refs)
-        return;
+        return 0;
+    int error = 0;
     struct w32_object **at = &w32_objects;
     while (*at && *at != o)
         at = &(*at)->next;
@@ -104,7 +105,7 @@ void w32_release(struct w32_object *o)
     if (o->type == W32_OBJ_QUEUE)
         w32_queue_destroy(o);
     if (o->type == W32_OBJ_FILE && o->u.file.description)
-        o->u.file.description->object.release(&o->u.file.description->object);
+        error = file_description_close(o->u.file.description);
     if (o->name) {
         uint32_t words = 1;
         while (o->name[words - 1])
@@ -113,6 +114,11 @@ void w32_release(struct w32_object *o)
     }
     w32_accounts.objects--;
     w32_free(o, sizeof(*o));
+    return error;
+}
+void w32_release(struct w32_object *o)
+{
+    (void)w32_retire(o);
 }
 int w32_process_init(struct process *p)
 {
@@ -251,8 +257,17 @@ uint32_t w32_handle_close(struct process *p, uint32_t h)
     p->w32->handles--;
     w32_accounts.handles--;
     if (o->type==W32_OBJ_FILE && w32_file_handle_close) w32_file_handle_close(p,o);
-    w32_release(o);
-    return 0;
+    /* The table entry is already gone, including when the final filesystem
+     * retirement fails. Duplicate handles/section references defer retirement
+     * naturally; only its final owner receives the publication error. */
+    int error=w32_retire(o);
+    switch (error) {
+    case 0: return 0;
+    case -EIO: return 1117; /* ERROR_IO_DEVICE */
+    case -ENOSPC: return 112;
+    case -EROFS: return 19;
+    default: return w32_last_error(w32_status(error));
+    }
 }
 uint32_t w32_handles_inherit(struct process *child, const struct process *parent)
 {

@@ -235,8 +235,12 @@ direct_entry:
                 cmp     byte [busy], 0
                 jne     .refused                ; no nested redispatch
                 mov     byte [busy], 1
+.first:         xor     bx, bx
+.issue:         push    bx
                 mov     ax, ROLE_DIRECT
                 call    prep
+                pop     bx
+                mov     [call_record+C_RETRY], bx
                 xor     bx, bx
 .copy_in:       mov     ax, [es:si+bx]          ; ax bx cx dx si di bp ds es
                 mov     [call_record+C_AX+bx], ax
@@ -249,6 +253,8 @@ direct_entry:
                 mov     [call_record+C_FRAME_SP], si
                 mov     word [call_record+C_ARG], 0
                 call    gate_direct
+                cmp     word [call_record+C_STATUS], STATUS_CRITICAL
+                je      .critical
                 mov     byte [busy], 0
                 les     si, [bp+6]
                 xor     ax, ax
@@ -268,6 +274,35 @@ direct_entry:
                 and     bx, ~ARITH_FLAGS
                 or      bx, ax
                 mov     [es:si+22], bx
+                mov     ax, 1
+                jmp     short .out
+.critical:      ; The caller's iregs remain untouched until final completion.
+                ; INT 24h can make nested direct calls and overwrite the
+                ; shared record. Keep our BP on the kernel stack and rebuild
+                ; Retry from those original iregs, like the local channel.
+                push    bp
+                mov     byte [busy], 0
+                mov     ax, [call_record+C_AX]
+                mov     di, [call_record+C_DI]
+                mov     si, [call_record+C_SI]
+                mov     bp, [call_record+C_BP]
+                push    ax
+                mov     ax, 0x1206
+                int     0x2f
+                add     sp, 2
+                pop     bp
+                push    cs
+                pop     ds
+                cmp     al, 1
+                jne     .critical_fail
+                mov     byte [busy], 1
+                les     si, [bp+6]
+                mov     bx, 1
+                jmp     .issue
+.critical_fail: mov     byte [busy], 0
+                les     si, [bp+6]
+                mov     word [es:si], FAIL_ON_INT24
+                or      byte [es:si+22], 1
                 mov     ax, 1
                 jmp     short .out
 .refused:       mov     word [es:si], GENERAL_FAILURE   ; no local fallback

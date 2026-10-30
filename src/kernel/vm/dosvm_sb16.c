@@ -842,6 +842,8 @@ bool dosvm_audio_info(struct dosvm_key key, struct dosvm_audio_info *out)
     out->auto_init = s->x.auto_init; out->bits = SB_IS16(&s->x) ? 16 : 8;
     out->stereo = !!(s->x.format & DOSVM_FORMAT_STEREO); out->speaker = s->speaker;
     out->highspeed = s->x.highspeed; out->last_error = s->last_error;
+    /* Status may discover an overflow; copy its timestamp only afterwards. */
+    out->opl_status = dosvm_opl_status(v);
     for (unsigned i = 0; i < 2; i++) {
         out->master[i] = s->mixer[0x30 + i] >> 3; out->voice[i] = s->mixer[0x32 + i] >> 3;
         out->fm[i] = s->mixer[0x34 + i] >> 3;
@@ -849,7 +851,6 @@ bool dosvm_audio_info(struct dosvm_key key, struct dosvm_audio_info *out)
         out->opl_period_us[i] = o->timer[i].period;
         out->opl_start_us[i] = o->timer[i].started_us; out->opl_flag_us[i] = o->timer[i].flag_us;
     }
-    out->opl_status = dosvm_opl_status(v);
     out->opl_new = o->regs[0x105] & 1; out->opl_pairs = o->regs[0x104] & 0x3F;
     out->consumer = q->consumer != 0;
     irq_restore(flags);

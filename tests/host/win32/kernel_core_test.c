@@ -84,6 +84,7 @@ static void (*model_io_interleave)(void);
 static unsigned model_file_refs;
 static void model_file_retain(struct proc_object *o){(void)o;model_file_refs++;}
 static void model_file_release(struct proc_object *o){(void)o;CHECK(model_file_refs);model_file_refs--;}
+int file_description_close(struct file_description *d){model_file_release(&d->object);return 0;}
 struct file_description *file_fd(const struct process *p,int32_t fd){return p&&p->fds&&fd>=0&&fd<CIUKI_OPEN_MAX&&p->fds[fd].object==&model_file.object?&model_file:0;}
 int file_truncate_locked(struct file_description *d,uint64_t bytes){if(bytes>sizeof(model_data))return -EFBIG;d->node->entry.size=(uint32_t)bytes;return 0;}
 int file_io_locked(struct file_description *d,void *buffer,size_t bytes,bool write,bool positioned,uint64_t off,size_t *done){

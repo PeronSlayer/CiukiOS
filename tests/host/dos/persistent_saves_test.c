@@ -725,16 +725,13 @@ static void desktop_store_tests(void)
     uint32_t backups=0; snprintf(name,sizeof(name),"%s\\G0-*.BAK",root);
     for (int e=vfs_find_first(&table,name,0,&find,&entry);!e;e=vfs_find_next(&table,&find,&entry)) if (entry.size>2048u*1024u) backups++;
     assert(backups==1);
-    /* Real FAT exhaustion specifically at the commit marker's allocation:
-     * 512-byte clusters leave no spare bytes in the journal's last cluster. */
+    /* Real FAT exhaustion refuses records before acknowledgement, while
+     * the existing journal capacity still covers its commit and final seal. */
     save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
     OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived));
     uint32_t frontier=save.committed; assert(frontier==1024);
     uint8_t sector[512]; memset(sector,0x3e,sizeof(sector));
-    OK(dos_save_write(&save,7001,sector)); assert(save.end==2048);
-    /* Remove only the zero capacity tail, so the next marker really needs
-     * a new cluster even with the journal's chunked growth policy. */
-    OK(vfs_pagefile_trim(&table,save_file.fd,save.end));
+    OK(dos_save_write(&save,7001,sector));
     int filler=vfs_open(&table,"C:\\FILL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(filler>=0);
     uint64_t free_bytes; uint32_t cluster_bytes;
     for (;;) {
@@ -744,14 +741,18 @@ static void desktop_store_tests(void)
         OK(vfs_write(&table,filler,payload,amount,&done)); assert(done==amount);
     }
     OK(vfs_close(&table,filler));
-    assert(dos_save_commit(&save,false)==-FS_ENOSPC);
-    assert(!save.failed && save.full && !save.readonly && save.committed==frontier);
-    namespace_close(false); OK(vfs_delete(&table,"C:\\FILL.BIN"));
+    unsigned acknowledged=1; int full_error;
+    while (!(full_error=dos_save_write(&save,7001+acknowledged,sector))) acknowledged++;
+    assert(acknowledged && full_error==-FS_ENOSPC && !save.failed && save.full && !save.readonly);
+    OK(dos_save_commit(&save,false)); OK(dos_save_commit(&save,true)); frontier=save.committed;
+    namespace_close(false);
     save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};
     OK(dos_save_store_open(&save_file,&save,&changed,root,path,&archived));
-    assert(save.committed==frontier && !save.rows && !archived);
-    assert(dos_save_read(&save,7001,sector)==-FS_ENOENT); namespace_close(true);
-    puts("PASS real FAT ENOSPC: marker allocation freezes old frontier, retryable full; reopen discards pending data");
+    assert(save.committed==frontier && save.rows==acknowledged && save.sealed && !archived);
+    uint8_t recovered[512];
+    for (unsigned i=0;i<acknowledged;i++) { OK(dos_save_read(&save,7001+i,recovered)); assert(!memcmp(recovered,sector,512)); }
+    assert(dos_save_read(&save,7001+acknowledged,recovered)==-FS_ENOENT); namespace_close(true);
+    puts("PASS real FAT ENOSPC: records refused upfront, acknowledged data and reserved commit/seal survive close and replay without freeing space");
     /* Quota bounds: titles keep 64 MiB, the desktop C: allows 256 MiB. */
     struct cut_file *f=calloc(1,sizeof(*f)); assert(f); struct dos_save_io io=cut_ops(f); struct dos_save s={.quota=DOS_SAVE_DESKTOP_QUOTA};
     assert(dos_save_open(&s,&io,&title,0)==-FS_EINVAL); s=(struct dos_save){.quota=DOS_SAVE_DESKTOP_QUOTA+512u};
@@ -765,12 +766,14 @@ static void desktop_store_tests(void)
 #include "storage_commit_test.inc"
 #include "copy_perf_test.inc"
 #include "snapshot_test.inc"
+#include "admission_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
-    if (argc==2 && !strcmp(argv[1],"--copy-accept")) copy_perf_tests();
+    if (argc==2 && !strcmp(argv[1],"--admission")) admission_tests();
+    else if (argc==2 && !strcmp(argv[1],"--copy-accept")) copy_perf_tests();
     else if (argc==2 && !strcmp(argv[1],"--copy-bench")) copy_perf_tests();
     else if (argc==2 && !strcmp(argv[1],"--snapshot")) snapshot_tests();
     else if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); }
-    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); copy_perf_tests(); snapshot_tests(); }
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); copy_perf_tests(); snapshot_tests(); admission_tests(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }
