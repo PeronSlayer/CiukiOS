@@ -317,6 +317,35 @@ static void locale_types(void) {
         (types[2] & 4) && (types[3] & 8));
   puts("PASS kernel32 unicode locale info string types");
 }
+static void version_languages(void) {
+  static const struct { DWORD id; const char *name; } cases[] = {
+    {0x0409,"English (United States)"}, {0x0410,"Italian (Italy)"},
+    {0x007f,"Invariant Language (Invariant Country)"},
+    {0,"Language Neutral"}, {0xffff,"Language Neutral"},
+    {0x12340409,"Language Neutral"}, {0x0400,"Language Neutral"},
+    {0x0800,"Language Neutral"}, {0x0411,"Language Neutral"}
+  };
+  for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    DWORD length=(DWORD)strlen(cases[i].name);
+    for (DWORD cap=0;cap<=length+2;cap++) {
+      char a[64]; WCHAR w[64];
+      memset(a,0x55,sizeof(a)); for (unsigned j=0;j<64;j++) w[j]=0x5555;
+      last_error=0xdeadbeef;
+      DWORD copied=length<cap ? length:cap;
+      CHECK(VerLanguageNameA(cases[i].id,a,cap)==copied);
+      CHECK(VerLanguageNameW(cases[i].id,w,cap)==copied);
+      CHECK(last_error==0xdeadbeef);
+      for (DWORD j=0;j<copied;j++) CHECK(a[j]==cases[i].name[j] && w[j]==(WCHAR)cases[i].name[j]);
+      DWORD end=copied;
+      if (copied<cap) { CHECK(!a[copied] && !w[copied]); end++; }
+      CHECK(a[end]==0x55 && w[end]==0x5555);
+    }
+  }
+  CHECK(!VerLanguageNameA(0x409,NULL,0) && !VerLanguageNameW(0x409,NULL,0));
+  CHECK(!VerLanguageNameA(0x409,NULL,4) && last_error==87);
+  CHECK(!VerLanguageNameW(0x409,NULL,4) && last_error==87);
+  puts("PASS kernel32 version language A/W exact IDs unknown fallback zero/exact/short buffers and guards");
+}
 
 static int cmp(DWORD flags, const char *a, const char *b) {
   int w = CompareStringW(0x409, flags, W(a), -1, W(b), -1);
@@ -422,7 +451,7 @@ static void mapping(void) {
 
 int main(void) {
   files_modules_objects();
-  locale_types();
+  locale_types(); version_languages();
   collation();
   mapping();
   printf("PASS kernel32 unicode checks=%u\n", checks);

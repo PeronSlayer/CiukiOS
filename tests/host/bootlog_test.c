@@ -95,7 +95,7 @@ static void drain(void)
 {
     while (snapshot().queued) {
         uint64_t writes = snapshot().writes;
-        model_now += BOOTLOG_DRAIN_MS;
+        model_now += BOOTLOG_SPARSE_MS;
         CHECK(!bootlog_drain()); CHECK(snapshot().writes > writes && snapshot().writes <= writes + BOOTLOG_TURN_BLOCKS);
         turns++;
     }
@@ -215,7 +215,7 @@ static void sync_bounds(void)
     static char bytes[8192];memset(bytes,'Z',sizeof(bytes));bootlog_capture(bytes,sizeof(bytes));
     service_sync=true;sync_pauses=0;CHECK(!sync_records() && sync_pauses==1 && commits==1);
     /* Already-written bytes still need a commit and a visible storage turn. */
-    bootlog_capture("written",7);model_now += BOOTLOG_DRAIN_MS; CHECK(!bootlog_drain());
+    bootlog_capture("written",7);model_now += BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain());
     CHECK(!snapshot().queued);sync_pauses=0;CHECK(!sync_records() && sync_pauses==1 && commits==2);
     bootlog_capture("next",4);service_sync=false;sync_pauses=0;
     unsigned before=calls;
@@ -273,8 +273,8 @@ static void nonblocking_records(void)
     /* A watermark with no queued bytes still schedules a commit-only turn. */
     bootlog_capture("written",7);before=calls;
     CHECK(!bootlog_due(model_now) && !bootlog_drain() && calls==before);
-    /* Ordinary drains obey f0-22's one-second cadence. */
-    model_now+=BOOTLOG_DRAIN_MS;
+    /* An ordinary sparse tail waits for its coalescing deadline. */
+    model_now+=BOOTLOG_SPARSE_MS;
     CHECK(bootlog_due(model_now) && !bootlog_drain());
     CHECK(!snapshot().queued && commits==1);before=calls;
     uint64_t writes=snapshot().writes;
@@ -298,25 +298,36 @@ static void batching_and_cadence(void)
     bootlog_capture("second\n", 7);
     model_now = 999; unsigned before = calls;
     CHECK(!bootlog_due(model_now) && !bootlog_drain() && calls == before);
-    model_now = 1000; CHECK(bootlog_due(model_now) && !bootlog_drain());
-    CHECK(snapshot().writes == 2 && !publications && truncations == 1);
+    model_now = 1000; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_METADATA_MS; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS-1; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    CHECK(snapshot().writes == 2 && publications == 1 && truncations == 1);
     CHECK(!memcmp(disk, "first\nsecond\n", 13) && disk[13] == 0);
-    model_now = 4999; CHECK(!bootlog_due(model_now));
-    model_now = 5000; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    model_now += BOOTLOG_METADATA_MS; CHECK(!bootlog_due(model_now));
     CHECK(publications == 1 && published_size == 13 && snapshot().writes == 2);
     static char flood[BOOTLOG_HIGH_WATER]; memset(flood, 'H', sizeof(flood));
     bootlog_capture_ring(flood, sizeof(flood));
     CHECK(bootlog_due(model_now) && !bootlog_drain()); /* high water bypasses rate */
-    CHECK(!snapshot().ring_queued && publications == 1);
+    CHECK(!snapshot().ring_queued && publications == 2);
     CHECK(!bootlog_shutdown() && published_size == snapshot().size);
     CHECK(snapshot().bytes_written == snapshot().writes * BOOTLOG_BATCH);
     CHECK(truncations == 1);
     reset_model(); model_now = UINT32_MAX - 500;
     CHECK(!bootlog_activate(&fs, true, 2)); bootlog_capture("a", 1); CHECK(!bootlog_drain());
-    bootlog_capture("b", 1); model_now = 498; CHECK(!bootlog_due(model_now));
-    model_now = 499; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    bootlog_capture("b", 1); model_now = BOOTLOG_SPARSE_MS-502; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS-501; CHECK(bootlog_due(model_now) && !bootlog_drain());
     CHECK(!bootlog_shutdown());
-    puts("bootlog: 32KiB physical blocks, one-second rate/high water, five-second metadata, shutdown EOF and clock wrap PASS");
+    /* A full batch is useful device work even before the sparse deadline. */
+    reset_model(); CHECK(!bootlog_activate(&fs,true,3));
+    bootlog_capture("a",1); CHECK(!bootlog_drain());
+    static char full[BOOTLOG_BATCH]; memset(full,'F',sizeof(full));
+    bootlog_capture_ring(full,sizeof(full));
+    model_now=BOOTLOG_DRAIN_MS-1; CHECK(!bootlog_due(model_now));
+    model_now=BOOTLOG_DRAIN_MS; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    CHECK(!snapshot().ring_queued && snapshot().writes==2);
+    CHECK(!bootlog_shutdown());
+    puts("bootlog: 32KiB physical blocks, one-second full batches, minute sparse tails/high water, metadata, shutdown EOF and clock wrap PASS");
 }
 static void stalled_metadata(void)
 {

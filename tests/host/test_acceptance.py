@@ -75,6 +75,14 @@ class ResponsivenessAttributionTests(unittest.TestCase):
         gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=ReadFile start_ms=7000 end_ms=7400 ms=400 wait=none blocked_ms=0'])
         self.assertEqual(gap['classification'], 'ciukios-wait')
 
+    def test_wait_timeout_overrun_keeps_system_attribution(self):
+        # Deliberate on-time waits now emit no syscall-slow record. A real
+        # overrun keeps the existing grammar and must still block acceptance.
+        gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=Wait op=257 action=0 start_ms=6000 end_ms=7251 ms=1251 wait=thread blocked_ms=1251'])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+        gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=1000') for s in t])
+        self.assertEqual(gap['classification'], 'ciukios-wait') # absence of slow rows never proves CPU work
+
     def test_blocked_thread_is_not_exempt(self):
         gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=300') for s in t])
         self.assertEqual(gap['classification'], 'ciukios-wait')

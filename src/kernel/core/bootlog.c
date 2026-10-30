@@ -34,6 +34,9 @@ static int handle = -1;
 static bool draining, attached, disabled;
 static bool stopping, metadata_dirty, drain_started;
 static uint32_t last_drain, last_metadata;
+/* Sparse records must not each rewrite a padded 32 KiB batch. Explicit
+ * binders/shutdown and queue pressure retain their immediate drain path. */
+#define BOOTLOG_SPARSE_MS 60000u
 static bool drain_paused;
 static uint32_t pause_start, pause_timeout;
 static uint64_t sync_target, sync_done, sync_commit_target;
@@ -353,7 +356,7 @@ static int drain_owned(void)
 {
     if (stats.error) return stats.error;
     if (!stats.active) return 0;
-    /* Keep blocks aligned and >=32 KiB even for a sparse one-second tail.
+    /* Keep blocks aligned and >=32 KiB even for a sparse tail.
      * Preserve the preceding bytes in a partly written block, then zero its
      * suffix. The published logical length excludes all padding. */
     uint32_t flags = lock_ram();
@@ -482,8 +485,9 @@ bool bootlog_due(uint32_t now)
     uint32_t pending = history_size-history_sent + boot_used - boot_sent + used;
     bool due = !paused(now) && stats.active && (stopping || sync_target > sync_done ||
         (pending && (!drain_started || pressure || high_water() ||
-                     (uint32_t)(now - last_drain) >= BOOTLOG_DRAIN_MS)) ||
-        (metadata_dirty && (uint32_t)(now - last_metadata) >= BOOTLOG_METADATA_MS));
+                     (uint32_t)(now - last_drain) >=
+                         (pending>=BOOTLOG_BATCH ? BOOTLOG_DRAIN_MS : BOOTLOG_SPARSE_MS))) ||
+        (!pending && metadata_dirty && (uint32_t)(now - last_metadata) >= BOOTLOG_METADATA_MS));
     unlock_ram(f); return due;
 }
 int bootlog_drain(void)

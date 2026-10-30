@@ -45,7 +45,13 @@ existing independent rules.
   `dropped_verbose` byte counters and separate record counters for eviction
   and refusal. Existing prefix trimming when black-box replay is attached
   remains byte-counted (there are no descriptors for that prefix).
-- A normal sparse drain keeps the one-second cadence. Reaching high water
+- The first drain is immediate. Full queued batches keep the one-second
+  cadence; sparse tails coalesce for at most 60 seconds (`fx-t23noise`,
+  [research and validation](../validation/fx-t23noise.md)). Metadata-only
+  publication retains its five-second deadline when there is no queued tail;
+  otherwise it accompanies the next data drain. Explicit sync and shutdown
+  bypass coalescing. The reserved-chain recovery contract still applies if
+  publication is delayed. Reaching high water
   latches pressure until the backlog is empty; the storage task drains up to
   four aligned 32 KiB blocks or 10 ms elapsed per call, checked between blocks.
   One synchronous device operation may exceed that elapsed budget. Each block

@@ -171,6 +171,8 @@ DWORD W32API GetEnvironmentVariableA(const char *, char *, DWORD);
 DWORD W32API GetModuleFileNameA(HANDLE, char *, DWORD);
 DWORD W32API SearchPathA(const char *, const char *, const char *, DWORD, char *, char **);
 int W32API GetLocaleInfoA(DWORD, DWORD, char *, int);
+DWORD W32API VerLanguageNameA(DWORD, char *, DWORD);
+DWORD W32API VerLanguageNameW(DWORD, WCHAR *, DWORD);
 DWORD W32API GetUserDefaultLCID(void);
 DWORD W32API GetSystemDefaultLCID(void);
 BOOL W32API IsValidLocale(DWORD, DWORD);

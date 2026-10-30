@@ -224,7 +224,7 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
 
 /* USER's desktop transport and KERNEL32's Sleep/file helpers also use native
  * calls. Attribute those for Win32 threads, without double-counting call 96. */
-extern void w32_native_call_begin(uint64_t *,uint64_t *) __attribute__((weak));
+extern void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
 void syscall_dispatch(struct trap_frame *tf)
 {
@@ -234,7 +234,7 @@ void syscall_dispatch(struct trap_frame *tf)
         syscall_dispatch_inner(tf); return;
     }
     uint64_t start,blocked;
-    w32_native_call_begin(&start,&blocked);
+    w32_native_call_begin(tf,&start,&blocked);
     syscall_dispatch_inner(tf);
     w32_native_call_end(nr,start,blocked);
 }
