@@ -1151,6 +1151,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_properties_test.inc"
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
 #include "dosvm_opl_detection_test.inc"
+#include "dosvm_opl_wait_test.inc"
 #include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE
@@ -1201,6 +1202,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_OPL_WAITS")) { test_opl_waits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_GAMEPORT")) { test_gameport(); printf("fx-gameport checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
@@ -1254,6 +1256,7 @@ int main(void)
     test_cost_bursts();
     test_fx27();
     test_gameport();
+    test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
 #ifndef FX_DOSWIN3_BASELINE

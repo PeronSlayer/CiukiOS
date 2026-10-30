@@ -88,9 +88,12 @@ static void drive_control_tests(struct dfv2_backend *back) {
         struct dfv2_call original=k; k=control_call(back,k,true);
         CHECK(!memcmp(&k,&original,sizeof(k)) && !memcmp(packet,saved,sizeof(saved)));
     }
-    /* No adapter claims an LFN API; the fork's real dispatcher owns 7100h. */
+    /* Only the live unified IFS claims LFN; the retired v1 bridge chains. */
+    strcpy((char *)packet,"C:\\");
     k=(struct dfv2_call){.ax=0x71a0,.ds=0x5000,.dx=0x400,.es=0x5000,.di=0x500,.cx=32,.flags=0x203};
-    struct dfv2_call original=k; k=control_call(back,k,true); CHECK(!memcmp(&k,&original,sizeof(k)));
+    struct dfv2_call original=k; k=control_call(back,k,!back);
+    if (back) CHECK(!(k.flags&1) && k.cx==255 && k.dx==260 && !strcmp((char *)guest+0x50500,"FAT"));
+    else CHECK(!memcmp(&k,&original,sizeof(k)));
     /* A privileged native label change is visible through both aliases and
      * both media-ID APIs. Removing the label returns the DOS placeholder. */
     for (unsigned empty=0;empty<2;empty++) {

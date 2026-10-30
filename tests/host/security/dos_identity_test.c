@@ -132,6 +132,7 @@ static void vm_start(struct actor *owner)
     l->drive_dpb=(struct dos_file_far){0,0x0700};
     l->lol=(struct dos_file_far){0,0x0800};
     l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,SDA_SEG};
+    l->field[DFV2_PSP]=(struct dos_file_far){DFV2_SDA_PSP,SDA_SEG};
     for (unsigned i=0;i<SFT_SLOTS;i++) l->slot[i]=(struct dos_file_far){(uint16_t)(i*59),SFT_SEG};
     uint32_t c=lin(CDS_SEG,2*88); guest[c]='C'; guest[c+1]=':'; guest[c+2]='\\'; put16(c+0x43,0x4000); put16(c+0x4f,2);
     struct dos_file_ops ops={.check=g_check,.read=g_read,.write=g_write,.release=g_release,.wall=g_wall,.monitor=g_wall,
@@ -325,6 +326,59 @@ static void test_identity_capture(void)
     puts("H06 identity: PASS (interactive session only, retained-root profile locations, own reference/copy, owner = credential+live session, revocation at logoff, Guest own profile, bootstrap legacy, Standard without profile refused)");
 }
 
+static struct dfv2_call identity_lfn(uint16_t ax,const char *name,uint16_t bx,uint16_t cx)
+{
+    if (name) { CHECK(strlen(name)<256); strcpy((char *)guest+lin(DATA_SEG,0),name); }
+    struct dfv2_call k={.ax=ax,.ds=DATA_SEG,.es=DATA_SEG,.di=0x200,.bx=bx,.cx=cx,.si=ax==0x7160 ? 0 : 1};
+    struct dfv2_critical c={0};
+    CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&c)==DOS_FILE_DONE && !c.raise);
+    return k;
+}
+static void identity_lfn_views(void)
+{
+    char name[256];
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\..\\%s\\PRIVATE.TXT",b_alias,a_alias);
+    struct dfv2_call k=identity_lfn(0x7143,name,0,0); CHECK((k.flags&1) && k.ax==5);
+    k=identity_lfn(0x7160,name,0,2); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\PRIVATE.TXT",b_alias);
+    k=identity_lfn(0x7143,name,0,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\*",b_alias);
+    k=identity_lfn(0x714e,name,0,0x37); CHECK((k.flags&1) && k.ax==5);
+    /* An authorized parent with no matching leaf still retains then drops
+     * its namespace reference. Repeat after warming the resolver. */
+    k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\NoSuchLongFile*",0,0x37);
+    CHECK((k.flags&1) && k.ax==18);
+    const struct dos_host_gate *parent_gate=IFS.view[3].gate; void *parent_ref=0;
+    CHECK(!parent_gate->retain(parent_gate,IFS.view[3].table,"C:\\WINDOWS\\PROFILES",POLICY_READ,-1,&parent_ref));
+    uint32_t before_refs=((struct px_node *)parent_ref)->refs;
+    unsigned before_pages=pages_used,before_heap=heap_blocks;
+    for (unsigned i=0;i<32;i++) {
+        k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\NoSuchLongFile*",0,0x37);
+        CHECK((k.flags&1) && k.ax==18 && pages_used==before_pages && heap_blocks==before_heap);
+        CHECK(((struct px_node *)parent_ref)->refs==before_refs);
+    }
+    parent_gate->release(parent_gate,IFS.view[3].table,parent_ref);
+    unsigned held=dfv2_ifs_held(&IFS);
+    k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\*",0,0x37); CHECK(!(k.flags&1));
+    uint16_t handle=k.ax; unsigned seen=0;
+    while (!(k.flags&1)) {
+        const char *longname=(char *)guest+lin(DATA_SEG,0x200+0x2c);
+        CHECK(strcmp(longname,BOB.root+18) && strcmp(longname,ADMIN.root+18));
+        seen++; CHECK(seen<=3); k=identity_lfn(0x714f,0,handle,0);
+    }
+    CHECK(k.ax==18 && seen==3);
+    k=identity_lfn(0x71a1,0,handle,0); CHECK(!(k.flags&1) && dfv2_ifs_held(&IFS)==held);
+    k=identity_lfn(0x7143,"D:\\WINDOWS\\WIN.INI",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7143,"D:\\WINDOWS\\WIN.INI",1,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s",b_alias);
+    k=identity_lfn(0x71aa,name,24,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s",a_alias);
+    k=identity_lfn(0x71aa,name,24,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7143,"X:\\PRIVATE.TXT",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7139,"X:\\Denied Directory",0,0); CHECK((k.flags&1) && k.ax==5);
+    k=identity_lfn(0x71aa,0,0x118,0); CHECK(!(k.flags&1));
+    puts("fx-lfn identity: PASS protected ancestors, long/short name filtering, FindClose and read-only metadata");
+}
 static void test_host_views(void)
 {
     char text[128],names[512],path[160];
@@ -352,6 +406,7 @@ static void test_host_views(void)
     CHECK(!dos_list("D:\\WINDOWS\\PROFILES\\*.*",names,sizeof(names)));
     char expect[64]; snprintf(expect,sizeof(expect),". .. %s",a_alias);
     CHECK(!strcmp(names,expect) && IFS.stats.hidden>=hidden+2);
+    identity_lfn_views();
     CHECK(!dos_list("D:\\SYSTEM\\*.*",names,sizeof(names)) && !strstr(names,"SECURITY"));
     CHECK(dos_open("D:\\SYSTEM\\SECURITY\\ACCOUNTS.DB",2)==5);
     /* Public system content stays readable; D: is never writable, including

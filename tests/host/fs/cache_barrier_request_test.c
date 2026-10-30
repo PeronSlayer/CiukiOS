@@ -9,6 +9,8 @@ static uint64_t now;
 static bool stopped;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"barrier request line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 static uint64_t clock_now(void *arg) { (void)arg; return now; }
+/* The cache's own clock (barrier ms evidence) follows the fixture clock. */
+uint32_t fs_host_clock_ms(void) { return (uint32_t)(now/1000); }
 static bool request_stopped(void *arg) { (void)arg; return stopped; }
 static void pause_request(void *arg) { (void)arg; now+=1000; }
 static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t count,void *buffer) {

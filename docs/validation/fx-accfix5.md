@@ -47,3 +47,30 @@ Research and implementation decisions for the four defects in
 Host verification and remaining integration evidence are recorded in
 `build/codex/fx-accfix5-report.md`. No image or QEMU validation is performed by
 the implementer.
+
+## Amendment 1: bounded history and media replacement
+
+Research checked on 2026-10-30 before implementation:
+
+- Microsoft's [WM_ENDSESSION](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-endsession)
+  covers both shutdown and Log Off, and recommends saving state frequently.
+  The local Windows 98 Resource Kit `wrkc31_5.htm`, HKEY_USERS, confirms that
+  RunMRU belongs to the current user's profile. Neither source specifies an
+  Explorer MRU retry count or timeout. The directive's silent abandonment is
+  implemented with project limits: four attempts, five seconds per pending
+  update, and a two-second history drain shared by shutdown and Log Off.
+  History failure must not obstruct either transition or a later save.
+- Microsoft's [MCI info](https://learn.microsoft.com/en-us/windows/win32/multimedia/info)
+  defines media identity independently of media presence; [status](https://learn.microsoft.com/en-us/windows/win32/multimedia/status)
+  provides track positions, types and lengths. The existing CD driver refreshes
+  its TOC when the kernel media generation changes, but returns NO_IDENTITY
+  for the already parsed identity query. Supply an opaque TOC fingerprint
+  through that existing command, without changing public headers. The worker
+  checks it before and after requests, reloads a complete TOC on replacement,
+  and refuses a Play selected from the previous disc. Bracket TOC loads with
+  identity checks and invalidate every incomplete load, preserving the actual
+  MCI error. This avoids rescanning every track on each position poll.
+
+These are CiukiOS implementation limits and decisions, not measured Windows 98
+Explorer timeout values. Round 2 host evidence is in
+`build/codex/fx-accfix6-report.md`.
