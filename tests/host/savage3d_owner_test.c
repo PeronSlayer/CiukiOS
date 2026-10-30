@@ -37,6 +37,7 @@ static unsigned minimum_calls3;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
+static char stop_record3[512];
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -73,7 +74,9 @@ void klog(const char *fmt,...)
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
-        strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry "));
+        strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
+        strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed"));
+    if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"phase=prepare index=0 state=end") && strstr(line,"error=0")) prepare_ok3++;
     if (strstr(line,"phase=minimum index=0 state=begin")) minimum_started3++;
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
@@ -388,6 +391,25 @@ int main(int argc,char **argv)
         bool retained=true; retry_mode=true;
         assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
+    }
+    if (variant3==23 && argc==2) {
+        assert(observed3 && observed3->qualified && !observed3->lost && claimed3==released3);
+        struct render3d_service *consumer=calloc(1,sizeof(*consumer)); assert(consumer);
+        consumer->busy=consumer->admission=true; observed3->consumer=consumer;
+        assert(savage3d_owner_stop(&engine3)==-EBUSY && !consumer->admission);
+        assert(strstr(stop_record3,"reason=consumer-close error=-16") && strstr(stop_record3,"busy=1"));
+        observed3->consumer=0; free(consumer); /* remove the synthetic busy consumer */
+        engine3.cpu_safe=false;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=engine-not-idle"));
+        engine3.cpu_safe=true; engine3.event_pending=true;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"event_pending=1"));
+        engine3.event_pending=false; engine3.quarantined=true;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=engine-quarantined"));
+        engine3.quarantined=false; observed3->lost=true;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=device-lost"));
+        observed3->lost=false; /* fresh synthetic proof; never reset production quarantine */
+        assert(!savage3d_owner_stop(&engine3) && !engine3.render3d_qualified);
+        puts("Savage fullscreen shared owner: consumer busy, cached idle/event, quarantine/loss and clean stop diagnostics PASS");
     }
     if (variant3==24 || variant3==25) {
         struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);

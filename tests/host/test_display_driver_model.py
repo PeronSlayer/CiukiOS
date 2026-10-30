@@ -16,6 +16,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class DisplayDriverTests(unittest.TestCase):
+    def test_savage_fullscreen_stop(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='savage-fullscreen-', dir=folder) as tmp:
+            source = (ROOT / 'tests/host/savage2d_test.c').read_text()
+            signature = '\nint main(void)\n'
+            self.assertEqual(source.count(signature), 1)
+            (Path(tmp) / 'savage_fullscreen_fixture.inc').write_text(
+                source.replace(signature, '\nint savage_regression_main(void)\n'))
+            self.run_host(['tests/host/savage_fullscreen_test.c', 'src/kernel/lib/fmt.c'],
+                          extra=['-I', tmp, '-I', str(ROOT / 'tests/host')])
+
     def test_stretch_operation_tables(self):
         video=ROOT/'src/kernel/drivers/video'
         hooks={p.relative_to(video).as_posix() for p in video.glob('*/*.c')
@@ -195,6 +207,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/s3legacy/platform.c',
             'drivers/video/s3savage/s3savage_register.c',
             'drivers/video/s3savage/savage2d.c',
+            'drivers/video/s3savage/savage3d_owner.c',
             'drivers/video/s3savage/supersavage_display.c',
             'drivers/video/s3savage/supersavage_mode.c',
             'drivers/video/s3trio64/engine.c',
