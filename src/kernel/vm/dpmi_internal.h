@@ -60,6 +60,7 @@ struct dpmi_fail_log {
 #define DPMI_PM_RAW 0x123u              /* raw PM -> real switch (JMP FAR) */
 #define DPMI_PM_SAVE 0x124u             /* state save/restore (CALL FAR) */
 #define DPMI_PM_SOFTRET 0x125u          /* INT 1Ch/23h/24h reflected from real mode */
+#define DPMI_PM_MSDOS 0x126u            /* MS-DOS API extension (CALL FAR) */
 #define DPMI_PM_LIMIT 0x1FFu
 
 enum dpmi_kind { DPMI_FREE, DPMI_CLIENT, DPMI_FIXED, DPMI_DOS, DPMI_ALIAS, DPMI_HOST };
