@@ -18,12 +18,31 @@ static void cpuid(uint32_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 static void cpu_write_drain(void) { }
 static unsigned wbinvd_calls;
 static void wbinvd(void) { wbinvd_calls++; }
-static uint32_t dma_memory[25*4096/4];
-#define P2V(p) ((void *)dma_memory)
+static uint32_t dma_memory[4096*4096/4];
+#define P2V(p) ((void *)((uint8_t *)dma_memory+(uint32_t)(p)-0x01000000u))
 #define V2P(p) ((uint32_t)0x01000000)
 #include "../../src/kernel/fs/vfs.h"
 #include "../../src/kernel/drivers/video/intel2d/driver.c"
 
+void *(kmalloc)(size_t n) { return n<=KHEAP_MAX_REQUEST ? malloc(n) : 0; }
+void kfree(void *p) { free(p); }
+static void *pte_allocation;
+static uint32_t pte_allocation_bytes;
+static bool pte_alloc_fail;
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
+{
+    CHECK(bytes && owner==MM_IO_REQUEST && !pte_allocation);
+    if (pte_alloc_fail) return 0;
+    pte_allocation=malloc(bytes); CHECK(pte_allocation);
+    pte_allocation_bytes=bytes; return pte_allocation;
+}
+void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
+{
+    CHECK(p && p==pte_allocation && bytes==pte_allocation_bytes && owner==MM_IO_REQUEST);
+    free(p); pte_allocation=0; pte_allocation_bytes=0;
+}
+uint32_t pmm_free_count(void) { return 16384; }
+uint32_t pmm_total_usable(void) { return 32768; }
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 uint64_t g_tsc_per_ms;
@@ -31,13 +50,15 @@ bool g_cpu_tsc;
 static struct pci_func functions[4];
 static unsigned count;
 static struct fb_device fb;
-static uint8_t pixels[2560];
+static uint8_t pixels[1024*768*4];
 static uint32_t mmio[MMIO_BYTES/4], table[GTT_BYTES/4], flush_page[1024];
 static struct resource resources[8];
 static unsigned claims, releases, allocations, frees, pins, unpins, maps, revokes, owner_pages;
 static unsigned cfg_writes, files, commits, closes, probe_calls;
 static bool no_clflush, pin_fail, marker_present, marker_fail, commit_fail, close_fail;
-static bool exercise_publish;
+static bool exercise_publish,heap_alloc_fail;
+static unsigned wanted_pages(void)
+{ return 25u+((strstr(g_boot.options,"3d=probe") && functions[1].device!=0x2582) ? intel3d_heap_bytes(fb.width,fb.height)/4096u : 0u); }
 static struct fat_volume volume;
 static struct vfs filesystem;
 static uint32_t host_ggc, gfx_msac, host_ifp, host_drb, host_tseg;
@@ -115,15 +136,15 @@ void vmm_revoke_mmio(void *p, uint32_t bytes)
 }
 unsigned pmm_reservations(const struct pmm_reservation **out) { *out=0; return 0; }
 uint32_t pmm_alloc_contig(uint32_t pages)
-{ CHECK(pages==25); allocations++; return 0x01000000; }
-void pmm_free(uint32_t phys) { CHECK(phys>=0x01000000 && phys<0x01019000); frees++; }
+{ CHECK(pages==25 || pages==wanted_pages()); allocations++; return heap_alloc_fail && pages>25 ? 0 : 0x01000000; }
+void pmm_free(uint32_t phys) { CHECK(phys>=0x01000000 && phys<0x01000000+sizeof(dma_memory)); frees++; }
 void pmm_free_owned(uint32_t phys, enum mm_owner owner)
 { CHECK(owner==MM_DMA && owner_pages); owner_pages--; pmm_free(phys); }
 void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to)
-{ CHECK(phys==0x01000000 && pages==25 && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
+{ CHECK(phys==0x01000000 && (pages==25 || pages==wanted_pages()) && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
 int mm_pin(struct mm_pin *p)
 {
-    CHECK(owner_pages==25 && p->pages==25 && p->first_pfn==0x1000 && p->generation==42 &&
+    CHECK(owner_pages==dma_pages && p->pages==dma_pages && p->first_pfn==0x1000 && p->generation==42 &&
         p->direction==MM_PIN_BIDIRECTIONAL);
     if (pin_fail) return -ENOMEM;
     pins++; p->ticket=77; return 0;
@@ -135,7 +156,14 @@ uint64_t ktime_cycles(void) { return 0; }
 int fbdev_accel_probe(const struct fb_device *d, int (*callback)(void *), void *ctx)
 {
     CHECK(d==&fb && callback==activation && ctx==&engine);
-    CHECK(pins==1 && owner_pages==25 && claims==4 && engine.cpu_safe && !engine.mapped);
+    CHECK(pins==1 && owner_pages==dma_pages && claims==4 && engine.cpu_safe && !engine.mapped);
+    if (engine.heap_pages) {
+        CHECK(engine.heap_physical==0x01000000 && engine.heap_pages+25==dma_pages);
+        CHECK(engine.physical==engine.heap_physical+engine.heap_pages*4096u);
+        CHECK(engine.heap_gpu+engine.heap_pages*4096u==engine.gpu && heap_ptes);
+        CHECK(resources[4].start==fb.phys+engine.heap_gpu &&
+              resources[4].end-resources[4].start==dma_pages*4096u);
+    }
     CHECK(live(0));
     if (chip->gen2) {
         uint32_t saved=host_drb;
@@ -182,6 +210,8 @@ int vfs_close(struct vfs_table *t, int fd)
 { CHECK(t==&marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
+    CHECK(!pte_allocation && !pte_allocation_bytes && !heap_ptes && !heap_pte_bytes);
+    pte_alloc_fail=false;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true;
     memset(&g_boot,0,sizeof(g_boot));
     g_boot.e820_count=1; g_boot.e820[0]=(struct ciuki_e820){0x100000,0x07f00000,CBI_E820_RAM,0};
@@ -202,11 +232,11 @@ static void reset(void)
     table[0]=0x08000001;
     for (unsigned i=0;i<4;i++) leases[i]=(struct lease){.handle=-1};
     host_ggc=3u<<20; gfx_msac=2u<<16; host_ifp=0xf2000001;
-    dma_phys=0; dma_pin=(struct mm_pin){0}; reason="pending"; marker_written=blocked=false;
+    dma_pages=25; dma_phys=0; dma_pin=(struct mm_pin){0}; reason="pending"; marker_written=blocked=false;
     claims=releases=allocations=frees=pins=unpins=maps=revokes=owner_pages=0;
     files=commits=closes=probe_calls=0;
     no_clflush=pin_fail=marker_present=marker_fail=commit_fail=close_fail=false;
-    exercise_publish=false; memset(flush_page,0,sizeof(flush_page));
+    exercise_publish=heap_alloc_fail=false; memset(flush_page,0,sizeof(flush_page));
     wbinvd_calls=0; host_drb=host_tseg=0;
     volume.mounted=true; volume.readonly=false; filesystem.volumes[2]=&volume;
 }
@@ -352,6 +382,38 @@ int main(void)
     CHECK(!start(&fb,0) && probe_calls==1 && wbinvd_calls==1 && unpins==1 && releases==4);
     gen2_reset(0x3582,false); exercise_publish=true; CHECK(!attempt_begin(&filesystem));
     CHECK(!start(&fb,0) && probe_calls==1 && wbinvd_calls==1 && unpins==1 && releases==4);
-    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard)\n");
+    for (unsigned fault=0;fault<5;fault++) {
+        gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
+        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=256);
+        CHECK(!attempt_begin(&filesystem));
+        if (fault==1) table[2]=0x01000001; /* foreign physical alias of renderer backing */
+        if (fault==2) table[32768-wanted]=0x07000001; /* aperture already allocated */
+        if (fault==3) heap_alloc_fail=true;
+        if (fault==4) pin_fail=true;
+        CHECK(!start(&fb,&filesystem)); /* presenter fixture refuses before mapping */
+        CHECK(!dma_phys && !heap_ptes && !owner_pages);
+        CHECK(pins==(fault==4 ? 0u : 1u) && unpins==(fault==4 ? 0u : 1u) && releases==(fault==4 ? 3u : 4u));
+        CHECK(frees==(fault==3 ? 25u : wanted));
+        CHECK(probe_calls==(fault==0 || fault==3 ? 1u : 0u));
+        CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
+    }
+    for (unsigned mode=0;mode<2;mode++) for (unsigned fault=0;fault<4;fault++) {
+        gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
+        fb.width=mode ? 1024 : 640; fb.height=mode ? 768 : 480;
+        fb.pitch=fb.width*4; fb.size=fb.pitch*fb.height;
+        resources[0].end=fb.phys+fb.size; mmio[0x70188/4]=fb.pitch;
+        for (unsigned i=0;i<(fb.size+4095u)/4096u;i++) table[i]=0x09700001u+i*4096u;
+        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=4096);
+        CHECK((wanted-25)*4u>KHEAP_MAX_REQUEST);
+        CHECK(!attempt_begin(&filesystem));
+        pte_alloc_fail=fault==1; heap_alloc_fail=fault==2; pin_fail=fault==3;
+        CHECK(!start(&fb,&filesystem)); /* preparation only; presenter still refuses */
+        CHECK(!dma_phys && !heap_ptes && !heap_pte_bytes && !owner_pages && !pte_allocation);
+        CHECK(frees==(fault==1 || fault==2 ? 25u : wanted));
+        CHECK(probe_calls==(fault==3 ? 0u : 1u));
+        CHECK(pins==(fault==3 ? 0u : 1u) && unpins==(fault==3 ? 0u : 1u));
+        CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
+    }
+    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, full-mode 3D heap producer/PTE snapshot/alias/refusal/allocation rollback)\n");
     return 0;
 }

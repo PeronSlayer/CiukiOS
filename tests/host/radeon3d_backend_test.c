@@ -117,6 +117,15 @@ static struct render3d_request basic3d(void)
     q.vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     return q;
 }
+static unsigned background_fault3d;
+static void background_yield3d(void *ctx)
+{
+    (void)ctx; CHECK(!locks);
+    if (writes3d && background_fault3d) {
+        m.us+=background_fault3d==10 ? R3D_PROBE_TOTAL_US : R3D_PROBE_GATE_US;
+        background_fault3d=0;
+    }
+}
 static void minimum3d(bool r200,unsigned fault)
 {
     prepare(32);test_engine.group_id=r200 ? RADEON_R200 : RADEON_R100;
@@ -136,7 +145,16 @@ static void minimum3d(bool r200,unsigned fault)
     gpu3d.consumer=&scratch3d;
     dropping3d=fault==1;corruption3d=fault==2 ? 1 : fault==3 ? 2 : 0;bad_restore3d=fault==4;
     fifo_stuck3d=fault==5 || fault==8;frozen3d=fault==8;cache_stuck3d=fault==6;read_delay3d=fault==7 ? 10 : 0;
+    struct render3d_qualification control={.now=clock3d,.yield=background_yield3d,
+        .started=m.us,.gate_started=m.us,.active=true};
+    if (fault>=9) { gpu3d.qualification=&control; background_fault3d=fault; }
     unsigned before=writes3d;int e=radeon3d_probe(&gpu3d);
+    if (fault>=9) {
+        CHECK(e==-ETIMEDOUT && !gpu3d.qualified && !gpu3d.lost && test_engine.cpu_safe);
+        CHECK(control.reason && writes3d>before && !test_engine.quarantined);
+        CHECK(!render3d_close(&scratch3d)); gpu3d.consumer=0; finish();
+        printf("PASS Radeon R%u background restored budget %u\n",r200 ? 200 : 100,fault); return;
+    }
     CHECK(fault ? e && !gpu3d.qualified && gpu3d.lost : !e && gpu3d.qualified && !gpu3d.lost);
     if(!fault) { CHECK(draw3d==3 && copy3d==3);CHECK(m.reg[0x1c3c/4]==0); }
     if(fault==5) CHECK(writes3d==before && m.us<=3*RADEON_WAIT_US+100);
@@ -269,6 +287,6 @@ int main(int argc,char **argv)
     setbuf(stdout,0);
     if(argc>2 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),640,480);
     else if(argc>1 && !strcmp(argv[1],"fullsize")) { for(unsigned r=0;r<2;r++) { full_probe3d(r,640,480);full_probe3d(r,800,600);full_probe3d(r,1024,768); } }
-    else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<9;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
+    else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<11;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
     return 0;
 }

@@ -20,10 +20,15 @@ static bool prepared3,qualified_log3,refused_log3;
 static char last_log3[512];
 static void *allocations3[64]; static unsigned allocation_count3;
 static uint32_t page_sizes3[64],page_bytes3;
+static void bgqual_observe(const char *line);
 void klog(const char *fmt,...)
 {
     assert(!M.locks);
-    va_list ap; va_start(ap,fmt); vsnprintf(last_log3,sizeof(last_log3),fmt,ap); va_end(ap);
+    char line[512];
+    va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    bgqual_observe(line);
+    /* Keep the result witness when the worker subsequently closes its gate. */
+    if (!strstr(line," state=")) strcpy(last_log3,line);
     logs3++;
     if (strstr(last_log3,"[3d] probe driver=vmwaresvga result=qualified")) qualified_log3=true;
     if (strstr(last_log3,"[3d] probe driver=vmwaresvga result=") && !strstr(last_log3,"result=qualified")) refused_log3=true;
@@ -110,6 +115,15 @@ static int check_2d(void *engine)
     if (variant3==20) fail_step=step+1; /* Fail marker clear after the check. */
     return variant3==18 ? -EIO : 0;
 }
+static uint64_t bgqual_fifo_before;
+#define BGQUAL_CLOCK M.clock
+#define BGQUAL_LOCKED M.locks
+#define BGQUAL_WRITES (M.fifo_writes-bgqual_fifo_before)
+#define BGQUAL_LOSE_OWNER do { M.engine.active=false; M.engine.quarantined=true; M.engine.cpu_safe=false; } while (0)
+#define BGQUAL_BUSY_OWNER do { M.engine.cpu_safe=false; } while (0)
+#define BGQUAL_RETIRE_OWNER do { M.engine.cpu_safe=true; } while (0)
+#include "render3d_bgqual_fixture.h"
+extern void vmsvga3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
@@ -128,12 +142,36 @@ int main(int argc,char **argv)
     if (variant3==19) M.fail_context_destroy=true;
     if (variant3!=3) vmsvga3d_bind_vfs(&storage);
     uint64_t fifo_before=M.fifo_writes;
+    bgqual_fifo_before=fifo_before;
     vmsvga3d_boot_diagnostic(&M.engine,&M.fb);
+    bgqual_drain(vmsvga3d_desktop_presented,42);
     assert(!prepared3 && !M.locks);
     vmsvga3d_boot_diagnostic(&M.engine,&M.fb); /* reported once per boot */
     struct render3d_service *consumer=calloc(1,sizeof(*consumer)); assert(consumer);
     struct render3d_host h={0,svga_model_alloc,svga_model_free,svga_model_now,0};
     int attached=vmsvga3d_owner_attach(consumer,&h,42);
+    if (bgqual_test && !strcmp(bgqual_test,"ownerbusy")) {
+        assert(bgqual_jumped && bgqual_owner_retirements==1 && !attached && !quarantined3);
+        assert(!size_of(THREE_KEY) && !page_bytes3 && M.context && M.engine.cpu_safe);
+        assert(!vmsvga3d_owner_stop(&M.engine) && released3==1 && !M.context);
+        free(consumer); for(unsigned i=0;i<allocation_count3;i++) free(allocations3[i]);
+        svga_model_destroy(); puts("PASS background cleanup waits for foreground 2D retirement without quarantine"); return 0;
+    }
+    if (bgqual_test && !strcmp(bgqual_test,"ownerlost")) {
+        assert(bgqual_jumped && attached==-ENODEV && quarantined3==1 && !released3);
+        assert(size_of(THREE_KEY)==14 && page_bytes3 && M.context);
+        free(consumer); for(unsigned i=0;i<allocation_count3;i++) free(allocations3[i]);
+        svga_model_destroy(); puts("PASS background owner loss retains marker/heap and emits no further writes"); return 0;
+    }
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(attached==-ENODEV && !quarantined3 && !M.engine.quarantined && !page_bytes3 && !size_of(THREE_KEY));
+        assert(bgqual_jumped ? claimed3==1 && released3==1 && commits==2 : !claimed3 && !commits);
+        assert(!M.context && !svga_model_live());
+        free(consumer); for(unsigned i=0;i<allocation_count3;i++) free(allocations3[i]); svga_model_destroy();
+        printf("PASS background owner vmwaresvga3d_owner_test.c %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     bool success=variant3==11 || variant3==14 || variant3==16 || variant3==17;
     if (success) {
         assert(checks2d==1);

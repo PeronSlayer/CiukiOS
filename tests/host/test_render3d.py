@@ -17,6 +17,9 @@ OUT = ROOT / 'build/host/render3d'
 VIDEO = ROOT / 'src/kernel/drivers/video'
 
 class RenderTests(unittest.TestCase):
+    def test_qualification_deadlines(self):
+        self.build_run('qualification-deadlines', ['tests/host/render3d_qualify_test.c'])
+
     def test_probe_cost_model(self):
         # The repository's PIII-933 coefficients, rounded into conservative
         # per-fragment scalar classes: 1400 cycles dual bilinear, 4500 with
@@ -237,23 +240,24 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/s3savage/savage3d.c'],args=[case])
 
     def test_registry(self):
+        # Backend directive order; registration never implies qualification.
         status = {
-            'tdfx': 'R3D_NOT_IMPLEMENTED',
+            's3savage': 'R3D_UNQUALIFIED',
+            'i810': 'R3D_UNQUALIFIED',
+            'intel2d': 'R3D_UNQUALIFIED',
             'rage128': 'R3D_NOT_IMPLEMENTED',
             'radeon2d': 'R3D_UNQUALIFIED',
-            'mach64': 'R3D_UNQUALIFIED',
             'matrox': 'R3D_UNQUALIFIED',
+            'mach64': 'R3D_UNQUALIFIED',
+            'tdfx': 'R3D_UNQUALIFIED',
+            'sis': 'R3D_UNQUALIFIED',
+            'unichrome': 'R3D_UNQUALIFIED',
+            'vmwaresvga': 'R3D_UNQUALIFIED',
+            's3virge': 'R3D_UNQUALIFIED',
             'i740': 'R3D_NOT_IMPLEMENTED',
-            'i810': 'R3D_NOT_IMPLEMENTED',
-            'intel2d': 'R3D_NOT_IMPLEMENTED',
-            's3savage': 'R3D_UNQUALIFIED',
-            's3virge': 'R3D_NOT_IMPLEMENTED',
-            'sis': 'R3D_NOT_IMPLEMENTED',
-            'unichrome': 'R3D_NOT_IMPLEMENTED',
             'riva128': 'R3D_NOT_IMPLEMENTED',
             'nv2d': 'R3D_SOFTWARE_ONLY',
             'trident': 'R3D_NOT_IMPLEMENTED',
-            'vmwaresvga': 'R3D_UNQUALIFIED',
         }
         expected=set(status)
         found=set()
@@ -262,7 +266,18 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
-            self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
+            if folder=='intel2d':
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')
+                self.assertIn('.render3d=&family,',source)
+                self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
+                self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
+            elif folder=='sis':
+                self.assertIn('"C:/system/settings/sis300.cfg",&render_family',source)
+                self.assertIn('"C:/system/settings/sis315.cfg",&software_family',source)
+                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
+            else:
+                self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
         for folder in ('cirrus','chipshiqv','neomagic','s3trio64'):
@@ -282,7 +297,7 @@ class RenderTests(unittest.TestCase):
         OUT.mkdir(parents=True,exist_ok=True)
         changed=subprocess.check_output(['git','diff','--name-only'],cwd=ROOT,text=True).splitlines()
         new=['src/kernel/drivers/video/'+n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
-            's3savage/savage3d.c','s3savage/savage3d_owner.c')]
+            's3savage/savage3d.c','s3savage/savage3d_owner.c','i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c','i810/i8103d_owner.c')]
         new += ['src/kernel/core/'+n for n in ('render3d_transport.c','display_present.c','display.c')]
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
@@ -301,7 +316,7 @@ class RenderTests(unittest.TestCase):
                 if len(parts)!=3 or parts[1].upper()=='W': continue
                 self.assertNotIn(parts[2],definitions,(parts[2],obj,definitions.get(parts[2])))
                 definitions[parts[2]]=obj
-        for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage_savage3d.c','s3savage_savage3d_owner.c'):
+        for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage_savage3d.c','s3savage_savage3d_owner.c','i810_i8103d.c','i810_i8103d_runtime.c','i810_i8103d_probe.c','i810_i8103d_owner.c'):
             obj=OUT/('drivers_video_'+name+'.o')
             dis=subprocess.check_output(['objdump','-d',str(obj)],text=True)
             self.assertNotRegex(dis,r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')

@@ -304,6 +304,7 @@ static void snapshot(struct ciuki_accel_info *out)
         .quarantined=engine.quarantined,.generation=engine.fb.generation,
         .operations=engine.operations,.idle_waits=engine.waits,.fallbacks=engine.failures};
 }
+extern void matrox3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     const struct pci_func *p=display_driver_owner();
@@ -338,6 +339,6 @@ const struct display_driver matrox_driver={
     .id="matrox",.attempt_files={LEGACY_PATH,MARKER_PATH,"C:/system/settings/accel-3d-matrox-102b-%04x.cfg"},.name="Matrox G200/G400/G450/G550",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,
+    .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,
     .summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };

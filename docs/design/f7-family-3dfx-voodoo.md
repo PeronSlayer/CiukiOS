@@ -1,0 +1,674 @@
+# 3dfx Voodoo family (f7-28)
+
+Review round 2 supersedes the implementation status in the initial research
+and Review round 1 checkpoints below. The family now nominates a reduced
+`R3D_UNQUALIFIED` direct-register backend. It remains software-only until the
+current device/mode/generation completes the owner probe and durable marker
+clear. No real-card qualification is claimed. The wider private plane encoder
+is exercised by the host oracle; production sampling admits exact constant
+nearest coordinates and shared constant reciprocal W only. Bilinear/mip LOD
+precision, general perspective sampling and the full Quake III state set
+remain software-only. The final section records those limits and evidence.
+
+## Sources and repository comparison
+
+The register source is [sezero/glide, pinned commit
+2f226f0f9225ce8ee83e6a4a7042981e719d19ee](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee).
+References below use repository paths, with `H3` meaning
+`glide3x/h3` and `H5` meaning `glide3x/h5`. Downloaded research files are
+under `build/downloads/f7-sources/glide/`, named `<h3|h5>-<basename>`.
+They are not vendored into runtime code. The source manifest below records
+the exact bytes retrieved with the GitHub connector, including SHA-256.
+Shell DNS could not resolve GitHub; the browser cache could not retrieve the
+pinned files. The connector resolved the exact pinned commit successfully.
+
+`gsstdef.h` is not the actual register map: it includes `incsrc/h3regs.h`
+and `incsrc/h3defs.h`. In particular, the H3/H5 `h3regs.h` declarations
+must not be confused with one another.
+
+The local Mesa 7.11.2 `src/mesa/drivers/dri/tdfx/tdfx_context.c:267-289`
+establishes one TMU for Banshee, two for the other chips, 9 texture levels
+on Voodoo3 (256 maximum) and 12 on Napalm (2048 maximum).
+`tdfx_context.h:187-203` supplies the PCI identities.
+Mesa is a Glide client, not a register-programming reference.
+The draw calls are in `tdfx_tris.c:77-92,578-704`; vertex layouts in
+`tdfx_context.c:365-426`; clear/depth/stencil calls in
+`tdfx_render.c:94-165`; per-unit uploads in `tdfx_texman.c:726-802`.
+The [Mesa release archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+is the provenance of the existing read-only source tree.
+
+The existing `tdfx/driver.c` matches only 121a:0005 and 121a:0009, uses
+BAR0 for MMIO, BAR1 for VRAM, and refuses VSA multi-chip/SLI/AA configurations.
+Consequently the target is Voodoo3 and **single-chip** VSA-100; this does
+not claim support for a normal multi-chip Voodoo5 board. Banshee 121a:0003
+needs a separate lead-approved 2D match extension. No match is changed here.
+
+The accessible `third_party/` tree contains no 3dfx documentation or driver
+pack. The read-only Resource Kit `wrkc24_3.htm:204-212` was checked: unsupported
+operations fall back to its DIB engine, and failed initialization preserves
+a software display path. No private book text is copied here.
+
+## Engine and API envelope
+
+H3 `incsrc/h3regs.h:204-368` and H5 `incsrc/h3regs.h:278-456`
+describe fixed-point parameter planes, floating-point parameter planes,
+the hardware vertex setup interface, texture state, framebuffer, depth,
+fog, alpha test and blending. H3 `incsrc/h3defs.h:160-260,298-462,500-532`
+defines the associated bit fields. H5 additionally exposes 32-bit colour,
+24-bit depth and stencil (`incsrc/h3defs.h:116-184`), extended combine
+state and larger texture addressing.
+
+The intended common vertex input is X/Y Q16.16, RGBA8, D16 and shared
+reciprocal W, with two S/T pairs. The hardware takes IEEE floats through
+setup registers or packet 3. Integer-only, ties-to-even conversion is
+required in kernel code; no FPU use is permitted. Q4 raster coverage,
+reciprocal-W limits, texture coordinate wrap, LOD and interpolation error
+must be measured rather than inferred from the float input format.
+
+Both chips have two TMUs. H3 native texture formats include RGB565,
+ARGB4444, alpha/intensity and palette/NCC formats (`h3defs.h:169-188`).
+H5 adds 32-bit texture formats. The canonical service decodes all client
+images into ARGB8888 RAM shadows, retaining the original format tag.
+Quantizing those shadows for H3 cannot be hidden: the precision comparisons
+must explicitly account for its RGB565 render target and supported texture
+format. Unsupported combinations select software for the whole context.
+
+The current shared service has `R3D_MAX_SIZE=1024`, `R3D_MIPS=11`, and
+`render3d_texture_shape()` rejects textures larger than 1024. It exposes
+D16 only; the GL encoder refuses D24. Fog and stencil have no corresponding
+request state. Thus a claim of a full VSA-100 OpenGL feature set or 2048
+textures cannot be implemented solely in this family directory. These are
+shared-interface follow-ups, not capabilities to advertise now.
+
+Blend factors must be mapped by source/destination role. `A_COLOR` means
+destination colour for the source factor and source colour for the
+destination factor; it is not an arbitrary enum ordinal. H3 has no
+destination alpha when the auxiliary buffer holds depth. Refuse DST_ALPHA
+and inverse DST_ALPHA there. Alpha compare functions map to the vendor
+LT/EQ/GT mask (`H3 h3defs.h:434-462`); the service enum order differs.
+Two-stage MODULATE, REPLACE, ADD and DECAL require actual TMU/FBI combine
+packing and differential tests; a capability mask is not proof of support.
+H3 `glide3/src/gglide.c:466-504` additionally restricts the alpha-channel
+source and destination blend factors to ONE/ZERO, while RGB factors are
+separate. Passing the public blend enum into every factor field would
+therefore be incorrect even where RGB blending is supported. H3's lack
+of target alpha must be reflected in the reference/admission policy.
+
+## Submission and restoration
+
+Direct register submission is present in the pinned H3 source:
+`glide3/src/fxcmd.h:160-168,1129-1157,1229-1338` implements FIFO-room
+checks and direct register/group writes when `USE_PACKET_FIFO` is false.
+H5 has the corresponding branch. This establishes a source-backed
+alternative to a VRAM command ring; it does not by itself validate a
+complete new triangle/state/texture sequence. Prefer direct MMIO once
+those sequences have an independent decoder and real-chip qualification.
+
+The CMDFIFO alternative is specified by H3 `glide3/src/fifo.c:850-1017`
+and `incsrc/h3regs.h:124-161`: room is bounded by both read pointer and
+end of buffer, wrap emits a jump, one slot is withheld, and the read
+pointer is a VRAM address. H3 `fifo.c:1070-1095` samples it around a
+status read. No CMDFIFO, AGP or bus-mastering is enabled by this work.
+Any later ring must be wholly inside the claimed VRAM heap.
+
+The preparatory transport uses the existing 2D signature: free slots are
+`STATUS & 31`, NOP is 0x200120, completion requires three consecutive
+not-busy observations after the ordered NOP. Sources: H3
+`incsrc/h3defs.h:96-108,1272-1278`, `incsrc/h3regs.h:290`, and the
+existing Haiku-derived `tdfx/engine.c:90-143`. Every poll has a clock
+deadline and a finite read cap even when the clock stops. Dead MMIO,
+clock reversal, delay failure or exhaustion returns an error. It never
+resets the engine or changes clocks, scanout, memory control or PCI state.
+
+The helpers use exactly these MMIO registers; no draw/state packet exists
+in this checkpoint:
+
+| Register | Offset / access | Pinned source |
+| --- | --- | --- |
+| IO `status` | 0, read only | H3 `incsrc/h3regs.h:50-53`; H5 `incsrc/h3regs.h:115-118` |
+| `nopCMD` | 0x200000 + 0x120, write zero | H3 `incsrc/h3regs.h:215-290`, `h3defs.h:1276`; H5 `incsrc/h3regs.h:285-360`, `h3defs.h:2095` |
+
+Save/restore must include every touched FBI/TMU state register, texture
+base/LOD/combine, setup state, colour/depth base/stride/clip and H5
+render/stencil/extended combine state. Command registers are not saved and
+replayed. A successful restore must itself be drained and compared under
+the writable-bit masks. If an idle proof fails, do not perform CPU VRAM
+access or unsafe speculative restore: quarantine both engines, retain the
+claims and marker, and report restoration as failed. A timeout is never
+reported as a successful contained probe.
+
+## VRAM and colour depth
+
+Use one page-aligned, registry-claimed heap after the entire live 2D
+framebuffer mapping, before cursor/firmware reservations, and excluding
+every live MMIO reservation. The pure planner requires those exclusions
+as input; it cannot establish ownership. Each colour/depth/linear-copy
+allocation has a page guard on both sides. Pitches are padded to 16
+bytes, kept within the vendor 14-bit linear-stride field. The proposed
+layout holds two colour targets, one depth target, one XRGB8888 copy, and
+two disjoint TMU partitions, each with outer guards and at least 128 KiB
+of payload (at least 256 KiB total).
+
+H3 colour/depth payloads use 2 bytes per pixel; H5 32-bit colour/depth
+use 4. H3 base addresses are 24 bits (`h3defs.h:515-532`), H5 26 bits
+(`h3defs.h:1027-1044`). These are address-field bounds, not discovered
+VRAM sizes. The planner clips them against the caller's measured extent.
+It neither changes the 2D driver's conservative 32 MiB VRAM policy nor
+allocates host memory for device commands.
+
+The TMU partition requirement comes from H3 `glide3/src/gsst.c:1171-1195`:
+non-UMA mode splits the texture pool and assigns independent offsets.
+`ditex.c:540-605` returns per-unit min/max addresses. The current service
+has one texture allocator and one offset per resource. The eventual
+backend must supply safe per-unit residency/duplication, fenced uploads
+and eviction with canonical shadows, including one texture bound to both
+units. Merely dividing a heap in a plan does not implement residency.
+
+H5 explicitly supports ARGB8888 (`glide3/src/gsst.c:1543-1570`,
+`incsrc/h3defs.h:116-145`). H3 renders RGB565. The existing 2D port only
+uses same-format blits; H3 `glfb.c:667-805` is CPU LFB copying, not proof
+of a hardware RGB565-to-XRGB8888 blit. The official X.Org release/cgit
+endpoints were inaccessible during research, so that conversion remains
+unproven. The conservative **proposed** H3 admission restriction is an
+RGB565 scanout plus explicit CPU conversion of owned offscreen colour
+shadows after an idle fence. No 32-bit H3 scanout admission is justified.
+The helpers implement deterministic truncation/bit-replication conversion,
+not an accelerated conversion blit. The framebuffer-format predicate and
+format ranking must be integrated before hardware admission.
+
+## Qualification and capability publication
+
+Q1 uses <=64x64 owned colour/depth surfaces, Gouraud and textured
+triangles, clear and copy. Guard pages and saved registers are checked
+after every phase. Expected pixels come from the scalar reference and
+the family precision envelope; no software rasterization may supply the
+claimed hardware result. Missing coverage or wrong texture quadrant fails.
+
+Q2 repeats clear, texture, perspective and copy at the current mode size,
+in bounded chunks with independent save/restore. Q3 measures the existing
+23 sampling families, including filter fractions, LOD, two stages, alpha,
+blend factors and REPEAT. Unsupported features are explicitly refused;
+their masks remain zero. Tolerances remain the common contract's: no
+wider acceptance band may be invented to make H3 pass.
+
+This needs a lead decision before H3 qualification is implemented. For
+example, a scalar constant red channel of 4 becomes 0 after RGB565
+packing; the 4-level error exceeds both the Q1 +/-2 channel check and
+the sampled-colour one-final-level envelope. Comparing the result to an
+explicitly RGB565-quantized scalar target would define different target
+semantics; it must be recorded as a contract decision, not slipped into
+the test oracle. Until resolved, no H3 qualification pass is claimed.
+
+Q4 publishes only successfully measured features for the current
+device/generation/mode, with framebuffer format, texture budget,
+`max_pixel_work` and whole-context fallback. The private backend and
+capability query must share this predicate. Native GL and opengl32 must
+receive the same snapshot; family names stay in the family directory.
+
+Qualification starts only after a fresh durable `3d-tdfx` marker with
+121a:0005 or 121a:0009 is committed, after a registry claim and presenter
+pin. Missing/retained/unwritable markers refuse before the first write.
+Clear the marker only after successful restoration. The current checkout
+has the synchronous Savage record hook, not the f7-13 background job.
+The lead must adapt that hook if f7-13 lands before integration. Never run
+the long full-size/precision work while holding display locks.
+
+## Quake III, risks and completion gates
+
+The intended H1 replay covers textured Gouraud geometry, depth compares,
+alpha test, blend, lightmap multitexture, mipmaps and perspective.
+Voodoo3 needs RGB565, texture dimensions <=256 and a measured 16-bit
+precision policy. VSA-100 has the hardware features for the intended
+state set; this is research metadata, not a tested implementation.
+Unqualified chips and any refused shader select scalar for the entire
+context, with explicit GPU/CPU counters.
+
+Remaining implementation gates: state/draw/texture encoders; independent
+rasterizing engine model; differential and validator fuzz suites;
+TMU residency and eviction; source-backed copy; owner claim/marker/loss
+lifecycle; Q1-Q4 and capabilities; H1 replay and GPU/CPU counts. The
+preparatory pure helpers and bounded status transport alone close none
+of these acceptance gates. The family descriptor must remain unchanged.
+
+Risks include restored-but-unreadable write-only registers, H3 colour
+quantization, H5 depth scaling, setup/subpixel conventions, texture cache
+invalidation, single-chip versus SLI topology, and shared API limits.
+No reset, panic, AGP or speculative undocumented register write is an
+acceptable recovery mechanism.
+
+## Licence handling
+
+The Glide source headers and `LICENSE` retain the upstream 3dfx notice
+in the ignored downloads. No whole Glide source file is compiled,
+included or redistributed as runtime code. The new helpers are original
+CiukiOS code using register facts and carry source citations. Any future
+copied programming fragment must retain the 3dfx notice and ship its
+licence; do not label such a fragment GPL-only or MIT. No `.c` inclusion
+or external library vendoring is introduced by this checkpoint.
+
+## Hardware evidence procedure
+
+After the remaining gates pass host testing and lead review, the lead
+builds the canonical image and records SHA-256. On each eligible real
+card, boot the explicit `3d=probe` path with durable logging, collect PCI
+identity/revision/topology, detected/reserved VRAM, mode/format, every
+Q1-Q4 record, precision samples, restoration results and marker outcome.
+Exercise whole-context fallback, repeated mode revocation, texture
+eviction and a forced refusal; inspect guards and the original 2D
+framebuffer. Retained markers require administrator clearance after
+investigation. Voodoo3 and single-chip VSA-100 require separate evidence.
+No host result, emulator or persisted previous pass qualifies a new boot.
+
+## Review round 1: binding decisions and guarded direct-register experiment
+
+D-F1 resolves the RGB565 oracle question above: compare RGB channels in
+5/6/5 units against the quantized scalar attachment, with at most one unit
+of error; alpha is opaque and destination-alpha blend factors are refused.
+The dependency `e4d880f96` was inspected read-only (`savage-default-formats.md`
+and its f7-12 directive). Its typed RGB565 colour/linear resources and scalar
+normalization are absent from this worktree. This experiment therefore does
+not attach a two-byte physical target to the existing four-byte public
+colour resource or advertise it to GL. Integrate the dependency first.
+The earlier unanswered precision-policy question is superseded by D-F1.
+
+D-F2 supplies the restoration rule for write-only triangle/parameter state:
+the exclusive owner must supply a valid baseline shadow before entry. Every
+transaction that writes the engine re-emits that baseline, drains, checks
+all allocation guards and invokes the owner's independent 2D self-check.
+Unrecoverable wait/restore/guard failures invoke quarantine and retain the
+claims/marker; they never authorize CPU access after an unproven idle.
+Validation refusals happen before entry or any device/memory write.
+
+The new experiment encodes an untextured, single-triangle subset directly
+into the fixed-point planes: vertices are Y-sorted, Q4 coordinates, RGBA
+12.12 and Z 20.12 (H3) or 28.4 (H5). Native D16 expands to
+`(z << 8) | (z >> 8)` for the H5 24-bit physical depth plane, with rational
+round-to-nearest D16 recovery on readback. Pure encoding refuses degenerate
+or unrepresentable gradients before emitting. Depth spans are bounded to
+16384 native units; varying-depth comparisons are limited to ALWAYS/NEVER.
+Other depth functions require constant depth. Nontrivial alpha comparisons
+require constant alpha or flat shading. These restrictions prevent a
+one-unit interpolation discrepancy from changing fragment acceptance.
+No tolerance was widened. SGRAM uses native colour/auxiliary fastfill.
+For SDRAM, use the explicit auxiliary-as-colour workaround in H3
+`gglide.c:853-955` and H5 `gglide.c:1722-1902`: disable auxiliary writes,
+clear colour if requested, point the colour base/stride at the owned depth
+payload, encode the 16-bit depth as RGB565 channels (H3) or the 24-bit depth
+as raw colour (H5), fastfill with dither/chroma/stipple disabled, then restore
+the colour base/stride before geometry. All touched registers are already
+in the shadow whitelist. H5 render mode follows `gsst.c:4059-4080` and
+`distate.c:2367-2378`. The fake models both memory types separately and
+rejects direct auxiliary fastfill on SDRAM. Colour, fog, alpha, clipping,
+linear colour/auxiliary bases/strides and H5 render/stencil/combine mode
+are explicit. Dithering, texture, fog, stencil, AA and culling are disabled.
+Depth and alpha compare enums map explicitly to the vendor LT/EQ/GT masks.
+H3 blend factors map by operand role and never read destination alpha;
+H5 currently accepts only disabled blending or ONE/ZERO because the native
+scalar blends alpha with RGB factors while the H3-compatible alpha fields
+have a narrower set. No false alpha-factor equivalence is assumed.
+
+Triangle launch polarity is corroborated by the pinned older SST1
+`glide3x/sst1/glide3/src/gdraw.c:1879-1884` (fixed command -1/+1) and the H3
+register map. That older engine is not evidence that this complete sequence
+is qualified on H3/H5 silicon. The experiment has no production caller.
+
+Every emitted register is in the following whitelist (offsets relative to
+0x200000). Parameter/command registers are **not** read as saved state.
+The caller's baseline is a complete software shadow, not guessed readback.
+
+| Registers | Offsets | Primary source |
+| --- | --- | --- |
+| vA/vB/vC | 008..01c | H3 `incsrc/h3regs.h:204-219`; H5 `:277-290` |
+| RGBA/Z, X and Y gradients | 020..030,040..050,060..070 | H3 `h3regs.h:220-247`; H5 `:291-318` |
+| triangleCMD | 080 | H3 `h3regs.h:249`; H5 `:320` |
+| fbzColorPath, fogMode, alphaMode, fbzMode, lfbMode, clips | 104..11c | H3 `h3regs.h:282-288`; H5 `:352-358`; H3 `h3defs.h:298-378,434-462` |
+| nopCMD, fastfillCMD, zaColor, c1 | 120,124,130,148 | H3 `h3regs.h:290-301`; H5 `:360-371` |
+| colour/auxiliary bases and strides | 1ec..1f8 | H3 `h3regs.h:315-318`, `h3defs.h:515-532`; H5 `h3regs.h:388-391`, `h3defs.h:1027-1044` |
+| renderMode, stencilMode, stencilOp, combineMode (H5 only) | 1e0,1e4,1e8,208 | H5 `h3regs.h:385-399`, `h3defs.h:116-184` |
+
+The independent host engine decodes those registers and rasterizes parameter
+planes, never calls the scalar renderer, and observes every MMIO/VRAM write.
+The production scalar supplies the separate differential oracle. Tests cover
+both chip models, quantized RGB565, depth and alpha comparisons, flat/Gouraud,
+blend mapping, conversion copy, malformed states/commands, shadow restore,
+guards and bounded fault paths. The shared service also runs a textured
+software request with unimplemented nomination and proves zero device
+emissions and zero hardware capabilities. These are experiment tests; they do not
+establish Q1-Q4 admission or a real-card register programming sequence.
+
+Local primary Glide sources are now readable under the lead's cache. The
+X.Org 1.5.0 archive is also available and inspected without redistribution.
+Crucially, H3 `fxglide.h:1105-1127` has an eight-word texture post-flush in
+packet mode, but **empty** non-packet flush macros. H3 `gtexdl.c:1356-1371`
+explains that the documented NOP does not work on Banshee and uses a texture
+base inversion plus 2D NOP; `gtex.c:1384-1388` builds those packets. The direct
+state-write branch alone is not evidence that a cache-safe replacement of
+resident texture data is implemented. No textured state is admitted by this
+experiment, and no software rasterization is counted as GPU execution.
+
+X.Org `tdfx_accel.c:119-159,428-458` programs the same pixel format into
+source and destination; this supplies no new format-conversion proof. The
+experiment's RGB565-to-XRGB copy is CPU work after an idle fence and is
+reported as such. Also, H3 `h3defs.h:1268-1279` places the second TMU bank at
+3D+0x1000. The existing 2D MMIO claim ends at 0x201000, before TMU1's
+texture registers. A real owner must reserve/map the extra page explicitly;
+the experiment never writes that bank or widens the mapping silently.
+
+Because Q1 requires a textured triangle and Q3 includes sampling witnesses,
+the candidate deliberately cannot produce a qualification pass. The existing
+family descriptor remains `R3D_NOT_IMPLEMENTED`; production nomination,
+registry/marker owner integration and H1 acceleration still require the
+complete sampling/upload/residency path and f7-12 integration. This is an
+explicit incomplete acceptance gate, not a request to change scope or a claim
+that Voodoo hardware lacks the features. The earlier source-access blocker is
+resolved; the backend implementation itself remains unfinished.
+
+## Source manifest
+
+The following manifest is generated from the research downloads.
+
+| Local file | URL | SHA-256 |
+| --- | --- | --- |
+| `LICENSE` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/LICENSE) | `a65ccd270f7b418cbe3afce7ca385560d4dc87adeff3c55dcd717c425c320161` |
+| `h3-distate.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/distate.c) | `3725ff8fee77a1d2a47f9a817e556e43e0afa968fdc18b6bcb466aa01ee36977` |
+| `h3-distrip.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/distrip.c) | `cd6a8b837648b5d65780abff9c8fa40006463232cc55d393f7b1f57fd6fdde14` |
+| `h3-ditex.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/ditex.c) | `a35ea9b992b09337b1952813b1c0e7c2f5ce0400362d87e96c8d1421cd314f01` |
+| `h3-fifo.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/fifo.c) | `4404012bc4e55ab554f94d12cad98f08cff4127df94858d5cb184fb8fcdb13bb` |
+| `h3-fxcmd.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/fxcmd.h) | `1751b17bd29b2a462555e26808b97e5ef2174c4e93eb4a75ecc68a4e70b67297` |
+| `h3-fxglide.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/fxglide.h) | `639479bba7d75a7b193aa9eb544f10f4065a0cf59fcb1a4cf0eadfb1d750a3cd` |
+| `h3-gdraw.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gdraw.c) | `1ca0cd5a5766f560f305f7e8bf32109be5abe7667bcdae90245223aab39944a7` |
+| `h3-gglide.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gglide.c) | `7a36ca3e185926e2c7de22e872bdc94406b70d8ebb9155613e6fb9858610b8ef` |
+| `h3-glfb.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/glfb.c) | `451ecf67cee1e330460da53beda238296e57ccb4d1dc3780a5e5519b4a915445` |
+| `h3-gsst.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gsst.c) | `11f14a0e0df145d5d64e2f7fff850482ce08bcd43f40cb3af8cd3192a7f897fa` |
+| `h3-gsstdef.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gsstdef.h) | `3fa1ffbd6bc76be616616daa663219de2a9037be5da0785f451037df90fb7fed` |
+| `h3-gstrip.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gstrip.c) | `6d4bce958028097d9b28c9421ba0fe6828e87f65112447339ec9dc65d438ee04` |
+| `h3-gtex.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gtex.c) | `e290e9fbe64fce229ccde7d3446c728a027d04c5a12e3a9e7b87643edfd468fe` |
+| `h3-gtexdl.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gtexdl.c) | `398e171ef4c5fa6e3d8aeeea73a8b0a171729db25283b8cabb83b07110c0771c` |
+| `h3-gxdraw.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gxdraw.c) | `5a6fd5fa8f5f80ac6ce6f40476a040ae763c24e3967b460c4849a4f6d936144a` |
+| `h3-h3defs.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/incsrc/h3defs.h) | `3f7976a841c323299e07d139914f4f8113cb387bf8d4bc67c2ff28b67ea5461d` |
+| `h3-h3regs.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/incsrc/h3regs.h) | `b72922075cdda558e255e69d927bf950ab55c874357942c8e8cffd7ad757dbab` |
+| `h5-distate.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/distate.c) | `3a80c4affbe15e9dec0b6cfc3462f729eb087bb2ebf83745f03ed83efdbf829c` |
+| `h5-fifo.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/fifo.c) | `292d31ff3a4a3b93f1a507f4ed468e3bf819a92951613513c6be18d3bc05c2f0` |
+| `h5-fxcmd.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/fxcmd.h) | `27a923e75a636cafe9eae41101682479e76fbb36a906de3c2ec0facef996d303` |
+| `h5-fxglide.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/fxglide.h) | `ec302c566fbaa34a85cd92747d8b2bb4c7ca4c89786d32451ba57335ab250a19` |
+| `h5-gdraw.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gdraw.c) | `81f1b14f57275f04b30bfbde919675ff2cfe78a4576166c0a766a767326fd097` |
+| `h5-gglide.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gglide.c) | `c984ef65f755f0797ab6937857813674bb3947a0f37223de2cb98158e3ea2929` |
+| `h5-gsst.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c) | `e2c6cac0575ca175713d5d42072959b16ef7981be59724df9c8bfb98bb75b1ed` |
+| `h5-gsstdef.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsstdef.h) | `0edc47d8ceff0a45412e85dabafa38e292c6b2945f93e38e5120422567ab8ef3` |
+| `h5-gtex.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gtex.c) | `119e2a42c5c4b45123627325dd09a2aed9c804f1e01d1bbf97ed1a7dbf252b17` |
+| `h5-gtexdl.c` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gtexdl.c) | `0d2346a7600728673522b63c38487d4b7c5f439160498b7bf9ef7771ee1eee13` |
+| `h5-h3defs.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/incsrc/h3defs.h) | `4a86a40e13a8159b9fdfdea09e165b7bac1f1e25e236ba83f4b675e8bf036e6a` |
+| `h5-h3regs.h` | [pinned source](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/incsrc/h3regs.h) | `1b6b5eed3fec627c09e91f50eb2df9d5efb0b7dc109e64417e54329cd4b070da` |
+
+Existing read-only Mesa 7.11.2 files (local extracted bytes):
+
+| File | SHA-256 |
+| --- | --- |
+| `tdfx_context.c` | `8d0f9401baf38097e571913e4c1001e9e4476db4e3434932d5aa6bdacb323900` |
+| `tdfx_context.h` | `5e177200ee214abf4bd0b228edaac85f1530e4298d61740317f616644ceb7edd` |
+| `tdfx_tris.c` | `aa6f60f148da0662dbb00c97d285614cb9bee5a8e28fb0712f98637f4e1c145a` |
+| `tdfx_render.c` | `f016715a599d828cd1149b05700a648e003c137287b08f72fa34497c6e15cbe4` |
+| `tdfx_tex.c` | `bb0d8f67052b519cebab6585328b50e0c02cac724ebdc6aa84632709d85c1a92` |
+| `tdfx_texman.c` | `c0eb216793ec132afefa0187d11a53319e0c3d8e03dfc7c6386b97c035def003` |
+| `tdfx_texstate.c` | `bfebf97dafb2985d970806e184c7ede389c68fe4f2585570081d74380f823ece` |
+| `tdfx_state.c` | `d78b4e161f13370817ff663565648577dfea717b8d212ccbc00f64eda71c1655` |
+
+Linux v6.1 corroboration: `drivers/gpu/drm/tdfx/tdfx_drv.c:47-73`
+registers the legacy mmap/ioctl file operations and contains no
+family command submission interface. It cannot supply a 3D encoder.
+
+| File | URL | SHA-256 |
+| --- | --- | --- |
+| `tdfx_drv.c` | [v6.1 source](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/tdfx/tdfx_drv.c) | `d0d1d3b8ee9efac98f2abf4e6a6cb888797c93dcf599377556f4a5eb6f3eb498` |
+| `tdfx_drv.h` | [v6.1 source](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/tdfx/tdfx_drv.h) | `be50bb3614740731dbd47e357b5dbd0671e56c1c22fc9d50218a34c8391be3ab` |
+
+## Review round 1 source checksum supplement
+
+The 30 pinned Glide files and eight Mesa files in the manifest above were
+rehashed against the lead cache; all 38 match. No source-access blocker
+remains. Browser retrieval of pinned Glide/X.Org returned cache misses; the
+official Mesa archive index was reachable. New citations use these bytes:
+
+| File | Primary provenance | SHA-256 |
+| --- | --- | --- |
+| `glide3x/sst1/glide3/src/gdraw.c` | [upstream](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/glide3/src/gdraw.c) | `888be4884d89d4bfaa48f0a959c0a1c1804b06736e856bf6efeba46adaaac93c` |
+| `xf86-video-tdfx-1.5.0.tar.bz2` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `2f4580e1f66901dd578d6e1f73df8150fd4b8480eb0c9653d4c5d8e0f8e78561` |
+| `tdfx_accel.c` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `c31d5f163ad57f9770fc06c7cf4242de01b75fcd1c8f8356447ebed865b2adc9` |
+| `tdfx.h` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `942e69aec2e3c1b073dab72d907b2c7e80438b845d509c3cdbcdd4e641b04103` |
+| `tdfxdefs.h` | [upstream](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `379a44ff62b7c1fbf1912ca4d957074941d9f7ed95fea51fe864e690c70ee0df` |
+| `wrkc24_3.htm` | Owner-provided read-only Resource Kit; no text redistributed | `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d` |
+
+
+## Review round 2: implementation contract
+
+This round uses D-F1's typed RGB565 attachments (the compatible 6/7 resource
+ordinals from f7-12) and opaque canonical shadows. Public records retain their
+existing shape. D24/stencil and the f7-12 GL format-ranking integration remain
+separate dependencies; no guessed D24 or 2048-texture capability is published.
+
+Texture submission uses direct registers, linear VRAM and the exact semantic
+sequence in pinned H3 `gsst.c:871-891`: 2D NOP/GO before the CPU upload, inverted
+TMU base, broadcast 3D NOP, restored base, 2D NOP/GO afterwards. H3
+`gtexdl.c:1238-1249,1318-1371` establishes linear LFB upload and the need for
+this flush even with idle and immutable handles. Non-packet macros being empty
+is not taken as proof that flushing is unnecessary. Every command reserves
+FIFO room. No CMDFIFO or bus mastering is enabled. This is a new direct-MMIO
+implementation of the packet's register semantics, requiring real-chip Q1-Q4.
+The 2D command register is 0x100070 (H3 `h3regs.h` SstGRegs, command);
+NOP/GO is 0x100. TMU0/1 are 3D+0x800/0x1000 (H3 `h3defs.h:1269`).
+TMU texture mode/LOD/detail/base are at bank+0x300..0x30c (H3
+`h3regs.h:359-366`); S/T/W and gradients are bank+0x34..0x3c,
+0x54..0x5c,0x74..0x7c (`h3regs.h:220-247`). Their formats are 14.18,
+14.18,2.30. Fixed planes are normalized together before conversion.
+
+Each texture's service reservation represents two equal physical reservations,
+one in each disjoint TMU half. Both contain guards and the same immutable
+canonical image, so binding one texture to both units is safe. The service's
+existing pinned-reference LRU eviction supplies lifetime fencing; uploads occur
+after idle and are flushed before sampling. No resource pointer is retained in
+an independent residency cache. Square power-of-two textures 4..256 are the
+initial envelope. H3 uses source RGB565/ARGB4444, H5 also native ARGB8888.
+Linear mip addresses subtract the hypothetical larger levels as in H3
+`ditex.c:459-490`; H5 retains the 256-coordinate convention for non-big textures
+(`gtex.c:2850-2909,3738-3759`). Unsupported rectangular, mip/filter/combiner
+states must refuse before writes; their shared scalar implementation remains
+available. A reduced envelope is permitted by B.5, never a wider tolerance.
+
+The runtime owner extends the MMIO claim by one page, reserves the heap from
+an inventory snapshot above the complete framebuffer mapping and below the
+cursor reservation, and uses the existing presenter pin/attempt marker hooks.
+The old synchronous diagnostic seam is used because f7-13 is absent here;
+lead integration must move it into the common background budgeted worker.
+The baseline is a driver-owned write-only shadow per D-F2; each transaction
+re-emits it and executes an independent offscreen 2D readback self-check.
+No scanout or clock register is changed. Loss retains claims and markers.
+Qualification must be bound to identity, framebuffer format, mode and generation;
+Q1/Q2/Q3 results alone never bypass marker clearing or publish Q4.
+
+
+### Review round 2: implemented envelope and containment
+
+The production `render3d_backend` validates the complete request before entry.
+All triangles' gradients are preflighted; a late invalid triangle emits nothing.
+Valid coordinates outside the family envelope return `EOPNOTSUPP`. Public
+RGB565 colour/linear resources use the f7-12 ordinals 6/7; canonical shadows
+are normalized at creation, upload and every scalar fragment/clear. No ABI
+record size/version changes. The new constants have independent oracle rows.
+
+The mirrored texture reservations divide the logical allocation's offset and
+size by two in each TMU half. Uploads fence before CPU access and execute the
+source-backed base-inversion flush afterwards. Immutable RAM shadows and the
+shared pinned-reference LRU provide eviction/reload, without retaining stale
+resource pointers. One texture can occupy both TMUs. Host tests exercise
+maximum-size eviction, native RGB565/ARGB4444 and H5 ARGB8888/RGBA8888 storage,
+and scalar differentials. Small/rectangular resources and mip-filtering states are refused;
+they are never silently converted to a different sampling state.
+
+The source declarations specify filter/LOD controls, but do not give a bound
+for address rounding or fractional bilinear/mip interpolation sufficient to
+prove the common 1/16-texel/1/16-LOD envelope. No numerical filter precision
+is invented in the fake engine. Production nearest sampling is therefore
+constant per triangle: normalized W is exactly 1/4, S/T have exact Q16 input
+recovery, and no derivative or reciprocal interpolation changes the sampled
+texel. Varying affine/perspective planes remain private experiment/probe
+witnesses, not production admission; `sampling_features` stays zero. The GL
+encoder already interprets that zero as constant sampling. H5 remains limited
+to <=256 textures and D16 in this backend. The shared D24/stencil/2048 interface
+and full f7-12 GL format-ranking work are not imported by this change.
+
+The runtime owner claims/maps the extra TMU1 page at BAR0+0x201000 separately,
+and takes a fresh registry snapshot for the entire offscreen heap. It never
+widens the 2D PCI matches. A private guarded 2D fill page is outside the service
+heap. Its 2D register offsets are H3 `h3regs.h:162-199`: clip 0 at 0x100008/0x10000c,
+destination base/format 0x100010/0x100014, foreground 0x100064, size/XY
+0x100068/0x10006c and command 0x100070. The fill is RECTFILL|GO|COPY, from
+`h3gdefs.h:43-73`; source/destination formats are corroborated by X.Org
+`tdfx_accel.c:124-159,451-458`. The baseline owner already keeps commandEx
+zero. The self-check saves/restores readable 2D state, checks its readback,
+all eight rows and both guard pages. No command is replayed during restoration.
+
+CPU transfers release presenter/engine ownership every four rows, call the
+owner's preemption point outside the locks, reacquire the same generation and
+prove idle again before any CPU VRAM access. There is no allocation, oracle,
+logging or marker I/O inside those ownership intervals. Failure to re-enter
+after partial work quarantines rather than replaying a partly blended frame.
+Each MMIO wait retains its clock deadline and frozen-clock read cap. No reset,
+AGP/DMA, scanout/PLL write or panic is introduced.
+
+Q1 has 64-square Gouraud/textured, colour/depth/copy and guard witnesses. Q2
+repeats mode-sized Gouraud, one/two-TMU and private perspective witnesses.
+Q3 runs 23 reduced-envelope phases: 14 differential draws (including depth
+functions, alpha, blend and repeat) and nine pre-emission refusal witnesses
+for unqualified filter/combiner/alpha/coordinate/W states. RGB565 compares
+quantized scalar 5/6/5 units within one LSB; H5 compares channels and recovered
+D16 within one unit. Q4 is never set by the oracle: only the owner can publish
+it after Q1-Q3 and successful durable marker clear. Native attach and both GL
+queries use that generation/mode snapshot. Texture budgets and pixel-work
+limits come from the claimed heap/current mode.
+
+A fresh durable marker also covers runtime attachment, separately from the
+completed qualification transaction. Ordinary worker close clears it only
+while CPU safety is proved. Faults retain it with both-engine quarantine and
+all claims. Forced stop/mode revocation runs under presenter and retains the
+runtime marker instead of doing filesystem I/O there; an administrator may
+need to clear it before a later boot's probe. Moving marker cleanup and the
+probe to f7-13's background owner is an integration follow-up for the lead.
+
+AUTO whole-context software latching is a backend option in the private
+service interface. This backend enables it; existing families retain their
+established native-service recovery policy. Public GL already latches its
+own context fallback. No family name or policy enters generic code.
+
+The synthetic ordered state replay reports eight real GPU triangles followed
+by four CPU triangles per chip, including permanent fallback after an
+unsupported filter. This is distinct from H1. The unchanged complete H1 GL
+workload reports **zero GPU triangles**, 3000/4600 CPU triangles per frame for
+one/two-pass worlds, at 640x480 and 1024x768 on both models. Those results prove
+honest fallback, not Quake III acceleration. Voodoo3's GL RGB565 provider still
+needs the full f7-12 dependency, and H1's varying bilinear/mipmapped shaders
+are outside the measured sampling envelope on both chips. No speed or full
+feature claim is made from these results.
+
+The H1 and ABI binaries completed their assertions but the sandbox prevented
+LeakSanitizer's final thread inspection. Leak detection was left enabled;
+these commands are **not green** and require a lead rerun. See the exact
+verification table and remaining acceptance items in
+`build/codex/f7-28-report.md`. No QEMU/image/hardware evidence was produced.
+
+New primary-source checksum (all other cited file hashes are in the manifest
+above, rechecked against the lead cache):
+
+| File | Primary provenance | SHA-256 |
+| --- | --- | --- |
+| `glide3x/h3/incsrc/h3gdefs.h` | [pinned upstream](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/incsrc/h3gdefs.h) | `4b72398568fa521aa587352ff92c07c8a06434d2b732566ec99b9c6e42c18f62` |
+
+The direct-submit owner additionally refuses any inherited enabled or nonempty
+command FIFO before claims or writes. Its read-only controls are CAGP+0x24,
++0x44 (FIFO0 baseSize/depth), +0x54/+0x74 (FIFO1), with CAGP at 0x80000.
+Sources: H3 `h3regs.h:117-145`, `h3defs.h:1152-1155,1274`; H5
+`h3regs.h:190-218`, `h3defs.h:1802-1803,2093`. No queue or AGP control is
+changed to make a board eligible. A 2D quarantine or generation/mode/format
+change immediately closes the shared capability snapshot through an owner
+readiness predicate, before another submission can emit.
+
+
+The final texture storage path includes consecutive square mip chains through
+1x1. H3 `gtexdl.c:1256-1329` (H5 `:1495-1581`) computes the larger-level prefix and the small-level
+alignment tail; for the admitted square formats this is the consecutive texel
+sum (16-byte base alignment, 2/4 bytes per texel). Both partitions reserve and
+upload the entire chain, including the small tail, and preserve its canonical
+shadow across LRU eviction. `tLOD` remains clamped to level zero for NEAREST;
+this does not qualify derivative-selected mip filtering. The fake engine tests
+physical payloads for every stored level independently of the bound sampler.
+
+## f7-unify2 integration audit
+
+The shared renderer, scalar oracle, wire capability filter, public ABI and
+ABI oracle are retained byte-for-byte from the integration HEAD. Its typed
+RGB565 and D24/stencil definitions supersede the older dependency statements
+above. No new ABI field, constant, capability or register sequence is added.
+Main already retires a whole AUTO context after a backend refusal; the
+branch's duplicate `software_latched` field is omitted. The ordered 8-GPU /
+4-CPU replay instead verifies that the context and all live resources lose
+hardware residency, offsets and reservations, preserving the original
+permanent-fallback requirement.
+
+The unified `KERNEL_FAMILIES['tdfx']` row selects the branch's independent
+register engine through `GL_KERNEL_FAMILY_TDFX`. Both the family H1 entry
+and the shared GL module run the same test class. The complete and multipass
+world streams are unchanged, and Savage/T23 presentation assertions are
+excluded for this selector. The separate 32-bit nearest-texture witness
+continues to require one GPU triangle on VSA-100 and software on Voodoo3;
+it enumerates an explicit 32-bit visual because main's format ranking can
+otherwise prefer hardware RGB565 on Voodoo3. It makes no claim about a
+16-bit GL visual. All Review round 2 admission
+limits and the synchronous-owner/background-worker follow-ups remain.
+
+The integration reread the lead's read-only primary source cache. Online
+requests for the pinned Glide files returned cache misses; the
+[Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+was accessible. The source decisions below rely on these exact cached bytes:
+
+| Source and inspected range | Primary provenance | SHA-256 |
+| --- | --- | --- |
+| H3 `fxcmd.h:160-168,1129-1157,1229-1265`: direct MMIO and bounded room accounting | [pinned Glide](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/fxcmd.h) | `1751b17bd29b2a462555e26808b97e5ef2174c4e93eb4a75ecc68a4e70b67297` |
+| H3 `fifo.c:850-880,995-1020`: alternative ring accounting; no ring enabled here | [pinned Glide](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/fifo.c) | `4404012bc4e55ab554f94d12cad98f08cff4127df94858d5cb184fb8fcdb13bb` |
+| H3 `gsst.c:865-895`: 2D NOP/GO, inverted/restored TMU base and broadcast NOP flush | [pinned Glide](https://raw.githubusercontent.com/sezero/glide/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h3/glide3/src/gsst.c) | `11f14a0e0df145d5d64e2f7fff850482ce08bcd43f40cb3af8cd3192a7f897fa` |
+| Mesa `tdfx_context.c:267-292`: TMU and potential texture-level limits | [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2) | `8d0f9401baf38097e571913e4c1001e9e4476db4e3434932d5aa6bdacb323900` |
+| Mesa `tdfx_context.h:187-205`: PCI IDs | [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2) | `5e177200ee214abf4bd0b228edaac85f1530e4298d61740317f616644ceb7edd` |
+| X.Org `tdfx_accel.c:124-159,451-458`: same-format source/destination programming | [X.Org 1.5.0 archive](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | `c31d5f163ad57f9770fc06c7cf4242de01b75fcd1c8f8356447ebed865b2adc9` |
+
+The Resource Kit `wrkc24_3.htm:202-214` was reread from the read-only book
+(SHA-256 `d4a5b4b5e4f72b906575879331b7fbae7c0a9e2ebb1c9d2e6cb7cd91abb5bf1d`).
+It supports incremental acceleration with DIB and failed-initialization
+fallback; it supplies no 3D register recipe. No book text or upstream source
+is vendored by this integration. The existing reduced, probe-gated policy
+and D-F1 quantized RGB565 oracle remain unchanged.
+
+
+## f7-bgqual: background qualification (2026-10-29)
+
+This amendment supersedes earlier notes leaving the background-hook adaptation
+pending. `tdfx3d_boot_diagnostic()` in `tdfx/tdfx3d_owner.c` captures the owner and mode and queues an
+idle-priority kernel task; it performs no qualification in `record()`. The task
+waits for the first desktop-frame notification and refuses a stale generation
+before touching the engine. It uses the private shared
+`render3d_probe_worker.h`/`render3d_qualify.h` mechanism, following f7-13.
+
+Budgets are five seconds total and 1.5 seconds per gate, including scalar
+reference work and scratch preparation. CPU slices yield outside presenter
+ownership; hardware scenes retain the existing bounded transactions and
+restore proofs. A restored overrun refuses admission, clears the fresh durable
+marker with its own bounded background VFS request, and leaves a healthy engine
+out of quarantine. An unresolved writer still retains its marker/resources.
+The existing `3d=probe` gate, marker identity, formats and silicon restrictions
+are preserved. Qualification scratch is page-backed and charged with backend
+residency under the existing render3d RAM ceiling.
+
+3dfx Voodoo keeps **current-mode-only** qualification: it has no device/layout
+raster-evidence cache, and its stop/generation/target-size checks revoke
+admission after a mode change. It does not inherit Savage/VIA's cached Q2/Q3
+results. A short Q1 recheck cannot establish an unmeasured full-size target.
+The host owner fixtures cover deferred execution, stale queued work and
+restored budget refusal; backend models remain host evidence, not silicon
+qualification. See [research and validation](../validation/f7-bgqual.md).

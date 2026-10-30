@@ -57,6 +57,10 @@ struct intel_engine {
     struct accel_ops ops;
     uint32_t *memory;
     uint32_t physical, gpu, tail, seq, pgtbl;
+    /* Optional renderer backing produced/pinned by this same 2D owner.
+     * It precedes the ring in both the contiguous allocation and aperture.
+     * saved_heap is preallocated outside presenter; never a stack array. */
+    uint32_t heap_physical, heap_gpu, heap_pages, *saved_heap;
     unsigned entries, first;
     uint32_t saved_ptes[INTEL_DMA_PAGES], saved_ring[4], saved_hws;
     bool mapped, touched, active, quarantined, cpu_safe, pending, stopped;
@@ -70,6 +74,12 @@ int intel_reserve(struct intel_engine *, const struct fb_device *, const struct 
                   uint32_t *, uint32_t, unsigned, uint16_t device);
 int intel_engine_start(struct intel_engine *);
 int intel_engine_stop(struct intel_engine *);
+/* Presenter held; one overall deadline. Genuine FILL/COPY and pixel readback,
+ * restoring scanout bytes only after completion/idle has proved CPU safety. */
+int intel_engine_selfcheck(struct intel_engine *, uint64_t deadline);
+int intel_engine_heap(struct intel_engine *, uint32_t physical, unsigned pages, uint32_t *saved);
+int intel_engine_idle(struct intel_engine *, uint64_t deadline);
+int intel_engine_submit3d(struct intel_engine *, const uint32_t *, unsigned, uint64_t deadline);
 void intel_engine_quarantine(struct intel_engine *, const char *);
 extern const struct display_driver intel2d_gen2_driver, intel2d_gen3_driver;
 #endif

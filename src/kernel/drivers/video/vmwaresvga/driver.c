@@ -266,6 +266,7 @@ static void snapshot(struct ciuki_accel_info *out)
     out->operations=(uint64_t)engine.fills+engine.copies;
     out->idle_waits=engine.packets;
 }
+extern void vmsvga3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     if (engine.active && !engine.quarantined) vmsvga3d_boot_diagnostic(&engine,fbdev_get());
@@ -285,5 +286,5 @@ const struct display_driver vmwaresvga_driver={
     .id="vmwaresvga",.attempt_files={MARKER,MARKER_3D},.name="VMware SVGA II",.matches=matches,.match_count=1,.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
-    .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
+    .desktop_presented=vmsvga3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };

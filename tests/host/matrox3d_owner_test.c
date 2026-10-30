@@ -23,10 +23,12 @@ static void *allocations3[64];
 static unsigned allocations_count3, reserves3;
 static uint32_t page_sizes3[64],page_bytes3;
 static unsigned page_attempts3;
+static void bgqual_observe(const char *line);
 void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    bgqual_observe(line);
     if (getenv("CIUKI_TEST_TRACE")) fprintf(stderr,"%s\n",line);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
 }
@@ -136,6 +138,11 @@ void fbdev_render3d_leave(void) { assert(locked3); locked3=0; model.locks=0; }
 static void *attach_alloc(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
 static void attach_free(void *ctx,void *p) { (void)ctx; kfree(p); }
 static uint64_t attach_now(void *ctx) { (void)ctx; return model.time; }
+#define BGQUAL_CLOCK model.time
+#define BGQUAL_LOCKED locked3
+#define BGQUAL_WRITES model.writes
+#include "render3d_bgqual_fixture.h"
+extern void matrox3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
@@ -153,8 +160,17 @@ int main(int argc,char **argv)
     if (variant3==8) pci3.bar[0]|=4; /* unsupported 64-bit BAR, no sizing */
     if (variant3!=3) matrox3d_bind_vfs(&storage);
     matrox3d_boot_diagnostic(&engine3,&fb3);
+    bgqual_drain(matrox3d_desktop_presented,42);
     unsigned previous_logs=logs3; matrox3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!locked3 && !prepared3);
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(!quarantined3 && !engine3.quarantined && !page_bytes3 && !size_of(THREE_KEY));
+        assert(bgqual_jumped ? claimed3==1 && released3==1 && commits==2 : !claimed3 && !commits);
+        for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
+        printf("PASS background owner matrox3d_owner_test.c %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     if (variant3==16) {
         static struct render3d_service attached,second;
         const struct render3d_host host={0,attach_alloc,attach_free,attach_now,0};

@@ -412,6 +412,7 @@ static void snapshot(struct ciuki_accel_info *out)
     out->operations=engine.commands;
     out->idle_waits=engine.waits;
 }
+extern void radeon3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     if (prepared && radeon3d_boot_diagnostic) radeon3d_boot_diagnostic(&engine,&engine.fb);
@@ -439,5 +440,5 @@ const struct display_driver radeon2d_driver={
     .match_count=ARRAY_SIZE(matches), .framebuffer_bar=0, .probe=probe, .eligible=eligible,
     .start=start, .fallback=fallback, .attempt_begin=attempt_begin, .attempt_end=attempt_end,
     .attempt_failed=attempt_failed, .quarantine=quarantine, .summary=summary,
-    .snapshot=snapshot, .record=record, .cursor_test=cursor_test
+    .snapshot=snapshot, .desktop_presented=radeon3d_desktop_presented,.record=record, .cursor_test=cursor_test
 };

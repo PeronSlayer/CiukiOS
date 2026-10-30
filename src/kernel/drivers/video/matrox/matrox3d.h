@@ -4,6 +4,7 @@
 #ifndef CIUKI_MATROX3D_PRIVATE_H
 #define CIUKI_MATROX3D_PRIVATE_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "matrox.h"
 #define MATROX3D_TEXTURE_MIN (256u * 1024u)
 #define MATROX3D_BATCH_WORDS 96u
@@ -75,6 +76,7 @@ struct matrox3d_memory {
     void (*leave)(void *);
 };
 struct matrox3d_device {
+    struct render3d_qualification *qualification;
     struct matrox_engine *engine;
     struct matrox3d_memory memory;
     struct render3d_extent heap;

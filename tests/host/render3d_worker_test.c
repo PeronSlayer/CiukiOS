@@ -101,6 +101,16 @@ static void snapshots(void) {
         struct ciuki_r3d_caps c;memcpy(&c,user_memory,sizeof(c));
         assert(!a.error && c.generation==device.generation && !!c.features==(qualified && i%3));
     }
+    qualified=true;
+    for (unsigned i=0;i<4;i++) {
+        struct ciuki_w32_render3d_args a=query(); a.width=32;
+        if (i==1) a.format=CIUKI_R3D_RGB565;
+        if (i==2) a.kind=0;
+        if (i==3) a.levels=8;
+        w32_render3d_call(&thread,&a);
+        struct ciuki_r3d_caps c; memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && !!c.features==!i);
+    }
     assert(dispatches==before && sleep_count==sleeps);
     service->backend=0; service->heap_first=service->heap_end=0;
 }

@@ -492,9 +492,50 @@ static void test_markers(void)
     CHECK(!attempt_end(&vfs));
     CHECK(selftest(0,0,0,&result)==-ETIMEDOUT);
 }
+static void *render_alloc(void *ctx,size_t bytes) { (void)ctx; return malloc(bytes); }
+static void render_free(void *ctx,void *p) { (void)ctx; free(p); }
+static uint64_t render_now(void *ctx) { (void)ctx; return ++test_now; }
+static void test_unqualified_fallback(void)
+{
+    static struct render3d_service service;
+    static struct render3d_request q;
+    const struct render3d_host host={0,render_alloc,render_free,render_now,0};
+    unsigned before=writes;
+    render3d_init_family(&service,&host,1,unichrome_driver.render3d,NULL,(struct render3d_extent){4096,1024*1024});
+    struct render3d_caps caps;
+    render3d_query_caps(&service,&caps);
+    CHECK(!caps.hardware_features && !caps.hardware_max_size);
+    struct ciuki_r3d_caps hardware,zero={0};
+    render3d_backend_caps(&service,&hardware);
+    CHECK(!memcmp(&hardware,&zero,sizeof(zero)));
+    uint32_t context,target,refused;
+    CHECK(render3d_create_context(&service,4,R3D_HARDWARE_REQUIRED,&refused)==-EOPNOTSUPP);
+    CHECK(!render3d_create_context(&service,4,R3D_AUTO,&context));
+    CHECK(!render3d_create_resource(&service,4,context,R3D_COLOR,8,8,NULL,0,&target));
+    q=(struct render3d_request){.flags=R3D_CLEAR_COLOR,.target=target,.clear_color=0xff112233};
+    struct render3d_fence fence;
+    CHECK(!render3d_submit(&service,4,context,&q,sizeof(q),&fence));
+    while (service.queued) CHECK(render3d_step(&service)==1);
+    CHECK(!render3d_wait(&service,4,context,fence,100));
+    uint32_t pixels[64];
+    CHECK(!render3d_readback(&service,4,context,target,pixels,sizeof(pixels)));
+    for (unsigned i=0;i<64;i++) CHECK(pixels[i]==q.clear_color);
+    CHECK(!render3d_close(&service) && !service.ram_bytes && writes==before);
+    puts("unichrome: actual family nomination, zero hardware caps, AUTO scalar completion, required-hardware refusal/no MMIO PASS");
+}
 int main(void)
 {
+    CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
+    CHECK(unichrome_driver.render3d->backend==uc3d_backend);
+    test_unqualified_fallback();
     test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }
+
+/* The 2D lifecycle fixture keeps boot probing unarmed. Runtime owner claims
+ * are exercised by the separate 3D owner fixture. */
+int uc3d_owner_stop(struct uc_engine *e) { (void)e; return 0; }
+void uc3d_boot_diagnostic(struct uc_engine *e,const struct fb_device *f,struct vfs *v,uint32_t n)
+{ (void)e; (void)f; (void)v; (void)n; }
+void uc3d_desktop_presented(uint32_t generation) { (void)generation; }

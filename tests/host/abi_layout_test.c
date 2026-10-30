@@ -9,6 +9,8 @@ _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
 
 #include <ciuki/bootstat.h>
+#include <ciuki/display_driver.h>
+_Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
@@ -334,6 +336,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_R3D_RESOURCE_D16", CIUKI_R3D_RESOURCE_D16, 2u},
     {"constant.CIUKI_R3D_RESOURCE_TEXTURE", CIUKI_R3D_RESOURCE_TEXTURE, 3u},
     {"constant.CIUKI_R3D_RESOURCE_LINEAR_COLOR", CIUKI_R3D_RESOURCE_LINEAR_COLOR, 4u},
+    {"constant.CIUKI_R3D_NEAREST_CENTERS", CIUKI_R3D_NEAREST_CENTERS, 4u},
+    {"constant.CIUKI_R3D_ALPHA_REF_6BIT", CIUKI_R3D_ALPHA_REF_6BIT, 8u},
     {"constant.W32_RENDER3D", W32_RENDER3D, 514u},
     {"constant.CIUKI_R3D_VERSION", CIUKI_R3D_VERSION, 3u},
     {"constant.CIUKI_R3D_D24S8", CIUKI_R3D_D24S8, 2u},
