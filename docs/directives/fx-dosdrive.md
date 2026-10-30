@@ -78,3 +78,21 @@ The report asked whether "every drive query" also covers the families it left un
 - Run the file API, unified fork, persistent saves, desktop C:, DOS identity and dosvm-section tests, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosdrive2-report.md`.
+
+## Amendment 2 (2026-10-30 05:23, lead): AX=6900h is still refused on C:
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosdrive3`, branch `wt/fx-dosdrive3` from `wt/integ11b` (`57da2401b`). That base contains amendment 1.
+
+**QEMU evidence.** On image `4e093628…`, which contains amendment 1, the Descent II installer logs `[dosvm] ifs-fail fn=6900 err=-22 dos=87`: INT 21h AX=6900h (get disk serial number) on C: returns EINVAL. Amendment 1 meant to answer it consistently with 440Dh CL=66h.
+
+**Required:**
+1. Find the path this call takes on the real image: the fork kernel's own 69h handling, the redirector's 2Fh/1100h-family generic IOCTL, or the direct channel. Find why it reaches `fn=6900` with EINVAL.
+2. Fix it, so that AX=6900h and AX=6901h on C:, D: and the floppy behave as on a Windows 98 DOS box. Requalify the fork with H57.
+3. **Test:** add the exact call shape the installer uses (BL=drive number 0 or 3, DS:DX buffer, info level 0) to the H57 and file-API regressions.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run H57, the file API, the unified fork and the DOS identity tests, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosdrive3-report.md`.

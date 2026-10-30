@@ -107,7 +107,7 @@ def passed(run, test):
     return re.search(rf"^H57 {re.escape(test)} PASS$", run.e9, re.M) is not None
 
 
-H57_TESTS = ("classify", "local-drive-queries", "local-drive-controls", "deice-drive-sequence", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
+H57_TESTS = ("classify", "local-drive-queries", "local-drive-controls", "serial-output-buffer", "deice-drive-sequence", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
              "fcb-close-metadata", "readonly-d", "absolute-sectors", "critical-retry", "critical-fail", "nocrit",
              "critical-abort", "after-abort")
 
@@ -223,6 +223,22 @@ def main():
     native = run.field("NATIVE")
     check(native["bound"] == "1" and native["refused"] == "0", f"ifs: binding {native}")
     released(run, "ifs")
+
+    # Genuine unowned A: takes K2043's own 69h/IOCTL path. Compare errors,
+    # carry, INT 24h count and the complete guarded packet against pristine.
+    floppy_serial = {}
+    for name, kern, device in (("serial-floppy-pristine", pristine, b""),
+                               ("serial-floppy-ifs", kernel, None)):
+        extra = {} if device is None else {"device": device}
+        run = boot(cpu, name, kern, "H57.COM P", files, **extra)
+        boots += 1
+        check(passed(run, "serial-floppy") and "H57 END fails=0000" in run.e9,
+              f"{name}: guest completion")
+        floppy_serial[name] = re.findall(r"^H57 SERIAL ([0-9A-F]+)$", run.e9, re.M)
+        check(len(floppy_serial[name]) == 2, f"{name}: get/set serial results")
+        released(run, name)
+    check(floppy_serial["serial-floppy-pristine"] == floppy_serial["serial-floppy-ifs"],
+          f"unowned floppy serial results differ: {floppy_serial}")
 
     # Independent replay of the original installers' pathname/drive calls,
     # including the valid-path and missing-parent outcomes. No game media.
