@@ -245,7 +245,93 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/quake-installed",
-        "files": []
+        "files": [
+          {
+            "path": "CWSDPMI.EXE",
+            "size": 25920,
+            "sha256": "0a890815df6cbdc052915a856c16944cedec825267e7b6e453c351a0cdc695f2"
+          },
+          {
+            "path": "GENVXD.DLL",
+            "size": 17408,
+            "sha256": "ef446c02db3adc5687288739b484ad933d9e1ce8c196f8951b969b1bc3c7d776"
+          },
+          {
+            "path": "HELP.TXT",
+            "size": 5404,
+            "sha256": "fb762348875647992b53732d50e41cf966cfecaca7c6ea2f7f682742d84a9f54"
+          },
+          {
+            "path": "ID1/CONFIG.CFG",
+            "size": 1798,
+            "sha256": "465a2d1d185dfbf7aeb9c229d8c773ee64577f15c8ae298e817e1ba9edd7e88e"
+          },
+          {
+            "path": "ID1/PAK0.PAK",
+            "size": 18689235,
+            "sha256": "35a9c55e5e5a284a159ad2a62e0e8def23d829561fe2f54eb402dbc0a9a946af"
+          },
+          {
+            "path": "LICINFO.TXT",
+            "size": 9311,
+            "sha256": "8d654834d085c088d603fb6879a874799e8b4cc6ae9317bbf826afd83bc72e31"
+          },
+          {
+            "path": "MGENVXD.VXD",
+            "size": 9883,
+            "sha256": "4568f96cb70a2abf47f156f1fb1b432019155b6b4e5e3bf5fd773e1ecf5ee3e0"
+          },
+          {
+            "path": "ORDER.TXT",
+            "size": 3869,
+            "sha256": "1e04e5899b36c3e47dac6c771cb1fdaee0e1528db0d720b8db06e83ea5c631da"
+          },
+          {
+            "path": "PDIPX.COM",
+            "size": 26511,
+            "sha256": "868c16e2a561ebc955ab873013a8b2a5e6d2cdd95d185915da51a9294dea15e9"
+          },
+          {
+            "path": "Q95.BAT",
+            "size": 65,
+            "sha256": "cac38ce5180160a624353c9bc0baede63613e5aa3bca07653145bc9943323deb"
+          },
+          {
+            "path": "QLAUNCH.EXE",
+            "size": 314880,
+            "sha256": "83ce5209f15623fd0a00726e1e6cfee900829971e3294270b8efbca28ea1aac3"
+          },
+          {
+            "path": "QUAKE.EXE",
+            "size": 404480,
+            "sha256": "7cdb244122cc607cc6f162524bfcac60f6d11d8ca2ff07473d6cd962311161fb"
+          },
+          {
+            "path": "QUAKEUDP.DLL",
+            "size": 32256,
+            "sha256": "de88488c178319d5e4aaf3a9d664406f6df8e8cc049d87dfdc048a254598137a"
+          },
+          {
+            "path": "README.TXT",
+            "size": 19087,
+            "sha256": "9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61"
+          },
+          {
+            "path": "READV106.TXT",
+            "size": 8774,
+            "sha256": "0a496875fce806ebc175bc6bebedc9d739381dceacc5636cf83ef60cf056ab0d"
+          },
+          {
+            "path": "SLICNSE.TXT",
+            "size": 10036,
+            "sha256": "070cdf6a6410adef8fb5f83a4e5ccdb9e2301d2e48d460bb3a67a0f5ba9d70a8"
+          },
+          {
+            "path": "TECHINFO.TXT",
+            "size": 76067,
+            "sha256": "b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "digital"
@@ -1362,7 +1448,78 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/shadowwarrior-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COMMIT.EXE",
+            "size": 76554,
+            "sha256": "2311485223637efbc0975981a3a237e5e665bdc8a6b2b235d40485c4d00f0b9f"
+          },
+          {
+            "path": "CREDITS.TXT",
+            "size": 2618,
+            "sha256": "c2e51c9d2d509bae255852b031d5fd6dab92103e3a1678cf7cf6a57c522131db"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 6689,
+            "sha256": "41a8d37ff59966e4ba76090752b43bf924f75313c0cb55f229122b39f7a7bdea"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 4336,
+            "sha256": "48ea7ba16a5c03d6eed806a73436e279e5516227e09e53f614604179c01124a9"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETMAIN.EXE",
+            "size": 762458,
+            "sha256": "835cce873e4d9c262a66249f371622d170898597b16283d921c59ab6ae6738e2"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 27153,
+            "sha256": "79154ab8d112fcf534c4f61392896e15bf40575bba9a0f97a429cf61be84ba92"
+          },
+          {
+            "path": "SW.CFG",
+            "size": 5330,
+            "sha256": "c4faa4e5776d5ad42e1e7482313d34bfd37fbd73ca189fb67fbd02da3bb9aab2"
+          },
+          {
+            "path": "SW.EXE",
+            "size": 2324603,
+            "sha256": "af6adf3ea580622007d852f9f346faf55059f318d00d5d3f3bea55e821c9c50f"
+          },
+          {
+            "path": "SW.GRP",
+            "size": 26056769,
+            "sha256": "2c0ac44eb663dfe3c01513f6f081fc5dd6de3e5c31d9bf48d124086caee57906"
+          },
+          {
+            "path": "SW.RTS",
+            "size": 267626,
+            "sha256": "fcc363ff26a47fb029d81356c585f3dcd626a135051e5f91173a3c4cacb5e777"
+          },
+          {
+            "path": "SWHELP.EXE",
+            "size": 79378,
+            "sha256": "d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187"
+          },
+          {
+            "path": "TENGAME.INI",
+            "size": 119,
+            "sha256": "9d162025655f1d86e39a746e3b377d6b94713a346be770bcadc4116eb744f540"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6975,
+            "sha256": "42129bbe07312728edc05ba3efc1b0e2ea89015d6c05db7a64312f452037d39d"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

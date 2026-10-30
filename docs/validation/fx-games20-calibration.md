@@ -572,6 +572,40 @@ recorded here. The lead is told afterwards.
 
   SETUP's start step settles on 8 s of quiet: at 4 s, run `f83780b3`
   captured it still loading.
+- shadowwarrior `bdc437d0` (standing rule, Beta image bfb587cd, measured
+  871 s): compare-installed PASS, 13 same, `SW.CFG` config, written by SETUP on
+  "Save Settings before exiting? Yes" (`FXDevice = 0` and `MusicDevice = 0`,
+  SoundBlaster; `BlasterAddress = 0x220`, `BlasterInterrupt = 7`,
+  `BlasterDma8 = 1`, `NumVoices = 8`, `NumBits = 8`, `NumChannels = 2`,
+  `MixRate = 11000`). The route uses the same 3D Realms SETUP as duke3d.
+  - Sound Setup; FX card Sound Blaster (two below None).
+  - Sound Blaster Configuration: Use These Settings (0x220, SB16/AWE32,
+    IRQ 7, DMA 1/5).
+  - 8 voices, 8-bit mixing, stereo, 11 kHz.
+  - Music card Sound Blaster (two below None).
+  - Esc, Esc, Enter on Yes. Y does nothing on that dialog: run `d36df49a`
+    left SETUP open on it.
+
+  The 314-354 s installer step now completes without focus loss: fx-lowdisk
+  is in bfb587cd, and no low-disk notice took focus (`d36df49a`, `e8d184bd`,
+  `bdc437d0`). SETUP needs about 17 s to load, and an 8 s quiet settle caught
+  the DOS/4GW banner (`e8d184bd`). Its start step is therefore a fixed 30 s
+  wait, after which the Main Menu stays unchanged.
+- quake `2bfa9e97` (standing rule, Beta image bfb587cd, measured 894 s):
+  compare-installed PASS, 16 same, `ID1/CONFIG.CFG` config. QUAKE writes its
+  key bindings and settings there when it quits. fx-quakeopen is in bfb587cd,
+  so the protected-mode open no longer fails.
+  - De-ICE installs in 512-535 s.
+  - "Prepare to enter Quake!" Enter starts QUAKE, which reports SB DMA 5 and
+    11025 Hz (from BLASTER; QUAKE has no setup program) and plays demo1.
+  - Esc opens the MAIN menu; Down x4 reaches Quit; Enter shows a quit
+    confirmation (QUAKE picks one of several messages); Y returns to DOS with
+    the shareware order screen.
+
+  The menu cursor spins and the demo plays, so no quiet settle ever came (120 s
+  each, `aaf72828`); the menu steps use fixed waits. At 40 s QUAKE was still
+  loading demo1 and took the Esc late (`383eb4c6`), so the start step waits
+  75 s.
 
 **acc-install timeouts** (lead 2026-10-30, security contract
 `test_owner_security_items_in_acc_t23`):
