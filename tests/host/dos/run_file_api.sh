@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 mkdir -p build/host/dos
+source tests/host/runner.sh
+group_file_api() {
+rm -f build/host/dos/dos_file_api_test
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
@@ -15,8 +18,16 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -o build/host/dos/dos_file_api_test
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     build/host/dos/dos_file_api_test
+
+}
+host_run_group file-api group_file_api
+group_continuation() {
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     build/host/dos/dos_file_api_test --continuation
+
+}
+host_run_group continuation group_continuation
+group_cache_barrier() {
 # A cancelled f1-84 waiter must neither steal the barrier nor advance its group.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
@@ -25,6 +36,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/cache_barrier_request_test.c -o build/host/dos/cache_barrier_request_test
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     build/host/dos/cache_barrier_request_test
+
+}
+host_run_group cache-barrier group_cache_barrier
+group_admission() {
 # Keep H49 itself unchanged; qualify its admission contract together with
 # f1-83's ticket retirement and ticket-free per-file read/seek paths.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -35,6 +50,10 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     tests/host/fs/test_vfs_admission.c -o build/host/dos/vfs_admission_test
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     build/host/dos/vfs_admission_test
+
+}
+host_run_group admission group_admission
+group_i686() {
 # Compile the changed production units with the real i686 kernel flags. This
 # is a compile-only host check: no kernel link, DOS disk or OS image build.
 python3 -B - <<'PY'
@@ -50,8 +69,16 @@ for source in ('vm/dos_file','vm/dos_file_vm','vm/dos_unified','vm/dos_unified_i
                     '-o',f'build/host/dos/{unit}.i686.o'],check=True)
 print('H50 i686: changed production units compile with kernel frame/integer flags')
 PY
+
+}
+host_run_group i686 group_i686
+group_failure() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -Isrc/kernel/include tests/host/dos_file_failure_test.c -o build/host/dos/dos_file_failure_test
 # This diagnostics-only test owns no persistent fixture allocations.
 ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 build/host/dos/dos_file_failure_test
+
+}
+host_run_group failure group_failure
+host_summary dos-file-api
