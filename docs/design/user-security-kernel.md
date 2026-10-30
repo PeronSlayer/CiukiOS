@@ -1949,7 +1949,7 @@ still needs the lead's existing policy authorization before execution; this
 document grants none. No runtime evidence is claimed by the design.
 
 
-fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (11), and the
+fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (12; 11 stays CIUKI_RECOVERY_FONT), and the
 REMOVE/ADD actions. A live administrator or SYSTEM is required before parsing
 and again before mutation. SETUP.LST and SFC.CMP are POLICY_SEALED; direct writes
 are refused even to administrators. Round 4 also seals the fixed SFC.PND,

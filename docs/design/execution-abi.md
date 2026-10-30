@@ -1536,7 +1536,7 @@ reserved zeros. No hardware address or user DMA mapping is returned.
 | AUDIO_RESET | 0x4106 | ciuki_audio_command / 16 |
 | AUDIO_REFILL_READ | 0x4107 | ciuki_audio_command / 16 |
 | AUDIO_GET_PRODUCER | 0x4108 | ciuki_audio_producer / 32 (f1-101) |
-| AUDIO_SET_PRODUCER_TARGET | 0x4111 | ciuki_audio_producer_target / 16 (fx-w32audio amendment 1) |
+| AUDIO_SET_PRODUCER_TARGET | 0x4112 | ciuki_audio_producer_target / 16 (fx-w32audio amendment 1; 0x4111 is AUDIO_NOTIFY_SOUND, integration 12) |
 | MIXER_GET_MASTER | 0x4201 | ciuki_mixer_master / 32 |
 | MIXER_SET_MASTER | 0x4202 | ciuki_mixer_master / 32 |
 | MIXER_REFRESH_MASTER | 0x4204 | ciuki_mixer_master / 32 (f1-100) |
