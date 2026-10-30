@@ -40,6 +40,29 @@ static struct dosvm *exit_vm(bool pm)
     v->monitor.state=V86_RUNNING;
     return v;
 }
+static void exit_poll_bench(void)
+{
+    struct dosvm *v = exit_vm(false);
+    const unsigned n = 20000;
+    const uint8_t input[] = {0xEC, 0x90};
+    CHECK(!dosvm_write(v, 0x30000, input, sizeof(input)));
+    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40};
+    for (unsigned p = 0; p < ARRAY_SIZE(ports); p++) {
+        unsigned lean = v->perf.lean_exits, exits = v->perf.exits[0];
+        uint64_t begin = exit_ns();
+        for (unsigned i = 0; i < n; i++) {
+            cur.tf.eip = 0; cur.tf.edx = ports[p];
+            step(v, 13, 0); CHECK(!left && cur.tf.eip == 1);
+            if (!p) CHECK((uint8_t)cur.tf.eax == 0xFF);
+        }
+        uint64_t elapsed = exit_ns() - begin;
+        CHECK(v->perf.exits[0] == exits + n);
+        printf("poll_bench port=%03x accesses=%u exits=%u lean=%u avg_ns=%llu exits_per_cpu_second=%llu\n",
+               ports[p], n, n, v->perf.lean_exits - lean,
+               (unsigned long long)(elapsed / n), (unsigned long long)(1000000000ull * n / elapsed));
+    }
+    destroy(v, true); empty();
+}
 static void exit_vga_bench(bool pm)
 {
     const unsigned n=20000;
@@ -178,6 +201,7 @@ int main(void)
 {
     const unsigned n=20000;
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    exit_poll_bench();
     struct dosvm *v=exit_vm(false);
     struct v86_frame copied;
     uint64_t copy_start=exit_ns();

@@ -121,8 +121,10 @@ static bool lean_port(const struct dosvm *v, uint16_t port, unsigned width)
      * second at 12.8 us in trial c42f556e (bank n=3), never lean. */
     uint16_t sb = v->audio.sb.base;
     if (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 || port == sb + 9)) return true;
+    /* fx-gameport: retain FFh for empty axes and the connected RC handler;
+     * id-engine detection bounds its polls with an instruction countdown. */
     return (port >= 0x40 && port <= 0x43) || port == 0x20 || port == 0x21 || port == 0xA0 ||
-        port == 0xA1 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
+        port == 0xA1 || port == 0x201 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
         (port >= 0x80 && port <= 0x8F) || (port >= 0xC0 && port <= 0xDF);
 }
 static bool lean_fetch(struct dosvm *v, const struct v86_frame *f, const struct dpmi_seg *cs,

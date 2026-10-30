@@ -602,6 +602,12 @@ void rec_diag(const char *probe, const char *fmt, ...)
 }
 #include "../../src/kernel/vm/dosvm_pic.c"
 #include "../../src/kernel/vm/v86.c"
+/* Native controller-cache boundary: these monitor replays have no device.
+ * Real HID/analog attachment and RC durations live in joystick/run.sh. */
+void joystick_snapshot(const struct joystick_route *r, int32_t axes[4], uint8_t *mask, uint8_t *buttons)
+{ (void)r; memset(axes, 0, 4 * sizeof(*axes)); *mask = *buttons = 0; }
+#include "../../src/kernel/drivers/joystick_virtual.c"
+#include "../../src/kernel/vm/dosvm_joystick.c"
 #include "dosvm_work.inc"
 static void *creation_cost_clear(void *p, int value, size_t n)
 { creation_cost_charge(n * 8000 / PAGE_SIZE); return memset(p, value, n); }
@@ -1112,6 +1118,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE
 #include "dosvm_t23dosperf_test.inc" /* t23-dosperf: trial c42f556e DOS window lag */
@@ -1160,6 +1167,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_GAMEPORT")) { test_gameport(); printf("fx-gameport checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMWIN")) { test_doomwin(); printf("fx-doomwin checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
@@ -1211,6 +1219,7 @@ int main(void)
     test_speed();
     test_cost_bursts();
     test_fx27();
+    test_gameport();
     test_doomfs2();
     test_t23dosperf();
 #ifndef FX_DOSWIN3_BASELINE

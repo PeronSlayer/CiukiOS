@@ -518,24 +518,47 @@ int dosvm_record_byte(struct dosvm *v, uint8_t byte)
     return 0;
 }
 
+/* Shared scalar/hot PIC cycle: retain ICW reset, poll acknowledgement,
+ * cascade and statistics even on the lean path. */
+static int pic_io(struct dosvm *v, uint16_t port, bool write, uint32_t *value)
+{
+    uint32_t flags = irq_save();
+    if (write && !(port & 1) && (*value & 0x10)) {
+        /* ICW1 cancels latched requests, including those held outside
+         * IRR until the current handler returns. */
+        v->irq.owed &= port >= 0xA0 ? 0x00FFu : 0xFF00u;
+        if (port < 0xA0) v->pit.owed = 0;
+    }
+    uint8_t b = dosvm_pic_register(&v->monitor.pic[port >= 0xA0], port & 1, write, (uint8_t)*value);
+    dosvm_pic_cascade(&v->monitor);
+    v->monitor.stats.io[V86_PIC]++;
+    irq_restore(flags);
+    if (!write) *value = b;
+    return 0;
+}
+
 bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32_t *value,int *error)
 {
     if (width!=1 || v->monitor.io!=dosvm_io || v->info.state>=DOSVM_STOPPING) return false;
     bool pit=port==0x40 || port==0x43;
     bool opl=write && (port==0x388 || port==0x389);
-    if (!pit && !opl) return false;
+    bool pic=port==0x20 || port==0x21 || port==0xA0 || port==0xA1;
+    bool joy=port==0x201 && dosvm_joystick_port;
+    if (!pit && !opl && !pic && !joy) return false;
     /* Reprogramming a timer retains the trace/validation path. The polling
      * loop's latch command has no programming or IRQ-delivery side effect. */
     if (pit && write && !(port==0x43 && !(*value&0xf0u))) return false;
     unsigned hint=v->port_hint[pit ? 0 : 3];
-    dosvm_port_handler handler=pit ? dosvm_pit_port : dosvm_audio_port;
-    if (hint>=DOSVM_PORTS || v->ports[hint].handler!=handler ||
-        port<v->ports[hint].first || port>v->ports[hint].last) return false;
+    dosvm_port_handler handler=pit ? dosvm_pit_port : joy ? dosvm_joystick_port : dosvm_audio_port;
+    /* PIC is owned by the monitor itself; registered devices retain their
+     * authoritative hint/handler checks, including a replaced game port. */
+    if (!pic && (hint>=DOSVM_PORTS || v->ports[hint].handler!=handler ||
+        port<v->ports[hint].first || port>v->ports[hint].last)) return false;
     if (v->memory.pool.hold) v->memory.pool.effects++;
     if (v->perf.trap_active && !v->perf.io_valid) { v->perf.io_port=port; v->perf.io_valid=true; }
-    v->perf.cause=pit ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
+    v->perf.cause=(pit || pic) ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
     uint32_t flags=irq_save();
-    *error=handler(v,port,1,write,value,v->ports[hint].arg);
+    *error=pic ? pic_io(v,port,write,value) : handler(v,port,1,write,value,v->ports[hint].arg);
     irq_restore(flags); v->perf.io_fast_cycles++;
     return true;
 }
@@ -554,19 +577,7 @@ int dosvm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *val
     if (port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1) {
         v->perf.cause = DOSVM_COST_PIT_PIC;
         if (width != 1) return -V86_EPERM;
-        uint32_t flags = irq_save();
-        if (write && !(port & 1) && (*value & 0x10)) {
-            /* ICW1 cancels latched requests, including those held outside
-             * IRR until the current handler returns. */
-            v->irq.owed &= port >= 0xA0 ? 0x00FFu : 0xFF00u;
-            if (port < 0xA0) v->pit.owed = 0;
-        }
-        uint8_t b = dosvm_pic_register(&v->monitor.pic[port >= 0xA0], port & 1, write, (uint8_t)*value);
-        dosvm_pic_cascade(&v->monitor);
-        v->monitor.stats.io[V86_PIC]++;
-        irq_restore(flags);
-        if (!write) *value = b;
-        return 0;
+        return pic_io(v, port, write, value);
     }
     /* The default PIT registration is stable across reads/latches. Keep
      * registration/unregistration authoritative (including custom handlers)
