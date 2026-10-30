@@ -12663,22 +12663,22 @@
     {
      "name": "desktop-dosvm",
      "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
+     "note": "calibrated: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
     },
     {
      "name": "original-installer",
      "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WOLF3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WOLF3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\WOLF3D\\INSTALL.EXE Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
+     "note": "calibrated: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WOLF3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WOLF3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\WOLF3D\\INSTALL.EXE Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
     },
     {
      "name": "sound-setup",
      "check": "sound",
-     "note": "needs-lead-calibration: WOLF3D.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\WOLF3D\\WOLF3D.EXE Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
+     "note": "calibrated: WOLF3D.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\WOLF3D\\WOLF3D.EXE Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
     },
     {
      "name": "installed-return",
      "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\WOLF3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
+     "note": "calibrated: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\WOLF3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: W3DSW14.SHR!W3DHELP.EXE SHA-256 ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684; INSTALL.EXE SHA-256 ba77edfe22f4025fdaf1ef4d04c37fd9e973386b71efbfbff42d38ac13f44902"
     }
    ]
   },
@@ -12755,22 +12755,22 @@
     {
      "name": "desktop-dosvm",
      "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
+     "note": "calibrated: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
     },
     {
      "name": "original-installer",
      "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\KEEN4; run INSTALL.EXE to natural exit. Enter C:\\GAME\\KEEN4 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\KEEN4\\INSTALL.EXE Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
+     "note": "calibrated: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\KEEN4; run INSTALL.EXE to natural exit. Enter C:\\GAME\\KEEN4 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\KEEN4\\INSTALL.EXE Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
     },
     {
      "name": "sound-setup",
      "check": "sound",
-     "note": "needs-lead-calibration: KEEN4E.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No separate help/readme or setup program is present in this payload. Inspect built-in help and sound configuration in KEEN4E.EXE; do not invent an F-key/menu route. DOS command after the prompt is calibrated: C:\\GAME\\KEEN4\\KEEN4E.EXE Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
+     "note": "calibrated: KEEN4E.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No separate help/readme or setup program is present in this payload. Inspect built-in help and sound configuration in KEEN4E.EXE; do not invent an F-key/menu route. DOS command after the prompt is calibrated: C:\\GAME\\KEEN4\\KEEN4E.EXE Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
     },
     {
      "name": "installed-return",
      "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\KEEN4 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
+     "note": "calibrated: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\KEEN4 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: CK4SW14.SHR!KEEN4E.EXE SHA-256 bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405; INSTALL.EXE SHA-256 dc0ed7cd330e559fcacb2364de0cc291910374daa8cdaa065eeba541e857ce5b"
     }
    ]
   },
@@ -13445,22 +13445,22 @@
     {
      "name": "desktop-dosvm",
      "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
+     "note": "calibrated: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
     },
     {
      "name": "direct-zip",
      "check": "install",
-     "note": "needs-lead-calibration: DOS prompt with original direct ZIP files in C:\\GAME\\JAZZ. This package has no installer. Copy all original direct ZIP members to C:\\GAME\\JAZZ; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
+     "note": "calibrated: DOS prompt with original direct ZIP files in C:\\GAME\\JAZZ. This package has no installer. Copy all original direct ZIP members to C:\\GAME\\JAZZ; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
     },
     {
      "name": "sound-setup",
      "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; enable the documented digital sound/music path. Save settings and exit normally; retain generated configuration files. HELPME.DOC Sound Card Problems documents SETUP and address/IRQ/DMA checks. The menu indices, sound quality selection and save/exit keys need screen calibration; its music is digital. DOS command after the prompt is calibrated: C:\\GAME\\JAZZ\\SETUP.EXE Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
+     "note": "calibrated: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; enable the documented digital sound/music path. Save settings and exit normally; retain generated configuration files. HELPME.DOC Sound Card Problems documents SETUP and address/IRQ/DMA checks. The menu indices, sound quality selection and save/exit keys need screen calibration; its music is digital. DOS command after the prompt is calibrated: C:\\GAME\\JAZZ\\SETUP.EXE Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
     },
     {
      "name": "installed-return",
      "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\JAZZ from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
+     "note": "calibrated: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\JAZZ from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: HELPME.DOC SHA-256 9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa; MANUAL.DOC SHA-256 ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
     }
    ]
   },

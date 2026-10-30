@@ -229,7 +229,11 @@ class InstallPlanTests(unittest.TestCase):
             case = games.installation_case(title, plan)
             acceptance.validate_case(case)
             self.assertEqual(case['pending']['requires'], [])
-            self.assertTrue(all(step['status'] == 'needs-lead-calibration' and step['screen'] for step in plan['steps']))
+            # dos_calibrate.py promote marks every phase of a title calibrated at once
+            # (check_installation_plans validates each record); the others stay pending.
+            statuses = {step['status'] for step in plan['steps']}
+            self.assertIn(statuses, ({'needs-lead-calibration'}, {'calibrated'}))
+            self.assertTrue(all(step['screen'] for step in plan['steps']))
             self.assertTrue(all('actions' not in step for step in case['steps']))
             self.assertIn('sound-setup', [step.get('name') for step in case['steps']])
             session = acceptance.Session(case, '12345678', SCRATCH)
