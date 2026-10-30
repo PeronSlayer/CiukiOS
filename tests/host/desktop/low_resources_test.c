@@ -159,7 +159,7 @@ static void delivery(unsigned mode)
 int main(void)
 {
     (void)wm_rows; (void)wm_fuzz; (void)report;
-    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)fuzz;
+    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz;
     episodes(); sampling();
     for (unsigned m=0;m<WM_MODES;m++) delivery(m);
     puts("PASS ER-6 thresholds, hysteresis, episodes, deferral, largest programs and Cleanup action");

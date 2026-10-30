@@ -791,7 +791,7 @@ class DesktopTests(unittest.TestCase):
                                         "/system/icons/TANGO.TXT", "/system/icons/AUTHORS.TXT", "/system/icons/CREDITS.TXT",
                                         "/system/wallpapers/Ciuk1.png", "/system/wallpapers/Ciuk2.png", "/system/wallpapers/Ciuk3.png",
                                         "/System/hwids/pci-ids.json", "/System/hwids/usb-ids.json",
-                                        "/system/sounds/scheme.cfg",
+                                        "/system/sounds/scheme.cfg", "/system/cursors/hourglass.ani", "/system/cursors/working.ani",
                                         *(f"/System/cache/wallpaper/{n}" for n in metadata["wallpaper_cache"]["files"]),
                                         *(f"/System/cache/wallpaper/thumbnails/{n}" for n in metadata["wallpaper_thumbnails"]["files"]),
                                         *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg")}
@@ -817,6 +817,8 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/hwids" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/System/firmware/"):
                 self.assertEqual(r["sha256"], hashlib.sha256(sources[r["path"]].read_bytes()).hexdigest())
+            elif r["path"].startswith("/system/cursors/"):
+                self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/cursors" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/system/wallpapers/"):
                 # The owner's adaptive Ciuki scenes, byte-identical to the assets (misc/ciukios_bg/adaptive hashes).
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/wallpapers/ciuki" / Path(r["path"]).name).read_bytes()).hexdigest())

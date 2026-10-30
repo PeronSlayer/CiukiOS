@@ -8,6 +8,7 @@ uint32_t now_ms;
 long live_allocations;
 int key_down;
 unsigned mci_notifications, mci_last_notify;
+unsigned audio_sound_notifications;
 unsigned mci_identity_fail;
 static _Thread_local int depth, in_sleep;
 void hf_lock(void);
@@ -103,6 +104,12 @@ struct wa_engine *CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
 void CiukiAudioLock(void) {}
 void CiukiAudioUnlock(void) {}
 void CiukiAudioFocus(uint32_t f) { (void)f; }
+/* runtime.c's device boundary is modeled here alongside Acquire/Lock.
+ * Full SoundSentry routing is covered by audio/runtime_test.c. */
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
+  assert(kind == CIUKI_SOUND_WAVEOUT && !hwnd);
+  __atomic_fetch_add(&audio_sound_notifications, 1, __ATOMIC_RELAXED);
+}
 struct wa_engine *wa_process_engine(void) { return &engine; }
 /* Advance simulated time: the device consumes what the mixer accepted. */
 void advance(uint32_t ms) {

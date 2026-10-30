@@ -59,12 +59,27 @@ static int stretch_batch(int fd,const void *wire,uint32_t bytes,struct ciuki_bat
 }
 static int stretch_fence(int fd,uint64_t id,uint16_t action,uint32_t timeout,struct ciuki_batch_reply *reply)
 { (void)fd;(void)id;(void)action;(void)timeout;(void)reply;assert(0);return -EIO; }
+/* PRESENT can source the desktop output or an unobscured DOS client surface.
+ * Fit's coverage filter now exposes source row 17 in the incremental replay,
+ * so this fixture must honour both the descriptor and the source stride. */
+static const uint32_t *upload_source(int surface, unsigned *stride)
+{
+    if (surface == d.output) { *stride=d.width; return d.pixels; }
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d.clients[i];
+        if (c->window && c->surface==surface && c->pixels) {
+            *stride=c->info.width; return c->pixels;
+        }
+    }
+    assert(!"unknown PRESENT surface"); return NULL;
+}
 static int upload(int display,int surface,const struct ciuki_rect *r)
 {
-    (void)display; (void)surface;
+    (void)display;
+    unsigned stride; const uint32_t *pixels=upload_source(surface,&stride);
     for (uint32_t y=0;y<r->height;y++)
         memcpy(scanout+((uint32_t)r->dst_y+y)*d.width+(uint32_t)r->dst_x,
-               d.pixels+((uint32_t)r->src_y+y)*d.width+(uint32_t)r->src_x,r->width*4);
+               pixels+((uint32_t)r->src_y+y)*stride+(uint32_t)r->src_x,r->width*4);
     uploads++; uploaded_pixels+=(uint64_t)r->width*r->height;
     if (!r->dst_x && !r->dst_y && r->width==d.width && r->height==d.height) full_uploads++;
     return 0;
