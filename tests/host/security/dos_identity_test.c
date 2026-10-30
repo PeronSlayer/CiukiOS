@@ -129,6 +129,9 @@ static void vm_start(struct actor *owner)
     struct dfv2_layout *l=&U.layout;
     l->sda=(struct dos_file_far){0,SDA_SEG}; l->sda_bytes=0x300; l->cds=(struct dos_file_far){0,CDS_SEG};
     l->cds_count=26; l->cds_stride=88; l->sft_count=SFT_SLOTS; l->driver_seg=0x600;
+    l->drive_dpb=(struct dos_file_far){0,0x0700};
+    l->lol=(struct dos_file_far){0,0x0800};
+    l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,SDA_SEG};
     for (unsigned i=0;i<SFT_SLOTS;i++) l->slot[i]=(struct dos_file_far){(uint16_t)(i*59),SFT_SEG};
     uint32_t c=lin(CDS_SEG,2*88); guest[c]='C'; guest[c+1]=':'; guest[c+2]='\\'; put16(c+0x43,0x4000); put16(c+0x4f,2);
     struct dos_file_ops ops={.check=g_check,.read=g_read,.write=g_write,.release=g_release,.wall=g_wall,.monitor=g_wall,
@@ -140,6 +143,23 @@ static void vm_start(struct actor *owner)
     U.staged=0;
     CHECK(IFS.active && IFS.owned==((1u<<2)|(1u<<3)|(e_present ? 1u<<4 : 0)));
     put16(lin(SDA_SEG,DFV2_SDA_PSP),0x60);
+    guest[lin(SDA_SEG,0x16)]=2;
+    /* fx-dosdrive: query the actual FAT16 private C:, FAT32 system D:
+     * and optional removable E: through the live backend. */
+    for (unsigned g=2;g<5;g++) if (IFS.view[g].table) {
+        struct dfv2_call k={.ax=0x3200,.dx=(uint16_t)(g+1)};
+        struct dfv2_critical crit={0};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.ax&255));
+        const uint8_t *b=guest+lin(k.ds,k.bx);
+        struct fat_volume *v=IFS.view[g].table->vfs->volumes[IFS.view[g].drive]; CHECK(v);
+        CHECK(b[0]==g && fs_rd16(b+2)==512 && b[4]==v->spc-1 && b[8]==v->fats && b[0x17]==v->media);
+        CHECK(fs_rd32(b+0x29)==v->data_sector && fs_rd32(b+0x2d)==v->clusters+1);
+        CHECK(fs_rd32(b+0x31)==v->fat_sectors && fs_rd32(b+0x35)==(v->type==32 ? v->root : 0));
+        CHECK(fs_rd16(b+0xd)==(v->type==32 ? 0 : v->clusters+1));
+        if (v->type==32) CHECK(fs_rd16(b+0xf)==0 && fs_rd16(b+0x25)==v->fsinfo && fs_rd16(b+0x27)==v->backup);
+        k=(struct dfv2_call){.ax=0x4409,.bx=(uint16_t)(g+1)};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.dx&0x1000) && (k.dx&0x200));
+    }
 }
 static void vm_stop(void)
 {

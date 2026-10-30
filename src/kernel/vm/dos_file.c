@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_file_hook.h"
 #include "dos_storage_request.h"
+#include "dos_drive.h"
 #define BAD_POINTER (-207)
 #define BAD_DRIVE (-208)
 #define BAD_MODE (-209)
@@ -240,7 +241,7 @@ int dos_file_register_device(struct dos_file *d,const char *name,struct dos_file
 }
 int dos_file_register_dpb(struct dos_file *d,unsigned drive,struct dos_file_far pointer) {
     int e=drive>=26 || !d->view[drive].table ? BAD_DRIVE :
-        !check(d,pointer,0x21,false) ? BAD_POINTER : 0;
+        !check(d,pointer,0x21,true) ? BAD_POINTER : 0;
     if (!e) d->dpb[drive]=pointer;
     d->ops.release(d->ops.arg); return e;
 }
@@ -449,7 +450,7 @@ bool dos_file_serves(unsigned vector,uint16_t ax) {
     unsigned ah=ax>>8;
     if (ah==0x43 || ah==0x57 || ah==0x5c) return (ax&255)<=1;
     if (ah==0x6c) return ax==0x6c00;
-    return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x2f || ah==0x36 ||
+    return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32 || ah==0x2f || ah==0x36 ||
         (ah>=0x39 && ah<=0x47) || ah==0x4e || ah==0x4f || ah==0x56 || ah==0x57 || ah==0x59 ||
         ah==0x5a || ah==0x5b || ah==0x5c || ah==0x60 || ah==0x67 || ah==0x68 || ah==0x6c;
 }
@@ -600,20 +601,28 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         write_guest(d,(struct dos_file_far){0x32,p->psp},b,6); return 0;
     }
     if (ah==0x4e || ah==0x4f) return search(d,p,f,ah==0x4e);
-    if (ah==0x36 || ah==0x1b || ah==0x1c) {
-        g=ah==0x1b || !(f->dx&255) ? d->drive : (f->dx&255)-1;
+    if (ah==0x36 || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32) {
+        g=ah==0x1b || ah==0x1f || !(f->dx&255) ? d->drive : (f->dx&255)-1;
         if (g>=26 || !d->view[g].table) { f->ax=ah==0x36 ? 65535 : (uint16_t)((f->ax&0xff00)|255); return 0; }
         t=d->view[g].table; struct fat_volume *vol=t->vfs->volumes[d->view[g].drive];
         if (!vol) return -FS_EOPNOTSUPP;
         t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
         uint64_t bytes; uint32_t cb; e=vfs_free_space(t,d->view[g].drive,&bytes,&cb); if (e) return e;
-        if (ah==0x36) { f->ax=vol->spc; f->cx=512; f->bx=(uint16_t)(vol->free_clusters>65535 ? 65535 : vol->free_clusters);
-            f->dx=(uint16_t)(vol->clusters>65535 ? 65535 : vol->clusters); }
+        uint32_t spc=vol->spc,total=vol->clusters,avail=(uint32_t)(bytes/cb);
+        if (ah==0x32 || ah==0x1f) {
+            struct dos_file_far pointer=d->dpb[g]; uint8_t b[61]={0};
+            if (!pointer.off && !pointer.seg) { f->ax=(uint16_t)((f->ax&0xff00)|255); return 0; }
+            if (!check(d,pointer,33,true)) return BAD_POINTER;
+            read_guest(d,pointer,b,33); dos_drive_dpb(b,g,vol,total,avail,spc);
+            write_guest(d,pointer,b,33); f->ax&=0xff00; f->ds=pointer.seg; f->bx=pointer.off; return 0;
+        }
+        dos_drive_space(&spc,&total,&avail);
+        if (ah==0x36) { f->ax=(uint16_t)spc; f->cx=512; f->bx=(uint16_t)avail; f->dx=(uint16_t)total; }
         else {
             uint8_t media=vol->media; struct dos_file_far pointer=plus(d->binding.media,g);
             if (!check(d,pointer,1,true)) return BAD_POINTER;
-            write_guest(d,pointer,&media,1); f->ax=(uint16_t)((f->ax&0xff00)|vol->spc);
-            f->cx=512; f->dx=(uint16_t)(vol->clusters>65535 ? 65535 : vol->clusters);
+            write_guest(d,pointer,&media,1); f->ax=(uint16_t)((f->ax&0xff00)|spc);
+            f->cx=512; f->dx=(uint16_t)total;
             f->ds=pointer.seg; f->bx=pointer.off;
         }
         return 0;
@@ -635,7 +644,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             if (g>=26 || !d->view[g].table) return BAD_DRIVE;
             t=d->view[g].table; bool removable=(t->vfs->drive_flags[d->view[g].drive]&VFS_DRIVE_REMOVABLE)!=0;
             if (al==8) f->ax=removable ? 0 : 1;
-            else if (al==9) f->dx=0;
+            else if (al==9) f->dx=0x200;
             else f->ax=(uint16_t)(f->ax&0xff00); return 0;
         }
     }

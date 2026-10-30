@@ -284,7 +284,7 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     REQUIRE(u32(r+0x0c)==d->generation,"stale bind generation",E_PARAM);
     REQUIRE(!driver_fields(r,&l) && !memcmp(&l,&d->layout,offsetof(struct dfv2_layout,kernel_id)),
             "driver fields differ from registration",E_PARAM);
-    for (unsigned i=0xa8;i<0xd0;i++) REQUIRE(!r[i],"reserved/output bytes not zero",E_PARAM);
+    for (unsigned i=0xb0;i<0xd0;i++) REQUIRE(!r[i],"reserved/output bytes not zero",E_PARAM);
     memcpy(l.kernel_id,r+0x30,16);
     l.data_seg=u16(r+0x40); l.data_bytes=u16(r+0x42); l.text_seg=u16(r+0x44); l.text_bytes=u16(r+0x46);
     l.lol=fp(r+0x48); l.sda=fp(r+0x4c); l.sda_bytes=u16(r+0x50); l.sft_entry=u16(r+0x52);
@@ -292,6 +292,7 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     l.sft_head=fp(r+0x7c); l.sft_count=u16(r+0x80); l.cds_count=u16(r+0x82); l.cds=fp(r+0x84);
     l.cds_stride=u16(r+0x88); l.root=u16(r+0x8a); l.nul=fp(r+0x8c);
     for (unsigned i=0;i<DFV2_NLS_TABLES;i++) l.nls[i]=fp(r+0x90+4*i);
+    l.drive_dpb=fp(r+0xa8);
     struct span driver=driver_span(&l),data=sp(at(l.data_seg,0),l.data_bytes),text=sp(at(l.text_seg,0),l.text_bytes);
     struct span sda=sp(l.sda,l.sda_bytes),lol=sp(at(l.lol.seg,(uint16_t)(l.lol.off-0x26)),0x26+0x6a);
     struct span cds=sp(l.cds,(uint32_t)l.cds_count*l.cds_stride),root=sp(at(l.root,0),256);
@@ -312,12 +313,26 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     uint8_t lv[0x22];
     REQUIRE(rd(d,l.lol,lv,sizeof(lv)) && same(fp(lv+4),l.sft_head) && same(fp(lv+0x16),l.cds) && lv[0x21]==l.cds_count,
             "List-of-Lists disagrees with the record",E_PARAM);
-    const struct span fixed[]={driver,text,sda,lol,cds,root};
-    if ((why=sft_chain(d,&l,fixed,6)) || (why=nls_tables(d,&l))) { d->why=why; return E_PARAM; }
+    const struct span fixed[]={driver,text,sda,lol,cds,root,sp(l.drive_dpb,lin(l.drive_dpb) ? 26u*61u : 0)};
+    if (lin(l.drive_dpb)) {
+        struct span bank=sp(l.drive_dpb,26u*61u);
+        REQUIRE(u16(r+0xac)==26 && u16(r+0xae)==61 && inside(data,bank) &&
+                conv(l.drive_dpb,bank.bytes) &&
+                d->memory.check(d->memory.arg,bank.base,bank.bytes,true),"query DPB bank",E_PARAM);
+        for (unsigned i=0;i<6;i++)
+            REQUIRE(disjoint(bank,fixed[i]),"query DPB bank overlaps a control area",E_PARAM);
+        static const unsigned sizes[DFV2_NLS_TABLES]={41,130,130,24,258,4};
+        for (unsigned i=0;i<DFV2_NLS_TABLES;i++)
+            REQUIRE(disjoint(bank,sp(l.nls[i],sizes[i])),"query DPB bank overlaps NLS",E_PARAM);
+        REQUIRE(disjoint(bank,sp(rec,DFV2_BIND_BYTES)),"query DPB bank overlaps bind record",E_PARAM);
+    } else REQUIRE(!u16(r+0xac) && !u16(r+0xae),"query DPB bank dimensions",E_PARAM);
+    if ((why=sft_chain(d,&l,fixed,7)) || (why=nls_tables(d,&l))) { d->why=why; return E_PARAM; }
     /* Device chain from NUL: CON, AUX, PRN, CLOCK$ and this driver once. */
     struct dos_file_far dev=l.nul; unsigned found=0,mine=0;
     for (unsigned n=0;n<64 && dev.off!=0xffff;n++) {
         uint8_t h[18]; REQUIRE(rd(d,dev,h,sizeof(h)),"device header",E_PARAM);
+        REQUIRE(!lin(l.drive_dpb) || disjoint(sp(l.drive_dpb,26u*61u),sp(dev,sizeof(h))),
+                "query DPB bank overlaps device header",E_PARAM);
         if (u16(h+4)&0x8000) {
             if (device_name(h,"CON     ") && (u16(h+4)&3)==3) found|=1;
             if (device_name(h,"AUX     ")) found|=2;

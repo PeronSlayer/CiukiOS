@@ -3,7 +3,7 @@
  * for the drives this VMM owns, over the production VFS. The fork keeps
  * FreeDOS's SFT/JFT/CDS/SDA bookkeeping; this file owns only the native
  * descriptions (one per SFT slot), search cursors and the activation
- * transaction that converts the owned CDS entries to IFS drives (C000h).
+ * transaction that publishes local CDS entries and query DPBs.
  * Decisions and sources: docs/validation/f3-57-unified-file-channel.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_DOS_UNIFIED_IFS_H
@@ -21,7 +21,7 @@
 #define DFV2_SDA_EXT_ACTION 0x2ddu
 #define DFV2_SDA_EXT_ATTR 0x2dfu
 #define DFV2_SDA_EXT_MODE 0x2e1u
-#define DFV2_CDS_IFS 0xc000u        /* CDSNETWDRV|CDSPHYSDRV: installable FS */
+#define DFV2_CDS_IFS 0x4000u        /* local physical identity; CDS +51h = 2 routes IFS */
 
 /* sec-k05: a host view (D:, E:) carries the VM identity's gate; the
  * private C: provider has none. */
@@ -59,6 +59,8 @@ struct dfv2_ifs {
     uint32_t vm,generation,stamp,nonce;
     struct dfv2_ifs_view view[26];
     uint32_t owned;               /* drives whose CDS this binding converted */
+    struct dos_file_far dpb_chain[26],disk_device;
+    unsigned dpb_count;
     bool mounted,active;
     struct dfv2_ifs_file file[DFV2_SFT_MAX];
     struct dfv2_ifs_search search[DFV2_IFS_SEARCHES];

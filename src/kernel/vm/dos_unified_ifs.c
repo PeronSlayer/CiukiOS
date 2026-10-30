@@ -3,6 +3,7 @@
  * K2043 int2f.asm:353-485 and dosfns.c callers; RBIL INT 2F/11xxh).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_unified_ifs.h"
+#include "dos_drive.h"
 #include "dos_storage_request.h"
 /* dos_file_error_from_fs() shares dos_file.c's internal error namespace. */
 #define IFS_BAD_POINTER (-207)
@@ -300,16 +301,71 @@ static int do_space(struct dfv2_ifs *s,struct dfv2_call *k) {
     uint32_t spc=vol ? vol->spc : cluster/512,total=vol ? vol->clusters : 0,avail=(uint32_t)(bytes/(cluster ? cluster : 512));
     uint8_t media=vol ? vol->media : 0xf8;
     if (!spc) spc=1;
-    while ((total>0xffff || avail>0xffff) && spc<=64) { spc*=2; total/=2; avail/=2; }  /* 16-bit fields */
-    if (total>0xffff) total=0xffff;
-    if (avail>0xffff) avail=0xffff;
-    /* AX is sectors per cluster only. FreeDOS K2043 DosGetExtFree() (7303h on a
-     * network drive) copies the raw AX into xfs_clussize without clearing a
-     * media byte in AH, so 0xF8 in AH made every cluster 0xF8xx times larger
-     * ("801,637 Mega bytes free" in DIR). The 36h path masks AH; we need not
-     * carry the media id here (redirector convention: AX = spc). */
-    (void)media;
-    k->ax=(uint16_t)(spc&255); k->bx=(uint16_t)total; k->cx=512; k->dx=(uint16_t)avail; return 0;
+    dos_drive_space(&spc,&total,&avail);
+    /* RBIL 110Ch: AL = spc, AH = media. The fork masks AH in 7303h just
+     * as upstream DosGetFree already does for 36h. */
+    k->ax=(uint16_t)((media<<8)|(spc&255)); k->bx=(uint16_t)total; k->cx=512; k->dx=(uint16_t)avail; return 0;
+}
+static struct dos_file_far drive_dpb(struct dfv2_ifs *s,unsigned g) {
+    return plus(layout(s)->drive_dpb,g*61u);
+}
+static int refresh_dpb(struct dfv2_ifs *s,unsigned g,bool scan) {
+    struct vfs_table *t=use(s,s->view[g].table,0);
+    struct fat_volume *v=t->vfs->volumes[s->view[g].drive];
+    uint32_t spc=v ? v->spc : 1,total=v ? v->clusters : 0,free=v ? (v->free_unknown ? 0xffffffffu : v->free_clusters) : 0;
+    if (scan) {
+        uint64_t bytes; uint32_t cluster;
+        int e=vfs_free_space(t,s->view[g].drive,&bytes,&cluster); if (e) return e;
+        free=v && v->free_unknown ? 0xffffffffu : (uint32_t)(bytes/(cluster ? cluster : 512));
+    }
+    uint8_t b[61]; struct dos_file_far p=drive_dpb(s,g);
+    if (!grd(s,p,b,sizeof(b))) return IFS_BAD_POINTER;
+    dos_drive_dpb(b,g,v,total,free,spc);
+    return gwr(s,p,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
+}
+/* Direct INT 21h claims apply only to the mounted local IFS views. The
+ * floppy and unbound kernel retain the upstream dispatcher and driver. */
+static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
+    unsigned ah=k->ax>>8,al=k->ax&255,g;
+    if (ah!=0x1b && ah!=0x1c && ah!=0x1f && ah!=0x32 && ah!=0x36 && ah!=0x44 && ah!=0x73) return IFS_CHAIN;
+    if (ah==0x44 && al!=8 && al!=9 && al!=0xe) return IFS_CHAIN;
+    if (ah==0x73 && al!=2) return IFS_CHAIN;
+    uint8_t current;
+    if (!grd(s,layout(s)->field[DFV2_DRIVE],&current,1)) return IFS_BAD_POINTER;
+    unsigned drive=ah==0x44 ? k->bx&255 : k->dx&255;
+    g=ah==0x1b || ah==0x1f || !drive ? current : drive-1;
+    if (g>=26 || !(s->owned&(1u<<g))) return IFS_CHAIN;
+    int e=view_live(s,g); if (e) return e;
+    if (ah==0x44) {
+        if (al==8) k->ax=(s->view[g].table->vfs->drive_flags[s->view[g].drive]&VFS_DRIVE_REMOVABLE) ? 0 : 1;
+        else if (al==9) { k->ax=0x300; k->dx=0x200; } /* local; direct sector I/O prohibited */
+        else k->ax&=0xff00;
+        return 0;
+    }
+    if ((e=refresh_dpb(s,g,true))) return e;
+    struct dos_file_far dp=drive_dpb(s,g);
+    if (ah==0x32 || ah==0x1f) {
+        k->ax&=0xff00; k->ds=dp.seg; k->bx=dp.off; return 0;
+    }
+    if (ah==0x73) {
+        uint8_t b[63];
+        if (k->cx<sizeof(b)) return IFS_DOS(24);
+        w16(b,61); if (!grd(s,dp,b+2,61)) return IFS_BAD_POINTER;
+        /* RBIL: only the SI=F1A6h signature exposes driver and chain. */
+        if (k->si!=0xf1a6) { memset(b+2+0x13,0,4); memset(b+2+0x19,0,4); }
+        return gwr(s,at(k->es,k->di),b,sizeof(b)) ? (k->ax=0,0) : IFS_BAD_POINTER;
+    }
+    struct dfv2_call space=*k;
+    struct dos_file_far cds=plus(layout(s)->cds,g*layout(s)->cds_stride);
+    space.es=cds.seg; space.di=cds.off;
+    if ((e=do_space(s,&space))) return e;
+    k->cx=space.cx;
+    if (ah==0x36) { k->ax=space.ax&255; k->bx=space.dx; k->dx=space.bx; }
+    else {
+        k->ax=(uint16_t)((k->ax&0xff00)|(space.ax&255)); k->dx=space.bx;
+        dp=plus(dp,0x17); k->ds=dp.seg; k->bx=dp.off;
+    }
+    return 0;
 }
 static int do_attr(struct dfv2_ifs *s,struct dfv2_call *k,bool set) {
     char native[FS_PATH_BYTES]; unsigned g; int e=path(s,DFV2_SDA_FN1,native,&g); if (e) return e;
@@ -556,11 +612,12 @@ static int dispatch(struct dfv2_ifs *s,struct dfv2_call *k,unsigned sub) {
 }
 static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,struct dfv2_critical *c) {
     struct dfv2_ifs *s=arg;
-    if (role!=DFV2_ROLE_LOCAL || !s->active || (k->ax>>8)!=0x11) return DOS_FILE_CHAIN;
+    bool direct=role==DFV2_ROLE_DIRECT;
+    if (!s->active || (!direct && (role!=DFV2_ROLE_LOCAL || (k->ax>>8)!=0x11))) return DOS_FILE_CHAIN;
     s->stats.requests++;
     unsigned sub=k->ax&255;
-    bool durable=sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
-        sub==0x09 || sub==0x0e || sub==0x11 || sub==0x13 || sub==0x17 || sub==0x20 || sub==0x2e;
+    bool durable=!direct && (sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
+        sub==0x09 || sub==0x0e || sub==0x11 || sub==0x13 || sub==0x17 || sub==0x20 || sub==0x2e);
     uint64_t budget=durable ? DOS_FILE_WRITE_BUDGET_US : DOS_FILE_BUDGET_US;
     uint64_t t=now(s),start=t,deadline=t+budget;
     struct dfv2_call original=*k;
@@ -572,30 +629,35 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     s->retry.armed=false;
     begin(s,deadline,start);
     struct fs_request_scope scope; fs_request_enter(&scope,&s->request);
-    int e=dispatch(s,k,sub);
+    int e=direct ? drive_query(s,k) : dispatch(s,k,sub);
     fs_request_leave(&scope);
     if (e==IFS_CHAIN) { *k=original; s->stats.chained++; return DOS_FILE_CHAIN; }
     s->stats.owned++;
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
-    bool writing=sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17;
+    bool writing=!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17);
     unsigned code; *k=original; dos_error(k,e,writing,&code);
     if (s->stats.failed<DFV2_IFS_FAILURES) {
         struct dfv2_ifs_failure *x=&s->failure[s->stats.failed];
-        x->fn=(uint16_t)original.ax; x->error=k->ax; failure_name(s,&original,sub,x->name);
+        x->fn=(uint16_t)original.ax; x->error=k->ax;
+        if (direct) x->name[0]=0; else failure_name(s,&original,sub,x->name);
     }
     s->stats.failed++;
     /* DOS critical-error producers (f3-49 DF5 set): genuine INT 24h through
      * the kernel unless the open mode asked for none (O_NOCRIT, 6Ch bit 13). */
     bool nocrit=false;
-    if (sub==0x08 || sub==0x09 || sub==0x0a || sub==0x06 || sub==0x07 || sub==0x21) {
+    if (!direct && (sub==0x08 || sub==0x09 || sub==0x0a || sub==0x06 || sub==0x07 || sub==0x21)) {
         int i=slot(s,k->es,k->di); struct sft f;
         if (i>=0 && sft_read(s,(unsigned)i,&f)) nocrit=(u16(f.b+2)&O_NOCRIT)!=0;
-    } else if (sub==0x2e) {
+    } else if (!direct && sub==0x2e) {
         uint8_t m[2]; if (grd(s,sda(s,DFV2_SDA_EXT_MODE),m,2)) nocrit=(u16(m)&O_NOCRIT)!=0;
     }
     if (critical_error(e,sub) && !nocrit && !vfs_request_check(&s->request)) {
         unsigned g=2; char native[FS_PATH_BYTES]; struct sft f; int i=slot(s,k->es,k->di);
-        if (i>=0 && sft_read(s,(unsigned)i,&f) && (u16(f.b+5)&SFT_FSHARED)) g=u16(f.b+5)&0x3f;
+        if (direct) {
+            uint8_t current=2; (void)grd(s,layout(s)->field[DFV2_DRIVE],&current,1);
+            unsigned ah=original.ax>>8,drive=ah==0x44 ? original.bx&255 : original.dx&255;
+            g=ah==0x1b || ah==0x1f || !drive ? current : drive-1;
+        } else if (i>=0 && sft_read(s,(unsigned)i,&f) && (u16(f.b+5)&SFT_FSHARED)) g=u16(f.b+5)&0x3f;
         else { unsigned pg=2; int pe=path(s,DFV2_SDA_FN1,native,&pg); if (pe!=IFS_CHAIN && pe!=IFS_BAD_POINTER) g=pg; }
         uint8_t flags=(uint8_t)(0x18|(writing ? 1 : 0));
         c->ax=(uint16_t)(flags<<8|(g&0x1f)); c->di=(uint16_t)(code>=19 && code<=36 ? code-19 : 12);
@@ -616,12 +678,13 @@ static int prepare(void *arg,unsigned event,uint16_t psp,uint16_t parent) {
     if (event!=DFV2_EVENT_BIND || !s->unified->staged) return 0;   /* phase 0 and lifecycle: nothing native */
     const struct dfv2_layout *l=s->unified->staged;
     if (s->active || s->mounted) { s->why="activation repeated"; s->stats.refusals++; return 5; }
+    if (!lin(l->drive_dpb)) { s->why="no local query DPB bank"; s->stats.refusals++; return 87; }
     if (l->sda_bytes<DFV2_SDA_EXT_MODE+2) { s->why="SDA too short for the redirector fields"; s->stats.refusals++; return 87; }
     memset(s->view,0,sizeof(s->view));
     int e=s->host.mount ? s->host.mount(s->host.arg,s) : -FS_EIO;
     if (e) { s->why="native mount failed"; s->stats.refusals++; memset(s->view,0,sizeof(s->view)); return e<0 ? 31 : e; }
     s->mounted=true;
-    uint32_t owned=0; const char *why=0;
+    uint32_t owned=0; const char *why=0; s->dpb_count=0; s->disk_device=(struct dos_file_far){0,0};
     for (unsigned g=0;g<26 && !why;g++) {
         if (!s->view[g].table) continue;
         if (g>=l->cds_count) { why="owned drive beyond LASTDRIVE"; break; }
@@ -634,6 +697,25 @@ static int prepare(void *arg,unsigned event,uint16_t psp,uint16_t parent) {
         owned|=1u<<g;
     }
     if (!why && !(owned&(1u<<2))) why="no C: view";
+    /* Keep genuine floppy DPBs in the List of Lists. Replace only managed
+     * entries; their native FAT bindings must never become host authority. */
+    for (unsigned g=0;g<l->cds_count && !why;g++) {
+        uint8_t c[88],b[61]; struct dos_file_far p=plus(l->cds,g*l->cds_stride);
+        if (!grd(s,p,c,sizeof(c))) { why="CDS not readable"; break; }
+        struct dos_file_far dp=at(u16(c+0x47),u16(c+0x45));
+        if (g==2 && lin(dp)) {
+            if (!grd(s,dp,b,sizeof(b))) { why="bootstrap DPB not readable"; break; }
+            s->disk_device=at(u16(b+0x15),u16(b+0x13));
+        }
+        if (!(owned&(1u<<g)) && (u16(c+0x43)&0xc000)==0x4000 && lin(dp)) {
+            if (!s->ops.check(s->ops.arg,lin(dp),61,true)) { why="floppy DPB not writable"; break; }
+            bool duplicate=false;
+            for (unsigned i=0;i<s->dpb_count;i++) if (lin(s->dpb_chain[i])==lin(dp)) duplicate=true;
+            if (!duplicate) s->dpb_chain[s->dpb_count++]=dp;
+        }
+    }
+    for (unsigned g=0;g<26 && !why;g++) if (owned&(1u<<g))
+        s->dpb_chain[s->dpb_count++]=plus(l->drive_dpb,g*61u);
     /* Drain: no bootstrap regular file may still be open on an owned drive
      * (CONFIG.SYS is closed; devices are not files). */
     for (unsigned i=0;i<l->sft_count && !why;i++) {
@@ -654,7 +736,7 @@ static void commit(void *arg,unsigned event,uint16_t psp) {
     struct dfv2_ifs *s=arg; (void)psp;
     if (event!=DFV2_EVENT_BIND || !s->mounted || s->active) return;
     const struct dfv2_layout *l=&s->unified->layout;
-    /* Publication: every owned CDS becomes an IFS drive (C000h) in one step,
+    /* Publication: every owned CDS becomes a local physical IFS drive,
      * before the kernel publishes the hooks; the extents were pinned. */
     for (unsigned g=0;g<26;g++) if (s->owned&(1u<<g)) {
         uint8_t c[88]; struct dos_file_far p=plus(l->cds,g*l->cds_stride);
@@ -663,7 +745,23 @@ static void commit(void *arg,unsigned event,uint16_t psp) {
             memset(c,0,88); c[0]=(uint8_t)('A'+g); c[1]=':'; c[2]='\\'; w16(c+0x4f,2);
         }
         w16(c+0x43,DFV2_CDS_IFS);
+        struct dos_file_far dp=drive_dpb(s,g);
+        w16(c+0x45,dp.off); w16(c+0x47,dp.seg);
+        c[0x51]=2;                   /* IFS transport, independent of CDSNETWDRV */
+        uint8_t b[61]={0}; b[1]=(uint8_t)g;
+        w16(b+0x13,s->disk_device.off); w16(b+0x15,s->disk_device.seg);
+        s->ops.write(s->ops.arg,lin(dp),b,sizeof(b));
+        (void)refresh_dpb(s,g,false); /* checked resident storage, no I/O */
         s->ops.write(s->ops.arg,lin(p),c,88);
+    }
+    for (unsigned i=0;i<s->dpb_count;i++) {
+        struct dos_file_far next=i+1<s->dpb_count ? s->dpb_chain[i+1] : at(0xffff,0xffff);
+        uint8_t b[4]; w16(b,next.off); w16(b+2,next.seg);
+        s->ops.write(s->ops.arg,lin(plus(s->dpb_chain[i],0x19)),b,4);
+    }
+    if (s->dpb_count) {
+        uint8_t b[4]; w16(b,s->dpb_chain[0].off); w16(b+2,s->dpb_chain[0].seg);
+        s->ops.write(s->ops.arg,lin(l->lol),b,4);
     }
     s->active=true; s->stats.activations++;
 }
@@ -677,5 +775,9 @@ static void destroy(void *arg) {
     s->mounted=false; s->owned=0; memset(s->view,0,sizeof(s->view));
 }
 void dfv2_ifs_backend(struct dfv2_ifs *s,struct dfv2_backend *b) {
-    *b=(struct dfv2_backend){prepare,commit,request,complete,destroy,0,s};
+    static const uint8_t claims[32]={
+        [0x1b>>3]=(1u<<(0x1b&7))|(1u<<(0x1c&7))|(1u<<(0x1f&7)),
+        [0x32>>3]=(1u<<(0x32&7))|(1u<<(0x36&7)),
+        [0x44>>3]=1u<<(0x44&7),[0x73>>3]=1u<<(0x73&7)};
+    *b=(struct dfv2_backend){prepare,commit,request,complete,destroy,claims,s};
 }
