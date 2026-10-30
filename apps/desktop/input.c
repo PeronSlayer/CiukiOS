@@ -150,6 +150,10 @@ void desk_focus(struct desktop *d, int i)
     i=desk_modal_target(d,i);
     if (d->power.state && i>=0 && i<DESK_CLIENTS && d->clients[i].internal!=DESK_INTERNAL_POWER) return;
     if (i >= 0 && (i >= DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized)) return;
+    if (i>=0 && d->clients[i].notice_flash_ns) {
+        d->clients[i].notice_flash_ns=0; d->clients[i].flash=0;
+        focus_damage(d,i);
+    }
     if (i>=0 && d->sh.address_focus) { d->sh.address_focus=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height); }
     if (i>=0 && d->sh.bar_raised && !desk_contains(desk_taskbar(d),d->mouse_x,d->mouse_y)) {
         d->sh.bar_raised=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);

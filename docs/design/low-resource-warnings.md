@@ -55,3 +55,8 @@ Implementation decisions:
 - Show a tray balloon and a notice; Disk Cleanup explicitly launches the
   existing Files cleanup workflow for the affected drive. No automatic purge,
   forced termination or new panic path is involved.
+
+fx-lowdisk retains the researched threshold curve and adds foreground
+protection, taskbar attention and explicit user activation for these notices.
+See [desktop-notice-foreground.md](desktop-notice-foreground.md) for the
+primary-source qualification and the complete activation audit.

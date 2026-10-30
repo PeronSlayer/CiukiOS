@@ -464,9 +464,8 @@ static void restart_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
     (void)ctx;if(!owner)return;
     if(desk_restart_fixture_notice)desk_restart_fixture_notice(kind,pid,flags);
     if(kind==1){
-        if(desk_v3_revoke)desk_v3_revoke(owner);if(desk_v3_pointer_release)desk_v3_pointer_release(owner);
         owner->v3_dialog_kind=2;owner->v3_dialog_pid=pid;owner->v3_restart_flags=flags;
-        desk_shell_message(owner,"Restart CiukiOS","Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation.",0);
+        desk_shell_notice(owner,"Restart CiukiOS","Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation.",0);
     }else if(kind==2){
         if(desk_v3_revoke)desk_v3_revoke(owner);if(desk_v3_pointer_release)desk_v3_pointer_release(owner);
         restart_closing_pending=1;
@@ -690,7 +689,7 @@ void desk_w32_poll(struct desktop *d)
     if(desk_console_poll)desk_console_poll(d);
     fault_poll(d);
     if(restart_closing_pending && !d->v3_dialog_kind){
-        desk_shell_message(d,"Restart CiukiOS","Closing Windows programs...",0);
+        desk_shell_notice(d,"Restart CiukiOS","Closing Windows programs...",0);
         for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)restart_progress_window=d->clients[i].window_id;
         restart_closing_pending=0;
     }
@@ -724,7 +723,7 @@ void desk_w32_poll(struct desktop *d)
                 if(!result)result=desk_task_launch(d,"dosbox",command);
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
-            if(result<0)desk_shell_message(d,"Programs","The program could not be started with its requested arguments or working directory.",1);
+            if(result<0)desk_shell_notice(d,"Programs","The program could not be started with its requested arguments or working directory.",1);
             pending.ready=0;
         }
         if(pending.ready){

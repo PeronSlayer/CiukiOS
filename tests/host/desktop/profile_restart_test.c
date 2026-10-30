@@ -49,7 +49,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 }
 /* Unused native lifecycle callbacks can retain these under ASan. */
 int ciuki_channel_pair(int *fds) { (void)fds;assert(0);return -1; }
-void desk_shell_message(struct desktop *d,const char *title,const char *message,int error)
+void desk_shell_notice(struct desktop *d,const char *title,const char *message,int error)
 { (void)d;(void)title;(void)message;(void)error;assert(0); }
 static void *publish(void *unused)
 {

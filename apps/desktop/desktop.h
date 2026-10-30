@@ -169,6 +169,7 @@ struct desk_client {
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
     int flash;                    /* G18: visual inversion, never activation */
+    uint64_t notice_flash_ns;     /* service notice attention until explicit activation */
     int initial_show;             /* shortcut Run state, consumed on CREATE */
     /* G3: session_aware: the window registered for QUERY_END_SESSION;
      * session_end: 1 send END_SESSION(1) at the end of the session, 2 the

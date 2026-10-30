@@ -981,6 +981,20 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+static void activate_service_notice(void)
+{
+    int notice=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus!=notice && d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+    struct desk_box caption=d.clients[notice].frame;
+    int x=d.mouse_x,y=d.mouse_y;
+    d.mouse_x=caption.x+caption.w-80;d.mouse_y=caption.y+DESK_TITLE/2;
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==notice);
+    struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    desk_input(&d,&click);click.value=0;desk_input(&d,&click);
+    assert(d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].flash);
+    d.mouse_x=x;d.mouse_y=y;
+}
 static void frames(const char *folder)
 {
     const char *themes[]={"ciuki-blue","platinum"};
@@ -1004,12 +1018,12 @@ static void frames(const char *folder)
         key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
         frame(folder,themes[t],"ctrl-alt-del"); d.clients[2].v3_lease_wanted=0;
         struct ciuki_message m; msg(&m,DESK_V3_CRASH,20,2,1); desk_put32(m.data+16,0xc0000005); desk_put32(m.data+20,0x401234); desk_put32(m.data+24,8); memcpy(m.data+28,"game.exe",8);
-        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); frame(folder,themes[t],"crash");
+        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"crash");
         assert(strstr(d.sh.message_text,"game.exe has performed an illegal operation and will be shut down."));
         key(0x0f,1);key(0x0f,0);assert(d.v3_details_open);frame(folder,themes[t],"crash-details");
         assert(strstr(d.v3_details,"Exception: c0000005")&&strstr(d.v3_details,"????????"));
         key(0x1c,1); key(0x1c,0); assert(terminated==t+1);
-        d.v3_restart=restart; msg(&m,DESK_V3_RESTART,4,2,1); desk_put32(m.data+16,2); assert(!desk_v3_receive(&d,root,&m)); frame(folder,themes[t],"restart");
+        d.v3_restart=restart; msg(&m,DESK_V3_RESTART,4,2,1); desk_put32(m.data+16,2); assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"restart");
         key(0x1c,1); key(0x1c,0); assert(restart_count==t+1); flush(); cleanup();
         for(unsigned reason=1;reason<=7;reason++){
             setup();struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=reason,.pid=42};

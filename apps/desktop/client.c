@@ -178,7 +178,7 @@ void desk_drop_client(struct desktop *d, int i)
     uint32_t pid=c->pid, owner=c->owner_id, id=c->window_id;
     if (id) desk_shell_program_remove(d,id);
     char application[sizeof(c->application)]; memcpy(application,c->application,sizeof(application));
-    int was_focused=d->focus==i;
+    int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0;
     if (d->focus == i) desk_focus(d, -1);
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     if (d->drag == i) { d->drag = -1; d->resize_edges=0; d->keyboard_geometry=0; }
@@ -209,7 +209,7 @@ void desk_drop_client(struct desktop *d, int i)
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
-    if (was_focused || d->focus < 0) {
+    if (was_focused || (d->focus < 0 && !background_notice)) {
         int next=desk_next_window(d,i,pid,application);
         for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
             d->clients[j].window && !d->clients[j].minimized) next=j;
@@ -588,7 +588,7 @@ void desk_display_start_recover(struct desktop *d)
     d->sh.want_save=1;
     char text[256];
     snprintf(text,sizeof(text),"CiukiOS could not use your saved display settings.\nThe desktop is using %ux%u.\nChoose a different mode in Display Properties if needed.",d->width,d->height);
-    desk_shell_message(d,"Display Settings",text,0);
+    desk_shell_notice(d,"Display Settings",text,0);
 }
 /* A completed frame acknowledges scanout, never a preference change. Games,
  * DOS returns and watchdog rollbacks all deliver the same notification.
@@ -2367,13 +2367,13 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
         }
         if (result<0) {
             snprintf(text,sizeof(text),"'%s' could not be started.\n%s (%d)",name,strerror(-result),-result);
-            desk_shell_message(d,"Run",text,1);
+            desk_shell_notice(d,"Run",text,1);
         }
         return;
     case DESK_LAUNCH_GAME:
         if (result<0) {
             snprintf(text,sizeof(text),"'%s' could not be started (error %d).",r->label[0] ? r->label : name,-result);
-            desk_shell_message(d,"Games",text,1);
+            desk_shell_notice(d,"Games",text,1);
         }
         return;
     case DESK_LAUNCH_SCHEDULE:
@@ -2381,7 +2381,7 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
         if (result < 0) desk_shell_notify_error(d, "Scheduled task did not start", -result);
         return;
     case DESK_LAUNCH_AUTOPLAY:
-        if (result<0) desk_shell_message(d,"AutoPlay","The selected program could not be started.",1);
+        if (result<0) desk_shell_notice(d,"AutoPlay","The selected program could not be started.",1);
         return;
     default:
         if (result<0) desk_shell_notify_error(d,"Program did not start",-result);
@@ -3317,6 +3317,7 @@ static unsigned stack_band(const struct desktop *d, int i, int v3)
 {
     if (i==DESK_CLIENTS) return d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
+    if (c->notice_flash_ns) return 0; /* unactivated service notices stay below applications */
     return (c->taskman && d->sh.close_program) ? 2u : (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) ? (v3 ? 2u : 0u) : !!(c->v3_style&DESK_V3_TOPMOST);
 }
 void desk_v3_restack(struct desktop *d)
@@ -3569,14 +3570,14 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
             int k=f->valid&(1u<<i)?snprintf(d->v3_details+n,sizeof(d->v3_details)-(unsigned)n,"%s%08x",i%4?" ":"\n",f->stack[i]):
                 snprintf(d->v3_details+n,sizeof(d->v3_details)-(unsigned)n,"%s????????",i%4?" ":"\n");n+=k;
         }
-        desk_shell_message(d,"Windows program error",text,1);return;
+        desk_shell_notice(d,"Windows program error",text,1);return;
     }
     if(f->kind==W32_REPORT_NATIVE_FAULT){
         /* G13: Windows 9x wording for a native program's fault; the program is already shut down. */
         d->v3_dialog_kind=1;
         char title[64];snprintf(title,sizeof(title),"%.40s",f->exe);
         if(desk_native_fault_text(f,d->v3_details,sizeof(d->v3_details))<0)snprintf(d->v3_details,sizeof(d->v3_details),"Details are not available.");
-        desk_shell_message(d,title,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor.",1);return;
+        desk_shell_notice(d,title,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor.",1);return;
     }
     d->v3_dialog_kind=3;
     switch(f->code){
@@ -3591,7 +3592,7 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
     case W32_REFUSE_WIN16:snprintf(text,sizeof(text),"%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include.",f->exe);break;
     default:snprintf(text,sizeof(text),"%.63s is not a valid Win32 application.",f->exe);break;
     }
-    desk_shell_message(d,"Error Starting Program",text,1);
+    desk_shell_notice(d,"Error Starting Program",text,1);
 }
 static int v3_order(struct desktop *d, int peer, int i, const struct desk_packet *p)
 {
@@ -4087,7 +4088,6 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_CRASH: case DESK_V3_RESTART: {
         if (d->v3_dialog_kind) { error=-EBUSY; break; }
         if (p.opcode==DESK_V3_RESTART && !d->v3_restart) { error=-ENOSYS; break; }
-        desk_v3_revoke(d); desk_v3_pointer_release(d);
         d->v3_dialog_kind=p.opcode==DESK_V3_CRASH ? 1 : 2; d->v3_dialog_pid=c->pid; d->v3_restart_flags=p.flags;
         char text[320];
         if (p.opcode==DESK_V3_CRASH) {
@@ -4096,7 +4096,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_w32_fault_dialog(d,&fault);break;
         }
         else snprintf(text,sizeof(text),"Setup wants to restart Windows. CiukiOS will close all Windows programs and finish the installation.");
-        desk_shell_message(d,p.opcode==DESK_V3_CRASH ? "Windows program error" : "Restart CiukiOS",text,p.opcode==DESK_V3_CRASH);
+        desk_shell_notice(d,p.opcode==DESK_V3_CRASH ? "Windows program error" : "Restart CiukiOS",text,p.opcode==DESK_V3_CRASH);
         break;
     }
     case DESK_CLOSE:

@@ -228,6 +228,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+            loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
         if (d->sh.band) {
             int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
             if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
@@ -1720,7 +1722,7 @@ static void media_poll(struct desktop *d)
         int same=a->open && a->active.drive==v->drive && a->active.generation==v->generation && !strcmp(a->active.id,v->id);
         if (same && ok) {
             a->selected=media_worker.choice; a->always=media_worker.always; a->want_commit=1;
-        } else if (same) desk_shell_message(d,"AutoPlay","The media could not be checked. Please try again.",1);
+        } else if (same) desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
     }
 }
 static int media_busy(void)
@@ -2107,7 +2109,7 @@ static void selftest_poll(struct desktop *d)
             selftest_view.shown=v->generation;
             char text[200];
             snprintf(text,sizeof(text),"%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG.",v->reason);
-            desk_shell_message_class(d,"CiukiOS self-test",text,
+            desk_shell_notice_class(d,"CiukiOS self-test",text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }
         break;
@@ -2614,7 +2616,7 @@ static void shell_service(struct desktop *d)
             }
         } else if (!media_worker.started) {
             media_worker.confirm_pending=0;
-            desk_shell_message(d,"AutoPlay","The media could not be checked. Please try again.",1);
+            desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
         }
     }
     desktop_wait("media-result");
@@ -3228,7 +3230,7 @@ static void links_service(struct desktop *d)
     pthread_mutex_unlock(&w->mutex);
     if(edit_done){
         d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
-        if(edit_result<0)desk_shell_message(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
+        if(edit_result<0)desk_shell_notice(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);
     /* The worker may publish a PE after this turn's Win32 poll. Transfer
@@ -3241,7 +3243,7 @@ static void links_service(struct desktop *d)
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
-    else if (completed && result<0) desk_shell_message(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
+    else if (completed && result<0) desk_shell_notice(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */

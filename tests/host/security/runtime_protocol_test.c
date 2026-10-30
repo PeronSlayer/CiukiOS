@@ -138,7 +138,7 @@ int ciuki_proc_list(void *p,uint32_t n){(void)p;(void)n;abort();}
 int ciuki_channel_pair(int p[2]){(void)p;abort();}
 ciuki_pid_t ciuki_spawn(const char *p,char *const a[],char *const e[],const struct ciuki_spawn_fd *f,uint32_t n,uint32_t flags)
 {(void)p;(void)a;(void)e;(void)f;(void)n;(void)flags;abort();}
-void desk_shell_message(struct desktop *d,const char *t,const char *m,int e){(void)d;(void)t;(void)m;(void)e;abort();}
+void desk_shell_notice(struct desktop *d,const char *t,const char *m,int e){(void)d;(void)t;(void)m;(void)e;abort();}
 int acct_sys_close(int fd){return runtime_close(fd);}
 int __ciuki_account_rpc(uint32_t,const void *,uint32_t,void *,uint32_t,uint32_t *);
 static void selector(uint8_t body[312],uint32_t uid,uint64_t generation)

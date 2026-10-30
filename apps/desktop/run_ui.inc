@@ -121,7 +121,9 @@ void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_fi
     strcpy(r->browse_cached,path);
     if (error) {
         /* Keep the picker and allow a new path or Cancel after an I/O error. */
-        desk_shell_message(d,"Browse",strerror(-error),1);
+        if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN)
+            desk_shell_message(d,"Browse",strerror(-error),1);
+        else desk_shell_notice(d,"Browse",strerror(-error),1);
     } else {
         (void)du_file_dialog(r->browser,1,0,"Browse",path,"",run_lister,d);
     }
@@ -154,7 +156,7 @@ void desk_run_result(struct desktop *d,const char *command,int error)
 {
     int i=internal_find(d,DESK_INTERNAL_RUN);
     if (!error) { if (i>=0 && !strcmp(d->sh.run_text,command)) desk_request_close(d,i); return; }
-    if (i<0) i=desk_internal_open(d,DESK_INTERNAL_RUN);
+    if (i<0) i=desk_internal_notice(d,DESK_INTERNAL_RUN);
     if (i>=0 && d->sh.run && (!d->sh.run_length || !strcmp(d->sh.run_text,command))) {
         d->sh.run->busy=0; d->sh.run->select_all=1;
         if (command!=d->sh.run_text) snprintf(d->sh.run_text,sizeof(d->sh.run_text),"%s",command);
@@ -162,5 +164,6 @@ void desk_run_result(struct desktop *d,const char *command,int error)
         damage(d,desk_outer(&d->clients[i]));
     }
     char text[240]; snprintf(text,sizeof(text),"'%.120s' could not be started.\n%s (%d). Check the name and try again.",command,strerror(-error),-error);
-    desk_shell_message(d,"Run",text,1);
+    if (i>=0 && d->focus==i) desk_shell_message(d,"Run",text,1);
+    else desk_shell_notice(d,"Run",text,1);
 }

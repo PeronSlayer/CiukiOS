@@ -20,7 +20,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
 {(void)path;(void)argv;(void)env;(void)fds;(void)count;(void)flags;abort();}
 int desk_w32_fresh_clients(const struct ciuki_proc_system *s,const struct ciuki_proc_record *r,uint32_t pid)
 {(void)s;(void)r;(void)pid;abort();}
-void desk_shell_message(struct desktop *d,const char *title,const char *text,int error)
+void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
 {(void)d;(void)title;(void)text;(void)error;abort();}
 void desk_put32(uint8_t *p,uint32_t v) {(void)p;(void)v;abort();}
 uint32_t desk_get32(const uint8_t *p) {(void)p;abort();}

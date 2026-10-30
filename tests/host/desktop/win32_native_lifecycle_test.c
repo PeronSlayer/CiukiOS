@@ -59,7 +59,7 @@ static int launch(struct desktop *d,const struct desk_program *p)
     assert(d->launch_show==expected_show);
     native_launches++;return 151;
 }
-void desk_shell_message(struct desktop *d,const char *title,const char *text,int error)
+void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
 {(void)d;(void)title;(void)text;(void)error;assert(0);}
 uint32_t desk_w32_record(void *record,uint32_t bytes)
 {

@@ -229,17 +229,26 @@ static void test_second_cd_autoplay(void)
     desk_focus(&d,files);
     eject(3);
     assert(d.focus==files && !d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
-    for (unsigned generation=5;generation<=7;generation+=2) {
+    for (unsigned generation=5;generation<=9;generation+=2) {
         /* Both native and Win32 windows have ordinary focus. Retained launch
          * feedback older than five seconds must not extend that ownership. */
+        c->dosbox=generation==9;
         c->launch_feedback_remote=generation==7; c->launch_frame_pending=1;
         mounted(3,generation,"iso-acc2-vs0","CIUKI_VS0",CIUKI_MEDIA_OPTICAL);
         assert(d.sh.autoplay.open && !d.sh.autoplay.waiting);
         assert(d.sh.autoplay.active.generation==generation && d.sh.autoplay.content.entries==3);
-        assert(d.focus==window() && c->channel==60 && c->window);
+        assert(d.focus==files && c->channel==60 && c->window);
+        int prompt=window(); assert(prompt>=0 && d.clients[prompt].flash && !d.clients[prompt].owner_id);
+        assert(d.clients[prompt].order<c->order);
         desk_autoplay_update(&d,volumes); autoplay_drain(&d);
         assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==generation);
-        if (generation==5) key(DU_KEY_ESC);
+        /* Only the user activates the newly arrived background prompt. */
+        struct desk_box button=desk_task_button(&d,prompt);
+        d.mouse_x=button.x+button.w/2; d.mouse_y=button.y+button.h/2;
+        struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+        desk_input(&d,&click); click.value=0; desk_input(&d,&click);
+        assert(d.focus==prompt && !d.clients[prompt].flash && !d.clients[prompt].notice_flash_ns);
+        if (generation!=7) key(DU_KEY_ESC);
         else {
             key(DU_KEY_ENTER); desk_autoplay_service(&d);
             assert(d.sh.autoplay.phase==AP_LAUNCH_PENDING && d.focus==files);

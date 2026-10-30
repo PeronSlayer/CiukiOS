@@ -347,6 +347,10 @@ void desk_run_browse_ready(struct desktop *, const char *, const struct du_file_
 void desk_run_result(struct desktop *, const char *command, int error);
 void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
+int desk_internal_notice(struct desktop *, int kind);
+/* Asynchronous service messages never acquire foreground input from a window. */
+void desk_shell_notice(struct desktop *, const char *title, const char *text, int error);
+void desk_shell_notice_class(struct desktop *, const char *title, const char *text, int icon);
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
 enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */ };
