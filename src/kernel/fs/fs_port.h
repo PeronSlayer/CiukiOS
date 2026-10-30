@@ -12,6 +12,7 @@
 enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VFS_WAIT_TRANSPORT,VFS_WAIT_CACHE };
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
+struct fs_read_evidence { uint32_t bytes,hits; };
 struct vfs_request {
     void *arg; uint64_t deadline;
     uint64_t (*now)(void *);
@@ -32,6 +33,7 @@ struct vfs_request {
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
     bool storage; /* owns a total durability budget; nested scopes retain it */
+    struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
 };
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
 void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);

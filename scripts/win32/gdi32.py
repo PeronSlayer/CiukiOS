@@ -56,7 +56,7 @@ def build(out, base=0x72000000, flags=None):
     subprocess.run(['clang', *FLAGS, '-c', str(source), '-o', str(obj)], check=True)
     objects.append(str(obj))
     for dll, declarations in [('ntdll', ' w32_stub_hit\n w32_get_services\n w32_stricmp\n memcpy\n memset\n'
-                                        ' w32_shim_stub\n w32_shim_w_stub\n w32_server_exchange\n'),
+                                        ' w32_shim_stub\n w32_shim_w_stub\n w32_server_exchange\n w32_server_exchange_modal\n'),
                               ('kernel32', ' MapViewOfFile@20\n UnmapViewOfFile@4\n CreateFileA@28\n ReadFile@20\n GetFileSize@8\n'
                                            ' SetFilePointer@16\n CloseHandle@4\n FlushFileBuffers@4\n CopyFileA@12\n DeleteFileA@4\n'
                                            ' CreateDirectoryA@8\n RemoveDirectoryA@4\n MoveFileA@8\n GetLastError@0\n GetCurrentProcessId@0\n GetFullPathNameA@16\n GetModuleHandleA@4\n LoadLibraryA@4\n GetProcAddress@8\n SetLastError@4\n WriteFile@20\n'

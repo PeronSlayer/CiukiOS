@@ -10,8 +10,13 @@ int wr_packet(struct wr_server *server,struct wr_session *s,const struct w32r_pa
 {
     memset(out,0,sizeof(*out));out->version=W32R_VERSION;out->id=in->id;out->kind=in->kind;
     if(in->version!=W32R_VERSION||in->error||!in->id){out->error=87;return 0;}
+    if(in->kind==W32R_CALLER){
+        if(in->total || !in->offset || s->input || s->output){out->error=87;return 0;}
+        s->caller_tid=in->offset;out->offset=in->offset;return 0;
+    }
     if(in->kind==W32R_BEGIN){
-        uint32_t pid=s->pid;wr_session_close(s);s->pid=pid;
+        uint32_t pid=s->pid,tid=s->caller_tid;wr_session_close(s);s->pid=pid;s->caller_tid=tid;s->started=server->now;
+        if(in->total>=sizeof(struct w32r_request))s->op=((const struct w32r_request *)(const void *)in->bytes)->op;
         if(in->offset||in->total<sizeof(struct w32r_request)+2||in->total>W32R_MAX){out->error=87;return 0;}
         s->input=malloc(in->total);if(!s->input){out->error=8;return 0;}s->total=in->total;s->id=in->id;
     }

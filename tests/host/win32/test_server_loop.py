@@ -30,6 +30,9 @@ class ServerLoopTests(unittest.TestCase):
         self.assertIn('PASS main-loop', result.stdout)
         print(result.stdout, end='')
 
+    def test_slow_rpc_attribution_and_budget(self):
+        self.execute(3)
+
     def test_session_window_after_idle(self):
         self.execute(0)
 

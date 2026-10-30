@@ -64,7 +64,7 @@ static void modeled_transfer(void) {
 /* Every production vfs_hold record (>= 50 ms) during a measured call. */
 void vfs_hold_observer(char drive,uint32_t ms,const struct vfs_hold_info *owner,uint32_t waiters) {
     (void)drive; (void)waiters;
-    if (!measured) return;
+    if (!measured || owner->file_read) return; /* private read latency is not a drive hold */
     printf("F1-93 vfs_hold ms=%u op=%s site=%s\n",ms,owner->op,owner->site);
     hold_records++; if (ms>hold_record_max) hold_record_max=ms;
 }

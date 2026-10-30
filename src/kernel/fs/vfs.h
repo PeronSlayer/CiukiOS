@@ -119,7 +119,9 @@ struct vfs_hold_info {
     struct fs_task_identity task;
     char op[12];
     char site[12];
+    uint32_t read_bytes,cache_hits; /* hits attributed to this caller and hold segment */
     uint32_t started;
+    bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
 #define VFS_ATTR_OPERATION 1u
@@ -211,6 +213,11 @@ struct vfs {
     char holder; /* atomic diagnostic snapshot of namespace owner's drive */
     struct vfs_hold_info holds[26], namespace_owner;
     uint32_t diagnostic_waiters[26]; /* existing namespace lock, no new lock */
+    struct vfs_hold_info read_report; /* completed reader, emitted on the next unlock */
+    uint32_t read_report_ms,read_report_drive;
+    bool read_report_valid;
+    uint32_t hold_log_time;
+    bool hold_log_valid;
     struct vfs_pending_waits diagnostic_pending; /* namespace owner's values */
     struct vfs_contention_budget diagnostic_budget[27]; /* identity_lock; '-' is 26 */
     unsigned default_drive; /* operation's legacy path-resolution snapshot */

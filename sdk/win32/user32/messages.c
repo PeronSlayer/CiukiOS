@@ -338,7 +338,7 @@ static void msg_from(MSG *m, const struct ciuki_w32_message *n) {
   *m = (MSG){(HWND)(uintptr_t)n->window, n->message, n->wparam,
              (int32_t)n->lparam,         n->time,    {n->x, n->y}};
 }
-BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
+static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h)))
     return u32_fail(1400);
@@ -354,10 +354,11 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
   u32_pump();
   u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
-  if (h && h != (HWND)(intptr_t)-1)
+  if (own_windows || (h && h != (HWND)(intptr_t)-1))
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle &&
-          (u32_windows[i].handle == h || IsChild(h, u32_windows[i].handle)))
+          (own_windows?u32_windows[i].tid==t->id:
+          (u32_windows[i].handle == h || IsChild(h, u32_windows[i].handle))))
         windows[count++] = U32_PTR(u32_windows[i].handle);
   struct ciuki_w32_message_args a = {
       .action = W32_MSG_SELECT,
@@ -366,7 +367,7 @@ BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags) {
       .message = {.window = U32_PTR(h), .message = lo, .wparam = hi},
       .buffer = U32_PTR(windows),
       .bytes = count * 4};
-  if (mask & (QS_POSTMESSAGE | QS_INPUT | QS_HOTKEY)) {
+  if ((!own_windows || count) && (mask & (QS_POSTMESSAGE | QS_INPUT | QS_HOTKEY))) {
     if (!u32_message(&a))
       return 0;
     if (a.result) {
@@ -431,6 +432,10 @@ found:
   u32_mark();
   return 1;
 }
+BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
+{return peek_message(out,h,lo,hi,flags,0);}
+BOOL u32_modal_peek(MSG *out,UINT flags)
+{return peek_message(out,0,0,0,flags,1);}
 BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h))) {

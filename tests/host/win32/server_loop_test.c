@@ -38,7 +38,8 @@ static int loop_close(int);
 
 static struct wr_server *server;
 static uint64_t clock_ms, request_time;
-static unsigned waits, packets, notifications, mode, connection;
+static unsigned waits, packets, notifications, mode, connection,slow_records;
+static char slow_record[160];
 static struct w32r_packet request_packet;
 static int loop_clock(clockid_t id,struct timespec *t)
 {
@@ -54,7 +55,9 @@ static int discard_write(void *o,const char *n,const void *p,size_t len)
 static int discard_patch(void *o,const char *n,size_t at,const void *p,size_t len)
 {(void)at;return discard_write(o,n,p,len);}
 static int discard_sync(void *o,const char *n){(void)o;(void)n;return 0;}
-static void log_line(void *o,const char *line){(void)o;puts(line);}
+static void log_line(void *o,const char *line){
+    (void)o;if(!strncmp(line,"[w32srv] slow-rpc ",18)){slow_records++;snprintf(slow_record,sizeof(slow_record),"%s",line);}puts(line);
+}
 void wr_posix_io(struct wr_io *io,const char *dir)
 {
     (void)dir;
@@ -152,7 +155,17 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<3);
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<4);
+    if(mode==3){
+        struct wr_server s={.io={.log=log_line}};uint64_t last=UINT64_MAX;
+        clock_ms=250;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(!slow_records);
+        clock_ms=251;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(slow_records==1);
+        assert(!strcmp(slow_record,"[w32srv] slow-rpc op=atom_add ms=251 pid=10 tid=77"));
+        clock_ms=1250;rpc_record(&s,&last,W32R_PROGMAN_EXECUTE,10,77,950);assert(slow_records==1);
+        clock_ms=1251;rpc_record(&s,&last,W32R_PROGMAN_EXECUTE,10,77,951);assert(slow_records==2);
+        assert(strstr(slow_record,"op=progman_execute ms=300 pid=10 tid=77"));
+        puts("PASS main-loop slow RPC: strict 250 ms threshold, opcode/PID/TID, one record per second");return 0;
+    }
     clock_ms=100;prepare_request();
     char *args[]={"w32srv",NULL};
     assert(!w32srv_main(1,args));assert(waits==2 && packets==1);

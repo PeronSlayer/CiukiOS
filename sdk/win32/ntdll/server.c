@@ -22,77 +22,139 @@ static void disconnect(void)
     if(endpoint!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,endpoint,0,0);
     endpoint=UINT32_MAX;connected=0;
 }
-static uint32_t packet(uint32_t fd,const struct w32r_packet *in,struct w32r_packet *out,int *unsent)
+/* One ordered channel per process. A timeout detaches the caller's buffers,
+ * not the in-flight mutation: finish/drain it before sending the next RPC.
+ * No replay, no helper thread, no pointers into an expired modal stack. */
+struct pending_rpc {
+    uint32_t id,n,cap,at,total,reading,sent,hello,caller,tid;
+    uint8_t bytes[];
+};
+static struct pending_rpc *pending;
+static struct w32_teb *active;
+static int unsent,modal_active;
+static uint32_t transport_lock(RTL_CRITICAL_SECTION *lock,int (*pump)(void *),void *context)
 {
-    struct ciuki_message m;w32_fill(&m,0,sizeof(m));m.length=256;w32_copy(m.data,in,256);
-    uint32_t r=w32r_gate(CIUKI_SYS_CHANNEL_SEND,fd,(uintptr_t)&m,0);
-    if((int32_t)r<0){if(unsent)*unsent=1;return 1062;}
-    r=w32r_gate(CIUKI_SYS_CHANNEL_RECV,fd,(uintptr_t)&m,0);
-    if(r!=1||m.length!=256||m.fd_count)return 1062;
-    w32_copy(out,m.data,256);
-    if(out->version!=1||out->id!=in->id||out->kind!=in->kind)return 13;
-    return out->error;
+    if(__atomic_load_n(&active,__ATOMIC_ACQUIRE)==NtCurrentTeb())return 170;
+    while(!RtlTryEnterCriticalSection(lock)){
+        /* A GUI peer may own USER while asking for this channel. It must not
+         * sleep on our modal transaction while our pump needs USER back. */
+        if(__atomic_load_n(&modal_active,__ATOMIC_ACQUIRE))return 170;
+        if(pump){if(pump(context))return 1460;}
+        else w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0);
+    }
+    return 0;
 }
-static uint32_t exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used,int *unsent)
+static void retire(void)
 {
-    uint32_t id=++serial;if(!id)id=++serial;
-    struct w32r_packet in,out;uint32_t at=0,total=0;
-    if(n>W32R_MAX)return 87;
-    while(at<n){
-        w32_fill(&in,0,sizeof(in));in.version=1;in.id=id;in.kind=at?W32R_WRITE:W32R_BEGIN;in.total=n;in.offset=at;
-        uint32_t chunk=n-at;if(chunk>232)chunk=232;w32_copy(in.bytes,(const uint8_t *)input+at,chunk);
-        uint32_t e=packet(endpoint,&in,&out,at?NULL:unsent);if(e)return e;
-        at+=chunk;if(out.offset!=at)return 13;total=out.total;
-    }
-    if(total<sizeof(struct w32r_reply)||total>cap)return 13;
-    at=0;
-    while(at<total){
-        w32_fill(&in,0,sizeof(in));in.version=1;in.id=id;in.kind=W32R_READ;in.total=total;in.offset=at;
-        uint32_t e=packet(endpoint,&in,&out,NULL);if(e)return e;
-        uint32_t chunk=total-at;if(chunk>232)chunk=232;
-        if(out.total!=total||out.offset!=at+chunk)return 13;w32_copy((uint8_t *)output+at,out.bytes,chunk);at+=chunk;
-    }
-    *used=total;return 0;
+    if(pending)RtlFreeHeap(NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap,0,pending);
+    pending=NULL;
 }
-
-uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used) {
-    if(!in || !out || !used || n<sizeof(struct w32r_request)+2 || n>W32R_MAX)return 87;
-    *used=0;
-    RTL_CRITICAL_SECTION *lock=NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
-    RtlEnterCriticalSection(lock);
-    const struct w32r_request *request=in;
-    if(request->op<=W32R_FLUSH||request->op==W32R_COMPAT){
-        uint32_t result=broker_exchange(in,n,out,cap,used);RtlLeaveCriticalSection(lock);return result;
-    }
-    uint32_t e=0;
-    for(unsigned attempt=0;attempt<2;attempt++){
-        if(!connected){
-            struct w32r_service a={.version=1,.size=40,.operation=0x200,.action=2,.service=2};
-            e=w32r_gate(CIUKI_SYS_W32,(uintptr_t)&a,sizeof(a),0);
-            if(e||a.error||!a.result){e=a.error?a.error:1062;break;}
-            /* The kernel removes the tracked FD on service exit. Retain a
-             * private CLOEXEC reference so unrelated FD reuse cannot redirect
-             * an RPC; its old channel instead reports the closed peer. */
-            endpoint=w32r_gate(CIUKI_SYS_FCNTL,a.endpoint,F_DUPFD_CLOEXEC,0);
-            if((int32_t)endpoint<0){endpoint=UINT32_MAX;e=8;break;}
-            struct {struct w32r_request r;char empty[2];} hello={.r={.version=1,.op=W32R_CLIENT,.path_bytes=1,.name_bytes=1}};
-            struct w32r_reply reply;uint32_t count=0;
-            e=exchange(&hello,sizeof(hello.r)+2,&reply,sizeof(reply),&count,NULL);
-            if(!e)e=count==sizeof(reply)&&reply.version==1?reply.error:13;
-            if(e){disconnect();break;}
-            connected=1;
+static uint32_t start(const void *input,uint32_t n,uint32_t cap,uint32_t hello)
+{
+    void *heap=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap;
+    pending=RtlAllocateHeap(heap,0,sizeof(*pending)+n+cap);
+    if(!pending)return 8;
+    w32_fill(pending,0,sizeof(*pending));pending->n=n;pending->cap=cap;pending->hello=hello;
+    pending->tid=(uint32_t)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread;
+    pending->id=++serial;if(!pending->id)pending->id=++serial;
+    w32_copy(pending->bytes,input,n);return 0;
+}
+static uint32_t progress(int (*pump)(void *),void *context)
+{
+    struct pending_rpc *p=pending;
+    for(;;){
+        struct w32r_packet in,out;w32_fill(&in,0,sizeof(in));
+        in.version=1;in.id=p->id;in.total=p->reading?p->total:p->n;in.offset=p->at;
+        in.kind=p->reading?W32R_READ:p->at?W32R_WRITE:W32R_BEGIN;
+        if(!p->caller && p->tid){in.kind=W32R_CALLER;in.total=0;in.offset=p->tid;}
+        uint32_t chunk=in.total-p->at;if(chunk>232)chunk=232;
+        if(in.kind!=W32R_CALLER && !p->reading)w32_copy(in.bytes,p->bytes+p->at,chunk);
+        struct ciuki_message m;w32_fill(&m,0,sizeof(m));m.length=256;w32_copy(m.data,&in,256);
+        int32_t r=(int32_t)w32r_gate(p->sent?CIUKI_SYS_CHANNEL_RECV:CIUKI_SYS_CHANNEL_SEND,endpoint,(uintptr_t)&m,pump?1:0);
+        if(r==-11 || r==-4){
+            if(pump){if(pump(context))return 1460;}
+            else w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0);
+            continue;
         }
-        int unsent=0;e=exchange(in,n,out,cap,used,&unsent);
-        if(!e)break;
-        disconnect();
-        /* Only a failed first send proves no mutation reached the server.
-         * A lost reply or a partially written request is never replayed.
-         * The retained reference detects restart even when the kernel's
-         * tracked descriptor has already been reused by another operation. */
-        if(!unsent)break;
+        if(r<0 || (p->sent && (r!=1 || m.length!=256 || m.fd_count)))return 1062;
+        if(!p->sent){p->sent=1;continue;}
+        w32_copy(&out,m.data,256);p->sent=0;
+        if(out.version!=1 || out.id!=in.id || out.kind!=in.kind)return 13;
+        if(out.error)return out.error;
+        if(in.kind==W32R_CALLER){if(out.offset!=p->tid)return 13;p->caller=1;continue;}
+        if(out.offset!=p->at+chunk)return 13;
+        if(p->reading){
+            if(out.total!=p->total)return 13;
+            w32_copy(p->bytes+p->n+p->at,out.bytes,chunk);p->at+=chunk;
+            if(p->at==p->total)return 0;
+        }else{
+            p->at+=chunk;
+            if(p->at==p->n){
+                if(out.total<sizeof(struct w32r_reply) || out.total>p->cap)return 13;
+                p->total=out.total;p->at=0;p->reading=1;
+            }
+        }
     }
+}
+static uint32_t drive(int (*pump)(void *),void *context)
+{
+    unsent=0;
+    uint32_t e=progress(pump,context);
+    if(e==1062 && !pending->hello && !pending->reading && !pending->at && !pending->sent)unsent=1;
+    if(!e && pending->hello){
+        struct w32r_reply reply;w32_copy(&reply,pending->bytes+pending->n,sizeof(reply));
+        e=pending->total==sizeof(reply)&&reply.version==1?reply.error:13;
+    }
+    if(e && e!=1460){retire();disconnect();}
+    return e;
+}
+static uint32_t server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used,
+                               int (*pump)(void *),void *context)
+{
+    if(!in || !out || !used || n<sizeof(struct w32r_request)+2 || n>W32R_MAX)return 87;
+    *used=0;if(cap>W32R_MAX)cap=W32R_MAX;
+    /* The modal callback may call ordinary USER APIs. Never interleave their
+     * packets with this request or recursively wait on its own channel. */
+    if(__atomic_load_n(&active,__ATOMIC_ACQUIRE)==NtCurrentTeb())return 170;
+    RTL_CRITICAL_SECTION *lock=NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
+    uint32_t e=transport_lock(lock,pump,context);if(e)return e;
+    __atomic_store_n(&modal_active,pump!=NULL,__ATOMIC_RELEASE);
+    __atomic_store_n(&active,NtCurrentTeb(),__ATOMIC_RELEASE);
+    unsigned attempts=0;
+    const struct w32r_request *request=in;
+    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT){e=broker_exchange(in,n,out,cap,used);goto done;}
+    if(pending){
+        e=drive(pump,context);if(e)goto done;
+        if(pending->hello)connected=1;
+        retire();
+    }
+retry:
+    if(!connected){
+        struct w32r_service a={.version=1,.size=40,.operation=0x200,.action=2,.service=2};
+        e=w32r_gate(CIUKI_SYS_W32,(uintptr_t)&a,sizeof(a),0);
+        if(e || a.error || !a.result){e=a.error?a.error:1062;goto done;}
+        endpoint=w32r_gate(CIUKI_SYS_FCNTL,a.endpoint,F_DUPFD_CLOEXEC,0);
+        if((int32_t)endpoint<0){endpoint=UINT32_MAX;e=8;goto done;}
+        struct {struct w32r_request r;char empty[2];} hello={.r={.version=1,.op=W32R_CLIENT,.path_bytes=1,.name_bytes=1}};
+        e=start(&hello,sizeof(hello.r)+2,sizeof(struct w32r_reply),1);if(e){disconnect();goto done;}
+        e=drive(pump,context);if(e)goto done;
+        struct w32r_reply reply;w32_copy(&reply,pending->bytes+pending->n,sizeof(reply));
+        e=pending->total==sizeof(reply)&&reply.version==1?reply.error:13;
+        retire();if(e){disconnect();goto done;}connected=1;
+    }
+    e=start(in,n,cap,0);if(e)goto done;
+    e=drive(pump,context);if(e){if(unsent && !attempts++){goto retry;}goto done;}
+    w32_copy(out,pending->bytes+pending->n,pending->total);*used=pending->total;retire();
+done:
+    __atomic_store_n(&active,NULL,__ATOMIC_RELEASE);__atomic_store_n(&modal_active,0,__ATOMIC_RELEASE);
     RtlLeaveCriticalSection(lock);return e;
 }
+uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{return server_exchange(in,n,out,cap,used,NULL,NULL);}
+/* Private builtin seam; deliberately not a new public SDK contract. */
+uint32_t w32_server_exchange_modal(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used,
+                                   int (*pump)(void *),void *context)
+{return server_exchange(in,n,out,cap,used,pump,context);}
 /* --- sec-user-05: ADVAPI32's token/SID facade reads the protected
  * per-install machine SID (RB_MACHINE_ID, empty request, 32-byte reply:
  * version, A, B, C, volume u64, account generation u64) over this process's
@@ -102,7 +164,7 @@ uint32_t w32_registry_machine(uint32_t out[8])
 {
     if(!out)return 87;
     RTL_CRITICAL_SECTION *lock=NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
-    RtlEnterCriticalSection(lock);
+    uint32_t lock_error=transport_lock(lock,NULL,NULL);if(lock_error)return lock_error;
     uint8_t reply[32];uint32_t used=0;
     uint32_t e=broker_rpc(RB_MACHINE_ID,NULL,0,reply,sizeof(reply),&used);
     RtlLeaveCriticalSection(lock);

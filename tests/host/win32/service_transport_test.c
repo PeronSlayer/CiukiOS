@@ -27,6 +27,7 @@ static void mapped_log(void *p,const char *n){(void)p;disk_io.log(disk_io.opaque
 static uint64_t request_id;
 static unsigned operation,total;
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *lock){assert(lock&&!locked);locked=1;return 0;}
+BOOLEAN W32API RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *p){assert(p);if(locked)return 0;locked=1;return 1;}
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *lock){assert(lock&&locked);locked=0;return 0;}
 void *W32API RtlAllocateHeap(void *heap,ULONG flags,uint32_t n){(void)heap;(void)flags;return malloc(n);}
 BOOLEAN W32API RtlFreeHeap(void *heap,ULONG flags,void *p){(void)heap;(void)flags;free(p);return 1;}

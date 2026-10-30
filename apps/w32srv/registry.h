@@ -24,7 +24,7 @@ struct wr_handle {
 struct wr_hive { uint64_t sequence, dirty_since; unsigned slot, dirty; size_t text; };
 /* I/O is injectable to fault the exact production write/fsync stages.
  * read: 0 absent, 1 present, -1 I/O error; caller frees returned bytes.
- * write: opens/truncates only the inactive slot; patch changes its marker.
+ * write: opens/truncates only the inactive slot; patch changes its marker or extends the cache-only directory journal.
  * fsync must flush data AND metadata. Diagnostics contain no private data. */
 struct wr_io {
     void *opaque;
@@ -121,7 +121,8 @@ uint32_t wr_new_id(struct wr_server *);
 void wr_posix_io(struct wr_io *, const char *directory);
 /* Per authenticated channel. A malformed fragment discards only its request. */
 struct wr_session {
-    uint32_t pid, id, total, received;
+    uint32_t pid, id, total, received, caller_tid, op;
+    uint64_t started; /* first request fragment, for end-to-end server attribution */
     uint8_t *input, *output;
     size_t output_bytes;
 };

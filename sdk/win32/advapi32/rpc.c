@@ -9,6 +9,9 @@ void w32r_last_error(uint32_t e){NtCurrentTeb()->LastErrorValue=e;}
 uint32_t w32r_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used) {
     return w32_server_exchange(in,n,out,cap,used);
 }
+extern uint32_t w32_server_exchange_modal(const void *,uint32_t,void *,uint32_t,uint32_t *,int (*)(void *),void *);
+uint32_t w32r_exchange_modal(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used,int (*pump)(void *),void *context)
+{return w32_server_exchange_modal(in,n,out,cap,used,pump,context);}
 void *w32r_alloc(uint32_t n) {
     void *heap=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap;
     return heap?RtlAllocateHeap(heap,0,n?n:1):0;
