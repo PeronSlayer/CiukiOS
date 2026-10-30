@@ -152,7 +152,7 @@ BOOL u32_create_wire(struct u32_window *w) {
   }
   uint8_t data[100];
   w32_fill(data, 0, sizeof(data));
-  desk_put32(data, u32_style(w));
+  desk_put32(data, u32_style(w) | (!(w->style & WS_VISIBLE) ? DESK_V3_CREATE_HIDDEN : 0));
   struct u32_window *owner = u32_wire_owner(w);
   if (owner) {
     desk_put32(data + 4, owner->wire);
@@ -171,8 +171,8 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
-  uint8_t identity[4];desk_put32(identity,U32_PTR(w->handle));
-  if(!u32_wire(w,DESK_V3_WIN32_HWND,identity,4,-1))return 0;
+  uint8_t identity[8];desk_put32(identity,U32_PTR(w->handle));desk_put32(identity+4,w->tid);
+  if(!u32_wire(w,DESK_V3_WIN32_HWND,identity,8,-1))return 0;
   if (w->exstyle&0x10u) {
     desk_put32(identity,1);
     if (!u32_wire(w,DESK_ACCEPT_FILES,identity,4,-1)) return 0;

@@ -78,7 +78,7 @@ STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 
              'arm', 'note', 'wizard'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
 ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut'}
-ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note'}
+ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
                'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries'}
@@ -592,6 +592,9 @@ def validate_case(case, root=ROOT):
                 refuse(item.get('reducer', 'lines') in REDUCERS, 'figure reducer: ' + ', '.join(REDUCERS))
                 refuse(type(item.get('page', True)) is bool, 'figure %s: page is a boolean' % item['name'])
             else:
+                refuse(type(item.get('tcg_user_work', False)) is bool, 'tcg_user_work is a boolean')
+                refuse(not item.get('tcg_user_work') or case.get('profile', '').startswith('qemu-'),
+                       'tcg_user_work applies only to a QEMU profile')
                 refuse(('min' in item) or ('max' in item), 'assertion %s: min and/or max' % item['name'])
                 refuse('known_failure' not in item or isinstance(item['known_failure'], dict) and item['known_failure'].get('directive'),
                        'assertion %s: known_failure {"directive": ...}' % item['name'])
@@ -649,6 +652,88 @@ def qemu_args(case):
 
 
 # ---- timeline ----------------------------------------------------------------
+
+def responsiveness_gap(hit, lines):
+    """Fail closed unless this window's thread was runnable, doing user work.
+
+    Use guest times and kernel CPU/block counters. Host arrival time and the
+    process's aggregate CPU share cannot establish what the UI thread did.
+    """
+    def fields(row):
+        return dict(re.findall(r'\b([a-z_]+)=([^ ]+)', row['text']))
+    def number(f, key):
+        try:
+            return int(f[key])
+        except (KeyError, ValueError):
+            return None
+    gap = fields(hit)
+    pid, window = gap.get('pid'), gap.get('window')
+    result = {'line': hit['i'] + 1, 'pid': pid, 'window': window, 'classification': 'unattributed'}
+    same_boot = [r for r in lines if r.get('boot') == hit.get('boot')]
+    identities = [fields(r) for r in same_boot if r['i'] <= hit['i'] and
+                  re.match(r'^\[user \d+\] \[desktop\] window-thread ', r['text']) and
+                  fields(r).get('pid') == pid and fields(r).get('window') == window]
+    start_ns = number(gap, 'sent_ns')
+    recovered = next((fields(r) for r in same_boot if r['i'] > hit['i'] and
+                      re.match(r'^\[user \d+\] \[desktop\] not-responding ', r['text']) and
+                      fields(r).get('pid') == pid and fields(r).get('window') == window and
+                      fields(r).get('state') == '0'), None)
+    end_ns = number(recovered or {}, 'now_ns')
+    if not identities or start_ns is None or not start_ns or end_ns is None or end_ns <= start_ns:
+        return result
+    tid = identities[-1].get('tid')
+    start, end = start_ns / 1000000, end_ns / 1000000
+    result.update(tid=tid, start_ms=start, end_ms=end)
+    activity = []
+    for row in same_boot:
+        text = row['text']
+        if not text.startswith('[win32] '):
+            continue
+        f = fields(row)
+        if f.get('pid') != pid or f.get('tid') != tid:
+            continue
+        a, b = number(f, 'start_ms'), number(f, 'end_ms')
+        if a is None or b is None or b <= start or a >= end:
+            continue
+        if text.startswith(('[win32] syscall-slow ', '[win32] syscall-suppressed ')):
+            result.update(classification='ciukios-wait', evidence=row['i'] + 1, wait=f.get('wait', 'suppressed'))
+            return result
+        if text.startswith('[win32] activity '):
+            user, kernel, blocked = (number(f, k) for k in ('user_ms', 'kernel_ms', 'blocked_ms'))
+            if None in (user, kernel, blocked) or min(user, kernel, blocked) < 0 or b <= a or user + kernel > b - a + 1:
+                return result
+            if blocked:
+                result.update(classification='ciukios-wait', evidence=row['i'] + 1, wait='blocked')
+                return result
+            activity.append((a, b, user, kernel, f.get('task')))
+    activity.sort()
+    covered, user, kernel, tasks = start, 0, 0, set()
+    for a, b, u, k, task in activity:
+        # Long or overlapping aggregates cannot prove a gap's CPU split.
+        if a > covered + 1 or b - a > 2000 or (covered > start and a < covered):
+            return result
+        fraction = (min(b, end) - max(a, start)) / (b - a)
+        user += u * fraction; kernel += k * fraction
+        tasks.add(task); covered = max(covered, b)
+    result.update(user_ms=round(user, 3), kernel_ms=round(kernel, 3), blocked_ms=0)
+    if covered < end or len(tasks) != 1 or None in tasks:
+        return result
+    # A drive/namespace hold from this kernel task is independent corroboration
+    # of a system wait, even if the syscall finished outside the assertion.
+    for row in same_boot:
+        if row['i'] < hit['i'] or not row['text'].startswith('[storage] '):
+            continue
+        f = fields(row)
+        if f.get('task', '').rsplit('#', 1)[-1] not in tasks:
+            continue
+        a, b = number(f, 'start_ms'), number(f, 'end_ms')
+        if a is not None and b is not None and a < end and b > start and b - a > 250:
+            result.update(classification='ciukios-wait', evidence=row['i'] + 1, wait='storage')
+            return result
+    if user > kernel and user >= (end - start) / 2:
+        result['classification'] = 'tcg-user-work'
+    return result
+
 
 class Timeline:
     """Serial lines of an acceptance boot sequence (run.py parser interface).
@@ -1385,6 +1470,11 @@ class Session:
                 row.update(status='not_run', reason='window step did not run' if pattern is not None else 'placeholder never captured')
                 out['assertions'].append(row); continue
             hits = [r for r in self.parser.lines[start:end] if pattern.match(r['text'])]
+            if item.get('tcg_user_work'):
+                gaps = [responsiveness_gap(h, self.parser.lines) for h in hits]
+                row['gaps'] = gaps
+                row['raw_count'] = len(hits)
+                hits = [h for h, g in zip(hits, gaps) if g['classification'] != 'tcg-user-work']
             ok = len(hits) >= item.get('min', 0) and ('max' not in item or len(hits) <= item['max'])
             row.update(status='pass' if ok else ('known_fail' if item.get('known_failure') else 'fail'), count=len(hits),
                        window=[start + 1, end], first=[{'line': h['i'] + 1, 'text': h['text'][:200]} for h in hits[:3]])
@@ -1598,6 +1688,15 @@ def describe(row):
             out.append('step %s %s: %s%s' % (step['name'], step['status'].upper(), step.get('reason', '')[:150],
                                              ' (directive %s)' % step['known_failure']['directive'] if step.get('known_failure') else ''))
         for assertion in acc.get('assertions', []):
+            if assertion.get('raw_count'):
+                gaps = assertion['gaps']
+                out.append('responsiveness %s: raw=%u ciukios-or-unattributed=%u tcg-user-work=%u' % (
+                    assertion['name'], assertion['raw_count'], assertion['count'],
+                    sum(g['classification'] == 'tcg-user-work' for g in gaps)))
+                for g in gaps[:3]:
+                    out.append('gap line=%s pid=%s tid=%s %s user_ms=%s kernel_ms=%s blocked_ms=%s' % (
+                        g['line'], g['pid'], g.get('tid', '?'), g['classification'],
+                        g.get('user_ms', '?'), g.get('kernel_ms', '?'), g.get('blocked_ms', '?')))
             if assertion['status'] != 'pass':
                 out.append('assertion %s %s (count %s)%s' % (assertion['name'], assertion['status'].upper(), assertion.get('count'),
                            ' directive: ' + str(assertion['known_failure'].get('directive')) if assertion.get('known_failure') else ''))

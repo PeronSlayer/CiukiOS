@@ -82,7 +82,11 @@ static void links(void){
   assert(!METHOD(link,12,HRESULT(*)(struct interface *,uint16_t *))(link,&hotkey) && hotkey==0x0646);
   assert(!METHOD(link,0,HRESULT(*)(struct interface *,const SHELL_GUID *,void **))(link,&persist_id,(void **)&persist));
   WCHAR filename[260];assert(shell_wide("C:\\WINDOWS\\Desktop\\Fixture.lnk",filename,260));
+  extern unsigned host_file_model_us,host_file_barriers;
+  unsigned before_us=host_file_model_us,before_barriers=host_file_barriers;
   assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,filename,1));
+  assert(host_file_model_us-before_us<50000 && host_file_barriers==before_barriers);
+  printf("PASS fx-q3shortcut IShellLink Save model_us=%u barriers=0\n",host_file_model_us-before_us);
   HANDLE h=CreateFileA("C:\\WINDOWS\\Desktop\\Fixture.lnk",0x80000000,1,0,3,0,0);assert(h!=K32_INVALID);
   uint8_t bytes[4096];DWORD got;assert(ReadFile(h,bytes,sizeof(bytes),&got,0));CloseHandle(h);
   struct desk_launch_record expected={.label="Fixture \xe2\x82\xac",.target="C:\\Program Files\\Ciuki Fixture\\fixture.exe",.arguments="--title \"two words\"",.directory="C:\\Program Files\\Ciuki Fixture",.icon="C:\\Program Files\\Ciuki Fixture\\fixture.exe",.show=3,.icon_index=-3,.hotkey=0x0646},decoded;
@@ -104,6 +108,15 @@ static void links(void){
   assert(!METHOD(link,13,HRESULT(*)(struct interface *,uint16_t))(link,0));
   assert(!METHOD(link,12,HRESULT(*)(struct interface *,uint16_t *))(link,&hotkey) && !hotkey);
   assert(!METHOD(link,13,HRESULT(*)(struct interface *,uint16_t))(link,0x0646));
+  WCHAR bad_file[260];assert(shell_wide("C:\\WINDOWS\\Desktop\\CloseError.lnk",bad_file,260));
+  extern BOOL host_close_failure;
+  host_close_failure=1;
+  assert(METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,bad_file,0)==(HRESULT)0x8007045du);
+  assert(GetFileAttributesA("C:\\WINDOWS\\Desktop\\CloseError.lnk")==~0u);
+  assert(!METHOD(persist,4,HRESULT(*)(struct interface *))(persist)); /* still dirty */
+  host_full=1;
+  assert(METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,bad_file,0)==(HRESULT)0x80070070u);
+  host_full=0;
   assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,filename,1));
   char target[260];assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0));assert(!strcmp(target,expected.target));
   assert(METHOD(persist,2,ULONG(*)(struct interface *))(persist)==1);assert(METHOD(link,2,ULONG(*)(struct interface *))(link)==0);METHOD(factory,2,ULONG(*)(struct factory *))(factory);

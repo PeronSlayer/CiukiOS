@@ -245,11 +245,11 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         out->key=a->id;if(r->op==W32R_ATOM_NAME){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);}return 0;
     }
     if(r->op==W32R_WINDOW_ALLOC){
-        if(!r->index)return 87;
+        if(!r->index || (r->key && r->key!=0xfffffffdu))return 87;
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,0,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
+        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,r->key,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
         w->next=d->windows;d->windows=w;d->bytes+=cost;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;
@@ -268,7 +268,7 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
         struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
         if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-25]||memchr(title,0,r->data_bytes-25)||!wr_name(title)||v.parent==v.hwnd)return 87;
-        if(v.parent){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
+        if(v.parent && v.parent!=0xfffffffdu){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
         size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
         char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;

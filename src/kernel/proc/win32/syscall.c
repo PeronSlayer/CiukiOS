@@ -6,6 +6,7 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/display.h>
 #include <ciuki/w32_core.h>
+#include "latency.h"
 extern uint32_t w32_snapshot_call(struct proc_thread *,struct ciuki_w32_snapshot_args *);
 extern uint32_t w32_process_call(struct proc_thread *,struct ciuki_w32_spawn_args *);
 extern uint32_t w32_file_call(struct proc_thread *,struct ciuki_w32_file_args *);
@@ -28,9 +29,8 @@ static uint32_t create_thread(struct proc_thread *self, struct ciuki_w32_thread 
     a->tid = t->tid; task_start(t->task);
     return 0;
 }
-int32_t w32_syscall(struct trap_frame *tf)
+static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *self, uint32_t *operation, uint32_t *action)
 {
-    struct proc_thread *self = proc_thread_for(g_current);
     if (!self || self->process->state != PROC_LIVE) {
         tf->eax = (uint32_t)-EPERM; return -EPERM;
     }
@@ -49,6 +49,14 @@ int32_t w32_syscall(struct trap_frame *tf)
     bool replaced = false;
     if (!err) {
         struct ciuki_w32_header *h = (void *)record;
+        *operation=h->operation;
+        switch (h->operation) {
+        case W32_FILE: *action=((struct ciuki_w32_file_args *)record)->action; break;
+        case W32_OBJECT: *action=((struct ciuki_w32_object_args *)record)->action; break;
+        case W32_SYSTEM: *action=((struct ciuki_w32_system_args *)record)->action; break;
+        case W32_MESSAGE: *action=((struct ciuki_w32_message_args *)record)->action; break;
+        case W32_SERVICE: *action=((struct ciuki_w32_service_args *)record)->action; break;
+        }
         switch (h->operation) {
         case W32_COMPAT: status=w32_compat_call(self,(void *)record);break;
         case W32_REPORT: status=w32_report_call(self,(void *)record);break;
@@ -129,4 +137,68 @@ int32_t w32_syscall(struct trap_frame *tf)
        ((struct ciuki_w32_wait_args *)record)->result==W32_WAIT_IO_COMPLETION)
         if(!w32_apc_deliver(self,tf)){tf->eax=W32_STATUS_NO_MEMORY;return (int32_t)W32_STATUS_NO_MEMORY;}
     return result;
+}
+
+/* Diagnostic policy is replayed with a deterministic clock on the host. */
+static void w32_latency_begin(struct task *task, uint64_t now)
+{
+    task->w32_wait_kind=0;
+    if (!task->w32_activity_valid) {
+        task->w32_activity_valid=true; task->w32_activity_start=now;
+        task->w32_activity_user=task->user_ticks; task->w32_activity_kernel=task->kernel_ticks;
+        task->w32_activity_blocked=task->blocked_ticks;
+    }
+}
+static void w32_latency_record(struct task *task, struct proc_thread *thread,
+    uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
+{
+    uint64_t elapsed=end-start;
+    if (end-task->w32_slow_window>=2000) {
+        if (task->w32_slow_suppressed)
+            klog("[win32] syscall-suppressed pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu count=%u max_ms=%u",
+                thread->process->pid,thread->tid,task->id,task->w32_slow_window,end,
+                task->w32_slow_suppressed,task->w32_slow_max);
+        task->w32_slow_window=end; task->w32_slow_count=task->w32_slow_suppressed=task->w32_slow_max=0;
+    }
+    if (elapsed>250) {
+        if (task->w32_slow_count++<8)
+            klog("[win32] syscall-slow pid=%u tid=%u task=%u name=%s op=%u action=%u start_ms=%llu end_ms=%llu ms=%llu wait=%s blocked_ms=%llu",
+                thread->process->pid,thread->tid,task->id,w32_call_name(operation,action),operation,action,
+                start,end,elapsed,w32_wait_name(task->w32_wait_kind,task->blocked_ticks-blocked,operation),task->blocked_ticks-blocked);
+        else { task->w32_slow_suppressed++; if (elapsed>task->w32_slow_max) task->w32_slow_max=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed; }
+    }
+    if (end-task->w32_activity_start>=1000) {
+        klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu",
+            thread->process->pid,thread->tid,task->id,task->w32_activity_start,end,
+            task->user_ticks-task->w32_activity_user,task->kernel_ticks-task->w32_activity_kernel,
+            task->blocked_ticks-task->w32_activity_blocked);
+        task->w32_activity_start=end; task->w32_activity_user=task->user_ticks;
+        task->w32_activity_kernel=task->kernel_ticks; task->w32_activity_blocked=task->blocked_ticks;
+    }
+}
+int32_t w32_syscall(struct trap_frame *tf)
+{
+    struct task *task=g_current;
+    struct proc_thread *thread=proc_thread_for(task);
+    uint64_t start=w32_now(), blocked=task->blocked_ticks;
+    uint32_t operation=0, action=0;
+    w32_latency_begin(task,start);
+    int32_t result=w32_dispatch_record(tf,thread,&operation,&action);
+    if (thread) w32_latency_record(task,thread,start,w32_now(),blocked,operation,action);
+    return result;
+}
+
+/* Native calls issued by the Win32 personality (core/syscall.c). */
+void w32_native_call_begin(uint64_t *start,uint64_t *blocked)
+{
+    *start=w32_now(); *blocked=g_current->blocked_ticks;
+    w32_latency_begin(g_current,*start);
+}
+void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
+{
+    struct proc_thread *thread=proc_thread_for(g_current);
+    if (!thread) return;
+    if (!g_current->w32_wait_kind && g_current->blocked_ticks>blocked &&
+        (nr==CIUKI_SYS_CHANNEL_SEND || nr==CIUKI_SYS_CHANNEL_RECV)) g_current->w32_wait_kind=6;
+    w32_latency_record(g_current,thread,start,w32_now(),blocked,W32_NATIVE_DIAGNOSTIC,nr);
 }

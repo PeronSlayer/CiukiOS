@@ -1,0 +1,45 @@
+/* Native desktop/file/sleep calls of a Win32 thread use the same policy.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/kernel.h>
+#include <ciuki/w32_objects.h>
+#include <ciuki/w32_core.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <string.h>
+#include "../../../src/kernel/proc/win32/latency.h"
+struct task *g_current;
+volatile uint64_t g_ticks;
+static struct proc_thread thread;
+static unsigned slow,calls,delay_ms=300;
+static char last[512];
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"native latency line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
+void klog(const char *fmt,...) {
+    va_list ap;va_start(ap,fmt);vsnprintf(last,sizeof(last),fmt,ap);va_end(ap);
+    slow+=strstr(last,"syscall-slow ")!=NULL;
+}
+struct proc_thread *proc_thread_for(const struct task *task) { return task==g_current?&thread:NULL; }
+uint64_t w32_now(void) { return g_ticks; }
+#include "syscall_latency_policy.inc"
+void w32_native_call_begin(uint64_t *,uint64_t *) __attribute__((weak));
+void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
+#include "native_latency_hooks.inc"
+static void syscall_dispatch_inner(struct trap_frame *tf) {
+    calls++;g_ticks+=delay_ms;g_current->blocked_ticks+=delay_ms;tf->eax=123;
+}
+#include "native_latency_dispatch.inc"
+int main(void) {
+    struct task task={.id=56,.win32=true};struct process process={.pid=12};
+    g_current=&task;thread=(struct proc_thread){.tid=23,.process=&process,.task=&task};
+    struct trap_frame tf={.eax=CIUKI_SYS_CHANNEL_RECV};
+    syscall_dispatch(&tf);
+    CHECK(slow==1 && calls==1 && tf.eax==123);
+    CHECK(strstr(last,"name=IPCReceive") && strstr(last,"wait=ipc") && strstr(last,"blocked_ms=300"));
+    delay_ms=100;tf.eax=CIUKI_SYS_SLEEP_MS;syscall_dispatch(&tf);
+    CHECK(slow==1 && calls==2 && tf.eax==123 && !task.w32_wait_kind);
+    delay_ms=300;tf.eax=CIUKI_SYS_W32;syscall_dispatch(&tf);CHECK(slow==1 && calls==3);
+    task.win32=false;tf.eax=CIUKI_SYS_CHANNEL_RECV;syscall_dispatch(&tf);
+    CHECK(slow==1 && calls==4 && tf.eax==123);
+    puts("PASS Win32 native syscall attribution: IPCReceive, blocked time, short Sleep, no double record for call 96, native callers unchanged");
+    return 0;
+}

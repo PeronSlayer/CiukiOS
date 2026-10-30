@@ -3431,6 +3431,21 @@ static void run(void) {
     ValidateRect(windows[i], 0);
   }
   ui_kernel_switch(0);
+  {
+    HWND previous=GetFocus();
+    HWND message=CreateWindowExA(0,"USER fixture","",WS_VISIBLE,0,0,0,0,U32_MESSAGE,0,0,0);
+    CHECK(message && IsWindow(message) && GetParent(message)==U32_MESSAGE);
+    CHECK(!u32_window(message)->wire && !IsWindowVisible(message));
+    ShowWindow(message,5 /* SW_SHOW */);
+    CHECK(SetWindowPos(message,0,0,0,0,0,SWP_SHOWWINDOW|SWP_NOACTIVATE));
+    CHECK(!IsWindowVisible(message) && GetFocus()==previous);
+    CHECK(!SetFocus(message) && GetFocus()==previous);
+    CHECK(FindWindowExA(U32_MESSAGE,0,"USER fixture","")==message);
+    CHECK(FindWindowA("USER fixture","")!=message);
+    CHECK(SendMessageA(message,WM_NULL,0,0)==0);
+    CHECK(DestroyWindow(message));
+    puts("PASS fx-q3shortcut message-only HWND dispatch, discovery, invisibility and no focus");
+  }
   child = CreateWindowExA(0, "USER fixture", "child", WS_CHILD | WS_VISIBLE, 5,
                           5, 20, 20, windows[0], (HANDLE)5, 0, 0);
   CHECK(child);

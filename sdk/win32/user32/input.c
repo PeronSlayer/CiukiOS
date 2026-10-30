@@ -289,7 +289,7 @@ HWND W32API SetFocus(HWND h) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
-  if (h && (!IsWindowEnabled(h) || GetWindowThreadProcessId(h, 0) != t->id)) {
+  if (h && (!u32_root(u32_window(h)) || !IsWindowEnabled(h) || GetWindowThreadProcessId(h, 0) != t->id)) {
     u32_fail(87);
     return 0;
   }

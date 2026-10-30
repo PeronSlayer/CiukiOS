@@ -93,7 +93,8 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);
     assert(desk_parse(&m,1,&s,&p) && p.style==DESK_V3_CONTEXTHELP);
-    desk_put32(m.data+16,DESK_V3_CONTEXTHELP*2); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_CREATE_HIDDEN); assert(desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_CREATE_HIDDEN*2); assert(!desk_parse(&m,1,&s,&p));
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1); desk_put32(m.data+40,DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST);
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));
     desk_v3_message(&m,DESK_V3_HELP,0,0,1,1); assert(desk_parse(&m,0,&s,&p) && p.opcode==DESK_V3_HELP && !desk_parse(&m,1,&s,&p));
@@ -341,6 +342,15 @@ static void place_window(int root, unsigned id, int index, unsigned show, unsign
 static void modal_page_shown(void)
 {
     setup(); int root=peer(10,42), owner=create(root,20,1,1,0,0); assert(d.focus==owner);
+    int hidden=create(root,26,6,1,DESK_V3_CREATE_HIDDEN,0);
+    assert(d.clients[hidden].minimized==2 && d.focus==owner);
+    assert(!strcmp(desk_window_state(&d,hidden),"hidden"));
+    desk_heartbeat(&d,1000000000ull);flush();
+    desk_heartbeat(&d,7000000000ull);flush();
+    assert(!d.clients[hidden].ping_pending && !d.clients[hidden].unresponsive && d.focus==owner);
+    puts("PASS fx-q3shortcut hidden first CREATE retains focus");
+    cleanup();
+    setup(); root=peer(10,42);owner=create(root,20,1,1,0,0);
     int page=create(root,21,2,1,DESK_V3_MODAL,1); assert(d.focus==page);
     place_window(root,2,page,2,DESK_V3_MODAL); assert(d.clients[page].minimized==2 && d.focus==owner);
     struct ciuki_message m; msg(&m,DESK_SET_TITLE,11,2,1); desk_put32(m.data+16,7); memcpy(m.data+20,"Welcome",7);
