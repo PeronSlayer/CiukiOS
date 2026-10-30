@@ -110,6 +110,125 @@ static void test_dospic_calibration(void)
     }
 }
 
+/* Amendment 2: execute the independently written sentinel/countdown
+ * calibration at 1/10 and 1/50 speed. Fake CPU stamps describe guest,
+ * monitor and off-CPU intervals; the production phase/task-switch clocks
+ * decide which intervals pay the foreground budget. All six IRQ routes
+ * execute their real EOI/IRET paths. No game code or wall-speed benchmark. */
+static void test_dospic_slow_calibration(void)
+{
+    static const unsigned slowdowns[] = {1, 10, 50};
+    static const unsigned gaps[] = {0, 50, 100, 500};
+    uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
+    perf_switch(0);
+    g_tsc_per_ms = 1000; /* one synthetic CPU cycle per microsecond */
+    for (unsigned mode = 0; mode < 6; mode++)
+    for (unsigned s = 0; s < ARRAY_SIZE(slowdowns); s++)
+    for (unsigned g = 0; g < ARRAY_SIZE(gaps); g++) {
+        struct dosvm *v = dospic_vm(mode);
+        device_out(v, 0x43, 0x36);
+        device_out(v, 0x40, 1193 & 255); device_out(v, 0x40, 1193 >> 8);
+        v->started = true; v->ticks = g_ticks;
+        perf_switch(v);
+        uint64_t start = g_ticks, audio = v->audio.clock, clocks = v->pit.clocks;
+        unsigned services = 0, foreground = 0;
+        for (unsigned trial = 0; trial < 10; trial++) {
+            uint16_t flag = 0xFFFF, cx = 0xFFFF;
+            bool aligned = false, done = false;
+            unsigned work = 0;
+            for (unsigned turn = 0; turn < 64 && !done; turn++) {
+                /* Native foreground reads the sentinel and counts down. */
+                if (!flag) aligned = true;
+                if (aligned && (flag & 1)) { done = true; break; }
+                if (aligned) { CHECK(cx); cx--; }
+                perf_boundary(v, 1);
+                fake_tsc += 1000 / slowdowns[s];
+                perf_boundary(v, 2);
+                work++; foreground++;
+                /* Remaining wall time belongs to monitor/other tasks. */
+                fake_tsc += 1000 - 1000 / slowdowns[s];
+                ms(1); step(v, 0x20, 0);
+                if (!dosvm_irq_held(v, 0)) continue;
+                CHECK(work); work = 0;
+                flag++; services++;
+                device_out(v, 0x20, 0x20);
+                /* Time executing the ISR cannot pay foreground pacing. */
+                perf_boundary(v, 1); fake_tsc += 200; perf_boundary(v, 2);
+                ms(slowdowns[s] / 5);
+                perf_switch(0);
+                g_ticks += gaps[g]; fake_tsc += gaps[g] * 1000u;
+                host_clock_tick(); perf_switch(v);
+                unsigned before = v->monitor.stats.delivered[0];
+                dospic_iret(v, mode);
+                CHECK(v->monitor.stats.delivered[0] == before && !dosvm_irq_held(v, 0));
+                CHECK(!v->irq.rm_active);
+                /* Even a new edge after 500 ms off CPU must wait for
+                 * foreground execution. Monitor-only time cannot pay it. */
+                perf_boundary(v, 2); perf_switch(0);
+                g_ticks += gaps[g]; fake_tsc += gaps[g] * 1000u;
+                host_clock_tick(); perf_switch(v); step(v, 0x20, 0);
+                CHECK(v->monitor.stats.delivered[0] == before && !dosvm_irq_held(v, 0));
+                CHECK(v->pit.owed + !!(v->monitor.pic[0].irr & 1) <= 2);
+            }
+            CHECK(aligned && done && cx < 0xFFFF);
+        }
+        CHECK(services == 20 && foreground <= 120);
+        if (!s && !g) CHECK(!v->pit.lost_edges);
+        CHECK(g_ticks - start <= 20400);
+        CHECK(v->audio.clock - audio == (g_ticks - start) * DOSVM_AUDIO_PER_MS);
+        CHECK(v->pit.clocks - clocks == (g_ticks - start) * 1193u);
+        printf("fx-gameport slow calibration mode=%u speed=1/%u gap=%u ms: 10 waits, 20 IRQ0, foreground=%u wall=%llu ms coalesced=%llu PASS\n",
+               mode, slowdowns[s], gaps[g], foreground, (unsigned long long)(g_ticks - start),
+               (unsigned long long)v->pit.lost_edges);
+        perf_switch(0); destroy(v, true); empty();
+    }
+    g_tsc_per_ms = calibration; fake_tsc = stamp;
+}
+
+static void test_dospic_wall_clock(void)
+{
+    struct dosvm *v = dospic_vm(0);
+    v->started = true; v->ticks = g_ticks;
+    device_out(v, 0x21, 0xFF); /* no BIOS ISR is delivered */
+    uint32_t start = v->bios_ticks, count;
+    uint64_t wall = g_ticks;
+    for (unsigned minute = 1; minute <= 60; minute++) {
+        /* Irregular 50-500 ms services retain sub-tick fractions. */
+        for (unsigned part = 0; part < 120; part++) {
+            g_ticks += part & 1 ? 50 : 500; host_clock_tick();
+        }
+        g_ticks = wall + minute * 60000u; host_clock_tick();
+        CHECK(!dosvm_read(v, 0x46C, &count, 4));
+        uint32_t expected = start + (uint64_t)minute * 60000u * 1193182u / 65536000u;
+        CHECK(count <= expected && expected - count <= 1);
+        struct v86_frame f = disk_frame(0);
+        CHECK(!dosvm_bios(v, &f, 0x1A));
+        CHECK((((uint32_t)(uint16_t)f.tf.ecx << 16) | (uint16_t)f.tf.edx) == count);
+        for (unsigned i = 0; i < 20; i++) CHECK(!dosvm_bios(v, &f, 8));
+        CHECK(v->bios_ticks == count); /* no double counting chained IRQ0 */
+    }
+    struct v86_frame f = disk_frame(0x0100);
+    f.tf.ecx = 0x18; f.tf.edx = 0xAE; /* two ticks before midnight */
+    CHECK(!dosvm_bios(v, &f, 0x1A));
+    g_ticks += 220; host_clock_tick();
+    CHECK(v->bios_ticks == 2 && v->midnight == 1);
+    uint8_t midnight;
+    CHECK(!dosvm_read(v, 0x470, &midnight, 1) && midnight == 1);
+    f = disk_frame(0); CHECK(!dosvm_bios(v, &f, 0x1A) && (uint8_t)f.tf.eax == 1);
+    CHECK(!dosvm_read(v, 0x470, &midnight, 1) && !midnight);
+    g_ticks += 3u * 86400000u; host_clock_tick();
+    CHECK(v->bios_ticks == 2 && v->midnight == 3);
+    CHECK(v->pit.clocks > UINT32_MAX && v->pit.channel[0].phase == v->pit.clocks % 65536u);
+    uint64_t dos_wall = v->clock_ms, audio = v->audio.clock;
+    v->fullscreen_parked = true; v->fullscreen_park_tick = g_ticks;
+    g_ticks += 1000; host_clock_tick();
+    CHECK(v->clock_ms == dos_wall + 1000 && v->bios_ticks == 20 && v->audio.clock == audio);
+    v->fullscreen_parked = false;
+    CHECK(!v->monitor.stats.delivered[0]);
+    destroy(v, true); empty();
+    puts("fx-gameport BIOS wall clock: 60 minute checkpoints within one physical PIT tick, masked IRQ0, chained BIOS, set/read and multi-day midnight PASS");
+}
+
 static void test_dospic_dmx_stalls(void)
 {
     static const unsigned stalls[] = {5, 8, 11, 20};
@@ -150,12 +269,16 @@ static void test_dospic_dmx_stalls(void)
                mode, stalls[s], injected, (unsigned long long)edges, started, started / 4,
                (unsigned long long)v->pit.reinjected, (unsigned long long)v->pit.lost_edges,
                v->pit.owed_max, v->perf.isr_max_depth);
-        CHECK(injected == 50 && started == edges && edges >= 700 && !open && !dosvm_irq_held(v, 0));
-        CHECK(!v->pit.owed && !v->pit.lost_edges && v->pit.owed_max <= 3 && !v->perf.isr_expired);
+        /* Amendment 2 coalesces overload beyond two pending requests.
+         * Still account for every edge and fully drain the bounded queue. */
+        CHECK(injected == 50 && started + v->pit.lost_edges == edges && edges >= 700 && !open && !dosvm_irq_held(v, 0));
+        CHECK(!v->pit.owed && v->pit.owed_max <= 2 && !v->perf.isr_expired);
+        if (stalls[s] <= 8) CHECK(!v->pit.lost_edges);
+        CHECK(v->pit.lost_edges <= injected * 3u);
         CHECK(v->perf.isr_max_depth <= 1);
         destroy(v, true); empty();
     }
-    puts("fx-dospic DMX early EOI: 5/8/11/20 ms stalls in six delivery modes, all timer ticks recovered, no recursive IRQ0 or permanent stall PASS");
+    puts("fx-dospic DMX early EOI: 5/8/11/20 ms stalls in six delivery modes, bounded/coalesced overload, no recursive IRQ0 or permanent stall PASS");
 }
 
 static void test_dospic_completion(void)
@@ -232,8 +355,9 @@ static void test_dospic_pacing(void)
         ms(1); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 2 && v->pit.owed == 1);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
-        /* A fresh edge remains on the programmed PIT cadence, even before
-         * the catch-up half-period. It does not erase the existing debt. */
+        /* Amendment 2: even a fresh edge respects completion pacing. */
+        ms(2); step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[0] == 2 && v->pit.owed == 2);
         ms(2); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 3 && v->pit.owed == 1);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
@@ -244,7 +368,7 @@ static void test_dospic_pacing(void)
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
         destroy(v, true); empty();
     }
-    puts("fx-dospic pacing: catch-up waits half a period after return in six modes; fresh PIT edges retain their cadence PASS");
+    puts("fx-dospic pacing: fresh and owed edges wait after return in six modes, PIT count cadence unchanged PASS");
 
     struct dosvm *v = dospic_vm(2);
     device_out(v, 0x43, 0x34);
@@ -252,7 +376,7 @@ static void test_dospic_pacing(void)
     v->started = true; v->ticks = g_ticks;
     ms(8); step(v, 0x20, 0); dospic_eoi_sti(v, 0);
     ms(40);
-    CHECK(v->pit.owed == DOSVM_PIT_OWED_MAX && v->pit.lost_edges == 1);
+    CHECK(v->pit.owed == DOSVM_PIT_OWED_MAX && v->pit.lost_edges == 3);
     dospic_iret(v, 2);
     for (unsigned t = 0; t < 40; t++) {
         if (dosvm_irq_held(v, 0)) { dospic_eoi_sti(v, 0); dospic_iret(v, 2); }
@@ -261,7 +385,7 @@ static void test_dospic_pacing(void)
     if (dosvm_irq_held(v, 0)) { dospic_eoi_sti(v, 0); dospic_iret(v, 2); }
     CHECK(!v->pit.owed && v->pit.edges == v->monitor.stats.delivered[0] + v->pit.lost_edges);
     destroy(v, true); empty();
-    puts("fx-dospic overflow: four owed ticks retained, excess counted once, backlog drains without stall PASS");
+    puts("fx-dospic overflow: two pending ticks retained, excess counted once, backlog drains without stall PASS");
 }
 
 static void test_dospic_cancellation(void)
@@ -324,6 +448,8 @@ static void test_dospic_exact_return(void)
 
 static void test_dospic(void)
 {
+    test_dospic_slow_calibration();
+    test_dospic_wall_clock();
     test_dospic_calibration();
     test_dospic_dmx_stalls();
     test_dospic_completion();

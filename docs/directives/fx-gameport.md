@@ -71,3 +71,34 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
 - Run the joystick, dosvm-section, kernel audio (`tests/host/audio/run.sh`) and kernel latency tests, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-gameport2-report.md`.
+
+## Amendment 2 (2026-10-30 05:51, lead): IRQ0 must not starve the guest when the VM runs slowly
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-gameport3`, branch `wt/fx-gameport3` from `wt/integ11b` (`ddbcdd893`). That base contains amendment 1 (catch-up paced from IRET).
+
+**QEMU evidence**, image `4e093628…` (with amendment 1), Bio Menace:
+- **Alone on the host** (run 2): it starts. The detection screen shows real figures and "Ready - Press a Key", followed by the Apogee help screen, the title and the Main Menu.
+- **With 6 parallel TCG guests** (run `df8dfdf1`): it hangs at "Initializing" for the whole run. CS:IP is 2b92:00A0 in 10/10 samples (the foreground waiting for the sentinel wrap), with about 1,600 timer exits and 1,650 EOIs per perf window.
+
+So amendment 1 helps, but the outcome depends on how fast the VM runs in real time. PIT edges are still owed in host time; when the VM is slow or descheduled, the backlog of owed IRQ0s still consumes the foreground. A real T23 under load (other programs, disk I/O) has the same exposure.
+
+**Required.** Model the timer as DOSBox Staging and Windows 98's VTD do:
+- the PIT edges a VM sees advance with the time that VM actually ran, or an equivalent bound;
+- the owed-tick backlog for IRQ0 is bounded to a small number (for example 1–2 pending edges), and older edges are coalesced, never delivered back to back;
+- the BIOS time-of-day count (BDA 40:6Ch) and the DOS clock stay correct in wall time, by a separate adjustment that does not run guest ISRs repeatedly;
+- programs that measure time with the PIT (INT 8 rates, port 40h readback, the id SDL_InitDelay calibration, the Sound Blaster and OPL timing) see a consistent clock;
+- audio pacing (fx-w32audio, the VM audio sources) is unaffected.
+
+Research Windows 98's VTD and VPICD timer virtualization (DDK documentation, Resource Kit) and DOSBox Staging's `timer.cpp`, and record the sources.
+
+**Tests:**
+- an id-style calibration loop with a guest running at 1/10 and 1/50 of real-time speed, and with descheduled gaps of 50–500 ms: the loop completes and the foreground gets time between every two delivered ticks;
+- the BDA time of day stays within one tick per minute;
+- the existing timer, PIC, audio and latency tests stay green.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the dosvm section, kernel audio (`tests/host/audio/run.sh`), the joystick tests and `discover -s tests/host -p test_kernel_latency.py`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-gameport3-report.md`.

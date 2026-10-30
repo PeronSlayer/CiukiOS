@@ -190,6 +190,7 @@ struct dosvm {
      * DPMI already owns records; V86 owns the exact reflected IRET frame. */
     struct {
         struct { uint64_t tick; uint16_t ss, sp; bool active; } rm[16];
+        uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
     } irq;
     struct v86_frame frame;  /* working copy of the trapped frame (f3-04) */
@@ -281,6 +282,8 @@ struct dosvm {
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */
     uint8_t cmos_index;              /* G1: last port 70h index (clock registers) */
     uint32_t bios_ticks, record_lines;
+    uint64_t bios_tick_at;
+    uint32_t bios_fraction;
     bool started, a20, table_ready, base_open, overlay_open, overlay_created;
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
@@ -703,6 +706,7 @@ int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
 int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);
+void dosvm_bios_clock(struct dosvm *);
 int dosvm_io(void *, uint16_t, unsigned, bool, uint32_t *);
 bool dosvm_io_hot(struct dosvm *,uint16_t,unsigned,bool,uint32_t *,int *);
 void dosvm_putchar(struct dosvm *, uint8_t, uint8_t);
