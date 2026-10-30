@@ -214,14 +214,15 @@ static int name_valid(const char *name)
  * message, one record and no retry in this session, and changes no setting.
  * A kernel return the user did not ask for (a VBE mode change, Alt+Tab, the
  * window losing the focus) enters again once the window has the focus; a
- * failed session (watchdog, display error) does not. */
+ * watchdog return waits for new mode/store evidence; display errors stop
+ * automatic entry for the session. */
 #define DOSBOX_AUTO_RETRY_MS 1000u   /* after a busy display or a focus race */
 #define DOSBOX_AUTO_ENTRIES 16u      /* automatic entries per session (mode changes) */
 /* After a return the DOS Box did not ask for, Alt+Tab or another window takes
  * the focus a moment later (the kernel's synthetic Alt+Tab reaches the
  * desktop after the return); entering again before that would undo it. */
 #define DOSBOX_AUTO_RETURN_MS 1000u
-static struct { int refused, stopped; unsigned entries; uint64_t next_at; } fs_auto;
+static struct { int refused, stopped, watchdog; unsigned entries; uint64_t next_at; } fs_auto;
 static int fs_graphics;              /* the last STATUS: a graphics mode */
 /* 1 entered; 0 the kernel kept the window (DISPLAY_FULLSCREEN_WINDOWED is
  * success with the session still windowed); -1 busy or not focused (try
@@ -949,10 +950,16 @@ int main(int argc, char **argv)
                 if (!ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&leave)) fullscreen=fullscreen_seen=0;
             }
         }
-        if (!(c.changed&CIUKI_DOSVM_FULLSCREEN_REFUSED)) fullscreen_error_seen=0;
+        if (!(c.changed&CIUKI_DOSVM_FULLSCREEN_REFUSED)) {
+            fullscreen_error_seen=0;
+            /* The kernel clears only a safely restored watchdog error on
+             * a later mode set/store. No unconditional timeout retry loop. */
+            fs_auto.watchdog=0;
+        }
         else if (c.reason!=fullscreen_error_seen) {
             fullscreen_error_seen=c.reason;
-            fs_auto.stopped=1;                /* a failed session is not entered again by itself */
+            if (c.reason==ETIMEDOUT) fs_auto.watchdog=1;
+            else fs_auto.stopped=1;
             /* Still painted as full screen: the kernel ended the session
              * itself (watchdog, display error); the game keeps running. */
             fullscreen_title=fullscreen_painted ? "Back in the window" : "Full screen unavailable";
@@ -965,7 +972,7 @@ int main(int argc, char **argv)
             window.profile.screen!=DOSBOX_SCREEN_WINDOW && (window.profile.screen!=DOSBOX_SCREEN_GRAPHICS || fs_graphics) &&
             (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) && autorun_next>=autorun_count &&
             !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
-            !fs_auto.refused && !fs_auto.stopped && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
+            !fs_auto.refused && !fs_auto.stopped && !fs_auto.watchdog && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;
             int entered=fullscreen_enter(id,generation);
             if (entered>0) {

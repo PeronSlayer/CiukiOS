@@ -382,6 +382,7 @@ bool dosvm_trap_fast(struct trap_frame *tf)
 
 void dosvm_launch_video(struct dosvm *v)
 {
+    dosvm_fullscreen_video(v);
     if (v->launch_armed && v->launch_exec && !v->launch_failed && !v->launch_ready) {
         v->launch_ready = true;
         dosvm_present_notify(v);

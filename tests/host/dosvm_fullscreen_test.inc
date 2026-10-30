@@ -319,13 +319,50 @@ static void test_fullscreen_service(void)
     g_ticks+=15000; dosvm_fullscreen_poll(); CHECK(v->fullscreen && fs_display);
     v->idle.sleeping=false; v->fullscreen_progress=g_ticks;
     g_ticks+=15000; dosvm_fullscreen_poll(); CHECK(!v->fullscreen && !fs_display);
-    /* Changing instructions and audio/idle hints cannot hide no guest frame. */
+    /* fx-fsframe: EGA/VGA loaders read for 10/20 s at the same trap IP.
+     * Real completed BIOS reads (including cache hits) extend progress. */
+    for (unsigned mode=0;mode<2;mode++) {
+        int10(v,mode ? 0x13 : 0x0D,0,0,0); dosvm_vga_sync(v,true);
+        v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
+        uint64_t began=g_ticks;
+        for (unsigned second=0;second<(mode ? 20u : 10u);second++) {
+            g_ticks+=1000;
+            struct v86_frame read=disk_frame(0x0201);
+            CHECK(!dosvm_bios(v,&read,0x13) && !(read.tf.eflags&V86_CF));
+            dosvm_fullscreen_poll(); CHECK(v->fullscreen && !fullscreen_frame_seen);
+        }
+        CHECK(g_ticks-began>5000);
+        pt[0xA0]|=0x40; dosvm_fullscreen_poll(); CHECK(v->fullscreen && fullscreen_frame_seen);
+        CHECK(!dosvm_fullscreen_leave(key,false));
+    }
+    /* CPU/IRQ time counts even at the same sampled IP, but a progressing
+     * guest that never stores still meets the absolute first-frame bound. */
     v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
+    while (g_ticks+1000<fullscreen_frame_deadline) {
+        g_ticks+=1000; v->perf.guest_cycles++;
+        dosvm_fullscreen_poll(); CHECK(v->fullscreen && !fullscreen_frame_seen);
+    }
+    g_ticks=fullscreen_frame_deadline; v->perf.guest_cycles++;
+    dosvm_fullscreen_poll(); CHECK(!v->fullscreen && v->fullscreen_error==-ETIMEDOUT);
+    CHECK(v->fullscreen_cause==DOSVM_FS_FIRST_FRAME_TIMEOUT && v->fullscreen_retry);
+    /* A fresh mode set rearms; window presentation/capture alone does not. */
+    struct ciuki_rect retry_damage;
+    dosvm_vga_present(v,capture_row,frame_buffer,g_ticks,&retry_damage);
+    CHECK(v->fullscreen_error==-ETIMEDOUT && v->fullscreen_retry);
+    int10(v,0x0013,0,0,0);
+    CHECK(!v->fullscreen_error && !v->fullscreen_retry);
+    v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
+    /* Idle hints cannot excuse a no-frame guest with no actual progress. */
     v->idle.sleeping=true;
-    g_ticks+=4999; dosvm_fullscreen_progress(v,8,0x1234);dosvm_fullscreen_poll();CHECK(v->fullscreen);
-    g_ticks++;dosvm_fullscreen_progress(v,8,0x1235);dosvm_fullscreen_poll();
-    CHECK(!v->fullscreen && !fs_display && v->fullscreen_error==-ETIMEDOUT);
+    g_ticks+=FS_PROGRESS_MS-1; dosvm_fullscreen_poll(); CHECK(v->fullscreen);
+    g_ticks++; dosvm_fullscreen_poll();
+    CHECK(!v->fullscreen && !fs_display && v->fullscreen_error==-ETIMEDOUT && v->fullscreen_retry);
+    CHECK(v->fullscreen_cause==DOSVM_FS_FIRST_FRAME_TIMEOUT);
     v->idle.sleeping=false;
+    uint8_t pixel=0x47;
+    CHECK(!dosvm_write(v,0xA0000,&pixel,1));
+    CHECK(!v->fullscreen_error && !v->fullscreen_retry); /* later first store */
+    puts("PASS fx-fsframe: mode 0Dh/13h loaders 10/20 s, completed disk progress, CPU/IRQ progress, absolute bound, dead guest at 15 s, mode/store recovery without capture credit");
     /* The same ordered leave handles a synchronous clean exit, a watchdog
      * return after successful recovery, and a reported restoration failure. */
     for (unsigned failure=0;failure<2;failure++) {
@@ -400,7 +437,7 @@ static void test_fullscreen_service(void)
     g_boot.flags=old_flags; g_boot.test_request_len=old_length; memcpy(g_boot.test_request,old_request,sizeof(old_request));
     puts("PASS full-screen service: refusal/rollback, UC aperture grant/revoke, task-local ports, Alt+Enter/Tab consumed, PS/2/USB mouse path, pause/resume, watchdog and fault cleanup");
     puts("PASS f3-39 VM refusal: windowed continuation has no owner error/port/PTE grant; actual rollback failure remains EIO");
-    puts("PASS f3-26 full-screen: pre-mutation checkpoint failure, rollback before guest grant, VGA register readback, first-write evidence and independent 5 s first-frame timeout");
+    puts("PASS f3-26 full-screen: pre-mutation checkpoint failure, rollback before guest grant, VGA register readback, first-write evidence and bounded first-frame timeout");
     puts("PASS f3-36 VM exit: clean and return-or-fault watchdog share revoke -> capture -> restore, one lease return, exact PTE/port cleanup, restore result and failure surfaced");
 }
 static void test_fullscreen_more_modes(void)

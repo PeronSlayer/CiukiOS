@@ -156,6 +156,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
             if (!error && !verify) error = dosvm_write(v, buffer + completed * 512, v->sector, 512);
         }
         if (error) break;
+        dosvm_fullscreen_io_progress(v);
     }
     if (dap) {
         uint16_t done = completed;

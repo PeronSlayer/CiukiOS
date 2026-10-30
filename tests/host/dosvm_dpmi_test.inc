@@ -235,6 +235,79 @@ static void test_dpmi_discovery_entry(void)
     printf("DPMI discovery/entry: 1687h gated per VM, 16-bit entry selectors, A20 on, width conflict refused\n");
 }
 
+/* Independent RTM-style startup, including the MS-DOS API check which
+ * RTM performs after its successful 16-bit entry and INT 31h setup. */
+static void test_dpmi_msdos(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) {
+        struct dosvm *v = dpmi_vm(true);
+        v86_start();
+        cur.tf.eax = 0x1686; rom_int(v, 0x2F); CHECK(r16(cur.tf.eax) != 0);
+        enter(v, bits != 0); CHECK(in_pm() && !cf());
+        int31(v, 0x0306); CHECK(!cf());
+        int31(v, 0x0305); CHECK(!cf());
+        int31(v, 0x0003); CHECK(!cf() && r16(cur.tf.eax) == 8);
+        int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A);
+        cur.tf.eax = 0x1686; pm_int(v, 0x2F); CHECK(r16(cur.tf.eax) == 0);
+        CHECK(!dosvm_write(v, DATA_SEG << 4, "MS-DOS", 7));
+        uint16_t data = (uint16_t)cur.tf.ds, code = (uint16_t)cur.tf.cs;
+        cur.tf.eax = 0xA5A5168A;
+        cur.tf.esi = bits ? 0 : 0xDEAD0000u; /* 16-bit API ignores high SI */
+        cur.tf.edi = 0xBEEF1111;
+        cur.tf.eflags |= V86_CF;
+        struct v86_frame before = cur;
+        unsigned calls = dos_calls;
+        pm_int(v, 0x2F);
+        CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
+        CHECK(cur.tf.eax == 0xA5A51600 && cur.tf.ds == data);
+        CHECK(cur.tf.es == DPMI_HOST_CS && dpmi_off(v, cur.tf.edi) == 0x126);
+        CHECK(bits || (cur.tf.edi >> 16) == 0xBEEF);
+        CHECK(cur.tf.ebx == before.tf.ebx && cur.tf.ecx == before.tf.ecx && cur.tf.edx == before.tf.edx);
+        CHECK(cur.tf.esi == before.tf.esi && cur.tf.ebp == before.tf.ebp);
+        CHECK(cur.tf.fs == before.tf.fs && cur.tf.gs == before.tf.gs);
+        CHECK(cur.tf.eflags == before.tf.eflags); /* discovery has no CF result */
+        uint32_t entry = dpmi_off(v, cur.tf.edi);
+        /* FAR entry returns in the client's API width, preserves registers
+         * and virtual IF, and refuses LDT access and unknown functions. */
+        const uint16_t functions[] = {0x0000, 0x0100, 0xFFFF};
+        for (unsigned i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+            cur.tf.eax = 0xCAFE0000u | functions[i];
+            cur.tf.eflags |= V86_CF;
+            before = cur;
+            pm_push(v, code); pm_push(v, before.tf.eip);
+            cur.tf.cs = DPMI_HOST_CS; cur.tf.eip = entry;
+            at_stub(v, entry);
+            CHECK(in_pm() && cur.tf.cs == code && cur.tf.eip == before.tf.eip && cur.tf.user_esp == before.tf.user_esp);
+            CHECK(cur.tf.eax == (i ? before.tf.eax : 0xCAFE0100u) && cf() == (i != 0));
+            before.tf.eax = cur.tf.eax; before.tf.eflags = cur.tf.eflags;
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+        }
+        /* Failure is local, leaves AL and output pointers unchanged, and
+         * cannot read past a descriptor's limit or accept a name prefix. */
+        const char *names[] = {"ms-dos", "MS-DOSx", "OTHER"};
+        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]) + 4; i++) {
+            cur.tf.ds = data; cur.tf.esi = 0;
+            if (i < sizeof(names) / sizeof(names[0]))
+                CHECK(!dosvm_write(v, DATA_SEG << 4, names[i], strlen(names[i]) + 1));
+            else if (i == 3) cur.tf.ds = 0;
+            else if (i == 4) cur.tf.esi = 0xFFFD; /* crosses descriptor limit */
+            else if (i == 5) cur.tf.esi = bits ? 0xFFFFFFFDu : 0xFFFF;
+            else { /* exact bytes but no terminator within the segment */
+                CHECK(!dosvm_write(v, (DATA_SEG << 4) + 0xFFFA, "MS-DOS", 6));
+                cur.tf.esi = 0xFFFA;
+            }
+            cur.tf.eax = 0xABCD168A; cur.tf.es = data; cur.tf.edi = 0x56781234;
+            before = cur;
+            pm_int(v, 0x2F);
+            CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
+            before.tf.eip += 2;
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+        }
+        destroy(v, true); empty();
+    }
+    puts("DPMI RTM startup: 16/32-bit MS-DOS discovery, checked strings, FAR API version/refusals PASS");
+}
+
 static void test_dpmi_ldt(void)
 {
     struct dosvm *v = dpmi_vm(true);
@@ -1426,6 +1499,7 @@ static void test_dpmi_if_cpu(void)
 static void test_dpmi(void)
 {
     test_dpmi_discovery_entry();
+    test_dpmi_msdos();
     test_dpmi_ldt();
     test_dpmi_interrupts_translation();
     test_dpmi_termination();

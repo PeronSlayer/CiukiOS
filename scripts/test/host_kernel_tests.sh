@@ -655,6 +655,12 @@ fi
 
 }
 host_run_group guest-exec group_guest_exec
+group_dpmi16() {
+if [[ -f /usr/include/x86emu.h ]]; then
+    python3 -B "$root/tests/host/dos/dpmi16.py" "$out/dosvm_guest"
+fi
+}
+host_run_group dpmi16 group_dpmi16
 dosvm_status=0
 host_summary dosvm || dosvm_status=$?
 if [[ ${1:-} == --dosvm ]]; then exit "$dosvm_status"; fi
