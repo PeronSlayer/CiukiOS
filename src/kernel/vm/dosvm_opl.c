@@ -18,7 +18,7 @@ void dosvm_opl_init(struct dosvm *v)
     for (unsigned t = 0; t < 2; t++) v->audio.opl.timer[t].period = 256u * opl_clock_us[t];
 }
 
-/* Status timers share the calibrated guest PIT timeline. Without TSC,
+/* Status timers share the calibrated guest PIT/ISA timeline. Without TSC,
  * retain the elapsed-ms plus bounded ISA-I/O fallback. PCM and register
  * event timestamps below remain on the independent host audio clock. */
 static uint64_t opl_us(const struct dosvm *v)
@@ -124,7 +124,7 @@ uint8_t dosvm_opl_status(struct dosvm *v)
  * select array 0 (OPL2 compatibility). */
 uint8_t dosvm_opl_io(struct dosvm *v, unsigned port, bool write, uint8_t value)
 {
-    dosvm_pit_sync(v);
+    dosvm_pit_io_delay(v, 1);
     struct dosvm_opl *o = &v->audio.opl;
     if (o->io_us < 999) o->io_us++;
     if (!write) return (port & 1) ? 0xFF : dosvm_opl_status(v);

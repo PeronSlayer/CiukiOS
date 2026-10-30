@@ -248,23 +248,40 @@ void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
 {
     pit_advance_us(v, ticks * 1000u);
 }
+/* Retired ISA accesses consume device time even when a monitor burst
+ * retires them without returning to the CPU. This is not PCM wall time
+ * or foreground instruction credit. The uncalibrated OPL has its own
+ * existing elapsed-ms/I/O fallback. */
+void dosvm_pit_io_delay(struct dosvm *v, unsigned us)
+{
+    uint32_t flags = irq_save();
+    dosvm_pit_sync(v);
+    if (g_tsc_per_ms && !v->fullscreen_parked) pit_advance_us(v, us);
+    irq_restore(flags);
+}
 void dosvm_pit_sync(struct dosvm *v)
 {
     if (!g_tsc_per_ms) return;
     uint32_t flags = irq_save();
     uint64_t guest = dosvm_guest_clock(v), cycles = guest - v->pit.guest_at;
     v->pit.guest_at = guest;
-    if (!cycles && (!v->pit.halted || g_ticks == v->pit.halt_tick)) {
-        irq_restore(flags); return;
+    if (v->pit.halted) {
+        uint64_t now = dosvm_perf_clock();
+        /* HLT begins/ends at synchronized boundaries. Use its precise
+         * interval instead of whole host ticks, which can overlap the
+         * execution preceding HLT by nearly a millisecond every cycle.
+         * No guest executes inside this interval, even if a task switch
+         * restored the guest accounting phase before its monitor woke. */
+        cycles = now - v->pit.halt_stamp;
+        v->pit.halt_stamp = now;
     }
-    uint64_t us = 0;
-    if (!v->fullscreen_parked) {
-        uint64_t fraction = cycles % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
-        us = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms;
-        v->pit.cycle_fraction = fraction % g_tsc_per_ms;
-        if (v->pit.halted) us += (g_ticks - v->pit.halt_tick) * 1000u;
-    }
-    v->pit.halt_tick = g_ticks;
+    /* Rebase both clocks while suspended. Callers synchronize before
+     * setting parked and once more before clearing it, even if the clock
+     * worker never ran between those two boundaries. */
+    if (v->fullscreen_parked || !cycles) { irq_restore(flags); return; }
+    uint64_t fraction = cycles % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
+    uint64_t us = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms;
+    v->pit.cycle_fraction = fraction % g_tsc_per_ms;
     if (us) pit_advance_us(v, us);
     irq_restore(flags);
 }
@@ -274,7 +291,7 @@ void dosvm_pit_halt(struct dosvm *v, bool halted)
     dosvm_pit_sync(v);
     if (halted != v->pit.halted) {
         v->pit.halted = halted;
-        v->pit.halt_tick = g_ticks;
+        v->pit.halt_stamp = dosvm_perf_clock();
         v->pit.halt_edges = v->pit.edges;
     }
     irq_restore(flags);

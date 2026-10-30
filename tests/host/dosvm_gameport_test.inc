@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void test_gameport(void)
 {
+    test_calibrated_opl_detection();
     for (unsigned pm = 0; pm < 2; pm++) {
         struct dosvm *v = fx27_vm(pm);
         /* IN/OUT + 5000-read countdown, including native arithmetic/Jcc.
