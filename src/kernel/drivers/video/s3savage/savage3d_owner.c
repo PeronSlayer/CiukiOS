@@ -240,7 +240,11 @@ static int release_claims(void)
          * An unexpected activation failure must retain that reservation. */
         int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claims[i],generations[i],release_proof);
         if (!e) e=registry_release(claims[i],generations[i]);
-        if (e) { registry_quarantine(claims[i],generations[i]); error=e; }
+        if (e) {
+            klog("[3d] release_failed index=%d error=%d handle=%d generation=%u lease_generation=%u lease_state=%d",
+                i,e,claims[i],generations[i],r ? r->generation : 0,r ? (int)r->state : -1);
+            registry_quarantine(claims[i],generations[i]); error=e;
+        }
         else claims[i]=-1;
     }
     return error;
@@ -353,11 +357,18 @@ int savage3d_owner_stop(struct savage2d *engine)
     device.qualified=false; engine->render3d_qualified=false;
     if (device.consumer) {
         int e=render3d_close(device.consumer);
-        if (e) { stopping=false; return e; }
+        if (e) {
+            klog("[3d] stop_failed reason=consumer-close error=%d generation=%u busy=%u quarantined=%u",
+                e,device.generation,device.consumer->busy,device.consumer->quarantined);
+            stopping=false; return e;
+        }
         device.consumer=0;
     }
     stopping=false;
     if (device.lost || engine->quarantined || !engine->cpu_safe || engine->event_pending) {
+        klog("[3d] stop_failed reason=%s error=%d generation=%u cpu_safe=%u event_pending=%u lost=%u quarantined=%u",
+            device.lost ? "device-lost" : engine->quarantined ? "engine-quarantined" : "engine-not-idle",
+            -EIO,device.generation,engine->cpu_safe,engine->event_pending,device.lost,engine->quarantined);
         layout_key.valid=false; return -EIO;
     }
     int e=release_claims();

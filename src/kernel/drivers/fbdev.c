@@ -1027,8 +1027,13 @@ int fbdev_change_begin(void)
     if (accel_initializing || accel_inflight || render3d_preparing) {
         changing = false; presenter_unlock(); return -EBUSY;
     }
-    if (acceleration && acceleration->stop(acceleration->ctx)) {
-        changing = false; presenter_unlock(); return -EIO;
+    if (acceleration) {
+        int e=acceleration->stop(acceleration->ctx);
+        if (e) {
+            klog("[display] revoke_failed step=accel-stop driver=%s error=%d",
+                adapter ? adapter->id : "unbound",e);
+            changing = false; presenter_unlock(); return e;
+        }
     }
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
@@ -1043,6 +1048,8 @@ int fbdev_change_begin(void)
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
     int e = registry_quiesce(device.handle, device.generation, change_idle);
+    if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
+        e,device.handle,device.generation,drawing);
     presenter_unlock();
     if (e) { changing = false; device.present = false; }
     return e;
