@@ -13,7 +13,8 @@ int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,str
     if (e) { (void)dos_file_volume_close(v); return e; }
     v->table_ready=true; return 0;
 }
-int dos_file_volume_flush(struct dos_file_volume *v) {
+static int volume_flush(struct dos_file_volume *v,bool *drained) {
+    if (drained) *drained=false;
     if (!v->mounted) return -FS_EINVAL;
     struct dos_storage_scope scope; dos_storage_enter(&scope,0);
     bool captured=false;
@@ -40,9 +41,11 @@ int dos_file_volume_flush(struct dos_file_volume *v) {
         e=v->writeback(v->snapshot_ctx);
         vfs_lock(&v->space,0); v->space.transaction_users[2]--;
         fs_event_wake(&v->space.volume_changed); vfs_unlock(&v->space);
+        if (drained) *drained=!e;
     }
     dos_storage_leave(&scope); return e;
 }
+int dos_file_volume_flush(struct dos_file_volume *v) { return volume_flush(v,0); }
 /* A private close must prove that retiring its table will leave no foreign
  * owner before unmounting FAT. Namespace/turn held; the guest is quiescent. */
 static int close_owned(struct dos_file_volume *v) {
@@ -88,7 +91,20 @@ int dos_file_volume_quiesce(struct dos_file_volume *v) {
     if (v->table_ready) for (unsigned h=0;h<VFS_HANDLES;h++) {
         struct vfs_description *d=v->table.handles[h];
         if (d && d->node->shrink.phase) {
-            int e=vfs_commit(&v->table,(int)h);
+            int e;
+            for (;;) {
+                e=fs_request_check(); if (e) break;
+                e=vfs_commit(&v->table,(int)h);
+                if (e!=-FS_EAGAIN) break;
+                /* STOPPING VMs have no lazy poll. Repair and drain the
+                 * complete publication ourselves, outside the writer turn,
+                 * using the same total teardown deadline. Retry only when
+                 * capacity was actually freed. */
+                bool drained;
+                int flush=volume_flush(v,&drained);
+                if (flush) { e=flush; break; }
+                if (!drained) break;
+            }
             if (e) { dos_storage_leave(&scope); return e; }
         }
     }

@@ -13,11 +13,14 @@
  * and virge.h; a1f00118db8b858feb73f64ac4dc3d038b82bf9b.
  * Native glue: bounded synchronous execution, firmware mode preserved. */
 #define S3_RENDER_FAMILY (&render_family)
+#define S3_RECORD_EXTRA(s) virge3d_owner_record(s)
 #include "../s3legacy/private.h"
 #include "registers.h"
 #include "../render3d.h"
+#include "virge3d.h"
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=1, .potential_texture_size=256
+    .status=R3D_UNQUALIFIED, .potential_units=1, .potential_texture_size=256,
+    .backend=virge3d_backend
 };
 static bool accept(const struct pci_func *p)
 {

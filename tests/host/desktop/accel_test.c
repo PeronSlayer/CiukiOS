@@ -59,12 +59,27 @@ static int stretch_batch(int fd,const void *wire,uint32_t bytes,struct ciuki_bat
 }
 static int stretch_fence(int fd,uint64_t id,uint16_t action,uint32_t timeout,struct ciuki_batch_reply *reply)
 { (void)fd;(void)id;(void)action;(void)timeout;(void)reply;assert(0);return -EIO; }
+/* PRESENT can source the desktop output or an unobscured DOS client surface.
+ * Fit's coverage filter now exposes source row 17 in the incremental replay,
+ * so this fixture must honour both the descriptor and the source stride. */
+static const uint32_t *upload_source(int surface, unsigned *stride)
+{
+    if (surface == d.output) { *stride=d.width; return d.pixels; }
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d.clients[i];
+        if (c->window && c->surface==surface && c->pixels) {
+            *stride=c->info.width; return c->pixels;
+        }
+    }
+    assert(!"unknown PRESENT surface"); return NULL;
+}
 static int upload(int display,int surface,const struct ciuki_rect *r)
 {
-    (void)display; (void)surface;
+    (void)display;
+    unsigned stride; const uint32_t *pixels=upload_source(surface,&stride);
     for (uint32_t y=0;y<r->height;y++)
         memcpy(scanout+((uint32_t)r->dst_y+y)*d.width+(uint32_t)r->dst_x,
-               d.pixels+((uint32_t)r->src_y+y)*d.width+(uint32_t)r->src_x,r->width*4);
+               pixels+((uint32_t)r->src_y+y)*stride+(uint32_t)r->src_x,r->width*4);
     uploads++; uploaded_pixels+=(uint64_t)r->width*r->height;
     if (!r->dst_x && !r->dst_y && r->width==d.width && r->height==d.height) full_uploads++;
     return 0;
@@ -141,24 +156,18 @@ static void identical_frame(void)
     /* Derive expected pixels from the pinned source artwork, independently
      * of the mask submitted to the presenter. Mono hardware has no shadow. */
     if (shown) {
-        /* G25's accessibility pointer (large/inverted) selects the artwork; G12's Mouse > Pointers scheme
-         * (0 Ciuki, 1 large, 2 inverted) is applied to it the way compositor.c cursor_raster() does. */
+        /* Model the installed scheme: settings decoding is asynchronous,
+         * so the desired scheme can differ while the old cursor stays live.
+         * Large now uses a decoded software image, never a scaled HW mask. */
         struct desk_tool_cursor art=desk_tool_cursor_scheme(d.cursor_shape,d.sh.cfg.access.pointer);
-        const struct desk_cursor_raster *source=desk_generic_cursor(d.cursor_shape);
         unsigned width=32,height=32; int hx=art.hot_x,hy=art.hot_y;
-        if(d.shell && d.sh.cfg.pointer_scheme==1 && source) {
-            width=source->width*3/2; if(width>32) width=32;
-            height=source->height*3/2; if(height>32) height=32;
-            hx=(int)(source->hot_x*width/source->width); hy=(int)(source->hot_y*height/source->height);
-        }
         for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) {
             unsigned sx=x,sy=y;
-            if(d.shell && d.sh.cfg.pointer_scheme==1 && source) { sx=x*source->width/width; sy=y*source->height/height; }
             int px=d.mouse_x-hx+(int)x,py=d.mouse_y-hy+(int)y;
             uint32_t bit=0x80000000u>>sx;
             if(px<0 || py<0 || (unsigned)px>=d.width || (unsigned)py>=d.height || !(art.mask[sy]&bit)) continue;
             int white=!!(art.image[sy]&bit);
-            if(d.shell && d.sh.cfg.pointer_scheme==2) white=!white;
+            if(d.shell && d.pointer_scheme_loaded==2) white=!white;
             expected[(unsigned)py*d.width+(unsigned)px]=white ? 0xffffffu : 0;
         }
     }

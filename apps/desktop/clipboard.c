@@ -34,7 +34,7 @@ struct clip_pending {
     unsigned events, render, get_render;
     uint32_t destroy_token;
 };
-struct desk_clipboard { struct clip_store store; struct clip_pending clients[DESK_CLIENTS]; uint32_t display_serial; };
+struct desk_clipboard { struct clip_store store; struct clip_pending clients[DESK_CLIENTS]; uint32_t display_serial; int capture_pending; uint64_t capture_deadline; uint32_t capture_token; };
 static struct desk_clipboard *state(struct desktop *d)
 {
     if (!d->clipboard) { d->clipboard=calloc(1,sizeof(*d->clipboard)); if (d->clipboard) clip_init(&d->clipboard->store); }
@@ -161,9 +161,18 @@ static int send_event(struct desktop *d, int i, struct desk_clip_wire *w, const 
     if (result<0 && errno!=EAGAIN && errno!=EINTR) desk_drop_client(d,i);
     return result>=0;
 }
+static int clip_capture_locked(struct desktop *, int);
 static void clip_tick_locked(struct desktop *d)
 {
     struct desk_clipboard *s=d->clipboard; if (!s) return;
+    if (s->capture_pending) {
+        if (d->v3_lease_state!=1 || d->v3_lease_tuple.token!=s->capture_token || d->now_ns>=s->capture_deadline)
+            s->capture_pending=0;
+        else {
+            int e=clip_capture_locked(d,0);
+            if (e!=-EAGAIN) s->capture_pending=0;
+        }
+    }
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct clip_pending *p=&s->clients[i];
         if (d->clients[i].channel<0 || d->clients[i].v3_peer) continue;
@@ -211,16 +220,25 @@ static void clip_destroy_locked(struct desktop *d)
     for (int i=0;i<DESK_CLIENTS;i++) { free(d->clipboard->clients[i].data); free(d->clipboard->clients[i].display_data); }
     clip_destroy(&d->clipboard->store); free(d->clipboard); d->clipboard=NULL;
 }
+extern int desk_w32_capture(struct desktop *, uint32_t **, unsigned *, unsigned *) __attribute__((weak));
 static int clip_capture_locked(struct desktop *d, int active)
 {
-    struct desk_box box={0,0,d->width,d->height};
-    if (active) { if (d->focus<0) return -ENOENT; box=desk_outer(&d->clients[d->focus]); }
-    if (box.x<0) { box.w+=box.x; box.x=0; } if (box.y<0) { box.h+=box.y; box.y=0; }
-    if (box.x+box.w>(int)d->width) box.w=d->width-box.x;
-    if (box.y+box.h>(int)d->height) box.h=d->height-box.y;
-    if (box.w<=0 || box.h<=0 || !d->pixels) return -EINVAL;
-    void *data=NULL; uint32_t n;
-    int e=clip_dib_encode(d->pixels+(size_t)box.y*d->width+box.x,d->width,box.w,box.h,&data,&n); if (e) return e;
+    void *data=NULL; uint32_t n; int e;
+    if (d->v3_lease_state) {
+        uint32_t *pixels=NULL; unsigned width,height;
+        if (!desk_w32_capture) return -ENOSYS;
+        e=desk_w32_capture(d,&pixels,&width,&height); if (e) return e;
+        e=clip_dib_encode(pixels,width,width,height,&data,&n); free(pixels);
+    } else {
+        struct desk_box box={0,0,d->width,d->height};
+        if (active) { if (d->focus<0) return -ENOENT; box=desk_outer(&d->clients[d->focus]); }
+        if (box.x<0) { box.w+=box.x; box.x=0; } if (box.y<0) { box.h+=box.y; box.y=0; }
+        if (box.x+box.w>(int)d->width) box.w=d->width-box.x;
+        if (box.y+box.h>(int)d->height) box.h=d->height-box.y;
+        if (box.w<=0 || box.h<=0 || !d->pixels) return -EINVAL;
+        e=clip_dib_encode(d->pixels+(size_t)box.y*d->width+box.x,d->width,box.w,box.h,&data,&n);
+    }
+    if (e) return e;
     struct desk_clip_wire w={.serial=1,.op=DESK_CLIP_OPEN},r; void *out=NULL;
     e=desk_clip_local(d,&w,NULL,&r,&out);
     if (!e) {
@@ -233,6 +251,17 @@ static int clip_capture_locked(struct desktop *d, int active)
 
 void desk_clip_receive(struct desktop *d,int i,const struct ciuki_message *m,const struct desk_packet *p)
 { if (enter()) { for (unsigned k=0;k<m->fd_count;k++) d->ops.close(m->fds[k]); return; } clip_receive_locked(d,i,m,p); pthread_mutex_unlock(&lock); }
+uint64_t desk_clip_wake(const struct desktop *d,uint64_t now)
+{
+    if (enter()) return UINT64_MAX;
+    const struct desk_clipboard *s=d->clipboard;
+    uint64_t wake=UINT64_MAX;
+    if (s && s->capture_pending) {
+        wake=now+10000000ull;
+        if (s->capture_deadline<wake) wake=s->capture_deadline;
+    }
+    pthread_mutex_unlock(&lock); return wake;
+}
 void desk_clip_tick(struct desktop *d)
 { if (!enter()) { clip_tick_locked(d); pthread_mutex_unlock(&lock); } }
 void desk_clip_drop(struct desktop *d,int i)
@@ -244,13 +273,22 @@ int desk_clip_capture(struct desktop *d,int active)
     /* fx-doswin3 round 3: a DOS window presented straight from its surface
      * left older pixels in the RAM frame; one composed frame first (outside
      * the clipboard lock: it is the ordinary redraw). */
-    if (desk_direct_settle) desk_direct_settle(d);
-    int e=enter(); if (e) return -e; e=clip_capture_locked(d,active); pthread_mutex_unlock(&lock); return e;
+    if (!d->v3_lease_state && desk_direct_settle) desk_direct_settle(d);
+    int e=enter(); if (e) return -e;
+    if (d->clipboard) d->clipboard->capture_pending=0;
+    e=clip_capture_locked(d,active); pthread_mutex_unlock(&lock); return e;
 }
 
 int desk_clip_key(struct desktop *d,int code,int down,int alt)
 {
     if (code!=CIUKI_KEY_PRINTSCREEN && code!=0x54) return 0;
-    if (!down) return 1;
-    int e=desk_clip_capture(d,alt); return e ? e : 1;
+    if (down!=1) return 1;
+    int e=desk_clip_capture(d,alt);
+    if (e==-EAGAIN && d->v3_lease_state==1) {
+        int lock_status=enter(); if (lock_status) return -lock_status;
+        struct desk_clipboard *s=state(d);
+        if (s) { s->capture_pending=1; s->capture_token=d->v3_lease_tuple.token; s->capture_deadline=d->now_ns+1000000000ull; e=0; }
+        pthread_mutex_unlock(&lock);
+    }
+    return e ? e : 1;
 }

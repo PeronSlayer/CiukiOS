@@ -1,13 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
-struct process_entry {
-  DWORD size, usage, pid;
-  uintptr_t heap;
-  DWORD module, threads, parent;
-  LONG priority;
-  DWORD flags;
-  char exe[260];
-};
+#include "toolhelp_types.h"
 struct thread_entry {
   DWORD size, usage, tid, owner;
   LONG priority, delta;

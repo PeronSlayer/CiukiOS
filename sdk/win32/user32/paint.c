@@ -642,14 +642,29 @@ static void hide_dcs(struct u32_window *w) {
 /* Hiding a visible child exposes what lies beneath the rectangle it
  * occupied (OLD, in its parent's client coordinates; SetWindowPos may move
  * it in the same call): the parent and the siblings there repaint. Hiding
- * any window also empties the DCs it and its children still hold. */
-void u32_child_hidden(struct u32_window *w, RECT old) {
+ * any window also empties the DCs it and its children still hold.
+ * fx-winpos (MDI review, finding 2): without REDRAW (SWP_NOREDRAW) nothing
+ * is repainted, "including any part of the parent window uncovered"
+ * (Microsoft Learn, SetWindowPos); the DCs are emptied all the same. */
+void u32_child_hidden(struct u32_window *w, RECT old, BOOL redraw) {
   struct u32_window *parent = u32_window(w->parent);
-  if (parent) {
+  if (parent && redraw) {
     InvalidateRect(parent->handle, &old, 1);
     expose_children(parent, old, w);
   }
   hide_dcs(w);
+}
+/* fx-mdi: a visible child that moved, was resized or changed its place in
+ * the stacking: what lay under its old rectangle BEFORE (parent client
+ * coordinates) repaints, the parent and the siblings there, and the window
+ * repaints whole at its new place, frame and children included. */
+void u32_child_moved(struct u32_window *w, RECT before) {
+  struct u32_window *parent = u32_window(w->parent);
+  if (parent) {
+    InvalidateRect(parent->handle, &before, 1);
+    expose_children(parent, before, w);
+  }
+  u32_child_shown(w);
 }
 /* A child that becomes visible is painted whole, its children too (Windows
  * invalidates a window when it is shown). */

@@ -1502,6 +1502,7 @@ static void test_stream_syscalls(void)
     struct ciuki_audio_format f={1,32,11025,CIUKI_AUDIO_U8,1,0,{0}};CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f))&&f.output_rate==48000);
     uint8_t bytes[2048];memset(bytes,128,sizeof(bytes));CHECK(!ua_write(client->memory,USER,bytes,sizeof(bytes)));
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,2048,0,0)==1024);
+    CHECK(waiting_stream->sound_pid==client->pid);
     bytes[0]=255;CHECK(!ua_write(client->memory,USER,bytes,1));
     CHECK(audio_frame_at(waiting_stream,waiting_stream->head)->left==0);
     bytes[0]=128;CHECK(!ua_write(client->memory,USER,bytes,1));
@@ -1557,6 +1558,42 @@ static void test_stream_syscalls(void)
     puts("audio fds: copied EFAULT, short/EAGAIN/EINTR/partial/EIO, reset generation, dup/inheritance/final close and quota PASS");
 }
 uint32_t supervisor_desktop_pid(void) { return fake_desktop_pid; }
+static void test_sound_notifications(void)
+{
+    struct ciuki_credential saved_credential=client->subject->credential;
+    client->subject->credential.session_id=1;
+    client->subject->credential.flags|=CIUKI_CRED_INTERACTIVE;
+    audio_locks_init(); audio.ready=true; audio.error=0;
+    memset(&sounds,0,sizeof(sounds));
+    int fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0); CHECK(fd>=0);
+    int mixer=file_open(client,"/dev/mixer",O_RDONLY,0); CHECK(mixer>=0);
+    struct ciuki_sound_event e={.version=1,.size=sizeof(e),.window=0x1234,
+        .kind=CIUKI_SOUND_PLAYSOUND,.flags=CIUKI_SOUND_HWND};
+    CHECK(!ctl(fd,AUDIO_NOTIFY_SOUND,&e,sizeof(e)) && e.pid==client->pid);
+    e=(struct ciuki_sound_event){.version=1,.size=sizeof(e)};
+    CHECK(ctl(mixer,MIXER_GET_SOUND,&e,sizeof(e))==-EACCES);
+    fake_desktop_pid=client->pid;
+    CHECK(!ctl(mixer,MIXER_GET_SOUND,&e,sizeof(e)) && e.pid==client->pid && e.window==0x1234 && e.kind==CIUKI_SOUND_PLAYSOUND);
+    struct ciuki_sentry_policy policy={.version=1,.size=sizeof(policy),.effect=CIUKI_SENTRY_BORDER};
+    CHECK(!ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy)) && audio_sentry_effect()==2);
+    policy.effect=1; CHECK(ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy))==-EINVAL);
+    fake_desktop_pid=0; policy.effect=0;
+    CHECK(ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy))==-EACCES);
+    e=(struct ciuki_sound_event){.version=1,.size=sizeof(e),.pid=123,.kind=CIUKI_SOUND_NATIVE};
+    CHECK(ctl(fd,AUDIO_NOTIFY_SOUND,&e,sizeof(e))==-EINVAL);
+    CHECK(ctl(mixer,MIXER_REPORT_SOUND,&e,sizeof(e))==-EACCES);
+    struct audio_stream *stream=file_fd(client,fd)->audio;
+    audio_stream_reset(stream); stream->sound_pid=client->pid; stream->sound_window=0;
+    stream->sound_kind=stream->sound_flags=0;
+    int16_t sample[4]={4,5,6,7}; CHECK(audio_stream_enqueue(stream,sample,sizeof(sample))==sizeof(sample));
+    struct audio_frame mixed[2]; audio_mix(mixed,2);
+    struct ciuki_sound_event event=sound_event_pop(&sounds);
+    CHECK(event.pid==client->pid && event.kind==CIUKI_SOUND_NATIVE && !event.window);
+    CHECK(!file_close(client,fd) && !file_close(client,mixer));
+    sentry_effect=0; memset(&sounds,0,sizeof(sounds));
+    client->subject->credential=saved_credential;
+    puts("SoundSentry: native mixer, Win32 API hint, authenticated identity, desktop read/policy/relay permissions PASS");
+}
 static void test_security_mixer(void)
 {
     audio_locks_init();audio.ready=false;audio.initialized=true;audio_settings_load(&vfs);
@@ -1829,6 +1866,7 @@ int main(int argc,char **argv)
     CHECK(!files_attach(&vfs,&space));client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
+    test_sound_notifications();
     test_ich_input();
     test_transient_transport();
     test_cmipci();

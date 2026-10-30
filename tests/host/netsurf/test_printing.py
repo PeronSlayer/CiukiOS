@@ -23,8 +23,10 @@ class BrowserPrinting(unittest.TestCase):
                         "-I"+str(ROOT),"-I"+str(ROOT / "src/kernel/include"),"-I"+str(prefix / "include"),
                         "-I"+str(source),"-I"+str(source / "include"),"-I"+str(source / "frontends"),
                         "-I"+str(source / "frontends/framebuffer/ciuki"),
+                        "-include",str(ROOT / "sdk/netsurf/port/host_network.h"),
                         "-include",str(ROOT / "tests/host/desktop/replay_base.h"),
                         str(ROOT / "tests/host/netsurf/printing_test.c"),
+                        str(ROOT / "sdk/netsurf/port/navigation.c"),
                         str(ROOT / "sdk/netsurf/port/download_store.c"),str(ROOT / "apps/desktop/protocol.c"),
                         str(ROOT / "apps/libdeskui/widgets.c"),str(ROOT / "apps/libdeskui/draw.c"),"-o",str(binary)],check=True)
         subprocess.run([str(binary)],check=True)

@@ -26,6 +26,15 @@ static struct w32_module *handle(void *base) {
                 return m;
     return 0;
 }
+/* UnhandledExceptionFilter: a write fault inside a loaded image's resources. */
+int w32_ldr_resource_write(uintptr_t address) {
+    if (loader)
+        for (struct w32_module *m = loader->modules; m; m = m->next)
+            if (address >= (uintptr_t)m->pe.image && address - (uintptr_t)m->pe.image < m->pe.size)
+                return !(m->load_flags & W32_LOAD_DATAFILE) &&
+                       w32_pe_resource_write(&m->pe, loader->services, address);
+    return 0;
+}
 static NTSTATUS result(void) {
     switch (loader->error.code) {
     case 8:

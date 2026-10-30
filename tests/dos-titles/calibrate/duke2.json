@@ -8,12 +8,28 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 281,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 281,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -22,20 +38,120 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\DUKE2\\INSTALL.EXE",
-      "source_line": 290,
+      "screen": "MD C:\\MEDIA",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "MD C:\\MEDIA\\DUKE2",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "COPY D:\\SYSTEM\\MEDIA\\DUKE2\\*.* C:\\MEDIA\\DUKE2",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "COPY D:\\SYSTEM\\MEDIA\\DUKE2\\*.* C:\\MEDIA\\DUKE2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "CD C:\\MEDIA\\DUKE2",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
       "actions": [
         {
           "text": "CD C:\\MEDIA\\DUKE2"
@@ -44,7 +160,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -55,112 +188,64 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-2",
-      "group": "original-installer",
-      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
-      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 294,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or any key).",
-      "instruction": "- Action / Keys: Press `Enter` (or any key).",
-      "source_line": 302,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-4",
-      "group": "original-installer",
-      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
-      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 303,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter`.",
-      "instruction": "- Action / Keys: Press `Enter`.",
-      "source_line": 309,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-6",
-      "group": "original-installer",
-      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
-      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
-      "source_line": 310,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\DUKE2`, press `Enter`.",
-      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\DUKE2`, press `Enter`.",
-      "source_line": 313,
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\DUKE2 entered: extraction (web-page popup), then \"Thanks for installing ...\"",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
+      "source_line": 281,
       "actions": [
         {
           "keys": [
@@ -222,52 +307,20 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
-      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 314,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Action: Renames `dn2sw10.shr` to `dn2sw10.exe`, self-extracts into destination, renames back.",
-      "instruction": "- Action: Renames `dn2sw10.shr` to `dn2sw10.exe`, self-extracts into destination, renames back.",
-      "source_line": 315,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-10",
       "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "source_line": 322,
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\DUKE2 current)",
+      "instruction": "Keys: ret",
+      "source_line": 281,
       "actions": [
         {
           "keys": [
@@ -276,58 +329,45 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-11",
-      "group": "original-installer",
-      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
-      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 323,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-12",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press any key to exit to DOS.",
-      "instruction": "- Action / Keys: Press any key to exit to DOS.",
-      "source_line": 332,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start NUKEM2.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\DUKE2\\NUKEM2.EXE",
-      "source_line": 334,
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\DUKE2",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
       "actions": [
         {
           "text": "CD C:\\GAME\\DUKE2"
@@ -336,7 +376,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start NUKEM2.EXE: intro and story, then the attract loop (fixed 120 s: the game never idles)",
+      "instruction": "Run the game; fixed wait",
+      "source_line": 281,
+      "actions": [
         {
           "text": "NUKEM2.EXE"
         },
@@ -347,19 +404,236 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
+        "kind": "timeout",
+        "seconds": 120,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "x"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 8,
+        "timeout": 8,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "x"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 8,
+        "timeout": 8,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "X: the attract loop advances (MAIN MENU expected by the third)",
+      "instruction": "Keys: x",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "x"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 8,
+        "timeout": 8,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "G: GAME OPTIONS (Soundblaster Sounds and Music checked)",
+      "instruction": "Keys: g",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "g"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
         "seconds": 6,
+        "timeout": 6,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Esc: back to the MAIN MENU",
+      "instruction": "Keys: esc",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Q on the MAIN MENU (Quit Game): \"Are you sure you want to quit?\"",
+      "instruction": "Keys: q",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "q"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Y: Duke Nukem II returns to DOS",
+      "instruction": "Keys: y",
+      "source_line": 281,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ],
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE2 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\DUKE2: the installed tree listed",
+      "instruction": "install20 installed-return goal",
       "source_line": 281,
       "actions": [
         {
@@ -372,13 +646,38 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 281,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
     }
   ]
 }

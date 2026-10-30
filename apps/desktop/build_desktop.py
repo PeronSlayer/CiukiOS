@@ -31,8 +31,10 @@ ACCESSORIES = {
              "helpfile.c", "help_hlp.c", "help_chm.c", "help_markup.c",
              "../../sdk/win32/lz32/mspack/chmd.c", "../../sdk/win32/lz32/mspack/lzxd.c"],
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
+    "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32
     "mixer": ["mixer_main.c", "mixer_view.c"],
     "recorder": ["recorder_main.c", "recorder.c"],
+    "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],
     "msconfig": ["msconfig_main.c", "msconfig_view.c", "msconfig_model.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/bootcfg.c", "../../src/kernel/lib/sha256.c"],
@@ -76,7 +78,7 @@ def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
-                                 ROOT / "apps/music", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
+                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
@@ -85,13 +87,15 @@ def inputs():
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
     files.append(ROOT / "sdk/win32/include/w32/server.h")
+    files.append(ROOT / "sdk/win32/include/w32/console.h")
+    files.append(ROOT / "apps/w32srv/console_protocol.h")
     files.extend(p for p in (ROOT / "sdk/win32/lz32/mspack").iterdir() if p.is_file())
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
     files.append(ROOT / "src/probes/desktop_v3/controller.h")
     files.append(ROOT / "src/probes/win32_installers/controller.h")
     files.append(ROOT / "src/probes/win32_restart/controller.h")
     files.append(ROOT / "src/probes/win32_core/controller.h")
-    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md"))
+    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md", "hourglass.h", "hourglass.ani", "working.ani"))
     files.append(ROOT / "assets/fonts/LICENSES.TXT")
     files.extend(ROOT / "assets/icons" / name for name in ("upstream/tango-icon-theme-0.8.90.tar.gz", "upstream/haiku-icons.tar.gz", "system-store.json", "inventory.json"))
     files.extend(ROOT / "assets/icons" / name for name in ICON_NOTICES.values())
@@ -202,7 +206,7 @@ def build():
     archive = [sdk["tools"]["llvm-ar"]["path"], "rcsD", str(library), *(str(p) for p in objects)]
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
-    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
     sources["tasks"] = ["../tasks/tasks.c", "../tasks/model.c", "../tasks/view.c"]
     sources["ciuknote"] = ["../ciuknote/main.c", "../ciuknote/app.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"]
     sources["ciukide"] = ["../ciukide/main.c", "../ciukide/app.c", "../ciukide/model.c", "../ciukide/job.c", "../ciukide/process.c",
@@ -218,7 +222,7 @@ def build():
     sources["schedtask"] = ["../systools/schedtask_main.c", "../systools/schedtask_ui.c", *systools]
     sources["sectest"] = ["../systools/sectest_main.c", "../systools/sectest_model.c"]   # sec-user-06
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
-    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
+    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
     sources["printers"] = ["../printers/main.c", "../libprint/print.c", "../accessories/acc.c"]
@@ -235,7 +239,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name == "terminal" else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name == "terminal" else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

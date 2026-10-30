@@ -638,8 +638,79 @@ static void v3_zoom_limits(void)
 
 
 #include "taskbar_custom_test.h"
+static void native_window_flags(int i,unsigned flags)
+{
+    struct ciuki_message m;desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
+    m.data[0]=2;m.data[2]=d.clients[i].minor;
+    m.sender_pid=d.clients[i].pid;desk_put32(m.data+4,flags);desk_receive(&d,i,&m);
+    assert(d.clients[i].window && d.clients[i].native_flags==flags);
+}
+static void topmost_bands(void)
+{
+    setup();
+    int a=window_new(42,"clock"), b=window_new(43,"tasks");
+    native_window_flags(a,DESK_NATIVE_TOPMOST|DESK_NATIVE_TOPMOST_MENU);
+    native_window_flags(b,DESK_NATIVE_TOPMOST|DESK_NATIVE_TOPMOST_MENU);
+    assert(d.clients[b].order>d.clients[a].order && !desk_taskbar_above(&d,b));
+    frame_matches("native topmost creation");
+    desk_focus(&d,a);assert(d.clients[a].order>d.clients[b].order);
+    assert(!desk_arrangeable(&d,a));frame_matches("native topmost activation");
+    desk_taskbar_raise(&d);assert(desk_taskbar_above(&d,a));frame_matches("taskbar activates above native band");
+    desk_focus(&d,a);assert(!desk_taskbar_above(&d,a));frame_matches("same focused window raises above taskbar");
+    int v=v3_window(400,410,200,150);struct desk_client *c=&d.clients[v];struct ciuki_message m;
+    v3_msg(&m,DESK_V3_WINDOW_ORDER,20,c->v3_id,c->v3_generation);
+    desk_put32(m.data+16,DESK_V3_ORDER_Z);desk_put32(m.data+20,DESK_V3_ORDER_TOPMOST);
+    assert(!desk_v3_receive(&d,v3_root,&m));
+    desk_focus(&d,v);assert(d.clients[v].order>d.clients[a].order && !desk_taskbar_above(&d,v));
+    frame_matches("Win32 HWND_TOPMOST joins native band");
+    desk_taskbar_raise(&d);assert(desk_taskbar_above(&d,v));frame_matches("taskbar above Win32 band");
+    desk_focus(&d,b);assert(d.clients[b].order>d.clients[v].order && !desk_taskbar_above(&d,b));
+    desk_minimize(&d,b);assert(d.clients[b].v3_style&DESK_V3_TOPMOST);
+    desk_minimize(&d,b);assert(!d.clients[b].minimized && d.clients[b].v3_style&DESK_V3_TOPMOST);
+    frame_matches("native restore retains band");
+    desk_minimize(&d,v);desk_minimize(&d,v);assert(c->v3_style&DESK_V3_TOPMOST);
+    frame_matches("Win32 restore retains band");
+    /* Clicks follow the same stack as painting at an overlap with the bar. */
+    desk_focus(&d,v);assert(desk_hit(&d,450,H-10)==v);frame_matches("Win32 covers taskbar");
+    desk_taskbar_raise(&d);assert(desk_hit(&d,450,H-10)<0);frame_matches("taskbar covers Win32");
+    d.sh.cfg.taskbar_top=0;desk_shell_geometry(&d);assert(!desk_taskbar_above(&d,v));
+    frame_matches("Taskbar Properties Always on top off");
+    d.sh.cfg.taskbar_top=1;d.sh.cfg.taskbar_autohide=1;desk_shell_geometry(&d);
+    desk_taskbar_raise(&d);assert(!desk_taskbar_above(&d,a) && !desk_taskbar_above(&d,v));
+    frame_matches("auto hide leaves topmost band");
+    d.sh.cfg.taskbar_autohide=0;desk_shell_geometry(&d);desk_taskbar_raise(&d);
+    assert(desk_taskbar_above(&d,v));frame_matches("Taskbar Properties restores band");
+    desk_focus(&d,v);desk_menu_open(&d,SH_MENU_START,0,0);
+    assert(desk_taskbar_above(&d,v));frame_matches("Start activation raises taskbar and menu above band");
+    desk_menu_close(&d);
+    desk_focus(&d,a);d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    int k=menu_item("Always on Top");assert(k>=0 && d.sh.menus[0].items[k].flags&SH_ITEM_CHECKED);
+    frame_matches("checked native window menu above band");
+    g20_menu_click("Always on Top");assert(!(d.clients[a].v3_style&DESK_V3_TOPMOST));
+    d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    assert(!(d.sh.menus[0].items[menu_item("Always on Top")].flags&SH_ITEM_CHECKED));
+    g20_menu_click("Always on Top");assert(d.clients[a].v3_style&DESK_V3_TOPMOST);
+    frame_matches("window menu toggles topmost twice");
+    native_window_flags(a,0);d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    assert(menu_item("Always on Top")<0);desk_menu_close(&d);
+    /* Ctrl+Alt+Del's Close Program list outranks the whole band, until dismissed. */
+    native_window_flags(b,0);d.clients[b].taskman=1;desk_focus(&d,v);
+    key(DU_KEY_LCTRL,1);key(DU_KEY_LALT,1);tap(0x153);key(DU_KEY_LALT,0);key(DU_KEY_LCTRL,0);
+    assert(d.sh.close_program && d.focus==b && d.clients[b].order>c->order && !desk_taskbar_above(&d,b));
+    frame_matches("Close Program above topmost band");desk_focus(&d,v);assert(!d.sh.close_program);
+    frame_matches("Close Program dismissed restores ordinary band");
+    /* Malformed flags/version/attachments/direction are rejected. */
+    struct desk_packet packet;desk_message(&m,DESK_SET_WINDOW_FLAGS,8);m.data[0]=2;desk_put32(m.data+4,4);
+    assert(!desk_parse(&m,1,NULL,&packet));desk_put32(m.data+4,3);
+    assert(desk_parse(&m,1,NULL,&packet) && !desk_parse(&m,0,NULL,&packet));
+    m.fd_count=1;assert(!desk_parse(&m,1,NULL,&packet));m.fd_count=0;
+    m.data[0]=1;assert(!desk_parse(&m,1,NULL,&packet));m.data[0]=2;m.length=9;assert(!desk_parse(&m,1,NULL,&packet));
+    clean();v3_root=-1;
+    puts("PASS fx-topmost: native/Win32/taskbar activation bands, menus, properties, auto hide, minimize/restore, Close Program and malformed requests");
+}
 int main(void)
 {
+    topmost_bands();
     g20_all();
     cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); taskbar_focus();
     alt_keys(); context_keys(); caption_icon(); v3_zoom_limits();

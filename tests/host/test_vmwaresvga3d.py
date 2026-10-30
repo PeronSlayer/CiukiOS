@@ -52,6 +52,9 @@ class Svga3DTests(unittest.TestCase):
             result=subprocess.run([str(binary),str(variant)],capture_output=True,text=True,timeout=1200)
             print(result.stdout,end='')
             self.assertEqual(result.returncode,0,f'variant {variant}: '+result.stdout+result.stderr)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale', 'ownerlost', 'ownerbusy'):
+            subprocess.run([str(binary), '11'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
     def test_target(self):
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
         builder=(ROOT/'scripts/build_kernel.py').read_text()

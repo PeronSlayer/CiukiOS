@@ -3,6 +3,7 @@
 #ifndef CIUKI_W32_DINPUT_H
 #define CIUKI_W32_DINPUT_H
 #include <w32/user32.h>
+#include <w32/dinput_joystick.h>
 typedef int32_t HRESULT;
 typedef struct {
   DWORD Data1;
@@ -61,6 +62,7 @@ typedef struct {
 #define DI_INFINITE 0xffffffffu
 extern const GUID GUID_SysKeyboard, GUID_SysMouse, GUID_Key, GUID_Button,
     GUID_XAxis, GUID_YAxis, GUID_ZAxis;
+extern const GUID GUID_RxAxis, GUID_RyAxis, GUID_RzAxis, GUID_Slider, GUID_POV;
 extern const GUID IID_IDirectInputA, IID_IDirectInputW, IID_IDirectInput2A,
     IID_IDirectInput2W;
 extern const GUID IID_IDirectInput7A, IID_IDirectInput7W, IID_IDirectInput8A,
@@ -172,6 +174,7 @@ typedef struct {
   uint8_t rgbButtons[8];
 } DIMOUSESTATE2;
 extern const DIDATAFORMAT c_dfDIKeyboard, c_dfDIMouse, c_dfDIMouse2;
+extern const DIDATAFORMAT c_dfDIJoystick, c_dfDIJoystick2;
 typedef BOOL(W32API *DIENUM)(const void *, void *);
 typedef struct IDirectInput IDirectInput;
 typedef struct IDirectInputDevice IDirectInputDevice;

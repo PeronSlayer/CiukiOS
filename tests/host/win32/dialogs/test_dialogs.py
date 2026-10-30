@@ -91,8 +91,10 @@ class DialogTests(unittest.TestCase):
         # f5-10C2: the w32-dialogs guest fixture's own resources (IDs 600/601).
         exercise_res = OUT/'exercise.res'
         subprocess.run(['llvm-rc', '/fo', str(exercise_res), str(EXERCISE/'exercise.rc')], check=True)
+        edit_res = OUT/'editmenu.res'
+        subprocess.run(['llvm-rc', '/fo', str(edit_res), str(ROOT/'sdk/win32/user32/editmenu.rc')], check=True)
         (OUT/'resources.h').write_text(resources_header(parse_res(res.read_bytes()) +
-                                                        parse_res(exercise_res.read_bytes())))
+                                                        parse_res(exercise_res.read_bytes()) + parse_res(edit_res.read_bytes())))
         session = json.loads((ROOT/'tests/host/win32/user32/session.json').read_text())
         vectors = []
         for layout in ('us', 'it'):

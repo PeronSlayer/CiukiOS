@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[3]
 TOOLKIT = ["draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"]
 # F2-99: nine generic-pointer goldens updated in integ-fix1; all other frames
 # and all pixels outside the pointer footprints retain their former pins.
+# fx-paint2: add Colors to the menu bar (only the first 20 rows of the 33
+# existing frames change); four new frames cover transforms, color dialog
+# basic/expanded views and JPEG quality. Reviewed before pinning.
 
 
 class PaintTests(unittest.TestCase):
@@ -28,10 +31,11 @@ class PaintTests(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("paint_icons", ROOT / "tests/host/desktop/icon_assets.py")
             icons = importlib.util.module_from_spec(spec); spec.loader.exec_module(icons)
             sources = [*(f"apps/libdeskui/{s}.c" for s in TOOLKIT), "apps/desktop/compositor.c", "apps/desktop/theme.c",
-                       "apps/paint/paint.c", "apps/paint/io.c", "apps/paint/stb.c", "apps/paint/xform.c", "tests/host/desktop/paint_test.c"]
+                       "apps/paint/paint.c", "apps/paint/io.c", "apps/paint/stb.c", "apps/paint/xform.c",
+                       "apps/desktop/protocol.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/paint_test.c"]
             binary = Path(temp) / "paint"
             flags = ["clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
-                     "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections",
+                     "-DCIUKI_SYSTEM_CLIPBOARD=1", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections",
                      "-Wl,--gc-sections", "-I", str(ROOT / "src/kernel/include"), *icons.defines()]
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-lm", "-o", str(binary)], check=True, env=env)
@@ -44,7 +48,7 @@ class PaintTests(unittest.TestCase):
             first = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in renders.glob("paint-*.png")}
             for p in renders.glob("paint-*.png"):
                 capture(p.stem, p.read_bytes())
-            self.assertEqual(len(first), 7 + 15 + 8 + 3)
+            self.assertEqual(len(first), 7 + 15 + 8 + 3 + 4)
             self.assertEqual(first, json.loads((ROOT / "tests/host/desktop/paint-goldens.json").read_text()))
             result = subprocess.run([str(binary), str(two), str(renders)], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)

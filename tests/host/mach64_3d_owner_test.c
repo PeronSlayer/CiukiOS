@@ -19,13 +19,15 @@ static unsigned variant3,claimed3,released3,quarantined3,logs3;
 static bool prepared3;
 static void *allocations3[64]; static unsigned allocation_count3;
 static uint32_t allocation_sizes3[64],page_bytes3;
-static char lines3[16][512]; static unsigned line_count3;
+static char lines3[64][512]; static unsigned line_count3;
+static void bgqual_observe(const char *line);
 void klog(const char *fmt,...)
 {
     assert(!m64m.locks); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    bgqual_observe(line);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
-    if (line_count3<16) strcpy(lines3[line_count3++],line);
+    if (line_count3<64) strcpy(lines3[line_count3++],line);
     if (getenv("M64_TRACE")) fprintf(stderr,"%s\n",line);
 }
 static bool logged(const char *text)
@@ -97,6 +99,11 @@ int fbdev_render3d_enter(uint32_t g)
     m64m.locks=1; return 0;
 }
 void fbdev_render3d_leave(void) { assert(m64m.locks==1); m64m.locks=0; }
+#define BGQUAL_CLOCK m64m.clock
+#define BGQUAL_LOCKED m64m.locks
+#define BGQUAL_WRITES m64m.writes
+#include "render3d_bgqual_fixture.h"
+extern void mach64_3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
@@ -121,11 +128,20 @@ int main(int argc,char **argv)
     }
     if (variant3!=3) mach64_3d_bind_vfs(&storage);
     mach64_3d_boot_diagnostic(&m64m.engine,&m64m.engine.fb);
+    bgqual_drain(mach64_3d_desktop_presented,42);
     unsigned previous=logs3; mach64_3d_boot_diagnostic(&m64m.engine,&m64m.engine.fb); assert(logs3==previous);
     assert(!prepared3 && !m64m.locks);
     struct render3d_service *consumer=calloc(1,sizeof(*consumer)); assert(consumer);
     struct render3d_host host={0,m64m_alloc,m64m_free,m64m_now,0};
     int attached=mach64_3d_owner_attach(consumer,&host,42);
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") || bgqual_jumped);
+        assert(attached==-ENODEV && !quarantined3 && !m64m.engine.quarantined && !page_bytes3 && !size_of(THREE_KEY));
+        assert(bgqual_jumped ? claimed3==1 && released3==1 && commits==2 : !claimed3 && !commits);
+        free(consumer); for (unsigned i=0;i<allocation_count3;i++) free(allocations3[i]); m64m_destroy();
+        printf("PASS background owner mach64_3d_owner_test.c %s restored and refused\n",bgqual_test);
+        return 0;
+    }
     switch (variant3) {
     case 0: assert(!logs3 && !claimed3 && !m64m.writes && !commits); break;
     case 1: case 3: case 6: case 10: case 13: case 14: case 20:

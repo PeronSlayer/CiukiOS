@@ -184,12 +184,12 @@ static void rotate(struct viewer_app *a, int turns)
     a->scroll_x = a->scroll_y = 0;
     du_invalidate(a->ui, viewer_area(a)); status(a);
 }
-/* Set As Wallpaper uses the file as stored: the desktop decodes BMP, PNG and JPEG, and a rotation is only a view. */
+/* Set As Wallpaper uses the file as stored: the desktop decodes BMP, PNG, JPEG and GIF, and a rotation is only a view. */
 static void set_wallpaper(struct viewer_app *a, int mode)
 {
     if (!a->loaded || !a->wallpaper) return;
     if (!acc_wallpaper_supported(a->path)) {
-        du_message(a->ui, V_D_INFO, "Image Viewer", "The desktop can use BMP, PNG and JPEG pictures as wallpaper.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        du_message(a->ui, V_D_INFO, "Image Viewer", "The desktop can use BMP, PNG, JPEG and GIF pictures as wallpaper.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     }
     int r = a->wallpaper(a->host, a->path, mode);

@@ -133,7 +133,7 @@ void desk_recovery_tick(struct desktop *d)
         for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].internal == DESK_INTERNAL_MESSAGE) busy = 1;
         if (!busy) {
             struct notice *n = &queue[shown++];
-            if (n->dialog) desk_shell_message_class(d, n->title, n->text, n->icon);
+            if (n->dialog) desk_shell_notice_class(d, n->title, n->text, n->icon);
             else desk_shell_notify(d, n->title, n->text, n->icon, SH_NOTIFY_DETAILS);
         }
     }

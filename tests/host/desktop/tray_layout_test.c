@@ -22,10 +22,11 @@ static void geometry(const char *text, int media)
 {
     snprintf(clock_label, sizeof(clock_label), "%s", text);
     int cw = desk_shell_clock_width_at(&d,d.realtime_second), count = media ? 4 : 3;
+    int language = desk_shell_tray_icon_box(&d, SH_TRAY_LANGUAGE).w;
     struct desk_box t = desk_shell_tray_box(&d);
-    assert(t.w == 12 + cw + count * 20 && t.x + t.w == (int)d.width - 4);
+    assert(t.w == 12 + cw + count * 20 + (language ? 20 : 0) && t.x + t.w == (int)d.width - 4);
     assert(t.y == 4 && t.h == DESK_BAR-7);
-    int right = t.x + t.w - 6 - cw;
+    int right = t.x + t.w - 6 - cw - (language ? 20 : 0);
     const enum sh_tray_icon order[]={SH_TRAY_NOTIFICATION,SH_TRAY_VOLUME,SH_TRAY_NETWORK,SH_TRAY_MEDIA};
     for (int i = 0; i < count; i++) {
         struct desk_box b = desk_shell_tray_icon_box(&d, order[i]);
@@ -87,6 +88,7 @@ static void click(enum sh_tray_icon which)
 static void language_indicator(void)
 {
     d.sh.cfg.layout_switch=1;
+    d.sh.cfg.language_indicator=1;
     for (int it=0; it<2; it++) {
         d.sh.cfg.keyboard = it ? CFG_KEYS_IT : CFG_KEYS_US;
         struct desk_box b=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE), t=desk_shell_tray_box(&d);
@@ -95,24 +97,30 @@ static void language_indicator(void)
         assert(b.x>=t.x && b.x+b.w<=t.x+t.w && b.y>=t.y && b.y+b.h<=t.y+t.h);
         assert(b.y+b.h/2 == t.y+t.h/2 || b.y+b.h/2 == t.y+t.h/2-1 || b.y+b.h/2 == t.y+t.h/2+1);
         int x,y; const char *code=desk_shell_language_label(&d,&x,&y);
-        assert(!strcmp(code,it?"It":"En"));
+        assert(!strcmp(code,it?"IT":"EN"));
         int w=du_text_width_font(desk_theme->font_bold,code); if(w>14) w=du_text_width(code);
-        assert(x>=b.x+1 && x+w<=b.x+b.w-1 && y>=b.y+1 && y+DU_GLYPH_H<=b.y+b.h-1);
+        /* EN can have a 16-pixel advance inside the 16-pixel slot;
+         * the glyph ink still has its one-pixel side bearings. */
+        assert(x>=b.x && x+w<=b.x+b.w && y>=b.y+1 && y+DU_GLYPH_H<=b.y+b.h-1);
         assert(x-b.x == b.x+b.w-(x+w) || x-b.x == b.x+b.w-(x+w)-1 || x-b.x == b.x+b.w-(x+w)+1);
         /* neighbours keep the tray gap */
         struct desk_box n=desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK);
         assert(b.x+b.w+4==n.x || b.x+b.w+4<=n.x);
         desk_composite(&d,(struct desk_box){0,0,d.width,d.height});
-        int white=0;
+        unsigned white_coverage=0;
         for (int yy=b.y+1; yy<b.y+b.h-1; yy++) for (int xx=b.x+1; xx<b.x+b.w-1; xx++) {
             uint32_t px=d.pixels[yy*d.width+xx]&0xFFFFFFu;
-            if (px==0xFFFFFFu) white++;
-            else if (px!=0x000080u) { /* antialiased text pixel */ assert(px!=0); }
+            /* White over navy has red = coverage (navy's red is zero).
+             * EN falls back to the regular face to fit; its antialiased
+             * strokes need not contain any fully opaque white pixels. */
+            white_coverage+=(px>>16)&255u;
+            if (px!=0x000080u) assert(px!=0);
         }
         assert(d.pixels[(b.y+1)*d.width+b.x+1]==0x000080u || d.pixels[(b.y+1)*d.width+b.x+1]==0xFF000080u);
-        assert(white>=8);
+        assert(white_coverage>=8u*255u); /* retain eight opaque pixels of equivalent ink */
     }
     d.sh.cfg.layout_switch=0;
+    d.sh.cfg.language_indicator=0;
 }
 static void power_indicator(void)
 {
@@ -213,7 +221,7 @@ int main(void)
         d.portrait=portrait;
         d.icon = store; desk_shell_enable(&d);
         snprintf(d.sh.cfg.theme, sizeof(d.sh.cfg.theme), "%s", desk_theme_at(theme)->name);
-        d.sh.cfg.layout_switch=0;   /* G12's language indicator has its own rows; this one counts the fixed icons */
+        d.sh.cfg.layout_switch=0; d.sh.cfg.language_indicator=0; /* Independent indicator has its own rows. */
         desk_shell_apply(&d);
         d.lfb_bytes_per_pixel=rgb565 ? 2 : 4;
         d.pixels = calloc((size_t)d.width * d.height, 4); assert(d.pixels);

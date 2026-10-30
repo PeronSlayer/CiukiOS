@@ -54,3 +54,52 @@ and Git blob `2824cc89d7dff62d7e436088c4f91c73c0324981` both match the recorded
 inventories. The unchanged upstream `.gitignore` ignores `conftest*`, so the
 lead must explicitly stage this source. Merge validation is recorded in
 `build/codex/f2-40b-report.md`.
+
+## fx-apps-gaps2 part A: remaining Paint gaps
+
+Research checked on 2026-10-29 before implementation. The local Windows 98
+Resource Kit (`build/rskt/wrkappd_1.htm`, Accessories component list, and
+`wrkc02_3.htm`, Paint component row) identifies Paint as a bundled accessory;
+it does not specify the Stretch/Skew algorithm or the Paint dialogs. Its
+`wrkc31_1.htm` describes the persisted Wallpaper/Work.bmp setting. These are
+local research references only; no Resource Kit material is redistributed.
+
+- Microsoft [Color Dialog Box](https://learn.microsoft.com/en-us/windows/win32/dlgbox/color-dialog-box)
+  specifies basic colors, 16 custom colors, Define Custom Colors, RGB and HSL
+  fields. Keep the existing shared `du_color_dialog`, including its expandable
+  view and custom array. Edit the selected Paint swatch, keeping 28 slots.
+  Preserve existing picture/undo colors by rebinding the swatch to a free
+  indexed entry rather than recoloring an entry used by image pixels.
+- Microsoft [SetStretchBltMode](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setstretchbltmode)
+  documents COLORONCOLOR discarding rows/columns without blending. Keep the
+  existing nearest-neighbor transform and its selection/picture dispatch.
+  The directive supplies the Paint sampling requirement; this modern API
+  page does not establish Windows 98 Paint's exact skew rounding/order.
+- Microsoft [Standard Clipboard Formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats)
+  defines CF_DIB as BITMAPINFO followed by pixels. G5 already implements this
+  transport. Exercise it in the complete Paint host harness as well as the
+  existing focused clipboard test, including another client's publication.
+- The [GIF89a specification](https://www.w3.org/Graphics/GIF/spec-gif89a.txt),
+  sections 19 and 22, specifies RGB tables of up to 256 colors and LZW.
+  Retain the existing writer: it adapts the table to the picture's used
+  indices, padded to a power of two, without a new encoder dependency.
+  CiukPaint's indexed model has at most 144 colors, so its adaptive GIF table
+  represents every source color exactly within the 256-color limit.
+- Upstream [stb_image_write](https://github.com/nothings/stb/blob/master/stb_image_write.h)
+  documents JPEG quality 1–100. Keep the vendored writer and default 90;
+  expose and validate the quality in Save As and use it for subsequent Save.
+  Keep its existing license and atomic temporary-file replacement.
+- Microsoft [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
+  describes the wallpaper system setting. Retain the same native wallpaper
+  helper used by Image Viewer, after successfully writing the current picture
+  as BMP24; test tiled/centered dispatch and failure behavior.
+
+Program settings use `HOME/ciukpaint.cfg`, falling back to
+`/System/settings/ciukpaint.cfg`, like the native games' per-program settings.
+Store a bounded, versioned byte record containing the six-bit picture palette,
+28 swatch bindings, 16 dialog custom colors and JPEG quality. Validate the
+entire record before installing it, and replace the file only after a checked
+write/close. Missing settings use defaults. Test boots skip user settings.
+If a preferences write fails, warn and still allow the picture's Save As.
+The existing indexed/six-bit picture model remains; a true-color editor is
+outside this directive. No kernel or public SDK ABI changes are needed.

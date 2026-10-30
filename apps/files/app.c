@@ -8,15 +8,19 @@
 #include "transfer.h"
 #include "transfer_ui.h"
 #include "../desktop/catalog.h"
+#include "../desktop/quickview.h"
 #include "../desktop/sounds.h"
 #include <errno.h>
 #include <stdio.h>
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <pthread.h>
 #include "../desktop/tz_env.h"
+
+#include "thumbnail_decode.inc"
 
 enum {
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
@@ -30,6 +34,9 @@ enum {
     C_OPTIONS = 310, C_ATTRIBUTES = 311,
     C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318,
     C_ARRANGE = 360, C_AUTO_ARRANGE, C_LINE_UP, D_EXTENSION,
+    C_QUICKVIEW = 370,   /* FM-32: Quick View of the selected file */
+    C_SMALL_ICONS = 372,   /* FM-1: View > Small Icons */
+    C_THUMBNAILS = 373,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
 };
@@ -56,6 +63,7 @@ struct files_worker {
     pthread_cond_t changed;
     pthread_t thread;
     struct files_scan *pending, *result;
+    struct ft_job *thumb_pending, *thumb_result;
     unsigned revision;
     int stopping, busy;
 };
@@ -101,8 +109,10 @@ static const struct du_menu_item edit_template[] = {
     {"&Undo",FILES_UNDO,0x2c,DU_CTRL,0},{"Paste &Shortcut",FILES_PASTE_SHORTCUT,0,0,0},
     {"Copy To &Folder...",FILES_COPY_TO,0,0,0},{"Move To F&older...",FILES_MOVE_TO,0,0,0}};
 static const struct du_menu_item view_template[] = {
-    {"Lar&ge Icons", C_ICONS, 0, 0, DU_ITEM_RADIO}, {"&List", C_LIST, 0, 0, DU_ITEM_RADIO},
-    {"&Details", C_DETAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {"Lar&ge Icons", C_ICONS, 0, 0, DU_ITEM_RADIO}, {"S&mall Icons", C_SMALL_ICONS, 0, 0, DU_ITEM_RADIO},
+    {"&List", C_LIST, 0, 0, DU_ITEM_RADIO},
+    {"&Details", C_DETAILS, 0, 0, DU_ITEM_RADIO},
+    {"T&humbnails", C_THUMBNAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {"Arrange &Icons...", C_ARRANGE, 0, 0, 0},
     {"&Line Up Icons", C_LINE_UP, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Refresh", C_REFRESH, DU_KEY_F5, 0, 0},
@@ -270,6 +280,8 @@ static void shrink(const uint32_t *src, uint32_t *dst, int size)
 /* ---- widgets and layout ---- */
 static struct du_widget *W(struct files_app *a, int id) { return du_get(a->ui, id); }
 
+#include "thumbnails.inc"
+
 static struct fm_folder_view *folder_view(struct files_app *a)
 { return fm_folder_view(&a->navigation,a->model.path,a->model.searching); }
 static void navigation_changed(struct files_app *a)
@@ -335,7 +347,7 @@ static struct du_rect rename_box(struct du_widget *list, unsigned index)
     struct du_rect label = du_list_label(list, index), body = du_list_body(list);
     int width = label.w + 30; if (width < 110) width = 110;
     int x = label.x - 1;
-    if (list->view == DU_ICONS) { width = 96; x = label.x + label.w / 2 - width / 2; }
+    if (list->view == DU_ICONS || list->view == DU_THUMBS) { width = 96; x = label.x + label.w / 2 - width / 2; }
     if (x + width > body.x + body.w) width = body.x + body.w - x;
     if (x < body.x) x = body.x;
     return (struct du_rect){x, label.y - 2, width, 19};
@@ -786,6 +798,7 @@ void files_update(struct files_app *a)
         m->sort == FM_SORT_LOCATION ? 4 + a->attribute_column :
         m->searching && !a->attribute_column && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
     icon_layout(a,0,0);
+    thumb_rows(a);
     du_set_text(list, a->loading ? "Loading..." : bin ? "The Recycle Bin is empty." : m->searching ? "No files or folders were found." : "This folder is empty.");
     struct du_widget *address = W(a, W_ADDRESS);
     if (du_focused(a->ui) != W_ADDRESS) du_set_text(address, display);
@@ -883,8 +896,10 @@ void files_update(struct files_app *a)
         a->go_items[i ? 8 : 6].label=at ? a->system_menu_labels[i] : i ? "&Documents" : "&Computer";
     }
     set_flag(a->view_items, 10, C_ICONS, DU_ITEM_CHECKED, list->view == DU_ICONS);
+    set_flag(a->view_items, 10, C_SMALL_ICONS, DU_ITEM_CHECKED, list->view == DU_SMALL);
     set_flag(a->view_items, 10, C_LIST, DU_ITEM_CHECKED, list->view == DU_LIST);
     set_flag(a->view_items, 10, C_DETAILS, DU_ITEM_CHECKED, list->view == DU_DETAILS);
+    set_flag(a->view_items, 10, C_THUMBNAILS, DU_ITEM_CHECKED, list->view == DU_THUMBS);
     set_flag(a->view_items,sizeof(view_template)/sizeof(*view_template),C_ATTRIBUTES,DU_ITEM_CHECKED,a->attribute_column);
     set_flag(a->view_items,sizeof(view_template)/sizeof(*view_template),C_LINE_UP,DU_ITEM_DISABLED,list->view!=DU_ICONS);
     struct du_widget *places = W(a, W_PLACES);
@@ -1126,8 +1141,18 @@ static void *scan_run(void *arg)
     struct files_worker *w = arg;
     for (;;) {
         pthread_mutex_lock(&w->lock);
-        while (!w->pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
+        while (!w->pending && !w->thumb_pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
         if (w->stopping) { pthread_mutex_unlock(&w->lock); break; }
+        if (!w->pending && w->thumb_pending) {
+            struct ft_job *job=w->thumb_pending; w->thumb_pending=NULL; w->busy=1;
+            pthread_mutex_unlock(&w->lock);
+            ft_read(job);
+            pthread_mutex_lock(&w->lock);
+            w->thumb_result=job; w->busy=0;
+            pthread_mutex_unlock(&w->lock);
+            du_wake(w->ui);
+            continue;
+        }
         struct files_scan *s = w->pending; w->pending = NULL; w->busy = 1;
         pthread_mutex_unlock(&w->lock);
         struct files_app *a = &s->state;
@@ -1475,7 +1500,22 @@ static void scan_poll(struct files_app *a)
     int pending = s->error ? 0 : a->pending_command;
     a->pending_command = 0;
     memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice));
+    int select_ready=!s->error && s->revision==a->select_revision;
     scan_free(s);
+    if (a->select_request[0]) {
+        int selected=-1;
+        if (select_ready && fm_drive_root(a->select_request) && !a->model.path[0]) {
+            char drive[FM_PATH];
+            if (!fm_display_path(drive,a->select_request)) { drive[2]=0; selected=fm_select_name(&a->model,drive,0); }
+        } else if (select_ready) {
+            selected=fm_select_name(&a->model,fm_basename(a->select_request),0);
+        }
+        if (select_ready) {
+            if (selected<0) { fm_select_none(&a->model); snprintf(a->note,sizeof(a->note),"The target is not visible in this folder."); }
+            files_update(a); du_list_ensure(W(a,W_LIST),W(a,W_LIST)->active); du_focus(a->ui,W_LIST);
+        }
+        a->select_request[0]=0;
+    }
     if (a->shell_action) {
         int action=a->shell_action; a->shell_action=0;
         if (a->shell_paths) {
@@ -1505,6 +1545,7 @@ static void scan_stop(struct files_app *a)
     pthread_mutex_unlock(&w->lock);
     pthread_join(w->thread, NULL);
     scan_free(w->pending); scan_free(w->result);
+    ft_job_free(w->thumb_pending); ft_job_free(w->thumb_result);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
     free(w); a->worker = NULL;
 }
@@ -1518,6 +1559,7 @@ static int navigate_as(struct files_app *a,const char *path,enum scan_kind kind)
     if (r) { error_box(a, "Files", "Cannot open the folder.", r); return r; }
     if (a->rename_index >= 0) rename_hide(a);
     a->note[0] = 0; a->select_created = a->refresh_checkpoint = a->pending_command = 0;
+    a->select_request[0]=0;
     r = scan_submit(a, kind, target, 0);
     if (r) error_box(a, "Files", "Cannot open the folder.", r);
     return r;
@@ -1588,7 +1630,7 @@ static void properties_dialog(struct files_app *);
 static int property_prepare(void *);
 static int job_begin(struct files_app *a)
 {
-    if (a->job_active || a->loading) return -EBUSY;
+    if (a->job_active || a->loading || a->job.kept_pending) return -EBUSY;
     int r=transfer_start(a);
     if (r) { error_box(a,"Files","Cannot start the file worker:",r); return r; }
     a->transfer->prepare=NULL; a->transfer->ctx=NULL;
@@ -1649,6 +1691,8 @@ static const struct du_item screen_pages[] = {{.text={"General"}}, {.text={"Scre
  * graphics full screen (the default), whole session, exclusive, window. */
 #define PROPERTY_USAGE 420
 #define PROPERTY_USAGE_SLOT 8u
+/* fx-pif: the button to the program's other PIF pages (slot 13). */
+#define PROPERTY_DOS_SETTINGS (PROPERTY_USAGE+5)
 static const unsigned property_usages[4] = {3, 1, 2, 0};
 static const char property_screen_text[] = "How this MS-DOS program uses the screen in its DOS window.\n"
     "Alt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program.";
@@ -1697,7 +1741,7 @@ static void property_page(struct files_app *a)
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
-        int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_USAGE+4;
+        int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
         d->items[i].hidden=(uint8_t)(usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen);
     }
     if (a->property_drive>=0) {
@@ -1722,6 +1766,13 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     if (e->type==DU_EV_ACTIVATE && e->id==C_BACKUP && a->property_drive>=0) {
         char source[16]; snprintf(source,sizeof(source),a->property_drive==2 ? "/" : "/mnt/%c",'a'+a->property_drive);
         du_dialog_close(u); (void)files_backup_open(a,source,NULL,0); return;
+    }
+    if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_DOS_SETTINGS && a->property_have_dos && a->dos_settings) {
+        /* The DOS Box sheet edits the same profile: this sheet closes first. */
+        int r=a->dos_settings(a,a->job.sources[0]);
+        du_dialog_close(u);
+        if (r<0) files_launch_failed(a,r);
+        return;
     }
     if (e->type==DU_EV_SELECT && !a->property_options) property_page(a);
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_CHECK_NOW && a->property_drive>=0) {
@@ -1954,6 +2005,11 @@ static void properties_dialog(struct files_app *a)
                 w->total=PROPERTY_USAGE; w->value=property_usages[k]==a->property_dos_usage;
                 w->disabled=!a->set_dos_usage;
             }
+            /* fx-pif: Windows 98 shows the PIF's Program, Font, Memory and
+             * Misc pages here too; CiukiOS opens them in the DOS Box sheet. */
+            struct du_widget *w=du_property_control(a->ui,PROPERTY_USAGE_SLOT+5,DU_BUTTON,PROPERTY_DOS_SETTINGS,
+                                                    (struct du_rect){24,252,300,25},"&Program, Memory and Misc settings...");
+            w->disabled=!a->dos_settings;
         }
     }
     property_page(a);
@@ -1991,6 +2047,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
      * copies the text; on the stack it pushed job_tick over the 4 KiB frame limit. */
     static char report[DU_DIALOG_TEXT];
     char report_title[64]; int report_icon = 0;
+    fm_job_report_begin(j);
     if (a->transfer->prepare==operations_undo_prepare && j->state==FM_FAILED)
         error_box(a,"Undo","Cannot undo the last file operation:",-j->error);
     else if (kind != FM_PROPERTIES && fm_job_report(j, report_title, sizeof(report_title), report, sizeof(report), &report_icon))
@@ -2058,10 +2115,25 @@ static void job_tick(struct files_app *a)
 
 /* A completion or an ordinary UI event services both mailboxes. No retry
  * timer is armed; the short mailbox locks never contain VFS operations. */
+int files_select_target(struct files_app *a,const char *target)
+{
+    char path[FM_PATH],parent[FM_PATH];
+    int e=fm_posix_path(path,target);
+    if (e || path[0]!='/') return e ? e : -EINVAL;
+    if ((e=fm_parent(parent,path))) return e;
+    /* Drive roots belong to Computer, whose rows are named "D:" etc. */
+    e=files_navigate(a,fm_drive_root(path) ? FM_COMPUTER : parent);
+    if (!e) {
+        snprintf(a->select_request,sizeof(a->select_request),"%s",path);
+        a->select_revision=__atomic_load_n(&a->worker->revision,__ATOMIC_ACQUIRE);
+    }
+    return e;
+}
+
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
-    scan_poll(a); job_tick(a);
+    scan_poll(a); job_tick(a); thumb_service(a);
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation) { a->icon_generation=icons; if (!a->loading) files_update(a); }
@@ -2401,6 +2473,11 @@ static void context(struct files_app *a, const struct du_event *e)
                 popup_add(a,"&Format...",C_FORMAT,a->media_format ? 0 : DU_ITEM_DISABLED);
         }
         if (kind != FM_KIND_FOLDER) popup_add(a, "Open &With...", FILES_OPEN_WITH, 0);
+        if (n == 1 && m->path[0] && kind != FM_KIND_FOLDER && !fm_is_recycle(m->path)) {
+            char qv[FM_PATH];
+            if (m->active < m->count && !fm_entry_path(m, m->active, qv) && desk_quickview_kind(qv) != DESK_QV_NONE)
+                popup_add(a, "&Quick View", C_QUICKVIEW, 0);
+        }
         if (n == 1 && m->path[0] && (kind == FM_KIND_FOLDER || kind == FM_KIND_AUDIO))
             popup_add(a, "Play in &Music Player", C_MUSIC, 0);
         if (a->backup_call && n==1) popup_add(a,"&Backup / Restore...",C_BACKUP,0);
@@ -2420,8 +2497,10 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, "&Empty Recycle Bin", C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Refres&h", C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -2431,8 +2510,10 @@ static void context(struct files_app *a, const struct du_event *e)
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
         popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, "Arrange &Icons...", C_ARRANGE, 0);
         popup_add(a, "&Line Up Icons", C_LINE_UP, list->view==DU_ICONS?0:DU_ITEM_DISABLED);
@@ -2502,7 +2583,7 @@ static void command(struct files_app *a, int id)
      * navigation clears it; no operation can target the hidden old rows. */
     if (a->loading && id == C_PASTE) { a->pending_command = id; return; }
     if (a->loading && (id == C_OPEN || id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
-        id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC)) return;
+        id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC || id == C_QUICKVIEW)) return;
     if (!m->path[0] && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_DELETE_NOW || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT ||
         id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
@@ -2511,7 +2592,7 @@ static void command(struct files_app *a, int id)
     int in_bin = fm_is_recycle(m->path);
     /* G2: the bin keeps its items as stored; nothing is created, renamed, cut or pasted there. */
     if (in_bin && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE || id == C_PASTE_INTO || id == C_RENAME ||
-                   id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_SAFE_REMOVE)) return;
+                   id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
     switch (id) {
     case C_ARRANGE: arrange_popup(a); break;
@@ -2616,8 +2697,11 @@ static void command(struct files_app *a, int id)
         if (r) { a->attribute_column=!a->attribute_column; error_box(a,"Folder Options","Cannot save the Attributes column:",r); }
         files_layout(a); files_update(a); break;
     }
-    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : DU_ICONS); break; }
+    /* Views: Large Icons, Small Icons, List, Details, Thumbnails. */
+    case C_VIEWS: { struct du_widget *l = W(a, W_LIST); set_view(a, l->view == DU_ICONS ? DU_SMALL : l->view == DU_SMALL ? DU_LIST : l->view == DU_LIST ? DU_DETAILS : l->view == DU_DETAILS ? DU_THUMBS : DU_ICONS); break; }
     case C_ICONS: set_view(a, DU_ICONS); break;
+    case C_SMALL_ICONS: set_view(a, DU_SMALL); break;
+    case C_THUMBNAILS: set_view(a, DU_THUMBS); break;
     case C_LIST: set_view(a, DU_LIST); break;
     case C_DETAILS: set_view(a, DU_DETAILS); break;
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
@@ -2631,6 +2715,15 @@ static void command(struct files_app *a, int id)
         break;
     }
     case C_OPEN: if (fm_selected(m, NULL)) open_item(a, m->active < m->count && m->entries[m->active].selected ? m->active : 0, 0); break;
+    case C_QUICKVIEW: {
+        char path[FM_PATH];
+        if (m->active < m->count && !fm_entry_path(m, m->active, path) && desk_quickview_kind(path) != DESK_QV_NONE) {
+            char *argv[] = {"quickview", path, NULL};
+            int r = spawn(a, "/Programs/quickview", argv);
+            if (r < 0) error_box(a, "Files", "Cannot start Quick View:", r);
+        }
+        break;
+    }
     case C_MUSIC: {
         char path[FM_PATH];
         if (m->active < m->count && !fm_entry_path(m, m->active, path)) {
@@ -2658,6 +2751,12 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     switch (e->id) {
+    case D_ERROR: {
+        static char text[DU_DIALOG_TEXT]; char title[64]; int icon;
+        if (fm_job_report_next(&a->job, title, sizeof(title), text, sizeof(text), &icon))
+            du_message(a->ui, D_ERROR, title, text, icon, NULL, 0, 0, 0);
+        break;
+    }
     case D_EXTENSION:
         if (e->index==0) {
             du_set_text(W(a,W_RENAME),a->rename_pending); a->rename_confirmed=1; rename_commit(a);
@@ -2723,7 +2822,7 @@ static void list_select(struct files_app *a, const struct du_event *e)
     if (!e->keyboard && e->key == DU_SELECT_PENDING) { fm_focus(m, i); files_update(a); return; }
     if (e->keyboard) {
         m->find_length = 0;
-        if (e->key == DU_KEY_SPACE && ctrl) fm_select(m, i, 2);
+        if (e->key == DU_KEY_SPACE) fm_select(m, i, 2);
         else if (shift) fm_select(m, i, ctrl ? 3 : 1);
         else if (ctrl) fm_focus(m, i);
         else fm_select(m, i, 0);
@@ -2844,7 +2943,8 @@ static int drag_data(struct files_app *a, uint32_t serial)
     if (serial == a->drag_serial && a->drag_count) return 0;
     fm_drag_free(a->drag_paths, a->drag_types, a->drag_count);
     a->drag_paths = NULL; a->drag_types = NULL; a->drag_count = 0; a->drag_serial = serial;
-    a->drag_hover_node = -1; a->drag_hover_ns = 0;
+    a->drag_hover_ns = 0;
+    a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
     return fm_drag_load(&a->model.fs, &a->drag_paths, &a->drag_types, &a->drag_count);
 }
 static int read_only_volume(const struct files_app *a, int volume)
@@ -2898,8 +2998,7 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
         drag_highlight(a, 0, -1);
         return effect;
     }
-    /* Copy and move only: CiukiOS has no native file shortcuts (link). A CD
-     * source cannot be moved; a CD target accepts nothing. */
+    /* A CD source permits copy and shortcuts; a CD target accepts nothing. */
     *allowed = read_only_volume(a, target) ? 0 : read_only_volume(a, source) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
     unsigned effect = fm_drop_effect(source, target, keys, *allowed);
@@ -2945,7 +3044,8 @@ static void drop_delete(struct files_app *a)
 void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int y, unsigned keys)
 {
     if (phase == 1) {
-        drag_highlight(a, 0, -1); a->drag_hover_node = -1;
+        drag_highlight(a, 0, -1);
+        a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
         if (a->drag_status) a->drag_status(a, serial, FM_EFFECT_NONE, 0);
         return;
     }
@@ -2957,14 +3057,30 @@ void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int
         if (du_contains(list->box, x, y)) du_list_autoscroll(a->ui, list, x, y);
         else if (du_contains(tree->box, x, y)) du_list_autoscroll(a->ui, tree, x, y);
         effect = drag_evaluate(a, x, y, keys, destination, &allowed);
-        if (a->drag_widget == W_TREE && a->drag_index >= 0) {
-            if (a->drag_hover_node != a->drag_index) { a->drag_hover_node = a->drag_index; a->drag_hover_ns = a->ui->now; }
-            else if (a->ui->now - a->drag_hover_ns >= 1000000000ull && (unsigned)a->drag_index < a->tree_count &&
-                     !a->tree[a->drag_index].expanded && a->tree[a->drag_index].children) {
-                toggle_node(a, a->drag_index); a->drag_hover_ns = a->ui->now;
+        int folder = effect && a->drag_index >= 0 && !fm_is_recycle(destination);
+        if (!folder) {
+            a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
+        } else if (a->drag_hover_widget != a->drag_widget || strcmp(a->drag_hover_path, destination)) {
+            a->drag_hover_widget = a->drag_widget;
+            snprintf(a->drag_hover_path, sizeof(a->drag_hover_path), "%s", destination);
+            a->drag_hover_ns = a->ui->now; a->drag_hover_opened = 0;
+        } else if (!a->drag_hover_opened && a->ui->now - a->drag_hover_ns >= 1000000000ull) {
+            a->drag_hover_opened = 1;
+            if (a->drag_widget == W_TREE) {
+                int node = a->drag_index;
+                if ((unsigned)node < a->tree_count && !a->tree[node].expanded && a->tree[node].children) toggle_node(a, node);
+            } else {
+                /* Keep the immutable drag data across asynchronous navigation. */
+                char path[FM_PATH]; snprintf(path, sizeof(path), "%s", destination);
+                drag_highlight(a, 0, -1);
+                files_navigate(a, path);
+                effect = FM_EFFECT_NONE; allowed = 0; /* until the new view answers */
             }
-        } else a->drag_hover_node = -1;
-    } else drag_highlight(a, 0, -1);
+        }
+    } else {
+        drag_highlight(a, 0, -1);
+        a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
+    }
     a->drag_effect = effect; a->drag_allowed = allowed;
     if (a->drag_status) a->drag_status(a, serial, effect, allowed);
 }
@@ -3049,7 +3165,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_TICK:
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
-        else if (e->id == T_BROWSER) scan_poll(a);
+        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); }
         else if (e->id == T_MEDIA && a->media_read && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
@@ -3090,8 +3206,10 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             struct du_widget *b = W(a, C_VIEWS), *list = W(a, W_LIST);
             a->popup_count = 0;
             popup_add(a, "Lar&ge Icons", C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, "S&mall Icons", C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&List", C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
             popup_add(a, "&Details", C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, "T&humbnails", C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
             du_popup(a->ui, a->popup, a->popup_count, b->box.x, b->box.y + b->box.h, C_VIEWS);
         }
         break;
@@ -3112,7 +3230,15 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_OPEN:
         /* fx-autorun: double-click/Enter runs a drive's default verb, which
          * is AutoPlay when its AUTORUN.INF names a program (autoplay_drive). */
-        if (e->id == W_LIST && e->index >= 0 && !a->loading && autoplay_drive(a, (unsigned)e->index) >= 0)
+        if (e->id == W_LIST && e->index >= 0 && !a->loading &&
+            (unsigned)e->index < a->model.count && (e->modifiers & DU_CTRL) && !e->keyboard &&
+            a->model.entries[e->index].meta.type == FM_DIR && !a->model.entries[e->index].bin) {
+            char path[FM_PATH];
+            int r=fm_entry_path(&a->model,(unsigned)e->index,path);
+            if (!r) r=a->folder_open ? a->folder_open(a,path) : a->shell_open ? a->shell_open(a,path) : -ENOSYS;
+            if (r<0) files_launch_failed(a,r);
+        }
+        else if (e->id == W_LIST && e->index >= 0 && !a->loading && autoplay_drive(a, (unsigned)e->index) >= 0)
             autoplay_run(a, autoplay_drive(a, (unsigned)e->index));
         else if (e->id == W_LIST && e->index >= 0) open_item(a, (unsigned)e->index, 0);
         else if (e->id == W_TREE) toggle_node(a, e->index);
@@ -3179,7 +3305,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     du_add(u, DU_TREE, W_TREE, zero, "")->selection_external = 1;
     du_add(u, DU_SPLITTER, W_SPLIT, zero, "");
     struct du_widget *list = du_add(u, DU_LISTVIEW, W_LIST, zero, "");
-    list->selection_external = 1;
+    list->selection_external = 1; list->own_find = 1;
     list->view = DU_DETAILS; list->inactive_selection = 1;
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     struct du_widget *rename = du_add(u, DU_EDIT, W_RENAME, zero, "");
@@ -3221,6 +3347,7 @@ void files_destroy(struct files_app *a)
     du_timer_stop(a->ui,T_MEDIA);
     du_timer_stop(a->ui,T_BROWSER);
     scan_stop(a);
+    thumb_destroy(a);
     du_timer_stop(a->ui,T_JOB);
     transfer_stop(a);
     fm_job_destroy(&a->job);

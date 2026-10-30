@@ -34,6 +34,7 @@ static volatile uint32_t module_pinned;
 extern void wa_timers_tick(uint32_t);
 extern uint32_t wa_timers_wait(uint32_t);
 extern uint32_t wa_input_wait(void);
+extern uint32_t wa_capture_wait(void);
 static int native(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
                   uintptr_t d) {
 #ifdef W32_HOST_MODEL
@@ -96,6 +97,19 @@ static int dev_open(void *o, uint32_t rate) {
   }
   if (r<0) { native(CIUKI_SYS_CLOSE,audio_fd,0,0,0); audio_fd=-1; }
   return r;
+}
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
+  /* Resolve USER identity before taking the audio guard (USER can call audio). */
+  if (!hwnd) {
+    typedef HANDLE(W32API *active_fn)(void);
+    active_fn active=(active_fn)GetProcAddress(GetModuleHandleA("user32.dll"),"GetActiveWindow");
+    if (active) hwnd=(uintptr_t)active();
+  }
+  struct ciuki_sound_event e={.version=1,.size=sizeof(e),.window=(uint32_t)hwnd,
+                             .kind=kind,.flags=CIUKI_SOUND_HWND};
+  CiukiAudioLock();
+  if (audio_fd>=0) native(CIUKI_SYS_DEVCTL,audio_fd,AUDIO_NOTIFY_SOUND,(uintptr_t)&e,sizeof(e));
+  CiukiAudioUnlock();
 }
 static int dev_status(void *o, uint64_t *n, uint32_t *g) {
   (void)o;
@@ -202,6 +216,7 @@ static uint32_t worker_pass(void) {
   lines_poll();
   uint32_t input_observed = GetTickCount();
   wa_input_tick();
+  wa_capture_tick();
   uint32_t observed = GetTickCount();
   uint32_t r = wa_poll(&engine);
   if (!r && engine.opened && engine.accepted - engine.consumed < WA_LEAD) {
@@ -227,6 +242,8 @@ static uint32_t worker_pass(void) {
   uint32_t line_wait = line_elapsed >= 100 ? 1 : 100 - line_elapsed;
   if (line_wait < wait) wait = line_wait;
   uint32_t input_wait = wa_input_wait();
+  uint32_t capture_wait = wa_capture_wait();
+  if (capture_wait < input_wait) input_wait = capture_wait;
   if (input_wait != UINT32_MAX) {
     uint32_t input_elapsed = now - input_observed;
     input_wait = input_elapsed >= input_wait ? 1 : input_wait - input_elapsed;
@@ -259,6 +276,10 @@ static uint32_t worker_pass(void) {
 static DWORD W32API mixer_thread(void *p) {
   (void)p;
   while (!quitting) {
+#ifndef W32_HOST_MODEL
+    extern void wa_media_wait(void);
+    wa_media_wait();
+#endif
     uint32_t wait = worker_pass();
     if (WaitForSingleObject(changed, wait) == UINT32_MAX) {
       w32_diag("audio", "winmm.dll", "wait-error");

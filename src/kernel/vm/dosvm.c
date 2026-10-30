@@ -1920,6 +1920,12 @@ static int create_checked(const struct dosvm_config *config,struct dosvm **out,s
     trace->stage="config";
     if (config && config->kernel && config->kernel!=CIUKI_DOSVM_UNIFIED) return -EINVAL;
     if (config) for (unsigned i=0;i<4;i++) if (config->serial[i]>8) return -EINVAL;
+    /* fx-pif CREATE limits (ciuki/abi.h ciuki_dosvm_limits): zero is Auto. */
+    if (config && ((config->conventional_kb && (config->conventional_kb<CIUKI_DOSVM_CONVENTIONAL_MIN ||
+                                                config->conventional_kb>CIUKI_DOSVM_CONVENTIONAL_MAX)) ||
+                   (config->ems_kb>CIUKI_DOSVM_LIMIT_MAX && config->ems_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+                   (config->xms_kb>CIUKI_DOSVM_LIMIT_MAX && config->xms_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+                   config->dpmi_kb>CIUKI_DOSVM_LIMIT_MAX)) return -EINVAL;
     unsigned game=config ? config->game : 0;
     if(game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
     trace->stage="game-reservation";
@@ -1995,10 +2001,14 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
         }
     } else dos_identity_internal(&v->identity);
     dos_identity_gate(&v->identity, &v->file_gate);
+    v->conventional_kb = CIUKI_DOSVM_CONVENTIONAL_MAX;
     if (config) {
         v->disable_file_bridge=config->disable_file_bridge || config->kernel!=0;
         v->game=config->game; v->kernel=config->kernel;
         v->record_observer=config->record_observer; v->record_arg=config->record_arg;
+        /* fx-pif: the PIF conventional total, read by the DOS kernel at boot
+         * through INT 12h (FreeDOS init_oem) and kept in 0040:0013. */
+        if (config->conventional_kb) v->conventional_kb=(uint16_t)config->conventional_kb;
     }
     /* Internal probes without a fixture use the same sole image as windows.
      * Explicit fixture bases retain the host bridge testing seam. */

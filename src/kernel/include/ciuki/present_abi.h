@@ -9,7 +9,13 @@
 #define W32_DISPLAY_FRAME 3u
 #define W32_DISPLAY_PALETTE 4u
 #define W32_DISPLAY_GAMMA 5u
-/* GRANT/REVOKE: desktop only; pid is the connected Win32 client. GRANT
+#define W32_DISPLAY_CAPTURE 6u
+/* CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
+ * the visible XRGB8888 layout in surface; otherwise count is destination byte
+ * capacity at address. Copies one completed visible frame, including borders.
+ * EAGAIN means a frame is in flight or the first frame has not completed.
+ * No mode switch, render-loop hook or retained screenshot buffer.
+ * GRANT/REVOKE: desktop only; pid is the connected Win32 client. GRANT
  * supplies listed mode and source layout; scale=0 chooses largest <=3.
  * FRAME/PALETTE/GAMMA: holder only, with exact token and framebuffer generation.
  * address: frame bytes / count RGB u32 entries / ciuki_present_gamma.

@@ -59,6 +59,9 @@ class Mach64ThreeDTests(unittest.TestCase):
                                  'src/kernel/lib/fmt.c'])
         for variant in range(21):
             subprocess.run([str(binary), str(variant)], check=True, timeout=900)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+            subprocess.run([str(binary), '11'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
 
     def test_target(self):
         # Real i686 kernel flags (frame limit included), no link or image.

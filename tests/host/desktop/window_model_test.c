@@ -14,6 +14,7 @@
 #define DESKTOP_OCCLUSION_NO_MAIN
 #include <ciuki/w32_diagnostics.h>
 #include "occlusion_test.c"
+#include "pointer_wait.h"
 #include "../../../apps/dosbox/window.h"
 #include <errno.h>
 /* libreg/hardware.c (linked for autoplay_registry.c) asks the kernel for the device inventory: none here. */
@@ -140,6 +141,7 @@ static int fake_launch(struct desktop *dd, const struct desk_program *program)
     struct desk_client *c=&dd->clients[a->slot];
     snprintf(c->application,sizeof(c->application),"%s",program->name);
     c->program=desk_program_kind(program->name);
+    c->launch_origin=dd->launch_request.origin;
     c->awaiting_frame=desk_program_graphical(program->name);
     c->gfxdemo=!strcmp(program->name,"gfxdemo"); c->dosbox=!strcmp(program->name,"dosbox");
     c->launched_ns=c->launch_input_ns=dd->now_ns; c->spawn_pending=1;
@@ -492,7 +494,7 @@ static void wm_end(void)
     desk_shell_drag_cancel(&d);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_folder_destroy(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
-    desk_render_release(&d); free(d.pixels); free(scanout);
+    desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     vram_first=vram_end=0;
@@ -1834,22 +1836,46 @@ static void row_input_preferences(unsigned m)
     struct ciuki_message setting;
     shell_message(&setting,DESK_INPUT_SETTINGS,16);
     desk_put32(setting.data+4,DESK_INPUT_SCHEME);desk_put32(setting.data+8,1);desk_put32(setting.data+12,1);
-    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);step("large pointer applied");
+    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);pointer_wait(&d);step("large pointer applied");
     pointer_to(0,0);step("large pointer clipped at top left");
     pointer_to((int)d.width-1,(int)d.height-1);step("large pointer clipped at bottom right");
     pointer_to(390,270);step("large pointer over a client");
-    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);step("inverted pointer applied");
+    d.sh.cfg.pointer_scheme=3;desk_preferences_changed(&d);pointer_wait(&d);step("64 pixel extra-large pointer");
+    pointer_to(0,0);step("64 pixel pointer clipped at top left");
+    pointer_to((int)d.width-1,(int)d.height-1);step("64 pixel pointer clipped at bottom right");
+    d.sh.cfg.pointer_scheme=6;desk_preferences_changed(&d);d.cursor_shape=DESK_CURSOR_BUSY;pointer_wait(&d);step("animated hourglass first frame");
+    turn(150000000);step("animated hourglass compositor deadline");
+    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);pointer_wait(&d);step("inverted pointer applied");
     pointer_to(415,260);step("inverted pointer follows the mouse");
     d.sh.cfg.mouse_trails=7;desk_preferences_changed(&d);step("trails enabled");
     for(int k=0;k<10;k++){pointer_to(280+k*9,200+k*3);step("trail footprints restored");}
     turn(200000000);step("stationary trail expiry");assert(!d.pointer_trail_count);
-    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);step("hardware pointer restored");
+    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);pointer_wait(&d);step("hardware pointer restored");
     unsigned layout=d.sh.cfg.keyboard;
     key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)(layout^1));step("Left Alt+Shift changes indicator");
     key(0x2a,2);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x2a,0);key(0x38,0);step("language chord released");
     key(0x138,1);tap(0x2a);key(0x138,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("AltGr does not switch layout");
     key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)layout);key(0x38,0);key(0x2a,0);
     assert(!d.sh.levels);step("Shift then Left Alt switches without opening a menu");
+    assert(!cfg_keyboard_add(&d.sh.cfg,CFG_KEYS_DE));d.sh.cfg.keyboard=CFG_KEYS_IT;
+    d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;
+    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);key(0x36,0);key(0x1d,0);
+    step("Ctrl+Shift selects the next installed layout once");
+    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x11d,0);key(0x2a,0);step("Shift then right Ctrl switches");
+    d.sh.cfg.layout_switch=CFG_SWITCH_NONE;
+    key(0x1d,1);tap(0x2a);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x38,1);tap(0x2a);key(0x38,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    assert(desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);step("None retains the independently selected indicator");
+    d.sh.cfg.language_indicator=0;desk_preferences_changed(&d);assert(!desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);
+    step("indicator hidden independently of switch choice");
+    d.sh.cfg.language_indicator=1;d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;desk_preferences_changed(&d);
+    key(0x138,1);key(0x1d,1);tap(0x2a);key(0x1d,0);key(0x138,0);
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("AltGr with Ctrl and Shift never switches");
+    d.sh.cfg.keyboard=CFG_KEYS_DE;desk_preferences_changed(&d);
+    int label_x,label_y;assert(!strcmp(desk_shell_language_label(&d,&label_x,&label_y),"DE"));
+    step("additional layout language indicator");
     d.sh.cfg.mouse_swap=1;desk_preferences_changed(&d);
     pointer_to(300,360);press(CIUKI_BUTTON_RIGHT,1);assert(d.buttons&1);press(CIUKI_BUTTON_RIGHT,0);step("left handed button release");
     desk_put32(setting.data+4,DESK_INPUT_DELAY);desk_put32(setting.data+8,3);desk_put32(setting.data+12,0);
@@ -1865,6 +1891,24 @@ static void row_input_preferences(unsigned m)
     request.sender_pid=d.clients[peer].pid;desk_put32(request.data+16,DESK_INPUT_WHEEL);desk_put32(request.data+20,7);desk_put32(request.data+24,3);
     assert(!desk_v3_receive(&d,peer,&request) && d.sh.cfg.wheel_lines==7);step("Win32 global session setter");
     desk_put32(request.data+20,102);assert(desk_v3_receive(&d,peer,&request)==-EINVAL && d.sh.cfg.wheel_lines==7);step("Win32 invalid value refused");
+    d.sh.cfg.keyboard=CFG_KEYS_US;desk_preferences_changed(&d);desk_focus(&d,v);
+    key(0x138,1);key(0x12,1);assert(d.text_routed);
+    desk_flush(&d,peer);unsigned sent=fake_sent;
+    struct ciuki_input_event text_event={.type=CIUKI_INPUT_TEXT,.code='e',.source=3,.monotonic_ns=d.now_ns};
+    desk_input(&d,&text_event);desk_flush(&d,peer);
+    int translated=0;
+    for(unsigned n=sent;n<fake_sent && n<2048;n++)
+        if(fake_messages[n].data[0]==DESK_V3_VERSION && fake_messages[n].data[1]==DESK_KEY &&
+           desk_get32(fake_messages[n].data+28)==CIUKI_INPUT_TEXT) {
+            assert(desk_get32(fake_messages[n].data+40)==0);translated++;
+        }
+    assert(translated==1);key(0x12,0);key(0x138,0);
+    step("Win32 receives a translation trigger for its thread-local HKL");
+    desk_focus(&d,a->slot);key(0x138,1);key(0x12,1);
+    desk_flush(&d,a->slot);sent=fake_sent;
+    desk_input(&d,&text_event);desk_flush(&d,a->slot);
+    assert(fake_sent==sent);key(0x12,0);key(0x138,0);
+    step("native input suppresses an unmapped AltGr key");
     wm_end();
 }
 static void dos_controls_frame(struct fake_app *a,struct dosbox_window *w,const uint32_t *guest,const char *what)
@@ -2476,6 +2520,19 @@ static void row_g26b_network_ui(unsigned mode)
 static unsigned access_tones[ACC_TONES];
 static void access_tone_seen(struct desktop *dd, unsigned tone) { (void)dd; assert(tone<ACC_TONES); access_tones[tone]++; }
 static void access_settings(void) { desk_access_settings_changed(&d); }
+static void high_contrast_notice(int peer,int on)
+{
+    struct desk_client *c=&d.clients[peer]; unsigned count=0;
+    for(unsigned k=0;k<c->tx_count;k++) {
+        struct desk_packet state;
+        assert(desk_parse(&c->tx[(c->tx_head+k)%DESK_TX_MAX],0,NULL,&state));
+        if(state.opcode==DESK_V3_CONTRAST) {
+            assert(!!(state.flags&ACC_ON)==on && state.flags==d.sh.cfg.access.contrast);
+            count++;
+        }
+    }
+    assert(count==1 && d.sh.want_save);
+}
 static void row_access(unsigned m)
 {
     /* G25: the screen-changing events of the accessibility features: the tray status indicator (StickyKeys latch and
@@ -2522,13 +2579,50 @@ static void row_access(unsigned m)
         turn(100000000ull); step("flash still on");
         turn(200000000ull); desk_access_tick(&d); step("flash over"); assert(!d.acc.flash_active);
     }
+    /* A background program's caption/window, never the foreground program.
+     * Stale HWNDs and full-screen DOS are not desktop-compositor targets. */
+    struct fake_app *background=app_open("ciuknote",240,150,30,120); step("source window");
+    int source=d.focus;
+    assert(source>=0);
+    struct desk_client *sc=&d.clients[source];
+    sc->v3_win32_hwnd=0x7711;
+    struct ciuki_sound_event se={.version=1,.size=sizeof(se),.pid=sc->pid,
+        .window=0x7711,.kind=CIUKI_SOUND_PLAYSOUND,.flags=CIUKI_SOUND_HWND};
+    (void)background;
+    for (unsigned effect=ACC_SS_TITLE;effect<=ACC_SS_DISPLAY;effect++) {
+        d.sh.cfg.access.sentry_effect=effect;
+        desk_focus(&d,a->slot);
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_active);
+        if (effect==ACC_SS_TITLE) assert(d.acc.flash.x==sc->frame.x && d.acc.flash.h==DESK_TITLE);
+        if (effect==ACC_SS_WINDOW) assert(!memcmp(&d.acc.flash,&sc->frame,sizeof(sc->frame)));
+        if (effect==ACC_SS_DISPLAY) assert(d.acc.flash.w==(int)d.width && d.acc.flash.h==(int)d.height);
+        assert(strstr(d.sh.notification.text,"is playing a sound."));
+        uint64_t until=d.acc.flash_until;
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_until==until);
+        step("program sound target"); turn(300000000ull); desk_access_tick(&d); step("program sound ended");
+    }
+    d.sh.cfg.access.sentry_effect=ACC_SS_TITLE;
+    /* A native stream with no explicit window resolves only within its PID. */
+    se.window=0; se.flags=0; se.kind=CIUKI_SOUND_NATIVE;
+    desk_access_program_sound(&d,&se); assert(d.acc.flash_active && d.acc.flash.x==sc->frame.x);
+    step("native process sound"); turn(300000000ull); desk_access_tick(&d); step("native sound ended");
+    se.flags=CIUKI_SOUND_HWND; se.kind=CIUKI_SOUND_PLAYSOUND;
+    se.window=0xdead; desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    se.window=0x7711; se.flags|=CIUKI_SOUND_FULLSCREEN;
+    desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    desk_focus(&d,source);
     d.sh.cfg.access.sentry&=~ACC_ON; d.sh.cfg.access.show_sounds=0; access_settings();
     /* High contrast by its hot key, and back. */
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast hot key");
-    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named("High Contrast Black"));
+    int fd=127; while(fd>=0 && !fake_fd_free(fd)) fd--; assert(fd>=0);
+    fake_channel(fd); int observer=desk_add_client(&d,fd); assert(observer>=0);
+    struct ciuki_message hello; desk_v3_message(&hello,DESK_HELLO,0,0,0,0); hello.sender_pid=4242;
+    assert(!desk_v3_receive(&d,observer,&hello));
+    d.clients[observer].tx_head=d.clients[observer].tx_count=0;
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,1); step("High Contrast hot key");
+    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && !strcmp(desk_theme->name,"High Contrast Black"));
     tap(DU_KEY_ENTER); step("High Contrast kept");
     d.sh.cfg.access.contrast|=ACC_ON; strcpy(d.sh.cfg.access.scheme,"High Contrast White"); access_settings(); step("another scheme");
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast off");
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,0); desk_drop_client(&d,observer); step("High Contrast off");
     assert(!access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named(d.sh.cfg.theme));
     /* Pointer schemes. */
     for (unsigned scheme=1;scheme<ACC_POINTERS;scheme++) { d.sh.cfg.access.pointer=scheme; access_settings(); pointer_to(300,200+(int)scheme*20); step("pointer scheme"); }
@@ -2725,6 +2819,47 @@ static void row_wallpaper_pattern(unsigned m)
     d.sh.wall_valid=0; assert(!desk_shell_wallpaper_update(&d)); step("Pattern Apply paints desktop colour and mask");
     d.sh.cfg.wallpaper_pattern=0; d.sh.wall_valid=0;
     assert(!desk_shell_wallpaper_update(&d)); step("None restores solid desktop background"); wm_end();
+}
+static void row_drag_layout_chords(unsigned m)
+{
+    row_name="drag modifiers and layout chords"; wm_begin(m,1);
+    assert(d.sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT);
+    struct fake_app *files=app_open("files",220,160,300,220);
+    for (int choice=CFG_SWITCH_NONE;choice<=CFG_SWITCH_CTRL_SHIFT;choice++) {
+        d.sh.cfg.layout_switch=choice;
+        for (unsigned button=1;button<=2;button++) for (unsigned order=0;order<2;order++) for (unsigned side=0;side<2;side++) {
+            int ctrl=side ? 0x11d : 0x1d, shift=side ? 0x36 : 0x2a;
+            int first=order ? shift : ctrl, second=order ? ctrl : shift;
+            int layout=d.sh.cfg.keyboard;
+            assert(files_drag_begin(files,button)); pointer_to(200,180);
+            key(first,1); key(second,1);
+            assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            assert(d.sh.dnd.keys==(FM_KEY_CTRL|FM_KEY_SHIFT));
+            step("either drag button and modifier order shows Link without switching layout");
+            key(second,2); assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            key(first,0); assert(d.sh.dnd.effect==(order ? FM_EFFECT_COPY : FM_EFFECT_MOVE));
+            key(first,1); assert(d.sh.dnd.effect==FM_EFFECT_LINK && d.sh.cfg.keyboard==layout);
+            tap(DU_KEY_ESC); assert(!d.sh.dnd.active);
+            press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0);
+            key(second,2); assert(d.sh.cfg.keyboard==layout);
+            key(second,0); key(first,0);
+            assert(!d.sh.modifiers && !d.layout_chord && !d.layout_ctrl && !d.layout_shift);
+            step("modifier releases restore feedback and cancelled chords never switch later");
+        }
+        int layout=d.sh.cfg.keyboard;
+        assert(files_drag_begin(files,1)); pointer_to(200,180);
+        key(0x38,1); key(0x2a,1);
+        assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+        step("Left Alt+Shift belongs to the active drag");
+        tap(DU_KEY_ESC); press(CIUKI_BUTTON_LEFT,0); key(0x2a,0); key(0x38,0);
+        int modifier=choice==CFG_SWITCH_CTRL_SHIFT ? 0x1d : 0x38;
+        int next=choice==CFG_SWITCH_NONE ? layout : cfg_keyboard_next(&d.sh.cfg,1);
+        key(modifier,1); key(0x2a,1); assert(d.sh.cfg.keyboard==next);
+        key(0x2a,0); key(modifier,0);
+        assert(!d.sh.levels && !d.sh.modifiers);
+        step("a fresh chord after the drag obeys the selected layout policy");
+    }
+    wm_end();
 }
 static void row_recovery(unsigned m)
 {
@@ -3013,7 +3148,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_g27b_serial, row_protected_saver, row_resume_password,
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
-    row_logon_locks /* sec-user-04 */, row_hidden_create};
+    row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).
@@ -3050,7 +3185,7 @@ int main(int argc, char **argv)
     unsigned runs=argc>1 ? (unsigned)atoi(argv[1]) : 8;
     int only=argc>2 ? atoi(argv[2]) : -1;
     setvbuf(stdout,NULL,_IONBF,0);
-    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)fuzz; (void)wm_shell;
+    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz; (void)wm_shell;
     const char *rows_only=getenv("WM_ROWS_ONLY");
     const char *mode_only=getenv("WM_MODE");
     for (unsigned m=0;m<WM_MODES;m++) {

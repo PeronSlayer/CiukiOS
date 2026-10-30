@@ -196,8 +196,12 @@ static int write_gif(struct writer *wr, const struct paint_image *im, const uint
 }
 
 int paint_write_image(const char *path, enum paint_format format, const struct paint_image *im, const uint8_t *pal)
+{ return paint_write_image_quality(path,format,im,pal,PAINT_JPEG_DEFAULT_QUALITY); }
+
+int paint_write_image_quality(const char *path, enum paint_format format, const struct paint_image *im, const uint8_t *pal, int quality)
 {
-    if (!dimensions(im->w, im->h) || !im->pixels || format < PAINT_BMP8 || format > PAINT_JPEG) return -EINVAL;
+    if (!im || !pal || !path || !dimensions(im->w, im->h) || !im->pixels || format < PAINT_BMP8 || format > PAINT_JPEG ||
+        (format == PAINT_JPEG && (quality < 1 || quality > 100))) return -EINVAL;
     char temp[PAINT_PATH_MAX]; static unsigned serial;
     int fd = -1;
     for (int i = 0; i < 32; i++) {
@@ -223,7 +227,7 @@ int paint_write_image(const char *path, enum paint_format format, const struct p
                 for (int k = 0; k < 3; k++) rgb[i * 3 + (unsigned)k] = dac8(pal[c * 3 + (unsigned)k]);
             }
             if (!r && !(format == PAINT_PNG ? stbi_write_png_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, im->w * 3) :
-                        format == PAINT_JPEG ? stbi_write_jpg_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, 90) :
+                        format == PAINT_JPEG ? stbi_write_jpg_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, quality) :
                                             stbi_write_bmp_to_func(write_bytes, &wr, im->w, im->h, 3, rgb))) r = -ENOMEM;
             free(rgb);
         }

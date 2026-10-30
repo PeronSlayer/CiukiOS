@@ -33,7 +33,7 @@ static void defaults_and_round_trip(void)
     /* Every field survives. */
     s.access.sticky = 0x1ff & ~ACC_SKF_TRISTATE; s.access.filter = 0x7f | ACC_FKF_NOREPEAT; s.access.filter_wait = 2000; s.access.filter_delay = 300;
     s.access.filter_repeat = 1400; s.access.filter_bounce = 700; s.access.toggle = 0x3f; s.access.mouse = 0xff; s.access.mouse_max = 360;
-    s.access.mouse_time = 5000; s.access.mouse_ctrl = 20; s.access.sentry = 3; s.access.sentry_effect = ACC_SS_TITLE;
+    s.access.mouse_time = 5000; s.access.mouse_ctrl = 20; s.access.sentry = 3; s.access.sentry_effect = ACC_SS_TITLE; s.access.sentry_dos = 3;
     s.access.contrast = 0x7f; strcpy(s.access.scheme, "High Contrast #2"); s.access.timeout = 3; s.access.timeout_ms = 1800000;
     s.access.show_sounds = 1; s.access.status = 0; s.access.pointer = ACC_POINTER_LARGE_INVERTED;
     s.access.mag_on = 1; s.access.mag_level = 9; s.access.mag_follow = 7; s.access.mag_invert = 1; s.access.mag_dock = ACC_DOCK_BOTTOM; s.access.mag_percent = 50;
@@ -53,7 +53,7 @@ static void rejected_values(void)
         "access_sticky=zz\n", "access_sticky=\n", "access_sticky=1ff,2\n", "access_sticky=123456789\n",
         "access_filter=7e,1000,1000,500\n", "access_filter=7e,1000,1000,500,20001\n", "access_filter=7e,-1,1000,500,0\n",
         "access_mouse=7e,9,3000,8\n", "access_mouse=7e,361,3000,8\n", "access_mouse=7e,80,999,8\n", "access_mouse=7e,80,3000,0\n",
-        "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
+        "access_sentry_dos=1\n", "access_sentry_dos=4\n", "access_sentry_dos=\n", "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
         "access_timeout=3,59\n", "access_timeout=3,3601\n", "access_general=2,1,0\n", "access_general=0,0,4\n",
         "access_magnifier=1,0,7,0,0,25\n", "access_magnifier=1,10,7,0,0,25\n", "access_magnifier=1,2,8,0,0,25\n",
         "access_magnifier=1,2,7,0,2,25\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",
@@ -82,6 +82,45 @@ static void rejected_values(void)
     cfg_defaults(&s); assert(!cfg_parse(&s, text, strlen(text)) && s.access.sticky == 0x1ff);
 }
 
+static void shared_palette_tables(void)
+{
+    /* Full tables are independently checked against retained upstream INF and
+     * metric records by test_classic_schemes. Here exercise the native path. */
+    assert(HC_COUNT==12);
+    for(unsigned k=0;k<HC_COUNT;k++) {
+        const struct desk_theme *t=desk_theme_named(acc_high_contrast_names[k]);
+        const uint32_t *e=classic_schemes[hc_palettes[k].classic].colour;
+        assert(t->window==e[5] && t->ink==e[8] && t->gray==e[17]);
+        assert(t->select==e[13] && t->select_ink==e[14] && t->accent==e[26]);
+        for(int c=0;c<29;c++) assert(hc_colour(k,c)==e[c]);
+        struct appearance appearance; ap_default(&appearance,0); appearance.dpi=120;
+        struct appearance original=appearance;
+        assert(!desk_theme_use(t->name)); desk_appearance_apply(&appearance);
+        assert(!memcmp(&original,&appearance,sizeof(original)));
+        assert(desk_appearance.dpi==120);
+        assert(desk_metric(AP_SCROLLBAR,0)==ap_scale(&appearance,classic_schemes[hc_palettes[k].classic].size[1]));
+        for(int c=0;c<29;c++) assert(ap_colour(&desk_appearance,c)==e[c]);
+        assert(desk_appearance.item[AP_MENU].colour==e[4] && desk_appearance.item[AP_MENU].text==e[7]);
+        struct desk_theme storage; const struct desk_theme *old=desk_theme_role(&storage,AP_MESSAGE);
+        assert(desk_theme->ink==e[18] && desk_theme->window==e[15]); desk_theme=old;
+        desk_appearance_apply(&appearance); assert(desk_theme->select==e[13]);
+        struct ciuki_settings saved,restored; cfg_defaults(&saved); cfg_defaults(&restored);
+        saved.access.contrast|=ACC_ON; strcpy(saved.access.scheme,t->name);
+        char text[CFG_TEXT_MAX],name[ACC_SCHEME_MAX]; size_t n=cfg_format(&saved,text,sizeof(text));
+        assert(n && !cfg_parse(&restored,text,n));
+        assert(!strcmp(restored.access.scheme,t->name));
+        assert(!desk_settings_theme(text,n,name,sizeof(name)) && !strcmp(name,t->name));
+        assert(!cfg_scheme_use(&saved,t->name));
+        for(int c=0;c<29;c++) assert(ap_colour(&saved.appearance,c)==e[c]);
+    }
+    assert(!desk_theme_use(DESK_THEME_DEFAULT));
+    uint32_t flags=0; unsigned scheme=0;
+    const char *file=" access_contrast \t= 7F,High Contrast White \r\naccess_contrast=7f,Bogus\naccess_contrast=1z,High Contrast Black\n";
+    assert(hc_settings(file,(unsigned)strlen(file),&flags,&scheme) && flags==0x7f && scheme==1);
+    char name[64];
+    assert(!desk_settings_theme(file,strlen(file),name,sizeof(name)) && !strcmp(name,"High Contrast White"));
+}
+
 static void themes(void)
 {
     assert(desk_theme_count() == 2 && CFG_THEMES == 2);   /* the schemes are not selectable themes */
@@ -92,9 +131,10 @@ static void themes(void)
         assert(contrast(t->ink, t->window) >= 700);
         assert(contrast(t->select_ink, t->select) >= 450);
         assert(contrast(t->title_text, t->title[0]) >= 450);
-        assert(contrast(t->gray, t->window) >= 300);
+        /* Original disabled green on white is only 1.37:1: preserve source. */
+        assert(contrast(t->gray, t->window) == (hc_colour(i,5)==0xffffff ? 137u : 1530u));
         assert(contrast(t->topbar_text, t->topbar) >= 700 && contrast(t->taskbar_text, t->taskbar) >= 700);
-        assert(contrast(t->frame, t->window) >= 700);
+        assert(t->frame==hc_colour(i,10));
         assert(t->radius == 0 && t->shadow_size == 0 && t->title_style == DESK_TITLE_FLAT);
     }
     /* A scheme is selected by name, and only the high-contrast line can name it. */
@@ -128,6 +168,7 @@ int main(void)
 {
     defaults_and_round_trip();
     rejected_values();
+    shared_palette_tables();
     themes();
     puts("PASS g25 settings: access_* keys round trip, rejections, Win32 state bits, high-contrast schemes and their contrast");
     return 0;

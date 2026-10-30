@@ -80,6 +80,16 @@ int ciuki_channel_recv(int fd,struct ciuki_message *msg,uint32_t flags)
     return n==(ssize_t)sizeof(*msg) ? 1 : -1;
 }
 /* Native services are outside the fixture; program inventory has one record. */
+/* The font service's recovery syscall (fx-fontinstall) has no kernel on the host. */
+uint32_t ciuki_syscall(uint32_t n,uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,uint32_t f)
+{ (void)n;(void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return (uint32_t)-ENOSYS; }
+/* Win32 adapter seams used by the font install service: nothing on the host answers them. */
+uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{ (void)in;(void)n;(void)out;(void)cap; if (used) *used=0; return (uint32_t)-ENOSYS; }
+int desk_w32_native_path(const char *path,char *out,size_t cap)
+{ (void)path;(void)out;(void)cap; return -ENOSYS; }
+int desk_w32_windows_path(const char *path,char *out,size_t cap)
+{ (void)path;(void)out;(void)cap; return -ENOSYS; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 { (void)op; (void)c; return -1; }
 /* fx-uaccounts: a machine without network adapters; IPX setting refused. */
@@ -349,23 +359,77 @@ static void input_properties(void)
     du_post(&m.ui,DU_EV_CHANGE,1503,1);assert(input_saved.mouse_swap);
     du_post(&m.ui,DU_EV_CHANGE,1504,7);assert(input_saved.mouse_trails==7);
     du_post(&m.ui,DU_EV_CHANGE,1505,101);assert(input_saved.wheel_lines==101);
-    du_post(&m.ui,DU_EV_ACTIVATE,1506,0);assert(input_saved.pointer_scheme==1);
     struct du_widget *test=du_get(&m.ui,1508);assert(test);
     m.ui.now=1000000000;du_post(&m.ui,DU_EV_ACTIVATE,1508,0);
     m.ui.now+=200000000;du_post(&m.ui,DU_EV_ACTIVATE,1508,0);assert(!strcmp(test->text,"Double click detected"));
+    du_post(&m.ui,DU_EV_ACTIVATE,1506,0); assert(m.app.mouse_tab==1);
+    assert(du_get(&m.ui,4300) && du_get(&m.ui,4301) && du_get(&m.ui,4302));
+    du_post(&m.ui,DU_EV_SELECT,4300,3); assert(input_saved.pointer_scheme==3);
+    struct du_event browse={.type=DU_EV_DIALOG,.id=4306,.text="assets/cursors/hourglass.ani"};
+    /* Persisted native paths are absolute; invalid relative paths leave roles intact. */
+    m.ui.event(&m.ui,&browse,m.ui.user); assert(!input_saved.pointer_file[0][0]);
+    char cursor_path[512]; assert(getcwd(cursor_path,sizeof(cursor_path)));
+    strcat(cursor_path,"/assets/cursors/hourglass.ani");
+    du_post(&m.ui,DU_EV_SELECT,4301,1); browse.text=cursor_path;
+    m.ui.event(&m.ui,&browse,m.ui.user);
+    assert(m.app.pointer_job.started && !input_saved.pointer_file[1][0]);
+    await_completion(&m); idle(&m);
+    assert(!strcmp(input_saved.pointer_file[1],cursor_path));
+    assert(!input_saved.pointer_file[0][0]);
+    struct du_event name={.type=DU_EV_DIALOG,.id=4305,.text="My Pointers"};
+    m.ui.event(&m.ui,&name,m.ui.user); assert(!strcmp(input_saved.pointer_name,"My Pointers"));
+    cp_open(&m.app,CP_MOUSE); du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    assert(!strcmp(m.app.cfg.pointer_name,"My Pointers"));
+    du_post(&m.ui,DU_EV_ACTIVATE,4304,0); assert(!input_saved.pointer_saved[0].name[0]);
     cp_open(&m.app,CP_KEYBOARD);
     du_post(&m.ui,DU_EV_CHANGE,1500,3);du_post(&m.ui,DU_EV_CHANGE,1501,0);
-    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_CHANGE,1507,0);
+    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_SELECT,1507,0);
     assert(input_saved.repeat_delay==3 && !input_saved.repeat_speed && !input_saved.cursor_blink_ms && !input_saved.layout_switch);
-    assert(input_saved.mouse_swap && input_saved.mouse_trails==7 && strstr(input_saved.extra,"foreign=preserved") && input_applied==8);
+    assert(input_saved.mouse_swap && input_saved.mouse_trails==7 && strstr(input_saved.extra,"foreign=preserved") && input_applied==11);
+    puts("PASS WM-21 Mouse Pointers page, scheme list, Browse one role, Save As/Delete and reopen persistence");
     assert(du_get(&m.ui,1515) && du_get(&m.ui,1515)->kind==DU_EDIT);
     finish_panel(&m);puts("PASS G12 Keyboard/Mouse controls, double-click test, durable merge and apply");
+}
+
+static void pointer_browse_jobs(void)
+{
+    static struct cp_main m;
+    cfg_defaults(&input_saved);
+    init_panel(&m,CP_MOUSE); m.app.host.save=input_save; m.app.host.apply=input_apply;
+    du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    char folder[]="/tmp/ciuki-browse-XXXXXX"; assert(mkdtemp(folder));
+    char path[512]; snprintf(path,sizeof(path),"%s/slow.cur",folder); assert(!mkfifo(path,0600));
+    struct du_event browse={.type=DU_EV_DIALOG,.id=4306,.text=path};
+    m.ui.event(&m.ui,&browse,m.ui.user);
+    assert(m.app.pointer_job.started && !cp_job_ready(&m.app.pointer_job));
+    /* A blocked file open must not stall page navigation or job service. */
+    cp_jobs_poll(&m.app); cp_open(&m.app,CP_KEYBOARD);
+    assert(m.app.page==CP_KEYBOARD && m.app.pointer_job.started);
+    int writer=open(path,O_WRONLY); assert(writer>=0); close(writer);
+    await_completion(&m); idle(&m);
+    assert(!m.app.pointer_job.started && !input_saved.pointer_file[0][0] && !m.app.status[0]);
+    assert(!unlink(path) && !rmdir(folder));
+    /* Even a successful result is obsolete if the Pointers page was closed
+     * and reopened before adoption. It must not save into that new view. */
+    cp_open(&m.app,CP_MOUSE); du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    assert(getcwd(path,sizeof(path))); strcat(path,"/assets/cursors/hourglass.ani");
+    m.ui.event(&m.ui,&browse,m.ui.user); await_completion(&m);
+    assert(cp_job_ready(&m.app.pointer_job));
+    cp_open(&m.app,CP_KEYBOARD); cp_open(&m.app,CP_MOUSE);
+    idle(&m); assert(!m.app.pointer_job.started && !input_saved.pointer_file[0][0]);
+    /* A scheme change also invalidates a successful outstanding Browse. */
+    du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
+    m.ui.event(&m.ui,&browse,m.ui.user); await_completion(&m);
+    du_post(&m.ui,DU_EV_SELECT,4300,3); idle(&m);
+    assert(!m.app.pointer_job.started && input_saved.pointer_scheme==3 && !input_saved.pointer_file[0][0]);
+    finish_panel(&m);
+    puts("PASS Browse validates off UI thread, preserves responsive navigation, discards stale page and settings generations");
 }
 
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
+    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

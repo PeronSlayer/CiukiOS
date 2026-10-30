@@ -3,6 +3,7 @@
  * optional Fonts page reads its trusted store through libfont. */
 #include "control.h"
 #include "../desktop/saver.h"
+#include "../desktop/pointer_image.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,15 +28,31 @@ enum {
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST };
+enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
+enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
 static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu"};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
     size_t n=strlen(path); if (n<2 || (n>=3 && !strcmp(path+n-3,"/..")) || (n>=2 && !strcmp(path+n-2,"/."))) return 0;
+    for (const unsigned char *p=(const unsigned char *)path;*p;p++) if (*p<32 || *p==127) return 0;
     const char *dot=strrchr(path,'.'); if (!dot) return 0;
-    return !strcasecmp(dot,".png") || !strcasecmp(dot,".jpg") || !strcasecmp(dot,".jpeg") || !strcasecmp(dot,".bmp");
+    return !strcasecmp(dot,".png") || !strcasecmp(dot,".jpg") || !strcasecmp(dot,".jpeg") || !strcasecmp(dot,".jpe") || !strcasecmp(dot,".bmp") || !strcasecmp(dot,".gif");
 }
+/* Keep the selected external picture visible, including after a reload of
+ * the installed wallpaper inventory. A full list reserves its last slot. */
+static int wallpaper_remember(struct cp_app *a)
+{
+    if (!wallpaper_path(a->cfg.wallpaper)) return 0;
+    for (unsigned i=0;i<a->wall_count;i++)
+        if (!strcmp(a->wall_names[i],a->cfg.wallpaper)) return 0;
+    unsigned at=a->wall_count<CP_WALLPAPERS ? a->wall_count++ : CP_WALLPAPERS-1;
+    snprintf(a->wall_names[at],CFG_PATH_MAX,"%s",a->cfg.wallpaper);
+    return 1;
+}
+static const char *wall_label(struct cp_app *,unsigned);
+static void items(struct du_item *,char labels[][48],unsigned,const char *(*)(struct cp_app *,unsigned),struct cp_app *);
 static void build(struct cp_app *a);
 static void list_style(struct du_widget *,const char *);
 static void refresh(struct cp_app *a);
@@ -144,8 +161,13 @@ static void changed(struct cp_app *a)
     if (load(a,&now)) return; /* never merge against a failed/partial read */
     if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
-        now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme; }
+        now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme;
+        memcpy(now.pointer_file,a->cfg.pointer_file,sizeof(now.pointer_file));
+        memcpy(now.pointer_saved,a->cfg.pointer_saved,sizeof(now.pointer_saved));
+        strcpy(now.pointer_name,a->cfg.pointer_name); }
     else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
+        now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
+        now.language_indicator=a->cfg.language_indicator;
         now.repeat_delay=a->cfg.repeat_delay; now.repeat_speed=a->cfg.repeat_speed;
         now.cursor_blink_ms=a->cfg.cursor_blink_ms; now.layout_switch=a->cfg.layout_switch; }
     else if (a->page==CP_DISPLAY) {
@@ -179,6 +201,7 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
 {
     strcpy(to->desktop_theme_name,from->desktop_theme_name);
     to->pointer_scheme=from->pointer_scheme; to->document_icon=from->document_icon; to->recycle_icon=from->recycle_icon;
+    strcpy(to->pointer_name,from->pointer_name); memcpy(to->pointer_file,from->pointer_file,sizeof(to->pointer_file));
     memcpy(to->desktop_themes,from->desktop_themes,sizeof(to->desktop_themes));
     to->appearance=from->appearance; to->appearance_set=from->appearance_set;
     memcpy(to->scheme,from->scheme,sizeof(to->scheme));
@@ -213,7 +236,7 @@ int cp_display_store(struct cp_app *a)
         text(a, C_STATUS, "Display settings could not be saved."); return -1;
     }
     if(a->display_sounds_dirty && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
-    du_theme_use(a->ui,a->cfg.theme);
+    du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
     a->cfg_loaded=1;
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
@@ -257,7 +280,7 @@ int cp_display_leave(struct cp_app *a)
     if (a->mode_state) return 0;
     a->sounds=a->display_original_sounds; a->display_sounds_dirty=0;
     display_copy(&a->cfg, &a->display_original);
-    du_theme_use(a->ui, a->cfg.theme);
+    du_theme_use(a->ui, cfg_effective_theme(&a->cfg));
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_session = a->display_leaving = a->display_dirty = 0;
     return 1;
@@ -498,6 +521,11 @@ static void sync(struct cp_app *a)
     int t = cfg_theme_index(a->cfg.theme);
     for (int k = 0; k < CFG_THEMES; k++) a->theme_items[k].selected = k == t;
     if ((w = du_get(u, C_THEME))) w->active = t < 0 ? 0 : (unsigned)t;
+    if (wallpaper_remember(a) && (w=du_get(u,C_WALL))) {
+        unsigned count=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
+        items(a->wall_items,a->wall_labels,count,wall_label,a);
+        w->count=count; u->dirty=1;
+    }
     unsigned wall = 0;
     for (unsigned k = 0; k < 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count + 8; k++) {
         const char *spec = k == 0 ? "none" : k == 1 ? "ciuki" : NULL;
@@ -528,11 +556,30 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_SWAP))) w->value=a->cfg.mouse_swap;
         if ((w=du_get(u,C_TRAILS))) w->value=a->cfg.mouse_trails;
         if ((w=du_get(u,C_WHEEL))) w->value=a->cfg.wheel_lines;
-        if ((w=du_get(u,C_LAYOUT_SWITCH))) w->value=a->cfg.layout_switch;
-        text(a,C_POINTER,a->cfg.pointer_scheme==1 ? "Pointers: Ciuki Large" : a->cfg.pointer_scheme==2 ? "Pointers: Ciuki Inverted" : "Pointers: Ciuki");
+        if ((w=du_get(u,C_LAYOUT_SWITCH))) du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
+        if ((w=du_get(u,C_KEY_INDICATOR))) w->value=a->cfg.language_indicator;
+        unsigned scheme=(unsigned)a->cfg.pointer_scheme<CFG_POINTER_BUILTINS ? (unsigned)a->cfg.pointer_scheme : 0;
+        snprintf(s,sizeof(s),"Pointers: %s",a->cfg.pointer_name[0] ? a->cfg.pointer_name : cfg_pointer_names[scheme]);
+        text(a,C_POINTER,s);
     }
-    for (int k = 0; k < CFG_KEYS_COUNT; k++) a->key_items[k].selected = k == a->cfg.keyboard;
-    if ((w = du_get(u, C_KEY))) w->active = (unsigned)a->cfg.keyboard;
+    if (a->page==CP_KEYBOARD) {
+        if (a->key_selected<0 || a->key_selected>=CFG_KEYS_COUNT ||
+            !(a->cfg.keyboard_mask&(1u<<a->key_selected))) a->key_selected=a->cfg.keyboard;
+        a->key_count=0;
+        for (int k=0;k<CFG_KEYS_COUNT;k++) if (a->cfg.keyboard_mask&(1u<<k)) {
+            int row=a->key_count++;a->key_ids[row]=k;
+            snprintf(a->key_labels[row],sizeof(a->key_labels[row]),"%s%s",cfg_keyboard_labels[k],
+                k==a->cfg.keyboard_default ? " (Default)" : "");
+            a->key_items[row].text[0]=a->key_labels[row];a->key_items[row].selected=k==a->key_selected;
+        }
+        if ((w=du_get(u,C_KEY))) {
+            w->count=(unsigned)a->key_count;
+            for (int row=0;row<a->key_count;row++) if (a->key_ids[row]==a->key_selected) w->active=(unsigned)row;
+            du_list_ensure(w,w->active);du_invalidate(u,w->box);
+        }
+        if ((w=du_get(u,C_KEY_CHOICE))) du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
+        if ((w=du_get(u,C_KEY_REMOVE))) w->disabled=a->key_count==1;
+    }
     if ((w = du_get(u, C_VOL))) { w->value = a->volume; w->disabled = !a->mixer_ok; }
     snprintf(s, sizeof(s), "%d%%", a->volume); text(a, C_VOL_V, s);
     toggle_label(a, C_MUTE, "Mute", a->muted);
@@ -600,6 +647,24 @@ void cp_audio_result(struct cp_app *a, int result)
     text(a,C_STATUS,result ? "Audio test failed; see hardware diagnostics." : "Audio test finished; see hardware diagnostics.");
     sync(a);
 }
+/* Browse owns a private path until its completion; no UI/settings reads on
+ * the worker. A page or pointer-settings change invalidates its result. */
+static void pointer_validate(void *ctx)
+{
+    struct cp_app *a=ctx;
+    struct desk_pointer_image *p=desk_pointer_read(a->pointer_path);
+    a->pointer_valid=p!=NULL;
+    free(p);
+}
+static void pointer_browse_poll(struct cp_app *a)
+{
+    if (!cp_job_ready(&a->pointer_job)) return;
+    cp_job_finish(&a->pointer_job);
+    if (a->pointer_submitted!=a->pointer_generation || a->page!=CP_MOUSE || a->mouse_tab!=1) return;
+    if (!a->pointer_valid || cfg_pointer_browse(&a->cfg,a->pointer_requested_role,a->pointer_path))
+        text(a,C_STATUS,"Choose a valid CUR or ANI cursor (up to 64 pixels).");
+    else { a->cfg.pointer_name[0]=0; changed(a); build(a); }
+}
 /* fx-uaccounts: adopt every finished worker result (User Accounts / Users,
  * Network, Game properties). The native loop calls this on every turn after
  * a completion wake-up, on every page: these pages have no one-second
@@ -608,6 +673,7 @@ void cp_jobs_poll(struct cp_app *a)
 {
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
+    pointer_browse_poll(a);
     user_poll(a);
     network_poll(a);
     game_poll(a);
@@ -784,7 +850,7 @@ static void appearance_build(struct cp_app *a)
         const char *name=i<AP_BUILTINS ? ap_builtin_name(i) : a->display_tab==CP_THEMES ? a->cfg.desktop_themes[i-AP_BUILTINS].name : a->cfg.schemes[i-AP_BUILTINS].name;
         if(!*name) continue;
         unsigned n=a->appearance_count++;
-        snprintf(a->appearance_names[n],32,"%s",name);
+        snprintf(a->appearance_names[n],AP_NAME_MAX,"%s",name);
         a->appearance_schemes[n]=(struct du_item){.text={a->appearance_names[n]},.selected=!strcmp(name,a->display_tab==CP_THEMES ? a->cfg.desktop_theme_name : a->cfg.scheme)};
     }
     add(a,DU_LABEL,4190,24,44,190,16,"Scheme:");
@@ -836,7 +902,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
                 strcpy(a->cfg.wallpaper,e->index==5 ? "/system/wallpapers/Ciuk2.png" : "ciuki");
                 a->cfg.wallpaper_mode=CFG_WALL_CENTER;
                 a->cfg.saver_kind=1; a->cfg.saver_enabled=1; a->cfg.saver_seconds=600;
-                a->cfg.pointer_scheme=e->index==1 || e->index==2 ? 1 : 0;
+                (void)cfg_pointer_select(&a->cfg,e->index==1 || e->index==2 ? 1 : 0);
                 if(a->cfg.pointer_scheme) a->cfg.appearance.effects|=AP_LARGE_ICONS;
             } else changed=!cfg_desktop_theme_use(&a->cfg,name,&a->sounds);
             if(changed) { a->display_sounds_dirty=1; snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",name); }
@@ -974,6 +1040,61 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (hw_event(a, e)) return;
     if (ac_event(a, e)) return;
     switch (e->id) {
+    case C_TABS:
+        if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
+            a->pointer_generation++; a->mouse_tab=e->index; build(a);
+        }
+        break;
+    case C_POINTER_SCHEMES:
+        if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->pointer_count &&
+            !cfg_pointer_select(&a->cfg,a->pointer_indices[e->index])) { a->pointer_generation++; changed(a); build(a); }
+        break;
+    case C_POINTER_ROLES:
+        if (e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_POINTER_ROLES) {
+            a->pointer_role=(unsigned)e->index; build(a);
+        }
+        break;
+    case C_POINTER_BROWSE:
+        if (e->type==DU_EV_ACTIVATE)
+            du_file_dialog(u,C_POINTER_FILE,0,"Choose a cursor (.cur or .ani)","/system/cursors","",NULL,NULL);
+        break;
+    case C_POINTER_FILE:
+        if (e->type==DU_EV_DIALOG && !e->index && e->text) {
+            if (a->pointer_job.started) { text(a,C_STATUS,"Cursor validation is still running."); break; }
+            if (e->text[0]!='/' || strlen(e->text)>=sizeof(a->pointer_path)) {
+                text(a,C_STATUS,"Choose an absolute cursor path."); break;
+            }
+            strcpy(a->pointer_path,e->text);
+            a->pointer_requested_role=a->pointer_role;
+            a->pointer_submitted=++a->pointer_generation;
+            if (cp_job_start(&a->pointer_job,pointer_validate,a,a->host.job_notify,a->host.ctx))
+                text(a,C_STATUS,"The cursor could not be checked.");
+            else text(a,C_STATUS,"Checking cursor...");
+        }
+        break;
+    case C_POINTER_DEFAULT:
+        if (e->type==DU_EV_ACTIVATE) {
+            a->pointer_generation++;
+            a->cfg.pointer_file[a->pointer_role][0]=0; a->cfg.pointer_name[0]=0; changed(a); build(a);
+        }
+        break;
+    case C_POINTER_SAVE:
+        if (e->type==DU_EV_ACTIVATE) du_input_box(u,C_POINTER_NAME,"Save Pointer Scheme","Scheme name:","My Pointers");
+        break;
+    case C_POINTER_NAME:
+        if (e->type==DU_EV_DIALOG && !e->index && e->text) {
+            if (cfg_pointer_save(&a->cfg,e->text)<0) text(a,C_STATUS,"Use a unique name (up to 31 characters); four user schemes are available.");
+            else { a->pointer_generation++; changed(a); build(a); }
+        }
+        break;
+    case C_POINTER_DELETE:
+        if (e->type==DU_EV_ACTIVATE) {
+            for (unsigned k=0;k<CFG_POINTER_USERS;k++) if (a->cfg.pointer_name[0] && !strcmp(a->cfg.pointer_name,a->cfg.pointer_saved[k].name)) {
+                a->pointer_generation++;
+                cfg_pointer_delete(&a->cfg,k); changed(a); build(a); break;
+            }
+        }
+        break;
     case 950:
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->autoplay_count) a->autoplay_selected=(unsigned)e->index;
         break;
@@ -1229,14 +1350,24 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if(e->type==DU_EV_ACTIVATE) cp_open(a,CP_FONTS);
         break;
     case 4130:
-        if(e->type==DU_EV_ACTIVATE) du_file_dialog(u,4131,0,"Choose a desktop background","/system/wallpapers","",NULL,NULL);
+        if(e->type==DU_EV_ACTIVATE) {
+            static const struct du_file_filter filters[]={
+                {"Pictures (BMP, PNG, JPEG, GIF)","*.bmp;*.png;*.jpg;*.jpeg;*.jpe;*.gif"},
+                {"Bitmap (*.bmp)","*.bmp"}, {"PNG (*.png)","*.png"},
+                {"JPEG (*.jpg;*.jpeg;*.jpe)","*.jpg;*.jpeg;*.jpe"}, {"GIF (*.gif)","*.gif"}
+            };
+            struct du_file_options options={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST,
+                .title="Choose a desktop background",.folder=CFG_WALLPAPER_DIR,.name="",
+                .filters=filters,.filter_count=sizeof(filters)/sizeof(*filters)};
+            if (du_file_open(u,4131,&options)) text(a,C_STATUS,"The picture folder could not be opened.");
+        }
         break;
     case 4131:
         if(e->type==DU_EV_DIALOG && !e->index) {
             if(e->text && strlen(e->text)<sizeof(a->cfg.wallpaper) && wallpaper_path(e->text)) {
                 snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",e->text); a->preview_valid=0; save=1;
                 text(a,C_STATUS,"Wallpaper selected. Apply to publish it on the desktop.");
-            } else text(a,C_STATUS,"Choose a PNG, JPEG or BMP image.");
+            } else text(a,C_STATUS,"Choose a BMP, PNG, JPEG or GIF image.");
         }
         break;
     case C_THEME:
@@ -1283,15 +1414,33 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
     case C_TRAILS: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_trails=e->index;save=1;} break;
     case C_WHEEL: if(e->type==DU_EV_CHANGE) {a->cfg.wheel_lines=e->index;save=1;} break;
-    case C_LAYOUT_SWITCH: if(e->type==DU_EV_CHANGE) {a->cfg.layout_switch=e->index!=0;save=1;} break;
-    case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->cfg.pointer_scheme=(a->cfg.pointer_scheme+1)%3;save=1;} break;
+    case C_LAYOUT_SWITCH: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<3) {a->cfg.layout_switch=e->index;save=1;} break;
+    case C_KEY_INDICATOR: if(e->type==DU_EV_CHANGE) {a->cfg.language_indicator=e->index!=0;save=1;} break;
+    case C_KEY_CHOICE: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_KEYS_COUNT) a->layout_choice=e->index; break;
+    case C_KEY_ADD: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_add(&a->cfg,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
+        else text(a,C_STATUS,"This layout is already installed.");
+    } break;
+    case C_KEY_REMOVE: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_remove(&a->cfg,a->key_selected)) {a->key_selected=a->cfg.keyboard;save=1;}
+    } break;
+    case C_KEY_PROPERTIES: if(e->type==DU_EV_ACTIVATE) {
+        if (!cfg_keyboard_replace(&a->cfg,a->key_selected,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
+        else text(a,C_STATUS,"Choose a layout that is not already installed.");
+    } break;
+    case C_KEY_DEFAULT: if(e->type==DU_EV_ACTIVATE) {
+        a->cfg.keyboard_default=a->cfg.keyboard=a->key_selected;save=1;
+    } break;
+    case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->mouse_tab=1;build(a);} break;
     case C_DOUBLE_TEST: if(e->type==DU_EV_ACTIVATE) {
         static uint64_t last; uint64_t now=a->ui->now;
         text(a,C_DOUBLE_TEST,last && now>=last && now-last<=(uint64_t)a->cfg.double_click_ms*1000000 ? "Double click detected" : "Click again to test"); last=now;
     } break;
     case C_SPEED: if (e->type == DU_EV_CHANGE) { a->cfg.mouse_speed = CFG_MOUSE_MIN + e->index; a->cfg.mouse_spi_speed=a->cfg.mouse_speed*2; save = 1; } break;
     case C_DBL: if (e->type == DU_EV_CHANGE) { a->cfg.double_click_ms = 200 + e->index * 100; save = 1; } break;
-    case C_KEY: if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CFG_KEYS_COUNT) { a->cfg.keyboard = e->index; save = 1; } break;
+    case C_KEY: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<a->key_count) {
+        a->key_selected=a->key_ids[e->index];a->layout_choice=a->key_selected;
+    } break;
     case C_VOL: case C_MUTE:
         if ((e->id == C_VOL && e->type == DU_EV_CHANGE) || (e->id == C_MUTE && e->type == DU_EV_ACTIVATE)) {
             if (e->id == C_VOL) a->volume = e->index; else a->muted = !a->muted;
@@ -1945,13 +2094,48 @@ static void flatten_page(struct cp_app *a)
     }
     t->hidden = 1;
 }
+static int build_tab(const struct cp_app *a)
+{
+    switch (a->page) {
+    case CP_DISPLAY: return a->display_tab;
+    case CP_SYSTEM: return a->system_tab;
+    case CP_TASKBAR: return a->taskbar_tab;
+    case CP_REGIONAL: return (int)a->regional_tab;
+    case CP_NETWORK: return (int)a->network_tab;
+    case CP_INTERNET: return a->internet_tab;
+    case CP_POWER: return a->pw_tab;
+    case CP_DATETIME: return a->dt_tab;
+    case CP_ACCESS: return a->ac_tab * (AC_V_MAGNIFIER + 1) + a->ac_view;
+    default: return 0;
+    }
+}
 static void build(struct cp_app *a)
 {
     a->building=1;
     du_timer_stop(a->ui,CP_T_SAVER);
     struct du_ui *u = a->ui;
+    /* A rebuild on the same page (a list selection, a toggle) keeps the keyboard focus where the click put it. */
+    int tab = build_tab(a);
+    int keep_focus = a->built_page == a->page && a->built_tab == tab ? du_focused(u) : 0;
+    struct du_widget *focused = keep_focus ? du_get(u, keep_focus) : NULL;
+    char keep_find[sizeof(u->widgets[0].find)] = {0};
+    unsigned keep_find_len = 0;
+    uint64_t keep_find_ns = 0;
+    enum du_kind keep_kind = focused ? focused->kind : DU_LABEL;
+    if (focused && (keep_kind == DU_LISTVIEW || keep_kind == DU_TREE)) {
+        memcpy(keep_find, focused->find, sizeof(keep_find));
+        keep_find_len = focused->find_len; keep_find_ns = focused->find_ns;
+    }
+    a->built_page = a->page; a->built_tab = tab;
+    /* Replacing controls releases pointer capture, not the physical keys.
+     * Ctrl+Tab can rebuild the sheet while Ctrl is still held; clearing it
+     * made the next Tab navigate a control instead of the next page. */
+    uint8_t held_keys[sizeof(u->keys)]; memcpy(held_keys,u->keys,sizeof(held_keys));
+    unsigned held_modifiers=u->modifiers, held_dead=u->input_dead;
     du_release(u); du_dialog_close(u);
-    u->count = 0; u->focus = -1;
+    memcpy(u->keys,held_keys,sizeof(held_keys));
+    u->modifiers=held_modifiers; u->input_dead=held_dead;
+    u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
     if (a->page == CP_HOME) {
         for (int k=0;k<CP_CATEGORIES;k++) {
@@ -1977,6 +2161,10 @@ static void build(struct cp_app *a)
         a->tab_items[0].text[0] = page_labels[a->page];
         w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, CP_HEIGHT - 80, "");
         w->items = a->tab_items; w->count = 1;
+        if (a->page==CP_MOUSE) {
+            a->tab_items[0].text[0]="Buttons and Motion"; a->tab_items[1].text[0]="Pointers";
+            w->count=2; w->active=(unsigned)a->mouse_tab;
+        }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, "Control Panel")->anchors = DU_ANCHOR_BOTTOM;
     }
@@ -1997,6 +2185,7 @@ static void build(struct cp_app *a)
         w->count=CP_DISPLAY_TABS; w->active=(unsigned)a->display_tab; w->disabled=a->mode_state!=0;
         if (a->display_tab==CP_BACKGROUND) {
             add(a,DU_LABEL,C_WALL_L,248,44,240,16,"&Picture:");
+            wallpaper_remember(a);
             unsigned walls=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
             items(a->wall_items,a->wall_labels,walls,wall_label,a);
             for (unsigned k=0;k<walls;k++) a->wall_items[k].icon16=NULL;
@@ -2085,8 +2274,10 @@ static void build(struct cp_app *a)
             add(a,DU_BUTTON,CP_REFRESH,24,342,88,24,"Refresh");
             add(a,DU_BUTTON,4133,400,342,112,24,"Advanced...");
             if(a->host.accel_retry){
-                text(a,975,"Retry re-arms the boot test; restart is required.");
-                add(a,DU_BUTTON,976,128,342,252,24,"Retry acceleration after restart");
+                /* The sentence used to replace the "Advanced font size:" label and ran past its 232 px; the button and its
+                 * tip carry it instead, so no line of this page is wider than its box. */
+                w=add(a,DU_BUTTON,976,128,342,252,24,"Retry acceleration after restart");
+                snprintf(w->tip,sizeof(w->tip),"Retry re-arms the boot test; a restart is required.");
             }
         }
     } else if (a->page == CP_INTERNET) {
@@ -2096,6 +2287,30 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_JOYSTICK) {
         joystick_build(a);
     } else if (a->page == CP_MOUSE) {
+    if (a->mouse_tab==1) {
+        a->pointer_count=0;
+        for (unsigned i=0;i<CFG_POINTER_BUILTINS+CFG_POINTER_USERS;i++) {
+            const char *name=i<CFG_POINTER_BUILTINS ? cfg_pointer_names[i] : a->cfg.pointer_saved[i-CFG_POINTER_BUILTINS].name;
+            if (!*name) continue;
+            unsigned k=a->pointer_count++;
+            a->pointer_indices[k]=i;
+            a->pointer_schemes[k]=(struct du_item){.text={name},.selected=a->cfg.pointer_name[0] ? !strcmp(name,a->cfg.pointer_name) : i==(unsigned)a->cfg.pointer_scheme};
+        }
+        add(a,DU_LABEL,4390,24,44,400,18,"Scheme:");
+        w=add(a,DU_LISTVIEW,C_POINTER_SCHEMES,24,64,320,88,"");
+        w->items=a->pointer_schemes; w->count=a->pointer_count; list_style(w,"Scheme");
+        for (unsigned k=0;k<a->pointer_count;k++) if (a->pointer_schemes[k].selected) w->active=k;
+        du_list_ensure(w,w->active);
+        add(a,DU_BUTTON,C_POINTER_SAVE,360,64,164,24,"Save As...");
+        add(a,DU_BUTTON,C_POINTER_DELETE,360,98,164,24,"Delete")->disabled=!a->cfg.pointer_name[0];
+        for (unsigned k=0;k<CFG_POINTER_ROLES;k++) a->pointer_roles[k]=(struct du_item){.text={cfg_pointer_roles[k],a->cfg.pointer_file[k][0] ? a->cfg.pointer_file[k] : "(scheme default)"},.selected=k==a->pointer_role};
+        w=add(a,DU_LISTVIEW,C_POINTER_ROLES,24,168,500,130,"");
+        w->items=a->pointer_roles; w->count=CFG_POINTER_ROLES; list_style(w,"Customize");
+        w->active=a->pointer_role; du_list_ensure(w,w->active);
+        add(a,DU_BUTTON,C_POINTER_BROWSE,24,312,130,24,"Browse...");
+        add(a,DU_BUTTON,C_POINTER_DEFAULT,170,312,150,24,"Use Default");
+        add(a,DU_LABEL,4391,24,342,500,14,a->cfg.pointer_file[a->pointer_role][0] ? a->cfg.pointer_file[a->pointer_role] : "Default cursor from this scheme.");
+    } else {
     /* Mouse */
     add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, "Pointer &speed:");
     slider(a, C_SPEED, 24, 56, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
@@ -2112,22 +2327,26 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1511,24,234,170,14,"Wheel lines (101 = page):");
     slider(a,C_WHEEL,200,229,300,101,0);
     add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
+    }
     } else if (a->page == CP_KEYBOARD) {
-    /* Keyboard */
-    add(a, DU_LABEL, C_KEY_L, 24, 44, 200, 14, "Keyboard &layout:");
-    for (int k = 0; k < CFG_KEYS_COUNT; k++) { memset(&a->key_items[k], 0, sizeof(a->key_items[k])); a->key_items[k].text[0] = cfg_keyboard_labels[k]; }
-    w = add(a, DU_LISTVIEW, C_KEY, 24, 60, 220, 56, ""); w->items = a->key_items; w->count = CFG_KEYS_COUNT; list_style(w, "Layout");
-    add(a,DU_CHECKBOX,C_LAYOUT_SWITCH,264,62,270,42,"Left Alt+Shift / language indicator");
-    add(a,DU_LABEL,1512,24,134,190,14,"Repeat delay (short to long):");
-    slider(a,C_REPEAT_DELAY,224,128,280,3,1);
-    add(a,DU_LABEL,1513,24,174,190,14,"Repeat rate (slow to fast):");
-    slider(a,C_REPEAT_SPEED,224,168,280,31,0);
-    add(a,DU_LABEL,1514,24,214,190,14,"Cursor blink (0 = steady):");
-    slider(a,C_BLINK,224,206,280,12,1);
-    add(a,DU_LABEL,C_KEY_NOTE1,24,258,480,14,"Italian: Shift+^, then a vowel; Space inserts the accent.");
-    add(a,DU_EDIT,1515,24,284,480,24,"Type here to test repeat and blink");
-    add(a, DU_LABEL, C_KEY_NOTE2, 24, 318, 480, 14, "The Run dialog uses the new layout at once; programs started");
-    add(a, DU_LABEL, 1516, 24, 332, 480, 14, "afterwards receive it in CIUKI_KEYMAP.");
+    add(a,DU_LABEL,C_KEY_L,24,40,280,16,"&Language (installed layouts):");
+    w=add(a,DU_LISTVIEW,C_KEY,24,60,286,80,"");w->items=a->key_items;list_style(w,"Language");
+    add(a,DU_BUTTON,C_KEY_REMOVE,328,60,186,26,"&Remove");
+    add(a,DU_BUTTON,C_KEY_DEFAULT,328,98,186,26,"Set as &Default");
+    add(a,DU_LABEL,C_KEY_NOTE1,24,146,480,14,"Layout choice for Add or Properties:");
+    for(int k=0;k<CFG_KEYS_COUNT;k++) {memset(&a->layout_items[k],0,sizeof(a->layout_items[k]));a->layout_items[k].text[0]=cfg_keyboard_labels[k];}
+    w=add(a,DU_COMBO,C_KEY_CHOICE,24,166,286,24,"");du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
+    add(a,DU_BUTTON,C_KEY_ADD,328,166,80,26,"&Add");
+    add(a,DU_BUTTON,C_KEY_PROPERTIES,418,166,96,26,"&Properties");
+    add(a,DU_LABEL,C_KEY_NOTE2,24,198,200,14,"Switch languages:");
+    static const char *const switches[]={"None","Left Alt+Shift","Ctrl+Shift"};
+    for(int k=0;k<3;k++){memset(&a->switch_items[k],0,sizeof(a->switch_items[k]));a->switch_items[k].text[0]=switches[k];}
+    w=add(a,DU_COMBO,C_LAYOUT_SWITCH,24,218,208,24,"");du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
+    add(a,DU_CHECKBOX,C_KEY_INDICATOR,250,216,264,26,"Show language indicator");
+    add(a,DU_LABEL,1512,24,258,150,14,"Repeat delay:");slider(a,C_REPEAT_DELAY,184,246,320,3,1);
+    add(a,DU_LABEL,1513,24,288,150,14,"Repeat rate:");slider(a,C_REPEAT_SPEED,184,280,320,31,0);
+    add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
+    add(a,DU_EDIT,1515,24,344,480,24,"Type here to test the layout");
     } else if (a->page == CP_MULTIMEDIA) {
         struct ciuki_audio_diagnostics diag={0};
         struct ciuki_audio_capture cap={.version=1,.size=sizeof(cap)};
@@ -2303,6 +2522,16 @@ static void build(struct cp_app *a)
      * survive under the new one. A Win98 property sheet repaints its dialog when the page changes. */
     u->dirty=1;
     du_focus(u, a->page == CP_HOME ? C_APPLETS : a->page == CP_DEVICES && !a->dm_updating ? C_TREE : a->page == CP_ADDHW ? H_AW_NEXT : C_BACK);
+    if (keep_focus && keep_focus != C_BACK) {
+        struct du_widget *k = du_get(u, keep_focus);
+        if (k && !k->disabled && !k->hidden) {
+            du_focus(u, keep_focus);
+            if (k->kind == keep_kind && (keep_kind == DU_LISTVIEW || keep_kind == DU_TREE)) {
+                memcpy(k->find, keep_find, sizeof(k->find));
+                k->find_len = keep_find_len; k->find_ns = keep_find_ns;
+            }
+        }
+    }
 }
 void cp_open(struct cp_app *a, int page)
 {
@@ -2337,6 +2566,8 @@ void cp_open(struct cp_app *a, int page)
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
     if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
+    if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
+    a->pointer_generation++;
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;
     a->dm_updating = 0;
@@ -2351,10 +2582,20 @@ void cp_open(struct cp_app *a, int page)
 int cp_wallpaper_set(struct cp_app *a, const char *path)
 {
     if (!a || !path || !wallpaper_path(path) || strlen(path)>=sizeof(a->cfg.wallpaper)) return -EINVAL;
+    static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
+    if (load(a,&current)) return -EIO;
+    snprintf(current.wallpaper,sizeof(current.wallpaper),"%s",path);
+    current.wallpaper_mode=a->cfg.wallpaper_mode;
+    size_t n=cfg_format(&current,out,sizeof(out));
+    if (!n || !a->host.save || a->host.save(a->host.ctx,out,n)) {
+        text(a,C_STATUS,"The wallpaper could not be saved.");return -EIO;
+    }
     snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",path);
-    a->preview_valid=0; changed(a);
-    text(a,C_STATUS,"Wallpaper saved and sent to the desktop.");
-    return 0;
+    a->preview_valid=0; sync(a);
+    int r=a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0) : -EIO;
+    text(a,C_STATUS,a->host.save_async ? "Saving wallpaper..." : r ?
+        "Wallpaper saved. The desktop will apply it at its next start." : "Wallpaper saved and sent to the desktop.");
+    return r;
 }
 void cp_assets_ready(struct cp_app *a)
 {
@@ -2368,7 +2609,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     a->ui = u;
     a->page=CP_HOME;
     if (!a->cfg_loaded) cfg_defaults(&a->cfg); /* UI fallback; saves still require load() */
-    load(a, &a->cfg); du_theme_use(u, a->cfg.theme);
+    load(a, &a->cfg); du_theme_use(u, cfg_effective_theme(&a->cfg));
     refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
     hw_load_state(a);
     sound_defaults(&a->sounds);
@@ -2383,4 +2624,4 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     cp_open(a, page);
     return 0;
 }
-void cp_detach(struct cp_app *a) { du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }

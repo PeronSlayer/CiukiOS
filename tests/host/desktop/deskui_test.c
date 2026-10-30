@@ -110,6 +110,44 @@ static void test_wheel(void)
     puts("PASS F1-68 toolkit wheel: details/icons/list/tree/textarea/scrollbar/modal list, both signs, saturation, selection/focus/pointer retention, disabled/menu/capture guards");
 }
 
+/* fx-shotfix1 item 7: a click focuses a list, the arrows move the selection and a typed letter jumps to the next item
+ * starting with it (a quick run of letters to the item starting with the run); own_find leaves the keys to the program. */
+static void test_list_find(void)
+{
+    struct du_ui *ui=calloc(1,sizeof(*ui)); assert(ui); du_init(ui,pixels,W,H);
+    struct du_item rows[6]={0}; const char *names[6]={"Apple","apricot","Banana","Blueberry","cherry","Date"};
+    for (unsigned i=0;i<6;i++) rows[i].text[0]=names[i];
+    du_add(ui,DU_BUTTON,10,(struct du_rect){200,0,60,24},"Other");
+    struct du_widget *w=du_add(ui,DU_LISTVIEW,100,(struct du_rect){0,0,180,100},"");
+    w->items=rows; w->count=6; w->view=DU_LIST;
+    du_focus(ui,10); assert(du_focused(ui)==10);
+    struct du_rect r=du_list_row(w,1);
+    wheel_event(ui,CIUKI_INPUT_MOTION,r.x+r.w/2,r.y+r.h/2);
+    { struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; du_input(ui,&e); e.value=0; du_input(ui,&e); }
+    assert(du_focused(ui)==100);                      /* the click took the keyboard focus from the button */
+    unsigned t=0;
+    #define TAP(sc) do { struct ciuki_input_event k={.type=CIUKI_INPUT_KEY,.code=(sc),.value=1,.monotonic_ns=ui->now+=(uint64_t)t}; du_input(ui,&k); k.value=0; du_input(ui,&k); } while(0)
+    w->active=0; ui->now=1000000000ull;
+    TAP(0x30);                                        /* B: Banana */
+    assert(w->active==2);
+    ui->now+=200000000ull; TAP(0x30);                 /* B again within the second: the next item starting with B */
+    assert(w->active==3);
+    ui->now+=200000000ull; TAP(0x30); assert(w->active==2);   /* wraps */
+    ui->now+=3000000000ull; TAP(0x2e);                /* C: cherry (case-insensitive) */
+    assert(w->active==4);
+    ui->now+=3000000000ull; TAP(0x20);                /* D: Date */
+    assert(w->active==5);
+    ui->now+=3000000000ull; TAP(0x2d);                /* X: nothing starts with it, the selection stays */
+    assert(w->active==5);
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0);   /* A: wraps to Apple */
+    ui->now+=100000000ull; TAP(0x19);                 /* "AP": the run starts with "ap", Apple (the active item) stays */
+    assert(w->active==0);
+    w->own_find=1; w->active=0; ui->now+=3000000000ull; TAP(0x30); assert(w->active==0);   /* the program owns the keys */
+    #undef TAP
+    free(ui);
+    puts("PASS toolkit list keyboard: click focus, arrows, type-ahead (cycle, wrap, case, timeout, own_find)");
+}
+
 static unsigned timer_calls, idle_calls;
 static int timer_change;
 static void timer_event(struct du_ui *ui,const struct du_event *e,void *arg)
@@ -401,6 +439,7 @@ int main(int argc, char **argv)
     assert(!memcmp(&list->box, &old_list, sizeof(old_list)) && !memcmp(&status->box, &old_status, sizeof(old_status)));
     du_dialog_close(&u); free(large);
     test_wheel();
+    test_list_find();
     free(pixels);
     rt_client_tests();
     puts("PASS deskui: geometry, hit-testing, edit/clipboard/UTF-8, list/tree/scroll/columns, focus/release, menus/accelerators/mnemonics, dialogs, timers, frames");

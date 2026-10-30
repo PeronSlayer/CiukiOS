@@ -9,10 +9,10 @@
 #include "../desktop/settings.h"
 /* Windows 98 placements: Centered, Tiled, Stretched. */
 enum acc_wallpaper_mode { ACC_WALL_CENTER = CFG_WALL_CENTER, ACC_WALL_TILE = CFG_WALL_TILE, ACC_WALL_STRETCH = CFG_WALL_STRETCH };
-/* Wallpapers the desktop can decode: BMP, PNG and JPEG (not GIF). */
+/* Wallpapers the desktop can decode: BMP, PNG, JPEG and GIF (first frame). */
 int acc_wallpaper_supported(const char *path);
 /* Rewrites the settings file at cfg_path (missing file: defaults). 0 or -errno. */
 int acc_wallpaper_write(const char *cfg_path, const char *image_path, int mode);
-/* CFG_FILE plus a DESK_SETTINGS_RELOAD request on the desktop channel. */
+/* The session user's profile_settings() plus a DESK_SETTINGS_RELOAD request on the desktop channel. */
 int acc_wallpaper_apply(struct du_window *, const char *image_path, int mode);
 #endif

@@ -1,5 +1,58 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 11: complete preparation before retiring ownership
+
+Research and decision, 2026-10-30. Re-read Microsoft
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+and the owner's Resource Kit in place at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt` (`wrkc10_6.htm`, VCACHE;
+`wrkc10_7.htm`, VFAT lazy writes; `wrkc28_5.htm`, filesystem architecture).
+Cached writes and synchronous commits have different completion guarantees.
+The local close protocol must finish ordinary mirror repair and its commit
+before spending the fixed clean-flag/seal promise, and must seal before
+retiring the unified runtime, handles or mount ownership. Completed phases
+remain completed on Retry.
+
+Upstream [FreeDOS shrink_file](https://github.com/FDOS/kernel/blob/master/kernel/fatfs.c)
+and [Linux VFAT fat_free](https://github.com/torvalds/linux/blob/master/fs/fat/file.c)
+detach and reclaim the tail without copying retained data. CiukiOS keeps
+that order. During stopped-VM teardown, journal capacity pressure must drive
+the existing repair/snapshot/writeback path before resuming reclamation.
+Retries share the teardown storage deadline; a clean drain cannot justify
+an endless retry of an unrelated EAGAIN. These state-machine choices are
+CiukiOS decisions inferred from the sources, not documented Windows internals.
+
+Round-12 regression evidence uses the production provider/journal, FAT/VFS,
+DFV2 teardown and the extracted production `dosvm_destroy()` body:
+
+| Regression | Functional result |
+| --- | --- |
+| Ordinary FAT mirror interruption | Delete at cluster 1024 stops before the actual second FAT write, in a sector absent from the active buffer. Close repairs it by appending one record while both clean-flag slots remain untouched. An initial-commit timeout and Retry still complete both flags and seal; replay and independent `fsck.fat -n` are clean. |
+| Final-seal timeout | The real final seal freezes its batch, then its journal flush returns ETIMEOUT. The binding, mapped IFS handle, table, mount ownership, runtime, journal and VM commitment remain owned with `data_loss=0`. Retry seals and retires; offset-distinct acknowledged data replays exactly and independent fsck is clean. |
+| Stopped-VM shrink at capacity | A pending 64 KiB to 4 KiB shrink faces a real 3,584-sector full buffer. The admission callback stays installed throughout Retry, with no external drain or lazy poll. Teardown drains through volume flush and resumes; sealed replay has the exact data, size and free-cluster count, with no lost clusters or mirror repair and a clean independent fsck. |
+
+`nice -n 19 bash tests/host/dos/run_persistent_saves.sh` completes all 47
+functional PASS groups, including the existing journal/power-cut/replay
+matrices. It then exits 1 at LeakSanitizer's fatal ptrace diagnostic; leak
+validation is not claimed. The 1 MiB copy remains six barriers, one commit,
+2,107,904 physical bytes and 119,091 model microseconds. Full command results,
+including qualification blockers, are in the round-12 implementer report
+under `build/codex/`.
+
+The canonical host filesystem runner passes all groups, including 3,220
+conversion cuts and its fsck/mtools/security checks, with its unchanged
+ASan/UBSan policy (LSan disabled by that runner). Its final artifact census
+is 193 files, 207,161,961 logical bytes and 138,838,016 allocated bytes,
+below the 240,000,000-byte limits. The fork-input suite passes 12 tests;
+five affected production units compile with the i686 kernel flags; `nm`
+finds one definition of each of 12 teardown/storage symbols and no duplicate
+external definitions. Supplemental H57 replay uses a verified cached kernel
+whose kernel-source inputs match this checkout and a newly assembled current
+adapter: all 15 DOS-performance cases and the independent De-ICE sequence
+plus seven installer cases finish their semantic checks, then fail at LSan
+teardown. Fresh Watcom qualification is blocked by its `Bad system call`
+failure. Supplemental replay does not replace that qualification.
+
 ## Amendment 10: retained teardown, close promises and mirror repair
 
 Research and implementation decision, 2026-10-30. Re-read the owner's

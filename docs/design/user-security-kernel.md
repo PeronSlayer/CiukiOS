@@ -524,6 +524,7 @@ SYSTEM descriptor is handed out and the rule table is unchanged, except that
 | LOG LIST/READ/APPEND/REPLACE, USER | Every interactive user | The caller's own logs, `<profile>\Local Settings\Application Data\CiukiOS\Logs` (A1-10), opened as the caller; a session without a committed profile (only the interim administrator session of a first boot) holds them in `C:\SYSTEM\LOGS\Users\u<uid>`. Names are 8.3; APPEND starts the file over past its limit. |
 | DRIVER_PACK (7) INSTALL/REMOVE | Administrators | Stages `C:\SYSTEM\DRIVERS\<package>.stage`, copies the sealed manifest's files from the caller's folder hashing every byte, verifies with the NDIS gate's `ndp_verify`, renames into place; removal records `remove.ndp` before `manifest.ndp` goes and finishes interrupted removals. Qualified packages need the lead qualification and a stopped host. |
 | SFC_RESTORE (8) | Administrators | Restores a file of the sealed baseline `C:\SYSTEM\SFC.LST` from the caller's original (size and SHA-256 checked), after copying the current file to `C:\SYSTEM\Helpdesk\SFC`, with one replacing rename. |
+| FONT (11) INSTALL/CHECK/REMOVE/NOTIFY/AUTHORIZE | Administrators or SYSTEM | Frozen source read as the retained caller; exclusive TrueType copy to `C:\WINDOWS\FONTS\<leaf>`, or validation for no-copy registration. REMOVE accepts only a leaf in that install store; `/System/fonts` is never a target. The existing REGISTRY broker separately checks HKLM writes. NOTIFY wakes every live Win32 UI thread, which posts WM_FONTCHANGE to its top-level windows. See [font installation](font-installation.md); H16 `test_fonts` and `fonts_install_test.c`. |
 
 Programs that are not SYSTEM never write `C:\SYSTEM\LOGS`: NetSurf's log and
 the crash reports of a session's programs (`CRASHn.TXT` native, `WCRASHn.TXT`
@@ -1948,7 +1949,7 @@ still needs the lead's existing policy authorization before execution; this
 document grants none. No runtime evidence is claimed by the design.
 
 
-fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (11), and the
+fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (12; 11 stays CIUKI_RECOVERY_FONT), and the
 REMOVE/ADD actions. A live administrator or SYSTEM is required before parsing
 and again before mutation. SETUP.LST and SFC.CMP are POLICY_SEALED; direct writes
 are refused even to administrators. Round 4 also seals the fixed SFC.PND,

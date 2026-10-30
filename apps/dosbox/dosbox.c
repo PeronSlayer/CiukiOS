@@ -4,9 +4,12 @@
  * this process forwards window focus and input, reports damage and closes
  * the VM with the window. Its death terminates the VM through the
  * supervisor. Protocol: apps/desktop/protocol.h (v2 close requests).
- * Usage: dosbox [--channel-fd=N] [--name=TITLE] [--network=off|ipx] [COMMAND...]: the optional
+ * Usage: dosbox [--channel-fd=N] [--name=TITLE] [--network=off|ipx] [--dos-mode] [COMMAND...]: the optional
  * command (its words joined by spaces) is typed at the DOS prompt once the
  * VM is running and the window has the focus (autorun.h; Programs > Games).
+ * fx-dosmode: --dos-mode is the MS-DOS mode session the desktop starts after
+ * the user's programs closed (dosmode.h); a program whose MS-DOS mode is set
+ * is otherwise handed to the desktop (DESK_DOS_MODE) instead of a window.
  * SPDX-License-Identifier: MIT */
 #include "autorun.h"
 #include <ciuki/dosvm.h>
@@ -25,9 +28,17 @@
 #include "settings.h"
 #include "network_settings.h"
 #include "clipboard.h"
+#include "pif.h"
+#include "textfont.h"
 #include "../libdeskui/job.h"
 
 static struct dosbox_window window;
+static int dos_channel=-1;   /* fx-pif: the desktop channel, for DOS_POLICY */
+/* fx-pif: Run as this launch applies it (the profile's Run takes effect at
+ * the next launch). Minimised waits for the typed program: the VM takes
+ * typed keys only with the window's focus, so the window minimises once the
+ * program's command is in (Windows 98 runs a minimised program at once). */
+static uint32_t launch_run, policy_run;
 static struct dosbox_key paste_keys[DOSBOX_PASTE_KEYS];
 static unsigned paste_count, paste_next;
 static uint64_t paste_at;
@@ -44,6 +55,17 @@ static int send_packet(int fd, struct ciuki_message *m)
     int e;
     do { e = ciuki_channel_send(fd, m, 0); } while (e < 0 && errno == EINTR);
     return e;
+}
+/* fx-pif: the PIF settings the desktop applies to this window (protocol.h
+ * DESK_DOS_POLICY): screen saver, exclusive mouse, the Windows shortcut keys
+ * it keeps, the shortcut key and Run. */
+static int send_policy(int fd, const struct dosbox_profile *p)
+{
+    struct ciuki_message m;
+    desk_message(&m, DESK_DOS_POLICY, 20);
+    desk_put32(m.data + 4, (p->screen_saver ? DESK_DOS_SAVER : 0u) | (p->mouse_exclusive ? DESK_DOS_EXCLUSIVE : 0u));
+    desk_put32(m.data + 8, p->windows_keys); desk_put32(m.data + 12, p->hotkey); desk_put32(m.data + 16, policy_run);
+    return send_packet(fd, &m);
 }
 /* G3 end of session: SESSION_ANSWER (serial 0 AGREE registers the window). */
 static int session_answer(int channel, uint32_t serial, uint32_t answer)
@@ -72,10 +94,13 @@ static uint64_t now_ms(void)
 /* Each line waits for the actual empty shell input loop, rather than fixed
  * 400/800 ms sleeps. Keep the existing bounded key-event pace. */
 #define AUTORUN_EVENTS_PER_TICK 1u
-static struct dosbox_key autorun[DOSBOX_PROFILE_KEYS];
+static struct dosbox_key autorun[DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS];
 static unsigned autorun_count, autorun_next;
 static uint64_t autorun_at;   /* 0: not yet armed (VM still booting) */
 static int autorun_launch_armed, autorun_launch_sent;
+/* fx-dosmode: this DOS Box is the MS-DOS mode session; its prompt form
+ * (Restart in MS-DOS mode) launches no program, so nothing is armed. */
+static int dos_mode_session, autorun_no_launch;
 static int autorun_wait_prompt=1;
 /* Types the next events; 0, or -1 on a fatal VM/input error. */
 static int autorun_step(uint32_t id, uint32_t generation, int focused, int prompt_ready)
@@ -89,7 +114,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
     for (unsigned sent = 0; sent < AUTORUN_EVENTS_PER_TICK && autorun_next < autorun_count; sent++) {
         const struct dosbox_key *k = &autorun[autorun_next];
         struct ciuki_dosvm_command c;
-        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_launch_armed) {
+        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_launch_armed && !autorun_no_launch) {
             command(&c, id, generation);
             if (ciuki_dosvm(CIUKI_DOSVM_LAUNCH, &c)) return -1;
             autorun_launch_armed = 1;
@@ -105,7 +130,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
             if (errno == ESRCH) return -1;
             return -1;
         }
-        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count)
+        if (k->code == CIUKI_KEY_ENTER && k->down && autorun_next + 2 == autorun_count && !autorun_no_launch)
             autorun_launch_sent = 1;
         autorun_next++;
         if (k->line_end) { autorun_at = now + 1; autorun_wait_prompt=1; return 0; }
@@ -216,6 +241,7 @@ static int fullscreen_enter(uint32_t id, uint32_t generation)
  * program in the mode it last used). Only the usage field is stored. */
 static void remember_usage(uint32_t id, uint32_t generation, int fullscreen, const char *source)
 {
+    if (dos_mode_session) return;   /* fx-dosmode: MS-DOS mode is always exclusive full screen */
     uint32_t before=window.profile.screen, next=dosbox_usage_after(before,fullscreen,fs_graphics);
     if (next==before) return;
     window.profile.screen=next; window.draft.screen=next;
@@ -269,10 +295,72 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
         }
     } else if (action==DB_APPLY) {
         if (dosbox_profile_save(&window.profile)) db_notice(&window,"Cannot save properties.");
+        /* fx-pif: QuickEdit and Exclusive mode are also the window menu's
+         * (G5); shortcut key, Run, screen saver, mouse and keys go to the desktop. */
+        dos_clip_modes((int)window.profile.quickedit,(int)window.profile.mouse_exclusive);
+        if (dos_channel>=0 && send_policy(dos_channel,&window.profile)) return -1;
+        if (!id) return 0;
         command(&c,id,generation); c.focused=window.profile.screen==DOSBOX_SCREEN_EXCLUSIVE || !window.profile.background;
         if (ciuki_dosvm(CIUKI_DOSVM_BACKGROUND,&c) || db_policy(&window,id,generation)) return -1;
+    } else if (action==DB_EXPORT_PIF) {
+        /* fx-pif: the PIF beside the program, from the sheet's current values. */
+        char pif[32], text[128];
+        if (!dosbox_profile_valid(&window.draft)) db_notice(&window,"Check the settings before writing the .PIF file.");
+        else if (dosbox_pif_save(&window.draft,NULL,pif,sizeof(pif))) {
+            int error=errno;
+            if (error==EINVAL) snprintf(text,sizeof(text),"A .PIF file needs the program's full path (X:\\FOLDER\\PROGRAM.EXE).");
+            else snprintf(text,sizeof(text),"Cannot write the .PIF file beside the program: %s.",strerror(error));
+            db_notice(&window,text);
+        } else { snprintf(text,sizeof(text),"Wrote %s beside the program.",pif); db_notice(&window,text); }
     }
     return 0;
+}
+/* fx-dosmode: a program set to MS-DOS mode does not run in a window
+ * (Windows 98: "MS-DOS mode ... No other processes are allowed to run
+ * simultaneously"). The desktop warns when the program asks it to, asks
+ * every program to close (G3; a veto cancels) and starts the MS-DOS mode
+ * session itself; this DOS Box ends without a VM. */
+static int dos_mode_request(int channel, const char *command, uint32_t warn)
+{
+    struct ciuki_message m;
+    size_t n=strlen(command);
+    desk_message(&m, DESK_HELLO, 4);
+    int e=send_packet(channel, &m);
+    if (!e) {
+        desk_message(&m, DESK_DOS_MODE, 16+(unsigned)n);
+        desk_put32(m.data+4, 1); desk_put32(m.data+8, warn ? DESK_DOS_MODE_WARN : 0);
+        desk_put32(m.data+12, (uint32_t)n); memcpy(m.data+16, command, n);
+        e=send_packet(channel, &m);
+    }
+    fprintf(stderr,"dosbox: ms-dos mode requested warn=%u result=%d\n",warn ? 1u : 0u,e ? -errno : 0);
+    close(channel);
+    return e ? 1 : 0;
+}
+/* fx-pif Font page "TrueType": a text screen redrawn with Liberation Mono
+ * (textfont.h). Anything else, a graphics mode, a selection being marked or
+ * a face that cannot be opened shows the VM's own raster. */
+static struct { struct ciuki_font_face *face; int tried, warned; struct db_glyphs *glyphs; uint8_t *cells; uint32_t *frame; } tt;
+static const uint32_t *text_source(uint32_t id, uint32_t generation, const uint32_t *guest)
+{
+    if (window.profile.font!=DOSBOX_FONT_TRUETYPE || fs_graphics || dos_clip_marking() || !id) return guest;
+    if (!tt.tried) {
+        tt.tried=1;
+        tt.glyphs=malloc(sizeof(*tt.glyphs)); tt.cells=malloc(CIUKI_DOSVM_TEXT_MAX); tt.frame=malloc(640u*480u*4u);
+        if (!tt.glyphs || !tt.cells || !tt.frame || ciuki_font_open(DB_TEXTFONT_PATH,&tt.face)) tt.face=NULL;
+        if (tt.glyphs) tt.glyphs->ready=0;
+    }
+    if (!tt.face) {
+        if (!tt.warned) { tt.warned=1; db_notice(&window,"The TrueType font is unavailable; showing the VGA raster."); }
+        return guest;
+    }
+    struct ciuki_dosvm_command c; command(&c,id,generation);
+    c.text.buffer=(uint32_t)(uintptr_t)tt.cells; c.text.capacity=CIUKI_DOSVM_TEXT_MAX;
+    if (ciuki_dosvm(CIUKI_DOSVM_TEXT,&c) || !c.text.columns || !c.text.rows || c.text.columns>160 ||
+        640u%c.text.columns || c.text.columns*c.text.rows>CIUKI_DOSVM_TEXT_MAX) return guest;
+    unsigned cw=640u/c.text.columns, ch=c.text.cell_height;
+    if ((!tt.glyphs->ready || tt.glyphs->cw!=cw || tt.glyphs->ch!=ch) &&
+        db_glyphs_build(tt.glyphs,tt.face,cw,ch,db_cp437)) { tt.glyphs->ready=0; return guest; }
+    return db_text_compose(tt.glyphs,guest,tt.cells,c.text.columns,c.text.rows,tt.frame) ? guest : tt.frame;
 }
 static int paste_step(uint32_t id, uint32_t generation, int focused)
 {
@@ -292,6 +380,81 @@ static int paste_step(uint32_t id, uint32_t generation, int focused)
     if (paste_next==paste_count) db_notice(&window,"Paste completed.");
     return 0;
 }
+/* fx-pif: Files' Properties of an MS-DOS program (Windows 98 shows its
+ * PIF's Program, Font, Memory, Screen and Misc pages there) without starting
+ * it: the sheet alone in a window. OK or Cancel closes it; a PIF beside a
+ * program without a profile is imported first, as a launch would. */
+static int dosbox_settings(int channel, const char *path)
+{
+    char key[97], title[DESK_TITLE_MAX+1], text[96]="";
+    if (dosbox_native_key(path,key) || dosbox_dos_program(path)!=1) return 2;
+    memset(&window,0,sizeof(window)); window.standalone=1;
+    dosbox_profile_default(&window.profile,key);
+    int loaded=dosbox_profile_load(&window.profile);
+    if (loaded<0) snprintf(text,sizeof(text),"Invalid program properties. Showing the defaults.");
+    else if (!loaded) {
+        char pif[32];
+        if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) snprintf(text,sizeof(text),"Settings imported from %s.",pif);
+    }
+    db_properties(&window);
+    if (text[0]) db_notice(&window,text);
+    char base[16]; snprintf(base,sizeof(base),"%s",dosbox_pif_base(key));
+    char *dot=strrchr(base,'.'); if (dot) *dot=0;
+    snprintf(title,sizeof(title),"%s Properties",base);
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
+    int surface=ciuki_surface_create(CIUKI_DOSVM_WIDTH,CIUKI_DOSVM_HEIGHT,CIUKI_SURFACE_XRGB8888);
+    if (surface<0) return 1;
+    uint32_t *pixels=ciuki_surface_map(surface,PROT_READ|PROT_WRITE);
+    uint32_t *blank=malloc(640u*480u*sizeof(*blank));
+    if (pixels==(void *)-1 || !pixels || !blank) { free(blank); close(surface); return 1; }
+    for (unsigned i=0;i<640u*480u;i++) blank[i]=DU_FACE;
+    struct du_canvas canvas={pixels,CIUKI_DOSVM_WIDTH,CIUKI_DOSVM_HEIGHT,{0,0,CIUKI_DOSVM_WIDTH,CIUKI_DOSVM_HEIGHT}};
+    struct ciuki_message m; size_t len=strlen(title); int result=1, configured=0;
+    uint32_t server=0;
+    desk_message(&m,DESK_HELLO,4);
+    if (send_packet(channel,&m)) goto out;
+    desk_message(&m,DESK_CREATE_WINDOW,16+(unsigned)len);
+    desk_put32(m.data+4,CIUKI_DOSVM_WIDTH); desk_put32(m.data+8,CIUKI_DOSVM_HEIGHT);
+    desk_put32(m.data+12,(uint32_t)len); memcpy(m.data+16,title,len);
+    m.fd_count=1; m.fds[0]=surface;
+    if (send_packet(channel,&m) || session_answer(channel,0,DESK_SESSION_AGREE)) goto out;
+    while (window.properties) {
+        if (configured && window.dirty) {
+            db_paint(&window,&canvas,blank);
+            desk_message(&m,DESK_DAMAGE,20);
+            desk_put32(m.data+12,CIUKI_DOSVM_WIDTH); desk_put32(m.data+16,CIUKI_DOSVM_HEIGHT);
+            if (send_packet(channel,&m)) goto out;
+        }
+        struct pollfd wait={channel,POLLIN,0};
+        if (poll(&wait,1,-1)<0 && errno!=EINTR) goto out;
+        int n=ciuki_channel_recv(channel,&m,DONTWAIT);
+        if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
+        if (n<=0) { result=0; goto out; }
+        struct desk_packet packet;
+        int valid=m.sender_pid && (!server || server==m.sender_pid) && m.data[0]==DESK_SHELL_VERSION && desk_parse(&m,0,NULL,&packet);
+        for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
+        if (!valid) goto out;
+        server=m.sender_pid;
+        if (packet.opcode==DESK_CLOSED || packet.opcode==DESK_CLOSE_REQUEST || (packet.opcode==DESK_END_SESSION && packet.focused)) { result=0; break; }
+        if (packet.opcode==DESK_QUERY_END_SESSION) { if (session_answer(channel,packet.serial,DESK_SESSION_AGREE)) goto out; continue; }
+        if (packet.opcode==DESK_PING) {
+            desk_message(&m,DESK_PONG,8); desk_put32(m.data+4,packet.serial);
+            if (send_packet(channel,&m)) goto out;
+        } else if (packet.opcode==DESK_CONFIGURE) {
+            if (packet.width!=CIUKI_DOSVM_WIDTH || packet.height!=CIUKI_DOSVM_HEIGHT) goto out;
+            configured=1; window.dirty=1;
+        } else if (packet.opcode==DESK_KEY || packet.opcode==DESK_MOTION || packet.opcode==DESK_BUTTON) {
+            int action=DB_NONE;
+            (void)db_input(&window,&packet.event,&action);
+            if (action==DB_EXPORT_PIF) (void)window_action(action,0,0,0);
+        }
+    }
+    result=0;
+out:
+    desk_message(&m,DESK_CLOSE,4); (void)send_packet(channel,&m);
+    free(blank); close(surface); close(channel);
+    return result;
+}
 int main(int argc, char **argv)
 {
 #ifdef __i386__
@@ -301,7 +464,7 @@ int main(int argc, char **argv)
     setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
 #endif
     int channel = 3, result = 1, pause_background = 0, properties_requested=0;
-    const char *name = "CiukiDOS";
+    const char *name = "CiukiDOS", *settings_path=NULL;
     const char *kernel_override=NULL, *network_override=NULL;
     char typed[DOSBOX_COMMAND_MAX + 1] = "";
     size_t typed_length = 0;
@@ -315,6 +478,8 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--network=",10)) network_override=argv[i]+10;
         else if (!strcmp(argv[i], "--pause-background")) pause_background = 1;
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
+        else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
+        else if (!strncmp(argv[i], "--settings=", 11)) settings_path=argv[i]+11;
         else if (!strncmp(argv[i], "--", 2)) return 2;
         else {                                                    /* COMMAND words */
             size_t n = strlen(argv[i]);
@@ -324,22 +489,58 @@ int main(int argc, char **argv)
         }
     }
     if (!name_valid(name)) return 2;
+    /* fx-pif: Files' Properties of an MS-DOS program opens its sheet alone. */
+    if (settings_path) return typed_length ? 2 : dosbox_settings(channel,settings_path);
     unsigned game=dosbox_game(typed);
     memset(&window,0,sizeof(window));
     dosbox_profile_default(&window.profile,typed);
     window.profile.memory=game ? dosbox_memory_load(game) : 0;
-    if (dosbox_profile_load(&window.profile)<0) db_notice(&window,"Invalid program properties. Using defaults.");
+    int loaded=dosbox_profile_load(&window.profile);
+    if (loaded<0) db_notice(&window,"Invalid program properties. Using defaults.");
+    else if (!loaded) {
+        /* fx-pif: a PIF beside the program (Windows 98 looks there first)
+         * becomes its profile the first time it starts. */
+        char pif[32];
+        if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) {
+            char text[96]; snprintf(text,sizeof(text),"Settings imported from %s.",pif); db_notice(&window,text);
+            fprintf(stderr,"dosbox: pif imported %s key=%s\n",pif,window.profile.key);
+        }
+    }
     if (pause_background) window.profile.background=0;
     if (properties_requested) db_properties(&window);
     /* A stored command line replaces the launcher's; an empty one (a profile
      * that only remembers the screen usage, fx-dosfull) keeps it. */
     if (window.profile.command[0] || !typed_length) { snprintf(typed,sizeof(typed),"%s",window.profile.command); typed_length=strlen(typed); }
     else snprintf(window.profile.command,sizeof(window.profile.command),"%s",typed);
-    if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
+    /* fx-dosmode: Program > Advanced is part of the loaded DFP4 profile. */
+    if (!dos_mode_session && !properties_requested && window.profile.dosmode.enabled && typed_length)
+        return dos_mode_request(channel,typed,window.profile.dosmode.warn);
+    if (dos_mode_session) {
+        /* The session: exclusive full screen from its first frame, closed
+         * when its program returns or EXIT ends the prompt; nothing of the
+         * window's usage is remembered. Restart in MS-DOS mode (no command)
+         * uses the current configuration and C:\DOSSTART.BAT. */
+        static struct dosbox_dosmode_plan plan;   /* once per process, beyond main's 4 KiB frame */
+        int restart=!typed_length;
+        if (dosbox_dosmode_map(restart ? NULL : &window.profile.dosmode,restart,&plan)) { fprintf(stderr,"dosbox: invalid CiukiDOS mode settings\n"); return 2; }
+        window.profile.screen=DOSBOX_SCREEN_EXCLUSIVE; window.profile.close_on_exit=1;
+        int n=dosbox_dosmode_keys(&plan,&window.profile,autorun,(unsigned)(sizeof(autorun)/sizeof(*autorun)));
+        if (n<0) { fprintf(stderr,"dosbox: cannot type the CiukiDOS mode configuration at the DOS prompt\n"); return 2; }
+        autorun_count=(unsigned)n; autorun_no_launch=restart;
+        fprintf(stderr,"dosbox: ms-dos mode session program=%s configuration=%s typed=%u applied=%u provided=%u unsupported=%u\n",
+                restart ? "prompt" : "set",!restart && window.profile.dosmode.custom ? "new" : "current",plan.typed_count,plan.applied,plan.provided,plan.unsupported);
+        for (unsigned k=0;k<plan.count;k++) if (plan.lines[k].status==DOSBOX_DM_UNSUPPORTED)
+            fprintf(stderr,"dosbox: ms-dos mode unsupported file=%s line=%u\n",plan.lines[k].file ? "AUTOEXEC.BAT" : "CONFIG.SYS",plan.lines[k].number);
+    } else if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
         int n = dosbox_profile_keys(&window.profile, autorun, DOSBOX_PROFILE_KEYS);
         if (n <= 0) { fprintf(stderr, "dosbox: cannot type '%s' at the DOS prompt\n", typed); return 2; }
         autorun_count = (unsigned)n;
     }
+    /* The MS-DOS mode session owns the display. A windowed Run state must
+     * not minimise it after its command has been typed. Keep the saved
+     * profile's Run choice for the next ordinary windowed launch. */
+    launch_run = dos_mode_session ? DOSBOX_RUN_NORMAL : window.profile.run;
+    policy_run = launch_run == DOSBOX_RUN_MINIMIZED && autorun_count ? DOSBOX_RUN_NORMAL : launch_run;
     unsigned kernel=CIUKI_DOSVM_UNIFIED;
     unsigned memory=window.profile.memory;
     unsigned network=game ? dosbox_network_load(game) : CIUKI_DOSVM_NETWORK_OFF;
@@ -366,6 +567,8 @@ int main(int argc, char **argv)
     if (pixels == (void *)-1 || !pixels || guest==(void *)-1 || !guest) { close(surface); close(vm_surface); return 1; }
     dos_clip_init(channel,guest);
     dos_clip_settings(typed);
+    dos_clip_modes((int)window.profile.quickedit,(int)window.profile.mouse_exclusive);
+    dos_channel=channel;
     struct du_canvas canvas = {pixels, CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT,
                               {0, 0, CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT}};
     const char *icon = dosbox_launch_icon(typed);
@@ -390,6 +593,7 @@ int main(int argc, char **argv)
     struct ciuki_message m;
     desk_message(&m, DESK_HELLO, 4);
     if (send_packet(channel, &m)) goto done;
+    if (send_policy(channel, &window.profile)) goto done;   /* fx-pif: Run is read before CREATE_WINDOW */
     desk_message(&m, DESK_CREATE_WINDOW, 16 + (unsigned)len);
     desk_put32(m.data + 4, CIUKI_DOSVM_WIDTH); desk_put32(m.data + 8, CIUKI_DOSVM_HEIGHT);
     desk_put32(m.data + 12, (uint32_t)len); memcpy(m.data + 16, name, len);
@@ -423,6 +627,18 @@ int main(int argc, char **argv)
     command(&c, 0, 0); c.surface_fd = vm_surface; memcpy(c.name, name, len);
     c.launch.kernel=kernel; c.launch.game=game; c.launch.memory=memory;
     dosvm_launch_network_set(&c,network);
+    /* fx-pif: the program's PIF memory limits (0 Auto, None, KB). */
+    c.limits.conventional_kb=window.profile.conventional; c.limits.ems_kb=window.profile.ems;
+    c.limits.xms_kb=window.profile.xms; c.limits.dpmi_kb=window.profile.dpmi;
+    if (window.profile.conventional || window.profile.ems || window.profile.xms || window.profile.dpmi) {
+        char kb[4][12]; const uint32_t values[4]={window.profile.conventional,window.profile.ems,window.profile.xms,window.profile.dpmi};
+        for (unsigned k=0;k<4;k++) {
+            if (values[k]==DOSBOX_MEMORY_NONE) snprintf(kb[k],sizeof(kb[k]),"none");
+            else if (!values[k]) snprintf(kb[k],sizeof(kb[k]),"auto");
+            else snprintf(kb[k],sizeof(kb[k]),"%u",values[k]);
+        }
+        fprintf(stderr,"dosbox: pif limits conventional=%s ems=%s xms=%s dpmi=%s\n",kb[0],kb[1],kb[2],kb[3]);
+    }
     create_request = (struct dosbox_create){.command = c};
     if (du_job_start(&create_job, dosbox_create_work, &create_request)) {
         dosbox_create_work(&create_request);                  /* no thread: as before fx-23 */
@@ -561,6 +777,16 @@ int main(int argc, char **argv)
                 if (window.marking) db_end_mark(&window,id,generation);
                 int error=(packet.flags==3 && (paste_next<paste_count || autorun_next<autorun_count)) ? -EBUSY : dos_clip_action(packet.flags);
                 if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Clipboard: %s",strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
+                else if (packet.flags==4 || packet.flags==5) {
+                    /* fx-pif: the window menu's QuickEdit and Exclusive mode
+                     * are the Misc page's; keep the profile and the desktop in step. */
+                    window.profile.quickedit=(uint32_t)dos_clip_quick_edit();
+                    window.profile.mouse_exclusive=(uint32_t)dos_clip_exclusive();
+                    window.draft.quickedit=window.profile.quickedit; window.draft.mouse_exclusive=window.profile.mouse_exclusive;
+                    if (dosbox_profile_mouse_save(window.profile.key,window.profile.quickedit,window.profile.mouse_exclusive))
+                        db_notice(&window,"Cannot save properties.");
+                    if (send_policy(channel,&window.profile)) goto done;
+                }
                 continue;
             }
             if (packet.opcode == DESK_DOS_FULLSCREEN && id) {
@@ -676,7 +902,7 @@ int main(int argc, char **argv)
         fs_graphics=!!(c.changed&CIUKI_DOSVM_GRAPHICS);
         if (fullscreen!=fullscreen_seen) {
             /* The kernel marks the user's Alt+Enter (entry or return). */
-            if (c.changed&CIUKI_DOSVM_FULLSCREEN_HOTKEY) remember_usage(id,generation,fullscreen,"alt-enter");
+            if ((c.changed&CIUKI_DOSVM_FULLSCREEN_HOTKEY) && !dos_mode_session) remember_usage(id,generation,fullscreen,"alt-enter");
             else if (!fullscreen) fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETURN_MS;
             fullscreen_seen=fullscreen;
         }
@@ -744,7 +970,7 @@ int main(int argc, char **argv)
         }
         if (!fullscreen && !failure && !loading && configured && focused && c.state==CIUKI_DOSVM_RUNNING &&
             window.profile.screen!=DOSBOX_SCREEN_WINDOW && (window.profile.screen!=DOSBOX_SCREEN_GRAPHICS || fs_graphics) &&
-            (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) &&
+            (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) && autorun_next>=autorun_count &&
             !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             !fs_auto.refused && !fs_auto.stopped && !fs_auto.watchdog && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;
@@ -828,7 +1054,11 @@ int main(int argc, char **argv)
                 goto panel;
             }
         }
-        if (autorun_launch_sent && !launch_at) launch_at = now_ms();
+        if (autorun_launch_sent && !launch_at) {
+            launch_at = now_ms();
+            /* fx-pif: Run minimised: the program's command is in; minimise now. */
+            if (policy_run != launch_run) { policy_run = launch_run; if (send_policy(channel, &window.profile)) goto done; }
+        }
         if (loading && polled_launch && (c.changed & CIUKI_DOSVM_VIDEO_READY)) {
             loading = 0; shown = 1;
         }
@@ -861,7 +1091,7 @@ int main(int argc, char **argv)
                     uint64_t bands=c.presentation.bands[0]|((uint64_t)c.presentation.bands[1]<<32);
                     for (unsigned y=0;y<480;y++) if (bands&(1ull<<(y/8))) source_rows[y/32]|=1u<<(y%32);
                 }
-                db_paint_rows(&window,&canvas,guest,full ? NULL : source_rows,damage_rows);
+                db_paint_rows(&window,&canvas,text_source(id,generation,guest),full ? NULL : source_rows,damage_rows);
                 if (full) for (unsigned y=0;y<480;y++) damage_rows[y/32]|=1u<<(y%32);
                 int sent=0;
                 for (unsigned y=0;y<480;) {

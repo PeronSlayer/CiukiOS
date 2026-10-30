@@ -283,6 +283,9 @@ static int unified_release(struct dosvm *v) {
         bool view=dosvm_disk_view_enter(v);
         int e=r->volume_open ? dos_file_volume_quiesce(&r->volume) : 0;
         if (!e && r->removable_open) e=dos_file_volume_quiesce(&r->removable);
+        /* The final seal is fallible too. Keep the binding, descriptions,
+         * mounts and runtime until it succeeds, just like unmount I/O. */
+        if (!e) e=dosvm_disk_seal(v);
         dosvm_disk_view_leave(v,view);
         /* Retry owns exactly the same runtime, descriptions and mount.
          * Only an explicit forced close or a device failure may abandon. */

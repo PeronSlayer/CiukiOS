@@ -9,7 +9,29 @@
 
 int ciuki_keymap_layout(const char *name)
 {
-    return name && (!strcmp(name, "it") || !strcmp(name, "IT") || !strcmp(name, "it_IT")) ? 1 : 0;
+    if (!name) return 0;
+    for (unsigned i=0;i<CIUKI_LAYOUT_COUNT;i++) {
+        const char *a=name, *b=ciuki_keymap_info(i)->code;
+        while (*a && *b && (*a==*b || (*a>='A' && *a<='Z' && *a+32==*b))) {a++;b++;}
+        if (!*a && !*b) return (int)i;
+    }
+    return !strcmp(name,"it_IT") ? 1 : 0;
+}
+
+const struct ciuki_layout_info *ciuki_keymap_info(unsigned layout)
+{
+#define INFO(id, code, name, language, klid, hkl) {code,name,language,klid,hkl},
+    static const struct ciuki_layout_info info[]={CIUKI_LAYOUTS(INFO)};
+#undef INFO
+    return layout<CIUKI_LAYOUT_COUNT ? &info[layout] : NULL;
+}
+int ciuki_keymap_hkl(unsigned hkl)
+{
+    for (unsigned i=0;i<CIUKI_LAYOUT_COUNT;i++) {
+        const struct ciuki_layout_info *info=ciuki_keymap_info(i);
+        if (info->hkl==hkl || ((hkl>>16)==0 && (info->hkl&65535)==hkl)) return (int)i;
+    }
+    return -1;
 }
 
 unsigned ciuki_keymap_char(int layout, unsigned code, unsigned mods)

@@ -260,6 +260,7 @@ static void snapshot(struct ciuki_accel_info *out)
     out->generation=engine.fb.generation;
     out->operations=engine.commands;
 }
+extern void mach64_3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     /* Worker context outside presenter: the opt-in (3d=probe) boot
@@ -294,6 +295,6 @@ const struct display_driver mach64_driver={
     .id="mach64",.attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-mach64-1002-%04x.cfg"},.name="ATI Mach64 / Rage Mobility",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,
+    .attempt_failed=attempt_failed,.desktop_presented=mach64_3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,
     .snapshot=snapshot,.cursor_test=cursor_test
 };

@@ -1,0 +1,38 @@
+/* Pure, source-backed state compiler. No hardware transport is admitted yet.
+ * See docs/design/f7-family-ati-rage128.md. GPL-2.0-only. */
+#ifndef CIUKI_RAGE3D_PRIVATE_H
+#define CIUKI_RAGE3D_PRIVATE_H
+#include "../render3d.h"
+#define R1283D_STATE_WORDS 128u
+#define R1283D_TEXTURE_MIN (256u * 1024u)
+/* Proposed claimed-heap description, never a claim or mapping itself. */
+struct r1283d_device {
+    struct render3d_extent heap;
+    uint32_t texture_bytes;
+    uint32_t width;
+    uint32_t height;
+};
+struct r1283d_texture_layout {
+    uint32_t bytes;
+    uint32_t size_pitch;
+    uint32_t offset[R3D_MIPS]; /* hardware bank order, smallest level first */
+};
+int r1283d_texture_layout(const struct render3d_resource *, struct r1283d_texture_layout *);
+uint32_t r1283d_fixed_ieee(int32_t, unsigned);
+/* Vertex bytes only: no conjectured inline CCE primitive packet header. */
+int r1283d_vertex_words(const struct render3d_request *, unsigned, uint32_t [27], unsigned *, uint32_t *);
+/* Linux v6.1 dispatch_vertex's source-backed memory-vertex command. DMA
+ * address space/ownership must be established by a future real transport. */
+int r1283d_primitive_packet(struct render3d_extent, uint32_t, uint32_t, uint32_t, uint32_t [5]);
+int r1283d_layout(void *, struct render3d_resource *);
+int r1283d_validate(void *, const struct render3d_request *, struct render3d_resource *const [R3D_REFS]);
+/* PACKET0 state only, constructed after all validation. On failure the output
+ * and word count are unchanged. No user-supplied register stream is trusted. */
+int r1283d_compile_state(const struct r1283d_device *, const struct render3d_request *,
+                  struct render3d_resource *const [R3D_REFS], uint32_t [R1283D_STATE_WORDS], unsigned *);
+int r1283d_check_state_stream(const struct r1283d_device *, const struct render3d_request *,
+                       struct render3d_resource *const [R3D_REFS], const uint32_t *, unsigned);
+/* Inert backend: qualified is always false, application capabilities are zero.
+ * Completing the source audit/transport/probes is required before changing it. */
+const struct render3d_backend *r1283d_backend(void);
+#endif

@@ -1,7 +1,8 @@
-/* Original system keyboard/mouse engine; SDK ABI facts, no Wine implementation.
- * SPDX-License-Identifier: LGPL-2.1-or-later */
+/* Original keyboard/mouse/joystick engine; SDK ABI facts, no Wine
+ * implementation. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
+#include <w32/kernel32.h>
 extern BOOL W32API SetEvent(HANDLE);
 extern DWORD W32API GetCurrentProcessId(void);
 #define MAX_OBJECTS 256u
@@ -28,6 +29,16 @@ struct device {
   ULONG refs;
   DWORD version;
   BOOL keyboard;
+  BOOL joystick;
+  GUID guid;
+  struct ciuki_joystick_control locator;
+  struct ciuki_hid_caps caps;
+  DWORD objects[44], values[44], previous[8];
+  UINT axis_map[8];
+  DWORD pov_defaults[4];
+  UINT pov_count;
+  UINT object_count, axis_count, button_count;
+  BOOL sampled;
   struct device *next;
   HWND window;
   DWORD coop, bytes, mode, requested, capacity, head, count;
@@ -35,8 +46,8 @@ struct device {
   HANDLE event;
   DWORD offsets[MAX_OBJECTS];
   uint8_t keys[256], buttons[8];
-  LONG axes[3], minimum[3], maximum[3];
-  DWORD deadzone[3];
+  LONG axes[3], minimum[8], maximum[8];
+  DWORD deadzone[8];
   DIDEVICEOBJECTDATA *buffer;
 };
 static struct device *devices;
@@ -72,6 +83,74 @@ static BOOL unknown(const GUID *g) {
   static const GUID iid = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
   return same(g, &iid);
 }
+static BOOL joy_call(UINT op, void *record, UINT bytes) {
+  struct ciuki_w32_system_args a = {.header = K32_HEADER(W32_SYSTEM, a),
+                                    .action = W32_S_JOYSTICK,
+                                    .value = op,
+                                    .low = K32_PTR(record),
+                                    .extra = bytes};
+  return !w32_ciuki_call(&a, sizeof(a)) && !a.error && a.result;
+}
+static GUID joy_guid(const struct ciuki_joystick_control *q) {
+  GUID g = {0xc10d1a00, q->device, 0xc105, {0}};
+  w32_put32(g.Data4, q->generation);
+  w32_put32(g.Data4 + 4, q->session);
+  return g;
+}
+static BOOL joy_next(struct ciuki_joystick_control *q,
+                     struct ciuki_hid_caps *caps) {
+  q->operation = CIUKI_JOY_NEXT;
+  q->generation = 0;
+  if (!joy_call(0, q, sizeof(*q)) || !q->attached)
+    return 0;
+  *caps = (struct ciuki_hid_caps){.version = 1,
+                                  .size = sizeof(*caps),
+                                  .device = q->device,
+                                  .generation = q->generation};
+  return joy_call(1, caps, sizeof(*caps)) && caps->attached &&
+         (caps->classes & CIUKI_HID_JOYSTICK);
+}
+static BOOL joy_find(const GUID *guid, struct ciuki_joystick_control *q,
+                     struct ciuki_hid_caps *caps) {
+  if (!guid || guid->Data1 != 0xc10d1a00 || guid->Data3 != 0xc105)
+    return 0;
+  *q = (struct ciuki_joystick_control){.version = 1, .size = sizeof(*q)};
+  for (unsigned i = 0; i < CIUKI_JOYSTICK_LAST; i++) {
+    if (!joy_next(q, caps))
+      return 0;
+    GUID g = joy_guid(q);
+    if (same(guid, &g))
+      return 1;
+  }
+  return 0;
+}
+static void joy_objects(struct device *d) {
+  for (UINT i = 0; i < 8; i++)
+    d->axis_map[i] = i;
+  /* HID Wheel is the ninth native usage. Put it in a free DirectInput axis
+   * slot, preferring X for wheel-only controllers; standard DIJOYSTATE has
+   * eight axis slots. Never overwrite another reported axis. */
+  if (d->caps.axes & (1u << 8))
+    for (UINT i = 0; i < 8; i++)
+      if (!(d->caps.axes & (1u << i))) {
+        d->caps.axes |= 1u << i;
+        d->axis_map[i] = 8;
+        break;
+      }
+  for (UINT i = 0; i < 8; i++)
+    if (d->caps.axes & (1u << i)) {
+      d->objects[d->object_count++] = i;
+      d->axis_count++;
+    }
+  for (UINT i = 0; i < 4; i++)
+    if (d->caps.hats & (1u << i))
+      d->objects[d->object_count++] = 8 + i;
+  for (UINT i = 0; i < 32; i++)
+    if (d->caps.buttons & (1u << i)) {
+      d->objects[d->object_count++] = 12 + i;
+      d->button_count++;
+    }
+}
 static int input_index(const GUID *g) {
   const GUID *ids[] = {&IID_IDirectInputA,  &IID_IDirectInputW,
                        &IID_IDirectInput2A, &IID_IDirectInput2W,
@@ -106,22 +185,44 @@ static void release_subscription(void) {
   }
 }
 static DWORD device_type(struct device *d) {
+  if (d->joystick)
+    return 0x100u |
+           (d->version >= 0x800 ? DI8DEVTYPE_JOYSTICK : DIDEVTYPE_JOYSTICK);
   return (d->keyboard ? 0x400u : 0x200u) |
          ((d->version >= 0x800 ? 0x10u : 0) + (d->keyboard ? 3u : 2u));
 }
-static DWORD object_count(struct device *d) { return d->keyboard ? 256 : 11; }
+static DWORD object_count(struct device *d) {
+  return d->joystick ? d->object_count : d->keyboard ? 256 : 11;
+}
 static DWORD object_type(struct device *d, UINT id) {
+  if (d->joystick) {
+    UINT obj = d->objects[id];
+    return obj < 8    ? DIDFT_ABSAXIS | (obj << 8)
+           : obj < 12 ? DIDFT_POV | ((obj - 8) << 8)
+                      : DIDFT_PSHBUTTON | ((obj - 12) << 8);
+  }
   return d->keyboard ? DIDFT_PSHBUTTON | (id << 8)
          : id < 3    ? DIDFT_RELAXIS | (id << 8)
                      : DIDFT_PSHBUTTON | ((id - 3) << 8);
 }
 static DWORD object_size(struct device *d, UINT id) {
+  if (d->joystick)
+    return d->objects[id] < 12 ? 4 : 1;
   return !d->keyboard && id < 3 ? 4 : 1;
 }
 static DWORD default_offset(struct device *d, UINT id) {
+  if (d->joystick)
+    return d->objects[id] < 12 ? d->objects[id] * 4 : 48 + d->objects[id] - 12;
   return d->keyboard ? id : id < 3 ? id * 4 : 12 + id - 3;
 }
 static const GUID *object_guid(struct device *d, UINT id) {
+  if (d->joystick) {
+    static const GUID *const axes[] = {&GUID_XAxis,  &GUID_YAxis,  &GUID_ZAxis,
+                                       &GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis,
+                                       &GUID_Slider, &GUID_Slider};
+    UINT obj = d->objects[id];
+    return obj < 8 ? axes[obj] : obj < 12 ? &GUID_POV : &GUID_Button;
+  }
   return d->keyboard ? &GUID_Key
          : id == 0   ? &GUID_XAxis
          : id == 1   ? &GUID_YAxis
@@ -148,6 +249,7 @@ static void clear(struct device *d) {
   w32_fill(d->axes, 0, sizeof(d->axes));
   d->head = d->count = 0;
   d->overflow = 0;
+  d->sampled = 0;
 }
 static BOOL pointer(void) {
   struct w32_input_snapshot state;
@@ -155,7 +257,8 @@ static BOOL pointer(void) {
   HWND window = 0;
   UINT flags = 0;
   for (struct device *d = devices; d; d = d->next)
-    if (!d->keyboard && d->acquired && d->window == state.foreground) {
+    if (!d->keyboard && !d->joystick && d->acquired &&
+        d->window == state.foreground) {
       if (d->coop & DISCL_EXCLUSIVE) {
         window = d->window;
         flags = 3;
@@ -195,6 +298,67 @@ static void data(struct device *d, UINT id, DWORD value, DWORD time,
   if (d->event)
     SetEvent(d->event);
 }
+static HRESULT joy_refresh(struct device *d, BOOL emit) {
+  struct ciuki_joystick_control q = d->locator;
+  q.operation = CIUKI_JOY_QUERY;
+  struct ciuki_hid_state s = {.version = 1,
+                              .size = sizeof(s),
+                              .device = q.device,
+                              .generation = q.generation};
+  if (!joy_call(0, &q, sizeof(q)) || q.session != d->locator.session ||
+      !joy_call(2, &s, sizeof(s)) || !s.attached) {
+    d->lost = 1;
+    d->acquired = 0;
+    if (d->event)
+      SetEvent(d->event);
+    return DIERR_INPUTLOST;
+  }
+  DWORD serial = ++sequence, time = GetTickCount();
+  for (UINT i = 0; i < d->object_count; i++) {
+    UINT obj = d->objects[i];
+    DWORD value;
+    if (obj < 8) {
+      int64_t n = s.axes[d->axis_map[obj]];
+      if (n < -32767)
+        n = -32767;
+      if (n > 32767)
+        n = 32767;
+      int64_t magnitude = n < 0 ? -n : n;
+      int64_t zone = (int64_t)d->deadzone[obj] * 32767 / 10000;
+      if (magnitude <= zone)
+        n = 0;
+      else
+        n = (n < 0 ? -1 : 1) * (magnitude - zone) * 32767 / (32767 - zone);
+      value = (DWORD)(d->minimum[obj] +
+                      (n + 32767) *
+                          ((int64_t)d->maximum[obj] - d->minimum[obj]) / 65534);
+      if (d->mode == DIPROPAXISMODE_REL) {
+        int64_t delta =
+            d->sampled ? (int64_t)(LONG)value - (LONG)d->previous[obj] : 0;
+        if (delta > 0x7fffffff)
+          delta = 0x7fffffff;
+        if (delta < (-0x7fffffff - 1))
+          delta = (-0x7fffffff - 1);
+        d->previous[obj] = value;
+        value = (DWORD)(LONG)delta;
+      }
+    } else if (obj < 12) {
+      int32_t hat = s.hats[obj - 8];
+      value = hat < 0 || hat > 7 ? DI_INFINITE : (DWORD)hat * 4500;
+    } else
+      value = s.buttons & (1u << (obj - 12)) ? 128 : 0;
+    if (emit && d->sampled &&
+        (obj < 8 && d->mode == DIPROPAXISMODE_REL ? value != 0
+                                                  : value != d->values[i]))
+      data(d, i, value, time, serial);
+    if (obj < 8 && d->mode == DIPROPAXISMODE_REL && d->sampled)
+      d->values[i] = (DWORD)sum((LONG)d->values[i], (LONG)value);
+    else
+      d->values[i] = value;
+  }
+  d->sampled = 1;
+  return DI_OK;
+}
 static void W32API receive(void *context, HWND window,
                            const struct ciuki_input_event *e, UINT kind) {
   (void)context;
@@ -233,7 +397,7 @@ static void W32API receive(void *context, HWND window,
           d->keys[code] = value;
           data(d, code, value, time, serial);
         }
-      } else if (!d->keyboard) {
+      } else if (!d->keyboard && !d->joystick) {
         /* Microsoft "Interpreting Mouse Axis Data": absolute mouse axes are
          * the accumulated raw counts from an arbitrary origin, independent of
          * the cursor, its clipping and Control Panel speed; relative axes are
@@ -343,7 +507,10 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
   if (index < 0 || (index >= 6 && o->version < 0x800))
     return DIERR_NOINTERFACE;
   BOOL keyboard = same(guid, &GUID_SysKeyboard);
-  if (!keyboard && !same(guid, &GUID_SysMouse))
+  BOOL joystick = !keyboard && !same(guid, &GUID_SysMouse);
+  struct ciuki_joystick_control locator;
+  struct ciuki_hid_caps caps;
+  if (joystick && !joy_find(guid, &locator, &caps))
     return DIERR_NOTFOUND;
   struct device *d = allocate(sizeof(*d));
   if (!d)
@@ -351,14 +518,21 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
   d->refs = 1;
   d->version = o->version;
   d->keyboard = keyboard;
-  d->mode = DIPROPAXISMODE_REL;
+  d->joystick = joystick;
+  if (joystick) {
+    d->guid = *guid;
+    d->locator = locator;
+    d->caps = caps;
+    joy_objects(d);
+  }
+  d->mode = joystick ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL;
   for (UINT i = 0; i < 8; i++)
     d->views[i] = (struct device_view){{&device_vtable}, d, i};
   for (UINT i = 0; i < MAX_OBJECTS; i++)
     d->offsets[i] = DI_INFINITE;
-  for (UINT i = 0; i < 3; i++) {
-    d->minimum[i] = (-0x7fffffff - 1);
-    d->maximum[i] = 0x7fffffff;
+  for (UINT i = 0; i < 8; i++) {
+    d->minimum[i] = joystick ? 0 : (-0x7fffffff - 1);
+    d->maximum[i] = joystick ? 65535 : 0x7fffffff;
   }
   d->next = devices;
   devices = d;
@@ -393,16 +567,22 @@ static HRESULT instance(struct device *d, void *out, BOOL wide) {
     return DIERR_INVALIDPARAM;
   w32_fill(out, 0, size);
   w32_put32(out, size);
-  const GUID *g = d->keyboard ? &GUID_SysKeyboard : &GUID_SysMouse;
+  const GUID *g = d->joystick   ? &d->guid
+                  : d->keyboard ? &GUID_SysKeyboard
+                                : &GUID_SysMouse;
   w32_copy((uint8_t *)out + 4, g, 16);
   w32_copy((uint8_t *)out + 20, g, 16);
   w32_put32((uint8_t *)out + 36, device_type(d));
-  const char *name = d->keyboard ? "System Keyboard" : "System Mouse";
+  const char *name = d->joystick   ? (d->locator.device >= CIUKI_GAMEPORT_FIRST
+                                          ? "CiukiOS game-port joystick"
+                                          : "CiukiOS USB joystick")
+                     : d->keyboard ? "System Keyboard"
+                                   : "System Mouse";
   text(out, 40, name, wide);
   text(out, 40 + 260 * (wide ? 2 : 1), name, wide);
   if (size == full) {
     w32_put16((uint8_t *)out + old + 16, 1);
-    w32_put16((uint8_t *)out + old + 18, d->keyboard ? 6 : 2);
+    w32_put16((uint8_t *)out + old + 18, d->joystick ? 4 : d->keyboard ? 6 : 2);
   }
   return DI_OK;
 }
@@ -427,13 +607,34 @@ static HRESULT W32API enumerate(IDirectInput *p, DWORD type, DIENUM callback,
               d.version < 0x500 ? (wide ? 1080 : 560) : (wide ? 1100 : 580));
     instance(&d, record, wide);
     if (!callback(record, context))
+      return DI_OK;
+  }
+  d.keyboard = 0;
+  d.joystick = 1;
+  d.locator =
+      (struct ciuki_joystick_control){.version = 1, .size = sizeof(d.locator)};
+  BOOL match = !type || (d.version >= 0x800 ? type == DI8DEVCLASS_GAMECTRL ||
+                                                  type == DI8DEVTYPE_JOYSTICK
+                                            : type == DIDEVTYPE_JOYSTICK);
+  for (unsigned i = 0; match && i < CIUKI_JOYSTICK_LAST; i++) {
+    if (!joy_next(&d.locator, &d.caps))
+      break;
+    d.guid = joy_guid(&d.locator);
+    uint8_t record[1100];
+    w32_put32(record,
+              d.version < 0x500 ? (wide ? 1080 : 560) : (wide ? 1100 : 580));
+    instance(&d, record, wide);
+    if (!callback(record, context))
       break;
   }
   return DI_OK;
 }
 static HRESULT W32API device_status(IDirectInput *p, const GUID *guid) {
   (void)p;
-  return same(guid, &GUID_SysKeyboard) || same(guid, &GUID_SysMouse)
+  struct ciuki_joystick_control q;
+  struct ciuki_hid_caps caps;
+  return same(guid, &GUID_SysKeyboard) || same(guid, &GUID_SysMouse) ||
+                 joy_find(guid, &q, &caps)
              ? DI_OK
              : DIERR_NOTFOUND;
 }
@@ -485,10 +686,12 @@ static HRESULT W32API capabilities(IDirectInputDevice *p, DIDEVCAPS *caps) {
   DWORD size = caps->dwSize;
   w32_fill(caps, 0, size);
   caps->dwSize = size;
-  caps->dwFlags = 1 | 4;
+  caps->dwFlags = 1 | (d->joystick ? 2 | 8 : 4);
   caps->dwDevType = device_type(d);
-  caps->dwAxes = d->keyboard ? 0 : 3;
-  caps->dwButtons = d->keyboard ? 256 : 8;
+  caps->dwAxes = d->joystick ? d->axis_count : d->keyboard ? 0 : 3;
+  caps->dwButtons = d->joystick ? d->button_count : d->keyboard ? 256 : 8;
+  caps->dwPOVs =
+      d->joystick ? d->object_count - d->axis_count - d->button_count : 0;
   return DI_OK;
 }
 static HRESULT object_info(struct device_view *v, void *out, UINT id) {
@@ -506,7 +709,20 @@ static HRESULT object_info(struct device_view *v, void *out, UINT id) {
             d->formatted ? d->offsets[id] : default_offset(d, id));
   w32_put32((uint8_t *)out + 24, object_type(d, id));
   char name[32] = {0};
-  if (d->keyboard) {
+  if (d->joystick) {
+    UINT obj = d->objects[id];
+    if (obj < 8) {
+      name[0] = "XYZxyzSS"[obj];
+      w32_copy(name + 1, " Axis", 6);
+    } else if (obj < 12) {
+      w32_copy(name, "POV ", 4);
+      name[4] = '0' + obj - 8;
+    } else {
+      w32_copy(name, "Button ", 7);
+      name[7] = '0' + (obj - 12) / 10;
+      name[8] = '0' + (obj - 12) % 10;
+    }
+  } else if (d->keyboard) {
     UINT code = id == 0xc5 ? 0x200 : id & 128 ? 0x100 | (id & 127) : id;
     DWORD lp = (code == 0x200 ? 0x45 : code & 255) << 16;
     if ((code & 0x100) || id == 0x45)
@@ -530,7 +746,7 @@ static HRESULT object_info(struct device_view *v, void *out, UINT id) {
 static HRESULT W32API objects(IDirectInputDevice *p, DIENUM callback,
                               void *context, DWORD flags) {
   GUARD;
-  if (!callback || flags & ~0xffff0fu)
+  if (!callback || flags & ~0xffff1fu)
     return DIERR_INVALIDPARAM;
   struct device_view *v = dv(p);
   struct device *d = v->owner;
@@ -574,21 +790,26 @@ static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
       (f->dwNumObjs && !f->rgodf))
     return DIERR_INVALIDPARAM;
   DWORD offsets[MAX_OBJECTS];
+  DWORD pov_defaults[4];
+  UINT pov_count = 0;
   for (UINT i = 0; i < MAX_OBJECTS; i++)
     offsets[i] = DI_INFINITE;
   for (UINT i = 0; i < f->dwNumObjs; i++) {
     const DIOBJECTDATAFORMAT *o = &f->rgodf[i];
-    if (o->dwFlags & ~0x100u ||
-        o->dwType & ~(DIDFT_OPTIONAL | DIDFT_ANYINSTANCE | 15u))
+    if ((o->dwFlags & 255u) || o->dwFlags>DIDOI_ASPECTFORCE ||
+        o->dwType & ~(DIDFT_OPTIONAL | DIDFT_ANYINSTANCE | 31u))
       return DIERR_INVALIDPARAM;
     int match = -1;
     for (UINT id = 0; id < object_count(d); id++) {
+      /* Native drivers expose position only. Optional velocity/acceleration/
+       * force fields in the standard 164-object DIJOYSTATE2 format stay zero. */
+      if (o->dwFlags>DIDOI_ASPECTPOSITION) continue;
       if (offsets[id] != DI_INFINITE)
         continue;
       DWORD type = object_type(d, id),
             instance_mask = o->dwType & DIDFT_ANYINSTANCE;
-      if (id < 3 && !d->keyboard ? !(o->dwType & DIDFT_AXIS)
-                                 : !(o->dwType & type & 255))
+      if ((object_type(d, id) & DIDFT_AXIS) ? !(o->dwType & DIDFT_AXIS)
+                                            : !(o->dwType & type & 255))
         continue;
       if (instance_mask != DIDFT_ANYINSTANCE &&
           instance_mask != (type & DIDFT_ANYINSTANCE))
@@ -598,15 +819,17 @@ static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
       match = id;
       break;
     }
-    DWORD width = (o->dwType & DIDFT_AXIS) ? 4 : 1;
+    DWORD width = (o->dwType & (DIDFT_AXIS | DIDFT_POV)) ? 4 : 1;
     if (match >= 0)
       width = object_size(d, match);
     if (o->dwOfs > f->dwDataSize || width > f->dwDataSize - o->dwOfs ||
         (width == 4 && o->dwOfs % 4))
       return DIERR_INVALIDPARAM;
+    if ((o->dwType & DIDFT_POV) && pov_count < 4)
+      pov_defaults[pov_count++] = o->dwOfs;
     for (UINT j = 0; j < i; j++) {
       const DIOBJECTDATAFORMAT *prev = &f->rgodf[j];
-      DWORD w = (prev->dwType & DIDFT_AXIS) ? 4 : 1;
+      DWORD w = (prev->dwType & (DIDFT_AXIS | DIDFT_POV)) ? 4 : 1;
       if (o->dwOfs < prev->dwOfs + w && prev->dwOfs < o->dwOfs + width)
         return DIERR_INVALIDPARAM;
     }
@@ -618,6 +841,8 @@ static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
     offsets[match] = o->dwOfs;
   }
   w32_copy(d->offsets, offsets, sizeof(offsets));
+  w32_copy(d->pov_defaults, pov_defaults, pov_count * sizeof(*pov_defaults));
+  d->pov_count = pov_count;
   d->bytes = f->dwDataSize;
   d->formatted = 1;
   d->mode =
@@ -675,7 +900,7 @@ static HRESULT property(struct device *d, const GUID *prop, DIPROPHEADER *h,
     }
     return DI_OK;
   }
-  if (d->keyboard || object >= 3)
+  if (d->keyboard || (object >= 0 && !(object_type(d, object) & DIDFT_AXIS)))
     return DIERR_UNSUPPORTED;
   if (id == 3) {
     if (set)
@@ -683,7 +908,8 @@ static HRESULT property(struct device *d, const GUID *prop, DIPROPHEADER *h,
     value->dwData = 1;
     return DI_OK;
   }
-  UINT first = object < 0 ? 0 : (UINT)object, last = object < 0 ? 3 : first + 1;
+  UINT first = object < 0 ? 0 : d->joystick ? d->objects[object] : (UINT)object;
+  UINT last = object < 0 ? (d->joystick ? 8 : 3) : first + 1;
   if (id == 4) {
     DIPROPRANGE *r = (void *)h;
     if (set && r->lMin >= r->lMax)
@@ -733,8 +959,8 @@ static HRESULT W32API cooperative(IDirectInputDevice *p, HWND window,
   if (flags & ~31u || ((flags & 3) != 1 && (flags & 3) != 2) ||
       ((flags & 12) != 4 && (flags & 12) != 8))
     return DIERR_INVALIDPARAM;
-  if ((flags & (DISCL_EXCLUSIVE | DISCL_BACKGROUND)) ==
-      (DISCL_EXCLUSIVE | DISCL_BACKGROUND))
+  if (!d->joystick && (flags & (DISCL_EXCLUSIVE | DISCL_BACKGROUND)) ==
+                          (DISCL_EXCLUSIVE | DISCL_BACKGROUND))
     return DIERR_UNSUPPORTED;
   if (!window || !IsWindow(window) ||
       (GetWindowLongA(window, -16) & WS_CHILD) ||
@@ -762,13 +988,17 @@ static HRESULT W32API acquire(IDirectInputDevice *p) {
     return DIERR_OTHERAPPHASPRIO;
   for (struct device *other = devices; other; other = other->next)
     if (other != d && other->acquired && other->keyboard == d->keyboard &&
-        (other->coop & d->coop & DISCL_EXCLUSIVE))
+        other->joystick == d->joystick &&
+        (!d->joystick || same(&other->guid, &d->guid)) &&
+        ((other->coop | d->coop) & DISCL_EXCLUSIVE))
       return DIERR_OTHERAPPHASPRIO;
   clear(d);
   w32_copy(d->keys, state.keys, 256);
   w32_copy(d->buttons, state.buttons, 8);
   d->lost = 0;
   d->acquired = 1;
+  if (d->joystick && joy_refresh(d, 0))
+    return DIERR_INPUTLOST;
   d->refs++;
   BOOL ok = pointer();
   if (!ok) {
@@ -797,14 +1027,23 @@ static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
   d->refs++;
   CiukiUserInputPump();
   HRESULT hr = status(d);
+  if (!hr && d->joystick)
+    hr = joy_refresh(d, 1);
   if (!hr && (!out || bytes != d->bytes))
     hr = DIERR_INVALIDPARAM;
   if (!hr) {
     w32_fill(out, 0, bytes);
+    for (UINT i = 0; i < d->pov_count; i++)
+      w32_put32((uint8_t *)out + d->pov_defaults[i], DI_INFINITE);
     for (UINT id = 0; id < object_count(d); id++)
       if (d->offsets[id] != DI_INFINITE) {
         uint8_t *target = (uint8_t *)out + d->offsets[id];
-        if (d->keyboard)
+        if (d->joystick) {
+          if (object_size(d, id) == 4)
+            w32_put32(target, d->values[id]);
+          else
+            *target = (uint8_t)d->values[id];
+        } else if (d->keyboard)
           *target = d->keys[id];
         else if (id < 3)
           w32_put32(target, d->axes[id]);
@@ -813,6 +1052,9 @@ static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
       }
     if (!d->keyboard && d->mode == DIPROPAXISMODE_REL)
       w32_fill(d->axes, 0, sizeof(d->axes));
+    if (d->joystick && d->mode == DIPROPAXISMODE_REL)
+      for (UINT i = 0; i < d->axis_count; i++)
+        d->values[i] = 0;
   }
   drelease(p);
   return hr;
@@ -827,6 +1069,8 @@ static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
   d->refs++;
   CiukiUserInputPump();
   HRESULT hr = status(d);
+  if (!hr && d->joystick)
+    hr = joy_refresh(d, 1);
   if (!hr && !d->capacity)
     hr = DIERR_NOTBUFFERED;
   if (!hr) {
@@ -858,8 +1102,12 @@ static HRESULT W32API notification(IDirectInputDevice *p, HANDLE event) {
   return DI_OK;
 }
 static HRESULT W32API poll(IDirectInputDevice *p) {
-  (void)p;
-  return DI_NOEFFECT;
+  GUARD;
+  struct device *d = dv(p)->owner;
+  if (!d->joystick)
+    return DI_NOEFFECT;
+  HRESULT hr = status(d);
+  return hr ? hr : joy_refresh(d, 1);
 }
 static HRESULT W32API dpanel(IDirectInputDevice *p, HWND h, DWORD flags) {
   (void)p;
@@ -871,7 +1119,9 @@ static HRESULT W32API dinitialize(IDirectInputDevice *p, HINSTANCE h,
   (void)h;
   struct device *d = dv(p)->owner;
   return version >= 0x300 && version <= 0x800 &&
-                 same(g, d->keyboard ? &GUID_SysKeyboard : &GUID_SysMouse)
+                 same(g, d->joystick   ? &d->guid
+                         : d->keyboard ? &GUID_SysKeyboard
+                                       : &GUID_SysMouse)
              ? DI_OK
              : DIERR_INVALIDPARAM;
 }

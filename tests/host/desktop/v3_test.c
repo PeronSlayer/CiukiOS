@@ -2,6 +2,7 @@
  * Production protocol/server with fake kernel surfaces. No guest evidence. */
 #include "fake.h"
 #include "../../../apps/libdeskui/v3.h"
+#include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -32,6 +33,13 @@ static void protocol(void)
 {
     struct ciuki_surface_info s={24,32,32,128,1,4096}; struct ciuki_message m;
     desk_v3_message(&m,DESK_HELLO,0,0,0,0); check_packet(&m,1,&s);
+    desk_v3_message(&m,DESK_V3_CONTRAST,8,0,0,0);
+    desk_put32(m.data+16,0x7f); desk_put32(m.data+20,3); check_packet(&m,0,NULL);
+    struct desk_packet state;
+    desk_put32(m.data+20,HC_COUNT); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+20,0); desk_put32(m.data+16,0x80); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+16,0x7f); desk_put32(m.data+4,1); assert(!desk_parse(&m,0,NULL,&state));
+    desk_put32(m.data+4,0); desk_put32(m.data+8,1); desk_put32(m.data+12,1); assert(!desk_parse(&m,0,NULL,&state));
     const unsigned ops[]={DESK_CREATE_WINDOW,DESK_DAMAGE,DESK_V3_RESIZE,DESK_V3_PLACE,DESK_SET_TITLE,
         DESK_SET_CURSOR,DESK_V3_CURSOR_BITMAP,DESK_V3_POINTER,DESK_V3_WARP,DESK_V3_LEASE,
         DESK_V3_CRASH,DESK_V3_RESTART,DESK_CLOSE,DESK_CLOSED,DESK_CLOSE_REQUEST,DESK_PING,DESK_PONG,
@@ -170,7 +178,7 @@ static void appearance_snapshots(void)
     assert(!desk_v3_receive(&d,root,&m));flush();
     unsigned states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==68 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance); /* existing V3 clients */
     before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE);
@@ -180,28 +188,90 @@ static void appearance_snapshots(void)
     assert(!desk_v3_receive(&d,root,&m));flush();
     states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==238 && desk_parse(&fake_messages[k],0,NULL,&p));
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
         assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
         for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
             uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);
         }
         states++;
     }
-    assert(states==2 && d.clients[root].v3_appearance);
+    assert(states==DESK_APPEARANCE_PARTS && d.clients[root].v3_appearance);
     create(root,20,1,1,0,0);flush();before=fake_sent;desk_preferences_changed(&d);flush();states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==238 && desk_parse(&fake_messages[k],0,NULL,&p));states++;
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));states++;
     }
-    assert(states==2); /* window inherits its transport's negotiation */
+    assert(states==DESK_APPEARANCE_PARTS); /* window inherits its transport's negotiation */
     before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);assert(!desk_v3_receive(&d,root,&m));flush();states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==68 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance);
-    cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, two bounded parts, per-window updates, opt-out");
+    cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
 }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
+static void creation_typeahead(void)
+{
+    setup(); int root=peer(10,42);
+    int old=create(root,11,1,1,DESK_V3_OVERLAPPED,0);
+    key(0x2d,1); key(0x2d,0);
+    d.now_ns=1000000000ull;
+    int next=create(root,12,2,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1);
+    assert(d.focus==next);
+    fake_block=1;
+    struct ciuki_message ping; desk_message(&ping,DESK_PING,8);
+    while (d.clients[root].tx_count<DESK_TX_MAX) desk_queue(&d,next,&ping);
+    const unsigned ms[]={0,50,200};
+    for (unsigned k=0;k<3;k++) {
+        d.now_ns=1000000000ull+(uint64_t)ms[k]*1000000;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1e +(int)k,
+            .value=1,.monotonic_ns=d.now_ns};
+        desk_input(&d,&e); e.value=0; desk_input(&d,&e);
+    }
+    desk_focus(&d,old); assert(d.focus==next); /* the modal owns its parent's focus */
+    fake_block=0; for (unsigned k=0;k<4;k++) flush();
+    unsigned seen=0,previous=0;
+    for (unsigned k=0;k<fake_sent;k++) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_V3_ACTIVATE && p.focused)
+            assert(!!(fake_send_flags[k]&CIUKI_CHANNEL_FOCUS)==(p.window_id==2));
+        if (p.opcode==DESK_V3_ACTIVATE) assert(!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS));
+        if (p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_KEY) continue;
+        if (p.window_id==1) { assert(p.event.code==0x2d); previous++; continue; }
+        assert(p.window_id==2 && p.generation==1 && seen<6);
+        assert(p.event.code==0x1e +(int)(seen/2) && p.event.value==(seen%2==0));
+        assert(p.event.monotonic_ns==1000000000ull+(uint64_t)ms[seen/2]*1000000);
+        seen++;
+    }
+    assert(previous==2 && seen==6 && !d.clients[root].v3_over_lost);
+    unsigned sent=fake_sent; desk_focus(&d,-1); flush();
+    unsigned unfocused=0;
+    for (unsigned k=sent;k<fake_sent;k++) unfocused+=!!(fake_send_flags[k]&CIUKI_CHANNEL_UNFOCUS);
+    assert(unfocused==1);
+    cleanup(); puts("PASS fx-inputlat v3: modal focus, typeahead at 0/50/200 ms before first frame, backpressure FIFO");
+}
+static void high_contrast_snapshot(void)
+{
+    setup(); int root=peer(10,42);
+    struct desk_client *c=&d.clients[root];
+    /* The initial snapshot and theme transitions use the same real desktop
+     * transport, with neither a file save nor a client key event needed. */
+    assert(c->tx_count==1);
+    struct desk_packet state;
+    assert(desk_parse(&c->tx[c->tx_head],0,NULL,&state));
+    assert(state.opcode==DESK_V3_CONTRAST && state.flags==0x7e && !state.index);
+    c->tx_head=c->tx_count=0;
+    d.sh.cfg.access.contrast&=~ACC_CONFIRM;
+    for(unsigned on=1;on<3;on++) {
+        d.sh.cfg.access.contrast^=ACC_ON; d.sh.want_save=1; desk_theme_changed(&d);
+        assert(c->tx_count==1);
+        assert(desk_parse(&c->tx[c->tx_head],0,NULL,&state));
+        assert(state.opcode==DESK_V3_CONTRAST && !!(state.flags&ACC_ON)==(on==1));
+        assert(state.flags==d.sh.cfg.access.contrast && d.sh.want_save);
+        c->tx_head=c->tx_count=0;
+    }
+    cleanup(); puts("PASS fx-hicontrast initial snapshot and theme notifications before persistence");
+}
 static unsigned leases, revokes, restart_count, terminated;
 static int lease_error;
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
@@ -339,7 +409,30 @@ static void ownership(void)
     assert(desk_v3_receive(&d,root,&m)==-EINVAL); assert(d.clients[root].channel<0 && !d.clients[b].window);
     cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); b=create(root,21,2,1,DESK_V3_TOOL|DESK_V3_MODAL,1);
-    assert(desk_modal_target(&d,a)==b); desk_drop_client(&d,a); assert(!d.clients[b].window); cleanup();
+    assert(desk_modal_target(&d,a)==b);
+    /* A blocked V3 owner cannot override the arrow with a bitmap or hidden state,
+     * even if it still owns the explicit pointer. The modal retains its own cursor. */
+    d.clients[a].frame=(struct desk_box){40,60,400,300};
+    d.clients[b].frame=(struct desk_box){240,180,180,120};
+    d.mouse_x=100; d.mouse_y=120;
+    for (int explicit_owner=0; explicit_owner<2; explicit_owner++) {
+        d.v3_pointer_window=explicit_owner ? a+1 : 0;
+        for (int hidden=0; hidden<3; hidden++) {
+            d.clients[a].v3_cursor=1;
+            d.clients[a].v3_visibility=hidden==1 ? -1 : 0;
+            d.clients[a].v3_pointer=hidden==2 ? DESK_V3_HIDDEN : 0;
+            desk_cursor_update(&d);
+            assert(d.cursor_shape==DESK_CURSOR_ARROW && !d.v3_cursor_id && !d.v3_cursor_hidden);
+        }
+    }
+    d.v3_pointer_window=0; d.mouse_x=280; d.mouse_y=230;
+    d.clients[b].cursor=DESK_CURSOR_TEXT; d.clients[b].v3_cursor=2;
+    desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_TEXT && d.v3_cursor_id==2 && d.v3_cursor_slot==(unsigned)b);
+    d.clients[b].v3_visibility=-1; desk_cursor_update(&d); assert(d.v3_cursor_hidden);
+    /* Restoring eligibility restores the owner's requested custom/hidden feedback. */
+    d.mouse_x=100; d.mouse_y=120; d.clients[b].v3_style &= ~DESK_V3_MODAL;
+    desk_cursor_update(&d); assert(d.v3_cursor_id==1 && d.v3_cursor_hidden);
+    desk_drop_client(&d,a); assert(!d.clients[b].window); cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush();
     fake_block=1;
     for (unsigned k=0;k<DESK_TX_MAX+1;k++) { msg(&m,DESK_PING,4,1,1); desk_put32(m.data+16,k); (void)desk_v3_receive(&d,root,&m); }
@@ -739,8 +832,29 @@ static void resize_and_cursor(void)
     msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,1); assert(!desk_v3_receive(&d,root,&m));
     struct desk_box b=desk_content(&d.clients[a]); d.mouse_x=b.x+40; d.mouse_y=b.y+20; desk_cursor_update(&d);
     assert(d.v3_cursor_id==1 && d.clients[a].v3_hot_x[0]==4 && d.clients[a].v3_hot_y[0]==7);
+    unsigned bytes=sizeof(desk_hourglass_ani);
+    fake_surface(24,256,(bytes+1023)/1024,0);
+    void *file=fake_ops.map(24,PROT_READ); assert(file);
+    memcpy(file,desk_hourglass_ani,bytes);
+    struct ciuki_surface_info info; assert(!fake_ops.info(24,&info)); fake_ops.unmap(file,info.allocation_bytes);
+    msg(&m,DESK_V3_CURSOR_FILE,12,1,1); m.fd_count=1; m.fds[0]=24;
+    desk_put32(m.data+16,2); desk_put32(m.data+20,bytes); desk_put32(m.data+24,64);
+    struct desk_packet packet; assert(desk_parse(&m,1,&info,&packet));
+    desk_put32(m.data+24,65); assert(!desk_parse(&m,1,&info,&packet)); desk_put32(m.data+24,64);
+    desk_put32(m.data+20,(1u<<20)+1); assert(!desk_parse(&m,1,&info,&packet)); desk_put32(m.data+20,bytes);
+    assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[a].v3_cursor_image[1]);
+    struct desk_pointer_image *saved=d.clients[a].v3_cursor_image[1];
+    msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,2); assert(!desk_v3_receive(&d,root,&m));
+    desk_cursor_update(&d); desk_pointer_tick(&d); assert(d.v3_cursor_id==2 && d.pointer_next>d.now_ns);
+    /* A structurally valid transport with damaged ANI keeps the live cursor. */
+    fake_surface(24,256,1,0);
+    msg(&m,DESK_V3_CURSOR_FILE,12,1,1); m.fd_count=1; m.fds[0]=24;
+    desk_put32(m.data+16,2); desk_put32(m.data+20,64); desk_put32(m.data+24,64);
+    assert(desk_v3_receive(&d,root,&m)==-EINVAL && d.clients[a].v3_cursor_image[1]==saved);
+    msg(&m,DESK_SET_CURSOR,12,1,1); desk_put32(m.data+20,1); assert(!desk_v3_receive(&d,root,&m));
+    desk_cursor_update(&d); desk_pointer_tick(&d); assert(!d.pointer_next);
     msg(&m,DESK_DAMAGE,16,1,1); desk_put32(m.data+24,240); desk_put32(m.data+28,120); assert(!desk_v3_receive(&d,root,&m));
-    flush(); cleanup(); puts("PASS scaled placement, atomic resize acknowledgement, stale resize, custom cursor cache");
+    flush(); cleanup(); puts("PASS scaled placement, atomic resize acknowledgement, stale resize, custom CUR/ANI cache, 64px file transport, atomic malformed-file refusal");
 }
 static struct ciuki_message bridge_wire;
 static unsigned bridge_sends;
@@ -867,6 +981,20 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+static void activate_service_notice(void)
+{
+    int notice=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus!=notice && d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+    struct desk_box caption=d.clients[notice].frame;
+    int x=d.mouse_x,y=d.mouse_y;
+    d.mouse_x=caption.x+caption.w-80;d.mouse_y=caption.y+DESK_TITLE/2;
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==notice);
+    struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    desk_input(&d,&click);click.value=0;desk_input(&d,&click);
+    assert(d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].flash);
+    d.mouse_x=x;d.mouse_y=y;
+}
 static void frames(const char *folder)
 {
     const char *themes[]={"ciuki-blue","platinum"};
@@ -890,12 +1018,12 @@ static void frames(const char *folder)
         key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
         frame(folder,themes[t],"ctrl-alt-del"); d.clients[2].v3_lease_wanted=0;
         struct ciuki_message m; msg(&m,DESK_V3_CRASH,20,2,1); desk_put32(m.data+16,0xc0000005); desk_put32(m.data+20,0x401234); desk_put32(m.data+24,8); memcpy(m.data+28,"game.exe",8);
-        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); frame(folder,themes[t],"crash");
+        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"crash");
         assert(strstr(d.sh.message_text,"game.exe has performed an illegal operation and will be shut down."));
         key(0x0f,1);key(0x0f,0);assert(d.v3_details_open);frame(folder,themes[t],"crash-details");
         assert(strstr(d.v3_details,"Exception: c0000005")&&strstr(d.v3_details,"????????"));
         key(0x1c,1); key(0x1c,0); assert(terminated==t+1);
-        d.v3_restart=restart; msg(&m,DESK_V3_RESTART,4,2,1); desk_put32(m.data+16,2); assert(!desk_v3_receive(&d,root,&m)); frame(folder,themes[t],"restart");
+        d.v3_restart=restart; msg(&m,DESK_V3_RESTART,4,2,1); desk_put32(m.data+16,2); assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"restart");
         key(0x1c,1); key(0x1c,0); assert(restart_count==t+1); flush(); cleanup();
         for(unsigned reason=1;reason<=7;reason++){
             setup();struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=reason,.pid=42};
@@ -972,6 +1100,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    protocol(); appearance_snapshots(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

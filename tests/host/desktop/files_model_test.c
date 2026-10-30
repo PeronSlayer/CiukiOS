@@ -133,6 +133,39 @@ static void stick(void)
 }
 static void report(const struct fm_job *j, char *title, char *text, int *icon)
 { title[0] = text[0] = 0; *icon = 0; fm_job_report(j, title, 64, text, 320, icon); }
+static int retained_error;
+static int refuse_source_delete(void *ctx, const char *path)
+{
+    if (fm_beneath(path, "/mnt/e")) return -retained_error;
+    return fake_vfs.unlink(ctx, path);
+}
+static int refuse_source_rename(void *ctx, const char *source, const char *target)
+{
+    if (fm_beneath(source, "/mnt/e")) return -retained_error;
+    return fake_vfs.rename(ctx, source, target);
+}
+static void retained_original_tests(void)
+{
+    const int errors[] = { EROFS, EACCES, EPERM, EBUSY };
+    for (unsigned k = 0; k < sizeof(errors)/sizeof(errors[0]); k++) {
+        stick();
+        struct fm_vfs fs = fake_vfs; fs.unlink = refuse_source_delete; fs.rename = refuse_source_rename; retained_error = errors[k];
+        struct fm_job *j = calloc(1, sizeof(*j)); assert(j);
+        char *paths[] = { "/mnt/e/Music/one.mp3", "/mnt/e/Music/two.mp3" };
+        assert(!fm_job_start(j, &fs, FM_MOVE, paths, 2, "/Documents/Desktop"));
+        j->record_undo = 1; finish(j);
+        assert(j->state == FM_DONE && j->kept == 2 && j->kept_error == errors[k]);
+        same(paths[0], "/Documents/Desktop/one.mp3"); same(paths[1], "/Documents/Desktop/two.mp3");
+        char title[64], text[320]; int icon;
+        fm_job_report_begin(j);
+        assert(fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon));
+        assert(icon == DU_DLG_ICON_WARNING && strstr(text, "one.mp3") && strstr(text, fm_error_reason(errors[k])) && strstr(text, "Both copies are kept"));
+        assert(fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon) && strstr(text, "two.mp3"));
+        assert(!fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon));
+        fm_job_destroy(j); free(j); fake_assert_clean();
+    }
+    puts("PASS fx-dnd2 DD-7: read-only/access-denied/permission/in-use source deletion keeps complete copies; every retained name is reported");
+}
 static void fx17_tests(void)
 {
     /* Drive of a path (fx-19 owns the drop-effect rule, fm_drop_effect). */
@@ -248,6 +281,7 @@ int main(void)
 {
     sort_stability_tests();
     fx17_tests();
+    retained_original_tests();
     read_accounting();
     computer_tests();
     /* Paths and names. */

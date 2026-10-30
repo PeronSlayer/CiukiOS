@@ -20,6 +20,11 @@ progressive) and BMP decoders only (`STBI_ONLY_PNG`, `STBI_ONLY_JPEG`,
 reads the file itself, checks the dimensions with `stbi_info_from_memory`
 before decoding and refuses images above 4096 x 4096 or 16 Mpixel.
 
+`apps/libdeskui/fileicon.c` includes `iconpng.inc` for PNG-compressed icon
+entries. This PNG-only, static decoder uses the same header and MIT notice;
+it caps source bytes and each decoder allocation at 1 MiB and dimensions at
+256 x 256. The icon core's positional reader and read budget still apply.
+
 ## stb_image_write
 
 `stb_image_write.h` is Sean Barrett's upstream version 1.16, vendored from

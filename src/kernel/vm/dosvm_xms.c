@@ -127,11 +127,28 @@ bool dosvm_pool_resize(struct dosvm *v, struct vm_block *b, uint32_t bytes)
     return true;
 }
 
+/* fx-pif: a CREATE limit in KB as a byte cap; Auto is no cap of its own. */
+uint32_t dosvm_limit_bytes(uint32_t kb)
+{ return kb==CIUKI_DOSVM_LIMIT_AUTO ? UINT32_MAX : kb==CIUKI_DOSVM_LIMIT_NONE ? 0 : kb*1024u; }
+/* What the program may still take of one kind: the cap less what it holds. */
+uint32_t dosvm_limit_room(uint32_t kb, uint32_t used)
+{
+    uint32_t limit=dosvm_limit_bytes(kb);
+    return limit==UINT32_MAX ? UINT32_MAX : used>=limit ? 0 : limit-used;
+}
+static uint32_t xms_room(struct dosvm *v) { return dosvm_limit_room(v->memory.xms_kb,v->memory.xms_bytes); }
+
 int dosvm_memory_init(struct dosvm *v, const struct dosvm_config *config)
 {
     v->memory.quota=v->info.commitment-DOSVM_LOW_CAP;
     if (v->memory.quota>VM_POOL_CAP) v->memory.quota=VM_POOL_CAP;
     v->info.pool_quota=v->memory.quota;
+    /* fx-pif (Windows 98 PIF Memory page): EMS, XMS and DPMI limits only
+     * lower what each kind may take from the shared pool. */
+    v->memory.ems_kb=config ? config->ems_kb : 0;
+    v->memory.xms_kb=config ? config->xms_kb : 0;
+    v->memory.dpmi_kb=config ? config->dpmi_kb : 0;
+    v->memory.xms_bytes=v->memory.dpmi_bytes=0;
     uint16_t frame=config ? config->ems_frame : 0;
     if (frame && frame!=0xE000 && frame!=0xD000) return -EINVAL;
     v->memory.frame_segment=frame ? frame : 0xE000;
@@ -279,6 +296,9 @@ int dosvm_xms(struct dosvm *v, struct v86_frame *f)
     case 7: vm_low(&f->tf.eax,v->a20); f->tf.ebx&=~255u; return 0;
     case 8: case 0x88: {
         uint32_t largest,total; dosvm_pool_query(v,&largest,&total);
+        uint32_t room=xms_room(v)&~1023u;     /* fx-pif: the PIF XMS limit */
+        if (largest>room) largest=room;
+        if (total>room) total=room;
         if (fn==8) { vm_low(&f->tf.eax,largest/1024); vm_low(&f->tf.edx,total/1024); }
         else { f->tf.eax=largest/1024; f->tf.edx=total/1024; f->tf.ecx=VM_POOL_BASE+v->memory.quota-1; }
         f->tf.ebx=(f->tf.ebx&~255u)|(total ? 0 : 0xA0); return 0;
@@ -287,10 +307,15 @@ int dosvm_xms(struct dosvm *v, struct v86_frame *f)
         unsigned i; for (i=0;i<VM_MEM_HANDLES && v->memory.xms[i].used;i++) {}
         uint32_t kb=fn==9 ? (uint16_t)f->tf.edx : f->tf.edx;
         if (i==VM_MEM_HANDLES) error=0xA1;
-        else if (kb>v->memory.quota/1024 || !dosvm_pool_alloc(v,&v->memory.xms[i],kb*1024)) error=0xA0;
+        else if (kb>v->memory.quota/1024 || kb*1024>xms_room(v) || !dosvm_pool_alloc(v,&v->memory.xms[i],kb*1024)) error=0xA0;
+        else v->memory.xms_bytes+=v->memory.xms[i].bytes;
         vm_low(&f->tf.edx,error ? 0 : i+1); break;
     }
-    case 0xA: if (!b) error=0xA2; else if (b->locks) error=0xAB; else dosvm_pool_free(v,b); break;
+    case 0xA:
+        if (!b) error=0xA2;
+        else if (b->locks) error=0xAB;
+        else { v->memory.xms_bytes-=b->bytes; dosvm_pool_free(v,b); }
+        break;
     case 0xB: error=xms_move(v,f); break;
     case 0xC:
         if (!b) error=0xA2;
@@ -312,7 +337,12 @@ int dosvm_xms(struct dosvm *v, struct v86_frame *f)
         uint32_t kb=fn==0xF ? (uint16_t)f->tf.ebx : f->tf.ebx;
         if (!b) error=0xA2;
         else if (b->locks) error=0xAB;
-        else if (kb>v->memory.quota/1024 || !dosvm_pool_resize(v,b,kb*1024)) error=0xA0;
+        else if (kb>v->memory.quota/1024 || (kb*1024>b->bytes && kb*1024-b->bytes>xms_room(v))) error=0xA0;
+        else {
+            uint32_t before=b->bytes;
+            if (!dosvm_pool_resize(v,b,kb*1024)) error=0xA0;
+            else v->memory.xms_bytes=v->memory.xms_bytes-before+b->bytes;
+        }
         break;
     }
     case 0x10: case 0x11: case 0x12:

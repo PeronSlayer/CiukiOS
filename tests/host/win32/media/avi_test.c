@@ -772,6 +772,9 @@ static void amendment2(void) {
   pump(); fclose(trace); trace = saved;
 }
 
+#ifdef MPLAYER_SESSION_TEST
+#include "../../mplayer/avi_cases.inc"
+#endif
 int main(int argc, char **argv) {
   if ((argc != 3 && argc != 4) || hf_chdir(argv[1]))
     return 2;
@@ -805,6 +808,9 @@ int main(int argc, char **argv) {
   drawdib();
   mciwnd();
   amendment2();
+#ifdef MPLAYER_SESSION_TEST
+  mp_avi_cases();
+#endif
   mciSendStringA("close all", 0, 0, 0);
   for (int i = 0; i < 40; i++)
     Sleep(5);

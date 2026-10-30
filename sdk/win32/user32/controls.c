@@ -9,8 +9,12 @@
 #define DC32(dc) U32_PTR(dc)
 #define LOWORD_SB(x) ((UINT)(x) & 0xffffu)
 enum { BUTTON, EDIT, STATIC, LISTBOX, SCROLLBAR, COMBOBOX, COMBOLIST };
-static const char *const class_names[] = {"BUTTON",  "EDIT",      "STATIC",
-                                          "LISTBOX", "SCROLLBAR", "COMBOBOX",
+/* fx-filedlg: the system class names as Windows registers them (Microsoft
+ * Learn, About Window Classes, System Classes), which GetClassName returns;
+ * lookups stay case-insensitive. Programs compare them as written there
+ * (Wine's comdlg32 filedlg test: strcmp with "Edit"). */
+static const char *const class_names[] = {"Button",  "Edit",      "Static",
+                                          "ListBox", "ScrollBar", "ComboBox",
                                           "ComboLBox"};
 struct item {
   char *text;
@@ -899,6 +903,39 @@ static void clipboard_paste(HWND h) {
   }
   CloseClipboard();
 }
+static void edit_context_menu(HWND h, LPARAM lp) {
+  struct control *c = control(h);
+  if (!c || !IsWindowEnabled(h)) return;
+  if (GetFocus() != h) SetFocus(h);
+  c = control(h);
+  if (!c) return;
+  POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
+  if (lp == (LPARAM)-1) {
+    p = pos_point(h, c, c->caret_pos);
+    p.y += font_of(c)->height;
+    ClientToScreen(h, &p);
+  }
+  BOOL selected = sel_low(c) != sel_high(c);
+  BOOL writable = !c->readonly, password = !!c->password;
+  BOOL undo = c->undo != 0, has_text = !!c->text[0];
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  const char *labels[] = {"&Undo", "Cu&t", "&Copy", "&Paste", "&Delete", "Select &All"};
+  BOOL enabled[] = {writable && undo, writable && selected && !password,
+                     selected && !password,
+                     writable && (IsClipboardFormatAvailable(CF_TEXT) || IsClipboardFormatAvailable(CF_UNICODETEXT)),
+                     writable && selected, has_text};
+  for (UINT i = 0; i < 6; i++)
+    if (!AppendMenuA(menu, MF_STRING | (enabled[i] ? 0 : MF_GRAYED), i + 1, labels[i])) { DestroyMenu(menu); return; }
+  UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, 0);
+  DestroyMenu(menu);
+  if (!IsWindow(h) || !command || command > 6 || !enabled[command - 1]) return;
+  c = control(h);
+  if (!c || (c->readonly && command != 3 && command != 6)) return;
+  static const UINT messages[] = {EM_UNDO, 0x300, 0x301, 0x302, 0x303, EM_SETSEL};
+  SendMessageA(h, messages[command - 1], 0, command == 6 ? -1 : 0);
+}
+
 static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   struct u32_window *w = u32_window(h);
@@ -1118,6 +1155,9 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     for (UINT i = 0; i < wp; i++)
       c->tabs[i] = ((const int *)lp)[i];
     return 1;
+  case WM_CONTEXTMENU:
+    edit_context_menu(h, lp);
+    return 0;
   case 0x300: /* WM_CUT */
     if (!c->readonly && sel_low(c) != sel_high(c)) {
       clipboard_copy(h, c);
@@ -1190,6 +1230,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     }
     return 0;
   case WM_KEYDOWN: {
+    if (wp == VK_F10 || wp == VK_APPS) return DefWindowProcA(h, m, wp, lp);
     BOOL shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0;
     struct u32_window *parent = u32_window(w->parent);
     if (parent && parent->control &&
@@ -2866,4 +2907,13 @@ void u32_controls_register(void) {
                      .lpszClassName = extra[i]};
       RegisterClassA(&c);
     }
+  /* fx-mdi: the MDI client (mdi.c), on the application workspace colour,
+   * with two pointer-sized extra values as on Windows. */
+  if (!u32_class(U32_MDI_CLASS, 0)) {
+    WNDCLASSA c = {.lpfnWndProc = u32_mdi_client_proc,
+                   .cbWndExtra = 8,
+                   .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_APPWORKSPACE + 1),
+                   .lpszClassName = U32_MDI_CLASS};
+    RegisterClassA(&c);
+  }
 }

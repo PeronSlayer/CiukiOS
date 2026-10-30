@@ -392,6 +392,10 @@ static int validate(struct render3d_context *c, const struct render3d_request *q
     *work=(uint32_t)pixels;
     return 0;
 }
+static int sync_owned(struct render3d_service *, struct render3d_context *, struct render3d_resource *);
+#define R3D_SYNC_RETRY_US 20000u
+static int sync_owned_until(struct render3d_service *,struct render3d_context *,
+                             struct render3d_resource *,uint64_t);
 int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
     const struct render3d_request *input, size_t bytes, struct render3d_fence *out)
 {
@@ -438,11 +442,34 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         /* A refused AUTO state retires hardware for this entire context.
          * The hardware branch above proves there are no outstanding jobs;
          * completed attachments already have canonical RAM readback. */
+        if (s->backend->download) {
+            /* A backend with download leaves completed attachments resident:
+             * synchronize them first so no hardware-rendered pixel is lost.
+             * One aggregate slice includes every presenter retry. Completed
+             * shadows stay fresh across submission retries; hardware/heap
+             * ownership remains until the entire context is synchronized.
+             * An indivisible backend download retains its own bound. */
+            uint64_t until=s->host.now_us(s->host.ctx)+R3D_SYNC_RETRY_US;
+            s->busy=true;
+            for (unsigned i=0;!e && i<R3D_RESOURCES;i++) {
+                struct render3d_resource *a=&c->resources[i];
+                if (!a->live || !a->stale || !a->hardware || !a->resident || a->kind==R3D_TEXTURE) continue;
+                e=sync_owned_until(s,c,a,until);
+            }
+            s->busy=false;
+            if (e) return e==-EBUSY ? -EAGAIN : e;
+        }
         for (unsigned i=0;i<R3D_RESOURCES;i++) if (c->resources[i].live) {
             struct render3d_resource *a=&c->resources[i];
             a->hardware=a->resident=false; a->offset=a->reserved=0;
         }
         c->hardware=false;
+        /* The last hardware context returns the owner's revocable heap, as
+         * collect() does when such a context is destroyed. */
+        bool last=true;
+        for (unsigned i=0;i<R3D_CONTEXTS;i++)
+            if (s->contexts[i].live && s->contexts[i].hardware) last=false;
+        if (last && s->backend->unreserve) s->backend->unreserve(s->device);
     }
     if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
@@ -458,17 +485,17 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
  * CPU presentation copy). Caller owns s->busy. A passing presenter conflict
  * is retried for at most R3D_SYNC_RETRY_US; a download timeout fails only the
  * context after proven idle, any other error loses the device. */
-#define R3D_SYNC_RETRY_US 20000u
-static int sync_owned(struct render3d_service *s, struct render3d_context *c, struct render3d_resource *r)
+static int sync_owned_until(struct render3d_service *s,struct render3d_context *c,
+                             struct render3d_resource *r,uint64_t until)
 {
     if (!r || !r->stale || !r->hardware || !r->resident || r->kind==R3D_TEXTURE) return 0;
     if (!usable(s) || !s->backend->download) return -EIO;
-    uint64_t start=s->host.now_us(s->host.ctx);
     int e=-EBUSY;
     for (unsigned attempt=0;attempt<1024 && e==-EBUSY;attempt++) {
+        if (s->host.now_us(s->host.ctx)>=until) break;
         if (attempt) {
-            if (s->host.now_us(s->host.ctx)-start>=R3D_SYNC_RETRY_US) break;
             if (s->host.yield) s->host.yield(s->host.ctx);
+            if (s->host.now_us(s->host.ctx)>=until) break;
         }
         e=s->backend->enter(s->device);
         if (e==-EBUSY || e==-EAGAIN) { e=-EBUSY; continue; }
@@ -484,6 +511,10 @@ static int sync_owned(struct render3d_service *s, struct render3d_context *c, st
     if (!e) r->stale=false;
     else if (c && !c->failure && e!=-EBUSY) c->failure=e;
     return e;
+}
+static int sync_owned(struct render3d_service *s,struct render3d_context *c,struct render3d_resource *r)
+{
+    return sync_owned_until(s,c,r,s->host.now_us(s->host.ctx)+R3D_SYNC_RETRY_US);
 }
 void render3d_device_lost(struct render3d_service *s)
 {

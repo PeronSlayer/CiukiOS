@@ -25,6 +25,99 @@ static void vbe_window_store(struct dosvm *v, unsigned offset, uint8_t byte)
 }
 static uint32_t vbe_window_pixel(unsigned x, unsigned y)
 { uint32_t p; memcpy(&p, frame_buffer + (y * DOSVM_VIDEO_WIDTH + x) * 4, 4); return p & 0xFFFFFFu; }
+/* fx-dosfit amendment 1: native guest pixels must survive the normalization
+ * before the window's Fit filter. This oracle intersects intervals in
+ * fifths/fourths, independently of the production block/weight code. */
+static unsigned vbe_test_overlap(unsigned dst, unsigned src)
+{
+    unsigned left=dst*5>src*4 ? dst*5 : src*4;
+    unsigned right=(dst+1)*5<(src+1)*4 ? (dst+1)*5 : (src+1)*4;
+    return right>left ? right-left : 0;
+}
+static void vbe_test_store(struct dosvm *v,unsigned offset,const void *data,unsigned bytes)
+{
+    CHECK(!dosvm_write(v,v->vbe_buffer.base+offset,data,bytes));
+    for (unsigned p=offset/PAGE_SIZE;p<=(offset+bytes-1)/PAGE_SIZE;p++) *vbe_pte(v,p)|=PTE_D;
+}
+static void test_vbe_coverage(void)
+{
+    bool available=fs_vbe_available; fs_vbe_available=false;
+    for (unsigned bpp=1;bpp<=2;bpp++) {
+        struct dosvm *v; CHECK(!dosvm_create(0,&v));
+        int10(v,0x4F02,bpp==1 ? 0x4103 : 0x4114,0,0);
+        CHECK(v->vbe_buffer.used && v->vbe_mode==(bpp==1 ? 0x103 : 0x114));
+        memset(v->vga.dac,0,sizeof(v->vga.dac));
+        for (unsigned k=0;k<3;k++) v->vga.dac[1][k]=63;
+        v->vga.display_changes++;
+        struct ciuki_rect d; uint64_t tick=0;
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick,&d)==1);
+        uint8_t line[1600],zero[1600]={0}; memset(line,bpp==1 ? 1 : 255,sizeof(line));
+        /* Every horizontal source row, including y=4, at sparse PTE dirt.
+         * Erase the previous line too, so stale filtered pixels fail. */
+        for (unsigned sy=0;sy<=600;sy++) {
+            if (sy) vbe_test_store(v,(sy-1)*800*bpp,zero,800*bpp);
+            if (sy<600) vbe_test_store(v,sy*800*bpp,line,800*bpp);
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            unsigned ink=0;
+            for (unsigned y=0;y<480;y++) {
+                unsigned c=sy<600 ? (255*vbe_test_overlap(y,sy)+2)/5 : 0;
+                uint32_t want=c*0x010101u;
+                for (unsigned x=0;x<640;x+=319) CHECK(vbe_window_pixel(x,y)==want);
+                ink+=c;
+                if (c) CHECK((v->video_rows[y/32]&(1u<<(y%32))) && d.dst_y<=(int)y && d.dst_y+d.height>y);
+            }
+            CHECK(sy==600 || ink);
+        }
+        /* All 800 columns, including the formerly dropped x=4. Writes
+         * touch just the old/new pixels in each row, across page edges. */
+        for (unsigned sx=0;sx<=800;sx++) {
+            for (unsigned y=0;y<600;y++) {
+                if (sx) vbe_test_store(v,(y*800+sx-1)*bpp,zero,bpp);
+                if (sx<800) vbe_test_store(v,(y*800+sx)*bpp,line,bpp);
+            }
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            unsigned ink=0;
+            for (unsigned x=0;x<640;x++) {
+                unsigned c=sx<800 ? (255*vbe_test_overlap(x,sx)+2)/5 : 0;
+                for (unsigned y=0;y<480;y+=239) CHECK(vbe_window_pixel(x,y)==c*0x010101u);
+                ink+=c;
+            }
+            CHECK(sx==800 || ink);
+        }
+        /* A single pixel tests the product of both axis weights, and a
+         * palette-only change must see an index at the dropped x/y=4. */
+        vbe_test_store(v,(4*800+4)*bpp,line,bpp);
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+        CHECK(vbe_window_pixel(3,3)==0xA3A3A3);
+        if (bpp==1) {
+            v->vga.dac[1][1]=v->vga.dac[1][2]=0; v->vga.display_changes++;
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            CHECK(vbe_window_pixel(3,3)==0xA30000);
+            v->vga.dac_mask=0; v->vga.display_changes++;
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            CHECK(!vbe_window_pixel(3,3));
+        }
+        /* Independent channel sums: the (3,3) output contains red, green,
+         * blue and white with weights 1,4,4,16 (one final rounding). */
+        if (bpp==1) {
+            memset(v->vga.dac,0,sizeof(v->vga.dac));
+            for (unsigned k=0;k<3;k++) { v->vga.dac[1][k]=63; v->vga.dac[2+k][k]=63; }
+            v->vga.dac_mask=255; v->vga.display_changes++;
+        }
+        const uint16_t colors[4]={0xF800,0x07E0,0x001F,0xFFFF};
+        for (unsigned i=0;i<4;i++) {
+            uint8_t color[2]={(uint8_t)colors[i],(uint8_t)(colors[i]>>8)};
+            if (bpp==1) color[0]=(uint8_t)(i==3 ? 1 : 2+i);
+            vbe_test_store(v,((3+i/2)*800+3+i%2)*bpp,color,bpp);
+        }
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+        CHECK(vbe_window_pixel(3,3)==0xADCCCC);
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==0);
+        destroy(v,true); empty();
+        printf("PASS fx-dosfit VBE800x600x%u: 600 horizontal/800 vertical lines, sparse erasure, two-axis coverage, palette/mask, idle\n",bpp*8);
+    }
+    fs_vbe_available=available;
+}
 static void vbe_window_maps(struct dosvm *v, unsigned bank)
 {
     CHECK(v->video_direct == VIDEO_BANK && v->vbe_bank_mapped == bank);

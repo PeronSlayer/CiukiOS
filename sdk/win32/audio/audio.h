@@ -142,10 +142,14 @@ struct wa_engine *W32API CiukiAudioAcquire(uint32_t, uint32_t *);
 void W32API CiukiAudioLock(void);
 void W32API CiukiAudioUnlock(void);
 void W32API CiukiAudioFocus(uint32_t);
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd);
 void *wa_alloc(uint32_t);
 void wa_free(void *);
 uint32_t wa_private_bytes(void);
 void wa_wave_route(uintptr_t, unsigned);
 void wa_input_tick(void);
 int wa_capture_native(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+void wa_capture_tick(void);
+int32_t W32API CiukiCaptureCreate(const void *, void **, void *, uint32_t);
+int32_t W32API CiukiCaptureEnumerate(void *, void *, uint32_t);
 #endif

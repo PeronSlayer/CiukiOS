@@ -223,6 +223,11 @@ struct dosvm {
     bool fullscreen_suspended;
     bool window_marking;
     uint8_t window_idle; /* zero: default; otherwise sensitivity + 1 */
+    /* fx-pif: POLICY guest_keys (CIUKI_DOSVM_KEY_*), the Windows shortcut keys
+     * this program receives; and the CREATE conventional total in KB (640
+     * unless limited), reported by INT 12h and 0040:0013. */
+    uint16_t guest_keys;
+    uint16_t conventional_kb;
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
@@ -714,6 +719,8 @@ int dosvm_disk_open(struct dosvm *, const char *base);
 /* fx-4: the same, naming the failed step (a static string) for the
  * creation refusal record. */
 int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
+/* Fallible orderly preparation; retains all files and provider ownership. */
+int dosvm_disk_seal(struct dosvm *);
 int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);

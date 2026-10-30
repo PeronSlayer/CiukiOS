@@ -16,6 +16,15 @@ static void admission_fsck(struct blkdev *p) {
     int status=system("fsck.fat -n build/host/dos/a9-shrink.img > build/codex/fx-dosperf10-shrink-fsck.log 2>&1");
     assert(!remove(path)); assert(status==0);
 }
+static void admission_sealed_fsck(void) {
+    /* Inspect sealed replay before a writable mount marks it dirty again. */
+    OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,system_device.capacity,true));
+    vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+    struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
+    struct blkdev *p=durability_provider_open(&space,&id);
+    assert(durability_provider_save()->sealed); admission_fsck(p);
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+}
 static void admission_close_test(void) {
     commit_setup(); struct dos_save *s=durability_provider_save();
     OK(dos_file_volume_flush(commit_volume)); unsigned baseline_rows=s->rows;
@@ -336,7 +345,7 @@ static void admission_teardown_test(void) {
      * unified_release chain. No file/disk close or unmount callback is stubbed. */
     assert(durability_teardown_destroy(false)==-FS_EAGAIN);
     assert(durability_teardown_retained(h) && reclaim_cursor->phase==3);
-    struct dos_save *s=durability_provider_save(); assert(s->pending && s->buffer);
+    struct dos_save *s=durability_provider_save(); assert(s->committed && !s->pending && !s->failed);
     uint8_t got[512]; OK(dos_save_read(s,7001,got)); assert(!memcmp(got,acknowledged,512));
     commit_volume->fat.logical_admit=shrink_admit_real;
     struct fs_request_scope scope;
@@ -366,4 +375,119 @@ static void admission_teardown_test(void) {
     OK(vfs_close(t,h)); commit_abandon();
     puts("PASS production unified teardown: shrink admission failure and commit timeout retain runtime/mount/handles/shrink/journal/commitment, retry completes dosvm_destroy without forced close/data loss; all acknowledged bytes replay and independent fsck clean");
 }
-static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); }
+static uint64_t ordinary_mirror_sector;
+static unsigned ordinary_mirror_cuts,ordinary_mirror_repairs;
+static int ordinary_mirror_write(struct blkdev *p,uint64_t lba,uint32_t count,const void *data) {
+    if (lba==ordinary_mirror_sector) {
+        struct dos_save *s=durability_provider_save();
+        assert(!s->closing && s->close_sectors==2);
+        if (!ordinary_mirror_cuts++) return -FS_EAGAIN;
+        unsigned pending=s->pending;
+        int e=close_write_real(p,lba,count,data);
+        if (!e) { assert(s->pending==pending+1); ordinary_mirror_repairs++; }
+        return e;
+    }
+    return close_write_real(p,lba,count,data);
+}
+static void admission_ordinary_mirror_close_test(void) {
+    commit_large_inner=true; commit_setup(); commit_large_inner=false;
+    struct fat_volume *f=&commit_volume->fat; struct vfs_table *t=&commit_volume->table;
+    f->next_free=1024; /* different FAT sector from the clean flags */
+    int h=vfs_open(t,"C:\\REMOVE.DAT",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(h>=0);
+    OK(vfs_dos_resize(t,h,4096)); struct fat_entry entry;
+    OK(vfs_handle_stat(t,h,&entry,0)); assert(entry.first==1024);
+    OK(vfs_close(t,h)); OK(dos_file_volume_flush(commit_volume));
+    struct dos_save *s=durability_provider_save(); assert(!s->pending);
+    struct blkdev *p=commit_volume->provider;
+    ordinary_mirror_sector=f->reserved+f->fat_sectors+entry.first*2u/512u;
+    ordinary_mirror_cuts=ordinary_mirror_repairs=0;
+    close_write_real=p->write; p->write=ordinary_mirror_write;
+    assert(vfs_delete(t,"C:\\REMOVE.DAT")==-FS_EAGAIN);
+    assert(f->mirror_pending && !s->closing && s->pending);
+    /* The missing sector has no active record: its repair must append one,
+     * rather than coalesce into an existing clean-flag record. */
+    struct fs_request_scope scope;
+    struct vfs_request request={.deadline=durability_clock+30000000,.now=durability_wall,.pause=durability_pause};
+    fs_request_enter(&scope,&request); copy_commit_timeout=true;
+    assert(dos_file_volume_close(commit_volume)==-VFS_ETIMEOUT); fs_request_leave(&scope);
+    assert(ordinary_mirror_repairs==1 && !f->mirror_pending && !s->closing && s->close_sectors==2);
+    OK(dos_file_volume_close(commit_volume)); free(commit_volume); commit_volume=0;
+    p->write=close_write_real;
+    assert(s->closing && !s->close_sectors && s->close_markers==1);
+    OK(durability_provider_orderly_close()); assert(s->sealed && !durability_provider_data_loss());
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    admission_sealed_fsck(); commit_reopen();
+    assert(vfs_stat(&commit_volume->table,"C:\\REMOVE.DAT",&entry)==-FS_ENOENT);
+    OK(fat_scan(&commit_volume->fat)); assert(!commit_volume->fat.lost_clusters && !commit_volume->fat.repaired_copies);
+    commit_abandon();
+    puts("PASS ordinary mirror close: actual second FAT write absent from active buffer, repair appends before close budget, initial-commit timeout/retry preserves both clean records, sealed replay and fsck clean");
+}
+static void admission_seal_retry_test(void) {
+    commit_teardown_runtime=commit_large_inner=true; commit_setup();
+    commit_teardown_runtime=commit_large_inner=false;
+    struct vfs_table *t=&commit_volume->table;
+    int h=vfs_open(t,"C:\\SEALED.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(h>=0);
+    durability_teardown_handle(h);
+    uint8_t data[4096]; for (unsigned i=0;i<sizeof(data);i++) data[i]=(uint8_t)(i*19u+i/512u);
+    size_t done; OK(vfs_write(t,h,data,sizeof(data),&done)); assert(done==sizeof(data));
+    struct dos_save *s=durability_provider_save();
+    copy_seal_timeout=true;
+    assert(durability_teardown_destroy(false)==-VFS_ETIMEOUT && !copy_seal_timeout);
+    assert(durability_teardown_retained(h) && s->frozen && !s->sealed && !s->failed);
+    assert(commit_volume->fat.unmount_phase==3 && !s->close_sectors && !s->close_markers);
+    OK(durability_teardown_destroy(false)); commit_volume=0;
+    assert(durability_teardown_dead() && s->sealed && !s->buffer && !s->frozen);
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    admission_sealed_fsck(); commit_reopen(); t=&commit_volume->table;
+    h=vfs_open(t,"C:\\SEALED.DAT",VFS_READ,VFS_DENY_ALL,0); assert(h>=0);
+    uint8_t back[4096]; OK(vfs_read(t,h,back,sizeof(back),&done)); assert(done==sizeof(back) && !memcmp(back,data,sizeof(back)));
+    OK(vfs_close(t,h)); commit_abandon();
+    puts("PASS production final-seal timeout: actual journal flush fails with frozen seal, entire unified ownership retained, Retry seals before retirement, acknowledged offset-distinct bytes replay and fsck clean");
+}
+static bool teardown_fill;
+static unsigned teardown_capacity_rejections;
+static int teardown_full_admit(void *arg,unsigned n) {
+    if (n && reclaim_cursor->phase>=3 && !teardown_fill) {
+        teardown_fill=true;
+        struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+        struct blkdev *p=commit_volume->provider;
+        uint8_t data[512]={0x42}; unsigned at=50000; int e;
+        while (!(e=p->write(p,at++,1,data))) { }
+        assert(e==-FS_EAGAIN && durability_provider_save()->pending==3584);
+        dos_storage_leave(&scope);
+    }
+    int e=shrink_admit_real(arg,n);
+    if (e==-FS_EAGAIN) teardown_capacity_rejections++;
+    return e;
+}
+static void admission_teardown_capacity_test(void) {
+    commit_teardown_runtime=commit_large_inner=true; commit_setup();
+    commit_teardown_runtime=commit_large_inner=false;
+    struct vfs_table *t=&commit_volume->table; struct fat_volume *f=&commit_volume->fat;
+    unsigned initial=f->free_clusters;
+    int h=vfs_open(t,"C:\\DRAIN.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(h>=0);
+    durability_teardown_handle(h);
+    uint8_t data[4096]; for (unsigned i=0;i<sizeof(data);i++) data[i]=(uint8_t)(i*11u+i/512u);
+    size_t done; OK(vfs_write(t,h,data,sizeof(data),&done)); assert(done==sizeof(data));
+    OK(vfs_dos_resize(t,h,65536)); OK(vfs_commit(t,h));
+    reclaim_cursor=&t->handles[h]->node->shrink;
+    shrink_admit_real=f->logical_admit; f->logical_admit=teardown_full_admit;
+    teardown_fill=false; teardown_capacity_rejections=0;
+    assert(vfs_dos_resize(t,h,sizeof(data))==-FS_EAGAIN && reclaim_cursor->phase==3);
+    struct dos_save *s=durability_provider_save(); uint32_t committed=s->committed;
+    assert(teardown_fill && s->pending==3584);
+    /* Keep the full-buffer admission callback installed throughout Retry.
+     * No external flush, supervisor tick or removed rejection helps it. */
+    OK(durability_teardown_destroy(false)); commit_volume=0;
+    assert(teardown_capacity_rejections>=2 && durability_teardown_dead() && s->sealed && s->committed>committed);
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    admission_sealed_fsck(); commit_reopen(); t=&commit_volume->table; f=&commit_volume->fat;
+    assert(f->free_clusters==initial-1 && !f->repaired_lost && !f->repaired_copies);
+    h=vfs_open(t,"C:\\DRAIN.DAT",VFS_READ,VFS_DENY_ALL,0); assert(h>=0);
+    struct fat_entry entry; OK(vfs_handle_stat(t,h,&entry,0)); assert(entry.size==sizeof(data));
+    uint8_t back[4096]; OK(vfs_read(t,h,back,sizeof(back),&done)); assert(done==sizeof(back) && !memcmp(back,data,sizeof(back)));
+    OK(vfs_close(t,h)); OK(fat_scan(f)); assert(!f->lost_clusters);
+    commit_abandon();
+    puts("PASS STOPPING unified shrink: real 3584-sector buffer pressure persists until teardown repairs/freezes/drains, Retry completes without external help, exact free count/data/replay and fsck clean");
+}
+static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); admission_ordinary_mirror_close_test(); admission_seal_retry_test(); admission_teardown_capacity_test(); }

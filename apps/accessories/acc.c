@@ -20,6 +20,47 @@ int acc_set_wallpaper(struct du_window *window, const char *path)
     return du_window_queue(window,&m);
 }
 
+/* A DOS-style name ("C:\\WINDOWS\\CDPLAYER.EXE", "d:/setup.exe") as the native path the programs open: C: is the root,
+ * the other drives /mnt/<letter> (apps/files/model.c fm_posix_path). Native names and anything else pass unchanged. */
+int acc_native_path(const char *in, char *out, size_t cap)
+{
+    if (!in || !out || !cap) return -EINVAL;
+    size_t used = 0;
+    if (in[0] && in[1] == ':' && ((in[0] | 32) >= 'a' && (in[0] | 32) <= 'z') && (!in[2] || in[2] == '/' || in[2] == '\\')) {
+        char drive = (char)(in[0] | 32);
+        if (drive != 'c') { if (cap < 8) return -ENAMETOOLONG; memcpy(out, "/mnt/", 5); out[5] = drive; used = 6; }
+        in += 2;
+        if (used + 2 > cap) return -ENAMETOOLONG;
+        out[used++] = '/';
+        size_t root = used;
+        while (*in) {
+            while (*in == '/' || *in == '\\') in++;
+            const char *part = in;
+            while (*in && *in != '/' && *in != '\\') in++;
+            size_t n = (size_t)(in - part);
+            if (!n || (n == 1 && part[0] == '.')) continue;
+            if (n == 2 && part[0] == '.' && part[1] == '.') {
+                /* Normalize inside the selected drive, before the native resolver sees /mnt. */
+                while (used > root && out[used - 1] != '/') used--;
+                if (used > root) used--;
+                continue;
+            }
+            if (used > root) {
+                if (used + 1 >= cap) return -ENAMETOOLONG;
+                out[used++] = '/';
+            }
+            if (n >= cap - used) return -ENAMETOOLONG;
+            memcpy(out + used, part, n); used += n;
+        }
+        out[used] = 0;
+        return 1;
+    }
+    size_t n = strlen(in);
+    if (n >= cap) return -ENAMETOOLONG;
+    memcpy(out, in, n + 1);
+    return 0;
+}
+
 int acc_args(int argc, char **argv, const char *test_name, int *channel, int *test, const char **path)
 {
     *channel = 3; *test = 0; *path = NULL;
@@ -33,6 +74,13 @@ int acc_args(int argc, char **argv, const char *test_name, int *channel, int *te
             *test = 1;
         } else if (argv[i][0] == '-' || *path) return 2;
         else *path = argv[i];
+    }
+    /* Start > Run and the Terminal hand over the name as typed: "quickview C:\\WINDOWS\\CDPLAYER.EXE". */
+    static char native[512];
+    if (*path) {
+        int converted = acc_native_path(*path, native, sizeof(native));
+        if (converted < 0) return 2;
+        if (converted > 0) *path = native;
     }
     return 0;
 }

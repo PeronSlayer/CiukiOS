@@ -996,6 +996,18 @@ int dosvm_disk_flush(struct dosvm *v)
     dos_storage_leave(&scope); return e;
 }
 
+int dosvm_disk_seal(struct dosvm *v)
+{
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    int e=disk_gate_request(v);
+    if (!e) {
+        if (v->overlay_open && v->persistent && !v->save_discarding && v->save_file.writable)
+            e=dos_save_commit(&v->save,true);
+        disk_gate_drop(v);
+    }
+    dos_storage_leave(&scope); return e;
+}
+
 int dosvm_disk_close(struct dosvm *v, bool forced)
 {
     disk_gate_take(v);

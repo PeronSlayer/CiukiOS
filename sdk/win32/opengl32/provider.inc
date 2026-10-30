@@ -124,9 +124,39 @@ static int texture(unsigned id,const struct sw_texture *s,unsigned *out) {
       for (unsigned j=0;j<n/4;j++) pixels[j]|=0xff000000u;
     at+=n;
   }
+  unsigned format=R3D_ARGB8888,wire_bytes=bytes;
+  if (!(c->caps.texture_formats&(1u<<format))) {
+    /* Select only lossless conversions, once at immutable texture upload.
+     * Unsupported precision makes GL retain the whole software context. */
+    unsigned possible=c->caps.texture_formats&~(1u<<R3D_A8);
+    /* Preserve declared alpha semantics as well as pixels. RGBA REPLACE
+     * replaces incoming alpha even when all texels happen to be opaque;
+     * RGB565 would instead preserve it. A8 likewise has different combiners. */
+    for (unsigned i=0;i<levels;i++) if (!gl_hw_texture_rgb(s->image[i].internal))
+      possible&=~(1u<<R3D_RGB565);
+    const uint32_t *pixels=data;
+    for (unsigned i=0;i<bytes/4;i++) {
+      uint32_t p=pixels[i];
+      if (render3d_expand565(render3d_pack565(p))!=p) possible&=~(1u<<R3D_RGB565);
+      uint32_t reduced=p&0xf0f0f0f0u;
+      if ((reduced|(reduced>>4))!=p) possible&=~(1u<<R3D_ARGB4444);
+    }
+    if (possible&(1u<<R3D_RGB565)) format=R3D_RGB565;
+    else if (possible&(1u<<R3D_ARGB4444)) format=R3D_ARGB4444;
+    else { GL_PROVIDER_FREE(data,bytes); return -EOPNOTSUPP; }
+    unsigned texel_bytes=2;
+    wire_bytes=bytes/4*texel_bytes;
+    for (unsigned i=0;i<bytes/4;i++) {
+      uint32_t p=pixels[i];
+      unsigned packed=format==R3D_RGB565 ? render3d_pack565(p) :
+        ((p>>16)&0xf000)|((p>>12)&0xf00)|((p>>8)&0xf0)|((p>>4)&15);
+      uint8_t *to=(uint8_t *)data+i*texel_bytes;
+      to[0]=(uint8_t)packed; if (texel_bytes==2) to[1]=(uint8_t)(packed>>8);
+    }
+  }
   struct ciuki_w32_render3d_args a=args(c,CIUKI_R3D_TEXTURE);
   a.width=s->image[0].w; a.height=s->image[0].h; a.levels=levels;
-  a.format=R3D_ARGB8888; a.bytes=bytes;
+  a.format=format; a.bytes=wire_bytes;
   int e=gl_provider_exchange(&a,data); GL_PROVIDER_FREE(data,bytes);
   if (!e) *out=a.resource;
   return e;
