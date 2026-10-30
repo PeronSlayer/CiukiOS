@@ -3,8 +3,90 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void timer_cpu(struct dosvm *v, unsigned us)
 {
-    perf_boundary(v, 1); fake_tsc += us; perf_boundary(v, 2);
+    perf_boundary(v, 1); fake_tsc += (uint64_t)us * g_tsc_per_ms / 1000u; perf_boundary(v, 2);
     dosvm_pit_sync(v);
+}
+static void test_timer_hlt_precise(void)
+{
+    uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
+    perf_switch(0); g_tsc_per_ms = 1000000; sleep_tsc_clock = true;
+    for (unsigned mode = 0; mode < 6; mode++) {
+        struct dosvm *v = dospic_vm(mode);
+        v->started = true; v->ticks = g_ticks;
+        device_out(v, 0x43, 0x34);
+        device_out(v, 0x40, 11932 & 255); device_out(v, 0x40, 11932 >> 8);
+        fake_tsc -= fake_tsc % g_tsc_per_ms;
+        uint64_t start = fake_tsc, wall = g_ticks;
+        uint32_t bios = v->bios_ticks;
+        perf_switch(v); timer_cpu(v, 11000); g_ticks += 11; host_clock_tick(); step(v, 0x20, 0);
+        unsigned services = 0;
+        while (fake_tsc - start < 60000000000ull) {
+            CHECK(dosvm_irq_held(v, 0));
+            /* Nonzero, asymmetric ISR/foreground CPU followed by HLT
+             * just before the next millisecond. Retain nanosecond residue. */
+            perf_boundary(v, 1); fake_tsc += 137333; perf_boundary(v, 2);
+            dosvm_pit_sync(v);
+            device_out(v, 0x20, 0x20); dospic_iret(v, mode);
+            perf_boundary(v, 1); fake_tsc += 861666; perf_boundary(v, 2);
+            dosvm_pit_sync(v);
+            unsigned before = v->monitor.stats.delivered[0];
+            op1(v, 0xF4); services++;
+            CHECK(v->monitor.stats.delivered[0] == before + 1 && !v->pit.halted);
+            CHECK(v->pit.us == (fake_tsc - start) / 1000u);
+            CHECK(v->pit.cycle_fraction == (fake_tsc - start) % 1000u * 1000u);
+            uint64_t expected = (g_ticks - wall) * DOSVM_PIT_HZ / 65536000u;
+            CHECK(v->bios_ticks >= bios + expected && v->bios_ticks <= bios + expected + 1);
+        }
+        CHECK(services >= 5990 && services <= 6001);
+        printf("fx-gameport amendment 4 precise HLT mode=%u: %u nonzero ISR/foreground/HLT cycles, wall=%llu ms guest=%llu us, BDA within one tick PASS\n",
+               mode, services, (unsigned long long)(g_ticks - wall), (unsigned long long)v->pit.us);
+        device_out(v, 0x20, 0x20); dospic_iret(v, mode);
+        perf_switch(0); destroy(v, true); empty();
+    }
+    sleep_tsc_clock = false; g_tsc_per_ms = calibration; fake_tsc = stamp;
+}
+
+static struct dosvm *timer_parking_vm;
+static uint64_t timer_park_us;
+static bool timer_park_service;
+static void timer_parking_release(void)
+{
+    struct dosvm *v = timer_parking_vm;
+    CHECK(v->fullscreen_parked && v->pit.us == timer_park_us);
+    fake_tsc += 500000000; g_ticks += 500;
+    if (timer_park_service) host_clock_tick();
+    CHECK(v->pit.us == timer_park_us);
+    v->fullscreen_hold = false;
+}
+static void test_timer_parking_boundaries(void)
+{
+    uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
+    perf_switch(0); g_tsc_per_ms = 1000000;
+    for (unsigned halted = 0; halted < 2; halted++) for (unsigned service = 0; service < 2; service++) {
+        struct dosvm *v = dospic_vm(0);
+        v->started = true; v->ticks = g_ticks;
+        perf_switch(v); fake_tsc += 333333; /* execution not synchronized yet */
+        if (halted) {
+            perf_boundary(v, 2); v->monitor.state = V86_HALTED; dosvm_pit_halt(v, true);
+            fake_tsc += 666667; /* HLT also unsynchronized at park entry */
+        }
+        timer_parking_vm = v; timer_park_service = service;
+        timer_park_us = halted ? 1000 : 333;
+        v->fullscreen_hold = true; wait_register_hook = timer_parking_release;
+        dosvm_fullscreen_checkpoint(v); wait_register_hook = 0;
+        CHECK(!v->fullscreen_parked && v->pit.us == timer_park_us);
+        dosvm_pit_sync(v); CHECK(v->pit.us == timer_park_us);
+        /* No service while parked may charge those 500 ms at resume. */
+        if (!halted) perf_boundary(v, 1);
+        fake_tsc += 999;
+        dosvm_pit_sync(v);
+        CHECK(v->pit.us == (halted ? 1000u : 334u));
+        CHECK(v->pit.cycle_fraction == (halted ? 999000u : 332000u));
+        perf_boundary(v, 2); dosvm_pit_halt(v, false);
+        printf("fx-gameport amendment 4 parking halted=%u worker=%u: unsynchronized entry retained, 500 ms park discarded at resume PASS\n", halted, service);
+        perf_switch(0); destroy(v, true); empty();
+    }
+    timer_parking_vm = 0; g_tsc_per_ms = calibration; fake_tsc = stamp;
 }
 static uint16_t timer_latch(struct dosvm *v)
 {
@@ -15,7 +97,7 @@ static uint16_t timer_latch(struct dosvm *v)
 static void test_timer_hlt(void)
 {
     uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
-    perf_switch(0); g_tsc_per_ms = 1000;
+    perf_switch(0); g_tsc_per_ms = 1000; sleep_tsc_clock = true;
     for (unsigned mode = 0; mode < 6; mode++) for (unsigned rate = 0; rate < 2; rate++) {
         struct dosvm *v = dospic_vm(mode);
         v->started = v->info.dos_ready = true; v->ticks = g_ticks;
@@ -52,7 +134,7 @@ static void test_timer_hlt(void)
         printf("fx-gameport amendment 3 HLT mode=%u divisor=%u: 24 IRET/HLT wakes, off-CPU/parking frozen PASS\n", mode, period);
         perf_switch(0); destroy(v, true); empty();
     }
-    g_tsc_per_ms = calibration; fake_tsc = stamp;
+    sleep_tsc_clock = false; g_tsc_per_ms = calibration; fake_tsc = stamp;
 }
 static void test_timer_mask_pacing(void)
 {
@@ -92,11 +174,13 @@ static void test_timer_timeline(void)
         dsp_reset(v); dsp(v, 0xE1); CHECK(dsp_read(v) == 4 && dsp_read(v) == 5);
         perf_switch(v);
         uint64_t base = v->pit.clocks, wall = g_ticks, audio = v->audio.clock, last_stamp = 0;
-        unsigned calls = 0;
+        unsigned calls = 0, isa_us = 0;
         for (unsigned n = 1; n <= 4000; n++) {
             if (!(n % 100)) {
                 opl_w(v, 0x388, 0, 4, 0x80); opl_w(v, 0x388, 0, 4, 0);
-                opl_w(v, 0x388, 0, 2, 0xFF); opl_w(v, 0x388, 0, 4, 1);
+                /* Two prescaler periods leave a full period before the
+                 * first possible overflow, including ISA read time. */
+                opl_w(v, 0x388, 0, 2, 0xFE); opl_w(v, 0x388, 0, 4, 1);
                 CHECK(!(a_in(v, 0x388) & 0xC0));
                 uint16_t before = timer_latch(v);
                 unsigned sb_irqs = v->monitor.stats.delivered[7];
@@ -104,15 +188,17 @@ static void test_timer_timeline(void)
                 perf_switch(0); g_ticks += 50; fake_tsc += 50000;
                 host_clock_tick(); perf_switch(v);
                 CHECK(timer_latch(v) == before && !(a_in(v, 0x388) & 0xC0));
+                before = timer_latch(v); /* the OPL status read consumed 1 us */
                 /* DSP readiness/IRQ acknowledgement do not consume PIT
                  * time. Delivery works in the same six timer IRQ routes. */
                 step(v, 0x20, 0);
                 CHECK(dosvm_irq_held(v, 7) && v->monitor.stats.delivered[7] == sb_irqs + 1);
                 a_in(v, SB + 0xE); device_out(v, 0x20, 0x20); dospic_iret(v, mode);
                 CHECK(!v->audio.sb.causes && timer_latch(v) == before);
+                isa_us += 10; /* eight OPL writes and two status reads */
             }
-            timer_cpu(v, 100);
-            uint64_t virtual_us = (uint64_t)n * 100;
+            timer_cpu(v, 200);
+            uint64_t virtual_us = (uint64_t)n * 200 + isa_us;
             CHECK(v->pit.clocks - base == virtual_us * 1193182u / 1000000u);
             /* The read latch is fixed at capture even while descheduled. */
             uint16_t count = timer_latch(v);
@@ -123,7 +209,7 @@ static void test_timer_timeline(void)
             if (!(n % 100)) { g_ticks += 500; fake_tsc += 500000; }
             host_clock_tick(); perf_switch(v);
             CHECK(v->pit.clocks == clocks && timer_latch(v) == count);
-            if (!(n % 100)) CHECK((a_in(v, 0x388) & 0xC0) == 0xC0);
+            if (!(n % 100)) { CHECK((a_in(v, 0x388) & 0xC0) == 0xC0); isa_us++; }
             uint32_t bda; CHECK(!dosvm_read(v, 0x46C, &bda, 4));
             uint64_t combined = (uint64_t)bda * 65536u + (uint16_t)(0u - count);
             CHECK(combined >= last_stamp); last_stamp = combined;
@@ -133,7 +219,7 @@ static void test_timer_timeline(void)
             }
             CHECK(v->monitor.stats.delivered[0] == v->pit.edges && !v->pit.lost_edges);
         }
-        CHECK(calls == 7 && v->audio.clock - audio == (g_ticks - wall) * DOSVM_AUDIO_PER_MS);
+        CHECK(calls == 14 && v->audio.clock - audio == (g_ticks - wall) * DOSVM_AUDIO_PER_MS);
         printf("fx-gameport amendment 3 mixed timer mode=%u speed=1/%u: INT8/count/BDA monotonic, OPL/SB probes, PCM wall pacing PASS\n", mode, speed);
         perf_switch(0); destroy(v, true); empty();
     }

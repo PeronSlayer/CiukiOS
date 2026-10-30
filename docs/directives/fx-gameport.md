@@ -130,3 +130,30 @@ Also add a multi-VM fairness test: two VMs with timer-heavy guests.
 - Run the dosvm section, kernel audio, joystick and kernel latency tests, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-gameport4-report.md`.
+
+## Amendment 4 (2026-10-30 10:56, lead): from the Codex review of amendment 3
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-gameport5`, branch `wt/fx-gameport5` from `wt/integ11b`. That base contains amendment 3 (`25c36f7a4`).
+- **Review:** `build/lead-scratch/fx-gameport4-review-1049.md`. It found no P1 in the six delivery routes; four P2s remain.
+
+1. **AdLib detection under TSC calibration (highest priority: games may lose music).**
+   - **Where:** `dosvm_opl.c:26` ignores `io_us` when the TSC is calibrated, so emulated OPL reads, including burst-retired ones, add no guest time. A bounded AdLib detection loop can finish before the OPL timer expires and report no device.
+   - **Required:** charge the modelled ISA access time into the shared guest device timeline, as DOSBox does for OPL reads. Keep PCM pacing independent.
+   - **Tests:** calibrated scalar and burst detection through both OPL port aliases.
+2. **HLT accounting runs ahead of wall time.**
+   - **Where:** `dosvm_pit.c:265` adds whole `g_ticks` milliseconds to the measured execution. Arithmetic gives 66 s in 60 s and the BDA 109 ticks ahead, and `dosvm_bios.c:244` only corrects forwards.
+   - **Required:** measure halted intervals with precise timestamps and fractions, excluding execution and parking.
+   - **Tests:** repeated non-zero ISR/foreground → HLT cycles against wall time, in all six routes.
+3. **Parking boundaries.**
+   - **Where:** `dosvm_pit.c:255` advances `guest_at` before checking `fullscreen_parked`.
+   - **Required:** synchronize before entering parking, and rebase the halted accounting while parked, before resuming.
+   - **Tests:** unsynchronized execution before parking, and park/resume with no clock service in between.
+4. **Multi-VM fairness.**
+   - **Required:** a production scheduler replay with two timer-heavy VMs, focus changes, asymmetric ISR costs and bounded progress for both.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the dosvm section, kernel audio, joystick and kernel latency tests, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-gameport5-report.md`.

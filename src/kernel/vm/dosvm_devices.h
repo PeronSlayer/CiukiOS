@@ -23,7 +23,7 @@ struct dosvm_pit {
     uint32_t owed, owed_max;
     uint64_t edges, dropped_ticks, clocks, reinjected, lost_edges, irq0_clock; /* dropped_ticks: retained legacy statistic */
     uint64_t foreground_cycles, irq0_guest;
-    uint64_t guest_at, cycle_fraction, us, halt_tick, halt_edges;
+    uint64_t guest_at, cycle_fraction, us, halt_stamp, halt_edges;
     uint32_t clock_fraction;
     bool irq0_paced, halted;
 };
@@ -58,6 +58,7 @@ int dosvm_pit_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *)
 void dosvm_pit_advance(struct dosvm *, uint64_t host_ticks);
 void dosvm_pit_complete(struct dosvm *);
 void dosvm_pit_sync(struct dosvm *);
+void dosvm_pit_io_delay(struct dosvm *, unsigned us);
 void dosvm_pit_halt(struct dosvm *, bool);
 uint64_t dosvm_guest_clock(const struct dosvm *);
 void dosvm_kbd_init(struct dosvm *);
