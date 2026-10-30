@@ -59,6 +59,7 @@ static int save_io(struct dos_save *s,uint32_t offset,void *data,unsigned bytes,
 }
 static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
 {
+    FS_WORK(FS_WORK_INDEX,true,1);
     if (lba>=DOS_SAVE_SECTORS) return 0;
     unsigned page=lba/1024u;
     if (!s->index[page] && create) {
@@ -121,6 +122,7 @@ int dos_save_freeze(struct dos_save *s,bool seal) {
  * The provider publishes all results when it reacquires its short gate. */
 int dos_save_writeback(struct dos_save *s) {
     struct dos_save_buffer *b=s->frozen; if (!b) return 0;
+    FS_WORK(FS_WORK_COMMIT_BEGIN,true,b->count);
     int e=0;
     if (b->count) e=s->append(s,b->start,b->count*1024u+512u,buffer_read,b);
     struct sha256_ctx hash=b->prefix;
@@ -137,6 +139,7 @@ int dos_save_writeback(struct dos_save *s) {
     if (!e) e=s->io.write(s->io.arg,at,marker,512);
     if (!e) e=s->io.flush(s->io.arg);
     if (!e) { sha256_update(&hash,marker,512); b->result=hash; }
+    FS_WORK(FS_WORK_COMMIT_END,true,b->count);
     return e;
 }
 int dos_save_retire(struct dos_save *s,int e) {
@@ -298,7 +301,10 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
          * this request's ordinary capacity halfway through a publication. */
         const struct vfs_request *r=fs_request_current();
         unsigned limit=r && r->storage ? SAVE_BUFFER_SECTORS : SAVE_BUFFER_SECTORS-64u;
-        if (s->pending>=limit) return -FS_EAGAIN;
+        if (s->pending>=limit) {
+            FS_WORK(FS_WORK_CAPACITY,true,1);
+            return -FS_EAGAIN;
+        }
         if (!b->data[i/8u]) b->data[i/8u]=buffer_page(s);
         if (!b->lba[i/1024u]) b->lba[i/1024u]=buffer_page(s);
         if (!b->data[i/8u] || !b->lba[i/1024u]) return -FS_ENOMEM;

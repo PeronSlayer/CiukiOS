@@ -1,5 +1,14 @@
 # fx-wgate validation
 
+Amendment 5's fragmented outer FAT32 model now includes the production VM
+read cache. The 12 MiB single-open-file cases retain <=2.02x physical writes
+and <=8 barriers per commit, including FAT32 FSInfo publication. The original
+FAT16 outer model still measures 6 barriers / 2,107,904 bytes for 1 MiB and
+18 barriers / 8,424,960 bytes for 4 MiB. The full overlap, interrupted-mirror,
+quota and allocation-failure matrices complete their functional assertions.
+See [fx-dosperf](fx-dosperf.md#amendment-5-investigation) for per-write CPU
+work, the hard-cap ownership regression and verification limits.
+
 ## fx-dosperf amendment 1: snapshot decision (2026-10-30)
 
 Amendment 2 retains the same write-behind/explicit-commit decision from

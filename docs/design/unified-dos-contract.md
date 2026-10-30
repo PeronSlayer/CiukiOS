@@ -465,12 +465,27 @@ is 3584 sectors shared across the active and frozen batches. At most 458
 buffer pages cover both heads, rounded data/LBA pages and partially failed
 allocations; the index remains at most 256 pages.
 3072 pending sectors requests lazy service before a new IFS mutation takes
-any VFS lock or writer turn. That wait is bounded to two seconds; a small
+any VFS lock or writer turn. Two seconds is the host-model latency target;
+the original bounded DOS write request owns admission. A small
 reserve permits interrupted mirror repair and orderly unmount at capacity.
 Ordinary buffered writes issue no journal I/O. Large operations which exhaust
 ordinary capacity retry admission outside native ownership under the same
 request budget. Terminal deadline/device failures retain the critical-error
 path and original transfer range rather than a disk-full short count.
+
+**Cache coherence and throttling (fx-dosperf amendment 5).** A successful
+provider sector write updates that sector in a resident 64 KiB VM read block.
+An error invalidates the block, since an issued write may have changed data.
+Successful writes must not discard the other 127 sectors and repeatedly
+merge their journal records through the outer FAT. File-position cursors and
+the allocator's next-free hint retain their existing validity rules.
+When watermark admission or an internal capacity retry throttles a writer,
+the native operation has already released its private writer turn,
+reservations and provider gate. The waiter may claim the same lazy worker
+operation and flush a complete snapshot on its own task. An atomic lazy-busy
+claim excludes the supervisor; a batch already in flight keeps its ownership.
+Durable I/O never runs while the waiting writer retains native ownership.
+See [the measured costs and hard-cap regressions](../validation/fx-dosperf.md).
 
 **Growing open files (fx-dosperf amendment 3).** A successful native write
 publishes its current directory size and complete FAT mirrors; lazy service

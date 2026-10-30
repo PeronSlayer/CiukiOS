@@ -336,8 +336,15 @@ previous claim limits and barriers. Buffer pages consume the VM's existing
 commitment and are counted in the ledger; no memory cap is raised.
 
 The lazy idle timer is three seconds after the last successful buffered
-write, with earlier capacity-pressure wakeup and a two-second capacity wait
-before entering IFS volume reservations. Interrupted large publications keep
+write, with earlier capacity-pressure wakeup. Capacity admission precedes
+IFS volume reservations and retains the bounded DOS write budget (two seconds
+is the host-model latency target). A throttled writer can run the same lazy
+snapshot/writeback operation itself, after releasing native ownership, when
+supervisor service is delayed. Its atomic busy claim excludes concurrent
+supervisor capture. Successful provider writes update resident VM read-cache
+sectors in place; errors invalidate the block. This avoids repeating a whole
+64 KiB overlay merge after each metadata sector write. No cache or journal
+capacity is increased. Interrupted large publications keep
 repair capacity. Timeout/retry returns a critical error and preserves the
 original transfer range, never a disk-full short count. The lead accepts the
 measured approximately 2.01x amplification of the retained wire format;

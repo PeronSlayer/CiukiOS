@@ -363,6 +363,16 @@ and 32 KiB writes, then replay normal closes and mid-file power cuts with
 a complete FAT chain census and data verification. The cache uses the
 512 MiB profile's production initial sizing; ATA flushes cost 8 ms.
 
+The performance fixture includes the production 64 KiB VM read-cache refill
+and journal merge over a fragmented outer FAT32 file. `H57 WRITE` records
+logical metadata/provider/index/chain work and host thread CPU at each file
+offset; `H57 COMMIT` records batch work, transport model time and host CPU.
+Assertions compare 64 KiB and 10 MiB write costs and bound requests/commits
+to two model seconds. Notification-suppressed cases now qualify writer-assisted
+draining. Hard-cap cases bypass watermark admission until the provider really
+rejects a sector at 3520 pending records, assert that native ownership is
+released before waiting, and finish/replay 6 MiB without supervisor service.
+
 For a focused rerun after a successful fork build, use
 `nice -n 19 bash tests/host/dos/run_unified_file.sh --dosperf-only`.
 `--fork-artifacts=/absolute/path/to/fork-a` accepts existing artifacts only

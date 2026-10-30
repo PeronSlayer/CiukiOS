@@ -1,5 +1,13 @@
 # fx-dosc: a desktop DOS Box keeps its C: across sessions
 
+fx-dosperf amendment 5 qualifies one 12 MiB open file through the pinned fork,
+IFS, VM provider/read cache, journal and fragmented outer FAT32. Both
+mid-file cuts replay a complete committed size with matching FATs, no lost
+clusters or cross-links and exact payload data. Forced mid-transaction
+capacity rejection also drains with no supervisor service and completes a
+6 MiB file. See [fx-dosperf](fx-dosperf.md#amendment-5-investigation) for the
+measurements and sanitizer/fixture-setup limitations.
+
 Directive: `docs/directives/fx-dosc.md`. Decision, Windows 98 sources and limits:
 [unified-dos-contract.md, "Persistent managed C: of a desktop DOS Box"](../design/unified-dos-contract.md#persistent-managed-c-of-a-desktop-dos-box-fx-dosc-2026-10-29).
 This is host evidence only. No QEMU run, image or hardware result is claimed.
