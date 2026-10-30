@@ -20,6 +20,28 @@ It is also run by `scripts/test/host_kernel_tests.sh`. The printed H49 labels
 describe the cases actually exercised; the f3-49 report distinguishes these
 from the full acceptance matrix and personality/controller integration.
 
+H57 always runs an independently written De-ICE drive/path sequence. To
+also execute the original DOOM, Heretic and Quake installers from available
+SHA-pinned archives (no implicit downloads), run:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
+```
+
+The optional replay checks both default and edited destinations, hashes the
+copied payload, and reproduces the missing-parent error when text is appended
+to the prefilled path. Its logs contain every INT 21h/2Fh entry and return,
+path arguments, keyboard input, and the raw bytes of the input line. Fixture
+BIOS keyboard, cursor, retrace and timer responses are enabled by `--keys`;
+they are deterministic input support, not hardware timing evidence.
+
+If the sandbox cannot execute Open Watcom, the supplemental command
+`nice -n 19 python3 -B tests/host/dos/deice.py --fork-build /path/to/fork-a`
+checks a pre-existing fork's full source/manifest and binary hashes, compiles
+the current native adapter, and runs the independent and original cases.
+It does not publish `fork-qualified.json` or replace full H57 qualification.
+Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
+
 DOS Box memory (what a real-mode program started at the DOS Box prompt sees:
 XMS through INT 2Fh, the MCB chain with the UMBs DOS=UMB links and SHARE
 loaded high, FreeCOM's XMS swap, HMA, EMS by both LIM EMS 4.0 tests including

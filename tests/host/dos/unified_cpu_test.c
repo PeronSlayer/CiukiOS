@@ -17,6 +17,7 @@
 #ifdef H57_IFS
 #include "vm/dos_unified_ifs.h"
 #include "vm/dos_file_volume.h"
+#include "ciuki/sha256.h"
 #endif
 
 #define TOTAL_SECTORS (63u+262144u)
@@ -37,6 +38,63 @@ static unsigned bios_unhandled,ports_unknown,faults,gate_calls[5],refusals_seen;
 struct saved_regs { uint32_t eax,ebx,ecx,edx,esi,edi,ebp,eflags; uint16_t ds,es,ss,sp; };
 static struct saved_regs saved_cpu_regs; static bool suspended; static uint16_t suspended_ip;
 static struct { unsigned patches; uint16_t patch_at[16]; uint8_t patch_byte[16]; bool host; const char *stop_on; } opt={.host=true};
+/* Optional original-installer diagnostics. The return address and original
+ * SS:SP identify a completed interrupt even across DOS's internal stacks,
+ * nested INT 2F calls and a child's EXEC. No guest instructions are replaced. */
+static bool trace_ints;
+static const char *keys;
+static size_t key_at;
+static bool keys_active;
+static unsigned empty_key_polls;
+static unsigned trace_serial;
+static struct { unsigned id,n; struct dos_file_frame in; } trace_pending[128];
+static unsigned trace_count;
+static bool waiting_console(void) {
+    for (unsigned i=trace_count;i>0;i--) if (trace_pending[i-1].n==0x21) {
+        unsigned ah=trace_pending[i-1].in.ax>>8;
+        return ah==1 || ah==7 || ah==8 || ah==0x0a;
+    }
+    return false;
+}
+static void dump_text(const char *,const char *,size_t);
+static void dump_screen(void) {
+    char screen[25*81]; unsigned at=0;
+    for (unsigned y=0;y<25;y++) { for (unsigned x=0;x<80;x++) screen[at++]=(char)x86emu_read_byte(E,0xb8000+2*(80*y+x)); screen[at++]='\n'; }
+    dump_text("SCREEN",screen,at);
+    /* Preserve the bytes of the entry line as well as the readable view:
+     * De-ICE's 10h input marker is not an ASCII '?' or a drive letter. */
+    printf("H57 SCREENHEX row=12 hex=");
+    for (unsigned x=0;x<80;x++) printf("%02x",x86emu_read_byte(E,0xb8000+2*(80*12+x)));
+    putchar('\n');
+}
+
+static void trace_regs(unsigned id,unsigned n,const char *phase,const struct dos_file_frame *f) {
+    printf("H57 INT id=%u n=%02x %s ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x ds=%04x es=%04x ss=%04x sp=%04x cs=%04x ip=%04x flags=%04x\n",
+           id,n,phase,f->ax,f->bx,f->cx,f->dx,f->si,f->di,f->bp,f->ds,f->es,f->ss,f->sp,f->cs,f->ip,f->flags);
+    if (n==0x21 && (!strcmp(phase,"in") && (f->ax>>8==0x39 || f->ax>>8==0x3b || f->ax>>8==0x3c || f->ax>>8==0x3d))) {
+        char path[128]; unsigned i=0;
+        for (;i<sizeof(path)-1;i++) { path[i]=(char)x86emu_read_byte(E,((uint32_t)f->ds<<4)+(uint16_t)(f->dx+i)); if (!path[i]) break; }
+        dump_text("PATH",path,i);
+    }
+}
+static void trace_return(unsigned i,const struct dos_file_frame *out) {
+    for (unsigned j=i+1;j<trace_count;j++)
+        printf("H57 INT id=%u n=%02x end=no-return\n",trace_pending[j].id,trace_pending[j].n);
+    trace_regs(trace_pending[i].id,trace_pending[i].n,"out",out);
+    const struct dos_file_frame *in=&trace_pending[i].in;
+    if (trace_pending[i].n==0x21 && in->ax>>8==0x47 && !(out->flags&1)) {
+        char path[64]; unsigned n=0;
+        while (n<sizeof(path) && (path[n]=(char)x86emu_read_byte(E,((uint32_t)in->ds<<4)+(uint16_t)(in->si+n)))) n++;
+        dump_text("CWD",path,n);
+    }
+    trace_count=i;
+}
+static uint16_t key_word(uint8_t c) {
+    static const char row[]="\x1b" "1234567890-=\b\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    uint8_t lower=c>='A' && c<='Z' ? (uint8_t)(c+32) : c;
+    for (unsigned i=0;i<sizeof(row)-1;i++) if ((uint8_t)row[i]==lower) return (uint16_t)((i+1)*256u+c);
+    return c;
+}
 
 /* ---- fixture backend: one reference per published native transition ---- */
 struct ledger_entry { uint16_t psp; uint8_t state; };    /* 1 provisional, 2 live, 3 resident */
@@ -142,7 +200,7 @@ static unsigned fault_reads,faults_hit,mounts,unmounts,held_samples[64],held_n;
  * 21h snapshots the sum, IN EBh returns the change since (0..255). */
 static unsigned provider_sectors,sector_snapshot;
 static bool fault_sticky,dvol_open;
-static const char *ifs_fail;
+static const char *ifs_fail,*inspect_file;
 static int c_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     (void)d; provider_sectors+=n;
     if (fault_sticky || fault_reads) { if (fault_reads) fault_reads--; faults_hit++; return -FS_EIO; }
@@ -251,13 +309,29 @@ bad:
     E->x86.R_AH=1; set_cf(true); return 1;
 }
 static void put_con(char c) { if (conn<sizeof(con)-1) con[conn++]=c; }
+static void text_char(uint8_t c,bool advance,unsigned count) {
+    unsigned cursor=0x450u+2u*(E->x86.R_BH&7u),pos=rw(0,cursor),x=pos&255u,y=pos>>8;
+    for (unsigned i=0;i<count;i++) {
+        if (advance && c=='\r') x=0;
+        else if (advance && c=='\n') y++;
+        else if (advance && c==8) { if (x) x--; }
+        else if (x<80 && y<25) { x86emu_write_byte(E,0xb8000u+2u*(80u*y+x),c); x++; }
+        if (x>=80) { x=0; y++; }
+        if (y>=25) y=24;
+    }
+    if (advance) x86emu_write_word(E,cursor,(y<<8)|x);
+}
 static int bios(unsigned n) {
     switch (n) {
     case 0x10:
         switch (E->x86.R_AH) {
-        case 0x0e: case 0x09: case 0x0a: put_con((char)E->x86.R_AL); return 1;
+        case 0x0e: case 0x09: case 0x0a:
+            put_con((char)E->x86.R_AL);
+            if (keys) text_char(E->x86.R_AL,E->x86.R_AH==0x0e,E->x86.R_AH==0x0e ? 1 : E->x86.R_CX);
+            return 1;
         case 0x0f: E->x86.R_AX=0x5003; E->x86.R_BH=0; return 1;
-        case 0x03: E->x86.R_DX=0; E->x86.R_CX=0x0607; return 1;
+        case 0x02: if (keys) x86emu_write_word(E,0x450u+2u*(E->x86.R_BH&7u),E->x86.R_DX); return 1;
+        case 0x03: E->x86.R_DX=keys ? rw(0,0x450u+2u*(E->x86.R_BH&7u)) : 0; E->x86.R_CX=0x0607; return 1;
         case 0x08: E->x86.R_AX=0x0720; return 1;
         case 0x12: return 1;                         /* BL unchanged: no EGA info */
         case 0x1a: E->x86.R_AL=0; return 1;
@@ -270,8 +344,26 @@ static int bios(unsigned n) {
     case 0x15: E->x86.R_AH=0x86; set_cf(true); return 1;
     case 0x16:
         switch (E->x86.R_AH) {
-        case 0x00: case 0x10: E->x86.R_AX=0x1c0d; return 1;
-        case 0x01: case 0x11: E->x86.R_EFLG|=0x40; return 1;   /* ZF: no key */
+        case 0x00: case 0x10:
+            if (keys && keys_active) {
+                if (!keys[key_at]) { stopped=0; x86emu_stop(E); return 1; }
+                dump_screen();
+                uint8_t c=(uint8_t)keys[key_at++];
+                empty_key_polls=0;
+                E->x86.R_AX=key_word(c);
+                printf("H57 KEY index=%zu ascii=%02x\n",key_at,c);
+            } else E->x86.R_AX=0x1c0d;
+            return 1;
+        case 0x01: case 0x11:
+            if (keys && keys_active && keys[key_at]) {
+                E->x86.R_AX=key_word((uint8_t)keys[key_at]); E->x86.R_EFLG&=~0x40u;
+            } else {
+                E->x86.R_EFLG|=0x40;
+                /* DOS also polls for Ctrl-C inside file I/O. Exhaustion
+                 * stops only a console wait, never an ongoing copy. */
+                if (keys && keys_active && waiting_console() && ++empty_key_polls>1024) { stopped=0; x86emu_stop(E); }
+            }
+            return 1;
         case 0x02: case 0x12: E->x86.R_AX&=0xff00; return 1;
         default: return 1;
         }
@@ -355,13 +447,21 @@ static int gate(void) {
 static int intr(x86emu_t *e,u8 n,unsigned type) {
     (void)e;
     if (type&INTR_TYPE_FAULT) { faults++; fail("CPU exception"); return 1; }
+    if (trace_ints && (n==0x21 || n==0x2f)) {
+        if (trace_count==sizeof(trace_pending)/sizeof(*trace_pending)) { fail("interrupt trace nesting exhausted"); return 1; }
+        unsigned i=trace_count++;
+        trace_pending[i].id=++trace_serial; trace_pending[i].n=n; trace_pending[i].in=live_frame();
+        trace_regs(trace_serial,n,"in",&trace_pending[i].in);
+    }
     if (n==0xfe) return gate();
     if (E->x86.R_CS==0xf000 && E->x86.R_IP>=BIOS_STUBS && E->x86.R_IP<BIOS_STUBS+0x800) return bios(n);
     if (n==0x2f && opt.host) {
         struct dos_file_frame f=live_frame();
         if (dos_unified_discover(&f)) {
             E->x86.R_AX=f.ax; E->x86.R_CX=f.cx; E->x86.R_DI=f.di;
-            x86emu_set_seg_register(E,E->x86.seg+R_ES_INDEX,f.es); return 1;
+            x86emu_set_seg_register(E,E->x86.seg+R_ES_INDEX,f.es);
+            if (trace_ints) { f=live_frame(); trace_return(trace_count-1,&f); }
+            return 1;
         }
     }
     return 0;
@@ -374,6 +474,7 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
             if (opt.stop_on && *val=='\n' && strstr(e9,opt.stop_on)) { stopped=0; x86emu_stop(E); }
         }
         else if (addr==0xea) { stopped=(int)(*val&255); x86emu_stop(E); }
+        else if (addr==0xec && keys) keys_active=true; /* fixture arms input just before EXEC */
 #ifdef H57_IFS
         else if (addr==0xeb) ifs_control(*val&255);
 #endif
@@ -381,6 +482,15 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
         return 0;
     }
     if (kind==X86EMU_MEMIO_I) {
+        /* Text runtimes wait for both edges of vertical retrace before
+         * touching CGA memory. A constant all-ones port wedges that loop. */
+        static unsigned retrace;
+        if (keys && addr==0x3da) { *val=(++retrace&1u) ? 0x09 : 0; return 0; }
+        if (keys && addr==0x61) { *val=(unsigned)(E->x86.R_TSC>>4)&0x20u; return 0; }
+        if (keys && addr==0x40) {
+            static unsigned byte; uint16_t counter=(uint16_t)(0xffffu-(unsigned)E->x86.R_TSC*59u);
+            *val=(byte++&1u) ? counter>>8 : counter&255u; return 0;
+        }
         *val=addr==0x3fd ? 0x60 : 0xffffffffu;
 #ifdef H57_IFS
         if (addr==0xeb) { *val=sector_delta(); return 0; }
@@ -396,6 +506,13 @@ static unsigned memio(x86emu_t *e,u32 addr,u32 *val,unsigned type) {
  * relies on for its 386 check. Model only the unprefixed PUSHF. */
 static int code_check(x86emu_t *e) {
     uint32_t pc=((uint32_t)e->x86.R_CS<<4)+e->x86.R_IP;
+    if (trace_ints) for (unsigned i=trace_count;i>0;i--) {
+        struct dos_file_frame *f=&trace_pending[i-1].in;
+        if (f->cs==e->x86.R_CS && f->ip==e->x86.R_IP && f->ss==e->x86.R_SS && f->sp==e->x86.R_SP) {
+            struct dos_file_frame out=live_frame();
+            trace_return(i-1,&out); break;
+        }
+    }
     if (x86emu_read_byte_noperm(e,pc)==0x9c) {
         e->x86.R_SP=(uint16_t)(e->x86.R_SP-2);
         x86emu_write_word(e,((uint32_t)e->x86.R_SS<<4)+e->x86.R_SP,(e->x86.R_EFLG&0x7fd5u)|2u);
@@ -414,6 +531,7 @@ static void dump_text(const char *tag,const char *b,size_t n) {
 }
 
 int main(int argc,char **argv) {
+    setvbuf(stdout,0,_IOLBF,0);
     if (argc<2) { fprintf(stderr,"usage: %s IMAGE [options]\n",argv[0]); return 2; }
     unsigned long long budget=400000000ull;
     for (int i=2;i<argc;i++) {
@@ -428,9 +546,12 @@ int main(int argc,char **argv) {
         else if (!strncmp(argv[i],"--fail=",7)) { if (sscanf(argv[i]+7,"%u:%u",&L.fail_event,&L.fail_at)!=2) return 2; }
         else if (!strncmp(argv[i],"--budget=",9)) budget=strtoull(argv[i]+9,0,10);
         else if (!strcmp(argv[i],"--claims")) L.claims=true;
+        else if (!strcmp(argv[i],"--trace-ints")) trace_ints=true;
+        else if (!strncmp(argv[i],"--keys=",7)) keys=argv[i]+7;
 #ifdef H57_IFS
         else if (!strncmp(argv[i],"--d=",4)) { dimage_bytes=load(argv[i]+4,&dimage,64u<<20); if (!dimage_bytes) return 3; }
         else if (!strncmp(argv[i],"--ifs-fail=",11)) ifs_fail=argv[i]+11;
+        else if (!strncmp(argv[i],"--inspect=",10)) inspect_file=argv[i]+10;
 #endif
         else return 2;
     }
@@ -490,7 +611,14 @@ int main(int argc,char **argv) {
         done=E->x86.R_TSC;
     }
     if (stopped<0 && !failure && !vm_stopped) failure="instruction budget exhausted";
+    if (trace_ints) for (unsigned i=0;i<trace_count;i++)
+        printf("H57 INT id=%u n=%02x end=stopped\n",trace_pending[i].id,trace_pending[i].n);
     printf("H56 VMSTOP stopped=%u record=%s\n",vm_stopped,vm_stopped ? vm_record : "none");
+    if (keys) printf("H57 PC cs=%04x ip=%04x op=%02x\n",E->x86.R_CS,E->x86.R_IP,x86emu_read_byte(E,((uint32_t)E->x86.R_CS<<4)+E->x86.R_IP));
+    if (keys) {
+        printf("H57 KEYS consumed=%zu total=%zu\n",key_at,strlen(keys));
+        dump_screen();
+    }
     dump_text("E9",e9,e9n); dump_text("CON",con,conn);
     printf("H56 CPU instructions=%llu stop=%d failure=%s faults=%u bios_unhandled=%u ports_unknown=%u\n",
            (unsigned long long)E->x86.R_TSC,stopped,failure ? failure : "none",faults,bios_unhandled,ports_unknown);
@@ -517,6 +645,22 @@ int main(int argc,char **argv) {
            L.runtime,live,L.prepared,L.committed,L.aborted,L.released,L.bad,L.requests[1],L.requests[2],L.completions,
            L.seen[0],L.seen[1],L.seen[2],L.seen[3],L.seen[4],L.seen[5],L.seen[6],L.seen[7]);
 #ifdef H57_IFS
+    if (inspect_file && IFS.active) {
+        struct fat_entry ent; CVOL.table.request=0;
+        int e=vfs_stat(&CVOL.table,inspect_file,&ent);
+        struct sha256_ctx hash; sha256_init(&hash); uint32_t total=0;
+        if (!e) {
+            int fd=vfs_open(&CVOL.table,inspect_file,VFS_READ,VFS_DENY_NONE,0);
+            if (fd<0) e=fd;
+            else {
+                uint8_t buf[4096]; size_t n;
+                while (!(e=vfs_read(&CVOL.table,fd,buf,sizeof(buf),&n)) && n) { sha256_update(&hash,buf,n); total+=(uint32_t)n; }
+                int closed=vfs_close(&CVOL.table,fd); if (!e) e=closed;
+            }
+        }
+        uint8_t digest[32]; char hex[65]; sha256_final(&hash,digest); sha256_hex(digest,hex);
+        printf("H57 FILE path=%s error=%d size=%u read=%u sha256=%s\n",inspect_file,e,e ? 0 : ent.size,total,hex);
+    }
     printf("H57 IFS active=%u owned=%x requests=%u owned_requests=%u chained=%u failed=%u critical=%u retries=%u expired=%u forged=%u reclaimed=%u opens=%u closes=%u reads=%u writes=%u finds=%u read_bytes=%llu written_bytes=%llu activations=%u refusals=%u why=%s\n",
            IFS.active,IFS.owned,IFS.stats.requests,IFS.stats.owned,IFS.stats.chained,IFS.stats.failed,IFS.stats.critical,
            IFS.stats.retries,IFS.stats.expired,IFS.stats.forged,IFS.stats.reclaimed,IFS.stats.opens,IFS.stats.closes,
