@@ -10,18 +10,24 @@
 #include "../../../src/kernel/proc/win32/latency.h"
 static unsigned slow,activity,suppressed;
 static char last[512];
+static bool irq_off;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"syscall latency line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 void klog(const char *fmt,...) {
+    CHECK(!irq_off);
     va_list ap; va_start(ap,fmt); int n=vsnprintf(last,sizeof(last),fmt,ap); va_end(ap);
     CHECK(n>0 && n<=240);
     slow+=strstr(last,"syscall-slow ")!=NULL;
     activity+=strstr(last,"activity ")!=NULL;
     suppressed+=strstr(last,"syscall-suppressed ")!=NULL;
 }
+volatile uint64_t g_ticks;
+static uint32_t irq_save(void) { CHECK(!irq_off); irq_off=true; return 0; }
+static void irq_restore(uint32_t flags) { (void)flags; CHECK(irq_off); irq_off=false; }
 #include "syscall_latency_policy.inc"
+#include "activity_poll.inc"
 int main(void) {
-    struct task task={.id=56};
-    struct process process={.pid=12};
+    struct task task={.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23};
+    struct process process={.pid=12,.state=PROC_LIVE};
     struct proc_thread thread={.tid=23,.process=&process,.task=&task};
     w32_latency_begin(&task,0);
     w32_latency_record(&task,&thread,0,250,0,W32_FILE,W32_F_READ); CHECK(!slow);
@@ -31,6 +37,7 @@ int main(void) {
     w32_latency_begin(&task,251); CHECK(!task.w32_wait_kind);
     task.user_ticks=800;task.kernel_ticks=10;
     w32_latency_record(&task,&thread,900,1000,251,W32_COUNTER,0);
+    g_ticks=1000; w32_activity_tick(&task); w32_activity_poll();
     CHECK(activity==1 && strstr(last,"user_ms=800 kernel_ms=10 blocked_ms=251"));
     for (unsigned i=0;i<10;i++) w32_latency_record(&task,&thread,1000,1300,251,W32_SERVICE,0);
     CHECK(slow==8 && task.w32_slow_suppressed==3 && task.w32_slow_max==300);
@@ -41,6 +48,32 @@ int main(void) {
     CHECK(!strcmp(w32_wait_name(0,1,W32_MESSAGE),"message"));
     CHECK(!strcmp(w32_wait_name(0,0,W32_WAIT),"none"));
     CHECK(!strcmp(w32_call_name(W32_OBJECT,W32_OBJ_CLOSE),"CloseHandle"));
+    /* Seven seconds of user work without a single syscall return. IRQ0
+     * captures bounded records even while the log worker is not running. */
+    task=(struct task){.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23}; activity=0; g_ticks=1000;
+    w32_latency_begin(&task,g_ticks);
+    for (unsigned i=1;i<=7;i++) {
+        task.user_ticks+=i==7?800:1000; g_ticks+=1000;
+        irq_off=true; w32_activity_tick(&task); w32_activity_tick(&task); irq_off=false;
+        CHECK(w32_activity_count==i && !activity); /* no formatting in IRQ */
+    }
+    w32_activity_poll(); CHECK(activity==7 && !w32_activity_count);
+    CHECK(strstr(last,"user_ms=800 kernel_ms=0 blocked_ms=0"));
+    /* A blocked interval becomes completed at wake before this thread can
+     * run on IRQ0 again; the next record proves its wait. */
+    task.blocked_ticks=1000;g_ticks=9000;
+    w32_activity_tick(&task);w32_activity_poll();
+    CHECK(activity==8 && strstr(last,"blocked_ms=1000"));
+    /* Overflow stays bounded and leaves an honest long next interval. */
+    for (unsigned i=0;i<W32_ACTIVITY_CAPACITY;i++) {g_ticks+=1000;w32_activity_tick(&task);}
+    CHECK(w32_activity_count==W32_ACTIVITY_CAPACITY);
+    g_ticks+=3000;w32_activity_tick(&task);CHECK(w32_activity_dropped==1);
+    w32_activity_poll();CHECK(!w32_activity_count && !w32_activity_dropped);
+    CHECK(strstr(last,"activity-dropped count=1"));
+    w32_activity_tick(&task);
+    CHECK(w32_activity_queue[w32_activity_head].end-w32_activity_queue[w32_activity_head].start==3000);
+    w32_activity_poll();
+    puts("PASS Win32 independent activity: 6800 ms user work, one record/second, bounded IRQ capture, worker output, blocked time, overflow");
     puts("PASS Win32 syscall latency: 250/251 ms, wait classes, rate limit, suppression, activity CPU split");
     return 0;
 }

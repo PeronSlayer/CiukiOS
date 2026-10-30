@@ -106,6 +106,7 @@ static void opl_write(struct dosvm *v, uint8_t value)
     dosvm_audio_event(v, DOSVM_EVENT_OPL, (uint16_t)reg, value);
     if (reg == 2 || reg == 3) {
         /* A new count applies from the next reload, as on the chip. */
+        opl_timer_update(&o->timer[reg - 2], now);
         o->timer[reg - 2].period = (256u - value) * opl_clock_us[reg - 2];
     } else if (reg == 4) {
         for (unsigned i = 0; i < 2; i++) opl_timer_update(&o->timer[i], now);

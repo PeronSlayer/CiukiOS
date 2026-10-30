@@ -444,6 +444,57 @@ static void test_audio_dma_controller(void)
     destroy(v, true); empty();
 }
 
+/* fx-oplfix: neither a counter write nor a diagnostic snapshot may defer
+ * accounting for elapsed timer cycles. Fake TSC has one tick per us. */
+static void test_opl_timer_consistency(void)
+{
+    uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
+    g_tsc_per_ms = 1000;
+    const uint16_t ports[] = {0x388, SB, SB + 8};
+    for (unsigned timer = 0; timer < 2; timer++)
+    for (unsigned alias = 0; alias < ARRAY_SIZE(ports); alias++) {
+        struct dosvm *v = audio_vm_create();
+        uint16_t port = ports[alias];
+        unsigned tick = timer ? 320 : 80;
+        uint8_t status = timer ? 0xA0 : 0xC0;
+        opl_w(v, port, 0, 2 + timer, 251); /* five prescaler ticks */
+        opl_w(v, port, 0, 4, 1u << timer);
+        uint64_t start = v->audio.opl.timer_us - v->audio.opl.timer_us % tick;
+        uint64_t first = start + 5u * tick;
+        CHECK(!v->audio.opl.timer[timer].overflow && !v->audio.opl.timer[timer].flag_us);
+        fake_tsc += first - v->audio.opl.timer_us;
+        /* The snapshot itself must discover the first overflow and copy its
+         * timestamp in the same observation as the status. No status IN. */
+        struct dosvm_audio_info info = ainfo(v);
+        CHECK(info.opl_status == status && info.opl_flag_us[timer] == first);
+
+        /* Leave several overflows unobserved, then change from five ticks
+         * to two. The cycle already running retains its old deadline. */
+        fake_tsc += 11u * tick + 7;
+        opl_w(v, port, 0, 2 + timer, 254);
+        opl_w(v, port, 0, 4, 0x80);
+        uint64_t deadline = start + 20u * tick;
+        dosvm_opl_sync(v);
+        fake_tsc += deadline - 1 - v->audio.opl.timer_us;
+        CHECK(dosvm_opl_status(v) == 0);
+        fake_tsc++;
+        info = ainfo(v);
+        CHECK(info.opl_status == status && info.opl_flag_us[timer] == deadline);
+        CHECK(info.opl_period_us[timer] == 2u * tick);
+        opl_w(v, port, 0, 4, 0x80);
+        dosvm_opl_sync(v);
+        fake_tsc += deadline + 2u * tick - 1 - v->audio.opl.timer_us;
+        CHECK(dosvm_opl_status(v) == 0);
+        fake_tsc++;
+        info = ainfo(v);
+        CHECK(info.opl_status == status && info.opl_flag_us[timer] == deadline + 2u * tick);
+        printf("fx-oplfix timer=%u port=%03x: first snapshot, counter reload, reset deadlines PASS\n",
+               timer + 1, port);
+        destroy(v, true); empty();
+    }
+    g_tsc_per_ms = calibration; fake_tsc = stamp;
+}
+
 static void test_audio_opl(void)
 {
     struct dosvm *v = audio_vm_create(), *w = audio_vm_create(); struct dosvm_key key = dosvm_key(v); uint32_t token;
@@ -713,6 +764,6 @@ static void test_audio(void)
     test_audio_tiny_auto_init();
     test_audio_clock_lifetime();
     test_audio_detect(); test_audio_dma8_single(); test_audio_modes(); test_audio_double_buffer();
-    test_audio_if_clear(); test_audio_pause_exit(); test_audio_dma_controller(); test_audio_opl(); test_audio_queue_limits();
+    test_audio_if_clear(); test_audio_pause_exit(); test_audio_dma_controller(); test_opl_timer_consistency(); test_audio_opl(); test_audio_queue_limits();
     puts("DOS audio: PASS (SB16 DSP 4.05 detection/mixer/80h-82h, every PCM mode, 32 fresh blocks with a fake output clock, IF/mask/ISR 100 ms, pause/exit/continue, 8237A, OPL3 timers/banks/events, queue limits)");
 }
