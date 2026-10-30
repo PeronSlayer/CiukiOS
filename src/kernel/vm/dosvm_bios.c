@@ -298,6 +298,14 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         }
         return memory_bios(v,f);
     case 0x16:
+        /* A PC keyboard BIOS permits hardware IRQs during the service,
+         * including nonblocking AH=01h/11h checks (DOSBox CB_INT16 starts
+         * with STI; SeaBIOS dequeue_key yields before testing the buffer).
+         * Without that window an IF-clear BIOS polling loop can strand a
+         * pending sound IRQ forever. The original INT frame still owns
+         * the caller's IF; its IRET restores it, even when it was clear.
+         * Research and independent regression: docs/validation/fx-rottirq.md. */
+        v->monitor.vif = true;
         dosvm_input_poll(v);
         if (dosvm_keyboard_refresh(v)) return -EFAULT;
         if (fn == 0 || fn == 0x10 || fn == 1 || fn == 0x11) {
