@@ -38,3 +38,36 @@ DOS calibrations on QEMU, image `d12a0978…`, desktop DOS Box with no joystick 
   - `discover -s tests/host -p test_kernel_latency.py`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-gameport-report.md`.
+
+## Amendment 1 (2026-10-30 03:35, lead): Bio Menace stays inside its timer handler
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-gameport2`, branch `wt/fx-gameport2` from `wt/integ11b` (`4e3cfab90`). That base contains fx-gameport.
+
+**QEMU capture**, image `a41f1240…`, about 2 min after `BMENACE1.EXE` starts, at the "Initializing" hang. The file is `/home/peronslayer/Desktop/CiukiOS-wt-dos-cal/build/calibration/biomenace/12-sound-setup-3.hmp.txt`.
+- **Registers.** 10 `info registers` samples, 1 s apart, all in V86 (VM=1, IF=1, CPL=3):
+  - CS:IP = `2b91:00A0` in 9 samples and `2b91:0070` in 1;
+  - DS=`3a42`, ES=`0070`, SP=`FFAE`, EAX=EBX=`04A9`, ECX=`FFFF`.
+- **INT 8 vector** (0:0020h): `2b91:0049`.
+- **The clock words** DS:D3B4h/D3B6h (DS=3a42, linear 477D4h) read `0000 0000` at two reads 5 s apart.
+- **IRQ0 is delivered and acknowledged.** The `[dosvm]` records show:
+  - first, port 201h exits=10004 (the axis loop, which ends) and timer=301;
+  - then timer=1576 and port 20h (EOI) exits=1799, busy_pm=660, and no more 201h.
+- **Where the CPU is.** If `2b91:0049` is the handler at load-module `1A4C9h`, the load module starts at linear 11490h. Then `2b91:00A0` is load-module `1A520h`, inside the second timer handler (`1A51Bh`), and `0070` is `1A4F0h`.
+
+**Required:**
+1. **Analyse statically.** Use the decompressed load module you already analysed for round 1, in ignored scratch only. Disassemble `1A4C0h`–`1A5A0h` and every routine they call, and use the captured registers to determine:
+   - which loop the CPU is in;
+   - what it waits for: a port (61h, 40h–43h, the OPL status at 388h, the SB DSP at 22Xh), a memory flag, or a count in CX;
+   - why the clock at D3B4h never increments (wrong DS, or the increment is never reached);
+   - whether the handler is re-entered by the next tick.
+2. **Compare with real hardware and DOSBox.** Determine what a real PC (AdLib or Sound Blaster at A220 I7 D1, as BLASTER is set) or DOSBox returns for that wait, and find the CiukiOS emulation that differs: OPL3 timer and status flags, SB DSP, PIT readback, PPI port 61h, or PIC ISR/IRR state with nested IRQ0.
+3. **Fix the class** in the VM device emulation and add a host regression: an independently written fixture with the same wait pattern.
+4. **Cosmo's slow start.** If the same mechanism explains it, record that too.
+5. **Validation.** Update `docs/validation/fx-gameport.md`. The lead validates on QEMU.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the joystick, dosvm-section, kernel audio (`tests/host/audio/run.sh`) and kernel latency tests, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-gameport2-report.md`.
