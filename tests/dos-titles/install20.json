@@ -6399,12 +6399,12 @@
           "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T09:09:24Z",
+            "when": "2026-10-30T22:41:29Z",
             "profile": "qemu-t23",
-            "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
-            "run_id": "ad788ae6",
-            "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
-            "measured_seconds": 456,
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "60e3ced0",
+            "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+            "measured_seconds": 470,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -6419,8 +6419,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "46d0cc58efb5e7d181981358e9fe49c2c3cf9b5ed1ee25bf1a807e9525d09df0",
-                  "log": "e4698ed3fa80b9a582d0c3a369fd4e4f79036177ce49f9d7cb044f351dc99b13"
+                  "png": "8399747b06ed209781e6ae22546c5cd61abafb7e8db06048c48d6856ad09b6d0",
+                  "log": "f06db8d59cdfa8c13e27c6ef7ba24fa77cdfe64874d3c54d0295e29aae41dc2b"
                 }
               },
               {
@@ -6445,8 +6445,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "c6c454c5072ec5ef056417ff4a172bb304e2eb9f0dc1fb9c584de1e79b17e584",
-                  "log": "fc19c60740ff7ccbc1db95875fe6957374dffa4b83dfd89825886981f93f63be"
+                  "png": "551861ca3811bb042c51253fe58a292fd791324e814e6d5ae793b2f5e86b6157",
+                  "log": "b977d31cfe277b1c07183e0ce17998795a27249307fe16c3895ea3339066b1d5"
                 }
               }
             ]
@@ -6460,12 +6460,12 @@
           "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DESCENT2; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DESCENT2 as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T09:09:24Z",
+            "when": "2026-10-30T22:41:29Z",
             "profile": "qemu-t23",
-            "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
-            "run_id": "ad788ae6",
-            "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
-            "measured_seconds": 456,
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "60e3ced0",
+            "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+            "measured_seconds": 470,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -6489,8 +6489,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "8f59db797a042c9068049a5a5b60933243d4753e3be8473ffd17761d8d35f4b4",
-                  "log": "5d5d74053eeff5b054748f4316c5dbbbe0dacc75c8e32247a4e349f367f8e1e1"
+                  "png": "be95e605a7e68ab04bb277879a9b0146e5fe11525689bfdb882626be4480c445",
+                  "log": "8dd2013d17829dd18132be319d6af97591e6128d4992c127741d40ce2f2ab579"
                 }
               },
               {
@@ -6515,8 +6515,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "40cf06ec4651dda5a1d207bf95f68c02dd0b80fbeb1898a1e8ef516590d53245",
-                  "log": "abf842a13116eefe4db12fa96a4554623871fcbb79c7eab2d16370efa7e51a93"
+                  "png": "b69618749cf8cabde71a8795892e35f3ad3ab1dbbeb8b0177137837a732c4c53",
+                  "log": "a1c94a5bea7578b1bad38b29b83e14c6312e005cca6ef2de411d8ba74ac5f3ec"
                 }
               },
               {
@@ -6541,8 +6541,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "d3b24a71ce6cd976121e66f118a3a5a75e35c1347adb6bf4576d80d325f07056",
-                  "log": "1c6f921553a820b481cc623a806341c35d64c25497b88337d807a4b7b33cd488"
+                  "png": "437dc6ea835a117253aae735935aeb03ba66bf9f51aab1ef7ba4e997620b6779",
+                  "log": "37a5b58e8e04984bf7e88a50af613810ae40b1d5aee16936608893cf8886558e"
                 }
               },
               {
@@ -6564,8 +6564,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "3e9c26d070e3a37b86fb9c5847378bfa54f8de5db43756e7c28bdaa21f46006a",
-                  "log": "93036a6de3c66f5eba7d0149c0e04449578839dc0c405a751df81c44fb63f834"
+                  "png": "f03fc0387966b4b7b3af9ee74a77013e6c28a76258b3c6915bbf7649c818a76f",
+                  "log": "b60e015d4f58ed9380c11d4472ea5ff8ccaad1a126fbc25c08363fb790b45c3a"
                 }
               },
               {
@@ -6640,8 +6640,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "fa02f6b33b43894d7dbc51a50601e5fc08bdf8446099263a0881dff41885ba19",
-                  "log": "b845db0950c4cde2639607aa32d41f7cb46c003628b47630ca46cb9c514d0f1b"
+                  "png": "e3e7e2d29d05d82d6e11d88dd04e2c27e8192bae1b7a39527d50ab36bad63e76",
+                  "log": "29cf02c1917b0b53222a6a8e9de57e665a621481faf9605ad6073967fc44d024"
                 }
               },
               {
@@ -6663,8 +6663,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "1e742ea22805cc01c0cff5acd5ce78281cd0a17d581ccee9dd2e915fc8d0bfe8",
-                  "log": "40408c8e9a75c6d9c02e46d013a5833e0d028e1343631973e4a12d1968f3c7c3"
+                  "png": "0d9964721adc168a96d7874babf32f1328b1a18dfc2f3e5a55ddcee08d87cee9",
+                  "log": "c2998a90ce80a295f668ae2723cdc07a1bc545fd75660a3397d3403bcc1c3767"
                 }
               },
               {
@@ -6686,8 +6686,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "defa75c7cebad6f96fd5d103d39379c85985f347daeb0ce5358c055ae6e16915",
-                  "log": "71f265c28a88db6426fa37a9cfe266dbc7d165c3748f7dfd5bcbc9a2e1697602"
+                  "png": "b92aaac77c1ca162508a596087ebe01a03f173eefa5cd439fdece1ecee79013d",
+                  "log": "bcd32128c33929a6ac012bfeddf16d25e08b742544b42968cdf373aa2299f01f"
                 }
               }
             ]
@@ -6701,12 +6701,12 @@
           "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; General MIDI music via MPU-401 330h. Save settings and exit normally; retain generated configuration files. Outer README.TXT is the demo licence, without installation or sound menu instructions. Inspect INSTALL.EXE and the installed manual; confirm the actual setup executable. Select General MIDI via MPU-401 330h for music.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T09:09:24Z",
+            "when": "2026-10-30T22:41:29Z",
             "profile": "qemu-t23",
-            "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
-            "run_id": "ad788ae6",
-            "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
-            "measured_seconds": 456,
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "60e3ced0",
+            "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+            "measured_seconds": 470,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -6727,8 +6727,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "5352f3d73651ff10dd9cfaac2665eef43d9a7d2cc02ed310377ce06eb9bc2523",
-                  "log": "a2a04dedf43a3bc65d7b0b0f318690828e617cde7795686bc76aeede425100d9"
+                  "png": "3f1b61e6e2543676abea8f61edddc83eb4aef0ebe5ccb5f69b2d431b2006c18d",
+                  "log": "3b3068fa40aa86b18426df8ce7dfaec178d8665d383da4bfd359d36721eb8e9c"
                 }
               },
               {
@@ -6750,8 +6750,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "95ba10587c56ea66fad6ca9b0e1b5f208f7696fe82b014258c0f2362041b60e3",
-                  "log": "23c6560cab69b4acb67751608ad316741cc4904da006b86397b3d6a7616f6167"
+                  "png": "924b1f324ca54336c16d7e437779a85aa1a65913eb0b8cd9441dae40bed357bf",
+                  "log": "0f57f9051825dcd3cbbbfc86f5128d5d0e3b9d733dbff18fa47312becb19b9d5"
                 }
               },
               {
@@ -6773,8 +6773,8 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f9606b276d4ffcdc8fd10dec047abdbe8d2e0283209d541c97b0ee07ada0eb91",
-                  "log": "18f8ec3431c66a2042dc42453c53f8ce6da6e98642797e05cd3683571f27c8cc"
+                  "png": "48e21b599513468e8fa387a6a59c59edbd18bfa3bae330f17ddca04ce0bec9fc",
+                  "log": "7603dee796663f3d5eefd1b17b80f20de50e086699d8feb4546409b680ecead8"
                 }
               },
               {
@@ -6796,12 +6796,162 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "f3a741c0c307143dce24f1d08ea11450457a343e5381d7a716a459303a477cc7",
-                  "log": "d2df9212d3102e76c33458293d3e532942c8470a54e50c95efe8e179f4c6b09f"
+                  "png": "504e4de370581f1c24d230b9aa8d55ca43bf317f0f4af0ee402a19bd6e1d1e45",
+                  "log": "77c872a3f3482a2d7d8d5013d9dd5bb14cb56edda09bc17a4ccf64823c5437d7"
                 }
               },
               {
                 "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "571a11766a01a47b73f660e68540355a16f4faf7d56e0d0ced91057079a77cde",
+                  "log": "e1b5ffe39939b0fc26f7ee57514a017658d75bfcaf36c2a03c156f0df2a61516"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9f26706cae53d7c3380609491f278ede83cc9c6bec721bf09f522e9907a4ff1b",
+                  "log": "2f0c3cdcfcf3c3be925a956e6467977a1c8c50a6b7cd9fab515c775040450194"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "down"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5254fd9fd70fc4ce27c77b7a587c004afedf2101e0461a56e191aba1da6c91c6",
+                  "log": "b521daa6078adb6abee01b948e5dcd2e61d735960312ab9d82ee287307edfebc"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "down"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "c88b4058019c630f914a6f12c53e3fa766886f391a9e03592ae86b571bc453f5",
+                  "log": "a45c7c7d0a8848734342472752669096615be6495a8e753a1e9660589b670bc5"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "06b419719a4bedb76d80ce1ff014cd8b12e86ee2707992e85da4938bc9f5a21e",
+                  "log": "0a5524afe5c3fd229bc6ddb6b0979d8454fb5fad87d5f0573fe54748774423a2"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b724728266b024b9e7483c5563fc7f9628aa15e7fdc1830185ac09d726f5eadb",
+                  "log": "f3da1f029404d8177398f4874aadaedc0130226c29d063fe0598d4159e6fca3c"
+                }
+              },
+              {
+                "name": "sound-setup-11",
                 "actions": [
                   {
                     "keys": [
@@ -6819,12 +6969,12 @@
                 "result": "quiet",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "b6c4c4b6698af0b51472d26a593990fc0570e5465063cb6239a52331e7b93106",
-                  "log": "86011f398936474cc4b93be123dbcb4d907fddbc1f0e5125857384c5ea171544"
+                  "png": "92932979ae1fe790b8c315bc2a9ff2b38f42d28b0e8fa5fee91cfbf4fec57488",
+                  "log": "eeedf1be1b848cfb074c0b1b35b3755e358935bd41ed8dc2f357e2324b70964d"
                 }
               },
               {
-                "name": "sound-setup-6",
+                "name": "sound-setup-12",
                 "actions": [
                   {
                     "keys": [
@@ -6842,8 +6992,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "4e56340e3e4ed638da3c80beaf8f6ed3054e13575f807ddfe1afb11f61b54713",
-                  "log": "b16f72c29ae36608cfcfcb7af800868c93650579dff837ce0b86378d41a4ca2b"
+                  "png": "05fefc75f4e01c1967e33f29259a673362bf986767a1fccb68e25de988735d45",
+                  "log": "d8ad911a14a1c37d48ddcfb0a0f6342809c65c76cb68a566c711df7492b4e148"
                 }
               }
             ]
@@ -6857,12 +7007,12 @@
           "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\DESCENT2 from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
           "calibration": {
             "reviewer": "Lead",
-            "when": "2026-10-30T09:09:24Z",
+            "when": "2026-10-30T22:41:29Z",
             "profile": "qemu-t23",
-            "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
-            "run_id": "ad788ae6",
-            "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
-            "measured_seconds": 456,
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "60e3ced0",
+            "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+            "measured_seconds": 470,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -6886,8 +7036,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "46bd1c15dbd7ec3bd62f6beba821f9ceb4de869bc3407f16a0b457ebaaf7cae6",
-                  "log": "347e4c1886be3a7a7252a8c119e622bcd59bf5184904d30c795a252cbad8ae2e"
+                  "png": "0f9d32cee6239c3bcd5afb51bba485d3d16f57574d300d5464dc1310107802fc",
+                  "log": "5793db9eb5bb7fafa2a0152fb6c1246697b1a7539b47fefd9bb8e1d58a3d407d"
                 }
               },
               {
@@ -6912,8 +7062,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "474b56d5a5d162843c101a77d191636ae54167fd1467736c6fefc47efe596d96",
-                  "log": "760cc69509b4dfbc0e9a5a3158536a1379150a552ebe4d8c8ba3b3d53da5cb66"
+                  "png": "eb5a73f34519befde8e65199702378420f7e5a594a773659dd89a3fd8d69121f",
+                  "log": "c07acd92f1270f7c4a9271e0f318ea0ae3532fb97149043df2dc4227de09829b"
                 }
               },
               {
@@ -6938,8 +7088,8 @@
                 "result": "idle",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "9abb471ac3e5a0a68c16fe207c057ac8c6f60ef18c60ee233eec600c4a42388e",
-                  "log": "da4f664db4458be86daeb301bf23a247ddc8d2152bee3053287abdad509ba315"
+                  "png": "ec217b5c01a23f444a9840cf7096017da457b7e603cbc3919bacd2e80fd004a4",
+                  "log": "cd904e756153216efc3f2267de4e39caafddf31001a92a869fc58351704e9bc5"
                 }
               },
               {
@@ -6964,8 +7114,8 @@
                 "result": "matched",
                 "captures": {
                   "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
-                  "png": "050d9d04895faaa4299a4c0d5b85987e56e60a6bb990360a301699793dc5bca3",
-                  "log": "975c0914b3bfb9bb525a93b6c26d7689ef209bc403a3cdd96dd5b347cc2c4794"
+                  "png": "3486dbd8b61bb8e909084d0eafee97d80bfaf90a6de52d3d54bb7780bbca356c",
+                  "log": "01cb794e048798fb9fe44794c3635cefc2e0acf191254bd6c2c02ebbcf7e6e19"
                 }
               }
             ]

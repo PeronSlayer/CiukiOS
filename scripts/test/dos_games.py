@@ -32,7 +32,10 @@ TITLE_KEYS = {'id', 'name', 'target', 'executable', 'genre', 'coverage_targets',
 # Optional: input from the main menu into the game, sent after the menu music is proven
 # (Terminal Velocity mixes its music into the digital stream: the check must hear it at the
 # menu before any action can trigger an effect; lead 2026-10-30).
-OPTIONAL_TITLE_KEYS = {'start', 'begin'}
+OPTIONAL_TITLE_KEYS = {'start', 'begin', 'music_note'}
+# Music played from red-book CD tracks (Quake): the edition in the catalog may carry no tracks, so
+# no music check applies and `music_note` says why (lead 2026-10-30); the effects checks stay.
+MUSIC_SOURCES = ('digital', 'opl', 'general-midi', 'cd-audio')
 
 
 def require(ok, message):
@@ -58,7 +61,11 @@ def load(root=ROOT):
         dos_titles.dos_path(title['target']); dos_titles.dos_path(title['executable'])
         require('/' not in title['target'] and '.' not in title['target'] and '/' not in title['executable'], 'direct executable')
         require(title['audio'] in ('digital', 'opl', 'both'), 'audible title required')
-        require(title['music'] in ('digital', 'opl', 'general-midi'), 'music source')
+        require(title['music'] in MUSIC_SOURCES, 'music source')
+        require(('music_note' in title) == (title['music'] == 'cd-audio'), 'a music_note exactly for CD-audio music')
+        if 'music_note' in title:
+            require(isinstance(title['music_note'], str) and 20 <= len(title['music_note']) <= 400
+                    and title['music_note'].isascii(), 'music_note text')
         for phase in ('enter', 'play', 'quit'):
             validate_inputs(title[phase])
         for phase in ('start', 'begin'):

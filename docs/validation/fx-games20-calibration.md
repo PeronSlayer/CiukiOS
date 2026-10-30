@@ -821,6 +821,170 @@ the earlier pin in one byte (offset 742: 0x4f where the old pin had 0x4b).
 This is state the game writes into its own config, so the tree was re-pinned
 (`pin-installed`).
 
+**Gameplay titles parked on kernel defects** (Beta image 343a6682, lead
+decision 2026-10-30). The lead is opening directives for these. Each line
+gives the evidence run and its records:
+
+- keen4 (OPL music): runs `b2c2b47c` and `cb99e57e`.
+  - Fullscreen and the world map are reached, and the AdLib initialisation
+    burst is seen (`perf_port 0388 exits=11190`).
+  - After it there is no `opl_writes` record and no further OPL write. On
+    bfb587cd, `a98962e8` had logged `opl_writes=418` and later bursts.
+  - The VM is software-interrupt bound (`perf_cost cause=rm_int` about
+    30,500 exits, about 0.76 s, per 2 s window). IRQ0 is delivered at about
+    80/s, against the 560 Hz the id sound code programs for AdLib.
+- duke3d (sound IRQ): run `7821e95f`.
+  - Fullscreen 13h, `play_dma=1 hz=11000` and `opl_writes=262` are all
+    reached.
+  - Then `[dpmi] fail fn=000b bx=0` and `fn=0001 bx=024f`, with
+    `irq_wait irq=7 isr=0080`, first at depth 2 inside INT 10h AH=0Eh, then
+    at depth 0 for the rest of the run. The cadence shows `merged=1273
+    if_clear=19160`.
+- terminal (keys at Select Mission): run `1ffafeeb`.
+  - The window, fullscreen, menu music (`menu-digital`, `menu-music-1/2`)
+    and begin all pass.
+  - "Select Mission" then ignores every key (five Enters, Up, Ctrl, Esc, Y)
+    while the VM runs in protected mode (`perf_cost cause=switch` about 5,200
+    exits per window). There is no `irq_wait`.
+  - TV also logs `[dpmi] memory … reported=0176b000 largest=0161f000`: 0500h
+    reports more than 0501h then grants.
+- raptor (keys at dialogs): runs `884974dd`, `5b699897`, `b8bec067`,
+  `4966250c`, `357ad01e` and `e0f4d5e7` (bfb587cd), and `a59b7246`
+  (343a6682).
+  - Enter at Choose Difficulty, NAVCOM and "Abort Mission?" is taken in some
+    runs and ignored in others. Wake keys only help part of the time.
+- jazz (gameplay): run `739f5e99`. After fx-dpmi16, `JAZZ.EXE` stops the VM:
+  `lifecycle stage=stop reason=2 vector=13 eip=000f104c`, with no `[dpmi]`
+  record.
+- shadowwarrior (gameplay): run `f6cf25f5`, under host load from acc-t23 and
+  four explorations.
+  - `ifs-fail fn=1108 err=-205 name=SW.GRP dos=30` produces "Read fault
+    error reading drive C, Retry, Ignore, Fail?" at "Loading sound and
+    graphics".
+  - The lead's rule: a DOS read must never fail into INT 24h because the host
+    or the VM is slow.
+  - A quiet rerun follows.
+
+Bio Menace's quit (fx-biomquit) and the Hexen/TV/Duke3D first-frame window
+(fx-dosreveal) are fixed on 343a6682: Bio Menace `5c8a7080` and Hexen
+`ef689dc4` pass every step.
+
+**Hexen and Bio Menace gameplay promoted on 343a6682** (standing gameplay
+rule, reviewer Lead).
+
+Hexen:
+- Route: start `w120, ret, w3`. The window opens only after G20RUN's copy;
+  the Enter dismisses the "4 Level Demo Version, Press any key" banner.
+- Enter: `w45, esc, w4, ret, w4, ret, w4, ret, w12` goes through the title,
+  the main menu, New Game, Fighter and the skill.
+- Play: `up, ctrl`. Quit: `f10, w2, y` ("are you sure you want to quit?").
+- The Esc came 8 s after the switch to graphics in the earlier route, inside
+  the loading bar, and aborted Hexen. 45 s fixes it.
+- Pair `67ef244d` / `42cbe3ef`, every step passes: fullscreen (mode 12h
+  first), digital `play_dma=1 hz=11025`, OPL `opl_writes=281`, quit,
+  `data_loss=0`.
+- The tree: 12 files, `HEXEN.CFG` rewritten on quit (config), sealed.
+- The region `[72,322,496,54]` (LIFE, mana, inventory arch, A.C.; the life
+  chain and its gem are left out) is identical: `b89eda36…`.
+- Recorded: `42cbe3ef`.
+
+Bio Menace:
+- Route: start `w120, ret, w3` dismisses "Ready - Press a Key".
+- Enter: `w60, ret, w8, ret, w5, ret, w5, ret, w15` goes through the intro,
+  the technical-help screen, the title, Main Menu New Game, then Begin Normal
+  Game.
+- Quit: Esc opens the Main Menu, Esc again asks "Really quit?", and Y quits.
+- Pair `c7574a0c` / `86bb7de8`, every step passes: fullscreen mode 0Dh, OPL
+  `opl_writes=483`, quit, `data_loss=0`.
+- The tree: 15 files, unchanged, sealed.
+- The region `[4,10,216,60]` (the score, ammo, lives, grenades and keys
+  panel) is identical: `7af18418…`.
+- Recorded: `86bb7de8`.
+
+**Quake gameplay and its music** (lead 2026-10-30).
+
+Quake plays its music from red-book CD tracks. The shareware QUAKE101 package
+carries no CD tracks: the VM's CD-audio service reports `cdaudio … result=no_tracks`.
+So this edition has no music to check. The catalog now records:
+- `"music": "cd-audio"` and coverage music `cd-audio`, with a `music_note`
+  that gives the reason;
+- `dos_games` accepts `cd-audio` only together with a `music_note`, and adds
+  no music check for it;
+- the SB16 digital effects check stays required.
+
+Red-book CD audio itself will be verified with a title that ships audio
+tracks.
+
+The gameplay route:
+- Enter: `w45, esc, w4, ret, w4, ret, w15` goes from demo1 through Esc, Single
+  Player and New Game to the start map.
+- Play: `up, ctrl`.
+- Quit: through the console, `grave_accent, w2, q, u, i, t, ret`.
+
+Pair `2756f1af` / `27d0fa4a` (343a6682):
+- Every step passes: fullscreen 13h, digital `play_dma=5 hz=11025
+  units=2048` (16-bit DMA 5), checkpoint, play, quit, `returned early=0`,
+  `cleanup data_loss=0`, desktop.
+- The tree: 17 files, unchanged, sealed.
+
+The region `[272,350,368,50]` (health 100, the shells icon and ammo 25) is
+identical in both runs (`ba80b1f4…`). The face animates and the 3D view
+depends on timing, so both are left out. Recorded: `27d0fa4a`.
+
+**Descent gameplay promoted on 343a6682** (standing gameplay rule, reviewer
+Lead). fx-dpmiconf fixes the "Error locking midi callback function" stop.
+
+Route:
+- The first launch loads data for about 100 s, then asks for a pilot name
+  (keys typed during the load are lost).
+- Enter: `w100, w20, a, c, e, ret` creates pilot "ace". Then `w8, ret`
+  selects Keyboard Only, `w10, ret` New Game, `w8, ret` Rookie, and
+  `w12, esc` skips the briefing; `w20`.
+- Quit: Esc opens "Abort game? YES/NO" with YES highlighted, where Y does
+  nothing, so Enter on YES. Then Up wraps to Quit in the main menu, Enter
+  shows the "Register Descent!" screen, and Enter returns to DOS.
+
+Pair `06cfe983` / `e2966e8c`:
+- Every step passes: fullscreen 13h, digital `play_dma=1 hz=11025`, OPL,
+  quit, `data_loss=0`.
+- The tree: 17 files. `DESCENT.CFG` is rewritten (config), and `ACE.PLR` is
+  added: the pilot file Descent creates for a new pilot, a runtime file like
+  TV's `VOX.INI`.
+
+The region `[392,300,128,86]` is the secondary-weapon panel (CONCSN MISSILE
+006), identical in both runs (`df831705…`). The 3D view, the shield icon and
+the energy gauges are left out. Recorded: `e2966e8c`.
+
+**Descent II: General MIDI by hand** (lead decision 2026-10-30, option a). The
+earlier install route accepted Auto Detect's music card, SB Pro/16 PAS 16
+(OPL3) at 388, so `DESCENT.CFG` had `MidiDeviceID=0xa009`, `MidiPort=0x388`,
+and the catalog's `general-midi` music could not be checked
+(`43199598`: OPL only).
+
+HMI SETUP's Select Music Card list (probe on 343a6682) is: None, Sound
+Blaster FM (OPL2), SB Pro/16 PAS 16 (OPL3) (highlighted, the current
+choice), Sound Blaster AWE32, General MIDI, Gravis Ultrasound. The list wraps
+around. The install route now:
+- presses Up to reach Change Music Card, then Enter;
+- presses Down twice, one key per step, to reach General MIDI, then Enter;
+- in Select Port, presses Enter on 330 (default);
+- leaves Setup Information showing "Music: General MIDI, Port: 330".
+
+Exploration `60e3ced0` passed with 25/25 steps and 0 unmatched. It was
+re-promoted (reviewer Lead, measured 470 s). `DESCENT.CFG` now has
+`MidiDeviceID=0xa001`, `MidiPort=0x330` and was re-pinned. Every other file
+matches the earlier installer-reproduced pins (`72197ecd`, `ad788ae6`).
+
+Gameplay `a5e4052c` with General MIDI:
+- Digital and OPL pass.
+- The game writes to the MPU-401: `perf_port port=0330` about 30-57 exits per
+  window, each paired with a status read on 0331.
+- No `midi_bytes`/`note_ons` record appears. In `dosvm_sb16.c` that record
+  sits after `else if (!verbose) return;`, so normal boots never print it.
+  This is the same evidence-gating class that fx-audioevid fixed for the
+  attach, `play_dma` and `opl_writes` records. Descent II gameplay waits for
+  that record.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."
