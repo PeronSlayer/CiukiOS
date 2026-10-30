@@ -353,6 +353,150 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
+      "screen": "Up: Change Music Card highlighted",
+      "instruction": "Keys: up",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Enter on Change Music Card: Select Music Card (SB Pro/16, PAS 16 (OPL3) highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Down 2/2: General MIDI highlighted",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Enter on General MIDI: the MIDI port choice expected (330)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter: port accepted; Setup Information shows Music: General MIDI expected",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
       "screen": "Esc on the Main Menu: \"Save changes?\" (Yes highlighted)",
       "instruction": "Keys: esc",
       "source_line": 665,
@@ -373,7 +517,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-6",
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Save changes? Yes: back to DOS",
       "instruction": "Keys: ret",

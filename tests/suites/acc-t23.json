@@ -5070,14 +5070,63 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 100
+      },
+      {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
-        "ret",
+        "a",
+        "c",
+        "e",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
       }
      ]
     },
@@ -5142,10 +5191,46 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
@@ -10583,14 +10668,63 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 100
+        },
+        {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "ret",
-          "ret",
-          "ret",
+          "a",
+          "c",
+          "e",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
         }
        ]
       },
@@ -10669,10 +10803,46 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
@@ -10801,14 +10971,63 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 100
+        },
+        {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "ret",
-          "ret",
-          "ret",
+          "a",
+          "c",
+          "e",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
         }
        ]
       },
@@ -10887,10 +11106,46 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,

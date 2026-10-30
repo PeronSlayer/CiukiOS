@@ -931,6 +931,60 @@ The region `[272,350,368,50]` (health 100, the shells icon and ammo 25) is
 identical in both runs (`ba80b1f4…`). The face animates and the 3D view
 depends on timing, so both are left out. Recorded: `27d0fa4a`.
 
+**Descent gameplay promoted on 343a6682** (standing gameplay rule, reviewer
+Lead). fx-dpmiconf fixes the "Error locking midi callback function" stop.
+
+Route:
+- The first launch loads data for about 100 s, then asks for a pilot name
+  (keys typed during the load are lost).
+- Enter: `w100, w20, a, c, e, ret` creates pilot "ace". Then `w8, ret`
+  selects Keyboard Only, `w10, ret` New Game, `w8, ret` Rookie, and
+  `w12, esc` skips the briefing; `w20`.
+- Quit: Esc opens "Abort game? YES/NO" with YES highlighted, where Y does
+  nothing, so Enter on YES. Then Up wraps to Quit in the main menu, Enter
+  shows the "Register Descent!" screen, and Enter returns to DOS.
+
+Pair `06cfe983` / `e2966e8c`:
+- Every step passes: fullscreen 13h, digital `play_dma=1 hz=11025`, OPL,
+  quit, `data_loss=0`.
+- The tree: 17 files. `DESCENT.CFG` is rewritten (config), and `ACE.PLR` is
+  added: the pilot file Descent creates for a new pilot, a runtime file like
+  TV's `VOX.INI`.
+
+The region `[392,300,128,86]` is the secondary-weapon panel (CONCSN MISSILE
+006), identical in both runs (`df831705…`). The 3D view, the shield icon and
+the energy gauges are left out. Recorded: `e2966e8c`.
+
+**Descent II: General MIDI by hand** (lead decision 2026-10-30, option a). The
+earlier install route accepted Auto Detect's music card, SB Pro/16 PAS 16
+(OPL3) at 388, so `DESCENT.CFG` had `MidiDeviceID=0xa009`, `MidiPort=0x388`,
+and the catalog's `general-midi` music could not be checked
+(`43199598`: OPL only).
+
+HMI SETUP's Select Music Card list (probe on 343a6682) is: None, Sound
+Blaster FM (OPL2), SB Pro/16 PAS 16 (OPL3) (highlighted, the current
+choice), Sound Blaster AWE32, General MIDI, Gravis Ultrasound. The list wraps
+around. The install route now:
+- presses Up to reach Change Music Card, then Enter;
+- presses Down twice, one key per step, to reach General MIDI, then Enter;
+- in Select Port, presses Enter on 330 (default);
+- leaves Setup Information showing "Music: General MIDI, Port: 330".
+
+Exploration `60e3ced0` passed with 25/25 steps and 0 unmatched. It was
+re-promoted (reviewer Lead, measured 470 s). `DESCENT.CFG` now has
+`MidiDeviceID=0xa001`, `MidiPort=0x330` and was re-pinned. Every other file
+matches the earlier installer-reproduced pins (`72197ecd`, `ad788ae6`).
+
+Gameplay `a5e4052c` with General MIDI:
+- Digital and OPL pass.
+- The game writes to the MPU-401: `perf_port port=0330` about 30-57 exits per
+  window, each paired with a status read on 0331.
+- No `midi_bytes`/`note_ons` record appears. In `dosvm_sb16.c` that record
+  sits after `else if (!verbose) return;`, so normal boots never print it.
+  This is the same evidence-gating class that fx-audioevid fixed for the
+  attach, `play_dma` and `opl_writes` records. Descent II gameplay waits for
+  that record.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."

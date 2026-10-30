@@ -1192,10 +1192,35 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 100
+        },
+        {
+          "wait": 20
+        },
+        "a",
+        "c",
+        "e",
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
+        {
+          "wait": 10
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 12
+        },
+        "esc",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -1203,9 +1228,21 @@
       ],
       "quit": [
         "esc",
-        "esc",
-        "up",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 10
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 10
+        },
         "ret"
       ],
       "lan": {
@@ -1216,7 +1253,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:49:20Z",
+        "run_id": "e2966e8c",
+        "steps_identity": "3146c6d59764352e1b0fc67bd20d77638bff312b480b6579ae4ff3498625cbce",
+        "captures": {
+          "checkpoint.log": "3d12cac68dbd7eef9f8a1befeb67d37198adb4f634b6b4829e7307fd31f3ba8a",
+          "checkpoint.png": "fd22423345aab3a673f54e0067d4d0abf3df332979fa03d3a9ac832163370d90",
+          "checkpoint.ppm": "d77401c8a2abb422994aec4b7efda453da04749124a1a45c2a50055a9cad43ca"
+        },
+        "single": {
+          "region": [
+            392,
+            300,
+            128,
+            86
+          ],
+          "sha256": "df831705286eaec58491fbac57a0cd365029983546bcd255701fd8927fd0af38"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/descent-installed",
         "files": [

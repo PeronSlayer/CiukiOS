@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "title": "descent",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 100
+    },
+    {
+      "wait": 20
+    },
+    "a",
+    "c",
+    "e",
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 12
+    },
+    "esc",
+    {
+      "wait": 20
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "up",
+    {
+      "wait": 3
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "ret"
+  ],
+  "region": [
+    392,
+    300,
+    128,
+    86
+  ],
+  "verified": true
+}
