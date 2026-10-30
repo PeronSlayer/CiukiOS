@@ -4704,36 +4704,642 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T11:03:20Z",
+            "profile": "qemu-t23",
+            "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
+            "run_id": "2c8c27f0",
+            "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ba03dde820cf4aa81c8963c47ef6120d3884b329a23c541ec4d9456aa884c526",
+                  "log": "45f6db5745bade4ef85f86d375dd70b3f817009a94580e20bdc05156d56d17b7"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b868e602c0ec216c92408875256b84cf82a88eb8627642ab3d3727b85acb5bd0",
+                  "log": "95814e3c90b731a2aa75838324b686a13f08855fe54c60e3893129bcd16974d8"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "original-installer",
           "command": "D:\\SYSTEM\\MEDIA\\COSMO\\INSTALL.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\COSMO; run INSTALL.EXE to natural exit. Enter C:\\GAME\\COSMO as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\COSMO; run INSTALL.EXE to natural exit. Enter C:\\GAME\\COSMO as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T11:03:20Z",
+            "profile": "qemu-t23",
+            "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
+            "run_id": "2c8c27f0",
+            "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "steps": [
+              {
+                "name": "original-installer-1",
+                "actions": [
+                  {
+                    "text": "D:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "af417585d2cd89df794e6ff6ee3297e221dd62371a4c424b7cb36f4bc2dc4f89",
+                  "log": "8c6ce3b15e80e5f949b36ef141576174a94c4bda4627953b7e25f666f1df567c"
+                }
+              },
+              {
+                "name": "original-installer-2",
+                "actions": [
+                  {
+                    "text": "CD D:\\SYSTEM\\MEDIA\\COSMO"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "2c6f47bfb88cd397890b9e6ff62e5f2645cde48eb8d46ff6b32c550ec7c4394e",
+                  "log": "e979cc0705e284d85e94606f093ac61b9a4abcc67bee7468ebe47e5a398a34f9"
+                }
+              },
+              {
+                "name": "original-installer-3",
+                "actions": [
+                  {
+                    "text": "INSTALL.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "26040b6b8a218774b2c5e5a60ce8e4dba12f2e09b5c2dc2c01e3fb73622ed783",
+                  "log": "2aedbfc54df4a2da15ee5560b8b8ed68dd33d4eee1673339e454ed4f3107914d"
+                }
+              },
+              {
+                "name": "original-installer-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "566fe7c3133d2ff6f015ef414c94b049875536c7bfb8ff9c122938667a37198a",
+                  "log": "23ac1f289fcd68b93935d69230775db0a6edd26508bb5408b4e593e38263e615"
+                }
+              },
+              {
+                "name": "original-installer-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3113ed6611332b0c26693603b4cbf3f1ff3ae6a8263e03d8392f76060e622360",
+                  "log": "fb2ec940f8149b8130616b998568a474dee4d65ff93ed8d4d53b8f79e900c171"
+                }
+              },
+              {
+                "name": "original-installer-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "end"
+                    ]
+                  },
+                  {
+                    "keys": [
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace"
+                    ],
+                    "pause": 0.05
+                  },
+                  {
+                    "text": "C:\\GAME\\COSMO"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d0699322a874d3c8e13f0db8124b17fb99c32b9eb6d7024ee2a044d8d929b87f",
+                  "log": "6be8781a12719c97becf62e70f72f9cd7df4a3765d4e40ff7cbe2e4ce42039e1"
+                }
+              },
+              {
+                "name": "original-installer-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ae2e59c3b8c8d6806b857e2058050cabadd9226abe4395282bd65eec6cf26b02",
+                  "log": "08af2f3aa1c25068e19e94238fd09557d21e9bfe3ba3b553843381ebbddb73c7"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\COSMO\\COSMO1.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "COSMO1.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No standalone manual or sound setup is present in this payload. Inspect built-in help and the sound menu in COSMO1.EXE; do not invent an F-key/menu route."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No standalone manual or sound setup is present in this payload. Inspect built-in help and the sound menu in COSMO1.EXE; do not invent an F-key/menu route.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T11:03:20Z",
+            "profile": "qemu-t23",
+            "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
+            "run_id": "2c8c27f0",
+            "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "09aee8687b177f62a4d14598d6e35302453be4d556ad04d07654f098988264a6",
+                  "log": "97d0c1f9b58ce9f4f71d43945d1e00502b16be15132eb99bd68d93da87ce7bb3"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\COSMO"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3631763c9808ecd03804072670b1fa06a9b6580fa1ae45db0dd139adb69b5bae",
+                  "log": "ddfbe8cc9be1200664d9e26f80dbbc47ecc2d12ecd0222ade83c7a6d341ca946"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "COSMO1.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 300,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "97e33959d53383dcdaafc0eabe12a51010735d276ca192e755e5f38232aa4881",
+                  "log": "4e88fcad1dc3326cfe32e716ed5f6e47adf302a379cf52960eb6cf0959b441c4"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cb1818388e8abd17ebe3ccfe7fed6ecbe4fda26d109855ee9c5f859592d1198d",
+                  "log": "bab2e93f2bda6126014bb030d91e2892912a333e1555a2a315928377db360aed"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "22b38a20063af6546762766c1925e67386a71f800538eed2f2cadaa3eebd4e99",
+                  "log": "111e690d8649f2ed6258dfc8a6c54c117b03fb28b26eb0d63577d8e1cce4970e"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "timeout",
+                  "seconds": 10,
+                  "timeout": 10,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "elapsed",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "8d1bd051707839d064dc5895b3f413fcbe3f287bca90e773fff1fb9555ac8d7c",
+                  "log": "5ed55f3d08efb1e5b8b5c93b2fe8fefa3db62549ada374ad011ad77bc9900f35"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "q"
+                    ],
+                    "pause": 0.8,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "timeout",
+                  "seconds": 10,
+                  "timeout": 10,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "elapsed",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "c0399d363702d4029b584894de5df16906049df0490f80fe05d6151b97204dd7",
+                  "log": "829f6dda1bee483c9cef5bff569bfd58384670bd20f54fcda675a27831e29b6f"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "y"
+                    ],
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 300,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3c139409db448ca6a98458071a7cb34286e51a16a430b5fbb1ac9db7ba1c3b21",
+                  "log": "952d0ae05456987ffab73a108c6a0f46b0fe3e4dc0c6c095415bcd6992ee8f2d"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\COSMO from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\COSMO from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T11:03:20Z",
+            "profile": "qemu-t23",
+            "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
+            "run_id": "2c8c27f0",
+            "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "beff2a083548f645932409447755532c756f85c054da8b956e4baf895bd129bb",
+                  "log": "d8a1926202a9f328464143c426a20940004a2fda1fa9efd926d3260bf184a5f2"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5b2b60ba98656757b90398bfb8077a66adb8429c1dd4ad2bfb62161077bfcdc6",
+                  "log": "c6d44bb18a1a8d8d13f111445c55190f27797e180a0e6562e1fd1ea177e54519"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\COSMO"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e8fc16e1fb80f907b89e3b2377a4bcca9a07192cefbdb53c19942e88b6c1a963",
+                  "log": "bcf4502f551a55dd3d46a8c2b9fc10d863c6137149717144af696fa2b70d6f6e"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "dde55a59e17346d7f43f89b32b8f5f91b652082c43e77e29934470af04c208b0",
+                  "log": "0814669cd5755f32abb172a8944643b084653e2083ecf6cdf7170ed64ad1ab00"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "COSMO1.CFG"
+        ]
       }
     },
     {

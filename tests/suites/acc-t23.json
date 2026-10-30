@@ -16445,17 +16445,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Cosmo original installation and sound setup",
+   "timeout": 7200,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -16464,26 +16463,519 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: COSSW12.SHR!COSMO1.EXE SHA-256 9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047; INSTALL.EXE SHA-256 c4fa5d6137dfc466502f52ffa2d1ddc0b4b4a03fc1acc8b96e4e969ba4ca92f1"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\COSMO; run INSTALL.EXE to natural exit. Enter C:\\GAME\\COSMO as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\COSMO\\INSTALL.EXE Sources: COSSW12.SHR!COSMO1.EXE SHA-256 9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047; INSTALL.EXE SHA-256 c4fa5d6137dfc466502f52ffa2d1ddc0b4b4a03fc1acc8b96e4e969ba4ca92f1"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: COSMO1.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. No standalone manual or sound setup is present in this payload. Inspect built-in help and the sound menu in COSMO1.EXE; do not invent an F-key/menu route. DOS command after the prompt is calibrated: C:\\GAME\\COSMO\\COSMO1.EXE Sources: COSSW12.SHR!COSMO1.EXE SHA-256 9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047; INSTALL.EXE SHA-256 c4fa5d6137dfc466502f52ffa2d1ddc0b4b4a03fc1acc8b96e4e969ba4ca92f1"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\COSMO from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: COSSW12.SHR!COSMO1.EXE SHA-256 9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047; INSTALL.EXE SHA-256 c4fa5d6137dfc466502f52ffa2d1ddc0b4b4a03fc1acc8b96e4e969ba4ca92f1"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "cosmo",
+    "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
+    "profile": "qemu-t23",
+    "run_id": "2c8c27f0",
+    "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "D:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "CD D:\\SYSTEM\\MEDIA\\COSMO"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\COSMO"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\COSMO"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "COSMO1.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 300,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 10,
+       "timeout": 10,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "q"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 10,
+       "timeout": 10,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ],
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 300,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\COSMO"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-duke2",

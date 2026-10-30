@@ -380,7 +380,7 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Enter: the Forbidden Planet title (the Main Menu once port 60h keeps the last byte)",
+      "screen": "Enter at the Forbidden Planet title: MAIN MENU (B)egin New Game ... Q)uit Game)",
       "instruction": "Keys: ret",
       "source_line": 196,
       "actions": [
@@ -393,18 +393,18 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 10,
+        "timeout": 10,
+        "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Q at the Main Menu: \"Are you sure you want to quit?\"",
+      "screen": "Q at the MAIN MENU: \"Are you sure you want to quit?\"",
       "instruction": "Keys: q",
       "source_line": 196,
       "actions": [
@@ -417,13 +417,13 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 10,
+        "timeout": 10,
+        "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
@@ -446,7 +446,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -471,7 +471,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -496,7 +496,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -521,7 +521,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -546,7 +546,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

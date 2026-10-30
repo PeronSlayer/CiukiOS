@@ -1162,7 +1162,38 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/cosmo-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COSMO1.CFG",
+            "size": 136,
+            "sha256": "1f8d87f2e6398e36c7ac4e1dbceb787d25fa42d8792b9ac5028d4bde174b2f7c"
+          },
+          {
+            "path": "COSMO1.EXE",
+            "size": 62081,
+            "sha256": "9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047"
+          },
+          {
+            "path": "COSMO1.STN",
+            "size": 607004,
+            "sha256": "55963b5331a7159fe6ca134e9ab807e59e6ef798057fc28a1081c1e6a273ff52"
+          },
+          {
+            "path": "COSMO1.VOL",
+            "size": 1359939,
+            "sha256": "f578a1b72423e83b363c5c019faac5b96124f39bc4a2ec4ee09cabc29f3a63fd"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7305,
+            "sha256": "9e14a0c24dc9e9b87f6e7b663ffdd3ef90b70e8becf84dd7262724409337d3fc"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

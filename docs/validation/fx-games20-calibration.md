@@ -464,6 +464,10 @@ reached Sound. A diagnosis run with a screendump after every key follows.
 - blakestone `985845e0`: compare-installed PASS, 18 same, `CONFIG.BS1` config
   (written on "Quit to DOS"). Route: MAIN OPTIONS, Game Options, Sound (effects,
   digitized sound and music on AdLib/Sound Blaster), Esc x3 and Y.
+- cosmo `2c8c27f0` (image `af6a3cec…`, with the port 60h fix): compare-installed
+  PASS, 5 same, `COSMO1.CFG` config (written on quit). Enter at the Forbidden
+  Planet title opens the MAIN MENU, then Q and Y. The menu's wait spinner
+  animates, so those two steps use fixed 10 s waits.
 
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
