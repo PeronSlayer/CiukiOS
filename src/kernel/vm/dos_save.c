@@ -77,7 +77,7 @@ static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
 void dos_save_release(struct dos_save *s)
 {
     buffer_release(s,s->buffer); buffer_release(s,s->frozen);
-    s->buffer=s->frozen=0; s->writing=false;
+    s->buffer=s->frozen=0; s->writing=false; s->held_sectors=0;
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) {
         if (s->release) s->release(s->memory,s->index[i]); else fs_page_free(s->index[i]);
         s->index[i]=0; s->index_pages--; fs_service();
@@ -251,7 +251,7 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
     /* Buffering belongs to the current backing provider. Reopening a
      * released object must not retain another provider's append callback. */
-    s->buffering=false; s->append=0; s->reserve=0; s->capacity_end=0; s->admission_need=s->close_sectors=0;
+    s->buffering=false; s->append=0; s->reserve=0; s->capacity_end=0; s->admission_need=s->close_sectors=s->held_sectors=0;
     s->closing=s->close_records=false; s->close_end=s->close_markers=0;
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
     s->progress=s->committed_sectors=0;
@@ -326,6 +326,7 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
 }
 int dos_save_begin_close(struct dos_save *s) {
     if (s->closing) return 0;
+    if (s->held_sectors) return -FS_EBUSY;
     /* Ordinary admission has already promised these bytes. A frozen batch
      * owns its marker in end; no retry may reserve or consume it again. */
     bool initial=s->buffering ? (s->buffer && s->buffer->count) || (!s->committed && !s->frozen) :
@@ -336,7 +337,31 @@ int dos_save_begin_close(struct dos_save *s) {
     s->close_end=(uint32_t)end; s->close_markers=markers; s->close_records=false; s->closing=true;
     return 0;
 }
-int dos_save_admit(struct dos_save *s,unsigned sectors) {
+/* One marker per promised record bounds even a drain after every record.
+ * Unused promises remain charged while newer ordinary writes are admitted. */
+static int reserve_held(struct dos_save *s,uint64_t need) {
+    if (need>s->quota) return save_failed(s,-FS_ENOSPC);
+    if (s->reserve && need>s->capacity_end) {
+        uint32_t target=(uint32_t)((need+65535u)&~65535ull);
+        if (target>s->quota) target=s->quota;
+        int e=s->reserve(s,target);
+        if (e==-FS_ENOSPC && target!=need) { target=(uint32_t)need; e=s->reserve(s,target); }
+        if (e) return save_failed(s,e);
+        s->capacity_end=target;
+    }
+    return 0;
+}
+int dos_save_hold(struct dos_save *s,unsigned *credit,unsigned sectors) {
+    if (sectors>*credit) {
+        if (s->readonly || s->closing) return -FS_EROFS;
+        uint64_t held=(uint64_t)s->held_sectors+sectors-*credit;
+        int e=reserve_held(s,(uint64_t)s->end+held*1536u+(uint64_t)s->close_sectors*1024u+1024u);
+        if (e) return e;
+    }
+    s->held_sectors-=*credit; s->held_sectors+=sectors; *credit=sectors;
+    return 0;
+}
+int dos_save_admit_credit(struct dos_save *s,unsigned sectors,const unsigned *credit) {
     if (s->readonly) return -FS_EROFS;
     const struct vfs_request *r=fs_request_current();
     unsigned limit=r && r->storage ? SAVE_BUFFER_SECTORS : SAVE_BUFFER_SECTORS-64u;
@@ -354,20 +379,15 @@ int dos_save_admit(struct dos_save *s,unsigned sectors) {
     /* Each sector needs a record; the active commit and final seal each
      * need one marker. The private mount also owns its clean-flag records
      * until unmount spends them. A frozen batch already owns its marker. */
-    uint64_t need=(uint64_t)s->end+((uint64_t)sectors+s->close_sectors)*1024u+1024u;
-    if (need>s->quota) return save_failed(s,-FS_ENOSPC);
-    if (s->reserve && need>s->capacity_end) {
-        uint32_t target=(uint32_t)((need+65535u)&~65535ull);
-        if (target>s->quota) target=s->quota;
-        int e=s->reserve(s,target);
-        if (e==-FS_ENOSPC && target!=need) { target=(uint32_t)need; e=s->reserve(s,target); }
-        if (e) return save_failed(s,e);
-        s->capacity_end=target;
-    }
+    unsigned ordinary=credit && *credit>=sectors ? 0 : sectors-(credit ? *credit : 0);
+    uint64_t need=(uint64_t)s->end+((uint64_t)ordinary+s->close_sectors)*1024u+
+        (uint64_t)s->held_sectors*1536u+1024u;
+    int e=reserve_held(s,need); if (e) return e;
     __atomic_store_n(&s->admission_need,0,__ATOMIC_RELEASE);
     s->full=false; return 0;
 }
-static int save_write(struct dos_save *s,uint32_t lba,const void *data)
+int dos_save_admit(struct dos_save *s,unsigned sectors) { return dos_save_admit_credit(s,sectors,0); }
+static int save_write(struct dos_save *s,uint32_t lba,const void *data,unsigned *credit)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
     if (s->readonly) return -FS_EROFS;
@@ -377,7 +397,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     }
     /* Reserve a data commit and the orderly-close seal. Quota rejection
      * issues no data write and can never prevent sealing a full session. */
-    int admission=dos_save_admit(s,1); if (admission) return admission;
+    int admission=dos_save_admit_credit(s,1,credit); if (admission) return admission;
     uint32_t *slot=save_slot(s,lba,true); if (!slot) return -FS_ENOMEM;
     if (s->buffering) {
         if (!s->buffer) {
@@ -399,6 +419,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
         memcpy(buffer_data(b,i),data,512); b->lba[i/1024u][i%1024u]=lba;
         if (!*slot) s->rows++;
         *slot=SAVE_BUFFER_SLOT|i; b->count++; s->end+=1024; __atomic_add_fetch(&s->pending,1,__ATOMIC_RELEASE); s->sealed=false;
+        if (credit && *credit) { (*credit)--; s->held_sectors--; }
         if (s->closing) { s->close_sectors--; s->close_records=true; }
         return 0;
     }
@@ -410,14 +431,17 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     sha256_update(&s->hash,block,512); sha256_update(&s->hash,data,512);
     if (!*slot) s->rows++;
     *slot=s->end+512; s->end+=1024; s->pending++; s->sealed=false;
+    if (credit && *credit) { (*credit)--; s->held_sectors--; }
     if (s->closing) { s->close_sectors--; s->close_records=true; }
     return 0;
 }
-int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)
+int dos_save_write_credit(struct dos_save *s,uint32_t lba,const void *data,unsigned *credit)
 {
-    if (s->buffering) return save_write(s,lba,data); /* RAM admission, no durability wait */
+    if (s->buffering) return save_write(s,lba,data,credit); /* RAM admission, no durability wait */
     struct fs_request_scope scope; struct vfs_request request;
     save_request_enter(&scope,&request);
-    int e=save_write(s,lba,data);
+    int e=save_write(s,lba,data,credit);
     fs_request_leave(&scope); return e;
 }
+
+int dos_save_write(struct dos_save *s,uint32_t lba,const void *data) { return dos_save_write_credit(s,lba,data,0); }

@@ -481,3 +481,21 @@ Round 11 (`6bdb21ec4`) is reviewed (`build/codex/fx-dosperf10-review-1531.md`).
    - **Test:** real buffer exhaustion with a pending shrink, without removing the injected rejection before Retry.
 
 **Rules.** The same as amendment 10. Write the report to `build/codex/fx-dosperf12-report.md`.
+
+## Amendment 12 (2026-10-30 17:06, lead): review of round 12, round 13 in the same worktree, not blocking the Beta
+
+Round 12 (`1e061201a`) merges into integration 11b once the lead's verification is green. The review (`build/codex/fx-dosperf10-review-1700.md`) found no new loss of acknowledged data. It found three edge cases that remain only when the outer file system is completely exhausted.
+
+**Lead decision.** Round 13 runs in parallel and does not block the Beta image: ordinary use and the acceptance cases never exhaust the outer volume. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf10` on the branch head, effort `xhigh`.
+
+1. **P1: ordinary mirror repair can block close permanently at exhaustion** (`fat.c:2541`, `dos_save.c:357`; `fat_remove()`/`release_chain()` do not pre-admit the complete mirror pair).
+   - **Fix:** reserve capacity for the whole mirror intent before publishing its first copy, and keep the credit until the repair completes.
+   - **Test:** exact quota and real outer exhaustion.
+2. **P1: a rejected shrink leaves an obligation that blocks close permanently** (`fat.c:1578`, `dos_file_volume.c:98`).
+   - **Fix:** clear newly initialized shrink state when admission rejects it before publication, and reserve the capacity needed to finish the shrink before any irreversible step.
+   - **Test:** close right after real ENOSPC at each shrink phase.
+3. **P2: an interrupted ordinary deletion loses its reclamation cursor and leaks the rest of the chain** (`fat.c:973`, `:562`).
+   - **Fix:** keep ordinary deletion's reclamation state in volume-owned storage and drain it before a clean unmount, with exactly-once accounting.
+   - **Test:** a multi-cluster file.
+
+**Rules.** The same as amendment 11. Write the report to `build/codex/fx-dosperf13-report.md`.

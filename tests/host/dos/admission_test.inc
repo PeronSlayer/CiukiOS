@@ -490,4 +490,5 @@ static void admission_teardown_capacity_test(void) {
     commit_abandon();
     puts("PASS STOPPING unified shrink: real 3584-sector buffer pressure persists until teardown repairs/freezes/drains, Retry completes without external help, exact free count/data/replay and fsck clean");
 }
-static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); admission_ordinary_mirror_close_test(); admission_seal_retry_test(); admission_teardown_capacity_test(); }
+#include "obligation_test.inc"
+static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); admission_ordinary_mirror_close_test(); admission_seal_retry_test(); admission_teardown_capacity_test(); obligation_tests(); }

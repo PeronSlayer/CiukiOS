@@ -815,13 +815,13 @@ static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
     return 0;
 }
 
-static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
+static int disk_write_credit_locked(struct dosvm *v, uint32_t lba, const void *sector,unsigned *credit)
 {
     if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
     if (!v->overlay_open) return -FS_EROFS;
     if (v->persistent) {
         disk_access(v,lba);
-        int e=dos_save_write(&v->save,lba,sector);
+        int e=dos_save_write_credit(&v->save,lba,sector,credit);
         if (e==-FS_ENOSPC) klog("[dosvm] game-data game=%u reason=game-data-full quota=%u bytes=%u action=read-only",
                               v->game,v->save.quota,v->save.end);
         if (!e) {
@@ -872,6 +872,10 @@ static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
     return 0;
 }
 
+static int disk_write_locked(struct dosvm *v,uint32_t lba,const void *sector) {
+    return disk_write_credit_locked(v,lba,sector,0);
+}
+
 int dosvm_disk_read(struct dosvm *v, uint32_t lba, void *sector)
 {
     /* -ENOSYS: a sector outside the file owner's logical volume (f3-61:
@@ -916,7 +920,10 @@ static int provider_write(struct blkdev *dev,uint64_t lba,uint32_t count,const v
 {
     int e=blkdev_range(dev,lba,count); if (e) return e;
     struct dosvm *v=dev->ctx; int admission=disk_gate_request(v); if (admission) return admission;
-    for (uint32_t i=0;!e && i<count;i++) e=disk_write_locked(v,(uint32_t)lba+i,(const uint8_t *)buffer+i*512u);
+    /* The private writer turn owns write_credit only around this exact FAT
+     * sector call. Raw/BIOS writes use disk_write_locked without a credit. */
+    unsigned *credit=v->file_volume ? v->file_volume->fat.write_credit : 0;
+    for (uint32_t i=0;!e && i<count;i++) e=disk_write_credit_locked(v,(uint32_t)lba+i,(const uint8_t *)buffer+i*512u,credit);
     disk_gate_drop(v); return e;
 }
 static int provider_flush(struct blkdev *dev)
@@ -965,7 +972,15 @@ static int provider_writeback(void *arg)
 static int provider_admit(void *arg,unsigned sectors) {
     struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
     if (!sectors) e=dos_save_begin_close(&v->save);
-    else e=dos_save_admit(&v->save,sectors);
+    else e=dos_save_admit_credit(&v->save,sectors,v->file_volume ? v->file_volume->fat.credit : 0);
+    disk_gate_drop(v); return e;
+}
+static int provider_hold(void *arg,unsigned *credit,unsigned sectors) {
+    struct dosvm *v=arg;
+    /* Releasing a promise is mandatory bookkeeping, even after cancellation. */
+    if (!sectors) disk_gate_take(v);
+    else { int e=disk_gate_request(v); if (e) return e; }
+    int e=dos_save_hold(&v->save,credit,sectors);
     disk_gate_drop(v); return e;
 }
 void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
@@ -973,7 +988,7 @@ void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
     volume->fat.logical_commit=provider_commit;
     volume->fat.logical_commit_ctx=v;
     if (v->persistent && v->save.buffering) {
-        volume->fat.logical_admit=provider_admit;
+        volume->fat.logical_admit=provider_admit; volume->fat.logical_hold=provider_hold;
         volume->snapshot=provider_snapshot; volume->writeback=provider_writeback;
         volume->snapshot_ctx=v;
     }

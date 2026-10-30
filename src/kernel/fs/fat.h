@@ -45,8 +45,10 @@ struct fat_cursor {
  * stale link. Without it each slot resolved its cluster from the chain
  * start, O(slots x clusters) per directory scan. Volatile, never on disk. */
 struct fat_dir_hint { uint64_t sequence; uint32_t generation, first, index, cluster; bool valid; };
-/* Private logical DOS truncation; retained by the owning VFS node. */
-struct fat_shrink { uint32_t size, last, tail, next; unsigned phase; };
+/* Private logical DOS truncation; retained by the owning VFS node.
+ * 1: directory, 6: its barrier, 2: EOF, 7: its barrier, 3: next tail,
+ * 4: mirrored reclamation, 5: FSInfo, 8: final barrier. */
+struct fat_shrink { uint32_t size, last, tail, next; unsigned phase, credit; };
 struct fat_entry {
     char name[FS_NAME_BYTES], alias[40];
     uint32_t parent, index, first, size, lfn_index;
@@ -117,6 +119,10 @@ struct fat_volume {
     /* Reclamation owns its cluster until mirror repair, accounting and the
      * owning shrink cursor have advanced together under the writer turn. */
     struct fat_shrink *reclaim_shrink;
+    struct fat_shrink *link_shrink;
+    struct fat_delete *deletion; /* interrupted logical unlink/reclamation */
+    unsigned mirror_credit;
+    unsigned *mirror_owner, *credit, *write_credit;
     unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
@@ -152,6 +158,7 @@ struct fat_volume {
     int (*logical_commit)(void *);
     void *logical_commit_ctx;
     int (*logical_admit)(void *,unsigned); /* whole publication; 0 spends unmount reserve */
+    int (*logical_hold)(void *,unsigned *,unsigned); /* resize an owned journal promise */
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -349,6 +356,7 @@ int fat_write_cursor(struct fat_volume *, struct fat_entry *, struct fat_cursor 
                      uint64_t position, const void *, size_t, size_t *done);
 int fat_truncate(struct fat_volume *, struct fat_entry *, uint64_t size);
 int fat_dos_shrink(struct fat_volume *,struct fat_entry *,struct fat_shrink *,uint32_t);
+void fat_discard_pending(struct fat_volume *); /* explicit forced logical detach only */
 /* f0-49 pagefile growth: zero-filled in-place extension to size bytes via the
  * append publication order; live clusters are never relocated. */
 int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);

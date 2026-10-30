@@ -1,5 +1,54 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 12: reserve unfinished filesystem obligations
+
+Research and decision, 2026-10-30. Re-read the owner's Resource Kit in
+place (`wrkc10_6.htm`, VCACHE; `wrkc10_7.htm`, lazy VFAT writes;
+`wrkc28_5.htm`, filesystem architecture) and Microsoft
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM).
+Write-behind must still allow a synchronous commit and orderly shutdown.
+[FreeDOS shrink_file](https://github.com/FDOS/kernel/blob/master/kernel/fatfs.c)
+and [Linux VFAT fat_free](https://github.com/torvalds/linux/blob/master/fs/fat/file.c)
+reclaim the detached tail rather than copy retained data.
+
+The existing implementation reserves each record independently. A first FAT
+mirror or smaller directory entry can therefore create an obligation whose
+remaining records no longer fit at outer exhaustion. Reserve a complete
+mirror intent before its first copy, and the complete shrink/delete before
+its first publication. Hold unused credits across retries and drains;
+ordinary writes cannot spend them. Budget one marker per promised record
+as a conservative bound on interrupted drains. Keep deletion's cursor in
+volume-owned storage and reconcile cursor/free-count advancement with
+mirror completion. These credit and retry details are local design choices,
+inferred from the sources rather than claimed Windows internals.
+
+Round-13 evidence uses the production provider/journal, private FAT/VFS and
+orderly close. Exact quota and real outer exhaustion cover rejection before
+shrink publication, fourteen shrink publication/barrier cuts and six
+first/middle/last mirror cuts while deleting a 64-cluster file. Every close
+finishes without freeing the outer filler, retires its credits, and replays
+with exact data, size and free counts, no lost clusters or mirror repair,
+and a clean independent `fsck.fat -n`. A further stopped-VM deletion fills
+the real 3,584-sector buffer; close repairs/freezes/drains without external
+help. The host page ledger returns to its initial count after all fixtures.
+
+The final save run completes 54 functional PASS groups and then exits 1
+at LSan's fatal ptrace diagnostic; leak qualification is not claimed. The
+filesystem runner passes all 68 groups, including 3,220 conversion cuts,
+with its unchanged ASan/UBSan policy and documented LSan setting. Eight
+affected/dependent production units compile with the actual i686 flags;
+`nm` finds one definition of each of sixteen teardown/storage symbols and
+no duplicate external definition. The 1 MiB copy remains six barriers,
+one commit, 2,107,904 physical bytes and 119,091 model microseconds.
+
+Fresh H57 compilation stops at Watcom's `Bad system call`. Validated,
+matching cached fork artifacts run all sixteen DOS-performance cases and
+the broader H57/De-ICE checks; the seven original installer cases report
+semantic PASS, but harness exit checks still fail with LSan ptrace errors.
+These are nonzero runs, not fresh or leak-qualified H57 evidence. Exact
+commands, first failures and remaining qualification are in the round-13
+implementer report under `build/codex/`.
+
 ## Amendment 11: complete preparation before retiring ownership
 
 Research and decision, 2026-10-30. Re-read Microsoft
