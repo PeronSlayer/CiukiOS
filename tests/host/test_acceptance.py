@@ -57,6 +57,20 @@ class ResponsivenessAttributionTests(unittest.TestCase):
         self.assertEqual(gap['classification'], 'tcg-user-work')
         self.assertEqual((gap['user_ms'], gap['kernel_ms'], gap['blocked_ms']), (5600, 70, 0))
 
+    def test_6800_ms_user_work_without_syscall_returns_is_cpu_bound(self):
+        def samples(texts):
+            # These are the independent one-second scheduler snapshots. No
+            # syscall completion record occurs during this seven-second gap.
+            return [s.replace('user_ms=800 kernel_ms=10',
+                              'user_ms=800 kernel_ms=0' if 'start_ms=7000 ' in s
+                              else 'user_ms=1000 kernel_ms=0') for s in texts]
+        gap=self.replay(samples)
+        self.assertEqual(gap['classification'], 'tcg-user-work')
+        self.assertEqual((gap['user_ms'],gap['kernel_ms'],gap['blocked_ms']), (6800,0,0))
+        gap=self.replay(lambda t: samples(t)+[
+            '[win32] syscall-slow pid=12 tid=23 task=56 name=CloseHandle start_ms=7000 end_ms=7251 ms=251 wait=drive blocked_ms=251'])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+
     def test_every_slow_syscall_blocks_even_without_sleep(self):
         gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=ReadFile start_ms=7000 end_ms=7400 ms=400 wait=none blocked_ms=0'])
         self.assertEqual(gap['classification'], 'ciukios-wait')
@@ -247,7 +261,7 @@ class SessionTests(Base):
                 'tcg_user_work': True}
         s, _ = self.session(case(steps=[{'name': 'done', 'wait': '^DONE$'}], assertions=[spec]))
         rows = [D + ' window-thread pid=12 window=4 tid=23 hwnd=9']
-        rows += ['[win32] activity pid=12 tid=23 task=56 start_ms=%u end_ms=%u user_ms=800 kernel_ms=10 blocked_ms=0' % (i, i+1000)
+        rows += ['[win32] activity pid=12 tid=23 task=56 start_ms=%u end_ms=%u user_ms=%u kernel_ms=0 blocked_ms=0' % (i, i+1000, 800 if i==7000 else 1000)
                  for i in range(1000, 8000, 1000)]
         rows += [D + ' not-responding pid=12 window=4 state=1 cause=ping sent_ns=1000000000 now_ns=6000000000',
                  D + ' not-responding pid=12 window=4 state=0 cause=pong now_ns=8000000000']
@@ -256,7 +270,11 @@ class SessionTests(Base):
         result = s.evaluate()['assertions'][0]
         self.assertEqual((result['status'], result['raw_count'], result['count']), ('pass', 1, 0))
         self.assertEqual(result['gaps'][0]['classification'], 'tcg-user-work')
+        self.assertEqual(result['gaps'][0]['user_ms'],6800)
         s.case['assertions'][0]['tcg_user_work'] = False
+        self.assertEqual(s.evaluate()['assertions'][0]['status'], 'fail')
+        s.case['assertions'][0]['tcg_user_work'] = True
+        s.parser.feed(b'[win32] syscall-slow pid=12 tid=23 task=56 name=ReadFile start_ms=7000 end_ms=7251 ms=251 wait=transport blocked_ms=251')
         self.assertEqual(s.evaluate()['assertions'][0]['status'], 'fail')
         with self.assertRaises(res.Refusal):
             acceptance.validate_case(case(profile='hardware-t23', steps=[{'name': 'done', 'wait': '^DONE$'}], assertions=[spec | {'tcg_user_work': True}]))

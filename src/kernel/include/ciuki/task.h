@@ -101,6 +101,7 @@ struct task {
     uint64_t blocked_ticks, blocked_since;
     bool blocked_open;
     uint32_t w32_wait_kind;
+    uint32_t w32_activity_pid, w32_activity_tid; /* private diagnostic identity */
     uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;

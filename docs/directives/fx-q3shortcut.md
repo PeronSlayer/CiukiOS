@@ -43,3 +43,21 @@ The acceptance agent found 5 game-phase gaps in run `3afbd877`:
 **Decision.** The acceptance criterion distinguishes a CiukiOS wait from the program's own work. A not-responding gap fails the case when the window's thread was blocked in CiukiOS: a syscall over 250 ms, a drive hold, a lock, the desktop or a server. A gap where the thread was runnable and CPU-bound in user mode is reported with its CPU split, but it does not fail on a TCG profile. On hardware, the trial's figure applies unchanged.
 
 Implement this in the acc-quake3 assertion (`scripts/test/acceptance.py` and the case in `tests/suites/acc-t23.json`), using the attribution records of scope 1. Write the rule into the acceptance documentation.
+
+## Amendment 1 (2026-10-30 13:04, lead): review findings, round 2 as fx-q3shortcut2
+
+Round 1 is merged into integration 11b, and the lead verified it with leak detection. The Codex review (`build/codex/fx-q3shortcut-review-1256.md`) found two P2 defects.
+
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-q3shortcut2`, branch `wt/fx-q3shortcut2` from `wt/integ11b`.
+- **Implementer:** Codex `gpt-6.1-sol`, effort `high`.
+
+1. **CPU-only gaps can still fail acceptance.** `src/kernel/proc/win32/syscall.c:170` emits thread activity only when a syscall returns, and `scripts/test/acceptance.py:713` rejects activity intervals longer than 2 s. A thread computing in user mode for 7 s therefore yields evidence the classifier refuses: a replay with `user_ms=6800 kernel_ms=0 blocked_ms=0` returns `unattributed`, which fails. That is the lead decision's case, which must not fail on a TCG profile.
+   - Emit bounded, rate-limited activity snapshots independently of syscall returns, from the scheduler tick or the not-responding detector's own sampling.
+   - The classifier then attributes a long user-mode interval as CPU-bound.
+   - **Tests:** the 6.8 s user-mode replay classifies as CPU-bound (reported, not failed on TCG); a gap blocked in a syscall over 250 ms still fails.
+2. **Close errors cannot reach `IPersistFile::Save`.** `sdk/win32/shell/link.c:103` checks `CloseHandle`, but `src/kernel/proc/win32/objects.c:253` releases the file and returns success, and `fdtable.c:44` discards `file_description_close()` errors.
+   - Give the final close of a Win32 file handle a checked retire that returns the close or publication error to `CloseHandle`, as Windows does (`CloseHandle` fails with the I/O error).
+   - Keep the handle released either way.
+   - **Test:** a real final-close publication failure reaches Save, not only the mocked one.
+
+**Rules.** The same as round 1. Run the Win32 shell, kernel32, user32 and registry tests, `test_server_turns`, the acceptance tests, `scripts/test/host_fs_tests.sh` and `test_kernel_latency.py`, sequentially with `nice -n 19`. Write the report to `build/codex/fx-q3shortcut2-report.md`.
