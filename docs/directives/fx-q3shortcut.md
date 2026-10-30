@@ -33,3 +33,13 @@ The installer still has 87 not-responding records, the same as before fx-q3resp:
   - `discover -s tests/host -p test_kernel_latency.py`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-q3shortcut-report.md`.
+
+## Lead decision: the game's not-responding gaps under TCG
+
+The acceptance agent found 5 game-phase gaps in run `3afbd877`:
+- 8.0 s and 7.5 s at start-up: the console window's first paint took 10.5 s, while quake3 used 668‰ CPU, mostly in user mode;
+- 5.48 s in game, with software `path=copy` frames under QEMU `-icount shift=1` (about 500 MIPS) and no 3D.
+
+**Decision.** The acceptance criterion distinguishes a CiukiOS wait from the program's own work. A not-responding gap fails the case when the window's thread was blocked in CiukiOS: a syscall over 250 ms, a drive hold, a lock, the desktop or a server. A gap where the thread was runnable and CPU-bound in user mode is reported with its CPU split, but it does not fail on a TCG profile. On hardware, the trial's figure applies unchanged.
+
+Implement this in the acc-quake3 assertion (`scripts/test/acceptance.py` and the case in `tests/suites/acc-t23.json`), using the attribution records of scope 1. Write the rule into the acceptance documentation.
