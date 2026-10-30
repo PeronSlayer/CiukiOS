@@ -745,6 +745,16 @@ static int read_next_cluster(struct fat_volume *v,const struct fat_entry *file,
     }
     return e;
 }
+void fat_cursor_share(struct fat_volume *v,const struct fat_entry *file,struct fat_cursor *into,const struct fat_cursor *from) {
+    if (!into || !from || !cursor_valid(v,file,from)) return;
+    if (!cursor_valid(v,file,into)) { *into=*from; return; }
+    uint32_t index=into->index,cluster=into->cluster;
+    for (unsigned i=FAT_CURSOR_RUNS;i--;) {
+        const struct fat_cursor_run *r=&from->runs[i];
+        if (cursor_run_valid(v,r)) cursor_record(into,r->index,r->cluster,r->count,r->stride);
+    }
+    into->index=index; into->cluster=cluster;
+}
 static int dir_sector(struct fat_volume *v, uint32_t dir, uint32_t index, uint32_t *sec) {
     if (!dir && v->type!=32) {
         if (index>=v->root_entries) return -FS_ENOENT;

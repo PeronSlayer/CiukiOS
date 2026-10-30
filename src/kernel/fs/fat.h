@@ -29,6 +29,8 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * first. count includes the first cluster. The generation also retires these
  * runs; no allocation, on-disk metadata or independent write state. */
 #define FAT_CURSOR_RUNS 8u
+/* fx-chainwalk: an identity shares its runs once a reader verified this far. */
+#define FAT_SHARE_CLUSTERS 64u
 /* Entries retain only a write position; read runs belong to open objects. */
 struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
 struct fat_cursor_run { uint32_t index, cluster, count; int32_t stride; };
@@ -339,6 +341,9 @@ int fat_read(struct fat_volume *, const struct fat_entry *, uint64_t position, v
  * the last byte read, on any error it is emptied. cursor may be null. */
 int fat_read_cursor(struct fat_volume *, const struct fat_entry *, struct fat_cursor *,
                     uint64_t position, void *, size_t, size_t *done);
+/* fx-chainwalk: adopt (into empty) or merge (into retained) the verified runs
+ * of another cursor of the same chain generation. into keeps its position. */
+void fat_cursor_share(struct fat_volume *, const struct fat_entry *, struct fat_cursor *into, const struct fat_cursor *from);
 /* Same demand path; schedules shared-cache speculation after two adjacent reads. */
 int fat_read_stream(struct fat_volume *, const struct fat_entry *, uint64_t pos,
                     void *, size_t, size_t *, struct cache_stream *, struct fat_cursor *);

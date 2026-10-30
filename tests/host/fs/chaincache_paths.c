@@ -143,14 +143,33 @@ static void workload(enum path_kind kind,uint32_t user) {
         close_path(kind,peer);
         peer=open_path(kind);
         independent=read_path(kind,peer,PAK_BYTES-28u,28,user);
-        CHECK(independent>=PAK_BYTES/4096u-1); /* a separate open, never a global run list */
+        bool shared=kind<=WIN32_READ; /* fx-chainwalk: px identities share their runs */
+        if (!shared) CHECK(independent>=PAK_BYTES/4096u-1); /* legacy DOS tables: a separate open learns again */
+        else if (!baseline && !irregular) CHECK(independent<=2);
+        else CHECK(independent<=PAK_BYTES/4096u+40);
         close_path(kind,peer);
+        /* fx-chainwalk: the Quake III Demo setup's pattern, one open, seek,
+         * small read and close per access near the end of its archive. */
+        uint32_t reopen_max=0;
+        for (unsigned i=0;i<48;i++) {
+            uint32_t at=PAK_BYTES-28u-(i%6)*24000u-(i%5)*1500u;
+            peer=open_path(kind); uint32_t cost=read_path(kind,peer,at,28,user); close_path(kind,peer);
+            if (cost>reopen_max) reopen_max=cost;
+        }
+        if (shared && !baseline && !irregular) CHECK(reopen_max<=2);
+        CHECK(reopen_max<=PAK_BYTES/4096u+40);
         if (!baseline) CHECK(read_path(kind,h,PAK_BYTES-28u,28,user)<=2);
-        printf("CHAINCACHE independent=%s cold_sequential_max=%u peer_learn=%u\n",names[kind],cold_max,independent);
+        printf("CHAINCACHE independent=%s cold_sequential_max=%u peer_learn=%u reopen_max=%u\n",names[kind],cold_max,independent,reopen_max);
     }
     close_path(kind,h);
 }
+/* fx-chainwalk: forget the identity's shared runs so the next first read is cold. */
+static void forget_shared_runs(void) {
+    int fd=file_open(client,"/PAK0.PAK",O_RDONLY,0); CHECK(fd>=0);
+    struct px_node *node=file_fd(client,fd)->node; kfree(node->runs); node->runs=0; CHECK(!file_close(client,fd));
+}
 static void generation_checks(uint32_t user) {
+    forget_shared_runs();
     unsigned h=open_path(NATIVE_PREAD);
     CHECK(read_path(NATIVE_PREAD,h,PAK_BYTES-28u,28,user)>=PAK_BYTES/4096u-1);
     struct file_description *reader=file_fd(client,(int)h);
@@ -175,6 +194,13 @@ static void generation_checks(uint32_t user) {
     vfs_lock(&vfs,0); e=file_io_locked(reader,read_buffer,4096,false,true,4096,&done); vfs_unlock(&vfs);
     CHECK(!e && done==4096 && reader->fat_cursor.generation==reader->node->entry.chain_generation);
     for (unsigned i=0;i<4096;i++) CHECK(read_buffer[i]==0x6b);
+    /* fx-chainwalk: shared runs of the retired chains are never adopted by a new open. */
+    CHECK(reader->node->runs && reader->node->runs->generation==reader->node->entry.chain_generation);
+    int fresh=file_open(client,"/PAK0.PAK",O_RDONLY,0); CHECK(fresh>=0);
+    memset(read_buffer,0,4096);
+    vfs_lock(&vfs,0); e=file_io_locked(file_fd(client,fresh),read_buffer,4096,false,true,4096,&done); vfs_unlock(&vfs);
+    CHECK(!e && done==4096); for (unsigned i=0;i<4096;i++) CHECK(read_buffer[i]==0x6b);
+    CHECK(!file_close(client,fresh));
     CHECK(!file_close(client,peer)); close_path(NATIVE_PREAD,h);
     puts("PASS chaincache two native descriptions: overwrite preserves runs, COW truncate/extend retire runs, peer sees exact new bytes");
 }
@@ -253,6 +279,7 @@ static void unlinked_failure_checks(void) {
     }
 }
 static void win32_evidence_checks(uint32_t user) {
+    forget_shared_runs();
     unsigned h=open_path(WIN32_READ);
     struct fs_read_evidence parent={.bytes=17,.hits=7,.chain_steps=11};
     struct vfs_request request=*fs_request_current(); request.read_evidence=&parent;
