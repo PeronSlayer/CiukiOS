@@ -54,3 +54,30 @@ The Codex review of round 1 (`build/lead-scratch/fx-lfn-review-1052.md`) and the
 14. **P2: 71A8h ANSI output is not CP1252.** Convert through a real Unicode→CP1252 table, and convert OEM output through the pinned CP437 table. Example: `ƒ` (U+0192) is CP1252 0x83.
 
 **Tests.** Add one H57 or unit regression per finding, then rerun the Rules list with leak detection: H57 `--deice` end to end, file API, unified fork, saves, DOS identity and the dosvm section. Never call a failure a sanitizer limitation unless every functional assertion completed. Write the report to `build/codex/fx-lfn-report.md` (overwrite round 1's), with one row per numbered item.
+
+## Amendment 2 (2026-10-30 12:31, lead): one H57 check left
+
+The lead reran round 2 with leak detection (`build/codex/lead-verify-r2-h57.log`). The main ifs boot is fixed. Everything is green except one H57 check:
+- file API 84;
+- fork 11;
+- saves 33;
+- NTFS 10;
+- desktop C 13;
+- identity 49;
+- dosvm 408.
+
+The failing check is
+
+```
+H56 CHECK FAILED: h61 UNIFIED: failed requests listed by function and name []
+H61 production VM: unified base IFS active=1 owned=4 reads=68; ... failed requests []
+```
+
+H61 runs `TYPE C:\NOFILE.TXT` on the production VM and expects the IFS failed-request list (`H61 IFS end failed n=… fn=11xx error=… name=…`, `tests/host/dos/unified_file.py:198`) to name `NOFILE.TXT` with error 2 or 18. Now that 71A0h reports LFN support, COMMAND likely opens through 716Ch. That failure then never reaches the failed-request list.
+
+1. **Find the path.** Confirm which call TYPE makes now, and why its failure is missing from the list.
+2. **Record LFN failures as the redirector ones are recorded.** A failed LFN request (716Ch, 7143h, 714Eh and the others) must appear in the same bounded failed-request list and in the `[dosvm] ifs-fail` record, with its own function code and the name. Failure attribution must not depend on which API the program used.
+3. **Update the check.** The H61 regex must accept the LFN function codes, and the check must still require `NOFILE.TXT` with error 2 or 18.
+4. **Rerun H57 `--deice` end to end**, then the file API, with leak detection.
+
+Write the result into the same report under "Round 3".
