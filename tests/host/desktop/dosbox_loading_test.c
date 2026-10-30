@@ -616,9 +616,15 @@ int main(int argc, char **argv)
                image_paints,last_permille,pre_create_waits*200u);
     } else assert(!image_paints && (scenario==22 || scenario==27 || !checking_seen) && image_polls==(scenario==21 || scenario==9 ? 2u : 1u));
     if (scenario==21) { assert(damaged_seen==1); puts("PASS fx-4b mismatch: CREATE EIO named as damaged DOS system files"); }
-    if (scenario == 1 || scenario == 2 || scenario == 3 || scenario == 5 || scenario==9 || scenario==21)
+    if (scenario == 1 || scenario == 2 || scenario == 3 || scenario==9 || scenario==21)
         assert(result == 1 && error_seen && !presents && closed == (scenario != 2 && scenario!=9 && scenario!=21));
     else assert(!result && presents && !error_seen && closed == 1);
+    if (scenario == 5) {
+        /* fx-dosreveal: no frame for 60 s while the VM runs (a long batch
+         * copy): the window is shown, not failed, as a Windows 98 DOS box. */
+        assert(first_frame_ms >= 60000);
+        printf("PASS fx-dosreveal: running VM without a frame revealed at %llu ms, no failure\n",(unsigned long long)first_frame_ms);
+    }
     if (scenario == 0 || scenario == 4 || scenario == 7) assert(armed && entered && console_at == 1);
     if (scenario == 6) assert(!armed && !entered);
     if (scenario==8) assert(fs_command && fs_panel_seen && !fs_active && back_seen==1 && !notice_seen);
@@ -672,7 +678,7 @@ int main(int argc, char **argv)
     }
     if (nonvideo) {
         assert((nonvideo==1 ? timeout_waits : state_waits)>=4);
-        assert(nonvideo_presents==(scenario==0 ? 1u : scenario==8 ? 2u : 0u));
+        assert(nonvideo_presents==(scenario==0 || scenario==5 ? 1u : scenario==8 ? 2u : 0u));
         printf("PASS no-VIDEO events: TIMEOUT=%u STATE=%u redraw_presents=%u scenario=%d\n",timeout_waits,state_waits,nonvideo_presents,scenario);
     }
     printf("PASS dosbox loading replay scenario=%d full_damage=%u bar_updates=%u max_bar_per_second<=4 settings_damage=%u error_paints=%d notice_paints=%u loading_static=%u\n",

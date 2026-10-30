@@ -176,7 +176,7 @@ static void node_forget(struct px_node *n)
         while (*at && *at != n) at = &(*at)->next;
         if (*at) *at = n->next;
         struct px_node *parent = n->parent;
-        kfree(n); n = parent;
+        kfree(n->runs); kfree(n); n = parent;
     }
 }
 static bool entry_same(const struct fat_entry *a, const struct fat_entry *b)
@@ -314,7 +314,7 @@ void files_detach(struct vfs *v)
     while (s->nodes) {
         struct px_node *n = s->nodes; s->nodes = n->next;
         if (n->refs) panic("files: pinned namespace at detach");
-        kfree(n);
+        kfree(n->runs); kfree(n);
     }
     kfree(s);
 }
@@ -1472,7 +1472,10 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     if (r.node && r.node->ro && (err=px_share_locked(r.node,d->win32 ? d->share_access : VFS_READ,d->deny))) return err;
     if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK)) {
         if ((err = device_open(r.node->kind, flags))) return err;
-        if (r.node->kind == PX_DISK && !(disk_node_present && disk_node_present(r.node->drive))) return -ENXIO;
+        if (r.node->kind == PX_DISK) {
+            err = disk_node_open_locked ? disk_node_open_locked(r.node->drive, subject) : -ENXIO;
+            if (err) return err;
+        }
     } else if (r.node && directory(r.node)) {
         if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC))) return -EISDIR;
     } else if (flags & O_DIRECTORY) return -ENOTDIR;

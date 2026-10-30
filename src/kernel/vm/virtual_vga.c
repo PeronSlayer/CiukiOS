@@ -437,7 +437,13 @@ static int direct_window(const cvga_state *v)
 
 int cvga_direct_read_plane(const cvga_state *v)
 {
-    return direct_window(v) ? (int)(v->gc[4] & 3) : -1;
+    /* A native read cannot load the VGA latches. Mode 0 still consumes
+     * them with a partial bit mask or any logical operation: GR08=00 is
+     * a latch copy just like write mode 1. Keep those reads trapped even
+     * when GR04 explicitly selects a read-only plane window. IBM VGA
+     * Function 2-38/2-85/2-88; DOSBox vga_memory.cpp ModeOperation. */
+    return direct_window(v) && v->gc[8] == 0xff && !(v->gc[3] & 0x18) ?
+           (int)(v->gc[4] & 3) : -1;
 }
 
 int cvga_direct_plane(const cvga_state *v)

@@ -17,8 +17,8 @@ int device_open(enum px_kind kind, uint32_t flags)
         if (kind == PX_AUDIO ? (flags & O_ACCMODE) > O_WRONLY :
             (flags & O_ACCMODE) != O_RDONLY) return -EACCES;
     }
-    /* f9-02: /dev/ataN opens read-only or read-write for anyone; authority
-     * is checked on every mutating request, never at open. */
+    /* /dev/ataN supports read-only or read-write mode. The resolved-node
+     * open checks K-Q4 authority; each I/O checks its actual issuer again. */
     if (kind == PX_DISK) {
         if (flags & O_APPEND) return -EINVAL;
         if ((flags & O_ACCMODE) == O_WRONLY) return -EACCES;

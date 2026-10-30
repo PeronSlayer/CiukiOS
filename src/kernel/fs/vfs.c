@@ -2367,6 +2367,8 @@ int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {
         if (target<0) e=target;
         else {
             struct vfs_description *old=dst->handles[target];
+            e=finish_shrink_locked(dst,old);
+            if (e) { vfs_unlock(src->vfs); return e; }
             d->refs++; dst->handles[target]=d;
             if (old) for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) {
                 struct vfs_range_lock *l=&src->vfs->range_locks[i];

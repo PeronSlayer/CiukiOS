@@ -158,7 +158,7 @@ static void path_of(char *out, size_t cap, char letter, const char *rel)
 static int b_open(void *ctx, unsigned disk, bool write)
 {
     (void)ctx; (void)write;
-    int e = storage_disk_open(H.s, disk);
+    int e = storage_disk_open(H.s, disk, &H.caller);
     return e ? e : (int)disk;
 }
 static void b_close(void *ctx, int handle) { (void)ctx; (void)handle; }
@@ -426,7 +426,7 @@ static void test_refusals(void)
     OK(disk_probe(2, &e)); CHECK(!e.present && e.refusal == DISK_REFUSE_ABSENT);
     uint8_t buf[512];
     CHECK(storage_disk_io(H.s, 0, &H.caller, false, 0, buf, 512) == -EINVAL);
-    CHECK(storage_disk_open(H.s, 2) == -ENXIO && storage_disk_open(H.s, 4) == -ENXIO);
+    CHECK(storage_disk_open(H.s, 2, &H.caller) == -ENXIO && storage_disk_open(H.s, 4, &H.caller) == -ENXIO);
     stop(); model_close(&m);
     printf("PASS libdisk absent slot ENXIO, 2048-byte sectors move no data\n");
 }

@@ -493,6 +493,15 @@ an exact cluster census, and place capacity failures after sectors 0 through
 offset-distinct sector and exact replay data. Leak detection stays enabled.
 Leak detection stays at the runner's default in every mode.
 
+Amendment 12 adds exact-quota and real-outer-exhaustion cases to that same
+admission group. It rejects a shrink before publication, interrupts every
+shrink publication/barrier phase and interrupts the first, middle and last
+mirror reclamation of a 64-cluster deletion. Close runs immediately without
+freeing outer space; sealed read-only replay and independent `fsck.fat -n`
+check data, size, complete reclamation, exactly-once free counts and zero
+remaining journal credit. Read-only replay avoids requesting new dirty-flag
+records on the deliberately exhausted outer filesystem.
+
 For COPY replay diagnosis, `CIUKI_COPY_SEED=<nonzero integer>` enables seeded
 host sleeps at writer entry, capacity rejection, commit entry/exit and replay
 teardown. It does not advance the modeled clock or change any I/O result.

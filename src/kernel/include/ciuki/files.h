@@ -15,6 +15,13 @@ struct px_node {
     struct fs_ro_volume *ro;
     uint64_t ro_id, ro_size;
     struct fat_entry entry;
+    /* fx-chainwalk: FAT runs learned by every description of this identity,
+     * under the namespace lock. A reader that opens per access (the Quake III
+     * Demo setup reading its archive) otherwise walked the chain from its
+     * first cluster on every read. The chain generation retires them.
+     * Allocated only for a chain learned past FX_CHAINWALK_SHARE clusters,
+     * freed with the node; a pointer keeps the node in its kheap class. */
+    struct fat_cursor *runs;
     struct vfs_node *legacy;
     struct ciuki_timespec ctime;
     uint64_t ino;
@@ -153,9 +160,11 @@ int file_sync_locked(struct file_description *);
 int device_open(enum px_kind kind, uint32_t flags);
 int device_write(const void *, uint32_t bytes);
 bool file_syscall(struct trap_frame *tf); /* true only for rows 29..51 */
-/* f9-02 raw disk nodes (drivers/disk_dev.c). Presence needs no lock; the
- * write gate runs with the namespace lock held. */
+/* Raw disk nodes (drivers/disk_dev.c). Presence needs no lock; open and the
+ * write gate run with the namespace lock held. The open checks its supplied
+ * retained subject, including when a SYSTEM worker resolves for a client. */
 bool disk_node_present(unsigned slot) __attribute__((weak));
+int disk_node_open_locked(unsigned slot, const struct security_subject *) __attribute__((weak));
 bool disk_write_denied(unsigned drive) __attribute__((weak));
 int disk_node_io(struct process *, unsigned slot, bool write, uint64_t offset, void *, uint32_t bytes) __attribute__((weak));
 int disk_node_sync(struct process *, unsigned slot) __attribute__((weak));

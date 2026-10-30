@@ -226,11 +226,13 @@ struct pagefile;
 int storage_pagefile_bind(struct storage *, unsigned drive, const char *path);
 struct pagefile *storage_pagefile(void);
 
-/* f9-02 raw nodes /dev/ata0..3 (disklease.c). Results are 0, a byte count
- * or a negative ABI errno. Authority is checked on every mutating call:
- * the caller's Setup capability (EPERM) and the lease it holds (EACCES).
- * No call takes a path in ordinary boots: they serve the device nodes only. */
-int storage_disk_open(struct storage *, unsigned disk);
+/* Raw nodes /dev/ata0..3 (disklease.c). Open returns EACCES for users on
+ * the managed system disk and non-administrators on data disks. An open
+ * grants no lease; every I/O checks the actual issuer and writes additionally
+ * require its exclusive lease. Results are 0, a byte count or negative ABI
+ * errno. No call takes a path: ordinary boots serve the device nodes only. */
+int storage_disk_open(struct storage *, unsigned disk, const struct storage_caller *);
+int storage_disk_open_locked(struct storage *, unsigned disk, const struct storage_caller *); /* namespace lock held */
 int storage_disk_io(struct storage *, unsigned disk, const struct storage_caller *, bool write,
                     uint64_t offset, void *buffer, uint32_t bytes);
 int storage_disk_flush(struct storage *, unsigned disk, const struct storage_caller *);

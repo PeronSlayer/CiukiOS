@@ -6,7 +6,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/storage.h>
-#include <ciuki/security_device.h>
+#include <ciuki/security_storage.h>
 
 static struct storage_caller caller(const struct process *p)
 {
@@ -20,6 +20,20 @@ bool disk_node_present(unsigned slot)
 {
     struct storage *s = storage_get();
     return slot < STORAGE_DISKS && s->ready && __atomic_load_n(&s->raw[slot].dev, __ATOMIC_ACQUIRE);
+}
+/* The resolver already holds the storage namespace lock. Do not use
+ * proc_current(): a retained-client open must use that client's identity. */
+int disk_node_open_locked(unsigned slot, const struct security_subject *subject)
+{
+    if (!disk_node_present(slot)) return -ENXIO;
+    if (subject == PX_KERNEL) return 0; /* explicit kernel-internal work */
+    if (!security_subject_live(subject)) return -EACCES;
+    const struct ciuki_credential *credential = security_subject_credential(subject);
+    if (!credential) return -EACCES;
+    struct storage_caller c = { .pid = security_subject_pid(subject),
+        .administrator = security_storage_admin(subject),
+        .system = credential->uid == CIUKI_UID_SYSTEM && !credential->session_id };
+    return storage_disk_open_locked(storage_get(), slot, &c);
 }
 int disk_node_io(struct process *p, unsigned slot, bool write, uint64_t offset, void *buffer, uint32_t bytes)
 {
