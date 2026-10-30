@@ -255,3 +255,20 @@ Each nested FAT sector read goes through the provider, the journal index and the
 - Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf6-report.md`.
+
+**Amendment 5, addendum (2026-10-30 07:39): the second failure class on the same image.** The worktree may hold partial work from a first start of this amendment: review it and continue it.
+
+- **duke3d `c510369b`** (generation 7365, COPY of DN3DSW13.SHR, 5.8 MB, to C:\MEDIA):
+  - `lazy-defer reason=capacity committed_bytes=27136 pending=3520` (the hard cap) repeats about once per second;
+  - meanwhile the VM waits, it does not compute (exits=0, busy_pm 391 → 17 → 15);
+  - **no lazy run happens during the whole wait**;
+  - then `ifs-fail fn=1109 err=-205 name=DN3DSW13.SHR dos=29`, and on the very next line `lazy-run ms=6373 result=0 pending=3095->0 committed_bytes=3632128`.
+
+  The supervisor's lazy commit can start only after the waiting request has left. Something the waiting writer holds still blocks it, despite the capacity kick: the provider gate, the private volume writer turn or reservations, a FAT transaction, the request scope, or the provider-level EAGAIN path at the 3,520-sector hard cap rather than at `dosvm_disk_write_ready`.
+- **duke2** (generation 7418) got through the same point. Its lazy runs took 5.6 s, 12.5 s and 3.6 s while the writer waited, so the outcome is a race between the waiter and slow commits.
+- **shadowwarrior `d2747668`:** the fault (`SWSW12.SHR`) comes with no capacity defer and only 0.37 MB committed.
+
+**Required, in addition to the measurement above:**
+1. Find what the waiting writer holds at the hard-cap path. Make the commit independent of it: release before waiting, or let the waiter run the commit itself on its own thread, as Windows 98's write throttling makes the writer flush.
+2. Bound a lazy commit's own duration. 6–12 s for about 3,000 sectors is too slow; measure where that time goes.
+3. **Test:** a writer that reaches the hard cap in mid-transaction completes, and the commit runs while it waits.
