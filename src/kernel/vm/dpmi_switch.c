@@ -110,6 +110,28 @@ bool dpmi_rm_pop(struct dosvm *v, struct v86_frame *f, uint16_t *value)
 }
 static bool rm_code(struct dosvm *v, uint32_t cs, uint32_t ip)
 { return cs <= 0xFFFF && ip <= 0xFFFF && dosvm_range(v, (cs << 4) + ip, 1, false); }
+/* Known host callbacks, including Apogee's CALL FAR/IRET trampoline, must
+ * be live before an IRQ is acknowledged. Arbitrary guest instructions are
+ * still checked by the normal execution/fault paths. */
+bool dpmi_rm_target_live(struct dosvm *v, uint16_t cs, uint16_t ip)
+{
+    if (!rm_code(v, cs, ip)) return false;
+    if (cs != 0xF000 || ip < DPMI_RM_CALLBACK || ip >= DPMI_RM_END) {
+        uint8_t stub[6];
+        if (ip > 0xFFFA || dosvm_read(v, ((uint32_t)cs << 4) + ip, stub, sizeof(stub)) ||
+            stub[0] != 0x9A || stub[5] != 0xCF) return true;
+        ip = (uint16_t)(stub[1] | ((uint16_t)stub[2] << 8));
+        cs = (uint16_t)(stub[3] | ((uint16_t)stub[4] << 8));
+        if (cs != 0xF000 || ip < DPMI_RM_CALLBACK || ip >= DPMI_RM_END) return true;
+    }
+    if ((ip - DPMI_RM_CALLBACK) % 4) return false;
+    unsigned index = (ip - DPMI_RM_CALLBACK) / 4;
+    struct dpmi_client *client = &v->dpmi.client[index / DPMI_CALLBACKS];
+    struct dpmi_callback *cb = &client->cb[index % DPMI_CALLBACKS];
+    uint32_t lin;
+    return client->used && cb->used && dpmi_handler_live(v, (struct dpmi_vec){cb->off, cb->sel}) &&
+           dpmi_ptr(v, cb->struct_sel, cb->struct_off, 0x32, true, &lin);
+}
 static uint16_t flags_image(const struct dosvm *v, uint32_t eflags)
 { return (uint16_t)((eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u); }
 
@@ -118,7 +140,7 @@ static uint16_t flags_image(const struct dosvm *v, uint32_t eflags)
 int dpmi_real_int(struct dosvm *v, struct v86_frame *n, uint8_t vector, uint16_t image)
 {
     uint16_t ivt[2];
-    if (dosvm_read(v, (uint32_t)vector * 4, ivt, 4) || !rm_code(v, ivt[1], ivt[0])) return -EFAULT;
+    if (dosvm_read(v, (uint32_t)vector * 4, ivt, 4) || !dpmi_rm_target_live(v, ivt[1], ivt[0])) return -EFAULT;
     if (!rm_push(v, n, image) || !rm_push(v, n, 0xF000) || !rm_push(v, n, DPMI_RM_RETURN)) return -EFAULT;
     n->tf.cs = ivt[1];
     n->tf.eip = ivt[0];

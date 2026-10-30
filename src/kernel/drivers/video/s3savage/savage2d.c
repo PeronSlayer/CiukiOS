@@ -1337,41 +1337,64 @@ static void relinquish_access(void)
     release_access(&cursor_claim, cursor_generation, cursor_idle);
     release_access(&reg_claim, reg_generation, register_idle);
 }
+static int stop_failure(const char *step,int error,int handle,gen_t generation)
+{
+    const struct resource *r=handle>=0 ? registry_get(handle) : 0;
+    /* Only cached engine evidence: a failed idle proof forbids new bus reads.
+     * The display service commits this record before returning windowed. */
+    klog("[accel] savage stop_step=%s error=%d reason=%s cpu_safe=%u event_pending=%u status=%08x event_expected=%04x event_actual=%08x",
+        step,error,engine.reason ? engine.reason : "none",engine.cpu_safe,engine.event_pending,
+        engine.status,engine.event_tag,engine.event_status);
+    klog("[accel] savage stop_lease step=%s handle=%d generation=%u lease_generation=%u lease_state=%d",
+        step,handle,generation,
+        r ? r->generation : 0,r ? (int)r->state : -1);
+    return error;
+}
 static int runtime_stop(void *ctx)
 {
+    /* fx-war2fs: the shared 3D owner requires proven idle, whereas its stop
+     * check does not drain the 2D engine. Prove completion while fbdev has
+     * excluded new submissions, before releasing either owner's resources.
+     * Linux savagefb_set_par_int likewise waits before mode programming. */
+    int err=sync_engine(ctx);
+    if (err) { stop_failure("engine-idle",err,reg_claim,reg_generation); hw_fault(0); return err; }
     if (savage3d_owner_stop) {
-        int e=savage3d_owner_stop(ctx); if (e) return e;
+        int e=savage3d_owner_stop(ctx);
+        if (e) return stop_failure("render3d-owner",e,reg_claim,reg_generation);
     }
-    int err = stop_engine(ctx);
-    if (err || engine.quarantined) { hw_fault(0); return err; }
+    err = stop_engine(ctx);
+    if (err || engine.quarantined) {
+        if (err) stop_failure("engine-restore",err,reg_claim,reg_generation);
+        hw_fault(0); return err;
+    }
     if (cob_claim >= 0) {
         err = registry_quiesce(cob_claim, cob_generation, offscreen_idle);
         if (!err) err = registry_release(cob_claim, cob_generation);
-        if (err) { hw_fault(0); engine.quarantined = true; return -EIO; }
+        if (err) { stop_failure("cob-release",err,cob_claim,cob_generation); hw_fault(0); engine.quarantined = true; return err; }
         cob_claim = -1;
     }
     if (offscreen_claim >= 0) {
         err = registry_quiesce(offscreen_claim, offscreen_generation, offscreen_idle);
         if (!err) err = registry_release(offscreen_claim, offscreen_generation);
-        if (err) { hw_fault(0); engine.quarantined = true; return -EIO; }
+        if (err) { stop_failure("offscreen-release",err,offscreen_claim,offscreen_generation); hw_fault(0); engine.quarantined = true; return err; }
         offscreen_claim = -1; engine.rows = engine.height;
     }
     if (cursor_claim >= 0 && cursor_mapping) {
         err = registry_quiesce(cursor_claim, cursor_generation, cursor_idle);
         if (!err) err = registry_release(cursor_claim, cursor_generation);
-        if (err) { hw_fault(0); engine.quarantined = true; return -EIO; }
+        if (err) { stop_failure("cursor-release",err,cursor_claim,cursor_generation); hw_fault(0); engine.quarantined = true; return err; }
         cursor_claim = -1;
     }
     if (reg_claim >= 0) {
         err=registry_quiesce(reg_claim,reg_generation,register_idle);
         if (!err) err=registry_release(reg_claim,reg_generation);
-        if (err) { hw_fault(0); engine.quarantined=true; return -EIO; }
+        if (err) { stop_failure("register-release",err,reg_claim,reg_generation); hw_fault(0); engine.quarantined=true; return err; }
         reg_claim=-1;
     }
     if (port_claim >= 0) {
         err = registry_quiesce(port_claim, port_generation, port_idle);
         if (!err) err = registry_release(port_claim, port_generation);
-        if (err) { hw_fault(0); engine.quarantined = true; return -EIO; }
+        if (err) { stop_failure("port-release",err,port_claim,port_generation); hw_fault(0); engine.quarantined = true; return err; }
         port_claim = -1;
     }
     return 0;

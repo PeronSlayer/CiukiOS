@@ -858,7 +858,13 @@ int display_fullscreen_begin(uint16_t mode)
     e=display_fullscreen_checkpoint("desktop-revoke",0);
     if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
     e=fbdev_change_begin();
-    if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
+    if (e) {
+        /* fx-war2fs: the pre-operation watermark alone looked like a
+         * successful revoke. Commit the driver's precise refusal as well. */
+        klog("[display] fullscreen_refused reason=desktop-revoke mode=%u error=%d",mode,e);
+        (void)display_fullscreen_checkpoint("desktop-revoke",e);
+        grants_display_suspend(false); switching=false; return fullscreen_windowed(e);
+    }
     awaiting_frame=false; /* the DOS transfer now supersedes the returned lease's repaint */
     fullscreen_native=native;
     fullscreen_provider=provider;

@@ -46,6 +46,7 @@ void task_sleep_ms(uint32_t ms) { (void)ms; CHECK(false); }
 static unsigned disk_trackers;
 void *(kmalloc)(size_t bytes) { if (bytes > KHEAP_MAX_REQUEST) return 0; void *p = malloc(bytes); if (p) disk_trackers++; return p; }
 void kfree(void *p) { if (p) { CHECK(disk_trackers); disk_trackers--; free(p); } }
+volatile uint64_t g_ticks; /* the capacity kick stamps the lazy-commit deadline in ticks */
 #include "../../../src/kernel/vm/dosvm_disk.c"
 /* Transient overlays only; persistent title storage has its own harness (dos/persistent_saves_test.c). */
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,

@@ -32,6 +32,11 @@ static unsigned resource_count, generation, frames, switches, copies;
 static bool prepare_failure, suspended, fs_begin_failure, fs_end_failure;
 static bool accel_ports_owned;
 static unsigned accel_stops;
+static int accel_stop_error;
+static char revoke_record[256];
+static const char *entry_steps[32];
+static int entry_results[32];
+static unsigned entry_step_count,failed_revoke_commits;
 static bool is_supersavage,log_active=true;
 static int log_sync_error;
 static unsigned log_syncs;
@@ -48,7 +53,13 @@ static char native_results[256],return_timing[256],frame_timing[256],mode_paths[
 static char mode_failure_record[256];
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s));s->active=log_active; }
 int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
-{ assert(cancel && pause && !cancel(arg)); log_syncs++; return log_sync_error; }
+{
+    assert(cancel && pause && !cancel(arg)); log_syncs++;
+    if (!log_sync_error && entry_step_count &&
+        !strcmp(entry_steps[entry_step_count-1],"desktop-revoke") && entry_results[entry_step_count-1]<0)
+        failed_revoke_commits++;
+    return log_sync_error;
+}
 int bootlog_try_sync(void) { log_requests++; return log_sync_error; }
 extern bool display_present_active(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
@@ -137,7 +148,16 @@ int biosvm_video_switch(uint16_t id, uint8_t m[256])
 }
 void klog(const char *fmt, ...) {
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
+    if (strstr(fmt,"fullscreen_step=%s")) {
+        va_list ap;va_start(ap,fmt);
+        const char *step=va_arg(ap,const char *); int result=va_arg(ap,int);
+        va_end(ap);
+        if (entry_step_count<ARRAY_SIZE(entry_steps)) {
+            entry_steps[entry_step_count]=step; entry_results[entry_step_count++]=result;
+        }
+    }
     char *out=strstr(fmt,"mode_failure mode=") ? mode_failure_record :
+        strstr(fmt,"revoke_failed ") ? revoke_record :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :
         strstr(fmt,"desktop_frame_ms=") ? frame_timing : NULL;
@@ -285,11 +305,16 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t n) { copies++; if (dst 
 static int stop_accel(void *ctx)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner && accel_ports_owned);
-    event(0); accel_stops++; accel_ports_owned=false;
+    event(0); accel_stops++;
+    if (accel_stop_error) return accel_stop_error;
+    accel_ports_owned=false;
     return 0;
 }
 static unsigned test_accel_caps(void *ctx) { (void)ctx;return 0; }
-static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,.capabilities=test_accel_caps};
+static int test_accel_sync(void *ctx) { assert(ctx==&accel_ports_owned);return 0; }
+static bool test_accel_ready(void *ctx) { assert(ctx==&accel_ports_owned);return true; }
+static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
+    .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready};
 
 void console_framebuffer_revoke(void) { event(2); }
 void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped && f->present); event(8); }
@@ -313,7 +338,8 @@ static void fixture(void)
     awaiting_restored_frame=awaiting_present_frame=false;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
-    acceleration=0; accel_ports_owned=false; accel_stops=0;
+    acceleration=0; accel_ports_owned=false; accel_stops=0; accel_stop_error=0;
+    entry_step_count=failed_revoke_commits=0; revoke_record[0]=0;
     delegated_test=delegated_dos_request=false;delegated_revokes=0;
     change_window = 0; change_capacity = changes = drawing = 0; watchdog = 0;
     resource_count = generation = 1; sequence_count = switches = copies = frames = 0;
@@ -548,6 +574,64 @@ static void panel_firmware_tests(void)
     fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;native_end_error=-EIO;
     assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && !fullscreen_lfb.mapped);
     puts("PASS Review round 1 panel routing: Win32 firmware fallback, fx-q3vise 112h lease by the video BIOS with its mode_path record; DOS BIOS VBE 101/103/111/114, checked aperture/format, bounded copies, direct LFB metadata, revoke-before-restore, bad layouts and firmware failure stay windowed");
+}
+static void savage_revoke_tests(void)
+{
+    static const char *steps[]={"vm-park","vga-save","request","grant-suspend","desktop-revoke","desktop-revoke"};
+    const int errors[]={-EIO,-EBUSY};
+    for (unsigned failure=0;failure<ARRAY_SIZE(errors);failure++) {
+        fixture(); is_supersavage=native_supported=true;
+        acceleration=&test_acceleration; accel_ports_owned=true; accel_stop_error=errors[failure];
+        gen_t original=fbdev_get()->generation;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(display_fullscreen_begin(0x13)==DISPLAY_FULLSCREEN_WINDOWED);
+        assert(entry_step_count==ARRAY_SIZE(steps));
+        for (unsigned i=0;i<entry_step_count;i++) {
+            assert(!strcmp(entry_steps[i],steps[i]));
+            assert(entry_results[i]==(i+1==entry_step_count ? errors[failure] : 0));
+        }
+        assert(failed_revoke_commits==1 && blackbox_syncs==entry_step_count);
+        assert(fullscreen_refusal==errors[failure] && !native_begins && !native_ends && !switches);
+        assert(!fullscreen_display && !switching && !changing && !suspended);
+        assert(fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->generation==original);
+        assert(acceleration==&test_acceleration && accel_ports_owned && accel_stops==1);
+        assert(strstr(revoke_record,"step=accel-stop"));
+        assert(strstr(revoke_record,failure ? "error=-16" : "error=-5"));
+        struct fb_rect pixel={16,16,1,1};
+        assert(!fbdev_fill(&pixel,0x123456)); /* window drawing resumes */
+        accel_stop_error=0; native_begin_error=-EOPNOTSUPP;
+        assert(!display_fullscreen_begin(0x13)); /* no poisoned entry state */
+        assert(!display_fullscreen_end());
+        display_frame_complete(fbdev_get()->generation,true);
+    }
+    fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+    const uint16_t modes[]={0x13,0x101,0x13,0x101};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        entry_step_count=sequence_count=0;
+        acceleration=&test_acceleration; accel_ports_owned=true;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(!display_fullscreen_begin(modes[i]));
+        assert(entry_step_count==5);
+        for (unsigned step=0;step<entry_step_count;step++)
+            assert(!strcmp(entry_steps[step],steps[step]) && !entry_results[step]);
+        assert(fullscreen_display && !fullscreen_native && !fbdev_get()->present && !accel_ports_owned);
+        assert(native_begins==i+1 && native_ends==i+1 && fullscreen_last_provider==2);
+        if (modes[i]==0x101) {
+            struct display_lfb lfb;
+            assert(!display_fullscreen_lfb(&lfb) && lfb.width==640 && lfb.height==480 && lfb.bpp==8);
+            const uint8_t pixels[]={1,2,3,4};
+            assert(!display_fullscreen_write(0,pixels,sizeof(pixels)));
+            for (unsigned p=0;p<sizeof(pixels);p++) assert(lfb.mapped[p]==pixels[p]);
+        }
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present);
+        display_frame_complete(fbdev_get()->generation,true);
+        assert(!awaiting_frame && !fullscreen_display && !fullscreen_lfb.mapped);
+    }
+    puts("PASS fx-war2fs recorded revoke sequence: raw stop errno and durable failure, drawing/retry, repeated firmware 13h/101h entry/copy/return");
 }
 static void fullscreen_tests(void)
 {
@@ -834,6 +918,7 @@ static void monitor_test(void)
 }
 int main(void)
 {
+    savage_revoke_tests();
     present_mode_tests();
     screen_policy_test(); monitor_test();
     delegated_takeover_tests();

@@ -445,8 +445,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         goto rollback;
     }
     fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
-    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u tick=%llu first_frame_limit_ms=%u progress_ms=%u",
-        key.id,key.generation,mode,g_ticks,FS_FIRST_FRAME_MAX_MS,FS_PROGRESS_MS);
+    /* The entry record keeps its published form (acceptance waits end at
+     * mode=); fx-fsframe's watchdog figures follow in their own record. */
+    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u",key.id,key.generation,mode);
+    klog("[dosvm] fullscreen_watch vm=%u generation=%u tick=%llu first_frame_limit_ms=%u progress_ms=%u",
+        key.id,key.generation,g_ticks,FS_FIRST_FRAME_MAX_MS,FS_PROGRESS_MS);
     goto resume;
 rollback:
     {

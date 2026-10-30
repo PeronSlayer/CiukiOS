@@ -29,6 +29,8 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * first. count includes the first cluster. The generation also retires these
  * runs; no allocation, on-disk metadata or independent write state. */
 #define FAT_CURSOR_RUNS 8u
+/* fx-chainwalk: an identity shares its runs once a reader verified this far. */
+#define FAT_SHARE_CLUSTERS 64u
 /* Entries retain only a write position; read runs belong to open objects. */
 struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
 struct fat_cursor_run { uint32_t index, cluster, count; int32_t stride; };
@@ -45,8 +47,10 @@ struct fat_cursor {
  * stale link. Without it each slot resolved its cluster from the chain
  * start, O(slots x clusters) per directory scan. Volatile, never on disk. */
 struct fat_dir_hint { uint64_t sequence; uint32_t generation, first, index, cluster; bool valid; };
-/* Private logical DOS truncation; retained by the owning VFS node. */
-struct fat_shrink { uint32_t size, last, tail, next; unsigned phase; };
+/* Private logical DOS truncation; retained by the owning VFS node.
+ * 1: directory, 6: its barrier, 2: EOF, 7: its barrier, 3: next tail,
+ * 4: mirrored reclamation, 5: FSInfo, 8: final barrier. */
+struct fat_shrink { uint32_t size, last, tail, next; unsigned phase, credit; };
 struct fat_entry {
     char name[FS_NAME_BYTES], alias[40];
     uint32_t parent, index, first, size, lfn_index;
@@ -117,6 +121,11 @@ struct fat_volume {
     /* Reclamation owns its cluster until mirror repair, accounting and the
      * owning shrink cursor have advanced together under the writer turn. */
     struct fat_shrink *reclaim_shrink;
+    struct fat_shrink *link_shrink;
+    struct fat_delete *deletion; /* interrupted logical unlink/reclamation */
+    unsigned mirror_credit;
+    unsigned mirror_credit_left; /* completion target retained across copy retries */
+    unsigned *mirror_owner, *credit, *write_credit;
     unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
@@ -152,6 +161,7 @@ struct fat_volume {
     int (*logical_commit)(void *);
     void *logical_commit_ctx;
     int (*logical_admit)(void *,unsigned); /* whole publication; 0 spends unmount reserve */
+    int (*logical_hold)(void *,unsigned *,unsigned); /* resize an owned journal promise */
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -339,6 +349,9 @@ int fat_read(struct fat_volume *, const struct fat_entry *, uint64_t position, v
  * the last byte read, on any error it is emptied. cursor may be null. */
 int fat_read_cursor(struct fat_volume *, const struct fat_entry *, struct fat_cursor *,
                     uint64_t position, void *, size_t, size_t *done);
+/* fx-chainwalk: adopt (into empty) or merge (into retained) the verified runs
+ * of another cursor of the same chain generation. into keeps its position. */
+void fat_cursor_share(struct fat_volume *, const struct fat_entry *, struct fat_cursor *into, const struct fat_cursor *from);
 /* Same demand path; schedules shared-cache speculation after two adjacent reads. */
 int fat_read_stream(struct fat_volume *, const struct fat_entry *, uint64_t pos,
                     void *, size_t, size_t *, struct cache_stream *, struct fat_cursor *);
@@ -349,6 +362,7 @@ int fat_write_cursor(struct fat_volume *, struct fat_entry *, struct fat_cursor 
                      uint64_t position, const void *, size_t, size_t *done);
 int fat_truncate(struct fat_volume *, struct fat_entry *, uint64_t size);
 int fat_dos_shrink(struct fat_volume *,struct fat_entry *,struct fat_shrink *,uint32_t);
+void fat_discard_pending(struct fat_volume *); /* explicit forced logical detach only */
 /* f0-49 pagefile growth: zero-filled in-place extension to size bytes via the
  * append publication order; live clusters are never relocated. */
 int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);

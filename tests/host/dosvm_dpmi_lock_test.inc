@@ -68,7 +68,7 @@ static void test_dpmi_lock(void)
     lock_region_call(v, 0x0600, 0xfffffff0, 32); CHECK(cf());
     CHECK(strstr(last_dpmi_fail_log, "check=range") && strstr(last_dpmi_fail_log, "page=fffff000"));
 
-    /* Saturation is still contained and atomic, now at the pool's 16-bit
+    /* Saturation is still contained and atomic, now at the logical 32-bit
      * counter limit. The preceding page must not acquire a partial lock. */
     lock_region_call(v, 0x0600, linear + 4096, 1); CHECK(!cf());
     v->dpmi.lock[first + 1] = DPMI_LOCK_MAX;
@@ -93,8 +93,8 @@ static void test_dpmi_lock(void)
     /* Every function has an independent first-failure budget, including
      * unknown functions. Repeated errors cannot flood ordinary boot logs. */
     logs = dpmi_fail_logs;
-    for (unsigned n = 0; n < 100; n++) { lock_region_call(v, 0x0601, linear, 1); CHECK(cf()); }
-    CHECK(dpmi_fail_logs == logs + 1 && strstr(last_dpmi_fail_log, "check=not_locked"));
+    for (unsigned n = 0; n < 100; n++) { lock_region_call(v, 0x0601, linear + 0x4000, 1); CHECK(cf()); }
+    CHECK(dpmi_fail_logs == logs + 1 && strstr(last_dpmi_fail_log, "check=page_invalid"));
     for (unsigned n = 0; n < 8; n++) { g_ticks += 1000; int31(v, 0xffff); CHECK(cf()); }
     CHECK(v->dpmi_fail.emitted[DPMI_FAIL_BUCKETS - 1] == 4);
     logs = dpmi_fail_logs;

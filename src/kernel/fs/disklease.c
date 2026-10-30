@@ -101,13 +101,21 @@ static struct storage_volume *published(struct storage *s, unsigned disk)
 }
 static unsigned fs_kind(const struct fat_volume *fat) { return fat->type; }
 
-int storage_disk_open(struct storage *s, unsigned disk)
+/* Namespace lock held. Admission never acquires a lease or grants I/O
+ * authority: every later request still checks its actual issuer. */
+int storage_disk_open_locked(struct storage *s, unsigned disk, const struct storage_caller *c)
+{
+    if (!s || disk >= STORAGE_DISKS || !s->ready || !s->raw[disk].dev) return -ENXIO;
+    if (!c || !c->pid || !c->administrator || (!c->system && system_disk(s,disk))) return -EACCES;
+    return 0;
+}
+int storage_disk_open(struct storage *s, unsigned disk, const struct storage_caller *c)
 {
     if (!s || disk >= STORAGE_DISKS || !s->ready) return -ENXIO;
     vfs_lock(&s->vfs, 0);
-    struct blkdev *dev = s->raw[disk].dev;
+    int e = storage_disk_open_locked(s, disk, c);
     vfs_unlock(&s->vfs);
-    return dev ? 0 : -ENXIO;
+    return e;
 }
 
 static void info_locked(struct storage *s, unsigned disk, struct ciuki_disk_info *out)

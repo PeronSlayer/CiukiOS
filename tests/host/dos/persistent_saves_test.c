@@ -769,7 +769,10 @@ static void desktop_store_tests(void)
 #include "admission_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
-    if (argc==2 && !strcmp(argv[1],"--admission")) admission_tests();
+    if (argc==2 && !strcmp(argv[1],"--obligation-marker")) obligation_coalesced_drain();
+    else if (argc==2 && !strcmp(argv[1],"--obligation-delete")) obligation_unlink_retry();
+    else if (argc==2 && !strcmp(argv[1],"--obligation-dup")) obligation_dup_shrink();
+    else if (argc==2 && !strcmp(argv[1],"--admission")) admission_tests();
     else if (argc==2 && !strcmp(argv[1],"--copy-accept")) copy_perf_tests();
     else if (argc==2 && !strcmp(argv[1],"--copy-bench")) copy_perf_tests();
     else if (argc==2 && !strcmp(argv[1],"--snapshot")) snapshot_tests();

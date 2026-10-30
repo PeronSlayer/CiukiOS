@@ -129,7 +129,9 @@ int CVGA_CALL cvga_direct_plane(const cvga_state *v);
  * latch loading; latches are unused by the permitted write-mode-0 stores. */
 int CVGA_CALL cvga_direct_linear(const cvga_state *v);
 /* The plane (0..3) a CPU read from A0000-AFFFF returns unchanged, or -1: the
- * same window conditions, read mode 0 and write mode 0 (a latch copy traps). */
+ * same window conditions, read mode 0 and latch-independent write mode 0
+ * (bit mask FFh, no logical operation). Masked/logical mode-0 stores and
+ * modes 1-3 need latch-loading reads and must trap. */
 int CVGA_CALL cvga_direct_read_plane(const cvga_state *v);
 void CVGA_CALL cvga_write_vram(cvga_state *v, uint32_t address, uint8_t value);
 /* The value cvga_read_vram would return, WITHOUT loading the latches or any

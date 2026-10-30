@@ -64,6 +64,79 @@ static int recovery(unsigned op,void *record,unsigned bytes)
     if (!e) CHECK(!ua_read(client->memory,record,USER,bytes));
     return e;
 }
+/* fx-rawdisk: real native open/close, including failure cleanup. The older
+ * raw_tests deliberately reuse SYSTEM-opened fds to test each I/O's issuer. */
+static void expect_open(const char *path,uint32_t flags,int expected)
+{
+    unsigned descriptions=file_descriptions,refs=client->subject->refs;
+    CHECK(!ua_write(client->memory,USER,path,strlen(path)+1));
+    int fd=call(CIUKI_SYS_OPEN,USER,flags,0,0,0);
+    CHECK(expected ? fd==expected : fd>=0);
+    if(fd>=0) CHECK(!call(CIUKI_SYS_CLOSE,fd,0,0,0,0));
+    CHECK(file_descriptions==descriptions && client->subject->refs==refs);
+}
+static void raw_open_tests(void)
+{
+    struct storage *s=storage_get();
+    struct blkdev a={.capacity=4096,.sector_size=512,.read=spy_read,.write=spy_write,.flush=spy_flush},b=a,c=a;
+    struct blkdev *devices[]={&a,&b,&c,&a}; /* ata3 aliases the whole system disk */
+    const char *paths[]={"/dev/ata0","/dev/ata1","/dev/ata2","/dev/ata3"};
+    const uint32_t modes[]={O_RDONLY,O_RDWR};
+    unsigned io=raw_reads+raw_writes+raw_flushes;
+    for(unsigned i=0;i<4;i++) s->raw[i].dev=devices[i];
+    for(unsigned role=0;role<4;role++) {
+        identity(client,role==0 ? 1001 : role==1 ? 501 : role==2 ? 500 : 0,role>=2);
+        /* Legacy capability bits must never promote an ordinary subject. */
+        client->setup_capability=client->network_capability=true;
+        for(unsigned slot=0;slot<4;slot++) for(unsigned mode=0;mode<2;mode++)
+            expect_open(paths[slot],modes[mode],role==3 || (role==2 && (slot==1 || slot==2)) ? 0 : -EACCES);
+        /* Control nodes expose public status/session operations. Private
+         * commands, unlike disk data opens, are authorized at dispatch. */
+        expect_open("/dev/media",O_RDONLY,0);
+        expect_open("/dev/net",O_RDONLY,0);
+        expect_open("/dev/mixer",O_RDONLY,0);
+        for(unsigned slot=0;slot<4;slot++) {
+            s->raw[slot].dev=0;
+            expect_open(paths[slot],O_RDONLY,-ENXIO);
+            s->raw[slot].dev=devices[slot];
+        }
+        /* No other raw-media, partition, memory or port nodes are published. */
+        const char *absent[]={"/dev/ata0p1","/dev/cdrom","/dev/fd0","/dev/raw","/dev/mem","/dev/kmem","/dev/port"};
+        for(unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);i++) expect_open(absent[i],O_RDONLY,-ENOENT);
+    }
+    /* C: may be on another disk; all of its physical aliases stay private,
+     * even in Setup mode where the ordinary ata0 boot-disk fallback is off. */
+    s->volumes[2]=(struct storage_volume){.present=true,.disk=2,.part={.parent=&c}};
+    s->raw[3].dev=&c;
+    for(unsigned setup=0;setup<2;setup++) {
+        s->setup_mode=setup;
+        identity(client,500,true);
+        expect_open(paths[2],O_RDONLY,-EACCES);
+        expect_open(paths[3],O_RDWR,-EACCES);
+        identity(client,0,true);
+        expect_open(paths[2],O_RDONLY,0);
+        expect_open(paths[3],O_RDWR,0);
+    }
+    s->setup_mode=false;memset(&s->volumes[2],0,sizeof(s->volumes[2]));
+    identity(client,0,true);
+    client->subject->live=false;expect_open(paths[1],O_RDONLY,-EACCES);client->subject->live=true;
+    /* Group 0 or uid 0 in an interactive session does not confer SYSTEM. */
+    client->subject->credential.session_id=1;
+    expect_open(paths[0],O_RDONLY,-EACCES);expect_open(paths[1],O_RDONLY,-EACCES);
+    identity(client,1001,false);
+    struct security_subject *saved=client->subject;client->subject=0;
+    CHECK(file_open(client,paths[1],O_RDONLY,0)==-EACCES);client->subject=saved;
+    /* The explicit subject, not proc_current(), authorizes a brokered open. */
+    struct file_description *d=file_description_new(O_RDONLY);CHECK(d);
+    vfs_lock(space->vfs,0);
+    CHECK(px_open_as_locked(space,space->root,paths[1],O_RDONLY,d,proc_supervisor()->subject)==0);
+    vfs_unlock(space->vfs);file_description_close(d);
+    for(unsigned i=0;i<4;i++) CHECK(!s->raw[i].lease.holder && !s->raw[i].lease.reads && !s->raw[i].lease.writes);
+    CHECK(raw_reads+raw_writes+raw_flushes==io);
+    client->setup_capability=client->network_capability=false;
+    identity(client,0,true);memset(s->raw,0,sizeof(s->raw));
+    puts("H05 open: Standard/Guest/admin/SYSTEM, all raw nodes/modes, aliases, moved C:, Setup, absent/stale/missing identities, public controls and no I/O/leaks PASS");
+}
 static void raw_tests(void)
 {
     struct storage *s=storage_get();
@@ -211,7 +284,7 @@ int main(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     vfs_init(&media_observation.vfs);media_observation.ready=true;media_result=0;
     boot(60,civil(2026,1,15,12,0,0),1);
-    raw_tests();management_tests();
+    raw_open_tests();raw_tests();management_tests();
     identity(client,0,true);all_closed();stop_collect(client);
     CHECK(!vfs_detach(&vfs,2));vfs_destroy(&vfs);vfs_destroy(&media_observation.vfs);cache_destroy(&cache);
     fake_reset(&disk[0]);fake_close(&disk[0]);CHECK(heap_blocks==1 && !pages_used);free(ram);

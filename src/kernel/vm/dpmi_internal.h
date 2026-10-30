@@ -15,7 +15,7 @@
 #define DPMI_DOS_BLOCKS 32u
 #define DPMI_WATCH 4u
 #define DPMI_LOCK_PAGES (DOSVM_PAGES + VM_POOL_PAGES)
-#define DPMI_LOCK_MAX UINT16_MAX
+#define DPMI_LOCK_MAX UINT32_MAX
 /* Ordinary-boot refusals: one bucket per published row and one for unknown
  * functions. The budget belongs to the VM lifetime, not a DPMI client. */
 #define DPMI_FAIL_BUCKETS (DPMI_ROW_WORDS * 32u + 1u)
@@ -60,6 +60,7 @@ struct dpmi_fail_log {
 #define DPMI_PM_RAW 0x123u              /* raw PM -> real switch (JMP FAR) */
 #define DPMI_PM_SAVE 0x124u             /* state save/restore (CALL FAR) */
 #define DPMI_PM_SOFTRET 0x125u          /* INT 1Ch/23h/24h reflected from real mode */
+#define DPMI_PM_MSDOS 0x126u            /* MS-DOS API extension (CALL FAR) */
 #define DPMI_PM_LIMIT 0x1FFu
 
 enum dpmi_kind { DPMI_FREE, DPMI_CLIENT, DPMI_FIXED, DPMI_DOS, DPMI_ALIAS, DPMI_HOST };
@@ -211,9 +212,9 @@ struct dpmi {
     struct dpmi_block block[DPMI_BLOCKS];
     struct dpmi_dos dos[DPMI_DOS_BLOCKS];
     struct dpmi_watch watch[DPMI_WATCH];
-    /* Match the pool's counted-pin width; 256 nested locks must not fail
-     * merely because the original byte-sized DPMI counter overflowed. */
-    uint16_t lock[DPMI_LOCK_PAGES];
+    /* One pool pin per nonzero logical count; nesting is independent of
+     * the pool's pin width (fx-dpmiconf-host.md). */
+    uint32_t lock[DPMI_LOCK_PAGES];
     uint8_t pageable[32];
     struct dpmi_stats stats;
 };
@@ -252,6 +253,7 @@ int dpmi_rm_stack(struct dosvm *, uint16_t *ss, uint16_t *sp);
 int dpmi_to_real_int(struct dosvm *, struct v86_frame *, uint8_t kind, uint8_t vector, uint8_t flags);
 int dpmi_hostcall(struct dosvm *, struct v86_frame *, uint8_t op, const struct v86_frame *regs);
 int dpmi_real_int(struct dosvm *, struct v86_frame *, uint8_t vector, uint16_t image);
+bool dpmi_rm_target_live(struct dosvm *, uint16_t cs, uint16_t ip);
 bool dpmi_rm_pop(struct dosvm *, struct v86_frame *, uint16_t *);
 int dpmi_v86_return(struct dosvm *, struct v86_frame *);
 int dpmi_translation(struct dosvm *, struct v86_frame *, unsigned ax);

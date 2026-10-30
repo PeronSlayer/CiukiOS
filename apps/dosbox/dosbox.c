@@ -1063,9 +1063,19 @@ int main(int argc, char **argv)
             loading = 0; shown = 1;
         }
         if (loading && launch_at && now_ms() - launch_at > 60000) {
-            failure = "Startup timed out";
-            snprintf(detail, sizeof(detail), "The program has not displayed a frame.");
-            result = 1;
+            if (c.state == CIUKI_DOSVM_RUNNING) {
+                /* A Windows 98 DOS box has no startup cutoff: a program that
+                 * prepares for a long time (a batch copy, a slow loader) keeps
+                 * its window. Show the session; a later frame or full-screen
+                 * request is handled as usual. */
+                fprintf(stderr,"dosbox: startup reveal vm=%u generation=%u waited_ms=%u\n",
+                        (unsigned)id,(unsigned)generation,(unsigned)(now_ms()-launch_at));
+                loading = 0; shown = 1; redraw = 1;
+            } else {
+                failure = "Startup timed out";
+                snprintf(detail, sizeof(detail), "The program has not displayed a frame.");
+                result = 1;
+            }
         }
         if (loading) goto panel;
         if (paste_step(id,generation,focused)) goto done;

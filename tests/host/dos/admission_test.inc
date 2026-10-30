@@ -221,6 +221,9 @@ static void admission_reclaim_mirror_test(void) {
     uint32_t next=reclaim_cursor->next;
     OK(dos_file_volume_flush(commit_volume)); /* drain and repair on another operation */
     assert(!f->mirror_pending && !f->reclaim_shrink && reclaim_cursor->phase==3 && reclaim_cursor->tail==next);
+    /* Repair retires the pair once, including its coalesced first-copy
+     * Retry, leaving exactly two credits for each of the 14 tail clusters. */
+    assert(reclaim_cursor->credit==28 && durability_provider_save()->held_sectors==28);
     assert(f->free_clusters==initial-15);
     f->next_free=reclaim_interrupted;
     int other=vfs_open(t,"C:\\OWNER.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(other>=0);
@@ -490,4 +493,5 @@ static void admission_teardown_capacity_test(void) {
     commit_abandon();
     puts("PASS STOPPING unified shrink: real 3584-sector buffer pressure persists until teardown repairs/freezes/drains, Retry completes without external help, exact free count/data/replay and fsck clean");
 }
-static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); admission_ordinary_mirror_close_test(); admission_seal_retry_test(); admission_teardown_capacity_test(); }
+#include "obligation_test.inc"
+static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); admission_ordinary_mirror_close_test(); admission_seal_retry_test(); admission_teardown_capacity_test(); obligation_tests(); }
