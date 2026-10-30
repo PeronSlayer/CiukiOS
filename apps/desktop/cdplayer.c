@@ -25,7 +25,7 @@ static HANDLE io_thread;
 static struct {
     HWND window;
     struct cdp_player player;
-    unsigned operation,opened;
+    unsigned operation,opened,media_changed;
     uint32_t error;
     char open[32],command[64],position[64];
 } io;
@@ -46,6 +46,20 @@ static void error(HWND h,uint32_t e)
 {
     if (e) { char text[160]; if (!mciGetErrorStringA(e,text,sizeof(text))) cdp_text(text,"The CD operation failed."); MessageBoxA(h,text,"CD Player",0x10); }
 }
+/* The UI snapshot can predate a replacement while a request is pending.
+ * Query the refreshed driver's TOC identity on the worker, including before
+ * PLAY, and publish only a complete model of the currently loaded disc. */
+static uint32_t device_media(int reload)
+{
+    char identity[32]={0};
+    uint32_t e=send(io.window,"info cd identity",identity,sizeof(identity));
+    if (e) { cdp_clear(&io.player); io.media_changed=1; return e; }
+    if (!reload && io.player.tracks && cdp_equal(identity,io.player.media_id)) return 0;
+    io.media_changed=1;
+    e=cdp_load(&io.player);
+    if (!e) cdp_database_load(&io.player,&database);
+    return e;
+}
 static DWORD W32API device_work(void *unused)
 {
     (void)unused;
@@ -61,18 +75,33 @@ static DWORD W32API device_work(void *unused)
         if (io.error) return 0;
     }
     if (io.operation==IO_OPEN || io.operation==IO_REFRESH) {
-        io.error=cdp_load(&io.player);
-        if (!io.error) cdp_database_load(&io.player,&database);
-    } else if (io.operation==IO_COMMAND) io.error=send(io.window,io.command,0,0);
-    else if (io.operation==IO_PLAY) io.error=cdp_play(&io.player);
-    else io.error=send(io.window,"status cd position",io.position,sizeof(io.position));
+        io.error=device_media(1);
+    } else if (io.operation==IO_COMMAND) {
+        /* Resume starts playback too: never apply an old disc's request to
+         * replacement media. Stop/eject remain available with an empty tray. */
+        if (cdp_equal(io.command,"resume cd")) io.error=device_media(0);
+        if (!io.error && !io.media_changed) io.error=send(io.window,io.command,0,0);
+    }
+    else {
+        io.error=device_media(0);
+        if (!io.error && io.operation==IO_PLAY) {
+            /* A Play selected on the previous disc is discarded. The new
+             * track list is shown; a fresh selection can start playback. */
+            if (!io.media_changed) io.error=cdp_play(&io.player);
+        } else if (!io.error) io.error=send(io.window,"status cd position",io.position,sizeof(io.position));
+    }
+    if (io.operation!=IO_OPEN && io.operation!=IO_REFRESH) {
+        uint32_t media_error=device_media(0); /* also check a failed request's snapshot */
+        if (!io.error) io.error=media_error;
+        if (io.media_changed && io.operation==IO_PLAY) (void)send(io.window,"stop cd",0,0);
+    }
     if (io.error==MCIERR_DEVICE_NOT_READY) cdp_clear(&io.player);
     return 0;
 }
 static int device_start(HWND h,unsigned operation,const char *command)
 {
     if (io_thread) return 0;
-    io.window=h; io.player=cd; io.operation=operation; io.opened=opened; io.error=0; io.position[0]=0;
+    io.window=h; io.player=cd; io.operation=operation; io.opened=opened; io.error=0; io.media_changed=0; io.position[0]=0;
     cdp_text(io.open,open_command);
     cdp_text(io.command,command ? command : "");
     io_thread=CreateThread(0,65536,device_work,0,0,0);
@@ -113,7 +142,8 @@ static void device_poll(HWND h,int query)
             else DestroyWindow(h);
             return;
         }
-        if (io.operation==IO_OPEN || io.operation==IO_REFRESH || !cd.tracks) {
+        if (io.media_changed) advance_pending=0;
+        if (io.operation==IO_OPEN || io.operation==IO_REFRESH || io.media_changed || !cd.tracks) {
             SetWindowTextA(artist_edit,cd.artist); SetWindowTextA(title_edit,cd.title); show_tracks();
         }
         if (io.error==MCIERR_DEVICE_NOT_READY || (!io.error && !cd.tracks)) SetWindowTextA(display,"No disc");
@@ -121,7 +151,7 @@ static void device_poll(HWND h,int query)
             /* Automatic open/refresh/poll failures never steal focus. */
             if (io.operation==IO_PLAY || io.operation==IO_COMMAND) error(h,io.error);
             else SetWindowTextA(display,"CD drive unavailable");
-        } else if (io.operation==IO_POSITION) {
+        } else if (io.operation==IO_POSITION && !io.media_changed) {
             char text[160]; char *s=cdp_track(cdp_text(text,"Track "),cd.track);
             s=cdp_text(s,"    "); s=cdp_text(s,io.position); s=cdp_text(s," / ");
             cdp_text(s,cd.length[cd.track]); SetWindowTextA(display,text);

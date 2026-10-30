@@ -1591,7 +1591,8 @@ static void test_g9_run(void)
     strcpy(w->history.order,"a"); strcpy(w->history.commands[0],"hello");
     links_service(&d); assert(!strcmp(d.sh.run->history.order,"a"));
     history_fixture=1;history_fixture_error=-EPIPE;
-    strcpy(w->history_save,"hello --again");w->history_requested=0;w->history_busy=1;
+    strcpy(w->history_save,"hello --again");w->history_requested=0;w->history_busy=1;w->history_job_epoch=w->history_epoch;
+    w->history_deadline_ns=d.now_ns+RUN_HISTORY_SAVE_NS;
     links_history_once(w);links_service(&d);
     assert(w->history_retry_ns && !w->history_requested && !strcmp(w->history_save,"hello --again"));
     assert(!strcmp(d.sh.run->history.commands[0],"hello") && !run_history_idle());
@@ -1618,6 +1619,77 @@ static void test_g9_run(void)
     drop_all(&d); fake_reset(); links_worker=previous;
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
     puts("PASS G9 production Run: case-insensitive environment, native launch/history, external worker queue/busy/completion, error correction, late native failure/success");
+}
+static void history_outage_complete(struct links_worker *w)
+{
+    assert(w->history_requested);
+    w->history_requested=0; w->history_busy=1;
+    links_history_once(w); links_service(w->desktop);
+}
+static void test_history_bounds(void)
+{
+    struct links_worker *previous=links_worker,*w=calloc(1,sizeof(*w)); assert(w);
+    assert(!pthread_mutex_init(&w->mutex,NULL)); assert(!pthread_cond_init(&w->changed,NULL));
+    static struct desktop ordinary;
+    fake_reset(); desk_init(&ordinary,&fake_ops,640,480); desk_shell_enable(&ordinary);
+    ordinary.now_ns=1000000000ull;w->desktop=&ordinary;links_worker=w;
+    history_fixture=1;history_fixture_error=-EPIPE;
+    desk_run_remember(&ordinary,"exhausted");links_service(&ordinary);
+    for (unsigned attempt=0;attempt<RUN_HISTORY_ATTEMPTS;attempt++) {
+        history_outage_complete(w);
+        if (attempt+1<RUN_HISTORY_ATTEMPTS) {
+            assert(w->history_retry_ns);ordinary.now_ns=w->history_retry_ns;links_service(&ordinary);
+        }
+    }
+    assert(run_history_idle() && !w->history_save[0] && !w->history_deadline_ns && !ordinary.sh.notification.active);
+    /* A later save gets its own full budget rather than queuing behind the
+     * exhausted one, and recovers through the production registry boundary. */
+    desk_run_remember(&ordinary,"later");links_service(&ordinary);
+    assert(w->history_attempts==0 && !strcmp(w->history_save,"later"));
+    history_fixture_error=0;history_outage_complete(w);
+    assert(run_history_idle() && !strcmp(history_fixture_command,"later\\1"));
+    /* The wall-clock budget also expires while waiting to retry. */
+    history_fixture_error=-EPIPE;desk_run_remember(&ordinary,"deadline");links_service(&ordinary);
+    history_outage_complete(w);ordinary.now_ns=w->history_deadline_ns;links_service(&ordinary);
+    assert(run_history_idle() && !w->history_save[0] && !w->history_retry_ns);
+    drop_all(&ordinary);fake_reset();
+    for (int action=2;action<=3;action++) {
+        es_setup();struct desktop *d=&shutdown_desktop;
+        w->desktop=d;d->power_request=power_request;d->session_flush=session_flush;d->logoff=es_logoff;
+        es_logoffs=0;last_power_action=0;
+        desk_run_remember(d,"outage-at-shutdown");links_service(d);history_outage_complete(w);
+        uint64_t start=d->now_ns;
+        desk_session_begin(d,action);shutdown_at(start);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        assert(w->history_drain_ns);
+        /* Include queued saves and a pending completion at the drain limit.
+         * The obsolete job cannot restore a retry after abandonment. */
+        desk_run_remember(d,"queued-during-outage");
+        d->now_ns=w->history_retry_ns;links_service(d);
+        assert(w->history_requested);w->history_requested=0;w->history_busy=1;
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS-1);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS+DESK_POWER_RETRY_NS);
+        assert(!w->history_save[0] && !w->history_retry_ns && !d->sh.run_save_count);
+        links_history_once(w); /* stale dispatched request returns after abandonment */
+        assert(!w->history_busy && !w->history_done && !w->history_retry_ns);
+        if (action==3) assert(es_logoffs==1 && last_power_action!=CIUKI_POWER_OFF && !d->power.state);
+        else {
+            unsigned done=0;
+            for (unsigned i=0;i<2000 && !done;i++) {
+                struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+                pthread_mutex_lock(&power_call_lock);done=power_call_done;pthread_mutex_unlock(&power_call_lock);
+            }
+            assert(done);shutdown_at(start+RUN_HISTORY_DRAIN_NS+2*DESK_POWER_RETRY_NS);
+            assert(last_power_action==CIUKI_POWER_OFF && !d->power.state);
+        }
+        assert(!d->power.force_power && !d->sh.notification.active && run_history_idle());
+        shutdown_cleanup();
+        w->history_drain_ns=0;
+    }
+    history_fixture=0;links_worker=previous;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
+    puts("PASS Run history bounds: four attempts, deadline, later-save recovery, ordinary shutdown and Log Off drain without Force");
 }
 #ifndef DESK_FOOTPRINT_TEST
 static void test_custom_launch_result(void)
@@ -1893,7 +1965,7 @@ int main(int argc,char **argv)
     test_cd_player_menu();
     test_games_menu();
     test_help_launch();
-    test_menu_icons(); test_g8_open_with_record(); test_g9_run();
+    test_menu_icons(); test_g8_open_with_record(); test_g9_run(); test_history_bounds();
     test_hwreport_menu();
     test_netsurf_record();
     test_launch_timing();

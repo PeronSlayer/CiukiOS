@@ -521,6 +521,32 @@ static uint32_t cd_command(struct mci_device *d, uint32_t msg, uint32_t flags, v
   case MCI_INFO: {
     struct mci_info *p = parms;
     if (!p || !p->text) return MCIERR_NULL_PARAMETER_BLOCK;
+    if (flags & MCI_INFO_MEDIA_IDENTITY) {
+      int e = refresh(c);
+      if (e) { if (c->mode != MCI_MODE_STOP) failure(c); return map_error(e); }
+      /* Opaque, time-format-independent identity of the complete TOC. Media
+       * generation selects the cache; reinserting the same disc keeps its ID. */
+      uint32_t hash = 2166136261u, hash2 = c->toc.count;
+      for (unsigned i = 0; i <= c->toc.count; i++) {
+        uint32_t fields[3] = {c->toc.leadout_lba, 0, 0};
+        if (i < c->toc.count) {
+          fields[0] = c->toc.tracks[i].start_lba;
+          fields[1] = c->toc.tracks[i].number;
+          fields[2] = c->toc.tracks[i].control;
+        }
+        for (unsigned j = 0; j < 3; j++) for (unsigned b = 0; b < 4; b++) {
+          uint8_t v = (uint8_t)(fields[j] >> (b * 8));
+          hash = (hash ^ v) * 16777619u; hash2 = hash2 * 65599u + v;
+        }
+      }
+      if (p->size < 17) return MCIERR_PARAM_OVERFLOW;
+      char text[17];
+      for (unsigned i = 0; i < 8; i++) {
+        text[i] = "0123456789abcdef"[(hash >> (28 - i * 4)) & 15];
+        text[i + 8] = "0123456789abcdef"[(hash2 >> (28 - i * 4)) & 15];
+      }
+      text[16] = 0; w32_copy((void *)p->text, text, sizeof(text)); return 0;
+    }
     if (!(flags & MCI_INFO_PRODUCT)) return MCIERR_NO_IDENTITY;
     const char *s = "CiukiOS CD Audio";
     if (p->size <= w32_strlen(s)) return MCIERR_PARAM_OVERFLOW;
