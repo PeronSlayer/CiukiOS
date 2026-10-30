@@ -2058,21 +2058,95 @@
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 20
+        },
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 15
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ctrl"
       ],
       "play": [
         "up",
         "ctrl"
       ],
       "quit": [
-        "f10",
-        "y"
+        "esc",
+        {
+          "wait": 4
+        },
+        "esc",
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T19:18:54Z",
+        "run_id": "f3d56ce1",
+        "steps_identity": "4241505401051e994b73b7aaaa180f9523503de20f442876f63f6de4e0e101ba",
+        "captures": {
+          "checkpoint.log": "52bc266c810e73cc2dccd139ed73f4c12fd52e215d54fa24a3ad3b62c4ace30d",
+          "checkpoint.png": "f9120679148e9fd721e03741938e84d74502b57b5f685bc9745688d296857ff7",
+          "checkpoint.ppm": "a70245c5ecb152688bd0fc3910b177eee00c0766aab170dadcf3511455ec8919"
+        },
+        "single": {
+          "region": [
+            0,
+            0,
+            640,
+            28
+          ],
+          "sha256": "2af31ec7bc38a711fe2f022e60cf6489578c22cddbcd7bb3c5bb9b25d0642396"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/blakestone-installed",
         "files": [

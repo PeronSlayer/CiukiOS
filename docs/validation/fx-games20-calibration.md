@@ -686,6 +686,41 @@ keys):
 and Heretic `4dd2a522` on bfb587cd. `write-cases` makes `acc-dos-doom` and
 `acc-dos-heretic` runnable on that image.
 
+**Blake Stone gameplay** (standing gameplay rule, Beta image bfb587cd).
+Route, checked on the per-key screendumps of `96856580` (enter, same keys)
+and `a19a7da2` (whole route):
+- Enter: after 20 s, eight Enters pass the Apogee, JAM and PC-13 screens and
+  the title; Main Options New Mission; mission 1 Star Institute; difficulty
+  level 2; the mission 1 briefing; "Get Ready, Blake!".
+- Then Enter dismisses "You must find the RED access card … Press a key". One
+  Ctrl fires the auto charge pistol, which gives the digitized sound before
+  the `digital` check, as the Wolf3D route does. In `8b730e0f` the route
+  stopped at "Press a key", so no digitized sound played before the check.
+- Play: `up, ctrl`.
+- Quit: Esc opens Main Options. Esc again asks "Quit to DOS? Are you sure (Y
+  or N)?". Y shows the shareware screen "Goldfire must be stopped!", Enter
+  shows "You'll never succeed Stone! … Take the challenge", and Enter returns
+  to DOS. Runs `96856580` and `f0db9a96`/`e7776937` stopped on those screens.
+
+Pair runs `47085e31` and `f3d56ce1`:
+- Every acceptance step passes: VM, fullscreen mode 13h, enter, digital
+  `play_dma=1 hz=7042 units=4096`, OPL `opl_writes=410 key_writes=1`,
+  checkpoint, play, quit, `returned early=0`, `cleanup data_loss=0`, desktop.
+- The journal tree check: 19 files, no added file, sealed. `CONFIG.BS1` is
+  reported as `rewritten_config`: Blake Stone writes its configuration when it
+  quits, the same config class as QUAKE's `ID1/CONFIG.CFG` (lead 2026-10-30).
+
+The region `[0,0,640,28]` is the top bar: FLOOR: 1, STAR INSTITUTE GENERAL
+OPERATIONS, LIVES: 3. Several areas depend on timing, so they are left out:
+- the 3D view;
+- the heartbeat monitor;
+- the weapon charge bar;
+- the message panel, which changes with events.
+
+The region's pixels are identical in both runs (`2af31ec7…`, also in
+`f0db9a96`/`e7776937`). `promote --gameplay` recorded run `f3d56ce1`, and
+`acc-dos-blakestone` is runnable on bfb587cd.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."
