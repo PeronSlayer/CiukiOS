@@ -169,6 +169,7 @@ static bool lean_before(const struct dosvm *v, const struct v86_frame *f)
 /* IF clear: nothing may become pending between this check and IRET. */
 static bool lean_after(struct dosvm *v, const struct v86_frame *f)
 {
+    dosvm_pit_sync(v); /* elapsed I/O time may require the IRQ injection tail */
     /* A DMA channel just programmed (or completed) is pinned at the
      * ordinary settle point (f3-46 dosvm_pool_settle), never later. */
     if (v->info.state >= DOSVM_STOPPING || g_need_resched || v->monitor.state == V86_HALTED ||
@@ -331,6 +332,7 @@ bool dosvm_trap_fast(struct trap_frame *tf)
     crit_begin();
     if (crit_label) crit_label("dosvm_fast");
     if (v->perf.phase != 2) perf_boundary(v, 2);
+    perf_io_begin(v, true);
     struct v86_frame *f = (struct v86_frame *)tf;
     if ((pm ? v->dpmi.shadow : v->monitor.shadow) || !lean_before(v, f)) return false;
     if (v->monitor.io != dosvm_io) return false;
@@ -368,6 +370,7 @@ bool dosvm_trap_fast(struct trap_frame *tf)
     if (!lean_after(v, f)) {
         /* An obligation: dosvm_trap runs the ordinary tail only. */
         v->fast_retired = true; v->fast_port = port;
+        (void)dosvm_io_clock(v);
         v->perf.trap_active = false; v->perf.io_valid = false;
         return false;
     }
@@ -382,6 +385,7 @@ bool dosvm_trap_fast(struct trap_frame *tf)
 
 void dosvm_launch_video(struct dosvm *v)
 {
+    dosvm_fullscreen_video(v);
     if (v->launch_armed && v->launch_exec && !v->launch_failed && !v->launch_ready) {
         v->launch_ready = true;
         dosvm_present_notify(v);
@@ -1277,6 +1281,7 @@ bool dosvm_trap(struct trap_frame *tf)
     if (crit_label) crit_label("dosvm_entry");
     bool pm = !(tf->eflags & V86_VM);
     if (v->perf.phase != 2) perf_boundary(v, 2);
+    perf_io_begin(v, tf->vector == 13 && !tf->err);
     v->perf.trap_active = true; v->perf.trap_cycles = 0; v->perf.io_valid = false;
     v->perf.cause = tf->vector == 1 ? DOSVM_COST_DB : tf->vector == 0x20 ? DOSVM_COST_TIMER :
         tf->vector > 0x20 && tf->vector < 0x30 ? DOSVM_COST_HOST_IRQ : DOSVM_COST_OTHER;
@@ -1511,6 +1516,7 @@ stop_return:
     cli();
     /* A tick may have arrived in a checkpoint, scheduler or report above.
      * With physical IF clear there is no new gap between this and IRET. */
+    dosvm_pit_sync(v);
     e = v->monitor.vif && dosvm_pic_pending(&v->monitor) >= 0 ? dosvm_deliver_irq(v, f) : 0;
     if (e < 0) {
         sti();
@@ -1919,6 +1925,12 @@ static int create_checked(const struct dosvm_config *config,struct dosvm **out,s
     trace->stage="config";
     if (config && config->kernel && config->kernel!=CIUKI_DOSVM_UNIFIED) return -EINVAL;
     if (config) for (unsigned i=0;i<4;i++) if (config->serial[i]>8) return -EINVAL;
+    /* fx-pif CREATE limits (ciuki/abi.h ciuki_dosvm_limits): zero is Auto. */
+    if (config && ((config->conventional_kb && (config->conventional_kb<CIUKI_DOSVM_CONVENTIONAL_MIN ||
+                                                config->conventional_kb>CIUKI_DOSVM_CONVENTIONAL_MAX)) ||
+                   (config->ems_kb>CIUKI_DOSVM_LIMIT_MAX && config->ems_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+                   (config->xms_kb>CIUKI_DOSVM_LIMIT_MAX && config->xms_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+                   config->dpmi_kb>CIUKI_DOSVM_LIMIT_MAX)) return -EINVAL;
     unsigned game=config ? config->game : 0;
     if(game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
     trace->stage="game-reservation";
@@ -1994,10 +2006,14 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
         }
     } else dos_identity_internal(&v->identity);
     dos_identity_gate(&v->identity, &v->file_gate);
+    v->conventional_kb = CIUKI_DOSVM_CONVENTIONAL_MAX;
     if (config) {
         v->disable_file_bridge=config->disable_file_bridge || config->kernel!=0;
         v->game=config->game; v->kernel=config->kernel;
         v->record_observer=config->record_observer; v->record_arg=config->record_arg;
+        /* fx-pif: the PIF conventional total, read by the DOS kernel at boot
+         * through INT 12h (FreeDOS init_oem) and kept in 0040:0013. */
+        if (config->conventional_kb) v->conventional_kb=(uint16_t)config->conventional_kb;
     }
     /* Internal probes without a fixture use the same sole image as windows.
      * Explicit fixture bases retain the host bridge testing seam. */

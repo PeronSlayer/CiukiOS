@@ -96,8 +96,9 @@ static int format_info(int fd,struct ciuki_framebuffer_info *info)
 static int packed_upload(int display,int surface,const struct ciuki_rect *r)
 {
     if (pixel_bpp==32) return upload(display,surface,r);
+    unsigned stride; const uint32_t *pixels=upload_source(surface,&stride);
     for (unsigned y=0;y<r->height;y++) for (unsigned x=0;x<r->width;x++) {
-        uint32_t rgb=d.pixels[(size_t)(r->src_y+y)*d.width+r->src_x+x];
+        uint32_t rgb=pixels[(size_t)(r->src_y+y)*stride+r->src_x+x];
         uint16_t packed=((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31);
         memcpy((uint8_t *)scanout+(size_t)(r->dst_y+y)*d.width*4+(r->dst_x+x)*2,&packed,2);
     }

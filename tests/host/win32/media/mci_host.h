@@ -41,6 +41,7 @@ extern FILE *trace;
 extern uint32_t now_ms, digest;
 extern uint64_t written;
 extern long live_allocations;
+extern unsigned audio_sound_notifications;
 extern unsigned mci_identity_fail;
 extern int key_down;
 extern struct wa_engine engine;

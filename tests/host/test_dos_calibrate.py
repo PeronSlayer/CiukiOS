@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -27,10 +28,12 @@ import acceptance  # noqa: E402
 import dos_calibrate as cal  # noqa: E402
 import dos_fixtures  # noqa: E402
 import dos_games as games  # noqa: E402
+import dos_gameplay as gameplay  # noqa: E402
 import resources as res  # noqa: E402
 import run as runner  # noqa: E402
 from test_acceptance import FakeQMP, boot_lines, drive, ppm  # noqa: E402
-from test_dos_games20 import catalog_root  # noqa: E402
+from test_dos_games20 import catalog_root, ready_title, save_title  # noqa: E402
+from test_normal_boot import frame as desktop_frame  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
 
 SCRATCH = ROOT / 'build/host/dos-calibrate'
@@ -114,8 +117,28 @@ def fat(path, megabytes, files=(), directories=()):
     return Path(path)
 
 
-def nested_image(work, files=(), directories=()):
+def nested_image(work, files=(), directories=(), real_cut=False):
     """UNIFIED.IMG: an MBR (type 6, LBA 1) and a 4 MiB FAT16 partition."""
+    if real_cut:
+        # Production geometry: 128 MiB logical disk, FAT16 at LBA 63.
+        part = work / 'nested.part'
+        with part.open('wb') as stream:
+            stream.truncate(262081 * 512)
+        mtools('mkfs.fat', '--invariant', '-F', '16', '-s', '4', part)
+        with part.open('rb') as stream:
+            end = part.stat().st_size
+            while end:
+                start = max(0, end - 65536)
+                stream.seek(start); block = stream.read(end - start).rstrip(b'\0')
+                if block:
+                    end = ((start + len(block) + 511) // 512) * 512
+                    break
+                end = start
+            stream.seek(0); data = stream.read(end)
+        part.unlink()
+        mbr = bytearray(63 * 512); mbr[450] = 14
+        struct.pack_into('<II', mbr, 454, 63, 262081); mbr[510:512] = b'\x55\xaa'
+        return bytes(mbr) + data
     part = fat(work / 'nested.part', 4, files, directories)
     data = part.read_bytes(); part.unlink()
     mbr = bytearray(512); mbr[450] = 6; struct.pack_into('<II', mbr, 454, 1, len(data) // 512); mbr[510:] = b'\x55\xaa'
@@ -132,20 +155,36 @@ def disk_image(work, nested, extra=()):
     return image
 
 
-def write_nested(disk, files, scratch):
-    """Simulate DOS guest writes that reached the overlay's DOS volume."""
+def write_nested(disk, files, scratch, directories=()):
+    """Simulate guest writes as a production journal; never edit base/sidecar."""
+    from win32_inventory import FatVolume
     offset, size = games.partition(disk)
     outer = Path(scratch) / 'outer-view.raw'
     with Path(disk).open('rb') as stream:
         stream.seek(offset); outer.write_bytes(stream.read(size))
-    inner_offset, inner_size = games.nested_extent(outer); outer.unlink()
-    inner = Path(scratch) / 'inner-view.raw'
-    with Path(disk).open('rb') as stream:
-        stream.seek(offset + inner_offset); inner.write_bytes(stream.read(inner_size))
-    games.copy_files(inner, files, scratch)
+    after = Path(scratch) / 'guest-after.raw'
+    with outer.open('rb') as stream:
+        fatvol = FatVolume(stream)
+        base = fatvol.content(fatvol.walk()['C:\\SYSTEM\\DOS\\UNIFIED.IMG'])
+        start, count = struct.unpack_from('<II', base, 454)
+        after.write_bytes(base)
+        with after.open('r+b') as output:
+            output.truncate((start + count) * 512)
+            current = games.desktop_c(stream)
+            if current:
+                for lba, data in current[0].sectors.items():
+                    output.seek(lba * 512); output.write(data)
+    volume = str(after) + '@@' + str(start * 512)
+    for directory in directories:
+        mtools('mmd', '-i', volume, '::' + directory)
+    games.copy_files(volume, files, scratch)
+    journal = desktop_journal(scratch, base, after)
+    after.unlink()
+    profile = '/Windows/Profiles/u000003e8/Settings/DOS/' + games.journal_name(sha(base))
+    games.copy_files(outer, {profile: journal}, scratch)
     with Path(disk).open('r+b') as stream:
-        stream.seek(offset + inner_offset); stream.write(inner.read_bytes())
-    inner.unlink()
+        stream.seek(offset); stream.write(outer.read_bytes())
+    outer.unlink()
 
 
 def desktop_journal(work, base, after):
@@ -160,11 +199,13 @@ def desktop_journal(work, base, after):
                         str(ROOT / 'src/kernel/vm/dos_save.c'), str(ROOT / 'tests/host/dos/journal_writer.c'),
                         '-o', str(writer)], check=True)
     paths = [Path(work) / name for name in ('journal-base.raw', 'journal-after.raw', 'journal.cow')]
-    paths[0].write_bytes(base); paths[1].write_bytes(after)
-    subprocess.run([str(writer), str(paths[0]), str(paths[1]), sha(base), str(paths[2])], check=True, capture_output=True)
+    paths[0].write_bytes(base)
+    if not isinstance(after, Path):
+        paths[1].write_bytes(after)
+    subprocess.run([str(writer), str(paths[0]), str(after if isinstance(after, Path) else paths[1]), sha(base), str(paths[2])], check=True, capture_output=True)
     data = paths[2].read_bytes()
     for path in paths:
-        path.unlink()
+        path.unlink(missing_ok=True)
     return data
 
 
@@ -241,9 +282,15 @@ class StepFileTests(Base):
                 self.assertEqual([s['group'] for s in value['steps']][0], 'desktop-dosvm')
                 self.assertEqual(value['steps'][-1]['group'], 'installed-return')
                 tracked = cal.load_steps(identity)
-                # A tracked draft equals the generator's output until the lead edits it.
-                if not any(s['verified'] for s in tracked['steps']) and tracked['source_sha256'] == value['source_sha256']:
+                # A tracked draft equals the generator's output until the lead edits it:
+                # a calibration marks steps verified or restructures them (copy to C:,
+                # one command per step, the orderly EXIT close).
+                edited = (any(s['verified'] for s in tracked['steps'])
+                          or [s['name'] for s in tracked['steps']] != [s['name'] for s in value['steps']])
+                if not edited and tracked['source_sha256'] == value['source_sha256']:
                     self.assertEqual(tracked, value)
+                # Every tracked step file ends with the orderly close (the journal seal).
+                self.assertTrue(cal.closes(tracked['steps'], len(tracked['steps']) - 1), identity)
 
     def test_every_step_cites_its_playbook_line(self):
         for identity, value in cal.generate().items():
@@ -282,7 +329,7 @@ class StepFileTests(Base):
         first = next(s for s in doom['steps'] if s['group'] == 'sound-setup')
         self.assertEqual((first['actions'], first['screen']), ([], 'SETUP.EXE started by the installer'))
         hexen = cal.generate()['hexen']
-        self.assertEqual(next(s for s in hexen['steps'] if s['group'] == 'direct-zip')['actions'][0], {'text': 'DIR /W C:\\GAME\\HEXEN'})
+        self.assertEqual(next(s for s in hexen['steps'] if s['group'] == 'direct-zip')['actions'][0], {'text': 'D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT'})
 
     def test_schema_refuses_unsafe_unbounded_and_ambiguous_steps(self):
         value = cal.generate()['doom']; plan = games.installation_plans()['doom']
@@ -370,6 +417,27 @@ class SettleTests(unittest.TestCase):
         wait = {'settle': {'kind': 'timeout', 'seconds': 3, 'timeout': 3, 'changed': False}, 'expectation': None}
         settle = cal.Settle(wait, 0)
         self.assertIsNone(settle.poll(2, None, 'x')); self.assertEqual(settle.poll(3, None, 'x'), 'elapsed')
+
+    def test_idle_waits_for_input_records_since_the_settle_and_a_quiet_screen(self):
+        perf = '[dosvm] perf vm=1 gen=7 exits=0 gp=0 pf=0 db=0 timer=0 other=0 pm=0 busy_pm=%d idle_2f=0 idle_28=%d idle_16=%d idle_hlt=0'
+        watch = cal.IdleWatch()
+        for line in (perf % (6, 34, 0), perf % (6, 34, 0)):     # the prompt before the command
+            watch.feed(line, (1, 7))
+        step = {'settle': {'kind': 'idle', 'seconds': 2, 'timeout': 60, 'changed': False}, 'expectation': None}
+        settle = cal.Settle(step, 0, idle_from=len(watch.records))
+        self.assertIsNone(settle.poll(0, None, 'A', watch))
+        self.assertIsNone(settle.poll(5, None, 'A', watch))      # earlier idle records are not evidence
+        for t in range(6, 30):                                   # a long copy: busy, no input waits, a static screen
+            watch.feed(perf % (500, 0, 0), (1, 7))
+            self.assertIsNone(settle.poll(t, None, 'A', watch))
+        watch.feed('[dosvm] perf vm=2 gen=9 exits=5 busy_pm=1 idle_2f=0 idle_28=9 idle_16=0 idle_hlt=0', (1, 7))
+        watch.feed(perf % (20, 34, 0), (1, 7))
+        self.assertIsNone(settle.poll(31, None, 'B', watch))     # one record only, and the screen just changed
+        watch.feed(perf % (5, 0, 12), (1, 7))                    # an installer menu: INT 16h waits
+        self.assertIsNone(settle.poll(32, None, 'B', watch))
+        self.assertEqual(settle.poll(34, None, 'B', watch), 'idle')
+        self.assertEqual(cal.Settle(step, 0, idle_from=len(watch.records)).poll(60, None, 'B', watch), 'unmatched')
+        self.assertIn('idle', cal.PASSING)
 
     def test_text_frames_bind_the_vm_decode_cp437_and_drop_damaged_frames(self):
         frames = cal.TextFrames()
@@ -492,6 +560,85 @@ class SessionTests(Base):
         self.assertEqual(result['outcome'], 'not_run')
         self.assertTrue(report['extraction']['error'].startswith('not attempted'))
 
+    STOP = '[dosvm] lifecycle stage=stop vm=1 generation=7 reason=%d vector=0 eip=00000000'
+    CLEANUP = '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=%d data_loss=%d retained=0'
+    RESULT = {'run_id': 'abcd1234', 'outcome': 'pass', 'reason': 'ok', 'cleanup': {'clean': True}, 'image': {'sha256': 'a' * 64}}
+
+    def closing_steps(self):
+        value = short_steps()
+        value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        return value
+
+    def test_an_orderly_exit_close_completes_the_exploration(self):
+        value = self.closing_steps()
+        # bootstrap Run (ret#1), three steps (ret#2..4), then EXIT's Enter (ret#5)
+        close = [self.STOP % 0, '[user 7] [desktop] window closed pid=12', self.CLEANUP % (0, 0)]
+        session, qmp = self.session(value, on_key={'ret#5': close})
+        self.run_session(session, qmp)
+        self.assertTrue(session.done, session.failed or session.pending())
+        self.assertIsNone(session.failed)
+        self.assertEqual([r['result'] for r in session.rows], ['quiet', 'quiet', 'quiet', 'matched'])
+        self.assertEqual(session.rows[-1]['close'], {'stop': close[0], 'cleanup': close[2]})
+        self.assertTrue((session.output / (session.rows[-1]['base'] + '.png')).is_file())
+        report = session.finish(dict(self.RESULT))
+        self.assertTrue(report['complete'])
+        self.assertIsNone(report['vm_stopped'])
+        self.assertEqual(report['vm_closed'], {'stop': close[0], 'cleanup': close[2]})
+        self.assertNotIn('not_run', [r['result'] for r in report['steps']])
+
+    def test_a_stop_before_the_final_exit_step_still_fails(self):
+        value = self.closing_steps()
+        stop = [self.STOP % 0, self.CLEANUP % (0, 0)]   # an orderly exit, but at step 2 (ret#3)
+        session, qmp = self.session(value, on_key={'ret#3': stop})
+        self.run_session(session, qmp)
+        self.assertTrue(session.done)
+        self.assertLess(len(session.rows), len(value['steps']))
+        report = session.finish(dict(self.RESULT))
+        self.assertFalse(report['complete'])
+        self.assertIn('stage=stop vm=1', report['vm_stopped'])
+        self.assertIsNone(report['vm_closed'])
+        self.assertIn('not_run', [r['result'] for r in report['steps']])
+
+    def test_an_exit_close_without_a_clean_seal_is_unmatched_and_incomplete(self):
+        cases = {'data loss': [self.STOP % 0, self.CLEANUP % (0, 1)],
+                 'cleanup error': [self.STOP % 0, self.CLEANUP % (-5, 0)],
+                 'fault stop': [self.STOP % 2, self.CLEANUP % (0, 0)],
+                 'no cleanup record': [self.STOP % 0]}
+        for label, lines in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(self.catalog / cal.OUTPUT, ignore_errors=True)
+                session, qmp = self.session(self.closing_steps(), on_key={'ret#5': lines})
+                self.run_session(session, qmp)
+                self.assertTrue(session.done)
+                self.assertEqual(session.rows[-1]['result'], 'unmatched')
+                report = session.finish(dict(self.RESULT))
+                self.assertFalse(report['complete'])
+                self.assertIsNone(report['vm_closed'])
+                self.assertIn('stage=stop vm=1', report['vm_stopped'])
+
+    def test_an_idle_step_waits_until_the_guest_waits_for_input_again(self):
+        value = short_steps()
+        value['steps'][1]['settle'] = {'kind': 'idle', 'seconds': 2, 'timeout': 600, 'changed': False}
+        perf = '[dosvm] perf vm=1 gen=7 exits=0 gp=0 pf=0 db=0 timer=0 other=0 pm=0 busy_pm=%d idle_2f=0 idle_28=%d idle_16=0 idle_hlt=0'
+        session, qmp = self.session(value)
+        # A copy keeps the guest busy until t=200 s, then the prompt waits again.
+        lines = [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]
+        lines += [(float(t), perf % (500, 0)) for t in range(10, 200, 2)] + [(float(t), perf % (6, 34)) for t in range(200, 260, 2)]
+        drive(session, qmp, until=600.0, step=0.05, lines=lines)
+        self.assertTrue(session.done, session.failed or session.pending())
+        row = session.rows[1]
+        self.assertEqual(row['result'], 'idle')
+        self.assertGreater(row['elapsed'], 150)      # never before the busy period ended
+
+    def test_exit_is_a_close_only_as_the_final_step(self):
+        value = self.closing_steps()
+        self.assertTrue(cal.closes(value['steps'], 3))
+        self.assertFalse(cal.closes(value['steps'], 2))
+        value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': 'ret'}]
+        self.assertTrue(cal.closes(value['steps'], 3))
+        value['steps'][-1]['actions'] = [{'text': 'DIR'}, {'keys': ['ret']}]
+        self.assertFalse(cal.closes(value['steps'], 3))
+
     def test_an_unexpected_reset_stays_fatal(self):
         value = short_steps(settle={'kind': 'quiet', 'seconds': 1, 'timeout': 30, 'changed': True})
         session, qmp = self.session(value)
@@ -511,6 +658,113 @@ class SessionTests(Base):
             runner.case_kind(bad)
 
 
+class ParallelRunTests(Base):
+    """Parallel calibrations (owner 2026-10-29): runs in other slots create and
+    delete files while this run walks build/test-runs (2026-10-30: biomenace
+    dad21c9a failed on 0a94c57c/pace.ppm, a live run started in the same second)."""
+    def setUp(self):
+        super().setUp()
+        self.catalog = catalog_root(self.root / 'catalog')
+        self.settles = [patch.object(cal, 'BOOT_SETTLE', 0), patch.object(cal, 'VM_SETTLE', 0)]
+        for p in self.settles:
+            p.start()
+
+    def tearDown(self):
+        for p in self.settles:
+            p.stop()
+        super().tearDown()
+
+    def vanishing(self, victim):
+        """os.lstat as seen while another slot deletes `victim` right after
+        the directory listing named it (a pace.ppm, a pruned run)."""
+        real, fired = os.lstat, []
+
+        def lstat(path, *args, **kwargs):
+            if not fired and not kwargs and isinstance(path, (str, Path)) and Path(path) == victim:
+                fired.append(path)      # once: rmtree's own lstat calls pass through
+                shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
+            return real(path, *args, **kwargs)
+        return patch.object(res.os, 'lstat', side_effect=lstat)
+
+    def test_the_budget_walk_skips_another_runs_vanished_pace_file(self):
+        runs = self.root / 'build/test-runs'; live = runs / 'dos-calibration/0a94c57c'; own = runs / 'dos-calibration/dad21c9a'
+        live.mkdir(parents=True); own.mkdir(parents=True)
+        (live / acceptance.PACE_FILE).write_bytes(b'P6 frame'); (live / 'serial.log').write_bytes(b'x' * 10)
+        (own / 'serial.log').write_bytes(b'y' * 7)
+        with self.vanishing(live / acceptance.PACE_FILE):
+            sizes = res.check_budget(runs)
+        self.assertEqual(sizes['logical'], 17)
+        # Another slot's FUSE export answers ENOTCONN while it unmounts (wolf3d 1d18b5d5
+        # on 08e033cf/check-volume.raw): not countable, never an error of this run.
+        export = live / 'check-volume.raw'; export.write_bytes(b'z' * 99)
+        real = os.lstat
+
+        def unmounting(path, *args, **kwargs):
+            if Path(path) == export:
+                raise OSError(107, 'Transport endpoint is not connected', str(path))
+            return real(path, *args, **kwargs)
+        with patch.object(res.os, 'lstat', side_effect=unmounting):
+            self.assertEqual(res.check_budget(runs)['logical'], 17)
+        export.unlink()
+        # The walk still refuses a symlink.
+        (own / 'link').symlink_to(own / 'serial.log')
+        with self.assertRaisesRegex(res.Refusal, 'symlink'):
+            res.usage(runs)
+
+    def test_prune_tolerates_runs_that_vanish_or_another_slot_removes(self):
+        runs = self.root / 'runs'; runs.mkdir()
+        for i in range(8):
+            d = runs / str(i); d.mkdir(); (d / 'serial.log').write_text('x')
+            os.utime(d / 'serial.log', (100 + i, 100 + i)); os.utime(d, (100 + i, 100 + i))
+        with self.vanishing(runs / '1'):            # another slot pruned it after our listing
+            res.prune(runs)
+        self.assertEqual(sorted(p.name for p in runs.iterdir()), ['3', '4', '5', '6', '7'])
+        for i in range(2):
+            d = runs / ('old%d' % i); d.mkdir(); os.utime(d, (10 + i, 10 + i))
+        real = shutil.rmtree
+
+        def raced(path, *args, **kwargs):           # the other slot removes the same run first
+            real(path); return real(path, *args, **kwargs)
+        with patch.object(res.shutil, 'rmtree', side_effect=raced):
+            res.prune(runs)
+        self.assertEqual(sorted(p.name for p in runs.iterdir()), ['3', '4', '5', '6', '7'])
+
+    def test_two_sessions_created_together_keep_their_own_directories_and_qmp(self):
+        sessions = []
+        for identity, run_id in (('doom', 'aaaa1111'), ('heretic', 'bbbb2222')):
+            value = short_steps(identity)
+            case = cal.bootstrap(identity)
+            case['_dos_calibrate'] = {'title': identity, 'steps': value, 'archive_dir': None, 'text_records': False, 'replace': False}
+            cal.validate_case(case)
+            directory = self.root / 'build/test-runs/dos-calibration' / run_id; directory.mkdir(parents=True)
+            session = cal.Session(case, run_id, directory, self.catalog, read_ppm=runner.read_ppm, observe_screen=None)
+            session.output.mkdir(parents=True); session.prepared = True
+            qmp = FakeQMP(frames=[ppm((0, 0, 0)), ppm((40, 40, 40))], on_key={'n#1': boot_lines(), 'ret#1': VM_LINES},
+                          parser=session.parser)
+            sessions.append((session, qmp, directory, [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]))
+        now = 0.0
+        while now < 600 and not all(s.done or s.failed for s, *_ in sessions):
+            for session, qmp, _, lines in sessions:          # lockstep: both runs tick in the same instants
+                if session.done or session.failed:
+                    continue
+                while lines and lines[0][0] <= now:
+                    session.parser.feed(lines.pop(0)[1].encode() + b'\n')
+                session.tick(now, qmp)
+            now += 0.05
+        (a, qa, da, _), (b, qb, db, _) = sessions
+        self.assertTrue(a.done and b.done, (a.failed, b.failed))
+        self.assertNotEqual(a.boot.directory, b.boot.directory)
+        self.assertIsNot(a.parser, b.parser)
+        for session, qmp, directory in ((a, qa, da), (b, qb, db)):
+            self.assertEqual(session.boot.directory, directory)
+            dumps = [Path(args['filename']) for name, args in qmp.commands if name == 'screendump']
+            self.assertTrue(dumps)
+            for path in dumps:
+                self.assertTrue(path.parent in (directory, session.output), path)
+            self.assertIn(directory / acceptance.PACE_FILE, dumps)
+            self.assertEqual(len(session.rows), 4)
+
+
 # ---- staging and the installed tree -----------------------------------------------------------
 
 @unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
@@ -524,7 +778,10 @@ class ExtractionTests(Base):
         files = {'/GAME/DOOM/' + n: d for n, d in (game or {}).items()}
         directories = ['/GAME', '/GAME/DOOM', '/GAME/DOOM/EMPTY'] if game is not None else []
         extra = {'/USERS/S1/SCRATCH/VM00000007.COW': b'\0' * 2048} if cow else {}
-        return disk_image(self.work, nested_image(self.work, files, directories), extra)
+        image = disk_image(self.work, nested_image(self.work), extra)
+        if game is not None:
+            write_nested(image, files, self.work, directories)
+        return image
 
     def extract(self, image, staged=()):
         return cal.extract_installed(SliceHost(image), image, self.work / 'run.qcow2', self.work, self.title, self.plan, self.root,
@@ -567,8 +824,14 @@ class ExtractionTests(Base):
         self.assertTrue(report['desktop_c']['sealed'] and report['desktop_c']['journal'].endswith(games.journal_name(sha(base))))
 
     def test_an_absent_tree_names_the_transient_overlay(self):
-        with self.assertRaisesRegex(ValueError, r'absent .*1 transient DOS overlay'):
+        with self.assertRaisesRegex(ValueError, r'no desktop C: journal.*1 transient DOS overlay'):
             self.extract(self.disk(None))
+        self.assertFalse((self.root / self.title['installed']['directory']).exists())
+
+    def test_a_tree_in_the_base_does_not_replace_a_missing_journal(self):
+        image = disk_image(self.work, nested_image(self.work, {'/GAME/DOOM/DOOM.EXE': b'MZ base'}))
+        with self.assertRaisesRegex(ValueError, 'no desktop C: journal'):
+            self.extract(image)
         self.assertFalse((self.root / self.title['installed']['directory']).exists())
 
     def test_only_staged_bytes_or_a_missing_executable_are_refused(self):
@@ -586,7 +849,7 @@ class ExtractionTests(Base):
         with self.assertRaisesRegex(ValueError, '8.3'):
             self.extract(image)
 
-    def test_staging_writes_media_and_the_sidecar_into_the_overlay_only(self):
+    def test_staging_preserves_base_and_sidecar_and_writes_outer_media_only(self):
         root = catalog_root(self.root)
         pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n', 'DOOMS_19.1': b'part one'})
         image = self.disk(None, cow=False); before = sha(image.read_bytes())
@@ -594,7 +857,7 @@ class ExtractionTests(Base):
         host = SliceHost(overlay)
         staged = cal.stage(host, {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
         self.assertEqual(sha(image.read_bytes()), before)
-        self.assertEqual((staged['members'], staged['direct_zip'], staged['media']), (2, False, 'C:\\MEDIA\\DOOM'))
+        self.assertEqual((staged['members'], staged['direct_zip'], staged['media']), (2, False, 'D:\\SYSTEM\\MEDIA\\DOOM'))
         offset, size = games.partition(overlay)
         view = self.work / 'view.raw'
         with overlay.open('rb') as stream:
@@ -605,24 +868,179 @@ class ExtractionTests(Base):
         inner = self.work / 'inner.raw'; inner_offset, inner_size = games.nested_extent(view)
         with overlay.open('rb') as stream:
             stream.seek(offset + inner_offset); inner.write_bytes(stream.read(inner_size))
-        self.assertEqual(mtools('mtype', '-i', inner, '::/MEDIA/DOOM/DOOMS_19.1').stdout, b'part one')
+        self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/DOOM/DOOMS_19.1').stdout, b'part one')
+        self.assertEqual(nested, nested_image(self.work))
         with self.assertRaises(ValueError):
             mtools('mdir', '-i', inner, '::/GAME')
         with self.assertRaisesRegex(ValueError, 'already exists'):
             cal.stage(host, {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
 
-    def test_direct_zip_editions_are_also_staged_at_the_game_folder(self):
+    def test_direct_zip_editions_copy_to_c_through_a_guest_batch(self):
         root = catalog_root(self.root)
-        pin_archive(root, 'hexen', {'HEXEN.EXE': b'MZ demo', 'SETUP.EXE': b'MZ setup'})
+        pin_archive(root, 'hexen', {'HEXEN.EXE': b'MZ demo', 'SETUP.EXE': b'MZ setup', 'DATA/LEVEL.DAT': b'level'})
         image = self.disk(None, cow=False); overlay = self.work / 'disk-copy.raw'; shutil.copyfile(image, overlay)
         staged = cal.stage(SliceHost(overlay), {'title': 'hexen', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
         paths = {r['path'] for r in staged['files']}
-        self.assertTrue({'/MEDIA/HEXEN/HEXEN.EXE', '/GAME/HEXEN/HEXEN.EXE', '/SYSTEM/DOS/UNIFIED.SHA'} <= paths)
+        self.assertEqual(paths, {'/SYSTEM/MEDIA/HEXEN/HEXEN.EXE', '/SYSTEM/MEDIA/HEXEN/SETUP.EXE',
+                                 '/SYSTEM/MEDIA/HEXEN/DATA/LEVEL.DAT', '/SYSTEM/MEDIA/HEXEN/CALCOPY.BAT'})
+        offset, size = games.partition(overlay)
+        with SliceHost(overlay).export_readonly(overlay, self.work, offset, size) as view:
+            batch = mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/HEXEN/CALCOPY.BAT').stdout
+            self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\HEXEN.EXE C:\\GAME\\HEXEN\\HEXEN.EXE\r\n', batch)
+            self.assertLess(batch.index(b'MD C:\\GAME\r\n'), batch.index(b'MD C:\\GAME\\HEXEN\\DATA\r\n'))
+            self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\DATA\\LEVEL.DAT C:\\GAME\\HEXEN\\DATA\\LEVEL.DAT\r\n', batch)
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, nested_image(self.work))
         self.assertTrue(staged['direct_zip'])
+
+    def test_staging_rejects_a_false_base_sidecar(self):
+        root = catalog_root(self.root)
+        pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n'})
+        image = disk_image(self.work, nested_image(self.work), {'/SYSTEM/DOS/UNIFIED.SHA': b'0' * 64 + b'\n'})
+        before = sha(image.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'UNIFIED.SHA does not match base bytes'):
+            cal.stage(SliceHost(image), {'title': 'doom', 'archive_dir': None}, image,
+                      self.work / 'run.qcow2', self.work, root)
+        self.assertEqual(sha(image.read_bytes()), before)
 
     def test_staging_refuses_paths_outside_the_run(self):
         with self.assertRaises(ValueError):
             cal.stage(SliceHost(self.work / 'x'), {'title': 'doom', 'archive_dir': None}, self.work / 'x', ROOT / 'build/f0/run.qcow2', ROOT / 'build/f0', ROOT)
+
+    def test_cut_base_stages_and_extracts_journal_writes_past_the_cut(self):
+        root = catalog_root(self.root)
+        pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n', 'DOOMS_19.1': b'part one'})
+        base = nested_image(self.work, real_cut=True)
+        self.assertEqual(struct.unpack_from('<II', base, 454), (63, 262081))
+        self.assertLess(len(base), games.JOURNAL_SECTORS * 512)
+        image = disk_image(self.work, base)
+        overlay = self.work / 'overlay.raw'; shutil.copyfile(image, overlay)
+        staged = cal.stage(SliceHost(overlay), {'title': 'doom', 'archive_dir': None}, image,
+                           self.work / 'run.qcow2', self.work, root)
+        program = bytes(range(256)) * 1536
+        write_nested(overlay, {'/GAME/DOOM/DOOM.EXE': program}, self.work)
+        report = cal.extract_installed(SliceHost(overlay), image, self.work / 'run.qcow2', self.work,
+                                       self.title, self.plan, self.root, staged)
+        self.assertEqual((self.root / self.title['installed']['directory'] / 'DOOM.EXE').read_bytes(), program)
+        self.assertEqual(report['guest_written'], ['DOOM.EXE'])
+        offset, size = games.partition(overlay)
+        with SliceHost(overlay).export_readonly(overlay, self.work, offset, size) as view:
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, base)
+            with view.open('rb') as stream:
+                merged, _, facts = games.desktop_c(stream)
+                self.assertTrue(any(lba * 512 >= len(base) for lba in merged.sectors))
+                self.assertTrue(facts['sealed'])
+
+
+@unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+class CutBaseGameplayStagingTests(Base):
+    """Gameplay staging (option A, lead 2026-10-30) on the production cut geometry
+    of image 67674443: UNIFIED.IMG is 54,607,872 bytes while its MBR declares a FAT16
+    partition at LBA 63 of 262,081 sectors (134,217,728 bytes with the MBR)."""
+    CUT = 54607872
+
+    def setUp(self):
+        super().setUp()
+        self.catalog = catalog_root(self.root)
+        self.title, _ = ready_title(self.catalog, 'wolf3d')
+        directory = self.catalog / self.title['installed']['directory']
+        self.config = b'wolf3d config before the game'
+        (directory / 'CONFIG.WL1').write_bytes(self.config)
+        self.title['installed']['files'].append({'path': 'CONFIG.WL1', 'size': len(self.config), 'sha256': sha(self.config)})
+        save_title(self.catalog, self.title)
+        self.exe = (directory / self.title['executable']).read_bytes()
+        self.work = self.root / 'build/test-runs/dos-calibration/cafe0001'; self.work.mkdir(parents=True)
+        # The production layout: an MBR at LBA 0, FAT16 at LBA 63 for 262,081 sectors, and
+        # a base cut at 54,607,872 bytes. A filler file allocates every cluster below
+        # the cut (as the shipped base's content does), so the guest's new clusters
+        # lie past the cut, where the VM reads zeros under the journal.
+        part = self.work / 'nested.part'
+        with part.open('wb') as stream:
+            stream.truncate(262081 * 512)
+        mtools('mkfs.fat', '--invariant', '-F', '16', '-s', '4', part)
+        boot = part.read_bytes()[:512]
+        sectors = struct.unpack_from('<H', boot, 14)[0] + boot[16] * struct.unpack_from('<H', boot, 22)[0] + \
+            struct.unpack_from('<H', boot, 17)[0] * 32 // 512
+        filler = (self.CUT - 63 * 512 - sectors * 512) // 2048 * 2048
+        games.copy_files(str(part), {'/FILLER.BIN': b'\x01' * filler}, self.work)
+        mbr = bytearray(63 * 512); mbr[450] = 14
+        struct.pack_into('<II', mbr, 454, 63, 262081); mbr[510:512] = b'\x55\xaa'
+        with part.open('rb') as stream:
+            self.base = bytes(mbr) + stream.read(self.CUT - len(mbr))
+        part.unlink()
+        self.assertEqual((len(self.base), struct.unpack_from('<II', self.base, 454)), (self.CUT, (63, 262081)))
+        self.assertEqual((63 + 262081) * 512, 134217728)
+        outer = self.work / 'outer.part'
+        with outer.open('wb') as stream:
+            stream.truncate(72 * 1024 ** 2)
+        # FAT32 by cluster count (Microsoft FAT specification): 512-byte clusters.
+        mtools('mkfs.fat', '--invariant', '-F', '32', '-s', '1', '-S', '512', outer)
+        mtools('mmd', '-i', outer, '::/Windows')
+        mtools('mmd', '-i', outer, '::/Windows/Profiles')
+        games.copy_files(outer, {'/SYSTEM/DOS/UNIFIED.IMG': self.base, '/SYSTEM/DOS/UNIFIED.SHA': sha(self.base).encode() + b'\n'}, self.work)
+        data = outer.read_bytes(); outer.unlink()
+        mbr = bytearray(512); mbr[450] = 0x0c; struct.pack_into('<II', mbr, 454, 1, len(data) // 512); mbr[510:] = b'\x55\xaa'
+        self.image = self.work / 'image.raw'; self.image.write_bytes(bytes(mbr) + data)
+        self.backing = self.work / 'overlay-content.raw'; shutil.copyfile(self.image, self.backing)
+        self.spec = {'title': 'wolf3d', 'role': 'single'}
+
+    def stage(self):
+        return games.stage(SliceHost(self.backing), self.spec, self.image, self.work / 'run.qcow2', self.work, self.catalog,
+                           calibrating=True)
+
+    def test_the_cut_base_is_refused_by_the_nested_route_and_staged_on_d(self):
+        offset, size = games.partition(self.image)
+        with SliceHost(self.image).export_readonly(self.image, self.work, offset, size) as view:
+            # What the nested-FAT16 route did on 67674443 (wolf3d 3483eeca).
+            with self.assertRaisesRegex(ValueError, 'nested partition bounds'):
+                games.nested_extent(view)
+        staged = self.stage()
+        self.assertEqual(staged['media'], 'D:\\SYSTEM\\MEDIA\\WOLF3D')
+        self.assertEqual(staged['base_sha256'], sha(self.base))
+        with SliceHost(self.backing).export_readonly(self.backing, self.work, offset, size) as view:
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, self.base)   # base untouched
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.SHA').stdout, sha(self.base).encode() + b'\n')
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/WOLF3D.EXE').stdout, self.exe)
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/CONFIG.WL1').stdout, self.config)
+            script = mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/WOLF3D/G20RUN.BAT').stdout.decode('ascii').split('\r\n')
+            link = mtools('mtype', '-i', view, '::/Windows/Start Menu/Programs/Games/Trial.lnk').stdout
+            with view.open('rb') as stream:
+                self.assertIsNone(games.desktop_c(stream))        # nothing pre-staged in a profile (first-boot provisioning)
+        self.assertEqual(script[:5], ['@ECHO OFF', 'C:', 'IF NOT EXIST C:\\GAME\\NUL MD C:\\GAME',
+                                      'IF NOT EXIST C:\\GAME\\WOLF3D\\NUL MD C:\\GAME\\WOLF3D',
+                                      'COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\CONFIG.WL1 C:\\GAME\\WOLF3D\\CONFIG.WL1 > NUL'])
+        self.assertEqual(script[5:], ['COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\WOLF3D.EXE C:\\GAME\\WOLF3D\\WOLF3D.EXE > NUL',
+                                      'CD \\GAME\\WOLF3D', 'WOLF3D.EXE', ''])
+        self.assertEqual(link, games.shortcut(self.title, 'single'))
+        command = re.search(rb'"(D:\\[^"]+)"', link)[1].decode()
+        self.assertEqual(command, 'D:\\SYSTEM\\MEDIA\\WOLF3D\\G20RUN.BAT')
+        self.assertLessEqual(len(command), 96); self.assertFalse(set(command) & set(';|><&'))   # apps/dosbox/autorun.h
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.stage()
+
+    def test_the_copy_is_verified_in_the_desktop_c_journal(self):
+        self.stage()
+        with self.assertRaisesRegex(ValueError, 'no desktop C: journal'):
+            games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
+        # What the guest's G20RUN.BAT and the game leave, written by the production dos_save.c
+        # (past the cut: the copied clusters lie beyond the base's 54,607,872 bytes).
+        played = b'wolf3d config after the game'
+        write_nested(self.backing, {'/GAME/WOLF3D/WOLF3D.EXE': self.exe, '/GAME/WOLF3D/CONFIG.WL1': played,
+                                    '/GAME/WOLF3D/SAVEGAM0.WL1': b'a save'}, self.work, directories=['/GAME', '/GAME/WOLF3D'])
+        report = games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
+        self.assertEqual((report['files'], report['rewritten_config'], report['added']), (2, ['CONFIG.WL1'], ['SAVEGAM0.WL1']))
+        self.assertTrue(report['sealed'])
+        offset, size = games.partition(self.backing)
+        with SliceHost(self.backing).export_readonly(self.backing, self.work, offset, size) as view:
+            with view.open('rb') as stream:
+                merged, _, _ = games.desktop_c(stream)
+                self.assertTrue(any(lba * 512 >= self.CUT for lba in merged.sectors))
+            self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, self.base)
+
+    def test_a_missing_or_changed_pinned_file_fails_the_check(self):
+        self.stage()
+        write_nested(self.backing, {'/GAME/WOLF3D/WOLF3D.EXE': self.exe[:-1] + b'X'}, self.work, directories=['/GAME', '/GAME/WOLF3D'])
+        with self.assertRaisesRegex(ValueError, r"missing \['CONFIG.WL1'\], changed \['WOLF3D.EXE'\]"):
+            games.verify_copied(SliceHost(self.backing), self.image, self.work / 'run.qcow2', self.work, self.spec, self.catalog)
 
 
 # ---- the exploration through run.py and the fake QEMU ------------------------------------------------
@@ -691,7 +1109,7 @@ class RunnerExplorationTests(Base):
         self.assertEqual(sorted(p.name for p in output.glob('01-*')), ['01-desktop-dosvm-1.log', '01-desktop-dosvm-1.png', '01-desktop-dosvm-1.txt'])
         self.assertTrue((output / '04-installed-return-1.png').read_bytes().startswith(PNG))
         # staged media reached the overlay before the guest started
-        self.assertEqual(report['staged']['media'], 'C:\\MEDIA\\DOOM')
+        self.assertEqual(report['staged']['media'], 'D:\\SYSTEM\\MEDIA\\DOOM')
         page = cal.review('doom', self.root).read_text()
         self.assertIn('<img src="01-desktop-dosvm-1.png"', page)
         self.assertLess(page.index('01 desktop-dosvm-1'), page.index('04 installed-return-1'))
@@ -708,17 +1126,85 @@ class RunnerExplorationTests(Base):
                             and s['calibration']['when'] == '2026-10-29T16:00:00Z' and s['calibration']['run_id'] == report['run_id']
                             for s in plan['steps']))
         self.assertEqual(plan['steps'][0]['calibration']['steps'][0]['actions'], self.value['steps'][0]['actions'])
-        self.assertTrue(games.installation_case(games.title_for('doom', self.root)[0], plan)['pending']['blocking'])
+        promoted_case = games.installation_case(games.title_for('doom', self.root)[0], plan)
+        self.assertNotIn('pending', promoted_case)
+        self.assertEqual(promoted_case['dos_install']['image_sha256'], report['image_sha256'])
         once = path.read_bytes()
         with self.assertRaisesRegex(ValueError, 'never overwritten'):
             cal.promote('doom', 'Lead', self.root)
         self.assertEqual(path.read_bytes(), once)
 
+    def test_an_orderly_exit_close_is_complete_and_promotable(self):
+        self.value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        write_steps(self.root, self.value)
+        close = ['[dosvm] lifecycle stage=stop vm=1 generation=7 reason=0 vector=0 eip=00000000',
+                 '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        self.scenario['on_key']['ret#5'] = close     # Run (ret#1), three steps, then EXIT's Enter
+        result, _ = self.explore({'/GAME/DOOM/DOOM.EXE': b'MZ installed'})
+        report = result['dos_calibration']
+        self.assertEqual(result['outcome'], 'not_run', (result['reason'], report))
+        self.assertIn('4/4 steps captured, 0 unmatched; installed tree copied', result['reason'])
+        self.assertTrue(report['complete']); self.assertIsNone(report['vm_stopped'])
+        self.assertEqual(report['vm_closed'], {'stop': close[0], 'cleanup': close[1]})
+        self.assertEqual(report['steps'][-1]['result'], 'matched')
+        self.assertIn('DOS Box close', cal.review('doom', self.root).read_text())
+        for step in self.value['steps']:
+            step['verified'] = True
+        write_steps(self.root, self.value)
+        with patch.object(cal, 'utc_now', return_value='2026-10-29T23:30:00Z'):
+            cal.promote('doom', 'Lead', self.root)
+        last = games.installation_plans(self.root)['doom']['steps'][-1]['calibration']['steps'][-1]
+        self.assertEqual((last['actions'], last['result']), (self.value['steps'][-1]['actions'], 'matched'))
+
+    def test_promoted_installer_replays_on_a_new_image_and_compares_journal_to_pin(self):
+        self.value['steps'][-1]['actions'] = [{'text': 'EXIT'}, {'keys': ['ret']}]
+        write_steps(self.root, self.value)
+        self.scenario['on_key']['ret#5'] = [
+            '[dosvm] lifecycle stage=stop vm=1 generation=7 reason=0 vector=0 eip=00000000',
+            '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        guest = {'/GAME/DOOM/DOOM.EXE': b'MZ installed', '/GAME/DOOM/DEFAULT.CFG': b'sound settings'}
+        first, _ = self.explore(guest)
+        for step in self.value['steps']:
+            step['verified'] = True
+        write_steps(self.root, self.value)
+        cal.promote('doom', 'Host fixture', self.root)
+        title, _ = games.title_for('doom', self.root)
+        title['installed']['files'] = first['dos_calibration']['installed']
+        save_title(self.root, title)
+        plans = json.loads((self.root / games.INSTALL_PLANS).read_text())
+        next(p for p in plans['titles'] if p['id'] == 'doom')['comparison']['config'] = ['DEFAULT.CFG']
+        cal.write_json(self.root / games.INSTALL_PLANS, plans)
+        original = (self.root / title['installed']['directory'] / 'DEFAULT.CFG').read_bytes()
+        case = games.installation_case(title, games.installation_plans(self.root)['doom'])
+        # A later image must run, not be refused for differing from provenance.
+        with self.image.open('ab') as stream:
+            stream.write(b'new image')
+        self.assertNotEqual(sha(self.image.read_bytes()), case['dos_install']['image_sha256'])
+        for changed_executable in (False, True):
+            shutil.copyfile(self.image, self.disk)   # a fresh synthetic overlay for each run
+            observed = dict(guest)
+            observed['/GAME/DOOM/DEFAULT.CFG'] = b'new runtime config'
+            if changed_executable:
+                observed['/GAME/DOOM/DOOM.EXE'] = b'corrupt executable'
+            host = RunnerHost(self.cgroup, self.disk, lambda disk: write_nested(disk, observed, self.root / 'fixture'))
+            profile = runner.load(ROOT / 'tests/profiles/qemu-t23.json')
+            with patch.object(runner, 'case_kind', side_effect=lambda c: acceptance.validate_case(c, self.root)), res.ExclusiveLock(self.root / 'shared.lock'):
+                result, _ = runner.run_case(self.root, 'acc-t23', case, profile, self.image,
+                                           str(ROOT / 'tests/host/fake_qemu.py'), self.firmware, host=host, qemu_img=str(self.img))
+            if getattr(host, 'tx', None) is not None:
+                os.close(host.tx); os.close(host.rx)
+            with self.subTest(changed_executable=changed_executable):
+                self.assertEqual(result['outcome'], 'fail' if changed_executable else 'pass', result['reason'])
+                comparison = result['dos_installation']['comparison']
+                self.assertEqual(comparison['errors']['changed'], ['DOOM.EXE'] if changed_executable else [])
+                self.assertIn('G0K2', result['dos_installation']['extraction']['desktop_c']['journal'])
+                self.assertEqual((self.root / title['installed']['directory'] / 'DEFAULT.CFG').read_bytes(), original)
+
     def test_a_session_whose_writes_never_reach_the_overlay_keeps_it_for_diagnosis(self):
         result, directory = self.explore({})
         report = result['dos_calibration']
         self.assertEqual(result['outcome'], 'not_run')
-        self.assertIn('C:\\GAME\\DOOM is absent', report['extraction']['error'])
+        self.assertIn('no desktop C: journal', report['extraction']['error'])
         self.assertIsNone(report['installed']); self.assertEqual(report['next_commands'], [])
         self.assertTrue((directory / 'run.qcow2').exists())
         self.assertFalse((self.root / 'build/downloads/dos-titles/doom-installed').exists())
@@ -732,6 +1218,95 @@ class RunnerExplorationTests(Base):
         shutil.rmtree(self.root / cal.OUTPUT / 'doom')
         result, _ = self.explore({})
         self.assertIn('doom-installed exists', result['reason'])
+
+
+@unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+class GameplayRunnerTreeTests(Base):
+    """A gameplay exploration through run.run_case and the scripted QEMU: the
+    pinned tree is staged on D:, the guest's G20RUN.BAT copy is simulated as a
+    production desktop C: journal at teardown, and run.py's verify_copied hook
+    decides (option A, lead 2026-10-30)."""
+    FAST = False
+
+    def setUp(self):
+        super().setUp()
+        self.root = catalog_root(self.root)
+        self.title, _ = ready_title(self.root)          # heretic, pinned synthetic tree
+        self.title['calibration'] = None
+        save_title(self.root, self.title)
+        self.exe = (self.root / self.title['installed']['directory'] / self.title['executable']).read_bytes()
+        cal.main(['generate', '--gameplay', '--title', 'heretic'], self.root)
+        self.value = gameplay.load_steps('heretic', self.root)
+        self.value['region'] = [0, 0, 4, 4]
+        cal.write_json(self.root / gameplay.PLANS / 'heretic.json', self.value)
+        work = self.root / 'fixture'; work.mkdir()
+        self.work = work
+        self.image = disk_image(work, nested_image(work))
+        self.disk = work / 'overlay-content.raw'; shutil.copyfile(self.image, self.disk)
+        self.firmware = work / 'bios.bin'; self.firmware.write_bytes(b'firmware fixture')
+        self.cgroup = work / 'cgroup'; self.cgroup.mkdir(); (self.cgroup / 'memory.events').write_text('oom 0\noom_kill 0\n')
+        self.img = work / 'fake-img'
+        self.img.write_text('#!/usr/bin/env python3\nimport pathlib,sys\nassert sys.argv[1:4]==["create","-f","qcow2"]\n'
+                            'pathlib.Path(sys.argv[-1]).write_bytes(b"fixture overlay")\n')
+        self.img.chmod(0o755)
+        self.script = work / 'scenario.json'
+        frame = work / 'frame.ppm'; frame.write_bytes(desktop_frame())   # the final desktop check needs the shell layout
+        records = ['[launch-stage] name=dosbox pid=12 stage=vm-create window=' + self.title['name'],
+                   '[dosvm] fullscreen_request vm=1 generation=7 mode=19',
+                   '[dosvm] fullscreen=1 vm=1 generation=7 mode=19',
+                   '[vm-audio] vm=1 play_dma=1 hz=22050 units=1024',
+                   '[vm-audio] vm=1 gen=7 opl_writes=2 key_writes=1']
+        returned = ['[console] dosbox: program returned vm=1 generation=7 early=0',
+                    '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'], 'screens': [str(frame)],
+                         'on_key': {'n#1': boot_lines(), 'ret#2': records, 'y#1': returned}}
+        self.patches = [patch.object(runner, 'git_identity', return_value={'revision': 'fixture', 'dirty': False}),
+                        patch.dict(os.environ, {'CIUKI_FAKE_SCRIPT': str(self.script)})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        super().tearDown()
+
+    def explore(self, guest_files):
+        self.script.write_text(json.dumps(self.scenario))
+        directories = ['/GAME', '/GAME/HERETIC']
+        host = RunnerHost(self.cgroup, self.disk,
+                          (lambda disk: write_nested(disk, guest_files, self.work, directories)) if guest_files is not None else None)
+        case = gameplay.recipe(self.value, False, self.root)
+        profile = runner.load(ROOT / 'tests/profiles/qemu-t23.json')
+        with res.ExclusiveLock(self.root / 'shared.lock'):
+            result, directory = runner.run_case(self.root, cal.SUITE, case, profile, self.image,
+                                                str(ROOT / 'tests/host/fake_qemu.py'), self.firmware, host=host, qemu_img=str(self.img))
+        if getattr(host, 'tx', None) is not None:
+            os.close(host.tx); os.close(host.rx)
+        return result, directory
+
+    def test_a_verified_copy_keeps_the_exploration_complete(self):
+        result, _ = self.explore({'/GAME/HERETIC/HERETIC.EXE': self.exe, '/GAME/HERETIC/HERETIC.CFG': b'written by the game'})
+        report = result['dos_gameplay_calibration']
+        self.assertEqual(result['outcome'], 'not_run', (result['reason'], result.get('dos_game_tree')))
+        self.assertTrue(report['complete'])
+        staged = {r['path'] for r in result['dos_calibration_fixture']['files']}
+        self.assertTrue({'/SYSTEM/MEDIA/HERETIC/HERETIC.EXE', '/SYSTEM/MEDIA/HERETIC/G20RUN.BAT'} <= staged)
+        self.assertEqual((report['tree']['files'], report['tree']['added']), (1, ['HERETIC.CFG']))
+        self.assertEqual(result['dos_game_tree'], report['tree'])
+
+    def test_a_missing_or_changed_copy_fails_the_run(self):
+        # (No journal at all: CutBaseGameplayStagingTests; each scripted run here takes about 90 s.)
+        for label, files, reason in (('missing', {'/GAME/HERETIC/OTHER.BIN': b'x'}, r"missing \['HERETIC.EXE'\]"),
+                                     ('changed', {'/GAME/HERETIC/HERETIC.EXE': self.exe + b'!'}, r"changed \['HERETIC.EXE'\]")):
+            with self.subTest(label):
+                shutil.copyfile(self.image, self.disk)
+                shutil.rmtree(self.root / gameplay.OUTPUT / 'heretic', ignore_errors=True)
+                result, _ = self.explore(files)
+                self.assertEqual(result['outcome'], 'fail', result['reason'])
+                self.assertIn('installed tree on C: not verified', result['reason'])
+                self.assertRegex(result['reason'], reason)
+                self.assertFalse(result['dos_gameplay_calibration']['complete'])
+                self.assertIn('error', result['dos_game_tree'])
 
 
 # ---- review and promote refusals ------------------------------------------------------------------
@@ -851,6 +1426,173 @@ class PromoteTests(Base):
         cal.promote('doom', 'Lead', self.root)
         self.plans = (self.root / games.INSTALL_PLANS).read_bytes()
         self.refused('already calibrated')
+
+
+class GameplayTests(Base):
+    def setUp(self):
+        super().setUp()
+        catalog_root(self.root)
+        title, _ = ready_title(self.root)
+        title['calibration'] = None
+        save_title(self.root, title)
+        cal.main(['generate', '--gameplay', '--title', 'heretic'], self.root)
+        self.value = gameplay.load_steps('heretic', self.root)
+        self.value['region'] = [0, 0, 4, 4]
+        self.path = self.root / gameplay.PLANS / 'heretic.json'
+        cal.write_json(self.path, self.value)
+
+    def exploration(self):
+        case = gameplay.recipe(self.value, root=self.root)
+        gameplay.validate_case(case, self.root)
+        session = gameplay.Session(case, 'abcd1234', self.root, self.root, image=self.root / 'unused.raw', read_ppm=runner.read_ppm)
+        session.precheck()
+
+        class GameQMP(FakeQMP):
+            def input_events(self, events):
+                if all(e['type'] == 'key' for e in events):
+                    return super().input_events(events)
+                self.inputs.append(events)
+
+            def command(self, name, arguments=None):
+                if name == 'screendump' and arguments.get('format') == 'png':
+                    self.commands.append((name, arguments))
+                    Path(arguments['filename']).write_bytes(PNG + b'synthetic frame')
+                    return {}
+                return super().command(name, arguments)
+
+        records = ['[launch-stage] name=dosbox pid=12 stage=vm-create window=Heretic shareware',
+                   '[dosvm] fullscreen_request vm=1 generation=7 mode=19',
+                   '[dosvm] fullscreen=1 vm=1 generation=7 mode=19',
+                   '[vm-audio] vm=1 play_dma=1 hz=22050 units=1024',
+                   '[vm-audio] vm=1 gen=7 opl_writes=2 key_writes=1']
+        # Use the exact configured window title in the launch record.
+        title, _ = games.title_for('heretic', self.root)
+        records[0] = '[launch-stage] name=dosbox pid=12 stage=vm-create window=' + title['name']
+        returned = ['[console] dosbox: program returned vm=1 generation=7 early=0',
+                    '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
+        qmp = GameQMP([ppm((10, 20, 30), 1024, 768)], {'n#1': boot_lines(), 'ret#2': records, 'y#1': returned}, session.parser)
+        drive(session, qmp, until=600, lines=[(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')])
+        self.assertTrue(session.done, session.failed or session.pending())
+        self.assertIsNone(session.failed)
+        result = {'outcome': 'pass', 'reason': 'complete', 'image': {'sha256': 'a' * 64}, 'cleanup': {'clean': True}}
+        report = session.finish(result)
+        return result, report
+
+    def test_explore_review_promote_unblocks_single_gameplay_and_preserves_strict_checks(self):
+        result, report = self.exploration()
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertTrue(report['complete'])
+        self.assertEqual(set(report['captures']), gameplay.ARTIFACTS)
+        with self.assertRaisesRegex(ValueError, 'not confirmed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        self.value['verified'] = True
+        cal.write_json(self.path, self.value)
+        with patch.object(cal, 'utc_now', return_value='2026-10-30T00:00:00Z'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        title, _, _ = games.precheck({'title': 'heretic', 'role': 'single'}, self.root, 'a' * 64)
+        self.assertEqual(title['calibration']['single'], report['checkpoint'])
+        self.assertEqual(title['calibration']['run_id'], 'abcd1234')
+        self.assertIsNone(title['calibration']['host'])
+        with self.assertRaisesRegex(ValueError, 'never overwritten'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        checks = {s.get('check') for s in games.acceptance_case(title)['steps']}
+        self.assertTrue({'fullscreen', 'sound', 'gameplay', 'exit', 'cleanup'} <= checks)
+        self.assertEqual(cal.main(['review', '--gameplay', '--title', 'heretic'], self.root), 0)
+        self.assertTrue((self.root / gameplay.OUTPUT / 'heretic/review.html').is_file())
+
+    def test_waits_are_timed_pauses_and_the_key_limit_counts_keys_only(self):
+        # Lead 2026-10-30 09:35: a fade or load is a timed pause with no key, never padding keys.
+        wait = lambda seconds: {'wait': seconds}
+        title, _ = games.title_for('heretic', self.root)
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        self.value['enter'] = [wait(5), 'esc', wait(2.5), 'ret', 'ret', wait(8), 'ret']
+        self.value['quit'] = ['y', wait(2), 'y']
+        case = gameplay.recipe(self.value, root=self.root)
+        gameplay.validate_case(case, self.root)
+        steps = {s.get('name'): s for s in case['steps']}
+        self.assertEqual(steps['enter-game']['actions'], [
+            {'sleep': 5}, {'keys': ['esc'], **held}, {'sleep': 2.5}, {'keys': ['ret', 'ret'], **held},
+            {'sleep': 8}, {'keys': ['ret'], **held}])
+        self.assertEqual(steps['quit']['actions'], [{'keys': ['y'], **held}, {'sleep': 2}, {'keys': ['y'], **held}])
+        identity = gameplay.steps_identity(self.value)
+        self.assertNotEqual(identity, gameplay.steps_identity({**self.value, 'enter': [wait(6), *self.value['enter'][1:]]}))
+        # 64 keys with waits between them are valid; a 65th key is refused whatever the waits.
+        gameplay.validate_steps({**self.value, 'enter': ['up'] * 32 + [wait(1)] + ['down'] * 32}, title)
+        gameplay.validate_steps({**self.value, 'enter': [wait(120)] * 5 + ['ret']}, title)
+        refused = [['up'] * 33 + [wait(1)] + ['down'] * 32,          # 65 keys
+                   [wait(5)],                                      # no key at all
+                   [wait(0), 'ret'], [wait(-1), 'ret'], [wait(121), 'ret'],
+                   [wait(True), 'ret'], [wait('5'), 'ret'], [wait(float('nan')), 'ret'], [wait(float('inf')), 'ret'],
+                   [{'wait': 5, 'keys': 'x'}, 'ret'], [{'sleep': 5}, 'ret'], [{}, 'ret'],
+                   [wait(120)] * 5 + [wait(1), 'ret'],              # 601 s of waits in one phase
+                   ['ret', wait(1), 'no-such-key']]
+        for enter in refused:
+            with self.subTest(enter=enter), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'enter': enter}, title)
+        with self.assertRaises(ValueError):
+            gameplay.validate_steps({**self.value, 'play': [wait(3)]}, title)
+
+    def test_exploration_with_waits_sleeps_without_pressing_keys(self):
+        self.value['enter'] = [{'wait': 3}, 'esc', {'wait': 2.5}, 'ret', 'ret', 'ret']
+        cal.write_json(self.path, self.value)
+        _, report = self.exploration()
+        self.assertTrue(report['complete'])
+        enter = next(s for s in report['acceptance']['steps'] if s['name'] == 'enter-game')
+        self.assertEqual([x['sleep'] for x in enter['stimuli'] if 'sleep' in x], [3, 2.5])
+        self.assertEqual([x['keys'] for x in enter['stimuli'] if 'keys' in x], ['esc', 'ret', 'ret', 'ret'])
+
+    def test_refuses_changed_steps_changed_captures_and_incomplete_exploration(self):
+        _, report = self.exploration()
+        self.value.update(verified=True)
+        cal.write_json(self.path, self.value)
+        output = self.root / gameplay.OUTPUT / 'heretic'
+        changed = copy.deepcopy(self.value)
+        changed['enter'] = ['esc']
+        cal.write_json(self.path, changed)
+        with self.assertRaisesRegex(ValueError, 'steps changed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        cal.write_json(self.path, self.value)
+        modified = copy.deepcopy(report); modified['complete'] = False
+        cal.write_json(output / 'run.json', modified)
+        with self.assertRaisesRegex(ValueError, 'incomplete or unclean'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        cal.write_json(output / 'run.json', report)
+        (output / 'checkpoint.ppm').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'capture changed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+
+    def test_gameplay_cannot_drop_acceptance_predicates_or_stage_without_pins(self):
+        case = gameplay.recipe(self.value, root=self.root)
+        case['steps'] = [s for s in case['steps'] if s.get('check') != 'sound']
+        with self.assertRaisesRegex(ValueError, 'complete acceptance recipe'):
+            gameplay.validate_case(case, self.root)
+        title, _ = games.title_for('heretic', self.root)
+        (self.root / title['installed']['directory'] / title['executable']).write_bytes(b'changed')
+        session = gameplay.Session(gameplay.recipe(self.value, root=self.root), 'abcd1234', self.root, self.root,
+                                   image=self.root / 'unused.raw', read_ppm=runner.read_ppm)
+        with self.assertRaisesRegex(ValueError, 'installed pin mismatch'):
+            session.precheck()
+
+    @unittest.skipUnless(HAVE_FAT_TOOLS, 'dosfstools/mtools required')
+    def test_gameplay_stages_pinned_tree_and_games_link_without_a_checkpoint(self):
+        work = self.root / 'build/host/gameplay-stage'; work.mkdir(parents=True)
+        image = disk_image(work, nested_image(work))
+        before = sha(image.read_bytes())
+        backing = work / 'overlay-content.raw'; shutil.copyfile(image, backing)
+        host = SliceHost(backing)
+        session = gameplay.Session(gameplay.recipe(self.value, root=self.root), 'abcd1234', work, self.root,
+                                   image=image, host=host, read_ppm=runner.read_ppm)
+        session.precheck()
+        staged = session.stage(work / 'run.qcow2')
+        paths = {r['path'] for r in staged['files']}
+        title, _ = games.title_for('heretic', self.root)
+        self.assertIsNone(title['calibration'])
+        # Option A: the pinned tree and G20RUN.BAT on D:\\SYSTEM\\MEDIA\\<DIR>, nothing in the base.
+        self.assertIn('/SYSTEM/MEDIA/' + title['target'] + '/' + title['executable'], paths)
+        self.assertIn('/SYSTEM/MEDIA/' + title['target'] + '/G20RUN.BAT', paths)
+        self.assertIn('/Windows/Start Menu/Programs/Games/Trial.lnk', paths)
+        self.assertFalse(any(p.startswith('/GAME/') or p.startswith('/SYSTEM/DOS/') for p in paths))
+        self.assertEqual(before, sha(image.read_bytes()))
 
 
 class InstallPlanTests(unittest.TestCase):

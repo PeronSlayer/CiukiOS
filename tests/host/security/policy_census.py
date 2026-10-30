@@ -63,6 +63,7 @@ def call99_actions(root):
     components = _read(root, 'src/kernel/proc/syscalls_components.inc')
     out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_COMPONENT_\w+)', components))
     out |= set(re.findall(r'job [!=]= (CIUKI_SYSTEM_JOB_\w+)', jobs))
+    out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_SYSTEM_FONT_\w+)', sysvc))
     return sorted(out)
 
 
@@ -267,8 +268,15 @@ MAP = {
         'CIUKI_RECOVERY_COMPONENT': (ADMIN + '; SYSTEM catalogue-bound mutation and verification state', SVC),
         'CIUKI_RECOVERY_JOB': ('any live session subject or SYSTEM', SVC),
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
+        'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
     },
     'call99-action': {
+        'CIUKI_SYSTEM_FONT_INSTALL': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_CHECK': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_REMOVE': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_NOTIFY': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_AUTHORIZE': (ADMIN, SVC + '::test_fonts'),
+
         'CIUKI_BOOT_CONFIG_SET': (ADMIN, SVC),
         'CIUKI_SYSTEM_LOG_LIST': ('MACHINE administrator; USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_READ': ('MACHINE administrator; USER own profile', SVC),
@@ -367,6 +375,9 @@ MAP['devctl'] = {
     'AUDIO_GET_CAPS': ('own stream (audio fd)', 'tests/host/desktop/sound_runtime_test.c::AUDIO_GET_CAPS'),
     'AUDIO_CAPTURE_READ': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_READ'),
     'AUDIO_CAPTURE_STOP': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_STOP'),
+    'AUDIO_NOTIFY_SOUND': ('own audio stream; kernel supplies caller pid', AUD + '::AUDIO_NOTIFY_SOUND'),
+    **{n: ('designated desktop only (mixer fd; SoundSentry session routing)', AUD + '::' + n)
+       for n in ('MIXER_GET_SOUND', 'MIXER_REPORT_SOUND', 'MIXER_SET_SENTRY')},
     'MIXER_GET_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_MASTER'),
     'MIXER_GET_DIAGNOSTICS': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_DIAGNOSTICS'),
     'MIXER_REFRESH_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_REFRESH_MASTER'),

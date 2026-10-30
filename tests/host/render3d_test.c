@@ -13,7 +13,7 @@
 static struct render3d_service service;
 static uint64_t now;
 static unsigned allocations,outstanding,fail_allocation,hardware_writes,entered,left,quarantines;
-static bool qualify,invalid_layout,invalid_command,stuck;
+static bool qualify,invalid_layout,invalid_command,unsupported_command,stuck;
 struct ciuki_boot_info g_boot;
 static struct pci_func probe_pci={.vendor=0x5333,.device=0x8c2e,.revision=1};
 const struct pci_func *display_driver_owner(void) { return &probe_pci; }
@@ -44,7 +44,7 @@ static bool qualified(void *ctx,uint32_t gen) { (void)ctx; return qualify && gen
 static int layout(void *ctx,struct render3d_resource *r)
 { (void)ctx; if (r->width>64) return -EOPNOTSUPP; r->reserved=invalid_layout ? UINT32_MAX : (r->bytes+4095)&~4095u; return 0; }
 static int validate_packet(void *ctx,const struct render3d_request *r,struct render3d_resource *const resources[R3D_REFS])
-{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : 0; }
+{ (void)ctx; (void)r; (void)resources; return invalid_command ? -EINVAL : unsupported_command ? -EOPNOTSUPP : 0; }
 static int enter(void *ctx) { (void)ctx; entered++; return 0; }
 static void leave(void *ctx) { (void)ctx; left++; }
 static int execute(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -65,7 +65,7 @@ static void init(const struct render3d_backend *b)
 {
     assert(!outstanding);
     allocations=fail_allocation=hardware_writes=entered=left=quarantines=0; now=0;
-    qualify=invalid_layout=invalid_command=stuck=false;
+    qualify=invalid_layout=invalid_command=unsupported_command=stuck=false;
     if (b==&fake_family) render3d_init_family(&service,&host,17,&fake_descriptor,NULL,(struct render3d_extent){0x300000,0xc00000});
     else render3d_init(&service,&host,17,b,NULL,(struct render3d_extent){0x300000,0xc00000});
 }
@@ -229,6 +229,21 @@ static void hardware(void)
     assert(!service.contexts[0].hardware && !service.contexts[0].resources[0].hardware);
     q=clear(t,0xabcdef); submit(1,c,&q); drain(); assert(!hardware_writes);
     assert(!render3d_close(&service));
+    /* Refusal after a completed GPU draw permanently selects the canonical
+     * scalar path; a later supported state cannot switch this context back. */
+    struct render3d_backend latch_family=fake_family;
+    latch_family.whole_context_fallback=true;
+    init(&latch_family); qualify=true; c=create(1,R3D_AUTO);
+    t=image(1,c,R3D_COLOR,16,16,NULL); q=clear(t,0xff112233);
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    unsupported_command=true; q.clear_color=0xff445566;
+    submit(1,c,&q); drain();
+    assert(!service.contexts[0].hardware && hardware_writes==1);
+    assert(!service.contexts[0].resources[0].offset && !service.contexts[0].resources[0].hardware);
+    unsupported_command=false; q.clear_color=0xff778899;
+    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xff778899);
+    assert(!render3d_close(&service));
     /* Quarantine retains every possibly referenced allocation, no retry. */
     init(&fake_family); qualify=true; c=create(1,R3D_AUTO); t=image(1,c,R3D_COLOR,16,16,NULL);
     q=clear(t,1); f=submit(1,c,&q); stuck=true;
@@ -241,6 +256,78 @@ static void hardware(void)
      * production has no same-boot release override. */
     free_mem(NULL,service.contexts[0].resources[0].shadow); free_mem(NULL,service.contexts[0].resources); memset(&service,0,sizeof(service));
     puts("second family qualification, VRAM reservations, no-write rejection, idle fences and quarantine retention PASS");
+}
+static unsigned latch_downloads,latch_releases,latch_busy;
+static bool latch_seen[R3D_RESOURCES];
+static int latch_enter(void *ctx)
+{
+    if (latch_busy) { latch_busy--; return -EBUSY; }
+    return enter(ctx);
+}
+static int latch_download(void *ctx,struct render3d_resource *r)
+{
+    (void)ctx;
+    unsigned index=(unsigned)(r-service.contexts[0].resources);
+    assert(index<R3D_RESOURCES && !latch_seen[index] && service.busy && r->references==1);
+    latch_seen[index]=true; latch_downloads++; now+=15000;
+    *(uint32_t *)r->shadow=0xff000000u|r->handle;
+    return 0;
+}
+static void latch_unreserve(void *ctx)
+{
+    (void)ctx; latch_releases++;
+    assert(latch_downloads==R3D_RESOURCES && !service.contexts[0].hardware);
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        const struct render3d_resource *r=&service.contexts[0].resources[i];
+        assert(!r->stale && !r->hardware && !r->resident && !r->offset && !r->references);
+    }
+}
+static void paced_latch(void)
+{
+    struct render3d_backend backend=fake_family;
+    backend.whole_context_fallback=true; backend.download=latch_download;
+    backend.enter=latch_enter; backend.unreserve=latch_unreserve;
+    init(&backend); qualify=true;
+    uint32_t c=create(1,R3D_AUTO),target=0;
+    latch_downloads=latch_releases=0; memset(latch_seen,0,sizeof(latch_seen));
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        /* Start at the next free page so this readback fixture does not hit
+         * the separate allocator's 64-collision search bound. */
+        service.heap_first=0x300000u+i*4096;
+        uint32_t t=image(1,c,R3D_COLOR,1,1,NULL); if (!i) target=t;
+        /* Completed hardware attachments with stale canonical shadows. */
+        service.contexts[0].resources[i].resident=service.contexts[0].resources[i].stale=true;
+    }
+    service.heap_first=0x300000u;
+    struct render3d_request q=clear(target,0xffc0ffee);
+    struct render3d_fence f={0};
+    unsupported_command=true;
+    unsigned retries=0;
+    /* Presenter conflicts and every download share one call allowance. */
+    for (;;) {
+        uint64_t before=now,sequence=service.sequence;
+        latch_busy=3;
+        int e=render3d_submit(&service,1,c,&q,sizeof(q),&f);
+        assert(now-before<=35000 && !service.busy);
+        if (!e) break;
+        assert(e==-EAGAIN && !f.sequence && !service.queued && service.sequence==sequence);
+        assert(service.contexts[0].hardware && !latch_releases && !service.contexts[0].failure);
+        for (unsigned i=0;i<R3D_RESOURCES;i++) {
+            const struct render3d_resource *r=&service.contexts[0].resources[i];
+            assert(r->hardware && r->offset && r->resident && !r->references);
+            assert(r->stale==!latch_seen[i]);
+        }
+        assert(++retries<R3D_RESOURCES);
+    }
+    assert(retries>1 && latch_downloads==R3D_RESOURCES && latch_releases==1);
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        const struct render3d_resource *r=&service.contexts[0].resources[i];
+        assert(*(uint32_t *)r->shadow==(0xff000000u|r->handle));
+    }
+    drain();
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xffc0ffee);
+    assert(!render3d_close(&service) && latch_releases==1 && !outstanding);
+    puts("paced latch PASS: 256 stale attachments, 15 ms downloads and presenter retries share a call budget; progress survives EAGAIN; ownership and heap released only after all shadows synchronize");
 }
 static void limits(void)
 {
@@ -423,7 +510,7 @@ int main(int argc,char **argv)
     canonical_rgb565();
     if (argc==2 && !strcmp(argv[1],"queued-close")) queued_close();
     else if (argc==2 && !strcmp(argv[1],"completed-receipts")) completed_receipts();
-    else { security(); software(); queues(); hardware(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
+    else { security(); software(); queues(); hardware(); paced_latch(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
     assert(!outstanding);
     puts("universal 3D host model PASS"); fflush(stdout); return 0;
 }

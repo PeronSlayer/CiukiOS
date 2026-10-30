@@ -131,4 +131,12 @@ PY
 
 }
 host_run_group render-codegen group_render_codegen
+group_sentry() {
+# fx-shell-gaps5 A: queue pressure and full-screen VGA effect register contract.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+ -fno-sanitize-recover=all -I "$root/src/kernel/include" \
+ "$root/tests/host/audio/sentry_test.c" -o "$out/sentry_test"
+"$out/sentry_test"
+}
+host_run_group sentry group_sentry
 host_summary audio

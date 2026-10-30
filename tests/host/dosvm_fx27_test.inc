@@ -466,10 +466,20 @@ static void test_fx27_vbe(void)
         CHECK(!dosvm_write(v, v->vbe_buffer.base + at, &byte, 1));
         *vbe_pte(v, at / PAGE_SIZE) |= 0x40;            /* the CPU's D bit for that store */
         CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 40, &d) == 1);
-        unsigned page_rows = PAGE_SIZE / mode->pitch + 2;
-        /* Pre-fx-27: 480 rows converted for any dirty page. */
-        CHECK(v->perf.rows - rows <= page_rows * 480 / mode->height + 1 &&
-              v->perf.converted_bytes - converted <= (page_rows + 1) * mode->width * (mode->bpp / 8));
+        unsigned contributors=mode->height==600 ? 2 : 1, dependent=0;
+        unsigned page_start=at&~(PAGE_SIZE-1),page_end=page_start+PAGE_SIZE;
+        for (unsigned y=0;y<480;y++) {
+            unsigned source=y*mode->height/480;
+            bool intersects=false;
+            for (unsigned n=0;n<contributors;n++)
+                intersects|=(source+n)*mode->pitch<page_end &&
+                            (source+n)*mode->pitch+mode->width*(mode->bpp/8)>page_start;
+            dependent+=intersects;
+        }
+        /* fx-dosfit: both source rows contribute at 800x600. Bound the
+         * exact page dependencies, rather than a sampled-row estimate. */
+        CHECK(v->perf.rows - rows <= dependent &&
+              v->perf.converted_bytes - converted <= dependent*contributors*mode->width*(mode->bpp/8));
         /* The changed source row is presented, exactly as a full redraw. */
         memcpy(reference_buffer, frame_buffer, sizeof(frame_buffer));
         v->video_presented = false;

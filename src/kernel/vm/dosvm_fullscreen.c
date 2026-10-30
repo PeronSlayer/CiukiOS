@@ -10,6 +10,8 @@
 #include <ciuki/vga_ports.h>
 #include "dosvm_internal.h"
 #include "vga_hardware.h"
+#include "vga_sentry.h"
+#include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
 static bool fullscreen_busy, fullscreen_return;
 /* The guest's mode-change continuation can overlap a sleeping display
@@ -22,6 +24,11 @@ static struct dosvm_key fullscreen_request;
 static uint32_t fullscreen_ptes[32];
 static void *fullscreen_mapping;
 static uint64_t fullscreen_frame_deadline;
+static uint64_t fullscreen_guest_cycles;
+#define FS_PROGRESS_MS 15000u
+/* Provisional safety ceiling; four-title loader qualification is recorded
+ * in docs/validation/fx-fsframe.md. Progress never removes this ceiling. */
+#define FS_FIRST_FRAME_MAX_MS 120000u
 static bool fullscreen_frame_seen;
 static bool fullscreen_linear,fullscreen_model_changed;
 static uint64_t fullscreen_sample_tick;
@@ -78,6 +85,44 @@ static void fs_out(void *arg, uint16_t p, uint8_t v) { (void)arg; if (fs_access(
 static uint8_t fs_read(void *arg, unsigned a) { return fs_access() ? ((volatile uint8_t *)arg)[a] : 0xFF; }
 static void fs_write(void *arg, unsigned a, uint8_t v) { if (fs_access()) ((volatile uint8_t *)arg)[a]=v; }
 static struct vga_hardware_bus hardware;
+static struct vga_sentry sentry;
+static struct dosvm_key sentry_pending;
+static uint64_t sentry_next;
+/* Audio worker only posts identity; display worker alone accesses registers. */
+void dosvm_sound_played(struct dosvm_key key)
+{
+    uint32_t irq=irq_save();
+    struct dosvm *v=dosvm_lookup(key);
+    if (v && v->owner_pid) {
+        bool full=fullscreen_owner==v && v->fullscreen;
+        if (audio_sound_played) audio_sound_played(v->owner_pid,0,CIUKI_SOUND_DOS,
+            full ? CIUKI_SOUND_FULLSCREEN : 0);
+        if (full && g_ticks>=sentry_next && audio_sentry_effect && audio_sentry_effect()) {
+            sentry_pending=key; sentry_next=g_ticks+500;
+        }
+    }
+    irq_restore(irq);
+}
+static void sentry_clear(void)
+{
+    uint32_t irq=irq_save();
+    vga_sentry_restore(&sentry,&hardware);
+    sentry_pending=(struct dosvm_key){0};
+    irq_restore(irq);
+}
+static void sentry_poll(struct dosvm *v)
+{
+    uint32_t irq=irq_save();
+    unsigned effect=audio_sentry_effect ? audio_sentry_effect() : 0;
+    if (sentry.effect && (g_ticks>=sentry.until || !effect)) vga_sentry_restore(&sentry,&hardware);
+    if (sentry_pending.id==v->info.key.id && sentry_pending.generation==v->info.key.generation) {
+        struct cvga_geometry g;
+        bool graphics=v->vbe_mode || (cvga_get_geometry(&v->vga,&g) && !g.text);
+        vga_sentry_begin(&sentry,&hardware,effect,graphics,g_ticks);
+        sentry_pending=(struct dosvm_key){0};
+    }
+    irq_restore(irq);
+}
 int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     uint32_t result=0;
@@ -119,6 +164,7 @@ static uint16_t dirty_planes(uint32_t pages)
 void dosvm_fullscreen_model_begin(struct dosvm *v)
 {
     if (!v->fullscreen) return;
+    sentry_clear();
     transfer_vm=v;
     /* fx-22: the adapter differs from the model only where the guest wrote. */
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
@@ -269,6 +315,8 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
 {
     uint32_t flags=irq_save();
     if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags); return; }
+    /* Keep transient SoundSentry registers out of the mode transition. */
+    sentry_clear();
     /* Copy-back can yield. Pin the global owner and aperture snapshot until
      * this VM's mode-change continuation has queued the ordered return. */
     fullscreen_mode_vm=v;
@@ -330,7 +378,8 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     boost=boost_begin();
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false;
     fullscreen_park_timeout=false;
-    v->fullscreen_error=0; v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
+    v->fullscreen_error=0; v->fullscreen_retry=false;
+    v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
     /* Persistence sleeps: pin the VM before the first record can yield. */
     v->fullscreen_hold=true;
     klog("[dosvm] fullscreen_request vm=%u generation=%u mode=%u",key.id,key.generation,mode);
@@ -381,7 +430,10 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_owner=v; v->fullscreen=true;
     v->fullscreen_hotkey=false; /* fx-dosfull: the hotkey path marks its own entry */
     fullscreen_background=false;
+    uint32_t progress_flags=irq_save();
     v->fullscreen_progress=g_ticks; v->fullscreen_ip=UINT32_MAX;
+    fullscreen_guest_cycles=dosvm_guest_clock(v);
+    irq_restore(progress_flags);
     v->fullscreen_seconds=v->fullscreen_frame_seconds=0;
     fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
     fullscreen_frame_seen=mode<=3; /* a static text prompt need not store again */
@@ -392,8 +444,9 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         fullscreen_owner=0; v->fullscreen=false; map_aperture(v,false);
         goto rollback;
     }
-    fullscreen_frame_deadline=deadline_after_ms(5000);
-    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u",key.id,key.generation,mode);
+    fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
+    klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u tick=%llu first_frame_limit_ms=%u progress_ms=%u",
+        key.id,key.generation,mode,g_ticks,FS_FIRST_FRAME_MAX_MS,FS_PROGRESS_MS);
     goto resume;
 rollback:
     {
@@ -453,6 +506,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
         return -EBUSY;
     }
     arch_vga_io(false);
+    sentry_clear();
     uint32_t dirty=collect_dirty(v,false);
     v->fullscreen=false;
     int e=map_aperture(v,false);
@@ -494,6 +548,13 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     fullscreen_owner=0; fullscreen_return=false;
     desktop_next=0; desktop_pending=background && fullscreen_background ? 5 : 1;
     v->fullscreen_suspended=(fullscreen_park_timeout || capture_lost || (background && v->fullscreen_pause)) && dosvm_valid(key);
+    /* Only a safely restored watchdog return is recoverable automatically.
+     * Discard restoration's VBE dirty credit before observing new stores. */
+    if (!e && !v->fullscreen_suspended &&
+        (v->fullscreen_cause==DOSVM_FS_FIRST_FRAME_TIMEOUT || v->fullscreen_cause==DOSVM_FS_PROGRESS_TIMEOUT)) {
+        if (v->vbe_mode) (void)dosvm_vbe_dirty(v,true);
+        v->fullscreen_retry=true;
+    }
     fullscreen_park_timeout=false;
     unhold(v);
     klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u transfer_ax=%04x capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d",
@@ -531,6 +592,23 @@ void dosvm_fullscreen_progress(struct dosvm *v, uint32_t cs, uint32_t ip)
         v->fullscreen_ip=ip; v->fullscreen_cs=cs; v->fullscreen_progress=g_ticks;
     }
 }
+/* Completed guest service counts even when every call traps at the same IP.
+ * A request merely queued or waiting in the host earns no progress. */
+void dosvm_fullscreen_io_progress(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    if (v->fullscreen) v->fullscreen_progress=g_ticks;
+    irq_restore(flags);
+}
+/* Called at the existing mode/store launch-video evidence sites. A new
+ * frame only clears a watchdog error, never a display/park/capture fault.
+ * The DOS Box still owns Usage, focus, backoff and its automatic entry cap. */
+void dosvm_fullscreen_video(struct dosvm *v)
+{
+    if (!v->fullscreen_retry || v->fullscreen || v->fullscreen_hold || v->fullscreen_error!=-ETIMEDOUT) return;
+    v->fullscreen_retry=false; v->fullscreen_error=0;
+    dosvm_present_notify(v);
+}
 void dosvm_fullscreen_poll(void)
 {
     uint32_t flags=irq_save();
@@ -538,9 +616,10 @@ void dosvm_fullscreen_poll(void)
         irq_restore(flags); return;
     }
     struct dosvm *v=fullscreen_owner;
-    if (v) fullscreen_busy=true; /* checkpoint waits must pin the owner */
+    if (v) { fullscreen_busy=true; fullscreen_service_task=g_current; } /* pin the owner */
     irq_restore(flags);
     if (v) {
+        sentry_poll(v);
         if (fullscreen_linear && !fullscreen_return) {
             /* The entry loaded the palette and the whole buffer; an
              * effective guest palette change since then is a visible guest
@@ -601,8 +680,18 @@ void dosvm_fullscreen_poll(void)
         bool idle=v->fullscreen_suspended || v->idle.sleeping || v->clipboard.pending ||
             (v->idle.seen && g_ticks-v->idle.last_tick<1000) ||
             (v->monitor.state==V86_HALTED && v->monitor.vif);
-        bool frame_timeout=!fullscreen_frame_seen && deadline_passed(fullscreen_frame_deadline);
-        bool progress_timeout=!idle && g_ticks-v->fullscreen_progress>=15000;
+        /* Accounted guest execution includes same-IP CPU loops and guest
+         * timer/IRQ work, but excludes descheduled time and host I/O waits.
+         * Serialize the 64-bit clock/progress pair on this i686 UP kernel. */
+        flags=irq_save();
+        uint64_t guest=dosvm_guest_clock(v);
+        if (guest!=fullscreen_guest_cycles) {
+            fullscreen_guest_cycles=guest; v->fullscreen_progress=g_ticks;
+        }
+        bool stalled=g_ticks-v->fullscreen_progress>=FS_PROGRESS_MS;
+        irq_restore(flags);
+        bool frame_timeout=!fullscreen_frame_seen && (stalled || deadline_passed(fullscreen_frame_deadline));
+        bool progress_timeout=fullscreen_frame_seen && !idle && stalled;
         struct process *p=proc_find(v->owner_pid);
         struct process *desktop=proc_find(grants_display_pid());
         if (fullscreen_return || !dosvm_valid(v->info.key) || !p || p->state>=PROC_STOPPING ||
@@ -662,13 +751,24 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
         if (code==0x1D) left_ctrl=value!=0;
         if (code==0x11D) right_ctrl=value!=0;
         if (swallowed==code) { if (!value) swallowed=0; return true; }
-        if (fullscreen_owner && (code==0x137 || code==0x54)) {
+        bool alt=left_alt||right_alt, ctrl=left_ctrl||right_ctrl;
+        /* fx-pif: a Windows shortcut key the program's PIF Misc page gives to
+         * the program (POLICY guest_keys) reaches the guest instead. PrtSc
+         * alone copies the screen, Alt+PrtSc the window (Windows 98). */
+        struct dosvm *focus_vm=fullscreen_owner;
+        if (!focus_vm && (code==0x1C || code==0x11C)) focus_vm=dosvm_lookup(dosvm_focused_key());
+        unsigned guest=focus_vm ? focus_vm->guest_keys : 0;
+        bool print=code==0x137 || code==0x54;
+        bool to_guest=(print && (guest&(alt ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC))) ||
+            (alt && !ctrl && (code==0x1C || code==0x11C) && (guest&CIUKI_DOSVM_KEY_ALT_ENTER)) ||
+            (alt && !ctrl && code==0x0F && (guest&CIUKI_DOSVM_KEY_ALT_TAB));
+        if (fullscreen_owner && print && !to_guest) {
             if (value==1) { fullscreen_owner->clipboard_screen=true; dosvm_idle_wake(fullscreen_owner); }
             return true;
         }
-        bool alt=left_alt||right_alt, ctrl=left_ctrl||right_ctrl;
         if (ctrl && alt && (code==0x153 || code==0x53)) return false; /* system path */
-        if (value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
+        if (to_guest && !fullscreen_owner) return false;   /* a window: on to the DOS Box */
+        if (!to_guest && value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
             if (fullscreen_busy) { swallowed=code; return true; }
             struct dosvm_key key=dosvm_focused_key();
             if (fullscreen_owner) {

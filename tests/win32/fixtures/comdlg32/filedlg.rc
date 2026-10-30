@@ -1,0 +1,14 @@
+// fx-filedlg fixture resources. SPDX-License-Identifier: LGPL-2.1-or-later
+// FILEDLGEXTRA: an Explorer-style child template for OFN_ENABLETEMPLATE
+// (DS_3DLOOK | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, numeric
+// so the file needs no SDK header) with one control, id 1234.
+// 1 RCDATA: bytes the program changes in place through LockResource, as
+// Windows 95/98 programs change their own resources.
+LANGUAGE 9, 1
+FILEDLGEXTRA DIALOG 0, 0, 200, 24
+STYLE 0x54000404
+FONT 8, "MS Shell Dlg"
+BEGIN
+  LTEXT "Preview: Ciuki", 1234, 4, 4, 120, 8
+END
+1 RCDATA { "Ciuki\0" }

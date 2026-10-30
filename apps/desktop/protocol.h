@@ -104,28 +104,42 @@ enum desk_v3_opcode {
      * or 0 without a surface to drop the window's icons. The icon the window
      * shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
      * class icon, else its executable's first icon group. */
-    DESK_V3_WINDOW_ICON = 97
+    DESK_V3_WINDOW_ICON = 97,
+    /* Server snapshot, window/generation/request zero, no descriptors.
+     * 8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index. */
+    DESK_V3_CONTRAST = 98,
+    /* fx-cursors CURSOR_FILE (WM-21): client to desktop, 12 bytes: cursor id
+     * (1..4), file bytes (1..1 MiB), viewport (1..64 pixels), with one tightly
+     * packed 256-wide surface holding the CUR/ANI file. 99-101 stay with
+     * integration 12's v2 opcodes (DESK_DOS_POLICY/MODE, DESK_SET_WINDOW_FLAGS). */
+    DESK_V3_CURSOR_FILE = 102
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
- * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 11 u32 values, changed key, flags.
- * V3 optionally appends serial, part (0/1), and half the binary appearance.
- * Both parts share a serial; all-zero bytes select defaults.
+ * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.
+ * V3 optionally appends serial, part (0..3), and a quarter of the binary appearance.
+ * All parts share a serial; all-zero bytes select defaults.
  * A key-0 query with DESK_INPUT_APPEARANCE opts the connection into this
  * extension. Other V3 clients keep the original snapshot extent.
- * The 324 appearance bytes are big-endian dpi/effects u16, then 20 items:
- * colour/gradient/text u32, size/font/points/style u8 (the canonical hex
+ * The 352 appearance bytes use the canonical ap_encode layout:
+ * item colour/gradient/text u32 and size/font/points/style u8, followed by
+ * edge colours and dimensions (the canonical hex
  * appearance value decoded to octets). All-zero bytes select defaults.
  * The desktop publishes resident settings; message retrieval requires no disk.
  * Reply uses the request/window identity of the request; unsolicited snapshots
  * use request 0. Appended after main's existing clipboard and limits opcodes (80–82). */
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
-#define DESK_INPUT_VALUES 11u
+#define DESK_INPUT_VALUES 14u
 #define DESK_INPUT_APPEARANCE 4u
-#define DESK_APPEARANCE_PART_BYTES 162u
+#define DESK_APPEARANCE_PARTS 4u
+#define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
-    DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE };
+    DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE,
+    DESK_INPUT_INSTALLED, DESK_INPUT_DEFAULT_LAYOUT, DESK_INPUT_INDICATOR };
+#define DESK_NATIVE_TOPMOST 1u
+#define DESK_NATIVE_TOPMOST_MENU 2u
+#define DESK_NATIVE_FLAGS 3u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -256,8 +270,45 @@ enum desk_opcode {
      *   w/h/pitch/size/format, native w/h/bpp, signed error. The holder
      *   presents through W32_DISPLAY_FRAME or the render3d GPU copy with
      *   the token and fb-generation (ciuki_gl_present). */
-    DESK_LEASE = 95, DESK_LEASE_EVENT = 96
+    DESK_LEASE = 95, DESK_LEASE_EVENT = 96,
+    /* fx-shell-gaps1: Files -> desktop, v2, no descriptors. Header followed
+     * by u32 offset, total UTF-8 path bytes, folder (0 clear, 1 publish),
+     * then 0..DESK_ARG_MAX raw bytes. Ordered chunks begin at offset zero;
+     * only the complete canonical path is usable. Empty folder is Computer.
+     * A clear has zero offset/total and no bytes.
+     * FOLDER_OPEN uses the same chunks; the third word is a nonzero launch
+     * serial. Opens a new Files window on the complete path, preserving the
+     * sender's identity. Replies through TASK_RESULT (request LAUNCH). */
+    DESK_FOLDER_PATH = 97, DESK_FOLDER_OPEN = 98,
+    /* fx-pif DOS_POLICY (v2, a DOS window to the desktop, 20 bytes, no fds):
+     * the program's Windows 98 PIF settings the desktop applies. u32 flags
+     * (DESK_DOS_SAVER: the screen saver may start while the window has the
+     * focus; DESK_DOS_EXCLUSIVE: Misc mouse "Exclusive mode", the pointer is
+     * captured, clipped and hidden while it has the focus), the Windows
+     * shortcut keys the desktop keeps (CIUKI_DOSVM_KEY_*; a cleared one is
+     * routed to the window), the Program shortcut key (HOTKEYF virtual key |
+     * modifiers << 8, 0 none: it switches to this window), and Run (0 normal,
+     * 1 minimised, 2 maximised): before CREATE_WINDOW the window's first
+     * state unless the launch named one; a later change minimises (1) or
+     * places (2) the window once (the DOS Box states Minimised only after
+     * typing its program's command). Sent before CREATE_WINDOW and after
+     * every change. Only a desktop-launched DOS Box may send it. */
+    DESK_DOS_POLICY = 99,
+    /* fx-dosmode (DOS-9), version 2, client to desktop, no fds: the DOS Box
+     * of a program whose MS-DOS mode is set asks for the MS-DOS mode session
+     * instead of opening a window. u32 serial, u32 flags (DESK_DOS_MODE_WARN:
+     * "Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
+     * printable ASCII command. Only a DOS Box the desktop launched may send
+     * it (others get TASK_RESULT EPERM); the desktop warns, asks every program
+     * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
+    DESK_DOS_MODE = 100,
+    /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
+    DESK_SET_WINDOW_FLAGS = 101
 };
+#define DESK_DOS_SAVER 1u
+#define DESK_DOS_EXCLUSIVE 2u
+#define DESK_DOS_FLAGS 3u
+#define DESK_DOS_MODE_WARN 1u
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

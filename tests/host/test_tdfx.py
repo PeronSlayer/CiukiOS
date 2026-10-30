@@ -28,7 +28,7 @@ class TdfxTests(unittest.TestCase):
             '-I', str(ROOT/'src/kernel/include'), str(ROOT/'tests/host/tdfx_test.c'),
             *(str(ROOT/'src/kernel/drivers/video'/s) for s in
               ('tdfx/engine.c', 'tdfx/driver.c', 'registry.c', 'swdib.c')),
-            str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(cls.binary)], check=True)
+            str(ROOT/'tests/host/display_driver_stubs.c'), str(ROOT/'tests/host/tdfx3d_inert_stubs.c'), '-o', str(cls.binary)], check=True)
 
     def scenario(self, name):
         subprocess.run([str(self.binary), name], check=True)

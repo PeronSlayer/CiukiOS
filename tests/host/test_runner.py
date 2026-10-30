@@ -377,9 +377,9 @@ class RunnerTests(unittest.TestCase):
             with res.SlotLock(lock) as c:self.assertEqual(c.index,0)
         self.assertEqual([p.name for p in res.slot_paths(self.root/'.qemu.lock')],['.qemu.slot0','.qemu.slot1'])
     def test_slot_count_environment_bounds(self):
-        for value,expected in (('',2),('1',1),('4',4)):
+        for value,expected in (('',2),('1',1),('4',4),('8',8)):
             with patch.dict(os.environ,{'CIUKI_RUNNER_SLOTS':value}):self.assertEqual(res.slot_count(),expected)
-        for value in ('0','5','x','-1'):
+        for value in ('0','9','x','-1'):
             with patch.dict(os.environ,{'CIUKI_RUNNER_SLOTS':value}),self.assertRaises(res.Refusal):res.slot_count()
     def test_slot_exhaustion_in_another_process(self):
         lock=self.root/'common.lock'
@@ -414,7 +414,7 @@ class RunnerTests(unittest.TestCase):
                  self.assertRaisesRegex(res.Refusal,'another qemu-system'):res.preflight(self.root,0)
     def test_sparse_disk_budget_refusal(self):
         runs=self.root/'build/test-runs';runs.mkdir(parents=True)
-        with (runs/'sparse').open('wb') as stream:stream.truncate(2*res.GIB+1)
+        with (runs/'sparse').open('wb') as stream:stream.truncate(res.run_budget()+1)   # 2 GiB per configured slot
         self.assertLess((runs/'sparse').stat().st_blocks*512,res.GIB)
         with self.assertRaisesRegex(res.Refusal,'disk budget'):self.run_fake()
         self.assertFalse((runs/'fixture').exists())
@@ -423,6 +423,9 @@ class RunnerTests(unittest.TestCase):
         for i in range(7):
             d=runs/str(i);d.mkdir();os.utime(d,(100+i,100+i))
         res.prune(runs);self.assertEqual(sorted(p.name for p in runs.iterdir()),['2','3','4','5','6'])
+        # A parallel slot still writing its run keeps it, whatever the directory's own mtime.
+        live=runs/'1';live.mkdir();(live/'serial.log').write_text('x');os.utime(live,(50,50))
+        res.prune(runs);self.assertIn('1',[p.name for p in runs.iterdir()])
     def test_serial_cap(self):
         result,directory=self.run_fake(records=[],flood=True)
         self.assertEqual(result['outcome'],'fail');self.assertIn('cap',result['reason'])

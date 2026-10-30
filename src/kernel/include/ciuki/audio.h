@@ -82,6 +82,7 @@ struct audio_stream {
     struct audio_frame *ring[2];
     uint32_t pages[2], head, queued, phase, rate, format, channels;
     uint32_t gain[2], generation, source;
+    uint32_t sound_pid, sound_window, sound_kind, sound_flags;
     uint64_t accepted, consumed, discarded, starvation, last_output, drain_goal, drain_output;
     bool started, configured, draining, drain_latched;
     bool producer_behind; /* f1-101: last lead state reported to the scheduler */
@@ -166,4 +167,9 @@ static inline bool audio_boot_tone_enabled(uint32_t flags)
 {
     return (flags & CBI_F_VERBOSE) && !(flags & (CBI_F_SAFE_MODE | CBI_F_TEST_REQUEST));
 }
+
+/* No allocation or hardware I/O; safe in the serialized mixer and VM hooks. */
+void audio_sound_played(uint32_t pid, uint32_t window, uint32_t kind, uint32_t flags) __attribute__((weak));
+unsigned audio_sentry_effect(void) __attribute__((weak));
+
 #endif

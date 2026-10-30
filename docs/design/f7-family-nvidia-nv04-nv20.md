@@ -238,3 +238,12 @@ Paths use `L` and `M` above. Hashes identify inspected bytes, not silicon eviden
 | `X/matches.h` | `643870cd37fb987781bb65f9e7a1ab38b92468e94773fb94d99c3f70e47772b3` |
 | `X/engine.c` | `287313ae5052edb1a883b64ea48442b32a6ec1eac3c049aa3ac5b0d0cb3cd5db` |
 | Vendor installer `/Readme.txt` (read only, not reproduced) | `7b3769c07ff3ec371c51411b6bae2b2905aec105fd0c017775e7a07c9f9d683e` |
+
+
+## f7-bgqual scheduling audit (2026-10-29)
+
+The unified NVIDIA `nv2d` descriptor remains `R3D_SOFTWARE_ONLY`, with no
+backend or 3D qualification in its record hook. RIVA128 remains
+`R3D_NOT_IMPLEMENTED` with no backend. There is no synchronous 3D job or cached
+mode evidence to move/recheck. The existing software-3D refusal test remains
+regression evidence. See [the complete family audit](../validation/f7-bgqual.md).

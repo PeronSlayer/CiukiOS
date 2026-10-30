@@ -229,17 +229,26 @@ static void test_second_cd_autoplay(void)
     desk_focus(&d,files);
     eject(3);
     assert(d.focus==files && !d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
-    for (unsigned generation=5;generation<=7;generation+=2) {
+    for (unsigned generation=5;generation<=9;generation+=2) {
         /* Both native and Win32 windows have ordinary focus. Retained launch
          * feedback older than five seconds must not extend that ownership. */
+        c->dosbox=generation==9;
         c->launch_feedback_remote=generation==7; c->launch_frame_pending=1;
         mounted(3,generation,"iso-acc2-vs0","CIUKI_VS0",CIUKI_MEDIA_OPTICAL);
         assert(d.sh.autoplay.open && !d.sh.autoplay.waiting);
         assert(d.sh.autoplay.active.generation==generation && d.sh.autoplay.content.entries==3);
-        assert(d.focus==window() && c->channel==60 && c->window);
+        assert(d.focus==files && c->channel==60 && c->window);
+        int prompt=window(); assert(prompt>=0 && d.clients[prompt].flash && !d.clients[prompt].owner_id);
+        assert(d.clients[prompt].order<c->order);
         desk_autoplay_update(&d,volumes); autoplay_drain(&d);
         assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==generation);
-        if (generation==5) key(DU_KEY_ESC);
+        /* Only the user activates the newly arrived background prompt. */
+        struct desk_box button=desk_task_button(&d,prompt);
+        d.mouse_x=button.x+button.w/2; d.mouse_y=button.y+button.h/2;
+        struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+        desk_input(&d,&click); click.value=0; desk_input(&d,&click);
+        assert(d.focus==prompt && !d.clients[prompt].flash && !d.clients[prompt].notice_flash_ns);
+        if (generation!=7) key(DU_KEY_ESC);
         else {
             key(DU_KEY_ENTER); desk_autoplay_service(&d);
             assert(d.sh.autoplay.phase==AP_LAUNCH_PENDING && d.focus==files);
@@ -256,6 +265,36 @@ static void test_second_cd_autoplay(void)
     assert(!fake_live()); fake_assert_clean();
     puts("PASS fx-acc2-cd: Files focus survives eject/reinsert, native/Win32 focus permits three-entry probes and prompts, selected action runs after focus returns to Files");
 }
+static void test_remembered_fullscreen(void)
+{
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    d.presents=1; d.autoplay_fs=&fake_vfs; d.launch=launch;
+    const char *programs[]={"files","music","viewer","dosbox"};
+    for (unsigned i=0;i<4;i++) snprintf(d.programs[i].name,64,"%s",programs[i]);
+    d.program_count=4; assert(!desk_autoplay_prepare(&d));
+    struct desk_autoplay *a=&d.sh.autoplay;
+    for (unsigned exclusive=0;exclusive<2;exclusive++) for (int action=0;action<AP_NOTHING;action++) {
+        unsigned before=launches;
+        a->phase=AP_READY; a->saved=action; a->always=0; a->active.drive=4;
+        a->active.generation=a->seen[4]=78; a->content.run_kind=1;
+        strcpy(a->content.root,"/mnt/e"); strcpy(a->content.music,"/mnt/e/Music");
+        strcpy(a->content.picture,"/mnt/e/Pictures"); strcpy(a->content.command,"E:\\GAME.EXE");
+        d.sh.lowres.memory.fullscreen=!exclusive; d.v3_lease_state=exclusive;
+        desk_autoplay_service(&d); assert(a->phase==AP_READY && !a->open && launches==before);
+        assert(!desk_autoplay_launch(&d) && launches==before);
+        d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
+        desk_autoplay_service(&d); assert(a->phase==AP_LAUNCH_PENDING && a->selected==action);
+        /* Fullscreen may begin after selection, before the deferred launch. */
+        d.sh.lowres.memory.fullscreen=!exclusive; d.v3_lease_state=exclusive;
+        assert(!desk_autoplay_launch(&d) && a->phase==AP_LAUNCH_PENDING && launches==before);
+        d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
+        assert(desk_autoplay_launch(&d)==100 && launches==before+1 && a->phase==AP_IDLE);
+    }
+    desk_autoplay_stop(&d); desk_render_release(&d); free(d.sh.icons); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-lowdisk remembered AutoPlay: all launch actions stay pending across DOS fullscreen and exclusive display, then resume exactly once");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -451,6 +490,7 @@ int main(int argc,char **argv)
     test_probe_budgets();
     test_session_launch_feedback();
     test_second_cd_autoplay();
+    test_remembered_fullscreen();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }

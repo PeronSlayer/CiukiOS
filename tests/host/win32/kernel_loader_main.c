@@ -159,6 +159,47 @@ static int restart_startup(void) {
     if(host.peb.ProcessHeap)RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
     puts("PASS restart compiled PE imports startup result=100d0000 free commit RW zero release");return 0;
 }
+static unsigned resource_filter_calls;
+static LONG resource_test_filter(struct w32_exception_pointers *p) {
+    CHECK(p->ExceptionRecord->ExceptionCode == 0xc0000005u);
+    resource_filter_calls++;
+    return 1;
+}
+static void resource_protection(struct w32_module *module) {
+    /* H0: real kernel query/protection records and production exception
+     * policy, with a synthetic AV. The H1 fixture tests a real PE store. */
+    void *address=module->pe.image+module->pe.dirs[2].rva;
+    CHECK(module->pe.dirs[2].size);
+    struct w32_exception r={.ExceptionCode=0xc0000005u,.NumberParameters=2,
+        .ExceptionInformation={1,(uintptr_t)address}};
+    struct w32_context c={0};
+    struct w32_exception_pointers p={&r,&c};
+    w32_top_filter previous=SetUnhandledExceptionFilter(resource_test_filter);
+    const DWORD protections[]={W32_PAGE_NOACCESS,W32_PAGE_READONLY|W32_PAGE_GUARD,
+        W32_PAGE_EXECUTE_READ,W32_PAGE_READONLY|W32_PAGE_NOCACHE,W32_PAGE_READWRITE};
+    DWORD old;
+    struct ciuki_w32_memory_info q;
+    for(unsigned i=0;i<sizeof(protections)/sizeof(protections[0]);i++){
+        CHECK(VirtualProtect(address,1,protections[i],&old));
+        CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==i+1);
+        CHECK(VirtualQuery(address,&q,sizeof(q))==sizeof(q) && q.protect==protections[i]);
+    }
+    unsigned calls=resource_filter_calls;
+    CHECK(VirtualProtect(address,1,W32_PAGE_READONLY,&old));
+    CHECK(UnhandledExceptionFilter(&p)==-1 && resource_filter_calls==calls);
+    CHECK(VirtualQuery(address,&q,sizeof(q))==sizeof(q) && q.state==W32_MEM_COMMIT &&
+          q.type==W32_MEM_IMAGE && q.protect==W32_PAGE_READWRITE);
+    /* A read fault, a non-resource image address and a failed query must
+     * all remain on the program's filter path. */
+    r.ExceptionInformation[0]=0;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    r.ExceptionInformation[0]=1;r.ExceptionInformation[1]=(uintptr_t)module->pe.image;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    r.ExceptionInformation[1]=CIUKI_W32_LIMIT;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    SetUnhandledExceptionFilter(previous);
+    puts("PASS resource recovery current READONLY image only; NOACCESS GUARD modifiers and query failure keep filter");
+}
 static int dialogs_startup(const char *path, uint32_t address) {
     /* Actual fixture imports, production loader, kernel32 and VM services.
      * PE callbacks are observed, never executed by this native H0 model. */
@@ -169,7 +210,10 @@ static int dialogs_startup(const char *path, uint32_t address) {
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader, &host.peb, path, "", "C:\\", "\0\0", &main));
     CHECK(GetModuleHandleA(0) == main->pe.image);
-    if (!w32_strcmp(path, W32_DIALOGS_PATH)) dialogs_resources(main->pe.image); /* f5-10C4: only the dialogs fixture carries RT_DIALOG 600 */
+    if (!w32_strcmp(path, W32_DIALOGS_PATH)) {
+        dialogs_resources(main->pe.image); /* only this fixture carries RT_DIALOG 600 */
+        resource_protection(main);
+    }
     struct ciuki_w32_memory_info q;
     CHECK(VirtualQuery((void *)0x6fff0000, &q, sizeof(q)) == sizeof(q));
     printf("DIALOGS_LAYOUT old_result=6fff0000 allocation=%08x state=%08x bytes=%u parameters=%08x builtins=%08x main=%08x+%08x\n",

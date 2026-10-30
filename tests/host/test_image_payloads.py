@@ -28,6 +28,51 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_firmware_delivery_and_sfc(self):
+        sources, directories, record = image.firmware_payloads()
+        self.assertIn("/System/firmware", directories)
+        firmware = sources["/System/firmware/r128_cce.bin"].read_bytes()
+        self.assertEqual(len(firmware), 256 * 8)
+        self.assertEqual(hashlib.sha256(firmware).hexdigest(),
+                         "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63")
+        self.assertEqual(firmware[:8], b"\0\0\0\0\x10\x80\x38\0")
+        whence = sources["/System/firmware/r128-WHENCE.txt"].read_text()
+        self.assertIn("File: r128/r128_cce.bin", whence)
+        self.assertIn("Licence: MIT", whence)
+        self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
+        self.assertEqual(len(record["files"]), 3)
+        image.stage_sfc(self.work / "sfc", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+
+    def test_firmware_delivery_refuses_corruption(self):
+        folder = self.work / "firmware"
+        shutil.copytree(ROOT / "assets/firmware", folder)
+        path = folder / "r128/r128_cce.bin"
+        original = path.read_bytes()
+        for bad in (original[:-1], bytes([original[0] ^ 1]) + original[1:]):
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "firmware identity"):
+                image.firmware_payloads(folder)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "firmware missing"):
+            image.firmware_payloads(folder)
+        path.write_bytes(original)
+        manifest = folder / "manifest.json"
+        record = json.loads(manifest.read_text())
+        for key, bad in (("source", "../outside"), ("path", "/System/other.bin")):
+            changed = json.loads(json.dumps(record))
+            changed["files"][0][key] = bad
+            manifest.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "firmware .* path"):
+                image.firmware_payloads(folder)
+        record["files"].append(dict(record["files"][0], path="/System/firmware/R128_CCE.BIN"))
+        manifest.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "duplicate firmware destination"):
+            image.firmware_payloads(folder)
+
     def test_cmipci_notices_are_in_the_payload(self):
         sources = image.desktop_license_payloads()
         for name in ("linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
@@ -117,9 +162,13 @@ class ImagePayloadTests(unittest.TestCase):
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):
             sources, directories = image.registry_payloads(self.work / "registry")
-        self.assertEqual(set(sources), {"/System/Registry/System.reg"})
-        self.assertEqual(directories, {"/System", "/System/Registry"})
-        text = sources["/System/Registry/System.reg"].read_text(encoding="utf-8")
+        # sec-k06: the machine roots live in the SYSTEM broker's backing tree.
+        machine = "/System/Security/Registry/Machine"
+        self.assertEqual(set(sources), {machine + "/System.reg", machine + "/Programs.reg"})
+        self.assertEqual(directories, {"/System", "/System/Security", "/System/Security/Registry", machine})
+        self.assertEqual(sources[machine + "/Programs.reg"].read_text(encoding="utf-8"),
+                         "; ciuki-registry generation=0\n[Programs]\n")
+        text = sources[machine + "/System.reg"].read_text(encoding="utf-8")
         self.assertIn("; ciuki-registry generation=1", text)
         self.assertIn("[System\\Version]", text)
         self.assertIn('name = "CiukiOS"', text)
@@ -128,8 +177,9 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("[System\\Identity]", text)
         self.assertIn('Tagline = "Classic computing, one woof at a time."', text)
         records = image.payload_records(sources)
-        self.assertEqual(records[0]["size"], len(text.encode("utf-8")))
-        self.assertEqual(records[0]["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
+        system = next(r for r in records if r["path"] == machine + "/System.reg")
+        self.assertEqual(system["size"], len(text.encode("utf-8")))
+        self.assertEqual(system["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
         if all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir")):
             volume = self.work / "registry.fat"
             with volume.open("wb") as stream:

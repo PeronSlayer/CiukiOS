@@ -716,7 +716,8 @@ static void probe_failure(struct mach64_3d_device *d,int e)
 }
 static int probe_job(struct mach64_3d_device *d,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
-    int e=validate(d,q,r); if (e) return e;
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=validate(d,q,r); if (e) return e;
     e=enter(d); if (e) return e;
     e=execute(d,q,r);
     if (e) probe_failure(d,e); /* quarantine while presenter/engine are held */
@@ -788,12 +789,11 @@ static int coverage_job(struct mach64_3d_device *d,struct render3d_request *q,st
     /* The production scalar renderer is the coverage oracle: exact
      * coverage, colour within two levels. Unrelated to the encoder. */
     struct render3d_resource *ref[R3D_REFS]={reference,0,0,0,0};
-    struct render3d_job job={0};
     uint32_t flags=q->flags;
     q->flags&=~R3D_COPY; /* the reference has no copy target */
-    while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+    int e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
     q->flags=flags;
-    int e=probe_job(d,q,r);
+    if (!e) e=probe_job(d,q,r);
     if (e) return e;
     const uint32_t *hw=r[0]->shadow,*sw=reference->shadow,*copy=r[3]->shadow;
     for (unsigned i=0;i<64*64;i++) {
@@ -928,6 +928,7 @@ static int fullsize_compare(struct mach64_3d_device *d,struct render3d_resource 
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
         if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
         for (unsigned shift=0;shift<32;shift+=8) {
@@ -1014,8 +1015,8 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     d->precision_phase=phase+1;
     precision_scene(q,hw,phase);
     for (unsigned t=2;t<=4;t+=2) memcpy(ref[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-    struct render3d_job job={0};
-    while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+    int check=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+    if (check) return check;
     /* The alpha phase executes one unit; the oracle keeps the white unit. */
     struct render3d_request *run=q;
     struct render3d_resource *exec[R3D_REFS]={hw[0],hw[1],hw[2],hw[3],hw[4]};
@@ -1032,6 +1033,7 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
     const uint16_t *az=hw[1]->shadow;
     for (unsigned y=0;y<hw[0]->height;y++) {
+        if (r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (y%16 && y!=hw[0]->height-1) continue;
         for (unsigned x=0;x<hw[0]->width;x++) {
             unsigned at=y*hw[0]->width+x;
@@ -1062,7 +1064,7 @@ static int precision_probe(struct mach64_3d_device *d,struct render3d_request *q
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     unsigned failed_phase=0;
     for (unsigned phase=0;phase<9 && !e;phase++) {
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) e=-ETIMEDOUT;
@@ -1109,8 +1111,8 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) { e=-ETIMEDOUT; break; }
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
+        if (e) break;
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) { e=-ETIMEDOUT; break; }
         e=enter(d); if (e) break;
         uint64_t start=now(d);

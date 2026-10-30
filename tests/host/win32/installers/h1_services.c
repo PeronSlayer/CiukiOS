@@ -174,12 +174,52 @@ static int32_t readonly_view(struct ciuki_w32_view_args *a){
     }
     a->error=487;return 0;
 }
+/* Shadow the requested protection, before linux.c adds execute permission
+ * to every readable page in game mode (Windows 9x has no NX). A Linux maps
+ * query cannot distinguish PAGE_READONLY from PAGE_EXECUTE_READ there.
+ * Two bytes per page below the frozen 2 GiB limit: 1 MiB, host-only BSS.
+ * Loader protection and resource recovery both use this same service. */
+static uint16_t page_protect[CIUKI_W32_LIMIT/4096];
+static int (*original_protect)(void *,void *,ULONG,ULONG);
+static void (*original_unmap)(void *,void *,ULONG);
+static uint32_t windows_protection(uint32_t native){
+    return native&4 ? (native&2 ? W32_PAGE_EXECUTE_READWRITE : W32_PAGE_EXECUTE_READ) :
+           native&2 ? W32_PAGE_READWRITE : native&1 ? W32_PAGE_READONLY : W32_PAGE_NOACCESS;
+}
+static void remember_protection(uint32_t base,uint32_t bytes,uint32_t protect){
+    uint64_t end=(uint64_t)base+bytes;
+    for(uint64_t p=base&~4095u;p<end && p<CIUKI_W32_LIMIT;p+=4096)
+        page_protect[p/4096]=(uint16_t)protect;
+}
+static int tracked_protect(void *o,void *p,ULONG n,ULONG native){
+    if(!original_protect(o,p,n,native))return 0;
+    remember_protection(PTR(p),n,windows_protection(native));return 1;
+}
+static void tracked_unmap(void *o,void *p,ULONG n){
+    original_unmap(o,p,n);remember_protection(PTR(p),n,0);
+}
+static int image_query(uint32_t address,struct ciuki_w32_memory_info *out){
+    if(address>=CIUKI_W32_LIMIT || !host.peb.Ldr)return 0;
+    LIST_ENTRY *head=&host.peb.Ldr->InLoadOrderModuleList;
+    for(LIST_ENTRY *link=head->Flink;link!=head;link=link->Flink){
+        const struct w32_ldr_entry *m=(const void *)link;
+        uint32_t image=PTR(m->DllBase),base=address&~4095u;
+        if(address<image || address-image>=m->SizeOfImage)continue;
+        uint32_t protect=page_protect[base/4096];if(!protect)return 0;
+        uint64_t end=(uint64_t)base+4096,limit=(uint64_t)image+m->SizeOfImage;
+        while(end<limit && end<CIUKI_W32_LIMIT && page_protect[end/4096]==protect)end+=4096;
+        *out=(struct ciuki_w32_memory_info){base,image,0,(uint32_t)(end-base),W32_MEM_COMMIT,protect,W32_MEM_IMAGE};
+        return 1;
+    }
+    return 0;
+}
 static int memory(void *record,uint32_t op){
     struct ciuki_w32_vm *a=record;
     if(op==W32_VM_QUERY){
         struct ciuki_w32_query *q=record;
         for(unsigned i=0;i<512;i++)if(regions[i].at && q->address>=regions[i].at && q->address-regions[i].at<regions[i].bytes){
             q->info=(struct ciuki_w32_memory_info){regions[i].at,regions[i].at,regions[i].protect,regions[i].bytes,W32_MEM_COMMIT,regions[i].protect,0x20000};return 0;}
+        if(image_query(q->address,&q->info))return 0;
         q->info=(struct ciuki_w32_memory_info){.base=q->address&~4095u,.region_size=4096,.state=0x10000};return 0;
     }
     if(op==W32_VM_ALLOC){
@@ -205,16 +245,25 @@ static int memory(void *record,uint32_t op){
         if(!host.services.protect(&host,(void *)(uintptr_t)a->address,a->bytes,prot))return -22;
         a->old_protect=regions[i].protect;regions[i].protect=a->protect;return 0;
     }
-    /* fx-hlrun: VirtualProtect of mapped image pages (the kernel changes any
-     * committed extent, src/kernel/proc/win32/memory.c): the Quake-family
-     * software renderer makes its own code writable (Sys_MakeCodeWriteable).
-     * Image protections are not tracked here; the old value reported is the
-     * image code default PAGE_EXECUTE_READ. An unmapped range still fails. */
+    /* VirtualProtect of image pages, with the live old value (the renderer
+     * also makes its own code writable). Preserve Windows-only modifiers. */
     if(op==W32_VM_PROTECT && a->bytes){
         uint32_t base=a->address&~4095u,end=(a->address+a->bytes+4095u)&~4095u;
-        uint32_t prot=a->protect==1?0:a->protect==2?1:a->protect==4?3:a->protect==0x10?4:a->protect==0x20?5:7;
+        uint32_t requested=a->protect&~(W32_PAGE_GUARD|W32_PAGE_NOCACHE),prot;
+        switch(requested){
+        case W32_PAGE_NOACCESS:prot=0;break;
+        case W32_PAGE_READONLY:prot=1;break;
+        case W32_PAGE_READWRITE:case W32_PAGE_WRITECOPY:prot=3;break;
+        case W32_PAGE_EXECUTE:prot=4;break;
+        case W32_PAGE_EXECUTE_READ:prot=5;break;
+        case W32_PAGE_EXECUTE_READWRITE:case W32_PAGE_EXECUTE_WRITECOPY:prot=7;break;
+        default:return -22;
+        }
+        if(a->protect&W32_PAGE_GUARD){if(!prot)return -22;prot=0;}
+        uint32_t old=base<CIUKI_W32_LIMIT?page_protect[base/4096]:0;
         if(end<=base || !host.services.protect(&host,(void *)(uintptr_t)base,end-base,prot))return -22;
-        a->old_protect=0x20;a->address=base;a->bytes=end-base;return 0;
+        remember_protection(base,end-base,a->protect);
+        a->old_protect=old?old:0x20;a->address=base;a->bytes=end-base;return 0;
     }
     return -22;
 }
@@ -345,5 +394,7 @@ int h1_installer_init(const char *fd){
     for(unsigned i=0;i<used;i++)cwd[i]=(uint8_t)directory[i];
     RtlInitUnicodeString(&host.parameters.CurrentDirectory.DosPath,cwd);
     original_open=host.services.open;original_close=host.services.close;
-    host.services.open=fixture_open;host.services.close=fixture_close;return 1;
+    host.services.open=fixture_open;host.services.close=fixture_close;
+    original_protect=host.services.protect;original_unmap=host.services.unmap;
+    host.services.protect=tracked_protect;host.services.unmap=tracked_unmap;return 1;
 }

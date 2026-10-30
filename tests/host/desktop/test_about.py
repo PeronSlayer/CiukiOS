@@ -14,11 +14,13 @@ W, H = 800, 600
 # Pinned on the production compositor with the host fixture (compositor_capture.c, 800x600, version "1.0.0 alpha").
 # F2-99 cursor; F1-109/F2-123, integ-video and integ-periph credits rows, re-recorded at the staging merge (lead); stage-fix6: seven ATA add-in rows; fx-24: libjpeg-turbo, Expat and libwebp rows (list length moves the scroll positions).
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
+# Beta integration: retained Radeon and FreeDOS CP437 credits change the
+# scroll extent; all four merged frames inspected before recording these pins.
 GOLDENS = {
-    "about-credits": "3c628a19b6060624e22f2aca612a388d3c31ec193ab8ceebc26ecddb9389befe",
-    "about-credits-end": "4a63713dea5d1a2f6961eb7b9ec3eff13d36932070a8fa7bbd752b5cdb8e911c",
-    "about-credits-pgdn": "8c704d648e9beb262e258e07c77707d5893d4ae8b18d446febe9353c36939d3c",
-    "about-credits-wheel": "8e0d2cd0aec22886dd5d5757d1f561fde68dc3d7f597f18612bbb519bbf1d36d"
+    "about-credits": "4496b16c81360039309508a267072628150518a7331a6310a6c882e1dccfebd4",
+    "about-credits-end": "c2aa36c9a53bcc81b86b44800ab66ba2d190e1d3f9b91358d78ed4a97cb906a9",
+    "about-credits-pgdn": "967f6f583d667dceecd5d5a1d171de8758e93f76dd90ea0a58f8db8ecf9c04f0",
+    "about-credits-wheel": "d8a93ccf85da0fdddd8c932e05add0600484b77eefcb704f9ef42bcb25767f76"
 }
 
 

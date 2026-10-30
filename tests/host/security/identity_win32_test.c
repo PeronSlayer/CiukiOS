@@ -1,5 +1,5 @@
 /* sec-user-05 H11: production Win32 startup environment (services/start.c),
- * console backing (kernel32/console.c) and shell folders (shell/folders.c)
+ * and shell folders (shell/folders.c)
  * in the host model. Only the file system, registry and loader boundaries
  * are fakes; a Standard user's view denies every write below the shared
  * C:\WINDOWS\TEMP (kernel path policy: /Windows is administrator-writable).
@@ -218,24 +218,9 @@ int main(void)
     snprintf(dirs[ndirs++], 200, "C:\\Windows\\Profiles");
     snprintf(dirs[ndirs++], 200, "C:\\Windows\\Profiles\\u00000003");
     snprintf(dirs[ndirs++], 200, "C:\\WINDOWS\\TEMP");
-    snprintf(temp_value, sizeof(temp_value), "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\");
-    CHECK(AllocConsole());
-    CHECK(find(dirs, ndirs, "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp") >= 0);
-    CHECK(nfiles == 1 && !strncmp(files[0], "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\W32", 53));
-    CHECK(parameters.StandardOutput && parameters.StandardOutput == parameters.StandardError && parameters.ConsoleHandle);
-    CHECK(!AllocConsole() && last_error == 5); /* one console */
-    CHECK(FreeConsole() && !parameters.StandardOutput && !handles);
-    /* Two consoles never share a backing file (exclusive creation). */
-    CHECK(AllocConsole() && nfiles == 2 && strcmp(files[0], files[1]) && FreeConsole());
-    /* No private Temp obtainable: an error, never the shared machine TEMP. */
-    snprintf(temp_value, sizeof(temp_value), "C:\\WINDOWS\\TEMP\\");
-    unsigned before = nfiles;
-    CHECK(!AllocConsole() && last_error == 5 && nfiles == before && !parameters.StandardOutput && !handles);
-    snprintf(temp_value, sizeof(temp_value), "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\");
-    snprintf(files[nfiles++], 200, "C:\\Windows\\Profiles\\u00000004");
-    snprintf(temp_value, sizeof(temp_value), "C:\\Windows\\Profiles\\u00000004\\Temp\\");
-    CHECK(!AllocConsole() && last_error == 267 && !handles);
-    puts("H11 console backing: Standard user's private Temp created, exclusive names, cleanup, shared TEMP denied without fallback PASS");
+    /* fx-w32console replaces the temporary log with a session-local memory
+     * console. Its production client/service isolation and lifetime oracle
+     * is test_identity_facades.test_win32_session_console_isolation. */
 
     /* Shell folders of a profile session. */
     char path[260]; WCHAR wide[260];

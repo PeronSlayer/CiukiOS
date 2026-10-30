@@ -47,6 +47,38 @@ no second program icon catalogue is introduced.
 
 ## Decisions
 
+### Shortcut gap completion (fx-lnkicons, 2026-10-29)
+
+Research: the Windows 98 Resource Kit, local read-only
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc06_2.htm`, “Configuring
+the Start and Programs Menus” and “Customizing the Taskbar”, describes
+shortcuts to applications/documents and folder-backed icon toolbars.
+It does not specify the binary icon formats or the Find Target selection
+algorithm. Microsoft's [ExtractIconExA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa)
+defines group enumeration and signed resource indices; [Resource File
+Formats](https://learn.microsoft.com/en-us/windows/win32/menurc/resource-file-formats)
+defines the group/image split. Microsoft's [MS-DOS Encyclopedia, Appendix K](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/appendix-k/)
+defines NE resource offsets and alignment. Microsoft's [PNG icon format
+description](https://devblogs.microsoft.com/oldnewthing/20101022-00/?p=12473%2F)
+specifies a bare PNG stream with alpha, without a DIB header or AND mask;
+this is a Vista extension explicitly required by this directive, not Windows
+98 behavior. [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links)
+documents the target icon and link overlay. [SHOpenFolderAndSelectItems](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems)
+documents parent-folder selection (an XP API, cited for the operation rather
+than as a Windows 98 implementation claim).
+
+The existing `iconx.c` already shares bounded positional PE/NE/ICO parsing
+across consumers. `apps/files/vfs.c` contains the bounded RT_VERSION reader;
+the directive's `peversion.inc` is absent in this source state. Extend the
+existing icon core rather than introduce another resource parser. Preserve
+its freestanding users through an optional PNG decoder callback, enabled by
+the native file-icon service using the already vendored, static stb decoder.
+Bound PNG source bytes, dimensions and decoder allocations; pass all source
+reads through the core's read budget. Reuse the existing worker/cache for
+the Change Icon group count and paged previews. Find Target sends one literal
+`--select=<native path>` argument to Files, which selects only after its
+asynchronous folder scan completes. Drive mapping stays in `fm_posix_path`.
+
 * **One bounded core**, `apps/libdeskui/iconx.c`: freestanding (no libc, no
   heap, integer arithmetic only), compiled into libdeskui, the Win32 USER
   facade and ciukishell. It detects ICO/CUR/ANI/BMP/PE/NE/DOS, walks PE and
@@ -59,8 +91,9 @@ no second program icon catalogue is introduced.
   hostile file returns an error and the caller shows the type's default.
 * **Image choice**: the closest size, a larger image on a tie (a downscale
   looks better than an upscale), then the deepest colour, then directory
-  order; an image that does not decode (a Vista PNG, a truncated DIB) yields
-  to the next candidate. Windows 95 treats all depths of 8 bpp or more as
+  order; an image that does not decode (an unsupported PNG in a freestanding
+  consumer, a truncated DIB) yields to the next candidate. Windows 95 treats
+  all depths of 8 bpp or more as
   equal; CiukiOS draws in 32 bpp, so the deepest image is the right one.
 * **Inverted pixels** (AND = 1 over a non-black XOR colour, cursors) are shown
   opaque in the inverse colour, their look over a white background, since the

@@ -245,6 +245,13 @@ class EligibilityTests(unittest.TestCase):
         self.paths = sorted({*CD_PAYLOAD, "/Programs/setup", "/system/RELEASE.JSON"})
         self.assertIn("/Programs/hwreport", self.paths)
 
+    def test_animated_cursor_payloads_have_system_sources(self):
+        paths = [f"/system/cursors/{name}" for name in ("hourglass.ani", "working.ani")]
+        assignment, present, required = cd.eligibility(self.config, paths, [])
+        self.assertEqual(assignment, dict.fromkeys(paths, "system"))
+        self.assertEqual(present, ["system"])
+        self.assertIn("CIUKIOS.ZIP", required)
+
     def test_every_fixture_path_has_a_row(self):
         assignment, present, required = cd.eligibility(self.config, self.paths, self.games)
         self.assertEqual(assignment["/Programs/netsurf"], "netsurf")

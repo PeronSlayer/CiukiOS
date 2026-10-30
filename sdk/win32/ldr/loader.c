@@ -438,6 +438,13 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
         return 1;
     if (m->state != M_BOUND)
         return error(l, 193, "module-not-bound", m->name, 0);
+    /* fx-filedlg: no DLL_PROCESS_ATTACH once the process detach has begun
+     * (Wine 10.0 dlls/ntdll/loader.c process_attach returns at once while
+     * process_detaching). SHELL32's detach loads IMM32 again after IMM32
+     * was detached; attaching it twice linked it twice into the
+     * initialization-order list and the exit faulted in destroy_module. */
+    if (l->terminating)
+        return 1;
     m->state = M_ATTACHING;
     m->busy++;
     for (ULONG i = 0; i < m->dependency_count; i++)

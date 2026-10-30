@@ -207,26 +207,37 @@ BOOL u32_resize(struct u32_window *w) {
   InvalidateRect(w->handle, 0, 1);
   return 1;
 }
-/* WM_GETMINMAXINFO: the window procedure may set the smallest and largest
- * track size (outer sizes, zero keeps the default); the desktop holds the
- * window to them as client-area sizes (DESK_V3_LIMITS) and maximises within
- * the largest. Sent only when they changed. */
+/* WM_GETMINMAXINFO: the window procedure may change the smallest and
+ * largest track size (outer sizes); the desktop holds the window to them as
+ * client-area sizes (DESK_V3_LIMITS) and maximises within the largest. A
+ * size the window left at its default (fx-winpos: the window now gets the
+ * Windows defaults, u32_minmax) is not sent, as a zero was before. The
+ * answer the same SetWindowPos already got is reused. Sent only when they
+ * changed. */
 static BOOL u32_limits(struct u32_window *w) {
   if (w->parent || !w->wire || !w->proc)
     return 1;
-  MINMAXINFO mmi;
-  w32_fill(&mmi, 0, sizeof(mmi));
-  u32_invoke(w->handle, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+  MINMAXINFO mmi, defaults;
+  if (w->mmi_round) {
+    mmi = w->mmi;
+    defaults = w->mmi_default;
+  } else {
+    HWND h = w->handle;
+    u32_minmax(w, &mmi, &defaults);
+    if (u32_window(h) != w)
+      return 0;
+  }
   int bx, by;
   u32_frame(w->style, w->exstyle, &bx, &by);
   uint32_t limits[4] = {0, 0, 0, 0};
-  const POINT *track[2] = {&mmi.ptMinTrackSize, &mmi.ptMaxTrackSize};
+  const POINT *track[2] = {&mmi.ptMinTrackSize, &mmi.ptMaxTrackSize},
+              *base[2] = {&defaults.ptMinTrackSize, &defaults.ptMaxTrackSize};
   for (UINT k = 0; k < 2; k++) {
-    if (track[k]->x > 0) {
+    if (track[k]->x > 0 && track[k]->x != base[k]->x) {
       int c = track[k]->x - 2 * bx;
       limits[k * 2] = (uint32_t)(c < 1 ? 1 : c > 2048 ? 2048 : c);
     }
-    if (track[k]->y > 0) {
+    if (track[k]->y > 0 && track[k]->y != base[k]->y) {
       int c = track[k]->y - by - bx;
       limits[k * 2 + 1] = (uint32_t)(c < 1 ? 1 : c > 2048 ? 2048 : c);
     }
@@ -297,7 +308,16 @@ BOOL u32_order_wire(struct u32_window *w, HWND after, HWND owner, UINT flags) {
   }
   return u32_wire(w, DESK_V3_WINDOW_ORDER, b, sizeof(b), -1);
 }
-void u32_event(const struct desk_packet *p) {
+static struct u32_window *event_window(const struct desk_packet *p)
+{
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
+        u32_windows[i].generation == p->generation)
+      return &u32_windows[i];
+  return 0;
+}
+static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
+  if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
@@ -307,7 +327,7 @@ void u32_event(const struct desk_packet *p) {
     if(changed && (p->flags&2)) {
       static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,actions[p->index],0);
+        SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
     return;
   }
@@ -322,13 +342,7 @@ void u32_event(const struct desk_packet *p) {
       }
     return;
   }
-  struct u32_window *w = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
-        u32_windows[i].generation == p->generation) {
-      w = &u32_windows[i];
-      break;
-    }
+  struct u32_window *w = event_window(p);
   if (!w) {
     u32_event_release(p);
     return;
@@ -344,12 +358,11 @@ void u32_event(const struct desk_packet *p) {
     u32_event_release(p);
     return;
   }
-  /* A PING measures whether the owning thread retrieves messages. It needs
-   * no window procedure or completed layout: creation may itself pump while
-   * waiting for a desktop reply. Foreign threads must still defer it. */
-  if (w->tid != u32_tid() || (w->creating && p->opcode != DESK_PING)) {
-    if (w->tid == u32_tid()) u32_self_deferred = 1;   /* this thread's own event: not ready yet (creating) */
-    struct u32_thread *t = u32_thread_for(w->tid);
+  /* Owner-thread pings need no completed window procedure. Other events
+   * retain FIFO order behind creation and previously deferred input. */
+  struct u32_thread *t = u32_thread_for(w->tid);
+  if (w->tid != u32_tid() || (p->opcode != DESK_PING &&
+      (w->creating || (!deferred && t && t->events)))) {
     if (!t || t->event_count >= 256) {
       u32_event_release(p);
       u32_fail(1816);
@@ -428,55 +441,9 @@ void u32_event(const struct desk_packet *p) {
       SendMessageA(old, WM_CAPTURECHANGED, 0, 0);
     }
     break;
-  case DESK_CONFIGURE: {
-    BOOL minimized = !!(w->style & WS_MINIMIZE),
-         shown = !!(w->style & WS_VISIBLE);
-    RECT old = w->rect;
-    int bx, by;
-    u32_frame(w->style, w->exstyle, &bx, &by);
-    w->rect = (RECT){p->x - bx, p->y - by, p->x + (LONG)p->width + bx,
-                     p->y + (LONG)p->height + bx};
-    BOOL zoomed = !!(w->style & WS_MAXIMIZE);
-    /* 3: maximised by the desktop (title button, double click). Minimising or
-     * hiding keeps the maximised state, only the normal state clears it. */
-    if (p->flags == 1)
-      w->style |= WS_MINIMIZE;
-    else
-      w->style &= ~WS_MINIMIZE;
-    if (p->flags == 3)
-      w->style |= WS_MAXIMIZE;
-    else if (p->flags == 0)
-      w->style &= ~WS_MAXIMIZE;
-    if (p->flags == 2)
-      w->style &= ~WS_VISIBLE;
-    else
-      w->style |= WS_VISIBLE;
-    w->serial = p->serial;
-    u32_resize(w);
-    u32_sync_window(w);
-    if(u32_input_exclusive==h)u32_input_focus();
-    if (old.left != w->rect.left || old.top != w->rect.top)
-      SendMessageA(h, WM_MOVE, 0,
-                   (uint16_t)w->rect.left |
-                       ((uint32_t)(uint16_t)w->rect.top << 16));
-    if (minimized != IsIconic(h) || zoomed != IsZoomed(h) ||
-        old.right - old.left != w->rect.right - w->rect.left ||
-        old.bottom - old.top != w->rect.bottom - w->rect.top)
-      SendMessageA(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
-                   IsIconic(h) ? 0 : ((uint16_t)p->width | (p->height << 16)));
-    BOOL resized = old.right - old.left != w->rect.right - w->rect.left ||
-                   old.bottom - old.top != w->rect.bottom - w->rect.top;
-    if (shown != IsWindowVisible(h))
-      SendMessageA(h, WM_SHOWWINDOW, IsWindowVisible(h), 0);
-    /* fx-hlrun: the window repaints when it was resized, restored or became
-     * visible; a placement that only confirms, moves or keeps it hidden
-     * keeps its pixels (the surface is the client's), as SetWindowPos
-     * without a size or state change does not repaint on Windows.
-     * Half-Life's menu re-places its window several times a second. */
-    if (!IsIconic(h) && (resized || minimized || (!shown && IsWindowVisible(h))))
-      InvalidateRect(h, 0, 1);
+  case DESK_CONFIGURE:
+    u32_configure(w, p); /* fx-winpos: windows.c */
     break;
-  }
   case DESK_V3_RELATIVE_EVENT:
     u32_input_notify(w->handle, &p->event, 1);
     break;
@@ -495,15 +462,15 @@ void u32_event(const struct desk_packet *p) {
     break;
   }
 }
+void u32_event(const struct desk_packet *p) { event_dispatch(p, 0); }
 void u32_event_release(const struct desk_packet *p)
 {
   if (p->opcode==DESK_DROP_FILES && p->attachment_fd>=0)
     u32_backend.gate(CIUKI_SYS_CLOSE,(DWORD)p->attachment_fd,0,0);
 }
-BOOL u32_self_deferred;
-/* This thread's deferred events, oldest first, until the list is empty or an
- * event deferred itself again (its window is still being created): that
- * bound keeps a creating window's events from spinning the pump. */
+/* Leave an unready head in place. Popping and appending it again rotated
+ * creation-time typeahead on every nested pump and let newer events pass
+ * it. Request RESULT packets bypass this queue so creation can finish. */
 static void deferred_drain(struct u32_thread *t) {
   /* A creating window can hold application events at the head. Heartbeats
    * are transport bookkeeping, so service them on their owner even behind
@@ -521,16 +488,15 @@ static void deferred_drain(struct u32_thread *t) {
   }
   while (t && t->events) {
     struct u32_pending_event *e = t->events;
+    struct u32_window *w = event_window(&e->packet);
+    if (w && w->creating) break;
     t->events = e->next;
     if (!t->events)
       t->events_tail = 0;
     t->event_count--;
     struct desk_packet packet = e->packet;
     u32_free(e);
-    u32_self_deferred = 0;
-    u32_event(&packet);
-    if (u32_self_deferred)
-      break;
+    event_dispatch(&packet, 1);
   }
 }
 void u32_pump(void) {
@@ -538,7 +504,7 @@ void u32_pump(void) {
   u32_palette_deliver();
   if (!connected)
     return;
-  u32_settings();   /* once a second, before any packet is taken (see u32_input) */
+  u32_settings();   /* resident desktop snapshot before retrieving packets */
   /* Events another thread of the program drained for this thread's windows
    * (u32_event defers them) are older than anything still in the channel:
    * they go first, or a key down deferred by the second thread of Quake III

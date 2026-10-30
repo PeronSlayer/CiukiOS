@@ -4,6 +4,7 @@
 #include "desktop.h"
 void desk_clip_receive(struct desktop *, int, const struct ciuki_message *, const struct desk_packet *);
 void desk_clip_tick(struct desktop *);
+uint64_t desk_clip_wake(const struct desktop *, uint64_t now);
 void desk_clip_drop(struct desktop *, int);
 void desk_clip_destroy(struct desktop *);
 int desk_clip_local(void *, struct desk_clip_wire *, const void *, struct desk_clip_wire *, void **);

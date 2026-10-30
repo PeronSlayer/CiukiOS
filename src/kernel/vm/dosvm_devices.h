@@ -61,6 +61,7 @@ void dosvm_pit_sync(struct dosvm *);
 void dosvm_pit_io_delay(struct dosvm *, unsigned us);
 void dosvm_pit_halt(struct dosvm *, bool);
 uint64_t dosvm_guest_clock(const struct dosvm *);
+uint64_t dosvm_io_clock(struct dosvm *);
 void dosvm_kbd_init(struct dosvm *);
 int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);

@@ -1178,6 +1178,17 @@
     "status": "retained"
   },
   {
+    "icon": "document-print-preview",
+    "object": "apps/desktop/catalog.h:document-print-preview",
+    "previous": "document-print-preview",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "drive-harddisk",
     "object": "apps/desktop/catalog.h:drive-harddisk",
     "previous": "drive-harddisk",
@@ -1363,6 +1374,17 @@
     "icon": "video-display",
     "object": "apps/desktop/catalog.h:video-display",
     "previous": "video-display",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "video-x-generic",
+    "object": "apps/desktop/catalog.h:video-x-generic",
+    "previous": "video-x-generic",
     "previous_derived_sizes": [
       48
     ],
@@ -1859,6 +1881,17 @@
     "icon": "document-open",
     "object": "apps/desktop/shell.c:document-open",
     "previous": "document-open",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "document-print-preview",
+    "object": "apps/desktop/shell.c:document-print-preview",
+    "previous": "document-print-preview",
     "previous_derived_sizes": [
       48
     ],
@@ -2533,6 +2566,17 @@
     "status": "retained"
   },
   {
+    "icon": "video-x-generic",
+    "object": "apps/desktop/shell.c:video-x-generic",
+    "previous": "video-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "view-refresh",
     "object": "apps/desktop/shell.c:view-refresh",
     "previous": "view-refresh",
@@ -2657,17 +2701,6 @@
     "icon": "drive-removable-media",
     "object": "apps/libdeskui/dialog.c:drive-removable-media",
     "previous": "drive-removable-media",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/libdeskui/dialog.c",
-    "status": "retained"
-  },
-  {
-    "icon": "folder",
-    "object": "apps/libdeskui/dialog.c:folder",
-    "previous": "folder",
     "previous_derived_sizes": [
       48
     ],
@@ -4043,6 +4076,17 @@
     "status": "retained"
   },
   {
+    "icon": "video-x-generic",
+    "object": "program:mplayer",
+    "previous": "video-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-system",
     "object": "program:msconfig",
     "previous": "preferences-system",
@@ -4090,6 +4134,17 @@
     "icon": "printer",
     "object": "program:printers",
     "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "document-print-preview",
+    "object": "program:quickview",
+    "previous": "document-print-preview",
     "previous_derived_sizes": [
       48
     ],

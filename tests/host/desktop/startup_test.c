@@ -20,6 +20,9 @@ uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint
 }
 int desk_w32_launch(enum desk_w32_kind k,const struct desk_launch_record *r)
 { (void)k; assert(desk_launch_valid(r)); launches++; return fail_launch ? -EIO : 123; }
+int desk_w32_launch_origin(enum desk_w32_kind k,const struct desk_launch_record *r,unsigned origin)
+{(void)origin;return desk_w32_launch(k,r);}
+
 int desk_w32_launch_wait(enum desk_w32_kind k,const struct desk_launch_record *r) { return desk_w32_launch(k,r); }
 static int launch(const struct desk_launch_record *r) { return desk_w32_launch(DESK_W32_ELF,r); }
 static int consume(const struct desk_startup_entry *e) { consumed++; return ciuki_win32_startup_consume(e); }

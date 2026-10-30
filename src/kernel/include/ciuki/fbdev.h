@@ -80,6 +80,9 @@ int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst);
  * under the presenter lock, acceleration drained, WC writes drained. */
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
                           const void *pixels, unsigned count);
+/* Snapshot packed native bytes (row padding removed) into a buffer with
+ * width*height*4 capacity. Caller retains the mode description for conversion. */
+int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);

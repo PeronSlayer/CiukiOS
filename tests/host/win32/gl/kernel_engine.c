@@ -1,9 +1,23 @@
-#if defined(GL_KERNEL_FAMILY_MATROX)
+#if defined(GL_KERNEL_FAMILY_TDFX)
+#include "kernel_engine_tdfx.c"
+#elif defined(GL_KERNEL_FAMILY_I810)
+#include "i810_engine.c"
+#elif defined(GL_KERNEL_FAMILY_I830)
+#include "intel_h1.c"
+#elif defined(GL_KERNEL_FAMILY_RAGE128)
+#include "rage128_engine.c"
+#elif defined(GL_KERNEL_FAMILY_MATROX)
 #include "matrox_kernel_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MACH64)
 #include "../../mach64_3d_gl_engine.c"
 #elif defined(GL_KERNEL_FAMILY_VMWARE)
 #include "../../vmwaresvga3d_gl_engine.c"
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+#include "../../sis3d_gl_engine.c"
+#elif defined(GL_KERNEL_FAMILY_VIRGE)
+#include "virge_engine.c"
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+#include "kernel_unichrome.c"
 #else
 /* Real copied wire/validator/BCI emitter to independent fake silicon.
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */

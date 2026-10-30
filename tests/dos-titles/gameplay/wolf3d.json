@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "title": "wolf3d",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 7
+    },
+    "ret",
+    {
+      "wait": 7
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 12
+    },
+    "ctrl"
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "f10",
+    {
+      "wait": 2
+    },
+    "y"
+  ],
+  "region": [
+    0,
+    32,
+    640,
+    336
+  ],
+  "verified": false
+}

@@ -176,6 +176,7 @@ void ui_kernel_session_notify(uint32_t pid,uint32_t tid) {
       w32_changed_wake();
     }
 }
+void ui_kernel_fonts_changed(void) { w32_fonts_changed(); }
 void ui_kernel_finish(void) {
   dispatch = 0;
   on_schedule = 0;

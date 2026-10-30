@@ -1213,6 +1213,9 @@ def case_kind(case):
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
+        if '_dos_gameplay' in case:
+            import dos_gameplay
+            return dos_gameplay.validate_case(case,ROOT)
         if '_dos_calibrate' in case:
             # fx-calibrate-tool: an installer exploration (dos_calibrate.py explore).
             import dos_calibrate
@@ -2053,12 +2056,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     launched=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
     if accept:
-        if '_dos_calibrate' in case:
+        if '_dos_gameplay' in case:
+            import dos_gameplay
+            accept_session=dos_gameplay.Session(case,run_id,directory,root,read_ppm=read_ppm,
+                                                observe_screen=observe_normal_boot_screen,host=host,image=image)
+        elif '_dos_calibrate' in case:
             # fx-calibrate-tool: the acceptance boot, then the explorer's own
             # nonfatal per-step settles, captures and the installed-tree copy.
             import dos_calibrate
             accept_session=dos_calibrate.Session(case,run_id,directory,root,read_ppm=read_ppm,
                                                  observe_screen=observe_normal_boot_screen,host=host,image=image)
+        elif 'dos_install' in case:
+            import dos_calibrate
+            accept_session=dos_calibrate.InstallSession(case,run_id,directory,root,read_ppm=read_ppm,
+                                                        observe_screen=observe_normal_boot_screen,host=host,image=image)
         elif 'lan_fixture' in case:
             import lan_live
             accept_session=lan_live.Session(case,run_id,directory,root,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen,
@@ -2107,7 +2118,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if shared_overlay is not None:raise res.Refusal('crash marker is placed only before the first boot')
             result['marker_manifest']=[place_marker(host,overlay,directory,image.stat().st_size,case['preboot_marker'])]
         result['overlay_path']=str(overlay)
-        if '_dos_calibrate' in case:
+        if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
         if case.get('dos_game'):
             identity=bytes.fromhex(case['_lan']['identity']) if '_lan' in case else None
@@ -2144,7 +2155,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             except res.Refusal as e:last_error=e;time.sleep(.05)
         else:raise res.Refusal('scope verification deadline: '+str(last_error))
         if cgroup is None:raise res.Refusal('scope failed before limit verification')
-        remaining=2*res.GIB-max(res.usage(runs).values())-32*1024**2
+        remaining=res.run_budget()-max(res.usage(runs).values())-32*1024**2
         if remaining <= 0:raise res.Refusal('insufficient remaining artifact budget')
         (directory/'file-limit').write_text(str(remaining))
         gate.write_text('verified')
@@ -2617,6 +2628,18 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     selftest={'check':'selftest','required':True,'status':'fail','checks':[],
                               'counts':{'PASS':0,'SKIP':0,'PASS*':0,'FAIL':0},
                               'first_failure':'evidence: '+str(e),'problems':[str(e)]}
+            if case.get('dos_game') or '_dos_gameplay' in case:
+                # Gameplay staging (option A, 2026-10-30): G20RUN.BAT copied the pinned
+                # tree from D: to C:; the desktop C: journal must hold it byte for byte.
+                spec=case.get('dos_game') or {'title':case['_dos_gameplay']['title'],'role':'single'}
+                try:
+                    if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the C: tree check')
+                    if not overlay.is_file():raise EvidenceError('no overlay for the C: tree check')
+                    result['dos_game_tree']=dos_games.verify_copied(host,image,overlay,directory,spec,root)
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                    result['dos_game_tree']={'error':str(e)}
+                    if result['outcome']=='pass':
+                        result['outcome']='fail';result['reason']='installed tree on C: not verified: '+str(e)
             try:accept_session.finish(result,disk,selftest)
             except (OSError,ValueError,RuntimeError,KeyError) as e:
                 result['outcome']='fail';result['reason']='acceptance summary failed: '+str(e)

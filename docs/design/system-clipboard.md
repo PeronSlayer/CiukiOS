@@ -248,3 +248,70 @@ retaining a surface descriptor after a send attempt.
 - Host evidence and sandbox limitations are recorded in
   `build/codex/g5b-report.md`. Guest/hardware integration and lead cross-review
   remain required. No QEMU, systemd scope or image build was run.
+
+## fx-keys2: text context menus and exclusive capture
+
+Research checked before implementation (2026-10-29): Microsoft
+[WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
+specifies Shift+F10 and Application-key release, keyboard coordinates (-1,-1),
+and forwarding unhandled child requests to the parent.
+[Virtual-Key Codes](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+assigns VK_APPS=0x5D; the existing E0 5D layout mapping already supplies it.
+[About Edit Controls](https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls)
+documents edit selection, read-only/password restrictions and the existing
+WM_CUT/COPY/PASTE/CLEAR/UNDO operations. Both native editors and Win32 EDIT
+reuse their editing operations for Undo, Cut, Copy, Paste, Delete and Select All.
+Keyboard menus use the caret; right clicks preserve the selection.
+
+Microsoft [SetCooperativeLevel](https://learn.microsoft.com/en-us/previous-versions/ms785063(v=vs.85))
+assigns the whole primary to an exclusive application; GDI need not describe it.
+[FlipToGDISurface](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-fliptogdisurface)
+distinguishes the GDI surface from the currently visible surface. These sources
+do not promise automatic Print Screen capture in every historical driver.
+The directive explicitly requires it here: capture the completed visible primary
+for both Print Screen chords, without switching to GDI or copying every present.
+The existing DirectDraw and OpenGL presenters both write the visible framebuffer.
+A desktop-authorized, token/generation-checked one-shot readback must therefore
+use that common presenter and publish through the existing CF_DIB store.
+
+The reused Wine 10.0 [comctl32 EDIT source](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/comctl32/edit.c)
+already handles WM_CONTEXTMENU and falls back to DefWindowProcW for the
+Application-key release and system F10. It loads `EDITMENU` from USER32,
+then selects commands by fixed positions 0/2/3/4/5/7 and dispatches the
+standard edit message IDs. The original USER32 build previously supplied
+only version resources. `sdk/win32/user32/editmenu.rc` now supplies the
+English menu, including its two separator slots, without changing Wine.
+The host dialog fixture compiles this same resource and checks its positions
+and command IDs. Native USER EDIT uses the same six operations through its
+existing editor state. No third-party code was added or copied.
+
+Implementation: `W32_DISPLAY_CAPTURE=6` reuses the existing 80-byte record.
+Only the current desktop display owner may capture the exact live holder,
+token and framebuffer generation. Address zero queries packed XRGB8888
+output dimensions; otherwise count is the writable destination capacity.
+The request pins the destination and allocates temporary physical snapshot
+pages outside display locks. Under the lease/presenter locks it reads one
+completed visible primary, stripping row padding. Native 3D scanout has
+already idled its engine before frame completion; 2D acceleration is drained
+before CPU readback. RGB565/native-mask conversion and the user copy run
+after both locks are released. Both chords publish that frame through the
+existing DIB encoder and desktop clipboard store. No screenshot allocation
+or copy occurs on ordinary presents. Temporary pages are freed on success,
+fault, allocation failure and cancellation; no new panic path is introduced.
+
+An in-flight or not-yet-presented frame returns EAGAIN. The desktop retries
+from clipboard ticks for at most one second, canceling on token change or
+lease return; it never captures a partially uploaded frame. Auto-repeat and
+key release do not capture again. This avoids waiting in the render path;
+the one native framebuffer read still serializes briefly with presentation.
+Hardware latency and completion under sustained rendering require the lead's
+runtime validation. Contiguous snapshot allocation can return ENOMEM under
+fragmentation; the clipboard is preserved in that case. No memory limit or
+build variant changed.
+
+Native applications that already provide an edit context menu keep that menu;
+unhandled context requests receive the toolkit's six-command default. The
+keyboard request carries caret coordinates to both paths. Modal input fields
+route popup commands through the dialog controller, and the popup paints above
+the dialog. Capture retry contributes a 10 ms deadline to the desktop's event
+wait only while a capture is pending; idle desktops acquire no periodic work.

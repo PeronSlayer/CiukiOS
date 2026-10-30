@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include <w32/controls.h>
 static UINT zserial;
+static UINT min_maximize(HWND h, int cmd, RECT *rect);
 void u32_restack(struct u32_window *w, HWND after) {
   struct u32_window *a = U32_ORDER_SENTINEL(after) ? 0 : u32_window(after),
                     *order[U32_WINDOWS];
@@ -180,6 +182,13 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     parent = 0;
     style &= ~WS_CHILD;
   }
+  /* fx-mdi: an MDI child (WS_EX_MDICHILD) takes its styles, identifier,
+   * default rectangle and MDICREATESTRUCT from its MDI client (mdi.c). */
+  struct u32_mdi_create mdi;
+  if ((ex & WS_EX_MDICHILD) &&
+      !u32_mdi_prepare(&mdi, parent, &style, &x, &y, &width, &height, &menu,
+                       &param, klass, title, instance))
+    return 0;
   struct u32_class *c = u32_class(klass, instance);
   if (!c) {
     u32_controls_register();
@@ -302,6 +311,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     if (!u32_sync_window(w))
       goto fail_hooked;
   }
+  w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
   if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
@@ -309,11 +319,64 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   if (u32_invoke(hwnd, WM_CREATE, 0, (LPARAM)&cs) == -1 || !IsWindow(hwnd))
     goto fail_live;
   w->creating = 0;
-  if (style & WS_VISIBLE) {
-    u32_invoke(hwnd, WM_SHOWWINDOW, 1, 0);
-    InvalidateRect(hwnd, 0, 1);
+  /* fx-mdi: child and popup windows get WM_SIZE and WM_MOVE right after
+   * WM_CREATE; an overlapped window gets them when it is first shown (Wine
+   * 10.0 win32u/window.c create_window and WIN_NEED_SIZE; the Windows
+   * sequences of Wine's MDI conformance tests, dlls/user32/tests/msg.c).
+   * A child created minimized or maximized then takes that state, and its
+   * parent is told with WM_PARENTNOTIFY. */
+  w->need_size = 1;
+  if (style & (WS_CHILD | WS_POPUP)) {
+    u32_size_messages(w, 1);
+    if (!(w = u32_window(hwnd)))
+      return 0;
   }
-  return hwnd;
+  /* fx-winpos (Wine 10.0 win32u/window.c create_window): a child created
+   * minimized or maximized takes that state through SetWindowPos after its
+   * SIZE_RESTORED WM_SIZE: WH_CBT HCBT_MINMAX, WM_GETMINMAXINFO,
+   * WM_WINDOWPOSCHANGING, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and the WM_SIZE
+   * of the state, without activation. */
+  if ((style & WS_CHILD) && (w->style & (WS_MINIMIZE | WS_MAXIMIZE))) {
+    DWORD state = w->style & (WS_MINIMIZE | WS_MAXIMIZE);
+    w->style &= ~(WS_MINIMIZE | WS_MAXIMIZE);
+    RECT place;
+    UINT swp = min_maximize(hwnd, state & WS_MINIMIZE ? 6 /* SW_MINIMIZE */ : 3, &place);
+    if (!u32_window(hwnd))
+      return 0;
+    WINDOWPOS pos = {hwnd, HWND_TOP, place.left, place.top, place.right - place.left,
+                     place.bottom - place.top, swp | SWP_FRAMECHANGED | SWP_NOACTIVATE};
+    u32_set_window_pos(&pos, 0);
+    if (!(w = u32_window(hwnd)))
+      return 0;
+  }
+  if (style & WS_CHILD) {
+    u32_parent_notify(w, WM_CREATE, (LPARAM)hwnd);
+    if (!(w = u32_window(hwnd)))
+      return 0;
+  }
+  if (style & WS_VISIBLE) {
+    /* fx-winpos: the show at creation (Wine create_window, ShowWindow):
+     * WM_SHOWWINDOW, WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED with
+     * SWP_SHOWWINDOW (Wine's WmCreateVisibleChildSeq). The window keeps
+     * WS_VISIBLE through its creation messages, as before; the desktop
+     * already shows and activates a top-level one (its CREATE packet), so
+     * nothing is placed or activated again, and the erase stays deferred
+     * to the first WM_PAINT as before. */
+    u32_invoke(hwnd, WM_SHOWWINDOW, 1, 0);
+    if ((w = u32_window(hwnd)) && (w->style & WS_VISIBLE)) {
+      w->style &= ~WS_VISIBLE;
+      WINDOWPOS pos = {hwnd, HWND_TOP, 0, 0, 0, 0,
+                       SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER |
+                           SWP_DEFERERASE};
+      u32_set_window_pos(&pos, w->parent ? 0 : U32_POS_NOWIRE);
+    }
+    InvalidateRect(hwnd, 0, 1);
+    if ((w = u32_window(hwnd)) && !w->parent && w->need_size)
+      u32_size_messages(w, 0);
+    if ((ex & WS_EX_MDICHILD) && IsWindow(hwnd))
+      u32_mdi_created(hwnd, parent);
+  }
+  return IsWindow(hwnd) ? hwnd : 0;
 fail_live:
   if (IsWindow(hwnd))
     DestroyWindow(hwnd);
@@ -419,6 +482,21 @@ BOOL W32API DestroyWindow(HWND h) {
     return 0;
   if (!u32_window(h))
     return 1;
+  /* fx-mdi: the child window DestroyWindow names tells its parent
+   * (WM_PARENTNOTIFY) and is hidden before its WM_DESTROY; its own children
+   * go with it silently (Wine 10.0 win32u/window.c NtUserDestroyWindow; the
+   * Windows sequence WmDestroyMDIchildVisibleSeq of Wine's conformance
+   * tests, dlls/user32/tests/msg.c). The MDI client learns of a destroyed
+   * child this way. */
+  if (!w->destroying && (w->style & WS_CHILD)) {
+    w->destroying = 1;
+    u32_parent_notify(w, WM_DESTROY, (LPARAM)h);
+    if ((w = u32_window(h)) && (w->style & WS_VISIBLE))
+      ShowWindow(h, 0);
+    if (!(w = u32_window(h)))
+      return 1;
+    w->destroying = 0;
+  }
   return u32_destroy(w, U32_NORMAL);
 }
 /* Owned windows (PHASE 0, before WM_DESTROY), child windows (PHASE 1,
@@ -543,12 +621,16 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
     return;
   }
   int border = style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME) ? 1 : 0;
+  /* fx-mdi: a sizing border is the frame width of top-level windows (an MDI
+   * child is sized from it, as on Windows). */
+  if (style & WS_THICKFRAME)
+    border = U32_CHILD_FRAME;
   if (ex & WS_EX_CLIENTEDGE)
     border += 2;
   else if (ex & WS_EX_STATICEDGE)
     border++;
   *bx = border;
-  *by = border + ((style & WS_CAPTION) == WS_CAPTION ? 18 : 0);
+  *by = border + ((style & WS_CAPTION) == WS_CAPTION ? U32_CHILD_CAPTION : 0);
 }
 BOOL W32API GetClientRect(HWND h, RECT *r) {
   U32_GUARD;
@@ -590,11 +672,12 @@ BOOL W32API GetWindowRect(HWND h, RECT *r) {
   }
   return 1;
 }
-/* fx-is5boot (InstallShield 5 engine import). The desktop minimizes and
- * zooms a window without a separate restore rectangle, so rcNormalPosition
- * is the current rectangle: parent client coordinates for a child, work-area
- * coordinates for a top-level window. Minimized/maximized positions were
- * never set: (-1, -1). showCmd follows WS_MINIMIZE/WS_MAXIMIZE. */
+/* fx-is5boot (InstallShield 5 engine import). rcNormalPosition is the
+ * current rectangle, or while the window is minimized or maximized the
+ * rectangle it had before (fx-winpos: kept for top-level windows too):
+ * parent client coordinates for a child, work-area coordinates for a
+ * top-level window. Minimized/maximized positions were never set: (-1, -1).
+ * showCmd follows WS_MINIMIZE/WS_MAXIMIZE. */
 struct u32_placement {
   UINT length, flags, show;
   POINT minimum, maximum;
@@ -612,6 +695,18 @@ BOOL W32API GetWindowPlacement(HWND h, struct u32_placement *p) {
   p->show = w->style & WS_MINIMIZE ? 2 : w->style & WS_MAXIMIZE ? 3 : 1;
   p->minimum.x = p->minimum.y = p->maximum.x = p->maximum.y = -1;
   p->normal = w->rect;
+  /* fx-mdi: a minimized or maximized child keeps its restored rectangle;
+   * WPF_RESTORETOMAXIMIZED (2) when it restores to maximized. */
+  if ((w->style & (WS_MINIMIZE | WS_MAXIMIZE)) && !IsRectEmpty(&w->normal))
+    p->normal = w->normal; /* fx-winpos: top-level windows keep it too */
+  if (w->parent && (w->style & (WS_MINIMIZE | WS_MAXIMIZE))) {
+    if (w->style & WS_MINIMIZE) {
+      p->minimum.x = w->rect.left;
+      p->minimum.y = w->rect.top;
+      if (w->restore_max)
+        p->flags = 2;
+    }
+  }
   RECT area;
   if (!w->parent && SystemParametersInfoA(48, 0, &area, 0))
     OffsetRect(&p->normal, -area.left, -area.top);
@@ -710,6 +805,306 @@ BOOL W32API AdjustWindowRect(RECT *r, DWORD style, BOOL menu) {
   U32_GUARD;
   return AdjustWindowRectEx(r, style, menu, 0);
 }
+/* fx-mdi: how many siblings are stacked above W. */
+static UINT sibling_rank(struct u32_window *w) {
+  UINT n = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *q = &u32_windows[i];
+    if (q->handle && q != w && q->parent == w->parent &&
+        (!!(q->exstyle & WS_EX_TOPMOST) > !!(w->exstyle & WS_EX_TOPMOST) ||
+         (!(q->exstyle & WS_EX_TOPMOST) == !(w->exstyle & WS_EX_TOPMOST) && q->z > w->z)))
+      n++;
+  }
+  return n;
+}
+/* fx-winpos: the client rectangle of W in its parent's client coordinates
+ * (screen coordinates for a top-level window): what WM_MOVE and WM_SIZE
+ * report and what SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE compare. */
+RECT u32_client_in_parent(struct u32_window *w) {
+  RECT c = {0, 0, 0, 0};
+  GetClientRect(w->handle, &c);
+  POINT o = u32_origin(w);
+  struct u32_window *parent = u32_window(w->parent);
+  if (parent) {
+    POINT po = u32_origin(parent);
+    o.x -= po.x;
+    o.y -= po.y;
+  }
+  OffsetRect(&c, o.x, o.y);
+  return c;
+}
+/* fx-winpos: WM_GETMINMAXINFO (Microsoft Learn, WM_GETMINMAXINFO and
+ * MINMAXINFO; Wine 10.0 dlls/win32u/window.c get_min_max_info). The
+ * window procedure gets the defaults and may change them: a child is
+ * maximized over its parent's client area with its frame outside, a
+ * top-level window over the work area, where the desktop zooms it (its
+ * frame stays on the screen); the smallest tracking size is SM_CXMINTRACK x
+ * SM_CYMINTRACK with a border or caption, twice the frame otherwise; the
+ * largest SM_CXMAXTRACK x SM_CYMAXTRACK. The largest tracking size is never
+ * below the smallest. DEFAULTS (optional) receives the values the window
+ * was offered. The answer is kept for the placement of the SetWindowPos in
+ * progress (u32_limits). */
+void u32_minmax(struct u32_window *w, MINMAXINFO *out, MINMAXINFO *defaults) {
+  HWND h = w->handle;
+  MINMAXINFO mmi;
+  w32_fill(&mmi, 0, sizeof(mmi));
+  RECT r;
+  GetWindowRect(h, &r);
+  mmi.ptReserved = (POINT){r.left, r.top};
+  int bx, by;
+  u32_frame(w->style, w->exstyle, &bx, &by);
+  RECT area = {0, 0, GetSystemMetrics(0), GetSystemMetrics(1)};
+  if (w->parent) {
+    GetClientRect(w->parent, &area);
+    AdjustWindowRectEx(&area, w->style, 0, w->exstyle);
+  } else
+    SystemParametersInfoA(48 /* SPI_GETWORKAREA */, 0, &area, 0);
+  mmi.ptMaxSize = (POINT){area.right - area.left, area.bottom - area.top};
+  mmi.ptMaxPosition = (POINT){area.left, area.top};
+  if (w->style & (WS_DLGFRAME | WS_BORDER))
+    mmi.ptMinTrackSize = (POINT){GetSystemMetrics(34), GetSystemMetrics(35)};
+  else
+    mmi.ptMinTrackSize = (POINT){2 * bx, 2 * by};
+  mmi.ptMaxTrackSize = (POINT){GetSystemMetrics(59), GetSystemMetrics(60)};
+  if (defaults)
+    *defaults = mmi;
+  MINMAXINFO offered = mmi;
+  u32_invoke(h, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+  if (mmi.ptMaxTrackSize.x < mmi.ptMinTrackSize.x)
+    mmi.ptMaxTrackSize.x = mmi.ptMinTrackSize.x;
+  if (mmi.ptMaxTrackSize.y < mmi.ptMinTrackSize.y)
+    mmi.ptMaxTrackSize.y = mmi.ptMinTrackSize.y;
+  *out = mmi;
+  if ((w = u32_window(h)) && w->rounds) {
+    w->mmi = mmi;
+    w->mmi_default = offered;
+    w->mmi_round = 1;
+  }
+}
+/* fx-winpos: the window-position core of SetWindowPos, ShowWindow, the
+ * desktop's moves and zooms and every USER-internal placement (Microsoft
+ * Learn, SetWindowPos, WINDOWPOS, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED,
+ * WM_NCCALCSIZE; Wine 10.0 dlls/win32u/window.c set_window_pos, calc_winpos,
+ * fixup_swp_flags, calc_ncsize). In order: WM_WINDOWPOSCHANGING, where the
+ * window may change the position, size, order and flags (DefWindowProc
+ * holds a sizable window to its WM_GETMINMAXINFO track sizes); the flags
+ * that change nothing are added; WM_NCCALCSIZE when the size or the frame
+ * changes (USER keeps its own frame geometry: the answer is not used); the
+ * new rectangle, visibility and stacking, told to the desktop for a
+ * top-level window (its DESK_CONFIGURE answer, handled inline, is part of
+ * this call); the repaint, unless SWP_NOREDRAW; WM_CHILDACTIVATE or the
+ * activation; the erase; and WM_WINDOWPOSCHANGED with the final rectangle
+ * and SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE when the client area kept its size
+ * or place, which DefWindowProc turns into WM_MOVE and WM_SIZE. */
+#define POS_NOCHANGE (SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE | SWP_NOZORDER)
+#define POS_STATUS (POS_NOCHANGE | SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_SHOWWINDOW)
+static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
+  HWND h = pos->hwnd;
+  struct u32_window *w = u32_window(h);
+  UINT orig = pos->flags;
+  WINDOWPOS proposal = *pos;
+  if (!(pos->flags & SWP_NOSENDCHANGING)) {
+    u32_invoke(h, WM_WINDOWPOSCHANGING, 0, (LPARAM)pos);
+    if (!(w = u32_window(h)))
+      return u32_fail(1400);
+  }
+  pos->hwnd = h;
+  UINT flags = pos->flags | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE;
+  if (!(flags & SWP_NOMOVE)) {
+    pos->x = pos->x < -32768 ? -32768 : pos->x > 32767 ? 32767 : pos->x;
+    pos->y = pos->y < -32768 ? -32768 : pos->y > 32767 ? 32767 : pos->y;
+  }
+  if (!(flags & SWP_NOSIZE)) {
+    pos->cx = pos->cx < 0 ? 0 : pos->cx > 2048 ? 2048 : pos->cx;
+    pos->cy = pos->cy < 0 ? 0 : pos->cy > 2048 ? 2048 : pos->cy;
+  }
+  RECT old = w->rect, rect = w->rect, old_client = w->client;
+  if (!(flags & SWP_NOSIZE)) {
+    rect.right = rect.left + pos->cx;
+    rect.bottom = rect.top + pos->cy;
+  }
+  if (!(flags & SWP_NOMOVE))
+    OffsetRect(&rect, pos->x - rect.left, pos->y - rect.top);
+  /* What changes nothing is flagged so (Wine fixup_swp_flags). */
+  struct u32_window *parent = u32_window(w->parent);
+  if (parent && !IsWindowVisible(parent->handle))
+    flags |= SWP_NOREDRAW;
+  if (w->style & WS_VISIBLE)
+    flags &= ~SWP_SHOWWINDOW;
+  else {
+    flags &= ~SWP_HIDEWINDOW;
+    if (!(flags & SWP_SHOWWINDOW))
+      flags |= SWP_NOREDRAW;
+  }
+  if (rect.right - rect.left == old.right - old.left && rect.bottom - rect.top == old.bottom - old.top)
+    flags |= SWP_NOSIZE;
+  if (rect.left == old.left && rect.top == old.top)
+    flags |= SWP_NOMOVE;
+  HWND after = pos->hwndInsertAfter;
+  if (!(flags & SWP_NOZORDER) && !U32_ORDER_SENTINEL(after)) {
+    struct u32_window *sibling = u32_window(after);
+    if (!sibling || sibling->parent != w->parent || sibling == w)
+      flags |= SWP_NOZORDER;
+  }
+  if ((flags & (SWP_FRAMECHANGED | SWP_NOSIZE)) != SWP_NOSIZE) {
+    WINDOWPOS copy = *pos;
+    copy.flags = flags;
+    if (flags & SWP_NOMOVE) {
+      copy.x = old.left;
+      copy.y = old.top;
+    }
+    if (flags & SWP_NOSIZE) {
+      copy.cx = old.right - old.left;
+      copy.cy = old.bottom - old.top;
+    }
+    NCCALCSIZE_PARAMS nc = {{rect, old, old_client}, &copy};
+    u32_invoke(h, WM_NCCALCSIZE, 1, (LPARAM)&nc);
+    if (!(w = u32_window(h)))
+      return u32_fail(1400);
+  }
+  DWORD old_style = w->style, old_exstyle = w->exstyle;
+  UINT old_z = w->z, above = sibling_rank(w);
+  w->rect = rect;
+  if (!(flags & SWP_NOZORDER)) {
+    if (after == HWND_TOPMOST)
+      w->exstyle |= WS_EX_TOPMOST;
+    else if (after == HWND_NOTOPMOST)
+      w->exstyle &= ~WS_EX_TOPMOST;
+  }
+  if (flags & SWP_SHOWWINDOW)
+    w->style |= WS_VISIBLE;
+  if (flags & SWP_HIDEWINDOW) {
+    w->style &= ~WS_VISIBLE;
+    /* q3exec4 review: the area it occupied before this call is exposed. */
+    u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
+  }
+  if (!w->parent && !(mode & U32_POS_NOWIRE)) {
+    BOOL known = (mode & U32_POS_DESKTOP) && rect.left == proposal.x && rect.top == proposal.y &&
+                 rect.right - rect.left == proposal.cx && rect.bottom - rect.top == proposal.cy;
+    /* A frame change alone (menu bar, scroll bars) needs no placement. */
+    BOOL frame_only = (flags & SWP_FRAMECHANGED) && (flags & SWP_NOSIZE) && (flags & SWP_NOMOVE) &&
+                      !(flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_STATECHANGED)) &&
+                      !((old_exstyle ^ w->exstyle) & WS_EX_TOPMOST);
+    if (known || frame_only)
+      u32_resize(w);
+    else {
+      w->placing++;
+      BOOL placed = u32_place(w);
+      if (!(w = u32_window(h)))
+        return 1;
+      w->placing--;
+      if (!placed) {
+        w->rect = old;
+        w->style = old_style;
+        w->exstyle = old_exstyle;
+        w->z = old_z;
+        return 0;
+      }
+      rect = w->rect; /* the desktop's answer */
+    }
+  }
+  if (!(flags & SWP_NOZORDER)) {
+    if (!w->parent && !(mode & U32_POS_NOWIRE) && !u32_order_wire(w, after, 0, DESK_V3_ORDER_Z)) {
+      w->rect = old;
+      w->style = old_style;
+      w->exstyle = old_exstyle;
+      u32_place(w);
+      return 0;
+    }
+    u32_restack(w, after);
+  }
+  u32_sync_window(w);
+  if (!(flags & SWP_NOZORDER) && above == sibling_rank(w) && !((old_exstyle ^ w->exstyle) & WS_EX_TOPMOST))
+    flags |= SWP_NOZORDER;
+  /* the desktop's answer may differ from the request */
+  flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
+  if (rect.right - rect.left == old.right - old.left && rect.bottom - rect.top == old.bottom - old.top)
+    flags |= SWP_NOSIZE;
+  if (rect.left == old.left && rect.top == old.top)
+    flags |= SWP_NOMOVE;
+  RECT client = u32_client_in_parent(w);
+  if (client.right - client.left != old_client.right - old_client.left ||
+      client.bottom - client.top != old_client.bottom - old_client.top)
+    flags &= ~SWP_NOCLIENTSIZE;
+  if (client.left != old_client.left || client.top != old_client.top)
+    flags &= ~SWP_NOCLIENTMOVE;
+  w->client = client;
+  /* The repaint (MDI review, finding 2: nothing at all under SWP_NOREDRAW,
+   * Microsoft Learn, SetWindowPos). A window that becomes visible paints
+   * whole (q3exec4 review: also without a move or a size change); a
+   * visible child that moved, was resized or went above or below a sibling
+   * repaints where it was and where it is (fx-mdi); a window whose frame
+   * or client area changed repaints. */
+  BOOL geometry = !EqualRect(&old, &rect);
+  if (!(flags & SWP_NOREDRAW)) {
+    if (flags & SWP_SHOWWINDOW) {
+      if (w->parent)
+        u32_child_shown(w);
+      else
+        InvalidateRect(h, 0, 1);
+    } else if (w->parent && (old_style & WS_VISIBLE) && (w->style & WS_VISIBLE)) {
+      if (geometry || above != sibling_rank(w))
+        u32_child_moved(w, old);
+      else if (flags & SWP_FRAMECHANGED)
+        u32_child_shown(w);
+    } else if (!w->parent && (w->style & WS_VISIBLE) &&
+               (!(flags & SWP_NOCLIENTSIZE) || (flags & SWP_STATECHANGED)))
+      InvalidateRect(h, 0, 1);
+  }
+  /* fx-mdi: a child window SetWindowPos activates gets WM_CHILDACTIVATE;
+   * a top-level one is activated (not while minimized: the desktop would
+   * restore it); both before WM_WINDOWPOSCHANGED, as on Windows. */
+  if (!(flags & (SWP_NOACTIVATE | SWP_HIDEWINDOW))) {
+    if (w->parent)
+      SendMessageA(h, WM_CHILDACTIVATE, 0, 0);
+    else if ((w->style & WS_VISIBLE) && !(w->style & WS_MINIMIZE))
+      SetActiveWindow(h);
+    if (!(w = u32_window(h)))
+      return 1;
+  }
+  /* fx-hlrun: without SWP_DEFERERASE the parent is erased now when a
+   * window is hidden, moved or resized, and a window that becomes visible
+   * is erased now (Wine 10.0 dlls/win32u/window.c set_window_pos; Windows
+   * 9x USER erases synchronously in SetWindowPos). */
+  if (!(orig & SWP_DEFERERASE)) {
+    HWND erase = w->parent ? w->parent : h;
+    if ((flags & SWP_HIDEWINDOW) || (!(orig & SWP_SHOWWINDOW) && geometry))
+      u32_erase_now(erase, 0);
+    if ((flags & SWP_SHOWWINDOW) && u32_window(h))
+      u32_erase_now(h, 0);
+    if (!(w = u32_window(h)))
+      return 1;
+  }
+  if ((flags & POS_STATUS) != POS_NOCHANGE) {
+    *pos = (WINDOWPOS){h, after, w->rect.left, w->rect.top, w->rect.right - w->rect.left,
+                       w->rect.bottom - w->rect.top, flags};
+    u32_invoke(h, WM_WINDOWPOSCHANGED, 0, (LPARAM)pos);
+  }
+  return 1;
+}
+/* fx-winpos review, finding 3: the WM_GETMINMAXINFO answer kept for the
+ * placement belongs to one call. A SetWindowPos nested in the window's
+ * WM_WINDOWPOSCHANGING (or anywhere inside the call) starts without it and
+ * gives the outer call its own answer back when it returns. */
+BOOL u32_set_window_pos(WINDOWPOS *pos, UINT mode) {
+  HWND h = pos->hwnd;
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return u32_fail(1400);
+  BOOL outer_round = w->mmi_round;
+  MINMAXINFO outer = w->mmi, outer_default = w->mmi_default;
+  w->rounds++;
+  w->mmi_round = 0;
+  BOOL ok = set_pos(pos, mode);
+  if ((w = u32_window(h))) {
+    if (w->rounds)
+      w->rounds--;
+    w->mmi_round = outer_round;
+    w->mmi = outer;
+    w->mmi_default = outer_default;
+  }
+  return ok;
+}
 BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,
                          UINT flags) {
   U32_GUARD;
@@ -722,92 +1117,12 @@ BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,
   if (!(flags & SWP_NOZORDER) && !U32_ORDER_SENTINEL(after) &&
       (!sibling || sibling->parent != w->parent || sibling == w))
     return u32_fail(1400);
-  RECT before = w->rect;
-  DWORD old_style = w->style, old_exstyle = w->exstyle;
-  UINT old_z = w->z;
-  if (!(flags & SWP_NOMOVE)) {
-    w->rect.right += x - w->rect.left;
-    w->rect.bottom += y - w->rect.top;
-    w->rect.left = x;
-    w->rect.top = y;
-  }
-  if (!(flags & SWP_NOSIZE)) {
-    if (cx < 0 || cy < 0 || cx > 2048 || cy > 2048) {
-      w->rect = before;
-      return u32_fail(87);
-    }
-    w->rect.right = w->rect.left + cx;
-    w->rect.bottom = w->rect.top + cy;
-  }
-  if (!(flags & SWP_NOZORDER)) {
-    if (after == HWND_TOPMOST)
-      w->exstyle |= WS_EX_TOPMOST;
-    else if (after == HWND_NOTOPMOST)
-      w->exstyle &= ~WS_EX_TOPMOST;
-  }
-  if ((flags & SWP_SHOWWINDOW) && w->parent != U32_MESSAGE)
-    w->style |= WS_VISIBLE;
-  if (flags & SWP_HIDEWINDOW) {
-    w->style &= ~WS_VISIBLE;
-    /* q3exec4 review: the area it occupied before this call is exposed. */
-    if (old_style & WS_VISIBLE)
-      u32_child_hidden(w, before);
-  }
-  if (!w->parent && !u32_place(w)) {
-    w->rect = before;
-    w->style = old_style;
-    w->exstyle = old_exstyle;
-    w->z = old_z;
-    return 0;
-  }
-  if (!(flags & SWP_NOZORDER)) {
-    if (!w->parent && !u32_order_wire(w, after, 0, DESK_V3_ORDER_Z)) {
-      w->rect = before; w->style = old_style; w->exstyle = old_exstyle;
-      u32_place(w);
-      return 0;
-    }
-    u32_restack(w, after);
-  }
-  u32_sync_window(w);
-  /* q3exec4 review: SWP_SHOWWINDOW paints a window that was hidden, even
-   * without a move or a size change. */
-  if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE)) {
-    if (w->parent)
-      u32_child_shown(w);
-    else
-      InvalidateRect(h, 0, 1);
-  }
-  if (before.left != w->rect.left || before.top != w->rect.top)
-    u32_invoke(h, WM_MOVE, 0,
-               (uint16_t)w->rect.left |
-                   ((uint32_t)(uint16_t)w->rect.top << 16));
-  if (before.right - before.left != cx || before.bottom - before.top != cy) {
-    if (!(flags & SWP_NOSIZE)) {
-      RECT client;
-      GetClientRect(h, &client);
-      u32_invoke(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
-                 (uint16_t)client.right |
-                     ((uint32_t)(uint16_t)client.bottom << 16));
-      InvalidateRect(h, 0, 1);
-    }
-  }
-  /* fx-hlrun: without SWP_DEFERERASE the parent is erased now when a
-   * window is hidden, moved or resized, and a window that becomes visible
-   * is erased now (Wine 10.0 dlls/win32u/window.c set_window_pos; Windows
-   * 9x USER erases synchronously in SetWindowPos). */
-  if (!(flags & 0x2000 /* SWP_DEFERERASE */) && u32_window(h)) {
-    HWND parent = w->parent ? w->parent : h;
-    BOOL geometry = !EqualRect(&before, &w->rect);
-    if ((flags & SWP_HIDEWINDOW) || (!(flags & SWP_SHOWWINDOW) && geometry))
-      u32_erase_now(parent, 0);
-    if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE) && u32_window(h))
-      u32_erase_now(h, 0);
-  }
-  if (!(w = u32_window(h)))
-    return 1;
-  if (!(flags & SWP_NOACTIVATE) && (w->style & WS_VISIBLE))
-    SetActiveWindow(h);
-  return 1;
+  if (!(flags & SWP_NOSIZE) && (cx < 0 || cy < 0 || cx > 2048 || cy > 2048))
+    return u32_fail(87);
+  if (w->parent == U32_MESSAGE)   /* fx-hiddencreate: a message-only window is never shown */
+    flags &= ~SWP_SHOWWINDOW;
+  WINDOWPOS pos = {h, after, x, y, cx, cy, flags & ~(SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE)};
+  return u32_set_window_pos(&pos, 0);
 }
 BOOL W32API MoveWindow(HWND h, int x, int y, int cx, int cy, BOOL paint) {
   U32_GUARD;
@@ -816,99 +1131,322 @@ BOOL W32API MoveWindow(HWND h, int x, int y, int cx, int cy, BOOL paint) {
     UpdateWindow(h);
   return r;
 }
+/* fx-mdi: WM_SIZE and WM_MOVE with the current client size and client
+ * origin (parent client coordinates for a child, screen coordinates for a
+ * top-level window), as Windows sends them after creation or at the first
+ * show (Wine 10.0 win32u/window.c create_window, show_window). At creation
+ * the size is SIZE_RESTORED: a window created minimized or maximized gets
+ * its state afterwards, with its own WM_SIZE (MDI review, finding 4). */
+void u32_size_messages(struct u32_window *w, BOOL creation) {
+  HWND h = w->handle;
+  w->need_size = 0;
+  RECT client = u32_client_in_parent(w);
+  w->client = client;
+  UINT kind = creation               ? SIZE_RESTORED
+              : w->style & WS_MINIMIZE ? SIZE_MINIMIZED
+              : w->style & WS_MAXIMIZE ? SIZE_MAXIMIZED
+                                       : SIZE_RESTORED;
+  u32_invoke(h, WM_SIZE, kind,
+             kind == SIZE_MINIMIZED
+                 ? 0
+                 : (uint16_t)(client.right - client.left) |
+                       ((uint32_t)(uint16_t)(client.bottom - client.top) << 16));
+  if (!u32_window(h))
+    return;
+  u32_invoke(h, WM_MOVE, 0, (uint16_t)client.left | ((uint32_t)(uint16_t)client.top << 16));
+}
+/* fx-mdi: WM_PARENTNOTIFY for the creation and destruction of a child
+ * window goes to its parent only, with MAKEWPARAM(event, id) and the child
+ * as lParam, unless the child has WS_EX_NOPARENTNOTIFY (Microsoft Learn,
+ * WM_PARENTNOTIFY; Wine 10.0 win32u/window.c send_parent_notify). */
+void u32_parent_notify(struct u32_window *w, UINT event, LPARAM lp) {
+  if ((w->style & (WS_CHILD | WS_POPUP)) != WS_CHILD ||
+      (w->exstyle & WS_EX_NOPARENTNOTIFY) || !w->parent)
+    return;
+  SendMessageA(w->parent, WM_PARENTNOTIFY,
+               (event & 0xffffu) | ((DWORD)(uint16_t)w->id << 16), lp);
+}
+/* fx-winpos: the minimized/maximized state change of ShowWindow (Wine 10.0
+ * win32u/window.c window_min_maximize; Microsoft Learn, ShowWindow and
+ * WM_QUERYOPEN). WH_CBT HCBT_MINMAX may refuse it; restoring a minimized
+ * window asks WM_QUERYOPEN. A minimized child is a caption bar in the next
+ * free slot along the bottom of its parent, a maximized window takes
+ * WM_GETMINMAXINFO's maximized place and size (a child fills its parent's
+ * client area with its frame outside, a top-level window the work area,
+ * where the desktop zooms it), a restore returns to the normal rectangle,
+ * and a maximized window that is minimized restores to maximized. The
+ * desktop iconizes a top-level window: its rectangle stays. The style
+ * bits change here; the result is the SetWindowPos flags and *RECT the
+ * new rectangle. */
+static UINT min_maximize(HWND h, int cmd, RECT *rect) {
+  struct u32_window *w = u32_window(h);
+  *rect = w->rect;
+  if (u32_hooks(5, 1 /* HCBT_MINMAX */, (WPARAM)h, (LPARAM)cmd) || !(w = u32_window(h)))
+    return SWP_NOSIZE | SWP_NOMOVE;
+  BOOL minimize = cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11;
+  DWORD old = w->style;
+  UINT swp = 0;
+  if (old & WS_MINIMIZE) {
+    if (minimize)
+      return SWP_NOSIZE | SWP_NOMOVE;
+    if (!u32_invoke(h, WM_QUERYOPEN, 0, 0) || !(w = u32_window(h)))
+      return SWP_NOSIZE | SWP_NOMOVE;
+    swp |= SWP_NOCOPYBITS;
+  }
+  if (minimize) {
+    w->restore_max = !!(old & WS_MAXIMIZE);
+    if (!(old & WS_MAXIMIZE))
+      w->normal = w->rect;
+    HWND focus = GetFocus();
+    if (w->parent && focus && (focus == h || IsChild(h, focus))) {
+      SetFocus(w->parent);
+      if (!(w = u32_window(h)))
+        return SWP_NOSIZE | SWP_NOMOVE;
+    }
+    w->style = (w->style | WS_MINIMIZE) & ~WS_MAXIMIZE;
+    if (!(old & WS_MINIMIZE))
+      swp |= SWP_STATECHANGED;
+    *rect = w->parent ? u32_child_icon_slot(w) : w->rect;
+    return swp | SWP_NOCOPYBITS;
+  }
+  BOOL maximize = cmd == 3;
+  if (maximize && (old & WS_MAXIMIZE) && (old & WS_VISIBLE))
+    return SWP_NOSIZE | SWP_NOMOVE;
+  if (!maximize) {
+    if (cmd == 4)
+      w->restore_max = 0;
+    if (!(old & (WS_MINIMIZE | WS_MAXIMIZE)))
+      return swp;
+    maximize = (old & WS_MINIMIZE) && w->restore_max;
+  }
+  if (maximize) {
+    if (!(old & (WS_MINIMIZE | WS_MAXIMIZE)))
+      w->normal = w->rect;
+    MINMAXINFO mmi;
+    u32_minmax(w, &mmi, 0);
+    if (!(w = u32_window(h)))
+      return SWP_NOSIZE | SWP_NOMOVE;
+    w->style = (w->style | WS_MAXIMIZE) & ~WS_MINIMIZE;
+    w->restore_max = 0;
+    if (!(old & WS_MAXIMIZE) || (old & WS_MINIMIZE))
+      swp |= SWP_STATECHANGED;
+    *rect = (RECT){mmi.ptMaxPosition.x, mmi.ptMaxPosition.y, mmi.ptMaxPosition.x + mmi.ptMaxSize.x,
+                   mmi.ptMaxPosition.y + mmi.ptMaxSize.y};
+    return swp;
+  }
+  w->style &= ~(WS_MINIMIZE | WS_MAXIMIZE);
+  if (!IsRectEmpty(&w->normal))
+    *rect = w->normal;
+  return swp | SWP_STATECHANGED;
+}
+/* CreateWindowEx here shows a WS_VISIBLE top-level window without the
+ * ShowWindow(SW_SHOW) that activates it on Windows, so an activating
+ * command that changes nothing still activates such a window when it is
+ * not active. */
+static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
+  struct u32_thread *t = u32_thread();
+  if (old && !w->parent && (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
+      t->active != w->handle)
+    SetActiveWindow(w->handle);
+  return old;
+}
+/* fx-winpos: ShowWindow as SetWindowPos (Wine 10.0 win32u/window.c
+ * show_window; Microsoft Learn, ShowWindow and WM_SHOWWINDOW). A command
+ * that changes nothing does nothing (fx-hlrun: no placement, activation or
+ * repaint) and returns the previous visibility: hiding a hidden window,
+ * SW_SHOW of a visible one, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SW_RESTORE or
+ * SW_SHOWDEFAULT of a visible window that is neither minimized nor
+ * maximized, minimizing a minimized or maximizing a maximized visible
+ * window (after WH_CBT HCBT_MINMAX), and an unknown command. Half-Life's
+ * launcher calls ShowWindow(dialog, SW_SHOWNORMAL) on its visible menu
+ * several times a second. WM_SHOWWINDOW comes first, except for
+ * SW_SHOWMAXIMIZED and a state change; minimizing does not activate;
+ * child windows are activated (WM_CHILDACTIVATE) and raised only by a state
+ * change; a child of a hidden parent only changes its WS_VISIBLE bit.
+ * Hiding a child moves the keyboard focus from it to its parent. An
+ * overlapped window gets its first WM_SIZE and WM_MOVE when it is first
+ * shown (WIN_NEED_SIZE). */
 BOOL W32API ShowWindow(HWND h, int cmd) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
-  if (w->parent == U32_MESSAGE) return 0;
-  if (!w->parent) cmd=u32_startup_show(w,cmd);
-  BOOL old = !!(w->style & WS_VISIBLE);
-  DWORD prev = w->style;
-  /* fx-hlrun: WH_CBT HCBT_MINMAX (lParam: the show command) before a
-   * minimize or maximize, or a restore of a minimized or maximized window;
-   * a nonzero result keeps the current state (visibility still changes). */
-  BOOL state = cmd == 2 || cmd == 3 || cmd == 6 || cmd == 7 ||
-               ((cmd == 1 || cmd == 4 || cmd == 9 || cmd == 10) && (w->style & (WS_MINIMIZE | WS_MAXIMIZE)));
-  BOOL refused = state && u32_hooks(5, 1 /* HCBT_MINMAX */, (WPARAM)h, (LPARAM)cmd);
-  if (refused && !u32_window(h))
-    return old;
-  /* fx-hlrun: a command that changes nothing does nothing (no placement,
-   * activation or repaint) and returns the previous visibility: hiding a
-   * hidden window, SW_SHOW of a visible one, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
-   * SW_RESTORE or SW_SHOWDEFAULT of a visible window that is neither
-   * minimized nor maximized, minimizing a minimized or maximizing a
-   * maximized visible window (after WH_CBT HCBT_MINMAX), and an unknown
-   * command. Wine 10.0 dlls/win32u/window.c show_window ("goto done");
-   * Microsoft ShowWindow: the return value is the previous visibility.
-   * Half-Life's launcher calls ShowWindow(dialog, SW_SHOWNORMAL) on its
-   * visible menu several times a second. */
-  if (!old ? !cmd || cmd < 0 || cmd > 11
-           : cmd == 5 /* SW_SHOW */ || cmd < 0 || cmd > 11 ||
-                 ((cmd == 1 || cmd == 4 || cmd == 9 || cmd == 10) &&
-                  !(w->style & (WS_MINIMIZE | WS_MAXIMIZE))) ||
-                 ((cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && (w->style & WS_MINIMIZE)) ||
-                 (cmd == 3 && (w->style & WS_MAXIMIZE))) {
-    /* CreateWindowEx here shows a WS_VISIBLE top-level window without the
-     * ShowWindow(SW_SHOW) that activates it on Windows, so an activating
-     * command still activates such a window when it is not active. */
-    struct u32_thread *t = u32_thread();
-    if (old && !w->parent && (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
-        t->active != h)
-      SetActiveWindow(h);
-    return old;
-  }
-  if (!cmd)
-    w->style &= ~WS_VISIBLE;
-  else
-    w->style |= WS_VISIBLE;
-  if (refused) {
-    /* WH_CBT kept the minimized/maximized state */
-  } else if (cmd == 2 || cmd == 6 || cmd == 7)
-    w->style |= WS_MINIMIZE;
-  else if (cmd) {
-    w->style &= ~WS_MINIMIZE;
-    if (cmd == 3)
-      w->style |= WS_MAXIMIZE;
-    else
-      w->style &= ~WS_MAXIMIZE;
-  }
+  if (w->parent == U32_MESSAGE) return 0;   /* fx-hiddencreate: message-only, never shown */
   if (!w->parent)
-    u32_place(w);
-  u32_sync_window(w);
-  if (old != !!(w->style & WS_VISIBLE))
-    u32_invoke(h, WM_SHOWWINDOW, !!cmd, 0);
-  if (old && !cmd)
-    u32_child_hidden(w, w->rect);
-  else if (!old && cmd && w->parent)
-    u32_child_shown(w);
-  /* A connected top-level window learns its maximised size from the desktop
-   * (DESK_CONFIGURE), which sends WM_SIZE with SIZE_MAXIMIZED itself. */
-  BOOL desktop_zoom = w->wire && !w->parent;
-  if ((prev ^ w->style) & (desktop_zoom ? WS_MINIMIZE : (WS_MINIMIZE | WS_MAXIMIZE))) {
-    RECT r;
-    GetClientRect(h, &r);
-    u32_invoke(h, WM_SIZE, IsIconic(h) ? SIZE_MINIMIZED : IsZoomed(h) ? SIZE_MAXIMIZED : SIZE_RESTORED,
-               IsIconic(h) ? 0
-                           : ((uint16_t)r.right |
-                              ((uint32_t)(uint16_t)r.bottom << 16)));
+    cmd = u32_startup_show(w, cmd);
+  BOOL old = !!(w->style & WS_VISIBLE), child = !!w->parent, show = 1;
+  DWORD style = w->style;
+  UINT swp = 0;
+  RECT place = w->rect;
+  switch (cmd) {
+  case 0: /* SW_HIDE */
+    if (!old)
+      return old;
+    show = 0;
+    swp = SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE | (child ? SWP_NOACTIVATE | SWP_NOZORDER : 0);
+    break;
+  case 6:  /* SW_MINIMIZE */
+  case 7:  /* SW_SHOWMINNOACTIVE */
+  case 11: /* SW_FORCEMINIMIZE */
+    swp = SWP_NOACTIVATE | SWP_NOZORDER;
+    /* fall through */
+  case 2: /* SW_SHOWMINIMIZED */
+    swp |= SWP_SHOWWINDOW | SWP_FRAMECHANGED | min_maximize(h, cmd, &place);
+    if (!(w = u32_window(h)))
+      return old;
+    if ((style & WS_MINIMIZE) && old)
+      return old;
+    break;
+  case 3: /* SW_SHOWMAXIMIZED */
+    swp = (old ? 0 : SWP_SHOWWINDOW) | SWP_FRAMECHANGED | min_maximize(h, 3, &place);
+    if (!(w = u32_window(h)))
+      return old;
+    if ((style & WS_MAXIMIZE) && old)
+      return unchanged(w, cmd, old);
+    break;
+  case 8: /* SW_SHOWNA */
+    swp = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | (child ? SWP_NOZORDER : 0);
+    break;
+  case 5: /* SW_SHOW */
+    if (old)
+      return unchanged(w, cmd, old);
+    swp = SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | (child ? SWP_NOACTIVATE | SWP_NOZORDER : 0);
+    break;
+  case 4: /* SW_SHOWNOACTIVATE */
+    swp = SWP_NOACTIVATE | SWP_NOZORDER;
+    /* fall through */
+  case 1:  /* SW_SHOWNORMAL */
+  case 9:  /* SW_RESTORE */
+  case 10: /* SW_SHOWDEFAULT */
+    if (!old)
+      swp |= SWP_SHOWWINDOW;
+    if (style & (WS_MINIMIZE | WS_MAXIMIZE)) {
+      swp |= SWP_FRAMECHANGED | min_maximize(h, cmd, &place);
+      if (!(w = u32_window(h)))
+        return old;
+    } else {
+      if (old)
+        return unchanged(w, cmd, old);
+      swp |= SWP_NOSIZE | SWP_NOMOVE;
+    }
+    if (child && !(swp & SWP_STATECHANGED))
+      swp |= SWP_NOACTIVATE | SWP_NOZORDER;
+    break;
+  default:
+    return old;
   }
-  if (cmd && cmd != 4 && cmd != 7 && cmd != 8)
-    SetActiveWindow(h);
-  /* fx-hlrun: SW_SHOWNA of a visible window only raises it (Wine
-   * show_window: SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE);
-   * a window that appears or changes state is repainted. */
-  if (cmd && (!old || ((prev ^ w->style) & (WS_MINIMIZE | WS_MAXIMIZE))))
-    InvalidateRect(h, 0, 1);
-  /* fx-hlrun: a window that becomes visible is erased now, and hiding a
-   * child erases what it uncovered in its parent now (ShowWindow is
-   * SetWindowPos with SWP_SHOWWINDOW or SWP_HIDEWINDOW: Wine 10.0
-   * dlls/win32u/window.c show_window and set_window_pos). */
-  if (!old && cmd && u32_window(h))
-    u32_erase_now(h, 0);
-  else if (old && !cmd && (w = u32_window(h)) && w->parent)
-    u32_erase_now(w->parent, 0);
+  /* The desktop raises the top-level windows it shows or activates. */
+  if (!child)
+    swp |= SWP_NOZORDER;
+  if ((show != old || cmd == 8) && cmd != 3 && !(swp & SWP_STATECHANGED)) {
+    u32_invoke(h, WM_SHOWWINDOW, show, 0);
+    if (!(w = u32_window(h)))
+      return old;
+  }
+  struct u32_window *parent = u32_window(w->parent);
+  if (parent && !IsWindowVisible(parent->handle) && !(swp & SWP_STATECHANGED)) {
+    if (show)
+      w->style |= WS_VISIBLE;
+    else
+      w->style &= ~WS_VISIBLE;
+    u32_sync_window(w);
+  } else {
+    WINDOWPOS pos = {h, HWND_TOP, place.left, place.top, place.right - place.left,
+                     place.bottom - place.top, swp};
+    u32_set_window_pos(&pos, 0);
+  }
+  if (!(w = u32_window(h)))
+    return old;
+  if (!show) {
+    HWND focus = GetFocus();
+    if (child && focus && (focus == h || IsChild(h, focus)))
+      SetFocus(w->parent);
+    return old;
+  }
+  if (w->need_size)
+    u32_size_messages(w, 0);
   return old;
+}
+/* fx-winpos: DESK_CONFIGURE, the desktop's placement of a top-level window
+ * (the content origin and size, the state 0 normal, 1 minimized, 2 hidden,
+ * 3 maximized, a fresh resize serial). The answer to USER's own placement
+ * belongs to the SetWindowPos that made it (PLACING) and is only recorded.
+ * Otherwise the user moved, sized, minimized, maximized or restored the
+ * window at the desktop, which Windows reports as a SetWindowPos of the
+ * system: WM_GETMINMAXINFO before a maximize, WM_SHOWWINDOW for a
+ * visibility change without a state change, then WM_WINDOWPOSCHANGING
+ * (the window may change the rectangle: the desktop is then told the
+ * result), WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and so WM_MOVE/WM_SIZE. A
+ * configuration that changes nothing (a display change's fresh serial)
+ * sends no message. fx-hlrun: the window repaints when it was resized,
+ * restored or became visible; a placement that only moves it keeps its
+ * pixels. */
+void u32_configure(struct u32_window *w, const struct desk_packet *p) {
+  HWND h = w->handle;
+  int bx, by;
+  u32_frame(w->style, w->exstyle, &bx, &by);
+  RECT r = {p->x - bx, p->y - by, p->x + (LONG)p->width + bx, p->y + (LONG)p->height + bx};
+  DWORD old = w->style, style = old;
+  /* 3: maximised by the desktop (title button, double click). Minimising or
+   * hiding keeps the maximised state, only the normal state clears it. */
+  if (p->flags == 1)
+    style |= WS_MINIMIZE;
+  else
+    style &= ~WS_MINIMIZE;
+  if (p->flags == 3)
+    style |= WS_MAXIMIZE;
+  else if (p->flags == 0)
+    style &= ~WS_MAXIMIZE;
+  if (p->flags == 2)
+    style &= ~WS_VISIBLE;
+  else
+    style |= WS_VISIBLE;
+  w->serial = p->serial;
+  RECT before = w->rect;
+  BOOL state = !!((old ^ style) & (WS_MINIMIZE | WS_MAXIMIZE)), shown = !!(old & WS_VISIBLE),
+       visible = !!(style & WS_VISIBLE);
+  if (w->placing || (!state && shown == visible && EqualRect(&before, &r))) {
+    w->rect = r;
+    w->style = style;
+    u32_resize(w);
+    u32_sync_window(w);
+    if (u32_input_exclusive == h)
+      u32_input_focus();
+    return;
+  }
+  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+  if (state) {
+    if ((style & WS_MAXIMIZE) && !(old & WS_MAXIMIZE)) {
+      MINMAXINFO mmi;
+      u32_minmax(w, &mmi, 0);
+      if (!(w = u32_window(h)))
+        return;
+    }
+    if (!(old & (WS_MINIMIZE | WS_MAXIMIZE)))
+      w->normal = before;
+    if ((style & WS_MINIMIZE) && !(old & WS_MINIMIZE))
+      w->restore_max = !!(old & WS_MAXIMIZE);
+    w->style = (w->style & ~(WS_MINIMIZE | WS_MAXIMIZE)) | (style & (WS_MINIMIZE | WS_MAXIMIZE));
+    flags |= SWP_FRAMECHANGED | SWP_STATECHANGED;
+  }
+  if (shown != visible) {
+    flags |= visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
+    if (!state) {
+      u32_invoke(h, WM_SHOWWINDOW, visible, 0);
+      if (!(w = u32_window(h)))
+        return;
+    }
+  }
+  WINDOWPOS pos = {h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, flags};
+  u32_set_window_pos(&pos, U32_POS_DESKTOP);
+  if (!(w = u32_window(h)))
+    return;
+  if (u32_input_exclusive == h)
+    u32_input_focus();
+  BOOL resized = before.right - before.left != w->rect.right - w->rect.left ||
+                 before.bottom - before.top != w->rect.bottom - w->rect.top;
+  if (!IsIconic(h) && (resized || (old & WS_MINIMIZE) || (!shown && IsWindowVisible(h))))
+    InvalidateRect(h, 0, 1);
 }
 /* f7 (Quake III imports it): CloseWindow minimizes, never destroys.
  * Windows: "Minimizes (but does not destroy) the specified window"; a child
@@ -966,6 +1504,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->parent = old;
     return 0;
   }
+  w->client = u32_client_in_parent(w); /* fx-winpos: the new parent's coordinates */
   u32_sync_window(w);
   InvalidateRect(h, 0, 1);
   return old;
@@ -1301,6 +1840,40 @@ static UINT directory_list(HWND *hs, BOOL all) {
   }
   return n;
 }
+/* fx-winpos: the top-level windows in the order EnumWindows reports them
+ * (Microsoft Learn, EnumWindows: top to bottom of the Z order; Wine 10.0
+ * server/window.c get_window_list). The window directory lists every
+ * process's windows; the places this process's own windows take in that
+ * list are filled with them in this USER's stacking order, topmost first.
+ * UINT32_MAX when the directory cannot be read. */
+static UINT top_level(HWND *hs) {
+  UINT n = directory_list(hs, 0);
+  if (n == UINT32_MAX)
+    return n;
+  HWND local[U32_WINDOWS];
+  UINT count = list(0, local, 0), next = 0;
+  for (UINT i = 0; i < n && next < count; i++)
+    if (u32_window(hs[i]) && !u32_window(hs[i])->parent)
+      hs[i] = local[next++];
+  return n;
+}
+/* Each listed window that still exists goes to PROC until it returns
+ * FALSE; RESULT is what an empty list returns (Wine 10.0 user32/win.c
+ * enum_windows: TRUE for EnumWindows and EnumThreadWindows, FALSE for
+ * EnumChildWindows). TID, when nonzero, keeps that thread's windows. */
+static BOOL enumerate_list(const HWND *hs, UINT n, DWORD tid, WNDENUMPROC proc, LPARAM l,
+                           BOOL result) {
+  for (UINT i = 0; i < n; i++) {
+    if (!IsWindow(hs[i]) || (tid && GetWindowThreadProcessId(hs[i], 0) != tid))
+      continue;
+    UINT saved = u32_suspend();
+    result = proc(hs[i], l) != 0;
+    u32_resume(saved);
+    if (!result)
+      break;
+  }
+  return result;
+}
 BOOL W32API EnumWindows(WNDENUMPROC proc, LPARAM l) {
   U32_GUARD;
   if (!proc)
@@ -1308,44 +1881,60 @@ BOOL W32API EnumWindows(WNDENUMPROC proc, LPARAM l) {
   HWND *hs = u32_alloc(4096 * sizeof(*hs));
   if (!hs)
     return 0;
-  UINT n = directory_list(hs, 0);
-  BOOL ok = n != UINT32_MAX;
-  if (ok)
-    for (UINT i = 0; i < n; i++)
-      if (IsWindow(hs[i])) {
-        UINT saved = u32_suspend();
-        BOOL more = proc(hs[i], l);
-        u32_resume(saved);
-        if (!more) {
-          ok = 0;
-          break;
-        }
-      }
+  UINT n = top_level(hs);
+  BOOL ok = n != UINT32_MAX && enumerate_list(hs, n, 0, proc, l, 1);
   u32_free(hs);
   return ok;
+}
+/* fx-winpos: EnumThreadWindows, the top-level windows of one thread in
+ * the order of EnumWindows (Microsoft Learn, EnumThreadWindows; Wine 10.0
+ * user32/win.c; Wine's user32 conformance test win.c test_enum_thread_windows:
+ * TRUE when every callback returned TRUE, also with no window). */
+BOOL W32API EnumThreadWindows(DWORD tid, WNDENUMPROC proc, LPARAM l) {
+  U32_GUARD;
+  if (!proc)
+    return u32_fail(87);
+  HWND *hs = u32_alloc(4096 * sizeof(*hs));
+  if (!hs)
+    return 0;
+  UINT n = top_level(hs);
+  BOOL ok = n != UINT32_MAX && enumerate_list(hs, n, tid, proc, l, 1);
+  u32_free(hs);
+  return ok;
+}
+/* The descendants of PARENT depth first, each level in its stacking order
+ * (a child, then its own children, then the next sibling: Wine 10.0
+ * server/window.c get_window_list with children). */
+static UINT descendants(HWND parent, HWND *out, UINT n, UINT depth) {
+  HWND level[U32_WINDOWS];
+  UINT count = list(parent, level, 0);
+  for (UINT i = 0; i < count && n < 4096; i++) {
+    out[n++] = level[i];
+    if (depth < U32_WINDOWS)
+      n = descendants(level[i], out, n, depth + 1);
+  }
+  return n;
 }
 BOOL W32API EnumChildWindows(HWND parent, WNDENUMPROC proc, LPARAM l) {
   U32_GUARD;
   if (!proc)
     return u32_fail(87);
-  if (parent == U32_DESKTOP)
+  if (parent == U32_DESKTOP || !parent)
     return EnumWindows(proc, l);
   HWND *hs = u32_alloc(4096 * sizeof(*hs));
   if (!hs)
     return 0;
-  UINT n = directory_list(hs, 1);
-  BOOL ok = n != UINT32_MAX;
-  if (ok)
-    for (UINT i = 0; i < n; i++)
-      if (IsChild(parent, hs[i])) {
-        UINT saved = u32_suspend();
-        BOOL more = proc(hs[i], l);
-        u32_resume(saved);
-        if (!more) {
-          ok = 0;
-          break;
-        }
-      }
+  BOOL ok;
+  if (u32_window(parent))
+    ok = enumerate_list(hs, descendants(parent, hs, 0, 0), 0, proc, l, 0);
+  else {
+    /* another process's window: the directory's order */
+    UINT n = directory_list(hs, 1), kept = 0;
+    for (UINT i = 0; n != UINT32_MAX && i < n; i++)
+      if (IsChild(parent, hs[i]))
+        hs[kept++] = hs[i];
+    ok = n != UINT32_MAX && enumerate_list(hs, kept, 0, proc, l, 0);
+  }
   u32_free(hs);
   return ok;
 }
@@ -1521,7 +2110,71 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   case 0x11:  /* WM_QUERYENDSESSION */
   case 0x218: /* G11 WM_POWERBROADCAST: TRUE, a query is granted */
   case WM_NCCREATE:
+  case WM_QUERYOPEN: /* fx-winpos: a minimized window may be restored */
     return 1;
+  /* fx-winpos (Microsoft Learn, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED,
+   * WM_NCCALCSIZE; Wine 10.0 win32u/defwnd.c handle_window_pos_changing,
+   * handle_window_pos_changed): a sizable or overlapped window is held to
+   * its WM_GETMINMAXINFO tracking sizes (the smallest one not while
+   * minimized); WM_WINDOWPOSCHANGED becomes WM_MOVE with the client origin
+   * unless the client area kept its place, and WM_SIZE with the client size
+   * and the state unless it kept its size and the state did not change; the
+   * client area is the window rectangle without the frame and USER's bands
+   * (menu bar, scroll bars). */
+  case WM_WINDOWPOSCHANGING: {
+    WINDOWPOS *pos = (WINDOWPOS *)lp;
+    if (!w || !pos || (pos->flags & SWP_NOSIZE) ||
+        (!(w->style & WS_THICKFRAME) && (w->style & (WS_POPUP | WS_CHILD))))
+      return 0;
+    MINMAXINFO mmi;
+    u32_minmax(w, &mmi, 0);
+    if (pos->cx > mmi.ptMaxTrackSize.x)
+      pos->cx = mmi.ptMaxTrackSize.x;
+    if (pos->cy > mmi.ptMaxTrackSize.y)
+      pos->cy = mmi.ptMaxTrackSize.y;
+    if ((w = u32_window(h)) && !(w->style & WS_MINIMIZE)) {
+      if (pos->cx < mmi.ptMinTrackSize.x)
+        pos->cx = mmi.ptMinTrackSize.x;
+      if (pos->cy < mmi.ptMinTrackSize.y)
+        pos->cy = mmi.ptMinTrackSize.y;
+    }
+    return 0;
+  }
+  case WM_WINDOWPOSCHANGED: {
+    const WINDOWPOS *pos = (const WINDOWPOS *)lp;
+    if (!w || !pos)
+      return 0;
+    UINT flags = pos->flags;
+    RECT c = u32_client_in_parent(w);
+    if (!(flags & SWP_NOCLIENTMOVE))
+      u32_invoke(h, WM_MOVE, 0, (uint16_t)c.left | ((uint32_t)(uint16_t)c.top << 16));
+    if ((w = u32_window(h)) && (!(flags & SWP_NOCLIENTSIZE) || (flags & SWP_STATECHANGED))) {
+      w->need_size = 0; /* fx-mdi: the size messages of the first show are delivered */
+      if (w->style & WS_MINIMIZE)
+        u32_invoke(h, WM_SIZE, SIZE_MINIMIZED, 0);
+      else
+        u32_invoke(h, WM_SIZE, w->style & WS_MAXIMIZE ? SIZE_MAXIMIZED : SIZE_RESTORED,
+                   (uint16_t)(c.right - c.left) | ((uint32_t)(uint16_t)(c.bottom - c.top) << 16));
+    }
+    return 0;
+  }
+  case WM_NCCALCSIZE: {
+    RECT *r = !lp ? 0 : wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
+    if (!w || !r)
+      return 0;
+    int bx, by, top, right, bottom;
+    u32_frame(w->style, w->exstyle, &bx, &by);
+    u32_nonclient(w, &top, &right, &bottom);
+    r->left += bx;
+    r->top += by + top;
+    r->right -= bx + right;
+    r->bottom -= bx + bottom;
+    if (r->right < r->left)
+      r->right = r->left;
+    if (r->bottom < r->top)
+      r->bottom = r->top;
+    return 0;
+  }
   case WM_CLOSE:
     return DestroyWindow(h), 0;
   case WM_PAINT: {
@@ -1540,6 +2193,16 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return u32_gdi->fill((HDC)wp, &r, w->cls->c.hbrBackground);
     }
     return 0;
+  case WM_NCACTIVATE:
+    /* fx-mdi: the caption state; USER draws the captions of child windows
+     * (an MDI child is active independently of its frame). TRUE lets the
+     * change proceed. */
+    if (w) {
+      w->nc_active = !!wp;
+      if (w->parent && (w->style & WS_CAPTION) == WS_CAPTION && IsWindowVisible(h))
+        u32_paint_frame(h);
+    }
+    return 1;
   case WM_SETREDRAW:
     if (w) {
       w->redraw = !!wp;
@@ -1577,6 +2240,8 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       w32_copy(w->title, old, 256);
       return 0;
     }
+    if (w->parent && (w->style & WS_CAPTION) == WS_CAPTION && IsWindowVisible(h))
+      u32_paint_frame(h); /* fx-mdi: a child's caption shows its title */
     if (w->wire) {
       uint8_t b[68];
       UINT n = u32_utf8((char *)b + 4, 64, w->title);

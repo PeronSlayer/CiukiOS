@@ -193,6 +193,21 @@ static void registry_status(void)
     assert(!size_of(TRIDENT_FILE) && !size_of(TRIDENT_KEY) && !size_of(DISPLAY_RETRY_PATH) && size_of(LEGACY));
     retry_mode=false;
 
+    /* A third declared path is needed when two older 2D markers coexist
+     * with a separately retained 3D probe. Retry clears all four records. */
+    const struct display_driver three_paths={.id="unichrome",.attempt_files={LEGACY,
+        "C:/system/settings/via2d.cfg","C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"}};
+    const struct pci_func three_pci={.vendor=0x1106,.device=0x3122};
+    const char *three_files[]={"C:/system/settings/accel-unichrome-1106-3122.cfg",LEGACY,
+        "C:/system/settings/via2d.cfg","C:/system/settings/accel-3d-unichrome-1106-3122.cfg"};
+    reset(); retry_mode=true;
+    for (unsigned i=0;i<ARRAY_SIZE(three_files);i++) put(three_files[i],"attempt\n");
+    assert(!prepare(&three_paths,&three_pci,&retained) && retained);
+    put(DISPLAY_RETRY_PATH,"driver=unichrome\npci=1106:3122\n");
+    assert(!prepare(&three_paths,&three_pci,&retained) && !retained);
+    for (unsigned i=0;i<ARRAY_SIZE(three_files);i++) assert(!size_of(three_files[i]));
+    assert(!size_of(DISPLAY_RETRY_PATH)); retry_mode=false;
+
     /* "%04x" is the PCI device id: one Voodoo's record never blocks another. */
     struct pci_func voodoo={.vendor=0x121a,.device=0x0005};
     reset(); put("C:/system/settings/tdfx0005.cfg","attempt\n");

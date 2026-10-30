@@ -13,6 +13,9 @@
  *          (apps/dosbox/loading.h DOSBOX_EARLY_EXIT_MS, dosbox replay 23/32);
  *   close  a plain DOS Box at its idle C:\> prompt is closed from the desktop
  *          (close button, Alt+F4): CLOSE ends the VM and the window closes;
+ *   pif    fx-pif: DOOM's stored PIF settings (Memory limits, a Windows
+ *          shortcut key given to the program, Run maximised, a shortcut key)
+ *          reach CREATE, POLICY and the desktop; otherwise as frame;
  *   fullscreen  fx-dosfull on a display that accepts full screen: the DOS Box
  *          enters full screen by itself at the game's mode 13h; the user's
  *          Alt+Enter (the kernel input path) returns it to the window, which
@@ -39,7 +42,7 @@ static char game_line[128];
 static unsigned game_line_length, game_lines, game_execs, game_draws, game_calls[32];
 static char game_program[128];
 static bool game_stepping;
-int game_mode;                      /* 0 frame, 1 exit, 2 close, 3 fullscreen */
+int game_mode;                      /* 0 frame, 1 exit, 2 close, 3 fullscreen, 4 pif */
 static uint64_t game_fs_entered, game_fs_returned;
 /* The window closes on a game frame drawn after full screen settled: the
  * refused request (frame, exit) or the user's return (fullscreen). */
@@ -161,6 +164,14 @@ int game_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             CHECK(game_vm && game_vm->game == (game_mode == 2 ? 0u : 2u));
             game_state = GUEST_BOOT; game_state_at = g_ticks;
             printf("kernel: CREATE game=%u id=%u state=%u\n", game_vm->game, c->id, c->state);
+            if (game_mode == 4) {
+                /* fx-pif: the profile's limits are the VM's, before its DOS boots. */
+                uint16_t bda = 0;
+                CHECK(game_vm->conventional_kb == 400 && !dosvm_read(game_vm, 0x413, &bda, 2) && bda == 400);
+                CHECK(game_vm->memory.ems_kb == 2048 && game_vm->memory.xms_kb == CIUKI_DOSVM_LIMIT_NONE && game_vm->memory.dpmi_kb == 4096);
+                printf("kernel: PIF limits conventional=%u KB ems=%u KB xms=none dpmi=%u KB\n", game_vm->conventional_kb,
+                       game_vm->memory.ems_kb, game_vm->memory.dpmi_kb);
+            }
         } else printf("kernel: CREATE error=%d\n", e);
     }
     if (op == CIUKI_DOSVM_INPUT || op == CIUKI_DOSVM_LAUNCH) game_guest_step();
@@ -202,13 +213,15 @@ void game_sleep(unsigned ms)
 
 int game_dosbox_main(int, char **);
 int game_stored_usage(void);
+void game_pif_profile(void);
+unsigned game_policy(uint32_t out[4], uint32_t *last_run, uint64_t *last_at, unsigned *total);
 void game_debug_surfaces(void);
 uint64_t game_window_closed(void), game_close_requested(void);
 int main(int argc, char **argv)
 {
     CHECK(argc <= 2);
     const char *mode = argc == 2 ? argv[1] : "frame";
-    game_mode = !strcmp(mode, "exit") ? 1 : !strcmp(mode, "close") ? 2 : !strcmp(mode, "fullscreen") ? 3 : 0;
+    game_mode = !strcmp(mode, "exit") ? 1 : !strcmp(mode, "close") ? 2 : !strcmp(mode, "fullscreen") ? 3 : !strcmp(mode, "pif") ? 4 : 0;
     CHECK(game_mode || !strcmp(mode, "frame"));
     fs_refuse = game_mode != 3;          /* the QEMU standard VGA keeps the window (f3-29) */
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
@@ -228,6 +241,7 @@ int main(int argc, char **argv)
     sleep_hook = game_sleep_hook;
     char *game_argv[] = {"dosbox", "--name=DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", 0};
     char *plain_argv[] = {"dosbox", 0};
+    if (game_mode == 4) game_pif_profile();
     int result = game_mode == 2 ? game_dosbox_main(1, plain_argv) : game_dosbox_main(3, game_argv);
     struct dosvm *v = game_vm;
     if (game_mode == 1 || game_mode == 2) {
@@ -272,6 +286,19 @@ int main(int argc, char **argv)
         printf("PASS DOS game full screen: entered at the first graphics mode %llu ms after EXEC, Alt+Enter back to the "
                "window remembered as Window, frames in the window, no second entry\n",
                (unsigned long long)(game_fs_entered - game_exec_at));
+    } else if (game_mode == 4) {
+        /* The kernel holds the program's Windows shortcut keys; the desktop
+         * had Run, the shortcut key, no screen saver and the exclusive mouse
+         * before the window existed. */
+        uint32_t policy[4], last_run; uint64_t last_at; unsigned total;
+        CHECK(v->guest_keys == CIUKI_DOSVM_KEY_ALT_ENTER && game_policy(policy, &last_run, &last_at, &total) == 1);
+        CHECK(policy[0] == 2u /* DESK_DOS_EXCLUSIVE, apps/desktop/protocol.h */ && policy[1] == (CIUKI_DOSVM_KEYS & ~CIUKI_DOSVM_KEY_ALT_ENTER) &&
+              policy[2] == ('D' | 0x600u) && policy[3] == 0);
+        /* Run minimised: stated once the command was typed (after EXEC). */
+        CHECK(total == 2 && last_run == 1 && game_exec_at && last_at >= game_exec_at);
+        CHECK(fs_begins == 1 && v->fullscreen_refusals == 1 && game_draws_after);
+        puts("PASS DOS game PIF settings: conventional/EMS/XMS/DPMI limits in CREATE before boot, Alt+Enter given to the program in POLICY, "
+             "shortcut key, screen saver and exclusive mouse to the desktop before CREATE_WINDOW, Run minimised once the program was typed");
     } else {
         CHECK(fs_begins == 1 && v->fullscreen_refusals == 1 && !v->fullscreen && game_stored_usage() < 0 && game_draws_after);
         puts("PASS DOS game refused full screen: one automatic request at mode 13h, refused, the game continued in its window, no usage stored");

@@ -73,6 +73,36 @@ static bool perf_guest_isr(const struct dosvm *v)
     }
     return false;
 }
+/* A trap can be preempted, or sampled by the VM clock worker while off CPU.
+ * The production task counter excludes both suspension and physical IRQs.
+ * Host transports without that counter retain the phase/switch clock. */
+static uint64_t perf_io_stamp(const struct dosvm *v)
+{
+    if (!g_tsc_per_ms) return 0;
+    if (cpu_path_clock)
+        return g_current == v->task ? cpu_path_clock() : v->task->run_cycles;
+    return v->perf.monitor_cycles +
+        (v->perf.phase == 2 ? dosvm_perf_stamp() - v->perf.stamp : 0);
+}
+static void perf_io_begin(struct dosvm *v, bool candidate)
+{
+    v->perf.io_timed = candidate;
+    if (!candidate) return;
+    v->perf.io_stamp = perf_io_stamp(v);
+    v->perf.io_foreground = !perf_guest_isr(v);
+}
+uint64_t dosvm_io_clock(struct dosvm *v)
+{
+    if (v->perf.io_timed && v->perf.trap_active && v->perf.io_valid) {
+        uint64_t now = perf_io_stamp(v), cycles = now - v->perf.io_stamp;
+        v->perf.io_stamp = now;
+        if (!v->fullscreen_parked) {
+            v->perf.io_cycles += cycles;
+            if (v->perf.io_foreground) v->pit.foreground_cycles += cycles;
+        }
+    }
+    return v->perf.io_cycles;
+}
 static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
 {
     uint32_t flags = irq_save();
@@ -192,6 +222,7 @@ void dosvm_startup_report(struct dosvm *v, bool force)
 static void perf_exit_end(struct dosvm *v)
 {
     uint32_t flags = irq_save();
+    (void)dosvm_io_clock(v); /* close I/O time before clearing trap_active */
     perf_boundary(v, 2);
     {
         v->perf.cost_count[v->perf.cause]++;

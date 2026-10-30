@@ -156,6 +156,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
             if (!error && !verify) error = dosvm_write(v, buffer + completed * 512, v->sector, 512);
         }
         if (error) break;
+        dosvm_fullscreen_io_progress(v);
     }
     if (dap) {
         uint16_t done = completed;
@@ -265,6 +266,28 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         return 0;
     }
     case 9: return dosvm_kbd_bios(v);
+    case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: case 0x0F: {
+        /* Default unused master IRQ handlers own their EOI, just as a
+         * firmware handler does. A specific EOI preserves any unrelated
+         * ISR bit; spurious IRQ7 has no ISR7 and needs no EOI. */
+        uint32_t eoi = 0x60u | (vector - 8);
+        if (v->monitor.pic[0].isr & (1u << (vector - 8)))
+            dosvm_io(v, 0x20, 1, true, &eoi);
+        return 0;
+    }
+    case 0x70: case 0x71: case 0x72: case 0x73:
+    case 0x74: case 0x75: case 0x76: case 0x77: {
+        /* Slave first, then cascade. A spurious IRQ15 owns only the
+         * master's cascade service bit (Intel 8259A). */
+        uint32_t eoi = 0x60u | (vector - 0x70);
+        if (v->monitor.pic[1].isr & (1u << (vector - 0x70)))
+            dosvm_io(v, 0xA0, 1, true, &eoi);
+        eoi = 0x62;
+        if ((v->monitor.pic[0].isr & 4u) &&
+            (!v->monitor.pic[0].sfnm || !v->monitor.pic[1].isr))
+            dosvm_io(v, 0x20, 1, true, &eoi);
+        return 0;
+    }
     case 0x33: return dosvm_mouse_bios(v, f);
     case 0x1C: return 0;
     case 0x10: return dosvm_vga_bios(v, f);
@@ -275,7 +298,7 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         low(&f->tf.eax, u16(equipment)); return 0;
     }
     case 0x17: return dosvm_lpt_bios ? dosvm_lpt_bios(v,f) : 0;
-    case 0x12: low(&f->tf.eax, 640); return 0;
+    case 0x12: low(&f->tf.eax, v->conventional_kb ? v->conventional_kb : 640); return 0; /* fx-pif: PIF conventional total */
     case 0x13: {
         uint64_t begin = dosvm_perf_clock(), tick = g_ticks;
         int e = disk_bios(v, f);
@@ -416,7 +439,7 @@ int dosvm_bios_init(struct dosvm *v)
     }
     static const uint8_t timer[] = {0xCD,0xFE,0x50,0xB0,0x20,0xE6,0x20,0x58,0xCD,0x1C,0xCF};
     memcpy(rom + 8 * 16, timer, sizeof(timer));
-    bda16(v, 0x410, 0x822); bda16(v, 0x413, 640);
+    bda16(v, 0x410, 0x822); bda16(v, 0x413, v->conventional_kb ? v->conventional_kb : 640);
     bda16(v, 0x41A, 0x1E); bda16(v, 0x41C, 0x1E);
     bda16(v, 0x480, 0x1E); bda16(v, 0x482, 0x3E);
     uint8_t mode = 3, rows = 24, disks = 1;

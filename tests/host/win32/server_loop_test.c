@@ -38,7 +38,9 @@ static int loop_close(int);
 
 static struct wr_server *server;
 static uint64_t clock_ms, request_time;
-static unsigned waits, packets, notifications, mode, connection,slow_records;
+static unsigned waits, packets, notifications, mode, connection;
+static unsigned console_notifications, rejected_descriptors;
+static unsigned slow_records;
 static char slow_record[160];
 static struct w32r_packet request_packet;
 static int loop_clock(clockid_t id,struct timespec *t)
@@ -47,7 +49,7 @@ static int loop_clock(clockid_t id,struct timespec *t)
     t->tv_sec=(time_t)(clock_ms/1000);t->tv_nsec=(long)(clock_ms%1000)*1000000;
     return 0;
 }
-static int loop_close(int fd){assert(fd==123);return 0;}
+static int loop_close(int fd){assert(fd>=123 && fd<=126);if(fd==124||fd==125)rejected_descriptors++;return 0;}
 static int empty_read(void *o,const char *n,uint8_t **p,size_t *len)
 {(void)o;(void)n;(void)p;(void)len;return 0;}
 static int discard_write(void *o,const char *n,const void *p,size_t len)
@@ -101,6 +103,13 @@ static void prepare_request(void)
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
     assert(fd==123 && flags==1);
+    if(mode==3){
+        if(!waits || packets==3){errno=EAGAIN;return -1;}
+        memset(m,0,sizeof(*m));m->length=8;m->fd_count=1;m->fds[0]=124+(int)packets;
+        m->sender_pid=(uint32_t)getppid()+(packets==0);
+        uint32_t words[2]={W32C_WATCH_MAGIC,packets==1?2u:1u};memcpy(m->data,words,8);
+        packets++;return 1;
+    }
     if(waits!=1 || packets){errno=EAGAIN;return -1;}
     /* Transport work can itself take time: dispatch must refresh after it. */
     clock_ms+=17;request_time=clock_ms;
@@ -109,6 +118,11 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
+    if(mode==3){
+        assert(fd==126 && flags==DONTWAIT && m->length==4 && !m->fd_count);
+        uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC);
+        console_notifications++;return 1;
+    }
     assert(fd==123 && flags==1 && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error);
     /* Reading the completed transaction below must succeed too. */
@@ -130,6 +144,19 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
         assert(a->pid==(uint32_t)getppid() && a->endpoint==11);notifications++;return 0;
     }
     assert(a->action==W32_SVC_WAIT);
+    if(mode==3){
+        waits++;assert(a->pid==W32_INFINITE);
+        if(packets<3)return 0;
+        assert(console_watch==126 && rejected_descriptors==2 && console_notifications==1);
+        struct {struct w32r_request r;char empty[2];} request={.r={.version=1,
+            .op=W32C_OP,.index=W32C_ALLOC,.path_bytes=1,.name_bytes=1}};
+        struct w32r_reply reply;size_t used;
+        assert(!wr_dispatch(server,(uint32_t)getppid(),&request,sizeof(request.r)+2,&reply,sizeof(reply),&used));
+        assert(!reply.error && console_notifications==2);
+        assert(!wr_exit(server,(uint32_t)getppid()) && console_notifications==3);
+        puts("PASS main-loop console watch: unauthorized/malformed FDs closed, authenticated allocation/last-exit notification");
+        stopping=1;return 0;
+    }
     if(!waits++){
         assert(a->pid==W32_INFINITE);
         clock_ms+=60000;return 0; /* the idle service really sleeps */
@@ -155,8 +182,8 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<4);
-    if(mode==3){
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<5);
+    if(mode==4){
         struct wr_server s={.io={.log=log_line}};uint64_t last=UINT64_MAX;
         clock_ms=250;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(!slow_records);
         clock_ms=251;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(slow_records==1);
@@ -168,7 +195,8 @@ int main(int argc,char **argv)
     }
     clock_ms=100;prepare_request();
     char *args[]={"w32srv",NULL};
-    assert(!w32srv_main(1,args));assert(waits==2 && packets==1);
+    assert(!w32srv_main(1,args));
+    assert(mode==3 ? waits==4 && packets==3 : waits==2 && packets==1);
     puts("TRACE fx-w32idle server idle requests=0 runnable_grace_ms=0 sleep_ms=60000 wait_enrollments=1");
     return 0;
 }

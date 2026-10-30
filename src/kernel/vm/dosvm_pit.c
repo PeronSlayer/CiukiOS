@@ -61,7 +61,7 @@ static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 void dosvm_pit_init(struct dosvm *v)
 {
     memset(&v->pit, 0, sizeof(v->pit));
-    v->pit.guest_at = dosvm_guest_clock(v);
+    v->pit.guest_at = dosvm_guest_clock(v) + dosvm_io_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
         c->reload = c->pending = 65536; c->access = 3;
@@ -76,7 +76,11 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     dosvm_pit_sync(v);
     uint8_t b = *value;
     if (port == 0x61) {
-        if (write) { v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1); }
+        if (write) {
+            bool started=(b&3)==3 && v->pit.speaker!=3;
+            v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1);
+            if (started && dosvm_sound_played) dosvm_sound_played(v->info.key);
+        }
         else *value = v->pit.speaker | (v->pit.channel[1].out ? 0x10 : 0) | (v->pit.channel[2].out ? 0x20 : 0);
         return 0;
     }
@@ -263,7 +267,9 @@ void dosvm_pit_sync(struct dosvm *v)
 {
     if (!g_tsc_per_ms) return;
     uint32_t flags = irq_save();
-    uint64_t guest = dosvm_guest_clock(v), cycles = guest - v->pit.guest_at;
+    /* A polled IN/OUT executes in the monitor. Excluding that execution
+     * makes the oscillator run slower as polling becomes more frequent. */
+    uint64_t guest = dosvm_guest_clock(v) + dosvm_io_clock(v), cycles = guest - v->pit.guest_at;
     v->pit.guest_at = guest;
     if (v->pit.halted) {
         uint64_t now = dosvm_perf_clock();

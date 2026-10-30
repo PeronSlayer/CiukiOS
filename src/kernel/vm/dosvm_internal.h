@@ -223,9 +223,15 @@ struct dosvm {
     bool fullscreen_suspended;
     bool window_marking;
     uint8_t window_idle; /* zero: default; otherwise sensitivity + 1 */
+    /* fx-pif: POLICY guest_keys (CIUKI_DOSVM_KEY_*), the Windows shortcut keys
+     * this program receives; and the CREATE conventional total in KB (640
+     * unless limited), reported by INT 12h and 0040:0013. */
+    uint16_t guest_keys;
+    uint16_t conventional_kb;
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
+    bool fullscreen_retry; /* watchdog return: a new mode/store may rearm auto entry */
     /* f3-61: why the last full-screen session ended (enum dosvm_fullscreen_cause),
      * kept until the next entry for STATUS/probe evidence. */
     uint8_t fullscreen_cause;
@@ -416,6 +422,10 @@ struct dosvm {
         uint64_t last_remap;
         uint32_t exits[6]; /* #GP, #PF, #DB, host timer, other, protected-mode total */
         uint64_t guest_cycles, monitor_cycles, present_cycles, harvest_cycles, log_cycles;
+        /* Scheduled trapped-I/O execution belongs to device time too, but
+         * retains its monitor performance attribution. */
+        uint64_t io_cycles, io_stamp;
+        bool io_timed, io_foreground;
         uint64_t stamp, report_tick;
         /* Independent UART window: leave every existing disk family at 5s. */
         struct {
@@ -633,6 +643,8 @@ bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
 void dosvm_perf_report(struct dosvm *);
+void dosvm_fullscreen_io_progress(struct dosvm *);
+void dosvm_fullscreen_video(struct dosvm *);
 void dosvm_perf_dump(struct dosvm *);
 void dosvm_startup_report(struct dosvm *, bool force);
 struct dosvm *dosvm_lookup(struct dosvm_key);
@@ -711,6 +723,8 @@ int dosvm_disk_open(struct dosvm *, const char *base);
 /* fx-4: the same, naming the failed step (a static string) for the
  * creation refusal record. */
 int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
+/* Fallible orderly preparation; retains all files and provider ownership. */
+int dosvm_disk_seal(struct dosvm *);
 int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);

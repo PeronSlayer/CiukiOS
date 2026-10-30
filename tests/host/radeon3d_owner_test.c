@@ -24,10 +24,12 @@ static bool prepared3;
 static void *allocations3[32];
 static unsigned allocations_count3, reserves3;
 static uint32_t page_sizes3[32], page_bytes3;
+static void bgqual_observe(const char *line);
 void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    bgqual_observe(line);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
 }
 static void *backing_alloc3(size_t bytes)
@@ -130,11 +132,17 @@ static uint32_t read_engine3(void *ctx,uint32_t reg)
 static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
 { (void)ctx;(void)reg;(void)value;assert(locked3);stores3++; }
 static void drain_engine3(void *ctx) { (void)ctx; }
-static uint64_t clock_engine3(void *ctx) { (void)ctx;return 0; }
+static uint64_t bgqual_clock3;
+static uint64_t clock_engine3(void *ctx) { (void)ctx;return bgqual_clock3; }
 static int delay_engine3(void *ctx,uint32_t us) { (void)ctx;(void)us;return 0; }
 int radeon_engine_idle(struct radeon_engine *s) { return s->cpu_safe ? 0 : -EIO; }
 void radeon_engine_quarantine(struct radeon_engine *s,const char *reason)
 { s->active=false;s->quarantined=true;s->cpu_safe=false;s->reason=reason; }
+#define BGQUAL_CLOCK bgqual_clock3
+#define BGQUAL_LOCKED locked3
+#define BGQUAL_WRITES packets3
+#include "render3d_bgqual_fixture.h"
+extern void radeon3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
@@ -152,10 +160,16 @@ int main(int argc,char **argv)
     if (variant3==8) pci3.bar[0]|=4; /* unsupported 64-bit BAR, no sizing */
     if (variant3!=3) radeon3d_bind_vfs(&storage);
     radeon3d_boot_diagnostic(&engine3,&fb3);
+    bgqual_drain(radeon3d_desktop_presented,42);
     unsigned previous_logs=logs3; radeon3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!locked3 && !prepared3 && !engine3.render3d_qualified);
     if (claimed3) assert(reserves3==1);
     assert(!packets3); /* every variant stops before the first vertex command */
+    if (bgqual_test) {
+        assert(!strcmp(bgqual_test,"stale") && !claimed3 && !commits && !quarantined3);
+        for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
+        puts("PASS Radeon queued old generation refused before first write"); return 0;
+    }
     if (variant3==0) assert(!logs3 && !claimed3 && !commits);
     else if (variant3==1 || variant3==3 || variant3==8 || variant3==12 || variant3==13) assert(!claimed3 && !commits && !stores3);
     else if (variant3==7 || variant3==10) assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14 && !stores3);

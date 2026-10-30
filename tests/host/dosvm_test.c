@@ -34,7 +34,9 @@ static void host_clock_tick(void);
 #define P2V(p) ((void *)(ram + (p)))
 #define V2P(p) ((uint32_t)((uint8_t *)(p) - ram))
 /* T23-sized host: window isolation tests keep multiple default VMs live. */
+#ifndef HOST_PAGES
 #define HOST_PAGES (256u * 1024u * 1024u / PAGE_SIZE)
+#endif
 static unsigned checks, used_pages, heap_blocks, allocation_calls, fail_at;
 static unsigned withheld_pages; /* model other host consumers for admission */
 static bool allocated[HOST_PAGES];
@@ -154,6 +156,8 @@ void panic(const char *fmt, ...) { fprintf(stderr,"unexpected panic: %s\n",fmt);
 static unsigned dosvm_logs;
 static unsigned dpmi_fail_logs;
 static char last_dpmi_fail_log[256];
+static unsigned dpmi_memory_logs;
+static char last_dpmi_memory_log[256];
 static char last_dosvm_log[256];
 static char last_return_log[256];       /* fx-22: [dosvm] fullscreen_return */
 static unsigned destroy_display_failures; /* fx-22 */
@@ -185,6 +189,14 @@ void klog_periodic(const char *fmt, ...)
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt, "[dpmi] memory ", 14)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(last_dpmi_memory_log, sizeof(last_dpmi_memory_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(last_dpmi_memory_log));
+        dpmi_memory_logs++;
+        return;
+    }
     if (!strncmp(fmt, "[dpmi] fail ", 12)) {
         va_list ap; va_start(ap, fmt);
         int n = vsnprintf(last_dpmi_fail_log, sizeof(last_dpmi_fail_log), fmt, ap);
@@ -1141,6 +1153,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_audio_test.inc"
 #include "dosvm_dpmi_test.inc"
 #include "dosvm_dpmi_lock_test.inc"
+#include "dosvm_dpmi_memory_test.inc"
 #include "dosvm_timer_test.inc"
 #include "dosvm_vmaudio_test.inc"  /* f4-05: VM sources in the mixer (separate units) */
 #include "dosvm_game_audio_test.inc" /* f4-13: physical cursor and game protocols */
@@ -1172,8 +1185,10 @@ static void test_memory_services(bool locked)
 #include "dosvm_fx4_test.inc"
 #include "dosvm_fx16_test.inc"     /* fx-16: T23 trial e831e685 replays */
 #include "dosvm_dospic_test.inc"   /* fx-dospic: early EOI and handler completion */
+#include "dosvm_irq0poll_test.inc"
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
+#include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
 #include "dosvm_opl_detection_test.inc"
 #include "dosvm_opl_wait_test.inc"
@@ -1196,10 +1211,14 @@ static void test_t23dosperf(void) {}
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
+#include "dosvm_dpmiconf_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_HOCUSVGA")) { test_hocusvga(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1210,11 +1229,11 @@ int main(void)
     if (getenv("CIUKI_VM_101_REVOKE_RACE")) { test_101_revoke_races(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_BENCH")) { bench_101_video(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_VIDEO")) { test_101_video(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_coverage(); test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2_FULLSCREEN")) { test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_MPU")) { test_mpu_uart(); test_vm_midi(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); test_pif_limits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SAVE_TEST")) {
@@ -1265,6 +1284,8 @@ int main(void)
     test_vga_transaction_bound();
     test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
     test_dpmi_lock();
+    test_dpmiconf();
+    test_dpmi_memory();
     test_video();
     test_hocusvga();
     test_programmatic_clipboard();
@@ -1290,6 +1311,7 @@ int main(void)
     test_cost_bursts();
     test_fx27();
     test_gameport();
+    test_irq0poll();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
@@ -1307,6 +1329,7 @@ int main(void)
     test_fullscreen_dosfull();
     test_fullscreen_vbe();
     test_vbe_window();
+    test_vbe_coverage();
     test_vbe_native_war2_t23();
     test_vbe_native_lease_fast_paths();
     test_101_native();
@@ -1316,6 +1339,7 @@ int main(void)
     CHECK(guest_enters==4 && deletes>1); /* includes f3-40 worker IRQ reentry */
     test_startup_boot();
     test_dos_properties();
+    test_pif_limits();
     test_pool_paging(); /* f3-46: last, it attaches the production pager */
     free(ram);
     printf("dosvm host tests: PASS (%u checks, max record %u bytes)\n",checks,max_record);
