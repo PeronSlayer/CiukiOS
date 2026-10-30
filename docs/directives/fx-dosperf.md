@@ -397,3 +397,24 @@ Assert that journal bytes per file byte stay at about 2× through 20 capacity cy
 - Its journal stopped at 76,036,096 committed bytes, almost exactly where terminal stopped (76,064,256), about 10× the file in both cases.
 
 Two unrelated copies of 3.6–3.7 MB stopping at the same ~72.5 MiB point to a fixed ceiling, on the journal or on the inner volume as the replays allocate, not to a random failure. Find that ceiling as part of the reproduction.
+
+**Amendment 8, addendum 3 (2026-10-30 11:47).** raptor `a5df1811` on `af6a3cec`:
+- **The fault:** `ifs-fail fn=1109 err=-28 name=RAPSW12.SHR dos=39` at `committed_bytes=119,296,000`, for a 1,940,248 B file (about 60× the file). The step took 392 s, with 41 lazy runs.
+- **The close lost data:** the orderly EXIT close then ended with `[dosvm] lifecycle stage=cleanup … result=-30 data_loss=1 retained=0`, after a normal `stage=stop reason=0`. So after the ENOSPC the journal went read-only (EROFS), and **the close lost the session's data**.
+
+Journal size at the ENOSPC against the size of the file being written:
+
+| File size | Journal at the ENOSPC |
+|---|---|
+| 13.2 MB (sw) | 22.0 MB |
+| 10.6 MB (hexen) | 27.1 MB |
+| 5.8 MB (duke3d) | 43.3 MB |
+| 3.6 MB (rott) | 76.0 MB |
+| 3.7 MB (terminal) | 76.1 MB |
+| 1.9 MB (raptor) | 119.3 MB |
+
+The smaller the file, the larger the journal at the fault. That fits a replay loop that rewrites the file repeatedly until a space limit tied to allocation is reached, for example leaked or re-allocated inner clusters on a C: with about 70 MB free.
+
+**Also required:**
+- an ENOSPC, real or not, must never make the journal read-only or turn an orderly close into data loss. The committed state up to the last marker stays sealed and intact; the failed write is reported to DOS, and the session continues writable for files that fit;
+- **test:** a real exhaustion followed by an orderly close keeps every committed byte and reports no data loss.
