@@ -75,6 +75,14 @@ class ResponsivenessAttributionTests(unittest.TestCase):
         gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=ReadFile start_ms=7000 end_ms=7400 ms=400 wait=none blocked_ms=0'])
         self.assertEqual(gap['classification'], 'ciukios-wait')
 
+    def test_wait_timeout_overrun_keeps_system_attribution(self):
+        # Deliberate on-time waits now emit no syscall-slow record. A real
+        # overrun keeps the existing grammar and must still block acceptance.
+        gap = self.replay(lambda t: t + ['[win32] syscall-slow pid=12 tid=23 task=56 name=Wait op=257 action=0 start_ms=6000 end_ms=7251 ms=1251 wait=thread blocked_ms=1251'])
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+        gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=1000') for s in t])
+        self.assertEqual(gap['classification'], 'ciukios-wait') # absence of slow rows never proves CPU work
+
     def test_blocked_thread_is_not_exempt(self):
         gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=300') for s in t])
         self.assertEqual(gap['classification'], 'ciukios-wait')
@@ -984,9 +992,12 @@ class SelftestAcceptanceTests(Base):
         self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
         suite = runner.load_suite('acc-t23')['cases']
         extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        # Promoted installers retain the reviewed explorer's 7200 s deadline;
-        # their individual settle budgets exceed the old 2400 s placeholder.
-        allowance = sum(7200 if 'dos_install' in c else 2400 for c in extra)
+        # A promoted installer is bounded by its measured run (lead 2026-10-30):
+        # min(7200, max(2400, ceil(1.5 * measured_seconds))); the others keep 2400 s.
+        for c in extra:
+            if 'dos_install' in c:
+                self.assertEqual(c['timeout'], min(7200, max(2400, -(-3 * c['dos_install']['measured_seconds'] // 2))), c['id'])
+        allowance = sum(c['timeout'] if 'dos_install' in c else 2400 for c in extra)
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):

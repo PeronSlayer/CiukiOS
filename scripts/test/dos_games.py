@@ -7,6 +7,7 @@ See docs/validation/fx-games20.md for sources and the qualification boundary.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -26,6 +27,12 @@ CACHE = 'build/downloads/dos-titles'
 MAX_BYTES = 96 * 1024**2
 MAX_FILES = 2048
 TITLE_KEYS = {'id', 'name', 'target', 'executable', 'genre', 'coverage_targets', 'audio', 'enter', 'play', 'quit', 'lan', 'calibration', 'installed', 'terms_reviewed', 'music'}
+# Optional: input sent while the game still waits in text mode, before it switches to graphics
+# (Hexen demo's DOS/4GW "Press any key to continue", the Keen engine's "Ready - Press a Key").
+# Optional: input from the main menu into the game, sent after the menu music is proven
+# (Terminal Velocity mixes its music into the digital stream: the check must hear it at the
+# menu before any action can trigger an effect; lead 2026-10-30).
+OPTIONAL_TITLE_KEYS = {'start', 'begin'}
 
 
 def require(ok, message):
@@ -40,7 +47,7 @@ def load(root=ROOT):
     require(isinstance(data, dict) and isinstance(pins, dict) and set(data) == set(pins) == {'schema_version', 'titles'}, 'manifest fields')
     require(type(data['schema_version']) is int and data['schema_version'] == pins['schema_version'] == 1, 'schema version')
     require(isinstance(data['titles'], list) and isinstance(pins['titles'], list), 'title lists')
-    require(all(isinstance(t, dict) and set(t) == TITLE_KEYS for t in data['titles']), 'title fields')
+    require(all(isinstance(t, dict) and TITLE_KEYS <= set(t) <= TITLE_KEYS | OPTIONAL_TITLE_KEYS for t in data['titles']), 'title fields')
     require(len(data['titles']) == len(pins['titles']) == 20, 'exactly twenty titles')
     ids = [t['id'] for t in data['titles']]
     require(len(set(ids)) == 20 and set(ids) == {p['id'] for p in pins['titles']}, 'title/pin census')
@@ -54,6 +61,9 @@ def load(root=ROOT):
         require(title['music'] in ('digital', 'opl', 'general-midi'), 'music source')
         for phase in ('enter', 'play', 'quit'):
             validate_inputs(title[phase])
+        for phase in ('start', 'begin'):
+            if phase in title:
+                validate_inputs(title[phase])
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -204,6 +214,36 @@ def validate_inputs(inputs):
         require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
                 'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
     require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
+
+
+def start_step(title):
+    """The optional `start` phase (lead 2026-10-30): some games wait for a key in text mode before
+    they switch to graphics (Hexen demo: DOS/4GW "4 Level Demo Version. Press any key to
+    continue."; Keen 4 and Bio Menace: the detection screen's "Ready - Press a Key"). Its input
+    goes to the DOS Box window right after the VM is created and before the graphics wait;
+    a title without `start` keeps its case unchanged."""
+    if not title.get('start'):
+        return []
+    return [{'name': 'start-game', 'check': 'gameplay', 'actions': input_actions(title['start'])}]
+
+
+MENU_MUSIC_BLOCKS = 20   # DMA blocks in one ~2 s cadence window: a continuing transfer, not a one-off effect
+
+
+def menu_music_steps(title, role):
+    """The optional `begin` phase (lead 2026-10-30): `enter` stops at the main menu; the menu's
+    digital music must start (play_dma) and keep transferring through two cadence windows of at
+    least MENU_MUSIC_BLOCKS blocks each, before any action that could trigger an effect; then
+    `begin` goes from the menu into the game. Single-player only: the IPX roles replace `enter`
+    with their own input. A title without `begin` keeps its case unchanged."""
+    if role != 'single' or not title.get('begin'):
+        return []
+    music = (r'^\[vm-audio\] vm=<<game_vm>> cadence blocks=(?:[2-9]\d|[1-9]\d{2,}) late_acks=\d+ merged=\d+ .*$')
+    return [{'name': 'menu-digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
+             'wait': r'^\[vm-audio\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\d* units=[1-9]\d*$'},
+            {'name': 'menu-music-1', 'check': 'sound', 'timeout': 60, 'wait': music},
+            {'name': 'menu-music-2', 'check': 'sound', 'timeout': 60, 'wait': music},
+            {'name': 'begin-game', 'check': 'gameplay', 'settle': 5, 'actions': input_actions(title['begin'])}]
 
 
 def input_actions(inputs):
@@ -733,6 +773,7 @@ def acceptance_case(title, role='single'):
          'note': 'Start > Programs > Games > Trial ' + title['name'] + '; the only Trial entry in this private overlay'},
         {'name': 'vm', 'check': 'menu', 'timeout': 240,
          'wait': r'^\[launch-stage\] name=dosbox pid=(?P<game_pid>\d+) stage=vm-create window=' + re.escape(title['name']) + '$'},
+        *start_step(title),
         {'name': 'graphics', 'check': 'fullscreen', 'timeout': 900,
          'wait': r'^\[dosvm\] fullscreen_request vm=(?P<game_vm>\d+) generation=(?P<game_gen>\d+) mode=\d+$'},
         {'name': 'fullscreen', 'check': 'fullscreen', 'timeout': 120,
@@ -742,6 +783,7 @@ def acceptance_case(title, role='single'):
         # one of five ups registered). Held 0.2 s, as the installer calibrations do.
         # Screen fades and loads are timed waits in the input list, not padding keys.
         {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': input_actions(title['enter'])},
+        *menu_music_steps(title, role),
     ]
     if title['audio'] in ('digital', 'both'):
         steps.append({'name': 'digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
@@ -794,12 +836,15 @@ def installation_case(title, plan):
     if all(p['status'] == 'calibrated' for p in plan['steps']):
         import dos_calibrate as cal
         phases = [p['calibration'] for p in plan['steps']]
-        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity')
+        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity', 'measured_seconds')
         require(all(all(p[k] == phases[0][k] for k in identity) for p in phases), 'install promotions must belong to one run')
         reviewed = [{**{k: row[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': phase['name']}
                     for phase in plan['steps'] for row in phase['calibration']['steps']]
         case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed))
-        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True)
+        # The replay's bound follows its promoted run (lead 2026-10-30): one and a half times the
+        # measured session, at least the 2,400 s of the other acceptance cases, at most 7,200 s.
+        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True,
+                    timeout=install_timeout(phases[0]['measured_seconds']))
         case['dos_install'] = {'title': title['id'], **{k: phases[0][k] for k in identity}, 'steps': reviewed}
         return case
     citations = '; '.join(s['member'] + ' SHA-256 ' + s['sha256'] for s in plan['sources'])
@@ -817,6 +862,10 @@ def installation_case(title, plan):
             'pending': {'directive': 'fx-games20c', 'requires': [], 'blocking': True,
                         'reason': 'needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see ' + INSTALL_PLANS},
             'steps': steps}
+
+
+def install_timeout(measured):
+    return min(7200, max(2400, math.ceil(1.5 * measured)))
 
 
 def acceptance_cases(titles, root=ROOT):

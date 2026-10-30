@@ -222,6 +222,32 @@ int W32API GetLocaleInfoA(DWORD lcid, DWORD type, char *out, int cap) {
 int W32API GetLocaleInfoW(DWORD lcid, DWORD type, WCHAR *out, int cap) {
   return locale_info(lcid, type, out, cap, 1);
 }
+/* Version resource language IDs are exact IDs, not locale-default selectors.
+ * Unlike GetLocaleInfo, this API returns a truncated string and excludes NUL
+ * from its count. See docs/validation/fx-t23noise.md. */
+static DWORD language_name(DWORD lang, void *out, DWORD cap, int wide) {
+  const char *name = "Language Neutral";
+  if (lang == US || lang == IT || lang == INVARIANT)
+    name = field(lang, 0x02)->value;
+  if (!cap) return 0;
+  if (!out) { SetLastError(87); return 0; }
+  DWORD length = w32_strlen(name), copied = length < cap ? length : cap;
+  for (DWORD i = 0; i < copied; i++) {
+    if (wide) ((WCHAR *)out)[i] = (WCHAR)(uint8_t)name[i];
+    else ((char *)out)[i] = name[i];
+  }
+  if (copied < cap) {
+    if (wide) ((WCHAR *)out)[copied] = 0;
+    else ((char *)out)[copied] = 0;
+  }
+  return copied;
+}
+DWORD W32API VerLanguageNameA(DWORD lang, char *out, DWORD cap) {
+  return language_name(lang, out, cap, 0);
+}
+DWORD W32API VerLanguageNameW(DWORD lang, WCHAR *out, DWORD cap) {
+  return language_name(lang, out, cap, 1);
+}
 /* Locale names: "en-US" (any case), "en" with LOCALE_ALLOW_NEUTRAL_NAMES,
  * "" for the invariant locale, NULL or "!x-sys-default-locale" for the
  * default. */

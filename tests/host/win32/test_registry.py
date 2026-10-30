@@ -93,6 +93,14 @@ class RegistryTests(unittest.TestCase):
     def test_fx_acc4_lazy_window_directory(self):self.execute('lazy-directory')
     def test_malformed_records_and_fragments(self):self.execute('malformed')
     def test_version_resources(self):self.execute('version',self.image)
+    def test_version_language_forwarders(self):
+        exports={n:e for e in census.inspect(self.image.read_bytes())['exports'] for n in e['names']}
+        for name in ('VerLanguageNameA','VerLanguageNameW'):
+            self.assertEqual(exports[name]['forwarder'],'kernel32.'+name)
+        self.assertTrue({'GetFileVersionInfoA','GetFileVersionInfoW',
+                         'GetFileVersionInfoSizeA','GetFileVersionInfoSizeW',
+                         'VerFindFileA','VerFindFileW','VerInstallFileA','VerInstallFileW',
+                         'VerQueryValueA','VerQueryValueW'} <= exports.keys())
     def test_szdd_and_all_kwaj_methods(self):self.execute('lz',self.out)
     def test_f5_20a_upper_registry_and_security(self):self.execute('upper')
     def test_f5_20b_nt_delete_key_by_handle(self):self.execute('handle-delete')
@@ -115,11 +123,12 @@ class RegistryTests(unittest.TestCase):
     def test_census_exports_and_builtin_store(self):
         self.assertEqual(stubs.verify_store(self.out/'builtin/builtin-store.json'),3)
         coverage=json.loads((self.out/'builtin/coverage.json').read_text())
-        self.assertEqual({k:len(v) for k,v in coverage.items()},{'advapi32.dll':38,'version.dll':6,'lz32.dll':3})
+        self.assertEqual({k:len(v) for k,v in coverage.items()},{'advapi32.dll':38,'version.dll':7,'lz32.dll':3})
         for dll,rows in coverage.items():
             exports={n for e in census.inspect((self.out/'builtin'/dll).read_bytes())['exports'] for n in e['names']}
             self.assertTrue(set(rows)<=exports)
-            self.assertTrue(set(rows.values()) <= {'implemented','W21 stub'})
+            self.assertTrue(set(rows.values()) <= {'implemented','W21 stub',
+                'forwarder kernel32.VerLanguageNameA','forwarder kernel32.VerLanguageNameW'})
         self.assertEqual(coverage['version.dll']['VerInstallFileA'],'implemented')
         self.assertEqual(coverage['version.dll']['VerFindFileA'],'implemented')
         self.assertTrue(all(v=='implemented' for v in coverage['lz32.dll'].values()))

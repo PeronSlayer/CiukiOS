@@ -921,11 +921,20 @@ static void desktop_watchdog_loop(uint64_t now_ns,int standby)
     __atomic_store_n(&desktop_watchdog.standby,standby ? 1u : 0u,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
 }
-/* T23 trial 2ca3b0b6: the idle stage covers the turn's end (offscreen-cache
- * upload, late input read, clipboard tick) and its sleep, which the shell
- * bounds to one second outside power states. The observer samples it once a
- * second and reports a loop stamp older than this; a sleep never reaches it. */
-#define DESKTOP_IDLE_STALL_MS 3000u
+/* Publish only from the desktop thread; the observer never traverses its
+ * mutable damage lists or clients. Refresh before potentially slow stages
+ * as well as after rendering so newly owed work is visible immediately. */
+static void desktop_watchdog_work(const struct desktop *d)
+{
+    unsigned work=d->sh.wallpaper_pending || settings_reload_pending ||
+        d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
+    for (unsigned i=0;i<DESK_CLIENTS && !work;i++) {
+        const struct desk_client *c=&d->clients[i];
+        work=c->channel>=0 && (c->gl_present_request || c->gfx_pending ||
+            (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending);
+    }
+    __atomic_store_n(&desktop_watchdog.work,work,__ATOMIC_RELEASE);
+}
 static int desktop_stall_record(uint32_t now,char *line,size_t size)
 {
     uint32_t frame=__atomic_load_n(&desktop_watchdog.frame_ms,__ATOMIC_ACQUIRE);
@@ -933,13 +942,11 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
     unsigned work=__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE);
     uint32_t loop=__atomic_load_n(&desktop_watchdog.loop_ms,__ATOMIC_ACQUIRE);
     unsigned stage=__atomic_load_n(&desktop_watchdog.stage,__ATOMIC_ACQUIRE);
-    int32_t loop_limit=stage==STALL_IDLE ? (int32_t)DESKTOP_IDLE_STALL_MS : 500;
     /* Power states sleep until input; the flag is the desktop thread's own
      * publication (never its power structure, which that thread rewrites). */
-    if (stage==STALL_IDLE && __atomic_load_n(&desktop_watchdog.standby,__ATOMIC_ACQUIRE)) loop_limit=INT32_MAX;
-    /* A blocked loop cannot discover input arriving later in its kernel grant.
-     * Also report a lost loop heartbeat, without claiming that input was read. */
-    if ((int32_t)(now-frame)<=500 || (!pending && !work && (int32_t)(now-loop)<=loop_limit)) return 0;
+    if (stage==STALL_IDLE && __atomic_load_n(&desktop_watchdog.standby,__ATOMIC_ACQUIRE)) return 0;
+    /* Heartbeat age alone is not frame debt: an idle desktop owes no frame. */
+    if ((int32_t)(now-frame)<=500 || (!pending && !work)) return 0;
     const char *wait=__atomic_load_n(&desktop_watchdog.wait,__ATOMIC_ACQUIRE);
     const char *wall="idle", *settings="idle", *wall_wait="idle";
     if (wallpaper_worker_started) {
@@ -1036,8 +1043,7 @@ static void desktop_watchdog_start(struct desktop *d)
 static void desktop_watchdog_frame(struct desktop *d,uint64_t before,int result)
 {
     (void)before;
-    unsigned waiting=d->sh.wallpaper_pending || settings_reload_pending;
-    __atomic_store_n(&desktop_watchdog.work,waiting,__ATOMIC_RELEASE);
+    desktop_watchdog_work(d);
     int outstanding=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
     if (!result || errno==EBUSY || (!outstanding && !settings_reload_pending)) {
         /* The turn's input clock (no extra kernel entry on an idle turn). */
@@ -3701,7 +3707,7 @@ int main(int argc, char **argv)
         /* Input has priority over IPC, theme/file reads and rendering. The
          * gate's FIFO may deliberately retain paced events; ordinary input
          * drains again before rendering if a full FIFO left anything queued. */
-        desktop_stage(STALL_IPC);
+        desktop_watchdog_work(d); desktop_stage(STALL_IPC);
         for (int i=0; i<DESK_CLIENTS; i++) {
             desk_receive_turn(d,i,desktop_receive);
         }
@@ -3715,23 +3721,23 @@ int main(int argc, char **argv)
         if (!gate && fifo_count==0) {
             (void)desk_drain_input(d,ciuki_input_read);
         }
-        desktop_stage(STALL_DISPLAY); display_poll(d);
+        desktop_watchdog_work(d); desktop_stage(STALL_DISPLAY); display_poll(d);
         if (!gate && d->inputs) startup_stage("first_input_handled");
-        desktop_stage(STALL_THEME);
+        desktop_watchdog_work(d); desktop_stage(STALL_THEME);
         if (d->shell && !gate && !d->power.state && !(d->sh.want_reload&1) && theme_poll_async(d,now)) {
             /* theme_poll_async already loaded the base skin. An active
              * accessibility selection must not replace that saved skin. */
             desk_theme_changed(d); d->sh.wall_valid=0; wallpaper_update(d);
         }
         if (d->sh.want_power && !d->sh.gate) d->action=-1;
-        desktop_stage(STALL_LAUNCH);
+        desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         if (desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             int error=desk_startup_begin(d->startup.skip);
             if (error) desk_shell_notify_error(d,"Startup programs unavailable",-error);
         }
         launch_pending(d);
         launch_service(d);   /* fx-8: bind or report spawns the launcher worker completed */
-        desktop_stage(STALL_SHELL);
+        desktop_watchdog_work(d); desktop_stage(STALL_SHELL);
         if (d->sh.want_reload&1) desktop_input_pending();
         shell_service(d);
         if(d->shell && !gate)input_settings_apply(d);
@@ -3762,7 +3768,7 @@ int main(int argc, char **argv)
          * damage before the frame decision, not only once a frame runs. */
         desk_scene_reconcile(d);
         int render_ready=gate || desk_frame_due(d,monotonic());
-        uint64_t presents_before=d->presents; desktop_stage(STALL_RENDER);
+        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_stage(STALL_RENDER);
         if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
         int redraw = render_ready ? desk_redraw(d) : -1;
         if (!gate) desktop_watchdog_frame(d,presents_before,redraw);

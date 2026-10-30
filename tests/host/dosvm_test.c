@@ -1018,7 +1018,9 @@ static void test_memory_services(bool locked)
     CHECK(dosvm_create(&c,&v)==0 && v && v->memory.quota==4u*1024*1024 && v->info.pool_quota==v->memory.quota && !v->info.pool_used);
     for (uint32_t off=0;off<v->memory.quota;off+=PAGE_SIZE) CHECK(!!as_lookup(&v->as,VM_POOL_BASE+off,0)==locked);
     CHECK(v->memory.pool.resident==(locked ? v->memory.quota/PAGE_SIZE : 0) && v->info.pool_locked==locked);
-    for (unsigned i=0;i<16;i++) CHECK(!as_lookup(&v->as,0xE0000+i*PAGE_SIZE,0));
+    /* fx-biomquit: unaliased frame windows map the VM's own low pages (the
+     * memory behind the window), never a not-present page. */
+    for (unsigned i=0;i<16;i++) CHECK(as_lookup(&v->as,0xE0000+i*PAGE_SIZE,0)==v->frames[0xE0+i] && !v->memory.pool.window[i]);
     CHECK(as_lookup(&v->as,0xC8000,0)==v->frames[0xC8] && v->memory.frame_segment==0xE000 && v->memory.umb_enabled);
     struct v86_frame f;
     f=xf(0,0); CHECK(XMS(v,f) && AX(f)==0x300 && BX(f)==0x100 && DX(f)==1);
@@ -1108,7 +1110,7 @@ static void test_memory_services(bool locked)
     uint32_t base=v->memory.ems[0].block.base;
     f=ef(0x4400,1,0); CHECK(EMS(v,f) && !EMSERR(f));
     for (unsigned j=0;j<4;j++) CHECK(as_lookup(&v->as,0xE0000+j*PAGE_SIZE,0)==as_lookup(&v->as,base+j*PAGE_SIZE,0));
-    CHECK(!as_lookup(&v->as,0xE4000,0));
+    CHECK(as_lookup(&v->as,0xE4000,0)==v->frames[0xE4]);
     CHECK(!dosvm_write(v,0xE0100,pattern,sizeof pattern) && !dosvm_read(v,base+0x100,back,sizeof back) && !memcmp(back,pattern,sizeof back));
     f=ef(0x4401,1,3); CHECK(EMS(v,f) && !EMSERR(f) && as_lookup(&v->as,0xE4000,0)==as_lookup(&v->as,base+3*VM_EMS_PAGE,0));
     f=ef(0x4400,1,5); CHECK(EMS(v,f) && EMSERR(f)==0x8A);
@@ -1120,17 +1122,31 @@ static void test_memory_services(bool locked)
     f=ef(0x4D00,0,0); f.es=0x4000; CHECK(EMS(v,f) && !EMSERR(f) && BX(f)==1 && !dosvm_read(v,0x40000,back,4) && back[0]==1 && !back[1] && back[2]==4 && !back[3]);
     f=ef(0x4700,1,0); CHECK(EMS(v,f) && !EMSERR(f) && v->memory.ems[0].saved);
     f=ef(0x4700,1,0); CHECK(EMS(v,f) && EMSERR(f)==0x8D);
-    f=ef(0x4400,1,0xFFFF); CHECK(EMS(v,f) && !EMSERR(f) && !as_lookup(&v->as,0xE0000,0));
+    f=ef(0x4400,1,0xFFFF); CHECK(EMS(v,f) && !EMSERR(f) && as_lookup(&v->as,0xE0000,0)==v->frames[0xE0] && !v->memory.pool.window[0]);
+    CHECK(!dosvm_read(v,0xE0100,back,sizeof back)); /* readable while unmapped */
     f=ef(0x4800,1,0); CHECK(EMS(v,f) && !EMSERR(f) && !v->memory.ems[0].saved && as_lookup(&v->as,0xE0000,0)==as_lookup(&v->as,base,0));
     f=ef(0x4800,1,0); CHECK(EMS(v,f) && EMSERR(f)==0x8E);
     f=ef(0x5100,1,8); CHECK(EMS(v,f) && !EMSERR(f) && v->memory.ems[0].block.pages==32 && v->memory.ems[0].block.base==VM_POOL_BASE+40*PAGE_SIZE && v->memory.ems_bytes==131072);
     base=v->memory.ems[0].block.base;
     CHECK(as_lookup(&v->as,0xE0000,0)==as_lookup(&v->as,base,0) && as_lookup(&v->as,0xE4000,0)==as_lookup(&v->as,base+3*VM_EMS_PAGE,0));
     CHECK(!dosvm_read(v,base+0x100,back,sizeof back) && !memcmp(back,pattern,sizeof back));
+    uint8_t kept[512]; for (unsigned i=0;i<sizeof kept;i++) kept[i]=(uint8_t)(i*13+5);
+    CHECK(!dosvm_write(v,0xE4200,kept,sizeof kept)); /* window 1 = logical page 3 */
     f=ef(0x5100,1,2); CHECK(EMS(v,f) && !EMSERR(f) && v->memory.ems[0].block.pages==8 && v->memory.ems_bytes==32768);
-    CHECK(as_lookup(&v->as,0xE0000,0)==as_lookup(&v->as,base,0) && !as_lookup(&v->as,0xE4000,0) && !v->memory.map[1].handle);
+    CHECK(as_lookup(&v->as,0xE0000,0)==as_lookup(&v->as,base,0) && as_lookup(&v->as,0xE4000,0)==v->frames[0xE4] && !v->memory.map[1].handle);
+    /* fx-biomquit: a window on a page the shrink removed keeps its bytes. */
+    CHECK(!dosvm_read(v,0xE4200,back,sizeof back) && !memcmp(back,kept,sizeof back));
     f=ef(0x5100,1,257); CHECK(EMS(v,f) && EMSERR(f)==0x87);
-    f=ef(0x4500,1,0); CHECK(EMS(v,f) && !EMSERR(f) && !v->memory.ems[0].block.used && !v->memory.ems_bytes && !as_lookup(&v->as,0xE0000,0) && v->info.pool_used==24*PAGE_SIZE);
+    f=ef(0x4500,1,0); CHECK(EMS(v,f) && !EMSERR(f) && !v->memory.ems[0].block.used && !v->memory.ems_bytes && v->info.pool_used==24*PAGE_SIZE);
+    /* fx-biomquit: AH=45h leaves the released pages' bytes in the frame, as
+     * MS EMM386/Jemm and DOSBox do (Bio Menace reads its order screen there
+     * after MM_Shutdown), in the VM's own low page, not in the freed pool. */
+    CHECK(as_lookup(&v->as,0xE0000,0)==v->frames[0xE0] && !v->memory.pool.window[0]);
+    CHECK(!dosvm_read(v,0xE0100,back,sizeof back) && !memcmp(back,pattern,sizeof back));
+    f=ef(0x4300,0,1); CHECK(EMS(v,f) && !EMSERR(f) && DX(f)==1); /* a new handle starts zeroed */
+    CHECK(!dosvm_read(v,v->memory.ems[0].block.base+0x100,back,sizeof back) && !back[0] && !back[511]);
+    CHECK(!dosvm_read(v,0xE0100,back,sizeof back) && !memcmp(back,pattern,sizeof back));
+    f=ef(0x4500,1,0); CHECK(EMS(v,f) && !EMSERR(f) && !v->memory.ems_bytes);
     f=ef(0x4500,1,0); CHECK(EMS(v,f) && EMSERR(f)==0x83);
     f=ef(0x4900,0,0); CHECK(EMS(v,f) && EMSERR(f)==0x84);
     f=ef(0x5900,0,0); CHECK(EMS(v,f) && EMSERR(f)==0xA4);

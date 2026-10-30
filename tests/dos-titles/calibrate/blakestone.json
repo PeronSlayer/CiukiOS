@@ -390,7 +390,7 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start BS_AOG.EXE: intro, PC-13 and title, then the demo (fixed 120 s: the game never idles)",
+      "screen": "Start BS_AOG.EXE: intro, PC-13 and title, then the demo (fixed 300 s: the game never idles)",
       "instruction": "Run the game; fixed wait",
       "source_line": 609,
       "actions": [
@@ -405,8 +405,8 @@
       ],
       "settle": {
         "kind": "timeout",
-        "seconds": 120,
-        "timeout": 120,
+        "seconds": 300,
+        "timeout": 300,
         "changed": false
       },
       "expectation": null,
@@ -430,7 +430,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -454,7 +454,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -478,7 +478,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -502,7 +502,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -526,7 +526,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -550,7 +550,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -574,7 +574,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -598,7 +598,7 @@
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -607,7 +607,7 @@
     {
       "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Y: Blake Stone writes CONFIG.BS1, shows the order screen and returns to DOS",
+      "screen": "Y: Blake Stone writes CONFIG.BS1 and shows its shareware screens (\"Goldfire must be stopped!\")",
       "instruction": "Keys: y",
       "source_line": 609,
       "actions": [
@@ -615,6 +615,55 @@
           "keys": [
             "y"
           ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Enter: the next shareware screen (\"You'll never succeed Stone!\") or the DOS prompt",
+      "instruction": "Keys: ret",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Enter: the order screen, then the DOS prompt",
+      "instruction": "Keys: ret",
+      "source_line": 609,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
           "hold": 0.2
         }
       ],

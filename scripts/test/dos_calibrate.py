@@ -1038,7 +1038,20 @@ def review(identity, root=ROOT):
     return path
 
 
-CALIBRATION_KEYS = {'reviewer', 'when', 'profile', 'image_sha256', 'run_id', 'steps_identity', 'steps'}
+CALIBRATION_KEYS = {'reviewer', 'when', 'profile', 'image_sha256', 'run_id', 'steps_identity', 'measured_seconds', 'steps'}
+
+
+def measured_seconds(rows):
+    """Seconds from the runner's start to the end of the last step of an exploration: each step
+    starts at its first stimulus (runner-relative `t`), or where the previous step ended when it
+    sends nothing, and lasts its `elapsed`. The acc-install replay of the promoted run sizes its
+    timeout from it (lead 2026-10-30)."""
+    end = 0.0
+    for row in rows:
+        stimuli = row.get('stimuli') or []
+        start = stimuli[0]['t'] if stimuli else end
+        end = max(end, start + row['elapsed'])
+    return math.ceil(end)
 PROMOTED_STEP_KEYS = {'name', 'actions', 'settle', 'expectation', 'result', 'captures'}
 
 
@@ -1055,6 +1068,8 @@ def validate_promoted(c):
     require(c['profile'] == PROFILE and isinstance(c['image_sha256'], str) and dos_titles.SHA.fullmatch(c['image_sha256'])
             and isinstance(c['run_id'], str) and re.fullmatch('[0-9a-f]{8}', c['run_id'])
             and isinstance(c['steps_identity'], str) and dos_titles.SHA.fullmatch(c['steps_identity']), 'calibration run identity')
+    require(type(c['measured_seconds']) is int and 1 <= c['measured_seconds'] <= CASE_TIMEOUT,
+            'calibration measured_seconds: the promoted run\'s session, 1..%d s' % CASE_TIMEOUT)
     require(isinstance(c['steps'], list) and 1 <= len(c['steps']) <= MAX_STEPS, 'calibration steps')
     names = set()
     for row in c['steps']:
@@ -1097,11 +1112,11 @@ def promote(identity, reviewer, root=ROOT):
         # The existing rule: a calibration never overwrites a recorded expectation.
         require(phase['status'] == 'needs-lead-calibration' and 'calibration' not in phase,
                 'install20 %s/%s is already calibrated: never overwritten' % (identity, phase['name']))
-    when = utc_now()
+    when, measured = utc_now(), measured_seconds(rows)
     for phase in plan['steps']:
         phase['status'] = 'calibrated'
         phase['calibration'] = {'reviewer': reviewer, 'when': when, 'profile': PROFILE, 'image_sha256': report['image_sha256'],
-                                'run_id': report['run_id'], 'steps_identity': report['steps_identity'],
+                                'run_id': report['run_id'], 'steps_identity': report['steps_identity'], 'measured_seconds': measured,
                                 'steps': [{'name': r['name'], 'actions': r['actions'], 'settle': r['settle'], 'expectation': r['expectation'],
                                            'result': r['result'], 'captures': r['artifacts']} for r in rows if r['group'] == phase['name']]}
     games.check_installation_plans(data, json.loads((root / games.CATALOG).read_text())['titles'])

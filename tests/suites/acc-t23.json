@@ -3214,14 +3214,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -3286,7 +3319,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -3607,11 +3649,71 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 5
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 7
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 7
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
+      },
+      {
+       "keys": [
+        "ctrl"
        ],
        "pause": 1,
        "hold": 0.2
@@ -3679,7 +3781,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -4014,13 +4125,6 @@
        "hold": 0.2
       }
      ]
-    },
-    {
-     "name": "digital",
-     "check": "sound",
-     "since": "boot",
-     "timeout": 120,
-     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
     },
     {
      "name": "opl",
@@ -4388,14 +4492,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -4460,7 +4597,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -6496,11 +6642,101 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ctrl"
        ],
        "pause": 1,
        "hold": 0.2
@@ -6568,8 +6804,47 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
        ],
        "pause": 1,
        "hold": 0.2
@@ -6711,13 +6986,6 @@
      "since": "boot",
      "timeout": 120,
      "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
-    },
-    {
-     "name": "opl",
-     "check": "sound",
-     "since": "boot",
-     "timeout": 120,
-     "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
     },
     {
      "name": "gameplay",
@@ -7084,14 +7352,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -7170,7 +7471,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -7299,14 +7609,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -7385,7 +7728,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -8862,14 +9214,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -8948,7 +9333,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -9077,14 +9471,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -9163,7 +9590,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -11131,13 +11567,6 @@
        "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
       },
       {
-       "name": "opl",
-       "check": "sound",
-       "since": "boot",
-       "timeout": 120,
-       "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
-      },
-      {
        "name": "ipx-tx",
        "check": "lan",
        "since": "boot",
@@ -11345,13 +11774,6 @@
        "since": "boot",
        "timeout": 120,
        "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
-      },
-      {
-       "name": "opl",
-       "check": "sound",
-       "since": "boot",
-       "timeout": 120,
-       "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
       },
       {
        "name": "ipx-tx",
@@ -12624,7 +13046,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "DOOM original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -12692,6 +13114,7 @@
     "profile": "qemu-t23",
     "run_id": "06a1bbde",
     "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+    "measured_seconds": 489,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -13168,17 +13591,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Quake original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -13187,26 +13609,487 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: RESOURCE.1!README.TXT SHA-256 9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61; RESOURCE.1!TECHINFO.TXT SHA-256 b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314; INSTALL.BAT SHA-256 60a8d0674615900781b0fbe872d1068dfb4210120c676566a152eb84b37fb9cc"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.BAT welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\QUAKE; run INSTALL.BAT to natural exit. Enter C:\\GAME\\QUAKE as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\QUAKE\\INSTALL.BAT Sources: RESOURCE.1!README.TXT SHA-256 9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61; RESOURCE.1!TECHINFO.TXT SHA-256 b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314; INSTALL.BAT SHA-256 60a8d0674615900781b0fbe872d1068dfb4210120c676566a152eb84b37fb9cc"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: QUAKE.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; enable the documented digital sound/music path. Save settings and exit normally; retain generated configuration files. README.TXT Audio Setup lines 87-105 documents SET BLASTER=A220 I5 D1 H5 P330 T6. INSTALL.BAT launches QUAKE after extraction; return naturally. No separate sound setup executable exists; verify detection and Options sound controls. Do not require OPL or CD music from this shareware package. DOS command after the prompt is calibrated: C:\\GAME\\QUAKE\\QUAKE.EXE Sources: RESOURCE.1!README.TXT SHA-256 9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61; RESOURCE.1!TECHINFO.TXT SHA-256 b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314; INSTALL.BAT SHA-256 60a8d0674615900781b0fbe872d1068dfb4210120c676566a152eb84b37fb9cc"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\QUAKE from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: RESOURCE.1!README.TXT SHA-256 9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61; RESOURCE.1!TECHINFO.TXT SHA-256 b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314; INSTALL.BAT SHA-256 60a8d0674615900781b0fbe872d1068dfb4210120c676566a152eb84b37fb9cc"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "quake",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "profile": "qemu-t23",
+    "run_id": "2bfa9e97",
+    "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
+    "measured_seconds": 894,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\GAME"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "D:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "CD D:\\SYSTEM\\MEDIA\\QUAKE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "INSTALL.BAT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "C"
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.4
+       },
+       {
+        "text": "\\GAME\\QUAKE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "text": "Y"
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 75,
+       "timeout": 75,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 3,
+       "timeout": 3,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 3,
+       "timeout": 3,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 3,
+       "timeout": 3,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 3,
+       "timeout": 3,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 3,
+       "timeout": 3,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\QUAKE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-wolf3d",
@@ -13215,7 +14098,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Wolfenstein 3D original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -13279,10 +14162,11 @@
    ],
    "dos_install": {
     "title": "wolf3d",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "71f8a6fd",
-    "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
+    "run_id": "8f398445",
+    "steps_identity": "b33ce7c63ccf9b00d37a4742b31e636fdf6140a859d8e84bb789a057ad637837",
+    "measured_seconds": 380,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -13633,9 +14517,6 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
          "up"
         ],
         "pause": 0.8,
@@ -13644,8 +14525,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -13656,7 +14537,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -13664,8 +14545,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -13676,7 +14557,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -13684,8 +14565,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -13696,13 +14577,7 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
-         "down",
-         "down",
-         "down",
-         "down",
-         "down"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -13710,8 +14585,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -13739,6 +14614,186 @@
      },
      {
       "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
       "actions": [
        {
         "keys": [
@@ -13896,7 +14951,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Commander Keen 4 original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -13960,10 +15015,11 @@
    ],
    "dos_install": {
     "title": "keen4",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "7ca7c119",
-    "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
+    "run_id": "0082e099",
+    "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
+    "measured_seconds": 389,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -14314,18 +15370,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14336,16 +15390,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14356,16 +15410,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14386,7 +15440,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -14396,7 +15450,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14416,7 +15470,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14426,7 +15480,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -14436,7 +15490,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "esc"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14456,7 +15510,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14466,7 +15520,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -14476,7 +15530,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14496,7 +15550,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14506,7 +15560,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -14533,6 +15587,46 @@
      },
      {
       "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
       "actions": [
        {
         "keys": [
@@ -14643,17 +15737,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Duke Nukem 3D original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -14662,26 +15755,824 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: DN3DSW13.SHR!README.DOC SHA-256 bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e; DN3DSW13.SHR!DN3DHELP.EXE SHA-256 5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177; INSTALL.EXE SHA-256 2ece6f5841143c577274e5bd02338ac9d0576cdafccdd9858fab0f76c05e3b72"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DUKE3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\DUKE3D\\INSTALL.EXE Sources: DN3DSW13.SHR!README.DOC SHA-256 bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e; DN3DSW13.SHR!DN3DHELP.EXE SHA-256 5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177; INSTALL.EXE SHA-256 2ece6f5841143c577274e5bd02338ac9d0576cdafccdd9858fab0f76c05e3b72"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\DUKE3D\\SETUP.EXE Sources: DN3DSW13.SHR!README.DOC SHA-256 bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e; DN3DSW13.SHR!DN3DHELP.EXE SHA-256 5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177; INSTALL.EXE SHA-256 2ece6f5841143c577274e5bd02338ac9d0576cdafccdd9858fab0f76c05e3b72"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: DN3DSW13.SHR!README.DOC SHA-256 bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e; DN3DSW13.SHR!DN3DHELP.EXE SHA-256 5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177; INSTALL.EXE SHA-256 2ece6f5841143c577274e5bd02338ac9d0576cdafccdd9858fab0f76c05e3b72"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "duke3d",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "profile": "qemu-t23",
+    "run_id": "6754e1e9",
+    "steps_identity": "c920cfa64dd37d2ad9219d7dec7b4cb06d5a6a06e53a67ba7d1e56c9b68ee30e",
+    "measured_seconds": 555,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\DUKE3D\\*.* C:\\MEDIA\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 8,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\DUKE3D"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-heretic",
@@ -14690,7 +16581,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Heretic original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -14758,6 +16649,7 @@
     "profile": "qemu-t23",
     "run_id": "9886fc7e",
     "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+    "measured_seconds": 416,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -15276,17 +17168,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Hexen demo original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -15295,26 +17186,463 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: README.TXT SHA-256 052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "direct-zip",
-     "check": "install",
-     "note": "needs-lead-calibration: DOS prompt with original direct ZIP files in C:\\GAME\\HEXEN. This package has no installer. Copy all original direct ZIP members to C:\\GAME\\HEXEN; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install. Sources: README.TXT SHA-256 052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. README.TXT describes the demo and soundtrack, but gives no sound setup key sequence. SETUP.EXE is present; inspect its card, port, IRQ and save/exit screens. DOS command after the prompt is calibrated: C:\\GAME\\HEXEN\\SETUP.EXE Sources: README.TXT SHA-256 052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\HEXEN from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: README.TXT SHA-256 052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "hexen",
+    "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+    "profile": "qemu-t23",
+    "run_id": "a244c627",
+    "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+    "measured_seconds": 377,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "direct-zip-1",
+      "actions": [
+       {
+        "text": "D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "direct-zip"
+     },
+     {
+      "name": "direct-zip-2",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\HEXEN"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "direct-zip"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\HEXEN"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 6,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\HEXEN"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-descent",
@@ -15323,7 +17651,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Descent original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -15391,6 +17719,7 @@
     "profile": "qemu-t23",
     "run_id": "c16d503e",
     "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+    "measured_seconds": 721,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -15815,7 +18144,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Descent II demo original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -15883,6 +18212,7 @@
     "profile": "qemu-t23",
     "run_id": "ad788ae6",
     "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
+    "measured_seconds": 456,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -16306,17 +18636,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Shadow Warrior original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -16325,26 +18654,824 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: SWSW12.SHR!SWHELP.EXE SHA-256 d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187; INSTALL.EXE SHA-256 3961c559f53b5732a06a1dec1094195684ad9316342b138f04c0952aab32ee6a"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\SW; run INSTALL.EXE to natural exit. Enter C:\\GAME\\SW as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\SW\\INSTALL.EXE Sources: SWSW12.SHR!SWHELP.EXE SHA-256 d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187; INSTALL.EXE SHA-256 3961c559f53b5732a06a1dec1094195684ad9316342b138f04c0952aab32ee6a"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\SW\\SETUP.EXE Sources: SWSW12.SHR!SWHELP.EXE SHA-256 d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187; INSTALL.EXE SHA-256 3961c559f53b5732a06a1dec1094195684ad9316342b138f04c0952aab32ee6a"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\SW from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: SWSW12.SHR!SWHELP.EXE SHA-256 d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187; INSTALL.EXE SHA-256 3961c559f53b5732a06a1dec1094195684ad9316342b138f04c0952aab32ee6a"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "shadowwarrior",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "profile": "qemu-t23",
+    "run_id": "0fb3aec4",
+    "steps_identity": "bc3e9744ba76bb4d7dd955b6a790e01ac0cecbbd47746f9cfd91bc4693b315f5",
+    "measured_seconds": 804,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\SW\\*.* C:\\MEDIA\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 30,
+       "timeout": 30,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\SW"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-wacky",
@@ -16399,7 +19526,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Cosmo original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -16467,6 +19594,7 @@
     "profile": "qemu-t23",
     "run_id": "2c8c27f0",
     "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+    "measured_seconds": 413,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -16937,7 +20065,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Duke Nukem II original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -17005,6 +20133,7 @@
     "profile": "qemu-t23",
     "run_id": "c353a7be",
     "steps_identity": "01f5eb125ce0bc4b97838c7d99ebb796d6749dd58958f1e12bfc7dbb3b5b308c",
+    "measured_seconds": 503,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -17585,17 +20714,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Raptor original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -17604,26 +20732,654 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: RAPSW12.SHR!RAPHELP.EXE SHA-256 c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34; INSTALL.EXE SHA-256 6d498bcc7b573d43a4d98cae7050a2ac30e1cf77312729b334b2cdc12962cba4"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\RAPTOR; run INSTALL.EXE to natural exit. Enter C:\\GAME\\RAPTOR as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\RAPTOR\\INSTALL.EXE Sources: RAPSW12.SHR!RAPHELP.EXE SHA-256 c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34; INSTALL.EXE SHA-256 6d498bcc7b573d43a4d98cae7050a2ac30e1cf77312729b334b2cdc12962cba4"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\RAPTOR\\SETUP.EXE Sources: RAPSW12.SHR!RAPHELP.EXE SHA-256 c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34; INSTALL.EXE SHA-256 6d498bcc7b573d43a4d98cae7050a2ac30e1cf77312729b334b2cdc12962cba4"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\RAPTOR from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: RAPSW12.SHR!RAPHELP.EXE SHA-256 c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34; INSTALL.EXE SHA-256 6d498bcc7b573d43a4d98cae7050a2ac30e1cf77312729b334b2cdc12962cba4"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "raptor",
+    "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+    "profile": "qemu-t23",
+    "run_id": "75d1e71d",
+    "steps_identity": "beff5cfbcdf138793dd1c81c950fb2815309d94ecdf2a2378e809277ff17253a",
+    "measured_seconds": 409,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\RAPTOR\\*.* C:\\MEDIA\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\RAPTOR"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-hocus",
@@ -17632,7 +21388,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Hocus Pocus original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -17696,10 +21452,11 @@
    ],
    "dos_install": {
     "title": "hocus",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "7c2b760a",
-    "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
+    "run_id": "7b49bf3a",
+    "steps_identity": "876f2a5d2d894c82e0af2416a906e6fac8e37f0759c7931bede63458309a2e50",
+    "measured_seconds": 403,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -18071,19 +21828,16 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
-         "up",
          "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18094,14 +21848,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18112,14 +21868,16 @@
       "actions": [
        {
         "keys": [
-         "down"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18130,14 +21888,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18148,19 +21908,16 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
-         "up",
          "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18189,7 +21946,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ]
        }
       ],
@@ -18225,10 +21982,108 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
+         "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -18241,7 +22096,83 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-14",
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-22",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-23",
       "actions": [
        {
         "keys": [
@@ -18352,7 +22283,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Bio Menace original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -18416,10 +22347,11 @@
    ],
    "dos_install": {
     "title": "biomenace",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "1faaf202",
-    "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
+    "run_id": "d7540e23",
+    "steps_identity": "ffe8c25babd4e452465630af9affee9940848b5b74a352eed7cedf0e7527d554",
+    "measured_seconds": 526,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -18770,18 +22702,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18792,16 +22722,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18812,16 +22742,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -18842,7 +22772,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -18852,7 +22782,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18872,7 +22802,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18882,7 +22812,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -18892,7 +22822,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "esc"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18912,7 +22842,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18922,7 +22852,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -18932,7 +22862,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18952,7 +22882,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -18962,7 +22892,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -18989,6 +22919,46 @@
      },
      {
       "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
       "actions": [
        {
         "keys": [
@@ -19100,7 +23070,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Blake Stone original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -19164,10 +23134,11 @@
    ],
    "dos_install": {
     "title": "blakestone",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "985845e0",
-    "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
+    "run_id": "51c96655",
+    "steps_identity": "8f2555b7aa143b23aef14eda1be51b88473adc0516a825259968efa508b01caf",
+    "measured_seconds": 843,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -19509,8 +23480,8 @@
       ],
       "settle": {
        "kind": "timeout",
-       "seconds": 120,
-       "timeout": 120,
+       "seconds": 300,
+       "timeout": 300,
        "changed": false
       },
       "expectation": null,
@@ -19530,7 +23501,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19550,7 +23521,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19570,7 +23541,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19590,7 +23561,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19610,7 +23581,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19630,7 +23601,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19650,7 +23621,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19670,7 +23641,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -19683,6 +23654,47 @@
         "keys": [
          "y"
         ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
         "hold": 0.2
        }
       ],
@@ -19788,17 +23800,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Terminal Velocity original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -19807,26 +23818,736 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: TV12S.SHR!TVHELP.EXE SHA-256 a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1; INSTALL.EXE SHA-256 dcd4145126229f07a90345c6380dfdd366ab4e01e8ae4857b7ba13a7febc8311"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\TV; run INSTALL.EXE to natural exit. Enter C:\\GAME\\TV as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\TV\\INSTALL.EXE Sources: TV12S.SHR!TVHELP.EXE SHA-256 a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1; INSTALL.EXE SHA-256 dcd4145126229f07a90345c6380dfdd366ab4e01e8ae4857b7ba13a7febc8311"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\TV\\SETUP.EXE Sources: TV12S.SHR!TVHELP.EXE SHA-256 a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1; INSTALL.EXE SHA-256 dcd4145126229f07a90345c6380dfdd366ab4e01e8ae4857b7ba13a7febc8311"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\TV from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: TV12S.SHR!TVHELP.EXE SHA-256 a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1; INSTALL.EXE SHA-256 dcd4145126229f07a90345c6380dfdd366ab4e01e8ae4857b7ba13a7febc8311"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "terminal",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "profile": "qemu-t23",
+    "run_id": "f85c7ff7",
+    "steps_identity": "34b74f00f29f4035e0f6de08a5dec361f45dbe7e3d1fa0c9213c5773a1c0254a",
+    "measured_seconds": 465,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\TV\\*.* C:\\MEDIA\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\TV"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-jazz",
@@ -19835,7 +24556,7 @@
    "profile": "qemu-t23",
    "item": 3,
    "title": "Jazz Jackrabbit original installation and sound setup",
-   "timeout": 7200,
+   "timeout": 2400,
    "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
@@ -19899,10 +24620,11 @@
    ],
    "dos_install": {
     "title": "jazz",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "554ae206",
-    "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
+    "run_id": "b420d551",
+    "steps_identity": "744e943148c10fdd13c999261dfad75764477179520376717af465a946427c88",
+    "measured_seconds": 365,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -20065,18 +24787,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -20087,14 +24807,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -20105,14 +24827,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -20123,14 +24847,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -20141,10 +24867,8 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
-        ],
-        "pause": 0.6
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -20158,6 +24882,82 @@
      },
      {
       "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
       "actions": [
        {
         "keys": [

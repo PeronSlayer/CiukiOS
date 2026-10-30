@@ -437,25 +437,22 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Up x5 from NONE: Sound Blaster highlighted",
-      "instruction": "Keys: up x5",
+      "screen": "Up 1/5",
+      "instruction": "Keys: up",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "up",
-            "up",
-            "up",
-            "up",
             "up"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
@@ -463,6 +460,102 @@
     },
     {
       "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Up 2/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Up 3/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Up 4/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Up 5/5: Sound Blaster highlighted",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Enter on Sound Blaster: the next screen (Main Menu showing Music Card Sound Blaster, or a port prompt)",
       "instruction": "Keys: ret",
@@ -484,7 +577,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-7",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Down: Select Sound FX Card highlighted (Music Card: Sound Blaster)",
       "instruction": "Keys: down",
@@ -506,7 +599,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Enter: the Sound FX card list (NONE highlighted)",
       "instruction": "Keys: ret",
@@ -528,34 +621,127 @@
       "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-13",
       "group": "sound-setup",
-      "screen": "Up x5 from NONE: Sound Blaster highlighted",
-      "instruction": "Keys: up x5",
+      "screen": "Up 1/5",
+      "instruction": "Keys: up",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "up",
-            "up",
-            "up",
-            "up",
             "up"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
       "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Up 2/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Up 3/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Up 4/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Up 5/5: Sound Blaster highlighted",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
       "group": "sound-setup",
       "screen": "Enter on Sound Blaster: Select Number of Voices (Four (default) highlighted)",
       "instruction": "Keys: ret",
@@ -577,7 +763,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-11",
+      "name": "sound-setup-19",
       "group": "sound-setup",
       "screen": "Enter keeps Four: Select Mixing Quality (16 bits highlighted)",
       "instruction": "Keys: ret",
@@ -599,7 +785,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-12",
+      "name": "sound-setup-20",
       "group": "sound-setup",
       "screen": "Enter keeps 16 bits: Main Menu (Select Sound FX Card highlighted; Sound FX Card Sound Blaster, Voices Four, Mix 16 bits)",
       "instruction": "Keys: ret",
@@ -621,31 +807,55 @@
       "verified": true
     },
     {
-      "name": "sound-setup-13",
+      "name": "sound-setup-21",
       "group": "sound-setup",
-      "screen": "Down x2: Save Settings & Exit highlighted",
-      "instruction": "Keys: down x2",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "seconds": 3,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,
       "verified": true
     },
     {
-      "name": "sound-setup-14",
+      "name": "sound-setup-22",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Save Settings & Exit highlighted",
+      "instruction": "Keys: down",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-23",
       "group": "sound-setup",
       "screen": "Save Settings & Exit: SETUP writes its settings and returns to DOS",
       "instruction": "Keys: ret",
