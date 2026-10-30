@@ -187,7 +187,9 @@ static void test_timer_timeline(void)
                 dsp(v, 0xF2); /* DSP IRQ detection measured against PIT */
                 perf_switch(0); g_ticks += 50; fake_tsc += 50000;
                 host_clock_tick(); perf_switch(v);
-                CHECK(timer_latch(v) == before && !(a_in(v, 0x388) & 0xC0));
+                /* PIT foreground pacing freezes off CPU; the FM chip's
+                 * independent oscillator keeps running (fx-wackyopl). */
+                CHECK(timer_latch(v) == before && (a_in(v, 0x388) & 0xC0) == 0xC0);
                 before = timer_latch(v); /* the OPL status read consumed 1 us */
                 /* DSP readiness/IRQ acknowledgement do not consume PIT
                  * time. Delivery works in the same six timer IRQ routes. */

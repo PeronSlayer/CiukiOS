@@ -27,9 +27,9 @@
  * private C: provider has none. */
 struct dfv2_ifs_view { struct vfs_table *table; uint8_t drive; bool readonly; uint32_t generation;
     const struct dos_host_gate *gate; };
-struct dfv2_ifs_file { bool used,dirty; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
+struct dfv2_ifs_file { bool used,dirty,unbuffered; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
     void *object; /* gated view: the authorized object, rechecked per transfer */ };
-struct dfv2_ifs_search { bool used; uint8_t guest; uint16_t psp; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
+struct dfv2_ifs_search { bool used,lfn; uint8_t guest,required; uint16_t psp,handle; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
     void *directory; /* gated view: the held, authorized directory whose entries are filtered */ };
 struct dfv2_ifs_stats {
     uint32_t requests,owned,chained,failed,critical,retries,expired,forged,reclaimed;
@@ -38,8 +38,10 @@ struct dfv2_ifs_stats {
     uint64_t read_bytes,written_bytes;
 };
 /* f3-61c: the first owned requests that ended in a DOS error, for evidence
- * records: redirector function (11xxh), DOS error and the 8.3 leaf name
- * (path calls: FN1; handle calls: the SFT name; none for find-next). */
+ * records: original function (11xxh or direct call, including 71xxh), DOS
+ * error and an OEM leaf preview (at most 12 bytes). Redirector paths use
+ * FN1; LFN paths use their original DS:DX/DS:SI, handles use the SFT name,
+ * LFN find-next uses its retained pattern. Nameless calls keep an empty name. */
 #define DFV2_IFS_FAILURES 8u
 struct dfv2_ifs_failure { uint16_t fn,error; char name[13]; };
 struct dfv2_ifs;
@@ -75,6 +77,17 @@ struct dfv2_ifs {
     uint64_t failure_log_next; /* first eight failures, then at most one/second */
     const char *why;
     uint8_t io[4096];
+    /* Serialized direct-call scratch, kept off the bounded kernel stack.
+     * Paths are transient resolver input/output, never a second name store. */
+    struct {
+        char path[2][FS_PATH_BYTES],normalized[FS_PATH_BYTES],resolved[FS_PATH_BYTES],walk[FS_PATH_BYTES],root[FS_PATH_BYTES];
+        uint16_t unicode[261];
+        uint8_t raw[522],record[318];
+        struct fat_entry entry;
+        uint16_t next_search;
+        unsigned drive,logical;
+        bool absolute,drive_only,subst;
+    } lfn;
 };
 void dfv2_ifs_init(struct dfv2_ifs *,struct dos_unified *,const struct dos_file_ops *,
                    const struct dfv2_ifs_host *,uint32_t vm,uint32_t generation);

@@ -1,7 +1,8 @@
 """H57 unified DOS local IFS host qualification (f3-57). No QEMU or OS image.
 
-Builds the hash-pinned CiukiDOS fork and CIUKIDF.SYS twice (determinism) and
-the pristine patch-0001 kernel, then boots private FAT16 fixture disks on a
+By default builds the hash-pinned CiukiDOS fork and CIUKIDF.SYS twice
+(determinism) and the pristine patch-0001 kernel; --fork-artifacts replays
+matching existing builds. Then boots private FAT16 fixture disks on a
 real x86 instruction emulator (libx86emu) with the production DFV2 adapter
 and the production live IFS backend (dos_unified_ifs.c) over the production
 VFS/FAT: the fork's seven redirector callouts reach native files for C: (and a
@@ -39,6 +40,7 @@ VM = ["src/kernel/vm/dos_unified.c", "src/kernel/vm/dos_unified_ifs.c", "src/ker
       "src/kernel/vm/dos_file_volume.c"]
 failures = h56.failures
 check = h56.check
+IFS_FAILURE_RECORD = re.compile(r"^H61 IFS end failed n=(\d+) fn=((?:11|71)[0-9a-f]{2}) error=(\d+) name=(.*)$", re.M)
 
 
 def compile_ifs():
@@ -58,10 +60,53 @@ def compile_ifs():
     return cpu
 
 
-def builds():
-    a, b = OUT / "fork-a", OUT / "fork-b"
-    first = fork.build_fork(a, mtime=946684800)
-    second = fork.build_fork(b, mtime=1609459200)
+def builds(artifacts=None):
+    a, b = (artifacts, artifacts.parent / "fork-b") if artifacts else (OUT / "fork-a", OUT / "fork-b")
+    pristine_dir = artifacts.parent / "pristine" if artifacts else OUT / "pristine"
+    if artifacts:
+        # Amendment 3: replay the lead's matching builds when Watcom cannot
+        # execute here. Keep both determinism records and the pristine control;
+        # never write to these externally supplied artifact directories.
+        expected = {n: fork.sha(data) for n, data in fork.fork_sources().items()}
+        _, manifest, patch, _ = fork.manifest()
+        first, second = (json.loads((p / "build.json").read_text()) for p in (a, b))
+        for path, record in ((a, first), (b, second)):
+            if (record["status"] != "ok" or record["source_hashes"] != expected or
+                    record["fork_manifest_sha256"] != fork.sha(manifest) or
+                    record["patch_0002_sha256"] != fork.sha(patch) or record["identity"] != fork.IDENTITY):
+                raise ValueError("H57 cached fork does not match current pinned sources")
+            for name, key in (("KERNEL.SYS", "kernel_sha256"), ("CIUKIDF.SYS", "driver_sha256")):
+                if fork.sha((path / name).read_bytes()) != record[key]:
+                    raise ValueError("H57 cached fork binary hash mismatch: " + name)
+        if first["root"] == second["root"] or first["input_mtime"] == second["input_mtime"]:
+            raise ValueError("H57 cached fork needs distinct build roots and input mtimes")
+        pristine = json.loads((pristine_dir / "build.json").read_text())
+        inputs, raw, _ = unified.reproducible_inputs()
+        expected = {n: unified.sha(data) for n, data in unified.patched_sources(unified.sources()).items()}
+        if (pristine["status"] != "ok" or pristine["source_hashes"] != expected or
+                pristine["build_inputs"] != inputs or pristine["build_manifest_sha256"] != unified.sha(raw) or
+                pristine["modification"] != unified.MODIFICATION or
+                unified.sha((pristine_dir / "KERNEL.SYS").read_bytes()) != pristine["kernel_sha256"]):
+            raise ValueError("H57 cached pristine control does not match pinned sources/binary")
+        # The installer accepts only this worktree's build paths. Adopt just
+        # the checked DOS binaries/records here, retaining the original record
+        # digest and build root as provenance. No source trees or disks copied.
+        for source, record, names in ((a, first, ("KERNEL.SYS", "CIUKIDF.SYS")),
+                                      (b, second, ("KERNEL.SYS", "CIUKIDF.SYS")),
+                                      (pristine_dir, pristine, ("KERNEL.SYS",))):
+            target = OUT / source.name
+            target.mkdir(parents=True, exist_ok=True)
+            for name in names:
+                shutil.copyfile(source / name, target / name)
+            record = dict(record, root=str(target), artifact_origin=dict(
+                root=record["root"], record_sha256=unified.sha((source / "build.json").read_bytes())))
+            (target / "build.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        print(f"H57 cached artifacts: {artifacts}; pinned sources/binaries verified, original build evidence retained", flush=True)
+        a, b, pristine_dir = OUT / a.name, OUT / b.name, OUT / pristine_dir.name
+    else:
+        first = fork.build_fork(a, mtime=946684800)
+        second = fork.build_fork(b, mtime=1609459200)
+        pristine = None
     for record in (first, second):
         if record["status"] != "ok":
             raise SystemExit("H57 fork build blocked: " + record.get("error", "?"))
@@ -73,19 +118,36 @@ def builds():
           "fork build is not byte-identical across roots and input mtimes")
     print(f"H57 fork: kernel {first['kernel_sha256']} {first['kernel_size']} bytes, CIUKIDF.SYS "
           f"{first['driver_sha256']} {first['driver_size']} bytes; identical across two roots/mtimes", flush=True)
-    pristine = unified.build(OUT / "pristine", mtime=946684800)
+    if pristine is None:
+        pristine = unified.build(pristine_dir, mtime=946684800)
     if pristine["status"] != "ok":
         raise SystemExit("H57 pristine build blocked: " + pristine.get("error", "?"))
-    shutil.rmtree(b / "source")                     # build.json stays for the record
-    return a, b, OUT / "pristine"
+    if not artifacts:
+        shutil.rmtree(b / "source")                 # build.json stays for the record
+    return a, b, pristine_dir
 
 
-def d_volume():
+def d_volume(name="d.vol"):
     boot, _ = conformance.installed_boot(h56.release_folder())
-    path = OUT / "d.vol"
+    path = OUT / name
     dos.write_fat16(path, bytes(boot), b"", {"/RO.TXT": b"HELLO WORLD"}, label="CIUKIRO", sectors=65536,
                     directories=("MEDIA", "MEDIA/DOOM"))
     return path
+
+
+def lfn_regression(cpu, kernel, driver):
+    """Independent COM; no installer/archive input, production IFS and FAT."""
+    probe = h56.assemble(ROOT / "tests/host/dos/h57/lfn.asm", OUT / "programs/LFN.COM")
+    dvol = d_volume("lfn-d.vol")
+    try:
+        run = boot(cpu, "lfn", kernel, "LFN.COM", {"/CIUKIDF.SYS": driver, "/LFN.COM": probe},
+                   args=("--d=" + str(dvol), "--trace-ints"))
+        check(passed(run, "lfn") and run.field("CPU")["stop"] == "0", "lfn: " + run.e9[-1000:])
+        check(field(run, "IO")["int13_after"] == "0", "lfn: no guest sectors after IFS activation")
+        released(run, "lfn")
+        print("H57 LFN: mixed-case create/ordinary I/O/dup/find/aliases/truename/rename/delete, D: and FILETIME", flush=True)
+    finally:
+        dvol.unlink(missing_ok=True)
 
 
 def boot(cpu, name, kernel, shell, files, device=b"DEVICE=C:\\CIUKIDF.SYS\r\n", args=(), directories=(),
@@ -176,12 +238,18 @@ def production_vm(installed, identity):
             elif suffix:
                 check(absent and fields.get("bound") == "0", f"h61 UNIFIED unbound replay: pre-f3-61 state {fields}")
             else:
+                check("H61 SHELL exec_pending=0 overflow=0 shell_idle=1" in log and
+                      all(f"H61 SHELL after TYPE C:\\{name} exec_pending=0 overflow=0 shell_idle=1" in log
+                          for name in ("FDAUTO.BAT", "NOFILE.TXT")),
+                      "h61 UNIFIED: ready and idle before/after both TYPE commands")
+                check(all("  | " + line in log for line in installed["/FDAUTO.BAT"].decode("ascii").splitlines() if line),
+                      "h61 UNIFIED: TYPE prints the complete FDAUTO.BAT")
                 check(not absent and fields.get("active") == "1" and int(fields.get("owned", "0"), 16) & 4 and
                       fields.get("forged") == "0" and fields.get("critical") == "0" and fields.get("held") == "0" and
                       int(fields.get("reads", "0")) > 0 and fields.get("opens") == fields.get("closes"),
                       f"h61 UNIFIED: DFV2 bound and C: IFS active on the partitioned base {fields}")
                 # f3-61c: the failed-request list names what the guest asked for.
-                failed = re.findall(r"^H61 IFS end failed n=(\d+) fn=(11[0-9a-f]{2}) error=(\d+) name=(\S+)$", log, re.M)
+                failed = IFS_FAILURE_RECORD.findall(log)
                 check(int(fields.get("failed", "0")) >= 1 and
                       len(failed) == min(int(fields.get("failed", "0")), 8) and
                       any(name == "NOFILE.TXT" and error in ("2", "18") for _, _, error, name in failed),
@@ -302,6 +370,14 @@ def notification_tests(cpu, kernel, driver):
 
 
 def main():
+    if "--lfn-fork-build" in sys.argv[1:]:
+        # Same source/binary hash validation as the De-ICE supplemental
+        # replay. No qualification record is published by this mode.
+        replay = module("lfn_cached_fork", ROOT / "tests/host/dos/deice.py")
+        kernel, driver = replay.cached_fork(Path(sys.argv[sys.argv.index("--lfn-fork-build") + 1]))
+        OUT.mkdir(parents=True, exist_ok=True)
+        lfn_regression(compile_ifs(), kernel, driver)
+        return 1 if failures else 0
     if "--dosperf-only" in sys.argv[1:]:
         artifact_arg = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--fork-artifacts=")), None)
         artifacts = Path(artifact_arg) if artifact_arg else OUT / "fork-a"
@@ -323,7 +399,8 @@ def main():
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
     QUALIFIED.unlink(missing_ok=True)
-    fork_a, fork_b, pristine_dir = builds()
+    artifact_arg = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--fork-artifacts=")), None)
+    fork_a, fork_b, pristine_dir = builds(Path(artifact_arg).resolve() if artifact_arg else None)
     kernel = (fork_a / "KERNEL.SYS").read_bytes()
     driver = (fork_a / "CIUKIDF.SYS").read_bytes()
     pristine = (pristine_dir / "KERNEL.SYS").read_bytes()
@@ -338,6 +415,8 @@ def main():
     check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads")
     boots += 5
     growing_file_tests(cpu, kernel, driver)
+
+    lfn_regression(cpu, kernel, driver)
 
     # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
     run = boot(cpu, "ifs", kernel, "H57.COM F", files, args=("--d=" + str(dvol),))
@@ -457,7 +536,7 @@ def main():
                   ifs="PASS", boots=boots, runtime_acceptance="pending-lead-f3-48-qemu-and-t23")
     # Image installation (kernel=unified): the guest files the canonical
     # builder installs come only from this record; read them back here.
-    for tamper in (dict(cpu_boot="FAIL"), dict(ifs=None), dict(second=str(OUT / "pristine/build.json"))):
+    for tamper in (dict(cpu_boot="FAIL"), dict(ifs=None), dict(second=str(pristine_dir / "build.json"))):
         bad = OUT / "tampered.json"
         bad.write_text(json.dumps(record | tamper))
         try:

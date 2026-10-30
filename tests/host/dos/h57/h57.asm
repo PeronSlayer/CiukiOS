@@ -427,13 +427,13 @@ t_drive_controls:
     inc byte [query_drive]
     cmp byte [query_drive], 5
     jb .drive
-    ; No Windows 98 LFN API, on either managed drive or the real floppy.
+    ; An unknown LFN function remains unsupported on every drive.
     mov byte [control_root], 'A'
 .lfn:
     mov dx, control_root
     mov di, control_packet
     mov cx, 32
-    mov ax, 0x71a0
+    mov ax, 0x71ff
     int 0x21
     EXPECT jc, 23
     cmp ax, 0x7100
