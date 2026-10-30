@@ -108,13 +108,23 @@ int dos_file_volume_quiesce(struct dos_file_volume *v) {
             if (e) { dos_storage_leave(&scope); return e; }
         }
     }
-    int e=vfs_admit(&v->space,1u<<2,&scope.request);
-    if (!e) {
-        uint32_t turn=0;
-        e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
-        if (!e) e=close_owned(v);
-        if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_unmount(&v->fat));
-        vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+    int e;
+    for (;;) {
+        e=vfs_admit(&v->space,1u<<2,&scope.request);
+        if (!e) {
+            uint32_t turn=0;
+            e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
+            if (!e) e=close_owned(v);
+            if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_unmount(&v->fat));
+            vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+        }
+        /* Ordinary deletion owns its cursor on the volume, rather than an
+         * open description. It has the same stopped-VM drain requirement. */
+        if (e!=-FS_EAGAIN || !v->fat.deletion) break;
+        bool drained;
+        int flush=volume_flush(v,&drained);
+        if (flush) { e=flush; break; }
+        if (!drained) break;
     }
     dos_storage_leave(&scope); return e;
 }
@@ -146,7 +156,7 @@ static int volume_discard(struct dos_file_volume *v,bool failed) {
         /* Only this VM's logical cache identity can be forgotten. Its outer
          * physical volumes/cache errors remain owned by native storage. */
         cache_invalidate(v->fat.cache,v->provider,true);
-        fat_census_end(&v->fat);
+        fat_census_end(&v->fat); fat_discard_pending(&v->fat);
         vfs_identity_expire(space,&v->fat);
         v->fat.identity_changed=0; v->fat.identity_ctx=0;
         v->fat.io_window=0; v->fat.io_window_ctx=0;
