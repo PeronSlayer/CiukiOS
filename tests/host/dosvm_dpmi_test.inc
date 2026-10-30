@@ -250,8 +250,8 @@ static void test_dpmi_ldt(void)
     cur.tf.ecx = 0; int31(v, 0x0000); CHECK(cf() && r16(cur.tf.eax) == 0);
     cur.tf.ecx = 2000; int31(v, 0x0000); CHECK(cf());
     int31(v, 0x0003); CHECK(!cf() && r16(cur.tf.eax) == 8);
-    int31(v, 0x0004); CHECK(cf() && r16(cur.tf.eax) == 4);
-    int31(v, 0x0005); CHECK(cf() && r16(cur.tf.eax) == 5);
+    int31(v, 0x0004); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
+    int31(v, 0x0005); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* base/limit/rights */
     cur.tf.ebx = sel; cur.tf.ecx = 0x0012; cur.tf.edx = 0x3456; int31(v, 0x0007); CHECK(!cf());
     cur.tf.ebx = sel; int31(v, 0x0006); CHECK(!cf() && r16(cur.tf.ecx) == 0x0012 && r16(cur.tf.edx) == 0x3456);
@@ -310,7 +310,7 @@ static void test_dpmi_ldt(void)
     cur.tf.es = sel + 16; cur.tf.ebx = sel + 16; int31(v, 0x0001); CHECK(!cf() && !cur.tf.es && d->kind[(sel >> 3) + 2] == DPMI_FREE);
     cur.tf.ebx = sel + 16; int31(v, 0x0001); CHECK(cf());
     cur.tf.ebx = sel; int31(v, 0x0006); CHECK(!cf());
-    int31(v, 0x000E); CHECK(cf() && r16(cur.tf.eax) == 0x000E);
+    int31(v, 0x000E); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     int31(v, 0x000F); CHECK(cf());
     /* A data register made unusable by 0009h is zeroed on return. */
     cur.tf.fs = alias; cur.tf.ebx = alias; cur.tf.ecx = 0x0072; int31(v, 0x0009);
@@ -588,7 +588,7 @@ static void test_dpmi_memory_misc(void)
     CHECK(d->lock[a >> 12] == 1 && d->lock[(a >> 12) + 1] == 1);
     cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0600); CHECK(!cf() && d->lock[a >> 12] == 2);
     for (unsigned i = 0; i < 2; i++) { cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(!cf()); }
-    cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(cf());
+    cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(!cf());
     uint32_t free_pool = VM_POOL_BASE + 0x200000;                       /* unallocated pool page */
     cur.tf.ebx = free_pool >> 16; cur.tf.ecx = free_pool; cur.tf.esi = 0; cur.tf.edi = 16; int31(v, 0x0600); CHECK(cf());
     cur.tf.ebx = 0xC000; cur.tf.ecx = 0; cur.tf.esi = 0; cur.tf.edi = 16; int31(v, 0x0600); CHECK(cf()); /* kernel address */
@@ -599,7 +599,7 @@ static void test_dpmi_memory_misc(void)
     cur.tf.ebx = 0x0001; cur.tf.ecx = 0x0800; cur.tf.esi = 0; cur.tf.edi = 0x2000; int31(v, 0x0603); CHECK(!cf() && !(d->pageable[0x11 / 8] & (1u << (0x11 % 8))));
     cur.tf.ebx = 0x0010; cur.tf.ecx = 0x0000; cur.tf.esi = 0; cur.tf.edi = 0x10; int31(v, 0x0602); CHECK(cf()); /* not below 1 MiB */
     int31(v, 0x0604); CHECK(!cf() && r16(cur.tf.ebx) == 0 && r16(cur.tf.ecx) == 4096);
-    int31(v, 0x0700); CHECK(cf() && r16(cur.tf.eax) == 0x0700); int31(v, 0x0701); CHECK(cf());
+    int31(v, 0x0700); CHECK(cf() && r16(cur.tf.eax) == 0x8001); int31(v, 0x0701); CHECK(cf());
     cur.tf.ebx = a >> 16; cur.tf.ecx = a; cur.tf.esi = 0; cur.tf.edi = 0x2000; int31(v, 0x0702); CHECK(!cf());
     /* 0703h discards complete pages only: partial edges keep their bytes. */
     uint32_t edge = 0x1234; CHECK(!dosvm_write(v, a + 0x1FFC, &edge, 4));
@@ -621,7 +621,7 @@ static void test_dpmi_memory_misc(void)
     int31(v, 0x0504); CHECK(cf()); int31(v, 0x050B); CHECK(cf());
     /* 0400h version and PIC bases; 0401h is DPMI 1.0. */
     int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A && r16(cur.tf.ebx) == 1 && (uint8_t)cur.tf.ecx == 6 && r16(cur.tf.edx) == 0x0870);
-    int31(v, 0x0401); CHECK(cf() && r16(cur.tf.eax) == 0x0401);
+    int31(v, 0x0401); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* 0800h refused, AX unchanged; 0801h/1.0 rows refused. */
     cur.tf.ebx = 0xFEC0; cur.tf.ecx = 0; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0800); CHECK(cf() && r16(cur.tf.eax) == 0x0800 && r16(cur.tf.ebx) == 0xFEC0);
     int31(v, 0x0801); CHECK(cf());
@@ -632,13 +632,13 @@ static void test_dpmi_memory_misc(void)
     op1(v, 0xFA); CHECK(!v->monitor.vif); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0900);
     op1(v, 0xFB); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0901 && !d->shadow);
     /* 0A00h: no vendor extension. */
-    cur.tf.ds = data; cur.tf.esi = 0x10; int31(v, 0x0A00); CHECK(cf() && r16(cur.tf.eax) == 0x0A00);
+    cur.tf.ds = data; cur.tf.esi = 0x10; int31(v, 0x0A00); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* Unknown and 1.0-only functions change nothing. */
     static const uint16_t refused[] = {0x0C00, 0x0C01, 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0E00, 0x0E01, 0x0F00, 0x0103, 0x0306 + 1, 0xFFFF, 0x0B04};
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         struct dpmi snap = *d; struct v86_frame regs = cur;
         int31(v, refused[i]);
-        CHECK(cf() && r16(cur.tf.eax) == refused[i] && cur.tf.ebx == regs.tf.ebx && cur.tf.ecx == regs.tf.ecx && cur.tf.edx == regs.tf.edx);
+        CHECK(cf() && r16(cur.tf.eax) == 0x8001 && cur.tf.ebx == regs.tf.ebx && cur.tf.ecx == regs.tf.ecx && cur.tf.edx == regs.tf.edx);
         snap.stats = d->stats; snap.cli = d->cli; /* fx-16 per-trap seed counters */
         /* Trap-boundary cache advances independently of INT 31h state. */
         snap.decode_valid = d->decode_valid; snap.decode_cs = d->decode_cs; snap.decode_eip = d->decode_eip;

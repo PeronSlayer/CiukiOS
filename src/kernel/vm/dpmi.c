@@ -568,7 +568,7 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
             /* Locks follow the relocated pages: pin the new page before
              * the old one's pin returns (a failed pin drops that lock). */
             for (uint32_t p = 0; p < pages && p < b->b.pages; p++) {
-                uint16_t n = d->lock[first + p];
+                uint32_t n = d->lock[first + p];
                 if (n && !dosvm_pool_pin(v, (now + p) << 12, 1)) d->lock[now + p] = n;
                 lock_clear(v, first + p);
             }
@@ -616,15 +616,27 @@ static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax, str
     if (!size) return 0;                /* empty region: nothing to validate or change */
     if (ax == 0x0602 || ax == 0x0603) {
         /* Real-mode region: below 1 MiB; only whole pages change state. */
-        if (!size || lin >= 0x100000u || size > 0x100000u - lin) { why->check = "range"; return 1; }
-        uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = (lin + size) >> 12;
+        uint32_t end = lin + size;      /* same modulo end as 0600h/0601h */
+        if (lin >= 0x100000u || end > 0x100000u) { why->check = "range"; return 1; }
+        uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = end >> 12;
         for (uint32_t p = lo; p < hi; p++) {
             if (ax == 0x0602) d->pageable[p / 8] |= (uint8_t)(1u << (p % 8));
             else d->pageable[p / 8] &= (uint8_t)~(1u << (p % 8));
         }
         return 0;
     }
-    if (!range(lin, size, &first, &last)) { why->check = "range"; return 1; }
+    if (ax == 0x0600 || ax == 0x0601) {
+        /* CWSDPMI r7's forward loop uses a modulo-32-bit end after
+         * aligning the start. Descent's -4 length touches one page, while
+         * an end behind that page touches none. Never iterate across the
+         * address-space boundary. Research: fx-dpmiconf-host.md. */
+        uint32_t end = lin + size;
+        first = lin >> 12;
+        if (first >= DPMI_LOCK_PAGES) { why->check = "range"; return 1; }
+        if (end <= (lin & ~(PAGE_SIZE - 1u))) return 0;
+        last = (end - 1u) >> 12;
+        if (last >= DPMI_LOCK_PAGES) { why->check = "range"; return 1; }
+    } else if (!range(lin, size, &first, &last)) { why->check = "range"; return 1; }
     for (uint32_t p = first; p <= last; p++) if (!page_valid(v, p)) {
         why->check = "page_invalid"; why->page = p; return 1;
     }
@@ -647,11 +659,10 @@ static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax, str
         for (uint32_t p = first; p <= last; p++) d->lock[p]++;
         return 0;
     case 0x0601:
-        for (uint32_t p = first; p <= last; p++) if (!d->lock[p]) {
-            why->check = "not_locked"; why->page = p; return 1;
-        }
+        /* Tolerate cleanup of an already pageable region (CWSDPMI).
+         * Counted locks still require matching unlocks; zero never wraps. */
         for (uint32_t p = first; p <= last; p++)
-            if (!--d->lock[p] && p >= DOSVM_PAGES) dosvm_pool_unpin(v, p << 12, 1);
+            if (d->lock[p] && !--d->lock[p] && p >= DOSVM_PAGES) dosvm_pool_unpin(v, p << 12, 1);
         return 0;
     case 0x0702: {
         /* Advisory: whole pages become early replacement candidates;
@@ -846,6 +857,7 @@ int dpmi_int31(struct dosvm *v, struct v86_frame *f)
         return 0;
     }
     dpmi_carry(f, r != 0);
+    if (r && !strncmp(why.check, "unsupported", sizeof("unsupported"))) dpmi_low(&f->tf.eax, 0x8001);
     mark(v, ax, r == 0);
     if (r) failure_record(v, ax, &input, f, &why);
     return 0;

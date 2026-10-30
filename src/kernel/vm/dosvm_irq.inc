@@ -21,6 +21,12 @@ bool dosvm_irq_held(const struct dosvm *v, unsigned irq)
 int dosvm_rm_irq_deliver(struct dosvm *v, struct v86_frame *f)
 {
     int irq = dosvm_pic_pending(&v->monitor);
+    if (irq >= 0 && v->dpmi.clients) {
+        uint8_t vector = v->monitor.pic[irq >> 3].base + (irq & 7);
+        uint16_t ivt[2];
+        if (dosvm_read(v, (uint32_t)vector * 4, ivt, sizeof(ivt)) ||
+            !dpmi_rm_target_live(v, ivt[1], ivt[0])) return -EFAULT;
+    }
     int e = v86_irq_deliver(&v->monitor, f);
     if (e > 0 && irq >= 0) {
         v->irq.rm[irq].active = true;

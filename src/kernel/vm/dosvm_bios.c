@@ -265,6 +265,28 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         return 0;
     }
     case 9: return dosvm_kbd_bios(v);
+    case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E: case 0x0F: {
+        /* Default unused master IRQ handlers own their EOI, just as a
+         * firmware handler does. A specific EOI preserves any unrelated
+         * ISR bit; spurious IRQ7 has no ISR7 and needs no EOI. */
+        uint32_t eoi = 0x60u | (vector - 8);
+        if (v->monitor.pic[0].isr & (1u << (vector - 8)))
+            dosvm_io(v, 0x20, 1, true, &eoi);
+        return 0;
+    }
+    case 0x70: case 0x71: case 0x72: case 0x73:
+    case 0x74: case 0x75: case 0x76: case 0x77: {
+        /* Slave first, then cascade. A spurious IRQ15 owns only the
+         * master's cascade service bit (Intel 8259A). */
+        uint32_t eoi = 0x60u | (vector - 0x70);
+        if (v->monitor.pic[1].isr & (1u << (vector - 0x70)))
+            dosvm_io(v, 0xA0, 1, true, &eoi);
+        eoi = 0x62;
+        if ((v->monitor.pic[0].isr & 4u) &&
+            (!v->monitor.pic[0].sfnm || !v->monitor.pic[1].isr))
+            dosvm_io(v, 0x20, 1, true, &eoi);
+        return 0;
+    }
     case 0x33: return dosvm_mouse_bios(v, f);
     case 0x1C: return 0;
     case 0x10: return dosvm_vga_bios(v, f);

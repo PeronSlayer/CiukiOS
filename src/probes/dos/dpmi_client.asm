@@ -49,7 +49,8 @@ org 100h
     mov ax, %1
     int 31h
 %endmacro
-; DPMI call that must succeed / must fail (CF set, AX unchanged).
+; DPMI calls: success, invalid argument (AX unchanged), or unsupported
+; function (AX=8001h, fx-dpmiconf).
 %macro OK 1
     mov byte [detail], (%1) & 0FFh
     DPMI %1
@@ -60,6 +61,13 @@ org 100h
     DPMI %1
     jnc fail
     cmp ax, %1
+    jne fail
+%endmacro
+%macro UNSUPPORTED 1
+    mov byte [detail], (%1) & 0FFh
+    DPMI %1
+    jnc fail
+    cmp ax, 8001h
     jne fail
 %endmacro
 %macro STAGE 1
@@ -150,7 +158,7 @@ start:
     cmp cl, 3
     EXPECT b, 3
     mov [pic_base], dh            ; current virtual PIC bases (DH/DL)
-    REFUSE 0401h
+    UNSUPPORTED 0401h
 
     STAGE 4                       ; LDT 0000h-000Dh
     OK 0003h
@@ -322,10 +330,10 @@ start:
     jnz .ldt_drain
     mov bx, 0B123h                ; descriptors again: the alias succeeds
     OK 0002h
-    REFUSE 0004h
-    REFUSE 0005h
-    REFUSE 000Eh
-    REFUSE 000Fh
+    UNSUPPORTED 0004h
+    UNSUPPORTED 0005h
+    UNSUPPORTED 000Eh
+    UNSUPPORTED 000Fh
     ; Selector 40h: the VM's BIOS data area (400h, 64 KiB, DPL 3 data), the
     ; "bimodal" GDT selector Windows provides; the DOS/16M kernel of DOS/4GW
     ; loads it (push 40h / pop es) in its INT 21h 2Ah/2Ch handlers.
@@ -443,10 +451,10 @@ start:
     mov cx, cs
     mov edx, pm_exc
     REFUSE 0203h
-    REFUSE 0210h
-    REFUSE 0211h
-    REFUSE 0212h
-    REFUSE 0213h
+    UNSUPPORTED 0210h
+    UNSUPPORTED 0211h
+    UNSUPPORTED 0212h
+    UNSUPPORTED 0213h
 
     STAGE 7                       ; translation 0300h-0302h
     push word 0BEEFh
@@ -705,7 +713,7 @@ pm_raw_back:
     mov cx, [blk_lin]
     xor si, si
     mov di, 1000h
-    REFUSE 0601h                  ; not locked any more
+    OK 0601h                      ; tolerant cleanup of an already unlocked page
     mov bx, 0C000h
     xor cx, cx
     xor si, si
@@ -726,8 +734,8 @@ pm_raw_back:
     EXPECT nz, 4
     cmp cx, 1000h
     EXPECT ne, 5
-    REFUSE 0700h
-    REFUSE 0701h
+    UNSUPPORTED 0700h
+    UNSUPPORTED 0701h
     mov bx, [blk_lin + 2]
     mov cx, [blk_lin]
     xor si, si
@@ -766,14 +774,14 @@ pm_raw_back:
     xor bx, bx
     mov cx, 1000h
     REFUSE 0503h
-    REFUSE 0504h
-    REFUSE 0505h
-    REFUSE 0506h
-    REFUSE 0507h
-    REFUSE 0508h
-    REFUSE 0509h
-    REFUSE 050Ah
-    REFUSE 050Bh
+    UNSUPPORTED 0504h
+    UNSUPPORTED 0505h
+    UNSUPPORTED 0506h
+    UNSUPPORTED 0507h
+    UNSUPPORTED 0508h
+    UNSUPPORTED 0509h
+    UNSUPPORTED 050Ah
+    UNSUPPORTED 050Bh
 
     STAGE 11                      ; 0800h, 0900h-0902h, 0A00h, 1.0-only rows
     mov bx, 0FEC0h
@@ -810,7 +818,7 @@ pm_raw_back:
     cmp al, 1
     EXPECT ne, 6
     mov esi, vendor
-    REFUSE 0A00h
+    UNSUPPORTED 0A00h
     mov si, refused
 .refused:
     mov ax, [si]
@@ -820,8 +828,15 @@ pm_raw_back:
     mov byte [detail], al
     int 31h
     jnc fail
+    cmp word [ds:refuse_ax], 0801h ; implemented mapping service, invalid token
+    je .mapping_refused
+    cmp ax, 8001h
+    jne fail
+    jmp .refused_next
+.mapping_refused:
     cmp ax, [ds:refuse_ax]
     jne fail
+.refused_next:
     add si, 2
     jmp .refused
 .refused_done:

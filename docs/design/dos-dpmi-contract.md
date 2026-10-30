@@ -268,6 +268,17 @@ unvalidated locking/discard calls. Watchpoints MUST switch with VM state
 and never target kernel memory. Refusing 0800h is explicitly permitted for
 protection by [DPMI 0.9 §16](https://github.com/OpenRakis/Spice86/wiki/DPMI-0.9-Specs).
 
+**fx-dpmiconf compatibility clarification.** Unsupported functions return CF
+set and AX=8001h. 0601h tolerates zero lock counts on valid pages, without
+underflow; positive counts still nest, with one pool pin per nonzero logical
+count. 0600h–0603h use a modulo-32-bit end and a bounded forward interval:
+Descent's 0021169Ch/FFFFFFFCh locks one page; reversed page intervals are
+empty. Real-mode services retain whole-page/below-1-MiB checks, and
+0702h/0703h retain strict ranges. This is a documented CWSDPMI compatibility
+exception to strict unmatched-unlock refusal, not a measured claim about
+Windows' undocumented arithmetic. Sources, independent probes and remaining
+reference-host evidence: [fx-dpmiconf validation](../validation/fx-dpmiconf-host.md).
+
 **[F3]** Mode transitions MUST stay under kernel paging/IDT ownership.
 Raw switches MUST implement the published register and state-save contracts;
 0300h–0302h MUST use the VM's vectors and validated register/stack buffers.
