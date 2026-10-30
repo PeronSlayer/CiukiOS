@@ -2545,7 +2545,7 @@ int vfs_journal_read(struct vfs_table *t,int h,struct fat_cursor *cursor,uint32_
     struct fat_volume view=read_view(vol);
     struct fat_entry entry=d->node->entry;
     unsigned drive=d->node->drive; uint32_t generation=vol->dev->media_generation;
-    bool busy=true; struct vfs_reader reader; reader_begin(v,&reader,drive,&busy);
+    bool busy=true; struct vfs_reader reader; reader_begin(v,&reader,drive,&busy,n);
     d->refs++; v->readers[drive]++;
     vfs_unlock(v);
     e=fat_read_cursor(&view,&entry,cursor,at,buf,n,done);
