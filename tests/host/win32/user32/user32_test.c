@@ -48,6 +48,9 @@ DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
 DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
 DWORD W32API GetTickCount(void) { return ui_kernel_ticks(); }
 static int g23_files_enabled,g23_temporary,g23_flush_failure,g23_rename_failure;
+static BOOL message_drive_held, use_appearance_snapshot;
+static UINT message_file_requests, appearance_fixture_serial;
+static char snapshot_appearance[AP_HEX_BYTES+1];
 static char g23_config[34000],g23_pending[34000];
 BOOL host_appearance_write(void *h,const void *data,DWORD bytes,DWORD *written) {
   if(!g23_files_enabled || (uintptr_t)h!=0x732 || bytes>=sizeof(g23_pending)) return 0;
@@ -64,6 +67,7 @@ static int g18_snapshot(const char *);
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *security, DWORD creation,
                           DWORD flags, HANDLE template) {
+  message_file_requests++; CHECK(!message_drive_held);
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg")) return (HANDLE)0x731;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg.appearance.tmp")) {
     if(creation!=1 || g23_temporary) {SetLastError(183);return K32_INVALID;}
@@ -85,6 +89,7 @@ DWORD W32API GetFileSize(HANDLE h,DWORD *high) {
 }
 BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
                      OVERLAPPED *o) {
+  message_file_requests++; CHECK(!message_drive_held);
   if(g23_files_enabled && (uintptr_t)h==0x731) {
     DWORD n=(DWORD)strlen(g23_config); if(n>bytes)n=bytes;w32_copy(data,g23_config,n);*count=n;return 1;
   }
@@ -444,11 +449,22 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if(sent->data[1]==DESK_INPUT_SETTINGS) {
       UINT key=desk_get32(sent->data+16),value=desk_get32(sent->data+20),flags=desk_get32(sent->data+24);
       if(key && key<=DESK_INPUT_VALUES){shared_input[key-1]=value;if(flags&1)saved_input[key-1]=value;}
-      CHECK(in_tail-in_head<256);
-      struct ciuki_message *state=&incoming[in_tail++%256];
-      desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8,desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
-      for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
-      desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+      if(!++appearance_fixture_serial)++appearance_fixture_serial;
+      for(UINT part=0;part<(use_appearance_snapshot ? 2u : 1u);part++) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+        if(use_appearance_snapshot) {
+          UINT at=24+DESK_INPUT_VALUES*4;
+          desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
+          for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+            uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+            state->data[at+8+k]=(uint8_t)byte;
+          }
+        }
+      }
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_eio) {
@@ -1132,10 +1148,71 @@ static void settings_allocation_failure(void)
   CHECK(refreshes==1);
   puts("PASS settings refresh: a failed allocation does not disable it");
 }
+/* Another task owns C: throughout the owner-thread message retrieval.
+ * The file adapters reject any admission; resident desktop settings and
+ * owner-thread PONG must still complete, including a due settings refresh. */
+static struct desk_packet appearance_half(const struct appearance *value,UINT serial,UINT part) {
+  struct ciuki_message m;UINT at=24+DESK_INPUT_VALUES*4;
+  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
+  CHECK(m.length<=CIUKI_MESSAGE_PAYLOAD_MAX);
+  desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
+  if(value) {
+    char encoded[AP_HEX_BYTES+1];ap_encode(value,encoded);
+    for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+      uint32_t byte;CHECK(ap_unhex(encoded+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+      m.data[at+8+k]=(uint8_t)byte;
+    }
+  }
+  struct desk_packet p;CHECK(desk_parse(&m,0,0,&p));
+  struct desk_packet ignored;
+  desk_put32(m.data+at+4,2);CHECK(!desk_parse(&m,0,0,&ignored));
+  desk_put32(m.data+at+4,part);desk_put32(m.data+at,0);CHECK(!desk_parse(&m,0,0,&ignored));
+  desk_put32(m.data+at,serial);m.length--;CHECK(!desk_parse(&m,0,0,&ignored));
+  return p;
+}
+static void appearance_snapshot_ordering(void) {
+  struct appearance old,newer;ap_default(&old,0);old.dpi=120;newer=old;newer.dpi=192;
+  UINT serial=++appearance_fixture_serial;
+  struct desk_packet a=appearance_half(&old,serial,0), b=appearance_half(&old,serial,1);
+  u32_appearance_snapshot(&a);                       /* incomplete: keep existing metrics */
+  CHECK(GetSystemMetrics(2)==16);
+  serial=++appearance_fixture_serial;
+  struct desk_packet c=appearance_half(&newer,serial,1), d=appearance_half(&newer,serial,0);
+  u32_appearance_snapshot(&c);u32_appearance_snapshot(&b);CHECK(GetSystemMetrics(2)==16);
+  u32_appearance_snapshot(&d);CHECK(GetSystemMetrics(2)==32);
+  u32_appearance_snapshot(&a);CHECK(GetSystemMetrics(2)==32); /* old revision ignored */
+  serial=++appearance_fixture_serial;
+  a=appearance_half(&old,serial,0);b=appearance_half(&old,serial,1);a.appearance[0]=0xff;
+  u32_appearance_snapshot(&a);u32_appearance_snapshot(&b);CHECK(GetSystemMetrics(2)==32); /* invalid DPI */
+  serial=++appearance_fixture_serial;
+  a=appearance_half(0,serial,0);b=appearance_half(0,serial,1);
+  u32_appearance_snapshot(&a);u32_appearance_snapshot(&b);CHECK(GetSystemMetrics(2)==16);
+  puts("PASS fx-q3resp appearance snapshots: bounded packets, legacy input, incomplete/newer/old/invalid/default revisions");
+}
+static void ping_during_drive_hold(void) {
+  struct u32_window *w=u32_window(windows[0]); CHECK(w && w->wire);
+  discard(); ui_kernel_pause(1100);
+  struct appearance value; ap_default(&value,0); value.dpi=144;
+  ap_encode(&value,snapshot_appearance); use_appearance_snapshot=1;
+  UINT before=outgoing_count, reads=message_file_requests;
+  UINT token[]={0x715}; event(w,DESK_PING,token,1);
+  DWORD error=0x1234;SetLastError(error);message_drive_held=1;
+  u32_pump();
+  CHECK(message_drive_held && message_file_requests==reads && GetLastError()==error);
+  UINT pongs=0;
+  for(UINT i=before;i<outgoing_count;i++) if(outgoing[i].data[1]==DESK_PONG) {
+    CHECK(desk_get32(outgoing[i].data+16)==0x715);pongs++;
+  }
+  CHECK(pongs==1 && !w->ping);
+  CHECK(GetSystemMetrics(2)==ap_scale(&value,value.item[AP_SCROLLBAR].size));
+  message_drive_held=0;use_appearance_snapshot=0;u32_appearance_load("");
+  puts("PASS fx-q3resp ping during drive hold: due settings snapshot, no file calls, owner PONG");
+}
 static void test_quake_pump(void) {
   struct u32_window *w = u32_window(windows[0]);
   quake_configure_callback_pump();
   settings_allocation_failure();
+
   for (unsigned delivery=0; delivery<6; delivery++) {
     discard(); u32_clear_input(); SetFocus(w->handle);
     quake_pump(w,"map q3dm17",delivery);
@@ -2693,6 +2770,8 @@ static void test_lifecycle(void) {
          "destruction, service identity teardown\n");
 }
 static void test_g23_appearance(void) {
+  ping_during_drive_hold();
+  appearance_snapshot_ordering();
   struct appearance value; ap_default(&value,0); value.dpi=144;
   value.item[AP_SELECTED].colour=0x112233;
   char encoded[AP_HEX_BYTES+1]; ap_encode(&value,encoded); u32_appearance_load(encoded);

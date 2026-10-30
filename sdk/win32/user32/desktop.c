@@ -302,6 +302,7 @@ void u32_event(const struct desk_packet *p) {
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
       if((!p->index || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
     u32_input_snapshot(p->input_settings);
+    if(p->appearance_serial) u32_appearance_snapshot(p);
     if(changed && (p->flags&2)) {
       static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)

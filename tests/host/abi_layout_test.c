@@ -56,6 +56,17 @@ _Static_assert(WM_ASKCBFORMATNAME==0x30cu,"G5b WM_ASKCBFORMATNAME");
 _Static_assert(WM_HSCROLLCLIPBOARD==0x30eu,"G5b WM_HSCROLLCLIPBOARD");
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
+ * No kernel syscall record changes; each added decoded field is checked. */
+_Static_assert(DESK_APPEARANCE_PART_BYTES==162u,"fx-q3resp appearance part extent");
+_Static_assert(DESK_INPUT_APPEARANCE==4u,"fx-q3resp appearance snapshot negotiation");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance)==162u,"fx-q3resp appearance bytes");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance)==__builtin_offsetof(struct desk_packet,input_settings)+44u,"fx-q3resp appearance offset");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__builtin_offsetof(struct desk_packet,appearance)+165u)&~3u),"fx-q3resp appearance serial offset");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance_serial)==4u,"fx-q3resp appearance serial width");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance_part)==__builtin_offsetof(struct desk_packet,appearance_serial)+4u,"fx-q3resp appearance part offset");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance_part)==4u,"fx-q3resp appearance part width");
+_Static_assert(16u+44u+16u+DESK_APPEARANCE_PART_BYTES==238u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-q3resp snapshot fits channel");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"

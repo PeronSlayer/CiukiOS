@@ -276,13 +276,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_INPUT_SETTINGS:
         if (!client || n!=12 || m->fd_count) return 0;
         p->index=desk_get32(b);p->values[0]=desk_get32(b+4);p->flags=desk_get32(b+8);
-        if(p->index>DESK_INPUT_VALUES || p->flags>3) return 0;
+        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE)) ||
+            ((p->flags&DESK_INPUT_APPEARANCE) && (p->index || p->values[0]))) return 0;
         expected=12;break;
     case DESK_INPUT_STATE:
-        if (client || n!=DESK_INPUT_VALUES*4+8 || m->fd_count) return 0;
+        if (client || (n!=DESK_INPUT_VALUES*4+8 && n!=DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) || m->fd_count) return 0;
         for(unsigned k=0;k<DESK_INPUT_VALUES;k++) p->input_settings[k]=desk_get32(b+k*4);
         p->index=desk_get32(b+DESK_INPUT_VALUES*4);p->flags=desk_get32(b+DESK_INPUT_VALUES*4+4);
-        expected=DESK_INPUT_VALUES*4+8;break;
+        if(n!=DESK_INPUT_VALUES*4+8) {
+            const uint8_t *a=b+DESK_INPUT_VALUES*4+8;
+            p->appearance_serial=desk_get32(a);p->appearance_part=desk_get32(a+4);
+            if(!p->appearance_serial || p->appearance_part>1) return 0;
+            memcpy(p->appearance,a+8,DESK_APPEARANCE_PART_BYTES);
+        }
+        expected=n;break;
     case DESK_V3_TRAY_ICON:
         if (!client || n<20) return 0;
         p->flags=desk_get32(b); p->index=desk_get32(b+4);

@@ -239,6 +239,7 @@ void u32_input_focus(void);
 BOOL u32_input_pointer(HWND, BOOL);
 extern HWND u32_input_exclusive;
 void u32_settings(void);
+void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
 void u32_activate(struct u32_window *, BOOL, BOOL);

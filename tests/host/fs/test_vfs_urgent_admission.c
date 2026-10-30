@@ -33,7 +33,7 @@ static int read_busy_admission(struct vfs_request *r,bool *busy) {
     vfs_lock(&space,0);
     struct fat_entry entry={0}; struct fat_cursor cursor={0};
     uint64_t pos=0; size_t done=99;
-    int e=vfs_read_identity_locked(&space,0,&volume,&entry,&cursor,busy,&pos,&pos,
+    int e=vfs_read_identity_locked(&space,0,&volume,&entry,&cursor,0,busy,&pos,&pos,
         false,0,0,0,0,&done);
     vfs_unlock(&space); fs_request_leave(&scope);
     assert(!*busy && (!e ? done==0 : true)); return e;

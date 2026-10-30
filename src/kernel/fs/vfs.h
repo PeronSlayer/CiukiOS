@@ -302,9 +302,10 @@ bool vfs_startup_wait(struct vfs *);
 void vfs_startup_settle(struct vfs *,uint32_t quiet_ms,uint32_t max_ms);
 void vfs_site_locked(struct vfs *,const char *site);
 /* Namespace held, no volume reservation on entry/return. A private FAT view
- * and the reader reference protect an immutable open chain during transport. */
+ * and the reader reference protect an immutable open chain during transport.
+ * A non-null stream trains shared-cache read-ahead under that same reference. */
 int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
-    const struct fat_entry *,struct fat_cursor *,bool *,uint64_t *,const uint64_t *,bool,
+    const struct fat_entry *,struct fat_cursor *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */

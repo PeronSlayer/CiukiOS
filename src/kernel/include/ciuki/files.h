@@ -36,6 +36,7 @@ struct file_description {
     struct vfs_lock_owner lock_owner;
     uint32_t share_access; /* Win32 read/write/delete; native derives access from flags */
     bool win32, delete_on_close;
+    bool win32_relay_active; /* namespace-protected synchronous Win32 file operation */
     bool mixer_control;
     uint64_t position;
     uint32_t references, flags, deny, cursor, stream;
@@ -45,7 +46,7 @@ struct file_description {
      * while the current state differs or nothing was read yet. */
     uint32_t observed;
     bool observed_valid;
-    struct fat_cursor fat_cursor; /* f3-51c FAT cluster cursor; namespace + volume reservation */
+    struct fat_cursor fat_cursor; /* serialized description I/O; private FAT reads need no drive hold */
     struct fat_dir_hint dir_hint; /* f1-93b readdir position of cursor; namespace + volume reservation */
     /* sec-k03: opener's retained subject (NULL only for kernel-internal
      * descriptions) and the POLICY_* rights granted at open; rights only

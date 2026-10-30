@@ -271,7 +271,7 @@ static void admission_read(void)
     uint64_t pos=0, arrived=g_ticks; bool busy=false; size_t done=99;
     /* Zero data here isolates namespace admission; the following production
      * block request supplies the actual compressed-data completion/PCM credit. */
-    CHECK(!vfs_read_identity_locked(&admission_space,0,&admission_volume,&entry,&cursor,&busy,
+    CHECK(!vfs_read_identity_locked(&admission_space,0,&admission_volume,&entry,&cursor,0,&busy,
         &pos,&pos,false,0,0,0,0,&done) && !done);
     vfs_unlock(&admission_space); fs_request_leave(&scope);
     if (g_ticks-arrived>250) admission_overruns++;
