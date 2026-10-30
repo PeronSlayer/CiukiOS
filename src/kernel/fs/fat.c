@@ -345,12 +345,13 @@ static int write_error(struct fat_volume *v, int e) {
     }
     return e;
 }
+static int finish_mirrors(struct fat_volume *v);
 static int writable(struct fat_volume *v) {
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (!v->mounted || v->readonly) return -FS_EROFS;
     if (!v->dev->write) return write_error(v,-FS_EROFS);
     if (!blkdev_durable(v->dev)) return write_error(v,-FS_EIO);
-    return 0;
+    return finish_mirrors(v);
 }
 static int barrier(struct fat_volume *v);
 static int publication_stage(struct fat_volume *v, enum fat_publication_stage stage) {
@@ -433,6 +434,8 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     return write_error(v,e);
 }
 static int barrier(struct fat_volume *v) {
+    int pending=finish_mirrors(v);
+    if (pending) { v->completion.error=pending; v->completion.incomplete=true; return pending; }
     if (v->transaction) return transaction_publish(v,true);
     int e=fs_request_check();
     if (e) { v->completion.error=e; v->completion.incomplete=true; }
@@ -522,7 +525,7 @@ int fat_get_cluster(struct fat_volume *v, uint32_t c, uint32_t *out) {
     if (c>=v->clusters+2) return corrupt(v,"fat_bounds",c);
     return get_copy(v,v->active_fat,c,out);
 }
-static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
+static int set_cluster_copies(struct fat_volume *v, uint32_t c, uint32_t value) {
     uint8_t b[4]; unsigned n=v->type==32 ? 4 : 2;
     for (unsigned f=0;f<v->fats;f++) {
         int e=fat_bytes(v,f,offset(v,c),b,n,false); if (e) return write_error(v,e);
@@ -533,6 +536,23 @@ static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
         if ((e=fat_bytes(v,f,offset(v,c),b,n,true))) return e;
     }
     return 0;
+}
+static int finish_mirrors(struct fat_volume *v) {
+    if (!v->mirror_pending) return 0;
+    if (v->mirror_generation!=v->dev->media_generation) return write_error(v,-FS_EIO);
+    /* Re-read each copy under the writer turn: preserve its reserved bits
+     * and adjacent FAT12 nibble. Repeating an already written entry is safe.
+     * No barrier or later mutation may publish past an unfinished intent. */
+    int e=set_cluster_copies(v,v->mirror_cluster,v->mirror_value);
+    if (!e) v->mirror_pending=false;
+    return e;
+}
+static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
+    if (!v->dev->logical) return set_cluster_copies(v,c,value);
+    int e=finish_mirrors(v); if (e) return e;
+    v->mirror_cluster=c; v->mirror_value=value;
+    v->mirror_generation=v->dev->media_generation; v->mirror_pending=true;
+    return finish_mirrors(v);
 }
 /* FAT[1] flags: Microsoft FAT specification section 4.2 (contract f1-26).
  * Complete each copy's sector write and barrier before touching the next.

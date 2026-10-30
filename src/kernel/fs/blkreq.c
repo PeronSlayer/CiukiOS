@@ -360,7 +360,11 @@ bool blk_queue_run_one(struct blk_queue *q) {
     if (!r) { fs_lock_drop(&q->lock); return false; }
     unlink_request(q,r);
     if (r->cancel || r->generation!=r->device->media_generation || r->device->quarantined || now-r->enqueued>=r->timeout) {
-        int e=r->cancel ? -FS_EAGAIN : -FS_EIO;
+        /* An undispatched command cannot establish a transport failure.
+         * Generation loss/quarantine remain device failures even if the
+         * caller or the queue deadline expires at the same time. */
+        int e=r->generation!=r->device->media_generation || r->device->quarantined ? -FS_EIO :
+            r->cancel ? -FS_EAGAIN : -VFS_ETIMEOUT;
         if (now-r->enqueued>=r->timeout) q->stats.timeouts++;
         q->stats.cancelled++; q->record_dirty=true; finish(r,e); fs_event_wake(&q->changed); fs_lock_drop(&q->lock); return true;
     }

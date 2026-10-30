@@ -68,3 +68,45 @@ and recovery suites preserve existing C2 boundaries and error handling.
 No image, QEMU or hardware result is claimed. Integration must merge the
 fx-dosc-commit lazy/close hooks and run the owner's authorized acceptance
 path before using an image for installer calibration.
+
+## Amendment 2: retained publication and total storage budget
+
+The IOS Guide section 6 (printed pp. 23–25) was checked again against the
+queue implementation: an enqueued IOP is distinct from an issued command
+and its completion. Queue expiration therefore returns a retryable timeout;
+it cannot establish a media error. Generation changes and quarantine still
+win over a simultaneous cancellation/expiry. The Resource Kit file-system,
+VCACHE and IOS sections listed above were read in place again. Their lazy
+write and explicit commit roles support retaining an incomplete publication
+until a later durable operation can complete it; they do not specify CiukiOS's
+30-second policy or a journal implementation.
+
+Logical FAT now retains the unfinished mirror entry and its generation.
+Repair re-reads each copy under the writer turn and preserves reserved bits
+and adjacent FAT12 nibbles. Writes and barriers drain that intent first;
+explicit logical commits take the same turn as lazy flush. Unmount repairs
+before seal, while a cut before repair replays only the prior valid frontier.
+BIOS writes drain an outstanding intent before overwriting raw sectors.
+
+The storage request carries an internal budget-ownership flag. Nested
+storage scopes and journal calls retain its remaining deadline; only a DOS
+file context starts a new storage budget. Lazy flush keeps transient debt
+separate from the VM's confirmed loss/device-failure report. Successful retry
+clears debt without erasing any previously confirmed failure.
+
+New deterministic host regressions interrupt after the first FAT copy,
+exercise lazy/explicit/unmount-and-seal retries and pre-repair cuts, compare
+both copies and remount writable. The queue regression covers worker-first
+and waiter-first expiry without issuing transport I/O. The budget model
+uses a real request-aware gate wait, a nested timestamp storage scope with
+modeled publication time, and both journal barriers, totaling 32 seconds
+against the original 30-second deadline. Lazy tests cover timeout/retry and
+real-error reporting. Exact commands, results and sandbox limitations are
+recorded in `build/codex/fx-wgate2-report.md` in the implementation worktree.
+The new persistent-save assertions and the complete default DOS VM harness
+reach their success markers; the DOS file API and target compile checks exit
+successfully. Leak-enabled processes cannot complete LeakSanitizer shutdown
+inside the implementer's ptrace-restricted sandbox. The supplementary full
+storage power-cut matrix was stopped while still active after over 16 minutes;
+no completed result is claimed for it. The lead must rerun that matrix and
+the leak-enabled sections before claiming green integration validation.

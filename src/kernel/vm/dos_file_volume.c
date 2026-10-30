@@ -90,8 +90,11 @@ static int volume_raw(struct dos_file_volume *v,uint32_t lba,void *sector,bool w
     else if (write && (e=vfs_turn_take_locked(&v->space,1u<<2,&turn))) { }
     else if (!(v->space.active&(1u<<2)) || v->space.volumes[2]!=&v->fat) e=-FS_EIO;
     else {
+        /* A BIOS write cannot overtake a native FAT mirror repair either. */
+        if (write && v->fat.mirror_pending)
+            e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
         struct raw_sector call={v->provider,lba,sector,write};
-        e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,vfs_io_window_call(&v->space,&v->fat,write,raw_sector,&call));
+        if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,vfs_io_window_call(&v->space,&v->fat,write,raw_sector,&call));
     }
     if (!e && write) {
         /* FAT has no private chain cache. Refresh live metadata with its own

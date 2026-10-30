@@ -273,7 +273,7 @@ struct dosvm {
     /* fx-dosc-commit: supervisor task owns lazy I/O; PIT only notifies it.
      * Teardown waits for busy before unmounting the private FAT view. */
     uint64_t save_lazy_next;
-    bool save_lazy_notified, save_lazy_busy;
+    bool save_lazy_notified, save_lazy_busy, save_flush_debt;
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */

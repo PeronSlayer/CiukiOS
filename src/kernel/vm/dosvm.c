@@ -2232,8 +2232,9 @@ void dosvm_disk_poll(void)
         irq_restore(flags);
         if (!due) continue;
         int e=dosvm_disk_flush(v);
+        v->save_flush_debt=e!=0;
         if (e) {
-            v->info.data_loss=true;
+            if (fs_error_device(e) || v->save.failed) v->info.data_loss=true;
             klog("[dosvm] lazy-commit vm=%u generation=%u error=%d committed_bytes=%u pending=%u",
                  v->info.key.id,v->info.key.generation,e,v->save.committed,v->save.pending);
         }

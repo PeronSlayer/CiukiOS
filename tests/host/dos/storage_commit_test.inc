@@ -2,6 +2,7 @@
  * -> outer VFS/FAT/cache; deterministic slow transport and mirror interleave.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../../src/kernel/vm/dos_unified_ifs.h"
+#include "../../../src/kernel/vm/dos_storage_request.h"
 struct blkdev *durability_provider_open(struct vfs *,const struct dos_save_identity *);
 struct dos_save *durability_provider_save(void);
 void durability_provider_close(void);
@@ -35,7 +36,8 @@ static void commit_setup(void) {
 static void commit_abandon(void) {
     /* Drop ownership without a private/outer FAT flush or journal seal. */
     commit_volume->table.request=0; commit_volume->fat.readonly=true;
-    vfs_table_destroy(&commit_volume->table); commit_volume->table_ready=false;
+    if (commit_volume->table_ready) vfs_table_destroy(&commit_volume->table);
+    commit_volume->table_ready=false;
     OK(dos_file_volume_discard(commit_volume)); free(commit_volume);
     durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
 }
@@ -141,9 +143,17 @@ static void slow_commit_tests(void) {
 static pthread_mutex_t mirror_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mirror_event=PTHREAD_COND_INITIALIZER;
 static bool mirror_armed,mirror_paused,mirror_resume;
+static unsigned mirror_interrupt;
+static bool mirror_cancelled;
+static bool mirror_cancel(void *arg) { (void)arg; return mirror_cancelled; }
 static int (*mirror_write_next)(struct blkdev *,uint64_t,uint32_t,const void *);
 static int mirror_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *data) {
     int e=mirror_write_next(dev,lba,count,data);
+    if (!e && mirror_interrupt && lba==1) {
+        if (mirror_interrupt==1) durability_clock+=DOS_FILE_WRITE_BUDGET_US+1;
+        else mirror_cancelled=true;
+        mirror_interrupt=0;
+    }
     pthread_mutex_lock(&mirror_lock);
     if (!e && mirror_armed && lba==1) {
         mirror_armed=false; mirror_paused=true; pthread_cond_broadcast(&mirror_event);
@@ -162,9 +172,15 @@ static void *mirror_grow(void *arg) {
     }
     assert(0); return 0;
 }
-static void *mirror_flush(void *arg) { OK(dos_file_volume_flush(arg)); return 0; }
-static void mirror_commit_test(void) {
+static int mirror_commit_fd;
+static void *mirror_flush(void *arg) {
+    struct dos_file_volume *v=arg;
+    OK(mirror_commit_fd>=0 ? vfs_commit(&v->table,mirror_commit_fd) : dos_file_volume_flush(v)); return 0;
+}
+static void mirror_commit_once(bool explicit) {
     commit_setup(); OK(vfs_mkdir(&commit_volume->table,"C:\\GROW",0));
+    mirror_commit_fd=explicit ? vfs_open(&commit_volume->table,"C:\\ANCHOR.DAT",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0) : -1;
+    assert(!explicit || mirror_commit_fd>=0);
     for (unsigned i=0;i<14;i++) {
         char path[40]; snprintf(path,sizeof(path),"C:\\GROW\\F%02u.DAT",i);
         int fd=vfs_open(&commit_volume->table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); assert(fd>=0);
@@ -201,5 +217,106 @@ static void mirror_commit_test(void) {
     /* Ownership scan verified both complete mirrors; allocation still works. */
     write_file(&commit_volume->table,"C:\\GROW\\AFTER.DAT","writable after power cut");
     commit_abandon();
-    puts("PASS lazy mirror interleave: directory growth paused between FAT copies, flush waits without reservations, power-cut reopen agrees and stays writable");
+    puts(explicit ? "PASS explicit mirror interleave: commit waits for live writer between FAT copies; power-cut reopen agrees and stays writable" :
+         "PASS lazy mirror interleave: directory growth paused between FAT copies, flush waits without reservations, power-cut reopen agrees and stays writable");
+}
+static void mirror_commit_test(void) {
+    mirror_commit_once(false); mirror_commit_once(true);
+}
+static void interrupted_mirror_tests(void) {
+    for (unsigned fault=1;fault<=2;fault++) for (unsigned retry=0;retry<4;retry++) {
+        commit_setup();
+        int fd=vfs_open(&commit_volume->table,"C:\\CUT.DAT",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); assert(fd>=0);
+        struct blkdev *dev=commit_volume->provider;
+        mirror_write_next=dev->write; dev->write=mirror_write;
+        struct vfs_request request={.deadline=durability_clock+DOS_FILE_WRITE_BUDGET_US,
+            .now=durability_wall,.pause=durability_pause,.cancelled=mirror_cancel};
+        commit_volume->table.request=&request;
+        mirror_cancelled=false; mirror_interrupt=fault;
+        uint8_t a[512],b[512]; memset(a,0xa5,sizeof(a)); size_t done=0;
+        struct fs_request_scope scope; fs_request_enter(&scope,&request);
+        int e=vfs_write(&commit_volume->table,fd,a,sizeof(a),&done);
+        fs_request_leave(&scope);
+        if (e!=(fault==1 ? -VFS_ETIMEOUT : -VFS_ECANCELLED))
+            fprintf(stderr,"mirror fault=%u retry=%u e=%d done=%zu armed=%u pending=%u\n",fault,retry,e,done,mirror_interrupt,commit_volume->fat.mirror_pending);
+        assert(e==(fault==1 ? -VFS_ETIMEOUT : -VFS_ECANCELLED));
+        assert(!mirror_interrupt && commit_volume->fat.mirror_pending && !commit_volume->fat.readonly);
+        struct dos_save *s=durability_provider_save();
+        assert(!s->failed && !s->readonly);
+        uint32_t frontier=s->committed;
+        fs_request_enter(&scope,&request);
+        struct dos_storage_scope interrupted; dos_storage_enter(&interrupted,0);
+        /* Even a lazy repair with an expired/cancelled storage scope cannot
+         * commit the first copy alone. Retain it for another retry. */
+        if (fault==1) durability_clock=interrupted.request.deadline;
+        assert(dos_file_volume_flush(commit_volume)==e);
+        dos_storage_leave(&interrupted); fs_request_leave(&scope);
+        assert(s->committed==frontier && commit_volume->fat.mirror_pending && !s->failed);
+        commit_volume->table.request=0; mirror_cancelled=false;
+        OK(dos_save_read(s,1,a)); OK(dos_save_read(s,1+DISK_SECTORS/256u,b)); assert(memcmp(a,b,512));
+        if (retry==0) OK(dos_file_volume_flush(commit_volume)); /* lazy path */
+        else if (retry==1) OK(vfs_commit(&commit_volume->table,fd));
+        else if (retry==2) {
+            OK(dos_file_volume_close(commit_volume)); /* unmount before seal */
+            OK(dos_save_commit(s,true));
+        }
+        /* retry==3 cuts power before repair: only the prior frontier replays. */
+        if (retry!=3) {
+            assert(!commit_volume->fat.mirror_pending && !s->pending);
+            OK(dos_save_read(s,1,a)); OK(dos_save_read(s,1+DISK_SECTORS/256u,b)); assert(!memcmp(a,b,512));
+        }
+        commit_abandon(); commit_reopen();
+        assert(!commit_volume->fat.readonly && !(commit_volume->fat.ro_reasons&FAT_RO_COPIES));
+        write_file(&commit_volume->table,"C:\\AFTER.DAT","writable after interrupted mirror");
+        commit_abandon();
+    }
+    puts("PASS interrupted mirrors: timeout/cancellation after first copy; lazy, explicit, unmount/seal repair and pre-repair power cuts reopen with matching writable FATs");
+}
+
+struct budget_clock {
+    uint64_t now, deadline;
+    fs_lock gate;
+    bool release_gate;
+    unsigned flushes;
+    struct cut_file *file;
+};
+static uint64_t budget_now(void *arg) { return ((struct budget_clock *)arg)->now; }
+static void budget_pause(void *arg) {
+    struct budget_clock *b=arg; b->now+=6000000;
+    assert(b->release_gate); b->release_gate=false; fs_lock_drop(&b->gate);
+}
+static int budget_flush(void *arg) {
+    struct budget_clock *b=arg; const struct vfs_request *r=fs_request_current();
+    assert(r && r->storage && r->deadline==b->deadline);
+    int e=fs_request_check(); if (e) return e;
+    b->flushes++; b->now+=10000000;
+    return fs_request_check();
+}
+static int budget_write(void *arg,uint32_t at,const void *data,unsigned n) {
+    struct budget_clock *b=arg;
+    int e=fs_request_check(); return e ? e : cut_write(b->file,at,data,n);
+}
+static void storage_budget_test(void) {
+    struct cut_file *f=calloc(1,sizeof(*f)); assert(f);
+    struct dos_save s={0}; struct dos_save_io io=cut_ops(f); struct dos_save_identity id=identity(1,'b');
+    OK(dos_save_open(&s,&io,&id,0)); uint8_t sector[512]={0}; OK(dos_save_write(&s,7,sector));
+    uint32_t frontier=s.committed;
+    struct budget_clock b={.now=1000,.file=f,.release_gate=true}; fs_lock_init(&b.gate);
+    struct vfs_request file={.deadline=2001000,.now=budget_now,.pause=budget_pause,.arg=&b};
+    struct fs_request_scope ambient; fs_request_enter(&ambient,&file);
+    struct dos_storage_scope storage; dos_storage_enter(&storage,&file); b.deadline=storage.request.deadline;
+    fs_lock_take(&b.gate); OK(fs_lock_take_request(&b.gate,VFS_WAIT_PROVIDER)); fs_lock_drop(&b.gate);
+    assert(b.now==6001000);
+    /* Timestamp publication is nested under the same close request. */
+    struct dos_storage_scope timestamp; dos_storage_enter(&timestamp,&file);
+    b.now+=6000000; assert(timestamp.request.deadline==b.deadline);
+    dos_storage_leave(&timestamp); assert(file.deadline==2001000);
+    s.io.arg=&b; s.io.flush=budget_flush; s.io.write=budget_write;
+    assert(dos_save_commit(&s,false)==-VFS_ETIMEOUT);
+    assert(b.flushes==2 && b.now==32001000 && !s.failed && !s.readonly && s.pending && s.committed==frontier);
+    dos_storage_leave(&storage); assert(file.deadline==34001000); fs_request_leave(&ambient);
+    s.io=io; OK(dos_save_commit(&s,true)); dos_save_release(&s); s=(struct dos_save){0};
+    OK(dos_save_open(&s,&io,&id,f->size)); OK(dos_save_read(&s,7,sector));
+    dos_save_release(&s); fs_lock_destroy(&b.gate); free(f);
+    puts("PASS total storage budget: 6 s gate wait + 6 s timestamp scope + both 10 s journal barriers expire at original 30 s budget; retry/replay succeeds");
 }

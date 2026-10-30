@@ -350,8 +350,11 @@ or durable close on a slow disk. Unified IFS mutations, close, explicit
 commit, reset and synchronous opens use a 30 s total request budget; read
 queries retain 2 s. INT 24h retries share the original operation's deadline.
 These values are CiukiOS policy, not claimed Windows 98 constants. Journal
-append and commit replace an inherited caller deadline with their own 30 s
-operation context, preserving task identity and VM cancellation. Calls with
+append and commit replace a DOS file deadline with a 30 s storage context,
+preserving task identity and VM cancellation. Nested storage and journal
+scopes retain the original storage deadline: gate waits, close timestamp
+publication, and both journal barriers consume the same remaining budget.
+Calls with
 no caller context already run outside INT 21h and retain the device's bounds.
 Transport timeout/quarantine remains owned by the device driver.
 
@@ -429,6 +432,15 @@ provider gate. This prevents a commit between a logical FAT operation's
 mirror writes. The Resource Kit's IFSMGR/VFAT account above and KB 247485
 require synchronous explicit durability; neither justifies sharing the DOS
 request deadline or flushing an incomplete FAT mutation.
+Amendment 2 also retains an interrupted logical FAT mirror intent after the
+writer returns. Before any later mutation or barrier, all copies of that
+entry are completed under the writer turn, preserving FAT12 adjacent nibbles
+and FAT32 reserved bits. Explicit handle commits take that turn too; unmount
+repairs before the orderly journal seal. A power cut before repair discards
+the uncommitted journal tail. A queue expiry before dispatch is a retryable
+timeout and never a device failure. The lazy service retains transient flush
+debt until a successful retry; only confirmed loss or a device failure sets
+the VM's data-loss report.
 Orderly stop still flushes and seals; forced stop replays only a valid
 committed frontier. Journal format, per-user ownership, 64/256 MiB quotas,
 two commit barriers and reserved seal space remain the existing rules.

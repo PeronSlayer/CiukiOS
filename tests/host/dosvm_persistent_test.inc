@@ -58,10 +58,12 @@ static void test_persistent_provider(void)
 /* The FAT adapter is separately qualified against real VFS below; here the
  * monitor harness replaces only that boundary, checking selection/lifetime. */
 static unsigned lazy_file_flushes;
+static int lazy_file_error;
 int dosvm_file_flush(struct dosvm *v)
 {
     CHECK(v->file_volume && v->save_lazy_busy && !v->disk_busy);
     lazy_file_flushes++;
+    if (lazy_file_error) return lazy_file_error;
     struct blkdev dev; dosvm_disk_provider_init(v,&dev); return dev.flush(&dev);
 }
 static void test_lazy_provider(void)
@@ -95,5 +97,21 @@ static void test_lazy_provider(void)
     v->save_lazy_busy=true;
     CHECK(dosvm_destroy(v->info.key,true)==-EBUSY && v->overlay_open && v->as.pd_phys);
     v->save_lazy_busy=false; destroy(v,false); empty();
+    /* No journal I/O was admitted: the dirty frontier is a retry debt,
+     * not confirmed loss. A later successful flush clears just that debt. */
+    memset(&vm_save_disk,0,sizeof(vm_save_disk));
+    v=create(); vm_save_attach(v); v->started=true; v->file_volume=(void *)(uintptr_t)1;
+    CHECK(!dosvm_disk_write(v,71,first)); frontier=v->save.committed;
+    lazy_file_error=-VFS_ETIMEOUT; v->save_lazy_next=g_ticks; dosvm_disk_poll();
+    CHECK(v->save_flush_debt && !v->info.data_loss && v->save.committed==frontier && v->save.pending);
+    lazy_file_error=0; g_ticks=v->save_lazy_next; dosvm_disk_poll();
+    CHECK(!v->save_flush_debt && !v->info.data_loss && !v->save.pending && v->save.committed>frontier);
+    /* A real device failure still reports loss, and later success cannot
+     * erase already confirmed failure history. */
+    lazy_file_error=-FS_EIO; g_ticks=v->save_lazy_next; dosvm_disk_poll();
+    CHECK(v->save_flush_debt && v->info.data_loss);
+    lazy_file_error=0; g_ticks=v->save_lazy_next; dosvm_disk_poll();
+    CHECK(!v->save_flush_debt && v->info.data_loss);
+    v->file_volume=0; destroy(v,false); empty();
     puts("PASS lazy DOS durability: 3 s deadline, coalesced frontier, forced-end delay bound, FAT-first pin, committed reopen, teardown retention");
 }
