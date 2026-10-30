@@ -75,3 +75,27 @@ Research it in the Resource Kit (`build/rskt/`: the VCACHE and file system chapt
   - the dosvm section of `scripts/test/host_kernel_tests.sh`.
 - LeakSanitizer cannot run in your sandbox. Report every non-zero exit with its first failing assertion. Never call a failure a sanitizer limitation unless all functional assertions completed.
 - Write the report to `build/codex/fx-dosperf-report.md`.
+
+## Amendment 1 (2026-10-30 03:17, lead): writes never wait for an idle commit
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf2`, branch `wt/fx-dosperf2` from `wt/integ11b` (`0271366f9`).
+
+**Lead decisions on the round-1 report:**
+1. The measured 2.01× write amplification is accepted with the current journal wire format; packed records are deferred.
+2. The volume writer turn and the provider gate still span durable I/O, so a write that arrives during an idle (non-capacity) commit waits for it. Implement the report's design:
+   - freeze a complete-publication snapshot for the commit;
+   - admit new writes into a separately owned next batch while the old batch becomes durable;
+   - review retry, hash, index, quota and memory ownership together, with fx-wgate amendments 2 and 3 (interrupted mirrors, queue expiry).
+
+**Tests:**
+- a write issued during a slow idle commit completes without waiting for its barriers;
+- a power cut at every point of the overlap, after which replay gives either the old commit or the new one, never a mix;
+- quota and memory bounds hold;
+- the 1 MiB and 4 MiB copy counters stay within round 1's bounds.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves, file API, desktop C:, DOS identity and dosvm-section tests and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf2-report.md`.
