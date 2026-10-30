@@ -240,6 +240,22 @@ static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
 out:
     dos_storage_leave(&scope); return e;
 }
+static bool retry_write(struct dfv2_ifs *s,struct dfv2_ifs_file *r,int *error,uint32_t pos) {
+    if (*error!=-FS_EAGAIN || !s->write_ready) return false;
+    /* A native transient is not DOS "drive not ready". vfs_write/truncate
+     * has unwound its description, volume and provider ownership here, so
+     * the lazy worker can repair/freeze a full journal while admission waits.
+     * Preserve genuine media-generation changes and the original budget. */
+    if (r->generation!=r->table->vfs->generation[s->view[r->guest].drive]) return false;
+    *error=vfs_request_check(&s->request);
+    if (!*error) *error=s->write_ready(s->host.arg);
+    if (!*error) {
+        pause_(s);
+        uint64_t position;
+        *error=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position);
+    }
+    return !*error;
+}
 static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
     if (writing && s->view[r->guest].readonly) return -FS_EACCES;
@@ -253,7 +269,10 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     if (want && (want>65536u-data.off || !s->ops.check(s->ops.arg,lin(data),want,!writing))) return IFS_BAD_POINTER;
     uint64_t position; int e=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position); if (e) return e;
     size_t total=0;
-    if (writing && !want) e=vfs_truncate(r->table,r->handle,pos);
+    if (writing && !want) {
+        do { e=vfs_truncate(r->table,r->handle,pos); }
+        while (retry_write(s,r,&e,pos));
+    }
     if (writing && !want && !e) r->dirty=true;
     while (!e && total<want) {
         if ((e=vfs_request_check(&s->request))) break;
@@ -261,7 +280,9 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
         if (writing) { s->ops.read(s->ops.arg,lin(plus(data,(unsigned)total)),s->io,n); e=vfs_write(r->table,r->handle,s->io,n,&done); }
         else { e=vfs_read(r->table,r->handle,s->io,n,&done);
             if (done && !vfs_request_check(&s->request)) s->ops.write(s->ops.arg,lin(plus(data,(unsigned)total)),s->io,done); }
-        total+=done; if (done<n) break;
+        total+=done;
+        if (writing && retry_write(s,r,&e,pos+(uint32_t)total)) continue;
+        if (done<n) break;
     }
     if (writing && total) r->dirty=true;
     /* Admission/deadline failures are retryable, not disk-full short writes.

@@ -468,7 +468,26 @@ allocations; the index remains at most 256 pages.
 any VFS lock or writer turn. That wait is bounded to two seconds; a small
 reserve permits interrupted mirror repair and orderly unmount at capacity.
 Ordinary buffered writes issue no journal I/O. Large operations which exhaust
-ordinary capacity return a retryable critical error rather than a disk-full count.
+ordinary capacity retry admission outside native ownership under the same
+request budget. Terminal deadline/device failures retain the critical-error
+path and original transfer range rather than a disk-full short count.
+
+**Growing open files (fx-dosperf amendment 3).** A successful native write
+publishes its current directory size and complete FAT mirrors; lazy service
+can freeze that point without a DOS close. Reaching the 3072-sector high
+watermark makes the worker due immediately, even during continuous writes.
+Each supervisor poll consumes the PIT notification even if an intervening
+write postponed the idle deadline. A later deadline or capacity kick can
+therefore notify again. The notification is pending work, not proof that
+the old deadline still holds. Timer callbacks only wake the supervisor;
+snapshot capture and durable writeback retain their existing ownership.
+A transient native `EAGAIN` during a later write slice unwinds native
+ownership and retries capacity admission plus the unfinished byte offset
+under the original deadline. A capacity wake is never exposed as DOS
+"drive not ready"; terminal/device and media-generation errors retain
+normal handling. Zero-length write/truncate retries use the same rule.
+Rate-limited `lazy-defer` records distinguish capacity waits, unfinished
+publications and consumed wakes whose idle deadlines moved forward.
 
 At commit, the existing CSDAT01 records are generated from these pages into
 one ordered outer FAT append, including initialized marker space. The append

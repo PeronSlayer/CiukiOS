@@ -2215,33 +2215,12 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     dosvm_present_checkpoint(v);
     return pending;
 }
-/* Supervisor context, independent of guest IRQs, idle and full-screen park.
- * Periodic flushing bounds dirty age even while writes continue. A clean
- * persistent journal makes the provider commit an allocation-free no-op. */
+/* The provider owns per-VM write-behind scheduling as well as its gate.
+ * Keep slot-lifetime validation here; host fixtures exercise the same worker. */
 void dosvm_disk_poll(void)
 {
-    for (unsigned i=0;i<DOSVM_LIMIT;i++) {
-        struct dosvm *v=&slots[i];
-        uint32_t flags=irq_save();
-        bool due=v->started && dosvm_valid(v->info.key) && v->persistent &&
-            v->overlay_open && v->save_file.writable && !v->save.failed &&
-            !v->save_discarding && !v->save_view_busy && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
-        if (due) {
-            v->save_lazy_busy=true;
-            v->save_lazy_notified=false;
-            v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
-        }
-        irq_restore(flags);
-        if (!due) continue;
-        int e=dosvm_disk_flush(v);
-        v->save_flush_debt=e!=0;
-        if (e) {
-            if (fs_error_device(e) || v->save.failed) v->info.data_loss=true;
-            klog("[dosvm] lazy-commit vm=%u generation=%u error=%d committed_bytes=%u pending=%u",
-                 v->info.key.id,v->info.key.generation,e,v->save.committed,v->save.pending);
-        }
-        v->save_lazy_busy=false;
-    }
+    for (unsigned i=0;i<DOSVM_LIMIT;i++)
+        if (dosvm_valid(slots[i].info.key)) dosvm_disk_poll_one(&slots[i]);
 }
 /* PIT top half (task.c sched_tick, IF clear). fx-9: no VM state advances
  * here. Per started VM it samples which task the tick interrupted while the
@@ -2257,14 +2236,7 @@ void dosvm_tick(void)
         struct dosvm *v = &slots[i];
         if (!v->started || !dosvm_valid(v->info.key)) continue;
         dosvm_audio_sample(v, g_current == v->task);
-        /* Only a wake on the PIT: never put FAT/journal I/O on the audio
-         * clock task, and coalesce notifications until the supervisor runs. */
-        if (v->persistent && v->overlay_open && v->save_file.writable &&
-            !v->save_discarding && !v->save.failed && !v->save_view_busy && !v->save_lazy_busy && !v->save_lazy_notified &&
-            g_ticks>=v->save_lazy_next && proc_notify) {
-            v->save_lazy_notified=true;
-            proc_notify();
-        }
+        dosvm_disk_tick_one(v);
         started = true;
     }
     if (started) dosvm_clock_signal();

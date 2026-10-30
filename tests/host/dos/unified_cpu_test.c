@@ -222,10 +222,20 @@ static int d_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     return 0;
 }
 static struct blkdev DPROV={.read=d_read,.sector_size=512,.logical=true};
+#ifdef H57_DOSPERF
+#include "unified_perf_test.inc"
+#endif
 static int h_mount(void *a,struct dfv2_ifs *s) {
     (void)a;
     if (ifs_fail && !strcmp(ifs_fail,"mount")) return -FS_EIO;
-    int e=dos_file_volume_open(&CVOL,&CACHE,&CPROV,true);
+    struct blkdev *source=&CPROV;
+#ifdef H57_DOSPERF
+    if (perf_enabled) source=perf_open();
+#endif
+    int e=dos_file_volume_open(&CVOL,&CACHE,source,true);
+#ifdef H57_DOSPERF
+    if (!e && perf_enabled) { durability_provider_bind(&CVOL); s->write_ready=durability_provider_ready; }
+#endif
     if (e) return e;
     e=dfv2_ifs_map(s,2,&CVOL.table,2,false);
     if (!e && dimage) {
@@ -245,11 +255,25 @@ static void h_unmount(void *a,struct dfv2_ifs *s) {
     (void)a; (void)s;
     if (dvol_open) (void)dos_file_volume_close(&DVOL);
     dvol_open=false;
-    (void)dos_file_volume_close(&CVOL); unmounts++;
+#ifdef H57_DOSPERF
+    if (perf_enabled && perf_cut) (void)dos_file_volume_abandon(&CVOL);
+    else
+#endif
+    (void)dos_file_volume_close(&CVOL);
+    unmounts++;
 }
-static uint64_t h_wall(void *a) { (void)a; return E->x86.R_TSC/10; }
+static uint64_t h_wall(void *a) { (void)a;
+#ifdef H57_DOSPERF
+    if (perf_enabled) return g_ticks*1000u;
+#endif
+    return E->x86.R_TSC/10;
+}
 static bool h_stopped(void *a) { (void)a; return false; }
-static void h_pause(void *a) { (void)a; }
+static void h_pause(void *a) { (void)a;
+#ifdef H57_DOSPERF
+    if (perf_enabled) perf_schedule(1);
+#endif
+}
 static bool hreq_cancelled(void *a) { (void)a; return false; }
 static uint64_t hreq_now(void *a) { (void)a; return 0; }
 static void hreq_pause(void *a) { (void)a; }
@@ -260,6 +284,9 @@ static unsigned sector_delta(void) {
     unsigned d=provider_sectors+int13_after-sector_snapshot; return d>255 ? 255 : d;
 }
 static void ifs_control(unsigned v) {
+#ifdef H57_DOSPERF
+    if (perf_enabled && v==0x30) { durability_provider_due(); return; }
+#endif
     if (v==0x20) { if (held_n<64) held_samples[held_n++]=dfv2_ifs_held(&IFS); return; }
     if (v==0x21) { sector_snapshot=provider_sectors+int13_after; return; }
     if (!v) { fault_reads=0; fault_sticky=false; return; }
@@ -403,7 +430,13 @@ static int gate(void) {
         set_cs_ip(DFV2_ROM_SEG,suspended_ip); suspended=false;
         return 1;
     }
+#ifdef H57_DOSPERF
+    if (perf_enabled && IFS.active) perf_before_gate();
+#endif
     enum dfv2_outcome r=dos_unified_gate(&U,&f);
+#ifdef H57_DOSPERF
+    if (perf_enabled && IFS.active) perf_after_gate();
+#endif
     if (U.bind_refusal && !refusal_logged) {
         /* As dos_file_vm.c: a refused activation without /LOCAL stops the VM
          * at this lifecycle gate call with one record (f3-57 Amendment 1). */
@@ -552,6 +585,10 @@ int main(int argc,char **argv) {
         else if (!strncmp(argv[i],"--d=",4)) { dimage_bytes=load(argv[i]+4,&dimage,64u<<20); if (!dimage_bytes) return 3; }
         else if (!strncmp(argv[i],"--ifs-fail=",11)) ifs_fail=argv[i]+11;
         else if (!strncmp(argv[i],"--inspect=",10)) inspect_file=argv[i]+10;
+#ifdef H57_DOSPERF
+        else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
+        else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
+#endif
 #endif
         else return 2;
     }
@@ -589,7 +626,15 @@ int main(int argc,char **argv) {
     if (L.claims) { L.claim[0x61>>3]|=(uint8_t)(1u<<(0x61&7)); L.claim[0x6e>>3]|=(uint8_t)(1u<<(0x6e&7)); L.claim[0x6f>>3]|=(uint8_t)(1u<<(0x6f&7)); }
     struct dfv2_backend backend={b_prepare,b_commit,b_request,b_complete,b_destroy,L.claims ? L.claim : 0,0};
 #ifdef H57_IFS
-    if (cache_init(&CACHE,1u<<20)) return 4;
+    unsigned cache_bytes=1u<<20;
+#ifdef H57_DOSPERF
+    if (perf_enabled) {
+        unsigned pages=512u*1024*1024/4096;
+        cache_bytes=cache_initial_bytes(pages,pages-4096,4096);
+        if (cache_bytes!=8u*1024*1024) abort();
+    }
+#endif
+    if (cache_init(&CACHE,cache_bytes)) return 4;
     struct dos_file_ops ifs_ops=ops; ifs_ops.wall=h_wall; ifs_ops.monitor=h_wall; ifs_ops.pause=h_pause; ifs_ops.stopped=h_stopped;
     struct dfv2_ifs_host host={h_mount,h_unmount,0};
     dfv2_ifs_init(&IFS,&U,&ifs_ops,&host,0x57,generation);
@@ -673,6 +718,9 @@ int main(int argc,char **argv) {
            int13_before,int13_after,faults_hit,mounts,unmounts,U.stats.critical,U.stats.retries);
 #endif
     /* VM stop: event 8, then a late completion must be refused. */
+#ifdef H57_DOSPERF
+    if (perf_enabled && CVOL.mounted) perf_finish();
+#endif
     dos_unified_destroy(&U);
     struct dos_file_frame late={.cs=DFV2_ROM_SEG,.ip=DFV2_CRITICAL+2,.ss=U.layout.driver_seg,.sp=(uint16_t)(U.layout.stack_off+U.layout.stack_bytes-4)};
     enum dfv2_outcome late_r=dos_unified_critical(&U,&late,1);
@@ -680,6 +728,9 @@ int main(int argc,char **argv) {
     printf("H56 DESTROY dead=%u live=%d late_completion=%s prepared=%d bad=%d\n",U.dead,live,late_r==DFV2_REFUSED ? "refused" : "ACCEPTED",L.prepared,L.bad);
 #ifdef H57_IFS
     printf("H57 DESTROY held=%u mounted=%u active=%u unmounts=%u\n",dfv2_ifs_held(&IFS),IFS.mounted,IFS.active,unmounts);
+#ifdef H57_DOSPERF
+    if (perf_enabled && perf_disk) perf_cleanup();
+#endif
     cache_destroy(&CACHE); free(dimage);
 #endif
     for (unsigned i=0;i<TOTAL_SECTORS;i++) free(overlay[i]);
