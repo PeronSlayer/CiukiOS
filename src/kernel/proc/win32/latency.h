@@ -1,6 +1,32 @@
 /* Private diagnostic names; no wire or SDK extension.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define W32_NATIVE_DIAGNOSTIC 0x80000000u
+/* Only semantically deliberate waits receive a blocked-time allowance.
+ * File/provider/namespace and service transactions must still be diagnosed. */
+static inline void w32_latency_expect(struct task *task, const void *record)
+{
+    const struct ciuki_w32_header *h=record;
+    if (h->operation==W32_WAIT) {
+        task->w32_deliberate_wait=true;
+        task->w32_wait_timeout=((const struct ciuki_w32_wait_args *)record)->timeout;
+    } else if (h->operation==W32_WORD && !((const struct ciuki_w32_word_args *)record)->wake) {
+        task->w32_deliberate_wait=true;
+        task->w32_wait_timeout=W32_INFINITE;
+    } else if (h->operation==W32_SERVICE &&
+        ((const struct ciuki_w32_service_args *)record)->action==W32_SVC_WAIT) {
+        task->w32_deliberate_wait=true;
+        task->w32_wait_timeout=((const struct ciuki_w32_service_args *)record)->pid;
+    }
+}
+static inline bool w32_latency_slow(const struct task *task, uint64_t elapsed, uint64_t blocked)
+{
+    if (!task->w32_deliberate_wait) return elapsed>250;
+    /* Widen before adding the grace period; INFINITE is never a deadline.
+     * Clamp accounting to elapsed so a bad sample cannot underflow. */
+    if (task->w32_wait_timeout!=W32_INFINITE &&
+        elapsed>(uint64_t)task->w32_wait_timeout+250) return true;
+    return elapsed-(blocked<elapsed ? blocked : elapsed)>250;
+}
 static inline const char *w32_file_name(uint32_t action)
 {
     switch (action) {

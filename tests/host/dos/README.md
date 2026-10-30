@@ -21,6 +21,18 @@ If the current unified fork cannot build in the sandbox, `--reference`
 selects the pinned FreeDOS 1.3 reference guest with the same production VM
 and DPMI code. That fallback does not qualify the unified DOS kernel.
 
+The fx-biomquit EMS probe (`emsquit/emsquit.asm`, group `emsquit` of
+`scripts/test/host_kernel_tests.sh --dosvm`) reads the EMS page frame after
+its handle is released with REP MOVSW, as Bio Menace's quit does, touches a
+window unmapped with logical page FFFFh, and checks the EMS handle and A20
+state a program leaves at INT 21h 4Ch for the next one. It runs on the
+FreeDOS 1.3 reference base with the ordinary `dosvm_guest` binary;
+`--expect-failure` is the pre-fix negative control (vector 14, CR2 E3780h):
+
+```sh
+nice -n 19 python3 -B tests/host/dos/emsquit.py build/host/dosvm_guest
+```
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 
@@ -480,6 +492,15 @@ an exact cluster census, and place capacity failures after sectors 0 through
 8 of a 4 KiB IFS slice. The latter checks one journal data record for each
 offset-distinct sector and exact replay data. Leak detection stays enabled.
 Leak detection stays at the runner's default in every mode.
+
+Amendment 12 adds exact-quota and real-outer-exhaustion cases to that same
+admission group. It rejects a shrink before publication, interrupts every
+shrink publication/barrier phase and interrupts the first, middle and last
+mirror reclamation of a 64-cluster deletion. Close runs immediately without
+freeing outer space; sealed read-only replay and independent `fsck.fat -n`
+check data, size, complete reclamation, exactly-once free counts and zero
+remaining journal credit. Read-only replay avoids requesting new dirty-flag
+records on the deliberately exhausted outer filesystem.
 
 For COPY replay diagnosis, `CIUKI_COPY_SEED=<nonzero integer>` enables seeded
 host sleeps at writer entry, capacity rejection, commit entry/exit and replay

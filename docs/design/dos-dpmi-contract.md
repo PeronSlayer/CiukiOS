@@ -193,6 +193,14 @@ validation; version advertisement requires the complete declared function
 matrix to pass. Until then EMS discovery MUST report absent. EMS MUST NOT
 provide VCPI through INT 67h/DE00h.
 ([LIM specification](https://www.phatcode.net/res/218/files/limems40.txt).)
+fx-biomquit amendment: no frame window is ever a not-present page to the
+guest. An unmapped window (creation, logical page FFFFh, an unmapped entry
+of a restored map) maps the VM's own low page at its address, as Jemm and
+DOSBox unmap and as the Windows VMM's NUL page fills unused V86 regions; a
+window whose pages are released (AH=45h) or cut by AH=51h keeps their bytes
+in that low page, as MS EMM386, Jemm and DOSBox leave released pages mapped.
+Bio Menace reads its quit screen from the frame after releasing it.
+Sources and evidence: `docs/validation/fx-biomquit.md`.
 
 **[F3] Budget (f3-47 Amendment 2, lead decision 2026-10-19):** a VM MUST have
 a 48 MiB default commitment and total resident cap: at most 24 MiB shared by

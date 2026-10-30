@@ -33,7 +33,11 @@ static uint32_t ring_position = BOOTLOG_PROTECTED;
 static int handle = -1;
 static bool draining, attached, disabled;
 static bool stopping, metadata_dirty, drain_started;
-static uint32_t last_drain, last_metadata;
+static uint32_t last_drain, last_metadata, pending_since;
+/* Sparse statistics share aligned writes for at most ten seconds. Explicit
+ * binders/shutdown and queue pressure retain their immediate drain path. */
+#define BOOTLOG_SPARSE_MS 10000u
+#define BOOTLOG_ALIGNMENT 4096u
 static bool drain_paused;
 static uint32_t pause_start, pause_timeout;
 static uint64_t sync_target, sync_done, sync_commit_target;
@@ -103,7 +107,7 @@ static void record_loss(unsigned bytes, bool verbose, bool statistic)
  * line named below (application and [user N] output, DOS VM lifecycle,
  * accelerator, ATA, storage read-only/failure, entropy, interrupt-off
  * blackouts, the log's own counters); they are only lost when the RAM queue
- * is full of other protected lines. Statistic: any other klog_periodic line;
+ * is full of other protected lines. Statistic: allowlisted coalescible statistics published by klog_periodic;
  * it gets a per-window line budget, is refused when the queue is nearly full
  * and is the first thing evicted. Suppression is reported by one summary. */
 static const char *const protected_periodic[]={
@@ -127,6 +131,26 @@ static bool protected_line(const char *s, unsigned n)
     for (unsigned i=0;statistic_periodic[i];i++)
         if (starts_with(s,n,statistic_periodic[i])) return false;
     return true;
+}
+/* Persistence policy is independent of eviction priority and producer API.
+ * In particular ledger/activity use klog, while faults may use periodic.
+ * Unknown records always request a drain. Never defer a failed barrier. */
+static bool coalescible_line(const char *s, unsigned n)
+{
+    /* Lead decision 2026-10-30: the dosvm perf rows (every 2 s per VM) and
+     * audio transport rows (every 5 s while sound plays) are statistics too. */
+    static const char *const prefixes[]={"[cpu] ","[mem] ledger ","[mem] activity ",
+        "[kernel] smi_regs ","[win32] activity ","[dosvm] perf","[audio] transport ",0};
+    if (starts_with(s,n,"[storage] barrier ")) {
+        for (unsigned i=0;i<n;i++)
+            if (starts_with(s+i,n-i,"error="))
+                return n-i>=8 && s[i+6]=='0' &&
+                    (s[i+7]==' ' || s[i+7]=='\n');
+        return false;
+    }
+    for (unsigned i=0;prefixes[i];i++)
+        if (starts_with(s,n,prefixes[i])) return true;
+    return false;
 }
 #define BUDGET_KINDS 16u
 #define BUDGET_NAME 24u
@@ -237,6 +261,9 @@ static bool sync_ready(void)
 /* RAM lock held. One record slice (<=256 bytes), admitted or lost as a whole. */
 static void admit_locked(const char *s, unsigned take, bool periodic, bool verbose, bool statistic)
 {
+    if (history_sent==history_size && boot_sent==boot_used && !used)
+        pending_since=fs_now_ms();
+    if (!coalescible_line(s,take)) pressure=true;
     bool droppable=verbose || statistic;
     unsigned prefix=!periodic && boot_used<boot_capacity ? boot_capacity-boot_used : 0;
     if (prefix>=take) prefix=take;else prefix=0;
@@ -277,6 +304,7 @@ static void capture(const char *s, size_t n, bool periodic, bool verbose)
     /* Formatted output is <=255 bytes and is admitted/evicted as a whole.
      * Bulk callers use bounded slices; producers never perform disk I/O.
      * Each slice holds the RAM lock for one memcpy of <=256 bytes. */
+    /* The eviction budget keeps Round 1's classes; coalescing is separate. */
     bool statistic=periodic && !verbose && n<=BOOTLOG_RECORD_BYTES && !protected_line(s,(unsigned)n);
     while (n) {
         unsigned take=n>BOOTLOG_RECORD_BYTES ? BOOTLOG_RECORD_BYTES : (unsigned)n;
@@ -353,7 +381,7 @@ static int drain_owned(void)
 {
     if (stats.error) return stats.error;
     if (!stats.active) return 0;
-    /* Keep blocks aligned and >=32 KiB even for a sparse one-second tail.
+    /* Keep writes aligned to 4 KiB, with a maximum 32 KiB batch.
      * Preserve the preceding bytes in a partly written block, then zero its
      * suffix. The published logical length excludes all padding. */
     uint32_t flags = lock_ram();
@@ -366,9 +394,10 @@ static int drain_owned(void)
     unlock_ram(flags);
     bool rotate = !prefix && position == BOOTLOG_LIMIT;
     if (rotate) position = BOOTLOG_PROTECTED;
-    unsigned offset = position % BOOTLOG_BATCH;
+    unsigned offset = position % BOOTLOG_ALIGNMENT;
     uint32_t base = position - offset;
     unsigned limit = sizeof(batch) - offset;
+    if (!prefix && limit>BOOTLOG_LIMIT-position) limit=BOOTLOG_LIMIT-position;
 
     memset(batch, 0, sizeof(batch));
     int e = 0;
@@ -426,8 +455,9 @@ static int drain_owned(void)
             if (!stats.first_write_sequence) stats.first_write_sequence = stats.qualification_sequence + 1;
             uint32_t size = rotate ? BOOTLOG_PROTECTED : stats.size;
             if (position + n > size) size = position + n;
-            e = vfs_log_write(&table, handle, batch, sizeof(batch), size, &done);
-            if (!e && done != sizeof(batch)) e = -FS_EIO;
+            unsigned physical=(offset+n+BOOTLOG_ALIGNMENT-1)&~(BOOTLOG_ALIGNMENT-1);
+            e = vfs_log_write(&table, handle, batch, physical, size, &done);
+            if (!e && done != physical) e = -FS_EIO;
             if (!e) {
                 position += n;
                 stats.size = size; stats.bytes_written += done;
@@ -482,8 +512,10 @@ bool bootlog_due(uint32_t now)
     uint32_t pending = history_size-history_sent + boot_used - boot_sent + used;
     bool due = !paused(now) && stats.active && (stopping || sync_target > sync_done ||
         (pending && (!drain_started || pressure || high_water() ||
-                     (uint32_t)(now - last_drain) >= BOOTLOG_DRAIN_MS)) ||
-        (metadata_dirty && (uint32_t)(now - last_metadata) >= BOOTLOG_METADATA_MS));
+                     (pending>=BOOTLOG_BATCH && (uint32_t)(now-last_drain)>=BOOTLOG_DRAIN_MS) ||
+                     (uint32_t)(now-pending_since)>=BOOTLOG_SPARSE_MS)) ||
+        (metadata_dirty && (uint32_t)(now - last_metadata) >=
+            (pending ? BOOTLOG_SPARSE_MS : BOOTLOG_METADATA_MS)));
     unlock_ram(f); return due;
 }
 int bootlog_drain(void)
@@ -511,7 +543,10 @@ int bootlog_drain(void)
     uint32_t f=lock_ram();
     if (budget.open && (uint32_t)(fs_now_ms()-budget.start)>=BOOTLOG_BUDGET_WINDOW_MS)
         budget_close_locked(fs_now_ms());
-    if (high_water()) pressure=true;
+    /* A deadline covers both prefix and runtime queues. Once it expires,
+     * do not restart a ten-second window between the two streams. */
+    if (high_water() || (drain_started &&
+        (uint32_t)(fs_now_ms()-pending_since)>=BOOTLOG_SPARSE_MS)) pressure=true;
     unlock_ram(f);
     uint32_t turn_start=fs_now_ms();
     int e=0;
@@ -704,7 +739,7 @@ void bootlog_reset(void)
     memset(&budget,0,sizeof(budget));
     history=0;history_size=history_sent=0;boot_capacity=BOOTLOG_PROTECTED;
     ring_position = BOOTLOG_PROTECTED; handle = -1; disabled = false;
-    stopping=metadata_dirty=drain_started=false; last_drain=last_metadata=0;
+    stopping=metadata_dirty=drain_started=false; last_drain=last_metadata=pending_since=0;
     drain_paused=false;pause_start=pause_timeout=0;
     sync_target=sync_done=sync_commit_target=sync_ring=sync_commit_ring=0;
     sync_boot=sync_commit_boot=0;

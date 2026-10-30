@@ -661,6 +661,15 @@ if [[ -f /usr/include/x86emu.h ]]; then
 fi
 }
 host_run_group dpmi16 group_dpmi16
+# fx-biomquit: the EMS page frame after AH=45h (Bio Menace's quit), unmapped
+# windows and the EMS/A20 state a program leaves at INT 21h 4Ch, on the
+# pinned FreeDOS 1.3 reference base (no game bytes).
+group_emsquit() {
+if [[ -f /usr/include/x86emu.h ]]; then
+    python3 -B "$root/tests/host/dos/emsquit.py" "$out/dosvm_guest"
+fi
+}
+host_run_group emsquit group_emsquit
 dosvm_status=0
 host_summary dosvm || dosvm_status=$?
 if [[ ${1:-} == --dosvm ]]; then exit "$dosvm_status"; fi

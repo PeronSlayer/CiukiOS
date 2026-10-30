@@ -5,17 +5,6 @@
 #include <ciuki/cpu.h>
 #include "dosvm_internal.h"
 
-void dosvm_page_remove(struct dosvm *v, uint32_t va)
-{
-    uint32_t *pd=P2V(v->as.pd_phys), pde=pd[va>>22];
-    if (!(pde&PTE_P)) return;
-    uint32_t *pt=P2V(pde&~0xFFFu), *pte=&pt[(va>>12)&1023];
-    if (!(*pte&PTE_P)) return;
-    *pte=0; v->as.pages--; g_user_mappings--;
-    if (ledger_mapping) ledger_mapping(-1,0);
-    if (read_cr3()==v->as.pd_phys) invlpg(va);
-}
-
 static bool pool_find(struct dosvm *v, uint32_t pages, uint32_t *first)
 {
     uint32_t limit=v->memory.quota/PAGE_SIZE, run=0;
@@ -199,7 +188,9 @@ int dosvm_memory_init(struct dosvm *v, const struct dosvm_config *config)
      * callback continuation. */
     const uint16_t entry[2]={0x0000,0xF100};
     if (dosvm_write(v,0x67*4,entry,sizeof(entry))) return -EFAULT;
-    for (unsigned i=0;i<16;i++) dosvm_page_remove(v,(uint32_t)v->memory.frame_segment*16+i*PAGE_SIZE);
+    /* fx-biomquit: the windows start unaliased, mapping the VM's own low
+     * pages (dosvm_pool_window); they were removed (not present) before. */
+    for (unsigned i=0;i<VM_POOL_WINDOWS;i++) dosvm_pool_window(v,i,0);
     return 0;
 }
 

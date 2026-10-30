@@ -49,6 +49,11 @@ _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 #define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/dinput.h"
+/* fx-t23noise adds functions only: no records or numeric ABI constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&VerLanguageNameA),
+    DWORD (W32API *)(DWORD, char *, DWORD)), "VerLanguageNameA signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&VerLanguageNameW),
+    DWORD (W32API *)(DWORD, WCHAR *, DWORD)), "VerLanguageNameW signature");
 #ifdef ABI_LOCAL_HOST_MODEL
 #undef W32_HOST_MODEL
 #undef ABI_LOCAL_HOST_MODEL

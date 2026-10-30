@@ -182,6 +182,7 @@ class KernelLoaderTests(unittest.TestCase):
         expected.update(stubs.acceptance_imports('kernel32.dll'))  # f5-15B acceptance installers
         self.assertEqual({e['name'] for e in coverage['exports']},expected)
         self.assertTrue(expected<=exports)
+        self.assertTrue({'VerLanguageNameA','VerLanguageNameW','GetVersion','GetVersionExA','GetVersionExW'}<=exports)
         self.assertEqual(coverage['deferred_vfs'],[])
         self.assertEqual(set(coverage['required_vfs']),{'LockFile','LockFileEx','UnlockFile','UnlockFileEx'})
         self.assertTrue(set(coverage['required_vfs'])<=exports)

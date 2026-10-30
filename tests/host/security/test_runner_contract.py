@@ -119,10 +119,12 @@ class SuiteWiring(unittest.TestCase):
         self.assertEqual([s['wait_event'] for s in steps.values() if 'wait_event' in s], ['RESET', 'SHUTDOWN'])
         total = sum(c['timeout'] for c in self.acc['cases'])
         # Games, LAN guests (f6-28), and installer/sound setup (fx-games20c)
-        # retain their separate 2,400 s bounds.
+        # retain their separate 2,400 s bounds; promoted installers keep the
+        # reviewed explorer's 7,200 s deadline (as tests/host/test_acceptance.py).
         extra = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        self.assertTrue(all(c['timeout'] <= 2400 for c in extra))
-        self.assertLessEqual(total, 7200 * 4 + 2400 * len(extra))
+        bound = lambda c: 7200 if 'dos_install' in c else 2400
+        self.assertTrue(all(c['timeout'] <= bound(c) for c in extra))
+        self.assertLessEqual(total, 7200 * 4 + sum(bound(c) for c in extra))
 
     def test_contract_cases_are_covered(self):
         """SU-01..14 and each runtime case the directive names have a case or a

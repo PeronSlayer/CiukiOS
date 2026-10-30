@@ -50,6 +50,7 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
     if (!err) {
         struct ciuki_w32_header *h = (void *)record;
         *operation=h->operation;
+        w32_latency_expect(g_current,record);
         switch (h->operation) {
         case W32_FILE: *action=((struct ciuki_w32_file_args *)record)->action; break;
         case W32_OBJECT: *action=((struct ciuki_w32_object_args *)record)->action; break;
@@ -143,6 +144,8 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
 static void w32_latency_begin(struct task *task, uint64_t now)
 {
     task->w32_wait_kind=0;
+    task->w32_deliberate_wait=false;
+    task->w32_wait_timeout=0;
     if (!task->w32_activity_valid) {
         task->w32_activity_start=now;
         task->w32_activity_user=task->user_ticks; task->w32_activity_kernel=task->kernel_ticks;
@@ -161,7 +164,7 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
                 task->w32_slow_suppressed,task->w32_slow_max);
         task->w32_slow_window=end; task->w32_slow_count=task->w32_slow_suppressed=task->w32_slow_max=0;
     }
-    if (elapsed>250) {
+    if (w32_latency_slow(task,elapsed,task->blocked_ticks-blocked)) {
         if (task->w32_slow_count++<8)
             klog("[win32] syscall-slow pid=%u tid=%u task=%u name=%s op=%u action=%u start_ms=%llu end_ms=%llu ms=%llu wait=%s blocked_ms=%llu",
                 thread->process->pid,thread->tid,task->id,w32_call_name(operation,action),operation,action,
@@ -230,7 +233,7 @@ void w32_activity_poll(void)
 }
 
 /* Native calls issued by the Win32 personality (core/syscall.c). */
-void w32_native_call_begin(uint64_t *start,uint64_t *blocked)
+void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t *blocked)
 {
     *start=w32_now(); *blocked=g_current->blocked_ticks;
     if (!g_current->w32_activity_pid) {
@@ -238,6 +241,23 @@ void w32_native_call_begin(uint64_t *start,uint64_t *blocked)
         if (thread) { g_current->w32_activity_pid=thread->process->pid; g_current->w32_activity_tid=thread->tid; }
     }
     w32_latency_begin(g_current,*start);
+    switch (tf->eax) {
+    case CIUKI_SYS_SLEEP_MS:
+        if (tf->ebx>60000) break;
+        g_current->w32_deliberate_wait=true;
+        g_current->w32_wait_timeout=tf->ebx;
+        break;
+    case CIUKI_SYS_CHANNEL_RECV:
+        if (tf->edx) break; /* DONTWAIT or invalid flags: no blocking allowance */
+        g_current->w32_deliberate_wait=true;
+        g_current->w32_wait_timeout=W32_INFINITE;
+        break;
+    case CIUKI_SYS_POLL:
+        if ((int32_t)tf->edx < -1) break;
+        g_current->w32_deliberate_wait=true;
+        g_current->w32_wait_timeout=tf->edx;
+        break;
+    }
 }
 void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
 {

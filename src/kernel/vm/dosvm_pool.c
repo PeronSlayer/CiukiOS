@@ -335,17 +335,33 @@ int dosvm_pool_resident(struct dosvm *v, uint32_t linear, uint32_t bytes)
     }
 }
 /* EMS frame window page w (0..15) aliases pool_linear's page, or nothing.
- * The old translation's A/D history is folded before it is replaced. */
+ * The old translation's A/D history is folded before it is replaced.
+ * fx-biomquit: an unaliased window is never a not-present page. It maps
+ * the VM's own low page at that address, the memory behind the window:
+ * EMM386-class managers unmap (LIM 4.0 Function 5, logical page FFFFh) by
+ * mapping the window's own address (Jemm EMS.ASM EMS_MAP_ABS_PAGE_EX,
+ * DOSBox ems.cpp EMM_MapPage), and the Windows enhanced-mode VMM fills
+ * unused V86 regions with its NUL page "for which it is not desirable to
+ * cause a page fault if they are accessed" (Windows 3.0 DDK, Virtual Device
+ * Adaptation Guide, _MapIntoV86). Before, a guest access to an unaliased
+ * window stopped the VM (vector 14): Bio Menace's quit,
+ * docs/validation/fx-biomquit.md. Only an aliased page that is not
+ * resident is absent; it resolves through dosvm_pool_fault. */
+static uint32_t window_backing(const struct dosvm *v, unsigned w)
+{
+    uint32_t phys = v->frames[(v->memory.pool.window_base >> 12) + w];
+    return phys ? phys | PTE_P | PTE_U | PTE_W : 0;
+}
 void dosvm_pool_window(struct dosvm *v, unsigned w, uint32_t pool_linear)
 {
     struct vm_pool *pool = &v->memory.pool;
     if (w >= VM_POOL_WINDOWS) return;
-    uint32_t value = 0, index;
+    uint32_t value = window_backing(v, w), index;
     pool->window[w] = 0;
     if (pool_linear >= VM_POOL_BASE && !pool_index(v, pool_linear, &index)) {
         struct vm_page *page = page_at(v, index);
         pool->window[w] = index + 1;
-        if (page->state == VM_PAGE_RESIDENT) value = page->phys | PTE_P | PTE_U | PTE_W;
+        value = page->state == VM_PAGE_RESIDENT ? page->phys | PTE_P | PTE_U | PTE_W : 0;
     }
     pte_set(v, pool->window_base + w * PAGE_SIZE, value);
 }
