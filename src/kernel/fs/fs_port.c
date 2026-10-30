@@ -154,6 +154,28 @@ void fs_timestamp(uint16_t *date, uint16_t *time, uint8_t *tenths) {
     if (calendar && calendar(date,time,tenths)) return;
     *date=0x21; *time=0; *tenths=0;
 }
+extern int32_t timezone_offset_at(int64_t) __attribute__((weak));
+void fs_filetime_dos(uint64_t ft,uint16_t *date,uint16_t *time,uint8_t *tenths) {
+    *date=0; *time=0; *tenths=0; if (!ft) return;
+    int64_t seconds=(int64_t)(ft/10000000u)-11644473600LL;
+    if (timezone_offset_at) seconds+=timezone_offset_at(seconds);
+    if (seconds<315532800LL) { *date=0x21; return; }
+    if (seconds>=4354819200LL) { *date=0xff9f; *time=0xbf7d; *tenths=199; return; }
+    unsigned days=(unsigned)(seconds/86400),year=1970,month=1;
+    for (;;) {
+        unsigned n=365+(!(year%4) && (year%100 || !(year%400)));
+        if (days<n) break; days-=n; year++;
+    }
+    static const uint8_t months[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    for (;;) {
+        unsigned n=months[month-1]+(month==2 && !(year%4) && (year%100 || !(year%400)));
+        if (days<n) break; days-=n; month++;
+    }
+    unsigned dayseconds=(unsigned)(seconds%86400);
+    *date=(uint16_t)((year-1980)<<9|month<<5|(days+1));
+    *time=(uint16_t)(dayseconds/3600<<11|dayseconds/60%60<<5|dayseconds%60/2);
+    *tenths=(uint8_t)(dayseconds%2*100+(ft%10000000u)/100000u);
+}
 
 /* Behavioral references, not copied implementation:
  * https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/rtc/rtc-mc146818-lib.c

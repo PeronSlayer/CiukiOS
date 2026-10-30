@@ -924,7 +924,9 @@ static void win32_file_pause(void *arg) {
 uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 {
   struct vfs_wait_info wait={0};
-  struct fs_read_evidence read={.bytes=a->bytes};
+  /* Declared before scope: remove the request before retiring its owned
+   * counters, just as vfs_read() does for nested backing-file requests. */
+  struct fs_read_evidence read __attribute__((cleanup(fs_read_evidence_finish)))={.bytes=a->bytes};
   struct fs_flush_evidence flush={0};
   const struct vfs_request *outer=fs_request_current();
   struct vfs_request request=outer ? *outer : (struct vfs_request){.deadline=UINT64_MAX,.now=win32_file_now,.pause=win32_file_pause};

@@ -311,13 +311,16 @@ static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
     if (u64(v->record+32)) return IO;
     uint32_t off=u16(v->record+20), used=u32(v->record+24);
     bool directory=(u16(v->record+22)&2)!=0, ended=false;
+    uint64_t created=0,accessed=0,written=0;
     for (uint32_t i=0;i<ATTR_MAX;i++) {
         const uint8_t *a; TRY(attribute(v->record,used,off,&a));
         if (!a) { ended=true; break; }
         if (u32(a)==0xc0) return UNSUP;
         if (u32(a)==0x10) {
             if (a[8] || u32(a+16)<36) return IO;
-            uint32_t flags=u32(a+u16(a+20)+32);
+            const uint8_t *info=a+u16(a+20);
+            created=u64(info); written=u64(info+8); accessed=u64(info+24);
+            uint32_t flags=u32(info+32);
             if (flags&(0x400|0x4000) || (!directory && (flags&0x800))) return UNSUP;
         }
         off+=u32(a+4);
@@ -325,7 +328,8 @@ static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
     if (!ended) return UNSUP;
     uint64_t size=0;
     if (!directory) { TRY(build_stream(v,ref,0x80,"",&v->data)); size=v->data.size; }
-    *n=(struct ntfs_ro_node){ref,size,directory}; return 0;
+    *n=(struct ntfs_ro_node){.reference=ref,.size=size,.directory=directory,
+        .create_time=created,.access_time=accessed,.write_time=written}; return 0;
 }
 
 static int utf8_name(const uint8_t *p, uint32_t units, char *out)

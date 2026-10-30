@@ -60,7 +60,7 @@ def run(h57, cpu, kernel, driver):
                           {'/CIUKIDF.SYS': driver, '/PAKREAD.COM': exact_parent.read_bytes(),
                            '/SESSION.COM': exact_child.read_bytes(), '/PRELOAD.BIN': bytes(34 * 1024 * 1024),
                            '/QUAKE/ID1/PAK0.PAK': payload(size)}, directories=('QUAKE', 'QUAKE/ID1'),
-                          args=('--' + mode, '--trace-ints'))
+                          args=('--' + mode, '--trace-ints', '--chaincache-exact'))
         h57.check(h57.passed(result, 'pakread') and result.field('CPU')['stop'] == '0',
                   name + ': exact Quake length and directory near physical base end, before/after sessions')
         h57.check(h57.field(result, 'IO')['int13_after'] == '0', name + ': all post-activation I/O uses IFS')

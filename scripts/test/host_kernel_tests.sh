@@ -6,6 +6,8 @@ out="$root/build/host"
 mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
+source "$root/tests/host/runner.sh"
+if [[ ${1:-} != --dosvm ]]; then
 python3 -B "$root/tests/host/test_kheap_limits.py"
 
 # f1-112: real COM arbitration, serial PnP/mouse codecs and virtual UART.
@@ -423,6 +425,23 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/src/kernel/core/apm.c" -o "$out/v86_test"
 "$out/v86_test"
 
+else
+    group_profile_build() {
+        rm -f "$out/ledger_test_normal"
+        clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
+            "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
+    }
+    host_run_group dosvm-profile-build group_profile_build
+fi
+network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
+guest_cpu=()
+if [[ -f /usr/include/x86emu.h ]]; then
+    guest_cpu=(-DCIUKI_DOSVM_GUEST_CPU "$root/tests/host/dosvm_guest_cpu.c" -lx86emu)
+fi
+pool="$out/vm/pool-asan/pool.a"
+plain_pool="$out/vm/pool-plain/pool.a"
+group_dosvm_setup() {
 # F3 lifecycle, BIOS/disk preflight and record channel. Keep paging production
 # functions unchanged; replace only PMM and architectural hardware operations.
 python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
@@ -436,13 +455,13 @@ for unit in vm_source opl3 mixer; do
         -include "$root/tests/host/vm_audio_shim.h" -I "$root/src/kernel/include" \
         -c "$root/src/kernel/audio/$unit.c" -o "$out/dosvm_audio_$unit.o"
 done
-pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm")"
-plain_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm" --plain)"
-network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
-guest_cpu=()
-if [[ -f /usr/include/x86emu.h ]]; then
-    guest_cpu=(-DCIUKI_DOSVM_GUEST_CPU "$root/tests/host/dosvm_guest_cpu.c" -lx86emu)
-fi
+built_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm")"
+built_plain_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm" --plain)"
+
+}
+host_run_group dosvm-setup group_dosvm_setup
+group_dosvm_default() {
+rm -f "$out/dosvm_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_test.c" \
@@ -453,7 +472,15 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
 "$out/dosvm_test"
+
+}
+host_run_group dosvm-default group_dosvm_default
+group_dosvm_trace() {
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
+
+}
+host_run_group dosvm-trace group_dosvm_trace
+group_dosvm_scheduler() {
 # fx-gameport amendment 4: production scheduler with two timer-heavy VMs,
 # real focus/IRQ hints, asymmetric ISR costs and bounded foreground progress.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
@@ -466,12 +493,20 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_scheduler_replay"
 "$out/dosvm_scheduler_replay"
+
+}
+host_run_group dosvm-scheduler group_dosvm_scheduler
+group_dosvm_profile() {
 # Replay the actual default maximum-cache VM's charges through production
 # PMM/ledger profiles at 128/256/512 MiB; no VM/image or parallel test run.
 vm_profile="$(CIUKI_VM_MEMORY_CHARGE=1 "$out/dosvm_test")"
 read -r -a vm_profile_args <<< "$vm_profile"
 "$out/ledger_test_normal" --dosvm-profile "${vm_profile_args[@]}"
 
+
+}
+host_run_group dosvm-profile group_dosvm_profile
+group_dosvm_launch() {
 # A DOS game launched as the desktop launches it: the production
 # /Programs/dosbox (tests/host/dos/game_launch_app.c) over the production
 # client boundary, lifecycle, launch gate, presenter and destroy of
@@ -482,6 +517,7 @@ read -r -a vm_profile_args <<< "$vm_profile"
 # the game continues in its window); fullscreen accepts it (the game enters
 # at mode 13h, the user's Alt+Enter returns and is remembered as Window).
 launch="$out/game-launch"
+rm -f "$launch/game-launch"
 mkdir -p "$launch/include/ciuki"
 for name in dosvm.h channel.h surface.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
 cp "$root/apps/desktop/protocol.h" "$launch/include/ciuki/desktop.h"
@@ -499,12 +535,22 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "$launch/app.o" "$launch/protocol.o" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$launch/game-launch"
-for mode in frame exit close fullscreen; do
+
+
+
+}
+host_run_group dosvm-launch group_dosvm_launch
+group_launch_mode() {
+    local mode=$1
     rm -rf "$launch/prefs"
     result="$(ASAN_OPTIONS=detect_leaks=0 "$launch/game-launch" "$mode")" || { printf '%s\n' "$result"; exit 1; }
     grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen)' <<< "$result"
+}
+launch="$out/game-launch"
+for mode in frame exit close fullscreen; do
+    host_run_group "dosvm-launch-$mode" group_launch_mode "$mode"
 done
-
+group_dosvm_audio_cost() {
 # F4-28: optimized VM-source callback cost (the sanitized full suite above
 # also runs it). Host-only, sequential, with the production audio units.
 for unit in vm_source opl3 mixer; do
@@ -523,6 +569,10 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     "${guest_cpu[@]}" "$plain_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_audio_cost_test"
 CIUKI_VM_AUDIO_COST=1 "$out/dosvm_audio_cost_test"
 
+
+}
+host_run_group dosvm-audio-cost group_dosvm_audio_cost
+group_dosvm_exit() {
 # f3-33: aggregate production exit costs with fake CPU trap transport.
 # Both benchmarks include dosvm_test.c and need its real-uaddr model too.
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
@@ -536,6 +586,10 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     "$plain_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_exit_bench"
 "$out/dosvm_exit_bench"
 
+
+}
+host_run_group dosvm-exit group_dosvm_exit
+group_dosvm_present() {
 # f3-16: production window/dirty-page replay and presenter costs. Sequential
 # with every other host suite; synthetic frames, no image rebuild or QEMU.
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
@@ -549,12 +603,20 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_present_bench"
 "$out/dosvm_present_bench"
 
+
+}
+host_run_group dosvm-present group_dosvm_present
+group_virtual_vga() {
 # f3-02 migrated VGA model vectors (legacy test_virtual_vga.c, unchanged).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" -I "$root/src/kernel/vm" "$root/tests/host/test_virtual_vga.c" \
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_presenter.c" -o "$out/test_virtual_vga"
 "$out/test_virtual_vga"
+
+}
+host_run_group virtual-vga group_virtual_vga
+group_guest_step() {
 # Host CPU instruction stepping and synthetic EXEC models. The canonical
 # unified guest's production boot/IFS tests are H56/H57 below.
 if [[ -f /usr/include/x86emu.h ]]; then
@@ -564,6 +626,10 @@ if [[ -f /usr/include/x86emu.h ]]; then
 else
     echo "guest CPU single step: SKIP (no libx86emu headers)"
 fi
+
+}
+host_run_group guest-step group_guest_step
+group_guest_exec() {
 if [[ -f /usr/include/x86emu.h ]]; then
     clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
         -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_guest.c" \
@@ -577,6 +643,13 @@ fi
 # Canonical unified boot/IFS evidence is run by H57 below. The retired
 # DOSBOOT image and its classic-kernel optional boot cases are no longer built.
 
+
+
+}
+host_run_group guest-exec group_guest_exec
+dosvm_status=0
+host_summary dosvm || dosvm_status=$?
+if [[ ${1:-} == --dosvm ]]; then exit "$dosvm_status"; fi
 
 # F1 firmware queue: fake-time scheduler and the existing production VM fakes.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -903,3 +976,5 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+
+exit "$dosvm_status"

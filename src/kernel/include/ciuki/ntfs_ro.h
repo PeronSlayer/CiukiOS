@@ -19,7 +19,11 @@ enum ntfs_ro_reason {
  * was read. LBAs are relative to the containing volume, not the disk. */
 typedef int (*ntfs_ro_read_blocks)(void *, uint64_t lba, uint32_t count, void *);
 struct ntfs_ro;
-struct ntfs_ro_node { uint64_t reference, size; uint32_t directory; };
+struct ntfs_ro_node {
+    uint64_t reference, size;
+    uint32_t directory;
+    uint64_t create_time, access_time, write_time; /* authoritative $STANDARD_INFORMATION */
+};
 struct ntfs_ro_entry {
     uint64_t reference, size;
     uint32_t directory, name_space; /* 2 = DOS alias of the same reference */

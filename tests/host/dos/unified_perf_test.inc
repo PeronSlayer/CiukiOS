@@ -31,6 +31,23 @@ static unsigned perf_pakread_late,perf_pakread_expired;
 static uint64_t pakread_chain_before,pakread_fat_before;
 static uint64_t pakread_chain_max,pakread_fat_max;
 static unsigned pakread_blocks;
+static uint64_t pakread_requests,pakread_steps,pakread_steps_max;
+static bool pakread_hot,pakread_exact,pakread_measure;
+static uint64_t pakread_hot_requests,pakread_hot_steps,pakread_hot_max;
+static unsigned pakread_hot_windows;
+/* Count the actual fork's IFS requests, including nested physical BASE.IMG
+ * reads. Inner VFS evidence is returned to its enclosing read once. */
+void fs_read_observer(const struct fs_read_evidence *e) {
+    const struct vfs_request *r=fs_request_current();
+    if (!perf_pakread || !IFS.active || (r && r->read_evidence)) return;
+    pakread_requests++; pakread_steps+=e->chain_steps;
+    if (e->chain_steps>pakread_steps_max) pakread_steps_max=e->chain_steps;
+    if (pakread_hot) {
+        pakread_hot_requests++; pakread_hot_steps+=e->chain_steps;
+        if (e->chain_steps>pakread_hot_max) pakread_hot_max=e->chain_steps;
+        if (pakread_exact && !pakread_measure) assert(e->chain_steps<=64);
+    }
+}
 static bool perf_threaded,perf_no_kick;
 static bool perf_hard_cap,perf_cap_wait;
 static bool perf_slow,perf_stall,perf_stalled;
@@ -62,6 +79,15 @@ static uint64_t perf_headers,perf_hash_bytes,perf_commit_headers,perf_commit_has
 static uint64_t perf_commit_flushes,perf_commit_commands,perf_commit_tick;
 static uint64_t perf_commit_fat,perf_commit_dir,perf_commit_links;
 static struct timespec perf_commit_cpu;
+/* Optional repeatable host scheduling pressure; never changes the guest's
+ * clock, data, admission result or journal protocol. */
+static uint32_t perf_delay_seed;
+static void perf_delay(void) {
+    if (!perf_delay_seed) return;
+    uint32_t x=perf_delay_seed;
+    x^=x<<13; x^=x>>17; x^=x<<5; perf_delay_seed=x;
+    if (!(x&15u)) { struct timespec delay={0,(long)(x%200u+1u)*1000}; nanosleep(&delay,0); }
+}
 static uint64_t perf_total_work(void) {
     uint64_t n=0;
     for (unsigned l=0;l<2;l++) for (unsigned k=0;k<FS_WORK_COUNT;k++) n+=perf_work[l][k];
@@ -99,12 +125,14 @@ void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
     if (kind==FS_WORK_SAVE_HASH) { perf_hash_bytes+=units; return; }
     if (kind<FS_WORK_COUNT) { perf_work[logical][kind]+=units; return; }
     if (kind==FS_WORK_CAPACITY) {
+        perf_delay();
         perf_cap_hits++; perf_cap_wait=true;
         unsigned pending=durability_provider_save()->pending;
         if (pending>perf_cap_pending) perf_cap_pending=pending;
         /* The rejected provider sector is still inside the FAT operation. */
         assert(CVOL.space.turn_owner[2] && durability_provider_gate_busy());
     } else if (kind==FS_WORK_COMMIT_BEGIN) {
+        perf_delay();
         perf_commits++; perf_commit_work=perf_total_work(); perf_commit_io=perf_ata_us;
         perf_commit_headers=perf_headers; perf_commit_hash=perf_hash_bytes;
         perf_commit_flushes=perf_flushes; perf_commit_commands=perf_commands; perf_commit_tick=g_ticks;
@@ -112,6 +140,7 @@ void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
         perf_commit_links=perf_work[0][FS_WORK_CHAIN];
         clock_gettime(CLOCK_THREAD_CPUTIME_ID,&perf_commit_cpu);
     } else if (kind==FS_WORK_COMMIT_END) {
+        perf_delay();
         struct timespec end; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&end);
         uint64_t cpu=(uint64_t)((int64_t)(end.tv_sec-perf_commit_cpu.tv_sec)*1000000000+
             end.tv_nsec-perf_commit_cpu.tv_nsec)/1000;
@@ -204,6 +233,8 @@ static struct blkdev *perf_source(void) {
     struct blkdev *view=blkpart_device(&perf_part); view->logical=true; return view;
 }
 static struct blkdev *perf_open(void) {
+    const char *seed=getenv("CIUKI_COPY_SEED");
+    if (seed) perf_delay_seed=(uint32_t)strtoul(seed,0,0);
     /* FAT32 outer volume, as on the production system disk. */
     perf_disk=calloc(1048576,512); assert(perf_disk);
     uint8_t *b=perf_disk; b[0]=0xeb; b[1]=0x58; b[2]=0x90;
@@ -275,6 +306,7 @@ static void perf_schedule(unsigned ms) {
     durability_provider_tick(ms); durability_provider_poll();
 }
 static void perf_before_gate(void) {
+    perf_delay();
     perf_gate_io=perf_ata_us; perf_gate_tick=g_ticks; perf_gate_written=IFS.stats.written_bytes;
     memcpy(perf_gate_work,perf_work,sizeof(perf_work));
     clock_gettime(CLOCK_THREAD_CPUTIME_ID,&perf_cpu_start);
@@ -420,12 +452,22 @@ static void perf_cleanup(void) {
     /* No final journal commit on the cut: abandon the logical mount and
      * discard the outer cache, then replay the actually written prefix. */
     perf_counting=false; durability_provider_close();
+    perf_delay();
     vfs_table_destroy(&perf_table); vfs_destroy(&perf_space); cache_destroy(&CACHE);
     if (stopped!=0 || perf_pakread) {
         if (perf_pakread_late) assert(perf_pakread_expired);
         if (perf_pakread) printf("H57 PAKREAD late=%u expired=%u base_blocks=%u max_chain=%llu max_fat=%llu\n",
             perf_pakread_late,perf_pakread_expired,pakread_blocks,
             (unsigned long long)pakread_chain_max,(unsigned long long)pakread_fat_max);
+        if (perf_pakread) printf("H57 CHAINCACHE requests=%llu steps=%llu max_steps=%llu backing=interleaved-clusters\n",
+            (unsigned long long)pakread_requests,(unsigned long long)pakread_steps,
+            (unsigned long long)pakread_steps_max);
+        if (perf_pakread) {
+            printf("H57 CHAINCACHE hot_windows=%u hot_requests=%llu hot_steps=%llu hot_max=%llu exact=%u\n",
+                pakread_hot_windows,(unsigned long long)pakread_hot_requests,
+                (unsigned long long)pakread_hot_steps,(unsigned long long)pakread_hot_max,pakread_exact);
+            assert(!pakread_hot && pakread_hot_windows==4 && pakread_hot_requests>=960);
+        }
         free(perf_disk); return;
     }
     unsigned pages=512u*1024*1024/4096;
@@ -438,12 +480,43 @@ static void perf_cleanup(void) {
     assert(entry.size && entry.size<=perf_live_size);
     if (perf_cut) assert(entry.size<perf_live_size); else assert(entry.size==perf_live_size);
     int h=vfs_open(&CVOL.table,"C:\\GROW.DAT",VFS_READ,VFS_DENY_NONE,0); assert(h>=0);
-    uint8_t data[4096]; size_t done; unsigned at=0;
+    uint8_t data[4096]; size_t done; unsigned at=0, bad=0, run=0;
+    int value=-1;
     while (at<entry.size) {
+        memset(data,0xcc,sizeof(data));
         PERF_OK(vfs_read(&CVOL.table,h,data,sizeof(data),&done)); assert(done);
-        for (unsigned i=0;i<done;i++) assert(data[i]==0x5a);
+        for (unsigned i=0;i<done;i++) {
+            int next=data[i]==0x5a ? -1 : data[i];
+            if (next!=value) {
+                if (value>=0) fprintf(stderr,"H57 DATA mismatch offsets=[%u,%u) actual=%02x expected=5a\n",run,at+i,value);
+                run=at+i; value=next;
+            }
+            bad+=next>=0;
+            if (data[i]!=0x5a && bad==1) { /* fx-copyrace: journal attribution of the first mismatch */
+                unsigned offset=at+i,cb=CVOL.fat.spc*512u;
+                uint32_t cluster=entry.first;
+                for (unsigned j=0;j<offset/cb;j++)
+                    PERF_OK(fat_get_cluster(&CVOL.fat,cluster,&cluster));
+                uint32_t lba=63u+CVOL.fat.data_sector+(cluster-2u)*CVOL.fat.spc+(offset%cb)/512u;
+                struct dos_save *save=durability_provider_save();
+                uint32_t record=save->index[lba/1024u] ? save->index[lba/1024u][lba%1024u] : 0;
+                uint8_t sector[512]; int error=dos_save_read(save,lba,sector);
+                int journal=error ? -1 : sector[offset%512u];
+                unsigned batch=0;
+                for (uint32_t pos=512;record && pos<record;) {
+                    PERF_OK(save->io.read(save->io.arg,pos,sector,512));
+                    if (!memcmp(sector,"CSCOM01",8)) { batch++; pos+=512; }
+                    else pos+=1024;
+                }
+                fprintf(stderr,"H57 COPY mismatch offset=%u expected=5a actual=%02x lba=%u record=%u batch=%u journal_byte=%x committed=%u\n",
+                    offset,data[i],lba,record ? record-512u : 0,batch,journal,save->committed);
+            }
+        }
         at+=(unsigned)done;
     }
+    if (value>=0) fprintf(stderr,"H57 DATA mismatch offsets=[%u,%u) actual=%02x expected=5a\n",run,at,value);
+    fprintf(stderr,"H57 DATA checked=%u mismatched=%u\n",at,bad);
+    assert(!bad);
     assert(at==entry.size); PERF_OK(vfs_close(&CVOL.table,h));
     uint8_t *seen=calloc(CVOL.fat.clusters+2,1); assert(seen);
     perf_audit_dir(&CVOL.fat,0,seen,0);

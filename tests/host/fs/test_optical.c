@@ -26,11 +26,19 @@ static int walk(uint64_t dir,const char *prefix,unsigned depth)
     uint32_t cursor=0; struct fs_ro_node n; int e;
     while (!(e=fs_ro_next(&volume,dir,&cursor,&n))) {
         char path[FS_PATH_BYTES]; snprintf(path,sizeof(path),"%s/%s",prefix,n.name);
+        char timestamp_path[FS_PATH_BYTES+3]; snprintf(timestamp_path,sizeof(timestamp_path),"D:%s",path);
+        struct fat_entry stamp; CHECK(!vfs_stat(&table,timestamp_path,&stamp));
+        CHECK(stamp.write_filetime==n.write_time);
+        printf("T\t%s\t%llu\t%u\t%u\n",path,(unsigned long long)n.write_time,stamp.times.write_date,stamp.times.write_time);
         if (n.attr&16) { printf("D\t%s\n",path); e=walk(n.id,path,depth+1); if (e) return e; }
         else {
             char full[FS_PATH_BYTES]; snprintf(full,sizeof(full),"D:%s",path);
             if (!first[0]) memcpy(first,full,strlen(full)+1);
             int h=vfs_open(&table,full,VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0); if (h<0) return h;
+            struct fat_entry handle_stamp; uint64_t position;
+            CHECK(!vfs_handle_stat(&table,h,&handle_stamp,&position));
+            CHECK(handle_stamp.times.write_date==stamp.times.write_date && handle_stamp.times.write_time==stamp.times.write_time);
+            CHECK(handle_stamp.write_filetime==n.write_time);
             uint8_t data[517],hash[32]; char hex[65]; size_t count; uint64_t size=0;
             struct sha256_ctx ctx; sha256_init(&ctx);
             for (;;) { e=vfs_read(&table,h,data,sizeof(data),&count); if (e || !count) break; sha256_update(&ctx,data,count); size+=count; }

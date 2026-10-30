@@ -362,7 +362,7 @@ MED = DEV
 MAP['devctl'] = {
     **{n: ('own stream (audio fd); capture exclusive', AUD + '::' + n) for n in (
         'AUDIO_GET_CAPS', 'AUDIO_SET_FORMAT', 'AUDIO_GET_STATUS', 'AUDIO_SET_GAIN', 'AUDIO_DRAIN', 'AUDIO_RESET',
-        'AUDIO_REFILL_READ', 'AUDIO_GET_PRODUCER', 'AUDIO_CAPTURE_CAPS', 'AUDIO_CAPTURE_START', 'AUDIO_CAPTURE_ACQUIRE',
+        'AUDIO_REFILL_READ', 'AUDIO_GET_PRODUCER', 'AUDIO_SET_PRODUCER_TARGET', 'AUDIO_CAPTURE_CAPS', 'AUDIO_CAPTURE_START', 'AUDIO_CAPTURE_ACQUIRE',
         'AUDIO_CAPTURE_RELEASE', 'AUDIO_SET_SOURCE', 'AUDIO_MIDI_WRITE')},
     'AUDIO_GET_CAPS': ('own stream (audio fd)', 'tests/host/desktop/sound_runtime_test.c::AUDIO_GET_CAPS'),
     'AUDIO_CAPTURE_READ': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_READ'),

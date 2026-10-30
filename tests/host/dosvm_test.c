@@ -165,8 +165,22 @@ static char lifecycle_stop[256],lifecycle_cleanup[256];
 static char last_refusal_log[256]; /* fx-4 creation refusal record */
 static unsigned refusal_logs, refusal_sequence;
 static char last_vm_audio_log[256];
-/* f1-86: the periodic VM exit profile logs through klog_periodic; the host harness ignores it like klog. */
-void klog_periodic(const char *fmt, ...) { (void)fmt; }
+/* Ignore the ordinary periodic profile; retain the bounded SB stall rows. */
+static char rottirq_wait_record[256], rottirq_vector_record[3][256];
+static unsigned rottirq_wait_records, rottirq_vector_records;
+void klog_periodic(const char *fmt, ...)
+{
+    char *line = 0;
+    if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
+    else if (strstr(fmt, "[dosvm] perf_vector ")) {
+        line = rottirq_vector_record[rottirq_vector_records++ % 3];
+    }
+    if (!line) return;
+    CHECK(cpu_flags & V86_IF);
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(line, 256, fmt, ap); va_end(ap);
+    CHECK(n > 0 && n < 256);
+}
 
 void klog(const char *fmt, ...)
 {
@@ -1180,9 +1194,11 @@ static void test_t23dosperf(void) {}
 #include "dosvm_doswin3_test.inc"
 #endif
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
+#include "dosvm_rottirq_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
@@ -1225,7 +1241,7 @@ int main(void)
         test_wait_present(); test_client_boundary(); test_video_presenter(); test_fullscreen_vbe();
         free(ram); fflush(stdout); return 0;
     }
-    if (getenv("CIUKI_VM_MEMORY_CHARGE")) { disk_memory_charge(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_MEMORY_CHARGE")) { disk_memory_charge(); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_AUDIO_COST")) { test_vm_source_budget(); free(ram); return 0; }
     if (getenv("CIUKI_VM_QUAKE_START")) { test_quake_start(); free(ram); return 0; }
     if (getenv("CIUKI_VM_BOOT_START")) { test_startup_boot(); free(ram); return 0; }
@@ -1261,6 +1277,7 @@ int main(void)
     test_timer();
     test_fx16();
     test_dospic();
+    test_rottirq();
     test_menu();
     test_irq_stall();
     test_isr_recovery_boundary(); test_isr_nested_hardware();

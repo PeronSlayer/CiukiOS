@@ -25,9 +25,18 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * the target is at or after it, else from sf_firclus). It is a hint, valid
  * only while the entry still names the same first cluster and chain
  * generation; volatile, never encoded on disk. A zero cursor is empty. */
-/* run0 (fx-16): clusters 0..run0-1 of the chain are first..first+run0-1,
- * learned by a read walk under this chain generation (0 = not known). */
-struct fat_cursor { uint64_t generation; uint32_t first, index, cluster, run0; };
+/* fx-chaincache: eight verified constant-stride runs per open file, most recent
+ * first. count includes the first cluster. The generation also retires these
+ * runs; no allocation, on-disk metadata or independent write state. */
+#define FAT_CURSOR_RUNS 8u
+/* Entries retain only a write position; read runs belong to open objects. */
+struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
+struct fat_cursor_run { uint32_t index, cluster, count; int32_t stride; };
+struct fat_cursor {
+    uint64_t generation;
+    uint32_t first, index, cluster;
+    struct fat_cursor_run runs[FAT_CURSOR_RUNS];
+};
 /* f1-93b: a directory walk position, the (cluster index -> cluster) pair of
  * a directory chain, carried across directory steps (a readdir cursor, a
  * resumed lookup). Valid only while the volume's mutation_sequence and
@@ -43,14 +52,22 @@ struct fat_entry {
     uint32_t parent, index, first, size, lfn_index;
     uint64_t identity; /* volatile VFS file identity; never encoded on disk */
     uint8_t lfn_count, attr;
+    bool provider_times; /* selects the read-only metadata arm below */
     struct fat_times times;
-    /* f3-51c: volume-unique stamp of the cluster chain this copy names,
-     * assigned when the entry is decoded or created and on every FAT
-     * mutation of its chain (link, relocation, truncate, release). Cursors
-     * taken under another stamp are never followed. Not encoded on disk. */
-    uint64_t chain_generation;
-    /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
-    struct fat_cursor write_cursor;
+    union {
+        /* Read-only providers have no FAT chain or write cursor. Keep their
+         * UTC metadata here without growing the bounded FAT transaction head. */
+        struct { uint64_t create_filetime, access_filetime, write_filetime; };
+        struct {
+            /* f3-51c: volume-unique stamp of the cluster chain this copy names,
+             * assigned when the entry is decoded or created and on every FAT
+             * mutation of its chain (link, relocation, truncate, release). Cursors
+             * taken under another stamp are never followed. Not encoded on disk. */
+            uint64_t chain_generation;
+            /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
+            struct fat_write_cursor write_cursor;
+        };
+    };
 };
 struct fat_volume {
     struct block_cache *cache; struct blkdev *dev;

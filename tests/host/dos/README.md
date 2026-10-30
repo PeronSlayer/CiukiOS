@@ -481,6 +481,17 @@ an exact cluster census, and place capacity failures after sectors 0 through
 offset-distinct sector and exact replay data. Leak detection stays enabled.
 Leak detection stays at the runner's default in every mode.
 
+For COPY replay diagnosis, `CIUKI_COPY_SEED=<nonzero integer>` enables seeded
+host sleeps at writer entry, capacity rejection, commit entry/exit and replay
+teardown. It does not advance the modeled clock or change any I/O result.
+A replay byte failure prints `H57 COPY mismatch` with the first file offset,
+expected/actual byte, logical LBA, indexed journal header offset, batch ordinal
+and the journal's byte before retaining the original assertion.
+`run_persistent_saves.sh --snapshot` also forces cached foreground reads and
+overwrites at every stopped writeback write/barrier, and forces a shared-cap
+rejection with a repair-reserve overwrite, cache refill, retirement and retry.
+Those interleavings use condition-variable handoffs, independently of sleeps.
+
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh
 ```

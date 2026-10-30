@@ -119,17 +119,22 @@ static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsig
     if (n==sizeof(b) || n<3 || b[1]!=':' || b[0]<'A' || b[0]>'Z' || b[2]!='\\') return IFS_CHAIN;
     unsigned g=(unsigned)(b[0]-'A');
     if (!(s->owned&(1u<<g)) || !s->view[g].table) return IFS_CHAIN;
-    if (n+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
-    native[0]=(char)('A'+s->view[g].drive); memcpy(native+1,b+1,n); native[n]=0;
+    uint16_t units[128];
+    for (unsigned i=0;i<n;i++) units[i]=path_from_cp437(b[i]);
+    units[0]=(uint16_t)('A'+s->view[g].drive);
+    int e=path_from_ucs2(units,(unsigned)n,native,FS_PATH_BYTES); if (e) return e;
     *guest=g; return view_live(s,g);
 }
 static void fcb_name(const char *name,uint8_t out[11]) {
     memset(out,' ',11);
     if (name[0]=='.' && (!name[1] || (name[1]=='.' && !name[2]))) { memcpy(out,name,strlen(name)); return; }
-    unsigned i=0,j=0;
-    for (;name[i] && name[i]!='.' && j<8;i++) out[j++]=(uint8_t)(name[i]>='a' && name[i]<='z' ? name[i]-32 : name[i]);
-    while (name[i] && name[i]!='.') i++;
-    if (name[i]=='.') { i++; for (j=8;name[i] && j<11;i++) out[j++]=(uint8_t)(name[i]>='a' && name[i]<='z' ? name[i]-32 : name[i]); }
+    unsigned j=0; bool extension=false;
+    while (*name) {
+        uint16_t ch; if (path_decode(&name,&ch)) break;
+        if (ch=='.') { j=8; extension=true; continue; }
+        int cp=path_cp437(path_upper(ch)); if (cp<0) cp=path_cp437(ch);
+        if (j<(extension ? 11u : 8u)) out[j++]=(uint8_t)(cp<0 ? '_' : cp);
+    }
 }
 static const char *leaf(const char *p) { const char *l=p; for (;*p;p++) if (*p=='\\' || *p==':') l=p+1; return l; }
 static const char *short_name(const struct fat_entry *e) { return e->alias[0] ? e->alias : e->name; }
@@ -598,7 +603,7 @@ static int do_find(struct dfv2_ifs *s,bool first) {
         }
         if (!c) { /* Explicit LFN handles cannot be evicted by a DTA search. */
             for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) if (!s->search[i].lfn && (!c || s->search[i].stamp<c->stamp)) { c=&s->search[i]; index=i; }
-            if (!c) return IFS_DOS(4);
+            if (!c) { if (directory) gate->release(gate,t,directory); return IFS_DOS(4); }
             search_drop(s,c);
         }
         if (!c->used) {
@@ -670,6 +675,24 @@ static void dos_error(struct dfv2_call *k,int e,bool writing,unsigned *cause) {
         if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) c=5; }  /* as f3-49 (dos_file.c): caller sees 05h */
     k->ax=(uint16_t)c; k->flags|=1;
 }
+/* The direct hook returns before FreeDOS's error epilogue. Publish the
+ * same SDA fields that AH=59h reads, retaining the extended sharing cause. */
+static void lfn_extended_error(struct dfv2_ifs *s,int e,bool writing,unsigned code) {
+    struct dos_file_error x; dos_file_error_from_fs(&x,e,writing);
+    if (e<=-1000) {
+        x=(struct dos_file_error){(uint16_t)code,7,4,1};
+        switch (code) {
+        case 2: case 3: case 18: x.class_=8; x.action=3; x.locus=2; break;
+        case 4: x.class_=1; break;
+        case 5: case 16: x.class_=3; x.action=3; x.locus=2; break;
+        case 15: x.class_=8; x.action=3; x.locus=2; break;
+        case 17: x.class_=9; x.action=3; x.locus=2; break;
+        case DFV2_FAIL_ON_INT24: x.class_=5; x.action=3; x.locus=2; break;
+        }
+    }
+    uint8_t b[5]={x.locus,0,0,x.action,x.class_}; w16(b+1,x.code);
+    (void)gwr(s,sda(s,3),b,sizeof(b));
+}
 static bool critical_error(int e,unsigned sub) {
     return e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EUCLEAN || e==-FS_EQUARANTINED || e==-FS_EAGAIN || e==-FS_ENXIO ||
            e==-FS_EROFS || e==-VFS_ETIMEOUT || (e==-VFS_ELOCK && (sub==0x08 || sub==0x09));
@@ -717,9 +740,17 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     uint64_t t=now(s),start=t,deadline=t+budget;
     struct dfv2_call original=*k;
     if (k->retry) {
-        if (!s->retry.armed || !same_request(&s->retry.call,k)) { s->retry.armed=false; k->ax=0x1f; k->flags|=1; return DOS_FILE_DONE; }
+        if (!s->retry.armed || !same_request(&s->retry.call,k)) {
+            s->retry.armed=false; k->ax=0x1f; k->flags|=1;
+            if (lfn) lfn_extended_error(s,IFS_DOS(31),false,31);
+            return DOS_FILE_DONE;
+        }
         s->stats.retries++; deadline=s->retry.deadline; start=deadline-budget;
-        if (t>=deadline) { s->retry.armed=false; s->stats.expired++; k->ax=DFV2_FAIL_ON_INT24; k->flags|=1; return DOS_FILE_DONE; }
+        if (t>=deadline) {
+            s->retry.armed=false; s->stats.expired++; k->ax=DFV2_FAIL_ON_INT24; k->flags|=1;
+            if (lfn) lfn_extended_error(s,IFS_DOS(DFV2_FAIL_ON_INT24),false,DFV2_FAIL_ON_INT24);
+            return DOS_FILE_DONE;
+        }
     }
     s->retry.armed=false;
     begin(s,deadline,start);
@@ -745,6 +776,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
     bool writing=lfn_write || (!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17));
     unsigned code; *k=original; dos_error(k,e,writing,&code);
+    if (lfn) lfn_extended_error(s,e,writing,code);
     struct dfv2_ifs_failure failure={.fn=original.ax,.error=k->ax};
     if (lfn) lfn_failure_name(s,&original,failure.name);
     else if (!direct) failure_name(s,&original,sub,failure.name);
