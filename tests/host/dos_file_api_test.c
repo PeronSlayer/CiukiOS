@@ -8,6 +8,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <inttypes.h>
+#include <stdarg.h>
+static char ifs_failure_log[256];
+static unsigned ifs_failure_logs;
+void klog(const char *fmt,...) {
+    if (strncmp(fmt,"[dosvm] ifs-fail ",17)) return;
+    va_list ap; va_start(ap,fmt); vsnprintf(ifs_failure_log,sizeof(ifs_failure_log),fmt,ap); va_end(ap);
+    ifs_failure_logs++;
+}
 static unsigned checks;
 static unsigned allocation_calls,allocation_fail,allocations_live;
 void *__real_malloc(size_t);
@@ -714,6 +722,7 @@ static void unified_buffer_tests(struct dfv2_backend *back) {
     CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
     puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");
 }
+#include "dos_file_lfn_test.inc"
 static void unified_drive_tests(void) {
     setup();
     struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
@@ -738,6 +747,7 @@ static void unified_drive_tests(void) {
     back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0;
     CHECK(ifs.active && ifs.owned==12);
     unified_buffer_tests(&back);
+    unified_lfn_tests(&back,&u);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
     for (unsigned drive=3;drive<=4;drive++) {
@@ -812,7 +822,14 @@ int main(int argc,char **argv) {
     provider_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
-    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests(); }
+    if (!continuation) {
+        merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests();
+        /* LFN hints and replacement metadata must also cross physical FAT
+         * transaction publication, beyond the private logical provider. */
+        device.logical=false; unified_drive_tests(); device.logical=true;
+    }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
+    puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");
+    fflush(stdout);
     return 0;
 }
