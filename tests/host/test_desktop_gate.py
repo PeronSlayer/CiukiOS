@@ -194,7 +194,8 @@ void klog(const char *f,...) {(void)f;}
             '-I',str(self.folder/'include'),
             '-I',str(ROOT/'apps/desktop'),'-I',str(ROOT/'src/kernel/include'),
             str(ROOT/'tests/host/desktop/demo_gate_test.c'),str(ROOT/'apps/desktop/protocol.c'),
-            str(ROOT/'apps/desktop/compositor.c'),str(ROOT/'apps/desktop/theme.c'),'-o',str(binary)]
+            str(ROOT/'apps/desktop/compositor.c'),str(ROOT/'apps/desktop/theme.c'),
+            str(ROOT/'apps/libdeskui/iconx.c'),'-o',str(binary)]  # pointer_image.h (fx-cursors)
         subprocess.run(command,check=True,env=env)
         def execute(*args):
             return subprocess.run([str(binary),*args],capture_output=True,text=True,env=env,
@@ -329,7 +330,7 @@ void klog(const char *f,...) {(void)f;}
         desktop=self.folder/'desktop';demo=self.folder/'demo';kernel=self.folder/'kernel'
         subprocess.run([*common,str(ROOT/'tests/host/desktop/demo_gate_test.c'),
                         *(str(ROOT/'apps/desktop'/n) for n in ('protocol.c','compositor.c','theme.c')),
-                        '-o',str(demo)],check=True,env=env)
+                        str(ROOT/'apps/libdeskui/iconx.c'),'-o',str(demo)],check=True,env=env)
         subprocess.run([*common,str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
                         *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
                         *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),
