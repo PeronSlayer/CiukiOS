@@ -978,7 +978,7 @@ static int provider_admit(void *arg,unsigned sectors) {
 static int provider_hold(void *arg,unsigned *credit,unsigned sectors) {
     struct dosvm *v=arg;
     /* Releasing a promise is mandatory bookkeeping, even after cancellation. */
-    if (!sectors) disk_gate_take(v);
+    if (sectors<=*credit) disk_gate_take(v);
     else { int e=disk_gate_request(v); if (e) return e; }
     int e=dos_save_hold(&v->save,credit,sectors);
     disk_gate_drop(v); return e;

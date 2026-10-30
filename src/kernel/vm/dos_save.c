@@ -337,8 +337,20 @@ int dos_save_begin_close(struct dos_save *s) {
     s->close_end=(uint32_t)end; s->close_markers=markers; s->close_records=false; s->closing=true;
     return 0;
 }
-/* One marker per promised record bounds even a drain after every record.
- * Unused promises remain charged while newer ordinary writes are admitted. */
+static bool active_marker(const struct dos_save *s) {
+    return s->buffering ? (s->buffer && s->buffer->count) || (!s->committed && !s->frozen) :
+        s->pending!=0 || !s->committed;
+}
+/* Frozen records and their marker already belong to end. An active batch
+ * owns one marker; each future credited record can require another drain.
+ * Freezing transfers the active marker into end without renewing it. The
+ * final seal also covers the clean flags. Ordinary new records need an
+ * active marker even when the journal currently has no active batch. */
+static uint64_t promised_end(const struct dos_save *s,uint64_t held,unsigned ordinary) {
+    unsigned active=active_marker(s) || ordinary ? 1u : 0u;
+    return (uint64_t)s->end+(held+ordinary+s->close_sectors)*1024u+
+        (held+active+1u)*512u;
+}
 static int reserve_held(struct dos_save *s,uint64_t need) {
     if (need>s->quota) return save_failed(s,-FS_ENOSPC);
     if (s->reserve && need>s->capacity_end) {
@@ -355,7 +367,7 @@ int dos_save_hold(struct dos_save *s,unsigned *credit,unsigned sectors) {
     if (sectors>*credit) {
         if (s->readonly || s->closing) return -FS_EROFS;
         uint64_t held=(uint64_t)s->held_sectors+sectors-*credit;
-        int e=reserve_held(s,(uint64_t)s->end+held*1536u+(uint64_t)s->close_sectors*1024u+1024u);
+        int e=reserve_held(s,promised_end(s,held,0));
         if (e) return e;
     }
     s->held_sectors-=*credit; s->held_sectors+=sectors; *credit=sectors;
@@ -376,12 +388,8 @@ int dos_save_admit_credit(struct dos_save *s,unsigned sectors,const unsigned *cr
             (uint64_t)s->close_markers*512u;
         return sectors>s->close_sectors || need>s->close_end ? -FS_ENOSPC : 0;
     }
-    /* Each sector needs a record; the active commit and final seal each
-     * need one marker. The private mount also owns its clean-flag records
-     * until unmount spends them. A frozen batch already owns its marker. */
     unsigned ordinary=credit && *credit>=sectors ? 0 : sectors-(credit ? *credit : 0);
-    uint64_t need=(uint64_t)s->end+((uint64_t)ordinary+s->close_sectors)*1024u+
-        (uint64_t)s->held_sectors*1536u+1024u;
+    uint64_t need=promised_end(s,s->held_sectors,ordinary);
     int e=reserve_held(s,need); if (e) return e;
     __atomic_store_n(&s->admission_need,0,__ATOMIC_RELEASE);
     s->full=false; return 0;

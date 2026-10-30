@@ -357,6 +357,7 @@ static int write_error(struct fat_volume *v, int e) {
 }
 static int logical_admit(struct fat_volume *,unsigned);
 static int logical_hold(struct fat_volume *,unsigned *,unsigned);
+static void logical_retire(struct fat_volume *,unsigned *,unsigned);
 static int finish_delete(struct fat_volume *);
 static int finish_mirrors(struct fat_volume *v);
 static int writable(struct fat_volume *v) {
@@ -572,6 +573,9 @@ static int finish_mirrors(struct fat_volume *v) {
         }
         s=v->link_shrink;
         if (s && v->mirror_cluster==s->last) { s->phase=7; v->link_shrink=0; }
+        /* New records spent credits as they appended. Retire the remaining
+         * coalesced copies only once, using the original intent's target. */
+        logical_retire(v,v->mirror_owner,v->mirror_credit_left);
         v->mirror_pending=false; v->mirror_owner=0;
         (void)logical_hold(v,&v->mirror_credit,0);
     }
@@ -591,6 +595,7 @@ static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
     e=logical_admit(v,count);
     v->mirror_owner=v->credit; v->credit=saved;
     if (e) { v->mirror_owner=0; (void)logical_hold(v,&v->mirror_credit,0); return e; }
+    v->mirror_credit_left=v->mirror_owner && *v->mirror_owner>count ? *v->mirror_owner-count : 0;
     v->mirror_cluster=c; v->mirror_value=value;
     v->mirror_generation=v->dev->media_generation; v->mirror_pending=true;
     return finish_mirrors(v);
@@ -1414,7 +1419,10 @@ static int hold_call(void *arg) {
 static int logical_hold(struct fat_volume *v,unsigned *credit,unsigned sectors) {
     if (!v->logical_hold) return 0;
     struct logical_hold_call a={v,credit,sectors};
-    return sectors && v->io_window ? v->io_window(v->io_window_ctx,v,false,hold_call,&a) : hold_call(&a);
+    return sectors>*credit && v->io_window ? v->io_window(v->io_window_ctx,v,false,hold_call,&a) : hold_call(&a);
+}
+static void logical_retire(struct fat_volume *v,unsigned *credit,unsigned remaining) {
+    if (credit && *credit>remaining) (void)logical_hold(v,credit,remaining);
 }
 /* Reserve the worst-case split FAT12 sectors for every remaining cluster.
  * This walk is read-only; a rejected promise creates no persistent work. */
@@ -1451,7 +1459,11 @@ static int reclaim_tail(struct fat_volume *v,struct fat_shrink *s) {
         if ((e=barrier(v))) return e;
     }
     if (s->phase==5) {
-        if (v->type==32 && v->fsinfo && ((e=logical_admit(v,1)) || (e=hints_write(v)))) return e;
+        if (v->type==32 && v->fsinfo) {
+            unsigned remaining=s->credit ? s->credit-1u : 0;
+            if ((e=logical_admit(v,1)) || (e=hints_write(v))) return e;
+            logical_retire(v,&s->credit,remaining);
+        }
         s->phase=8;
     }
     return barrier(v);
@@ -1659,6 +1671,7 @@ int fat_dos_shrink(struct fat_volume *v,struct fat_entry *file,struct fat_shrink
     }
     unsigned *saved=v->credit; v->credit=&s->credit;
     if (s->phase==1) {
+        unsigned remaining=s->credit ? s->credit-1u : 0;
         e=logical_admit(v,1);
         if (e) {
             if (fresh) { (void)logical_hold(v,&s->credit,0); *s=(struct fat_shrink){0}; }
@@ -1674,6 +1687,7 @@ int fat_dos_shrink(struct fat_volume *v,struct fat_entry *file,struct fat_shrink
             encode_entry(v,b,&changed);
             if ((e=dir_write(v,file->parent,file->index,b))) goto out;
         }
+        logical_retire(v,&s->credit,remaining);
         identity_changed(v,file,file,FAT_ID_TRUNCATE);
         changed.chain_generation=chain_stamp(v); changed.write_cursor=(struct fat_write_cursor){0};
         *file=changed; s->phase=6; /* publication succeeded, even if barrier fails */
@@ -1764,6 +1778,7 @@ static int finish_delete(struct fat_volume *v) {
     unsigned *saved=v->credit; v->credit=&d->reclaim.credit;
     int e=0; uint8_t b[32];
     if (!d->phase) {
+        unsigned remaining=d->reclaim.credit ? d->reclaim.credit-1u : 0;
         if ((e=publication_stage(v,FAT_P_DELETE))) goto out;
         if (d->entry.index!=UINT32_MAX) {
             if ((e=dir_read(v,d->entry.parent,d->entry.index,b))) goto out;
@@ -1771,14 +1786,17 @@ static int finish_delete(struct fat_volume *v) {
             if ((e=dir_write(v,d->entry.parent,d->entry.index,b))) goto out;
             identity_changed(v,&d->entry,0,FAT_ID_UNLINK);
         }
+        logical_retire(v,&d->reclaim.credit,remaining);
         d->phase=1;
     }
     if (d->phase==1) { if ((e=barrier(v))) goto out; d->phase=2; }
     if (d->phase==2) {
         while (d->slot<d->entry.lfn_count) {
+            unsigned remaining=d->reclaim.credit ? d->reclaim.credit-1u : 0;
             if ((e=dir_read(v,d->entry.parent,d->entry.lfn_index+d->slot,b))) goto out;
             b[0]=0xe5;
             if ((e=dir_write(v,d->entry.parent,d->entry.lfn_index+d->slot,b))) goto out;
+            logical_retire(v,&d->reclaim.credit,remaining);
             d->slot++;
         }
         d->phase=3;
@@ -1790,7 +1808,14 @@ static int finish_delete(struct fat_volume *v) {
         v->deletion=0; fs_page_free(d);
     }
 out:
-    v->credit=saved; return e;
+    v->credit=saved;
+    /* Before unlink publication the entry is still visible to a normal
+     * delete Retry. Keeping this intent would reclaim its stale chain twice. */
+    if (e && !d->phase) {
+        (void)logical_hold(v,&d->reclaim.credit,0);
+        v->deletion=0; fs_page_free(d);
+    }
+    return e;
 }
 void fat_discard_pending(struct fat_volume *v) {
     if (v->deletion) { (void)logical_hold(v,&v->deletion->reclaim.credit,0); fs_page_free(v->deletion); v->deletion=0; }

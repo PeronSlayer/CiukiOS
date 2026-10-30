@@ -170,9 +170,107 @@ static void obligation_delete_capacity(void) {
     commit_abandon();
     puts("PASS stopped-VM deletion: real 3584-sector full buffer leaves a volume-owned cursor; close repairs/freezes/drains without external help, reclaims every cluster exactly once, zero credit/page debt and sealed replay/fsck clean");
 }
+/* Amendment 13: a coalesced publication, followed by a drain, must spend
+ * the existing marker promise rather than acquire another at exhaustion. */
+static void obligation_coalesced_drain(void) {
+    for (unsigned real=0;real<2;real++) {
+        commit_large_inner=true; commit_setup(); commit_large_inner=false;
+        int h=obligation_file(64); struct vfs_table *t=&commit_volume->table;
+        struct fat_volume *f=&commit_volume->fat; unsigned initial=f->free_clusters;
+        struct blkdev *p=commit_volume->provider; struct dos_save *s=durability_provider_save();
+        struct fat_entry entry; OK(vfs_handle_stat(t,h,&entry,0));
+        uint32_t directory=f->root_sector+entry.index*32u/512u;
+        uint8_t data[512]; OK(p->read(p,directory,1,data)); OK(p->write(p,directory,1,data));
+        unsigned pending=s->pending; uint32_t before=s->end;
+        /* Exact original promise: directory + EOF pair + 63 tail pairs,
+         * two clean flags, an active marker and the final seal. */
+        s->quota=before+129u*1536u+3072u;
+        reclaim_cursor=&t->handles[h]->node->shrink; obligation_arm(6);
+        assert(vfs_dos_resize(t,h,4096)==-FS_EAGAIN && obligation_cut==1);
+        obligation_disarm();
+        assert(reclaim_cursor->phase==6 && s->end==before && s->pending==pending);
+        assert(reclaim_cursor->credit==128 && s->held_sectors==128);
+        if (real) { s->quota=DOS_SAVE_DESKTOP_QUOTA; obligation_fill_outer(); }
+        OK(dos_file_volume_flush(commit_volume));
+        assert(s->end==before+512u && !s->pending && !s->frozen);
+        obligation_no_room(false);
+        obligation_close();
+        assert(commit_volume->fat.free_clusters==initial+63);
+        OK(vfs_stat(&commit_volume->table,"C:\\OBLIG.DAT",&entry)); assert(entry.size==4096);
+        h=vfs_open(&commit_volume->table,"C:\\OBLIG.DAT",VFS_READ,VFS_DENY_ALL,0); assert(h>=0);
+        uint8_t got[4096]; size_t done; OK(vfs_read(&commit_volume->table,h,got,sizeof(got),&done)); assert(done==sizeof(got));
+        for (unsigned i=0;i<sizeof(got);i++) assert(got[i]==(uint8_t)(i*17u+i/512u));
+        OK(vfs_close(&commit_volume->table,h)); commit_abandon();
+    }
+    puts("PASS coalesced shrink/drain: buffered directory, phase-6 barrier cut, exact quota/real outer exhaustion, immediate close spends existing markers/credits, sealed exact data/free counts, fsck clean");
+}
+static int unlink_error;
+static unsigned unlink_rejections;
+static int obligation_unlink_write(struct blkdev *p,uint64_t lba,uint32_t n,const void *data) {
+    struct fat_volume *f=&commit_volume->fat;
+    if (f->deletion && f->publication_stage==FAT_P_DELETE && !unlink_rejections) {
+        unlink_rejections++; return unlink_error;
+    }
+    return obligation_write_next(p,lba,n,data);
+}
+static void obligation_unlink_retry(void) {
+    const int errors[]={-FS_EAGAIN,-FS_ENOSPC,-VFS_ETIMEOUT};
+    for (unsigned at=0;at<sizeof(errors)/sizeof(errors[0]);at++) {
+        commit_large_inner=true; commit_setup(); commit_large_inner=false;
+        int h=obligation_file(64); struct vfs_table *t=&commit_volume->table;
+        OK(vfs_close(t,h)); struct fat_volume *f=&commit_volume->fat;
+        unsigned initial=f->free_clusters,pages=fs_host_memory_live();
+        struct dos_save *s=durability_provider_save();
+        struct blkdev *p=commit_volume->provider;
+        obligation_write_next=p->write; p->write=obligation_unlink_write;
+        unlink_rejections=0; unlink_error=errors[at];
+        assert(vfs_delete(t,"C:\\OBLIG.DAT")==errors[at] && unlink_rejections==1);
+        p->write=obligation_write_next;
+        assert(!f->deletion && !s->held_sectors && !f->mirror_pending && !f->readonly);
+        assert(f->free_clusters==initial && fs_host_memory_live()==pages);
+        struct fat_entry entry; OK(vfs_stat(t,"C:\\OBLIG.DAT",&entry)); assert(entry.size==64u*4096u);
+        OK(vfs_delete(t,"C:\\OBLIG.DAT"));
+        assert(!f->deletion && !s->held_sectors && !f->readonly && f->free_clusters==initial+64);
+        obligation_close();
+        assert(commit_volume->fat.free_clusters==initial+64);
+        assert(vfs_stat(&commit_volume->table,"C:\\OBLIG.DAT",&entry)==-FS_ENOENT);
+        commit_abandon();
+    }
+    puts("PASS pre-unlink Retry: EAGAIN/ENOSPC/timeout before short-entry write release deletion page/credit, visible entry retries once, 64 clusters reclaimed once, sealed replay/fsck clean");
+}
+static void obligation_dup_shrink(void) {
+    commit_large_inner=true; commit_setup(); commit_large_inner=false;
+    int h=obligation_file(64); struct vfs_table *t=&commit_volume->table;
+    int source=vfs_open(t,"C:\\SOURCE.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(source>=0);
+    struct fat_volume *f=&commit_volume->fat; unsigned initial=f->free_clusters;
+    struct dos_save *s=durability_provider_save();
+    struct vfs_description *old=t->handles[h],*from=t->handles[source];
+    assert(old->refs==1 && old->node->refs==1);
+    reclaim_cursor=&old->node->shrink; obligation_arm(3);
+    assert(vfs_dos_resize(t,h,4096)==-FS_EAGAIN && obligation_cut==1);
+    obligation_disarm(); assert(reclaim_cursor->phase==3 && s->held_sectors==124 && reclaim_cursor->credit==124);
+    /* Replacement itself must be fallible; Retry retains the old mapping,
+     * reference counts, cursor and reservation until completion. */
+    obligation_arm(3);
+    assert(vfs_dup(t,source,t,h)==-FS_EAGAIN && obligation_cut==1);
+    obligation_disarm();
+    assert(t->handles[h]==old && old->refs==1 && t->handles[source]==from && from->refs==1);
+    assert(reclaim_cursor->phase && s->held_sectors==122 && reclaim_cursor->credit==122 && !f->readonly);
+    assert(vfs_dup(t,source,t,h)==h);
+    assert(t->handles[h]==from && from->refs==2 && !s->held_sectors && f->free_clusters==initial+63);
+    obligation_close();
+    assert(commit_volume->fat.free_clusters==initial+63);
+    struct fat_entry entry; OK(vfs_stat(&commit_volume->table,"C:\\OBLIG.DAT",&entry)); assert(entry.size==4096);
+    h=vfs_open(&commit_volume->table,"C:\\OBLIG.DAT",VFS_READ,VFS_DENY_ALL,0); assert(h>=0);
+    uint8_t data[4096]; size_t done; OK(vfs_read(&commit_volume->table,h,data,sizeof(data),&done)); assert(done==sizeof(data));
+    for (unsigned i=0;i<sizeof(data);i++) assert(data[i]==(uint8_t)(i*17u+i/512u));
+    OK(vfs_close(&commit_volume->table,h)); commit_abandon();
+    puts("PASS dup over last shrinking reference: failed replacement preserves mapping/cursor/credits, Retry finishes reclamation before release, zero reservation debt, exact replay/data/free counts and fsck clean");
+}
 static void obligation_tests(void) {
     unsigned pages=fs_host_memory_live();
     obligation_rejected_shrink(); obligation_shrink_phases(); obligation_delete_test(); obligation_delete_capacity();
+    obligation_coalesced_drain(); obligation_unlink_retry(); obligation_dup_shrink();
     assert(fs_host_memory_live()==pages);
     puts("PASS obligation ownership: host page ledger returns exactly to its initial count after all exhausted-close/replay fixtures");
 }

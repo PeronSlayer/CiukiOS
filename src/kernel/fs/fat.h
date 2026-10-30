@@ -122,6 +122,7 @@ struct fat_volume {
     struct fat_shrink *link_shrink;
     struct fat_delete *deletion; /* interrupted logical unlink/reclamation */
     unsigned mirror_credit;
+    unsigned mirror_credit_left; /* completion target retained across copy retries */
     unsigned *mirror_owner, *credit, *write_credit;
     unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
