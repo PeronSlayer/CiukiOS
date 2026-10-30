@@ -55,3 +55,7 @@ ms=798  read_bytes=65536 cache_hits=9488
   - `test_kernel_latency.py`.
 - Never call a failure a sanitizer limitation unless every functional assertion completed. Respect the 4 KiB target frame limit; compile the touched kernel files with the production i686 flags.
 - Write the report to `build/codex/fx-chaincache-report.md`, with the before and after chain steps per path.
+
+## Lead decision (2026-10-30 14:37): arbitrary fragmentation
+
+The bounded eight-run cache with generation checks is accepted. Repeated random reads drop from up to 3,428 FAT steps per read to zero on all five paths, for contiguous, three-run, interleaved and reverse allocation. An arbitrarily shuffled chain stays slow (up to 4,166 steps per read) and is out of scope. Windows 98's VFAT and Linux's FAT cache both degrade on heavily fragmented files, and Windows 98's answer is Disk Defragmenter (G29 implements defrag), not a per-file index. Revisit only if a calibration or trial run shows a fragmented game file.
