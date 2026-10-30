@@ -99,3 +99,24 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`.
 - Run the persistent saves, file API, desktop C:, DOS identity and dosvm-section tests and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf2-report.md`.
+
+## Amendment 2 (2026-10-30 03:36, lead): a 10 MB copy must not fail
+
+Same implementer and worktree as amendment 1. The worktree already holds a partial implementation of amendment 1: review it and continue it.
+
+**QEMU evidence**, image `a41f1240…` (integration 11b with round 1): hexen run `44918bb0`, calibration step CALCOPY (`/home/peronslayer/Desktop/CiukiOS-wt-dos-cal/build/calibration/hexen/03-direct-zip-1.png`).
+- DM.DOC, DM.EXE and HEXEN.EXE (875,885 bytes) copy correctly; 1 MB copies (duke2) work too.
+- `COPY /B D:\SYSTEM\MEDIA\HEXEN\HEXEN.WAD C:\GAME\HEXEN\HEXEN.WAD` (10,644,136 bytes) fails after about 40 s with INT 24h "Error writing to drive C: DOS area: write fault". FreeCOM then reports "Unable to write to file … probably disc full?".
+- During those 40 s the VM is busy (busy_pm 520–680), while the ATA counter advances only by about 520 commands: the data is not reaching the disk.
+- No `[storage]`, `readonly` or lazy-commit record appears. The journal sealed cleanly at EXIT, with 2,121,728 bytes committed.
+
+**Likely cause (lead reading).** The write path hits the journal's buffered capacity. The INT 21h write then waits for the lazy worker, while its own request holds the private volume's writer turn or the provider gate that the commit needs. The wait ends at the request deadline (VFS_ETIMEOUT), which DOS raises as a write fault.
+
+**Required:**
+1. **No self-deadlock on capacity.**
+   - A write that waits for capacity releases what the commit needs, or the commit can run without it: the batch overlap of amendment 1.
+   - A single DOS write never fails with a deadline while the disk is healthy and space is free.
+   - **Test:** a 12 MB single-file COPY in FreeCOM chunk sizes through the production IFS, provider, journal and outer FAT, with the 8 ms flush model. It completes with no error. Assert the longest single INT 21h wait (target ≤ 2 s per request) and the total model time.
+2. **Log the IFS failure table.** `dos_unified_ifs.c` records `s->failure[]` (function, error, name) but never logs it. Add a rate-limited `[dosvm] ifs-fail fn=… err=… name=…` record so that future failures are named on the serial log.
+
+**Rules:** as amendment 1.
