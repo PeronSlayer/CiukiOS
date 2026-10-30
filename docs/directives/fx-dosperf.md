@@ -461,3 +461,23 @@ Amendment 9 (`1d0648dfc`, merged with integration 11b as `c278f848b` in `wt/fx-d
    - **Test:** an interruption between the actual FAT mirror writes, drain and repair, an allocation by another file, then shrink resumption. Check ownership, free counts, replay and an independent fsck.
 
 **Rules.** The same as amendment 9. Write the report to `build/codex/fx-dosperf11-report.md`.
+
+## Amendment 11 (2026-10-30 15:41, lead): review of round 11, round 12 in the same worktree
+
+Round 11 (`6bdb21ec4`) is reviewed (`build/codex/fx-dosperf10-review-1531.md`).
+- **Fixed:** the earlier data-damage defects. The reclamation double free is closed, retryable quiesce/unmount keeps ownership, and the reservation counters are exact once mirror repair is done.
+- **No new risk found:** the review found no new path that loses an acknowledged byte or double-frees a cluster.
+
+**Lead decision.** Round 11 merges into integration 11b once the lead's verification is green, because it is strictly safer than amendment 8 alone. The three remaining findings continue here as round 12. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf10` on the branch head, effort `xhigh`.
+
+1. **P1: mirror repair can spend the clean-flag reservation and block close permanently.** `fat.c:2457` enters closing mode before `fat_commit()` repairs outstanding mirrors, and the repair decrements `close_sectors` at `dos_save.c:402`.
+   - **Fix:** finish mirror repair and the initial commit before entering the fixed clean-flag/seal budget, and keep completed progress across retries.
+   - **Test:** a close interrupted between ordinary FAT mirror writes, targeting sectors absent from the active buffer, so that coalescing cannot hide it.
+2. **P2: a retryable final-seal failure does not keep unified ownership.** `dos_file_vm.c:293` destroys the binding, descriptions and mounts before `dosvm.c:1815` seals.
+   - **Fix:** make sealing part of the fallible preparation phase.
+   - **Test:** inject a timeout during the final seal and check that the whole ownership chain stays until Retry succeeds.
+3. **P2: pending-shrink completion can fail repeatedly without draining capacity.** `dos_file_volume.c:91` → `vfs_commit()` completes shrink before committing the journal. Quiesce returns EAGAIN without draining, and a STOPPING VM gets no lazy polling (`dosvm.c:698`).
+   - **Fix:** on shrink capacity pressure, repair, freeze and drain through the existing volume-flush path, then resume within the teardown budget.
+   - **Test:** real buffer exhaustion with a pending shrink, without removing the injected rejection before Retry.
+
+**Rules.** The same as amendment 10. Write the report to `build/codex/fx-dosperf12-report.md`.
