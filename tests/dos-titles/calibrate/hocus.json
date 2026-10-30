@@ -8,6 +8,22 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 450,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
       "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
       "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 450,
@@ -22,8 +38,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -34,7 +50,7 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "MD C:\\MEDIA",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
       "source_line": 450,
       "actions": [
         {
@@ -47,8 +63,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -59,7 +75,7 @@
       "name": "original-installer-2",
       "group": "original-installer",
       "screen": "MD C:\\MEDIA\\HOCUS",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
       "source_line": 450,
       "actions": [
         {
@@ -72,8 +88,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -83,8 +99,8 @@
     {
       "name": "original-installer-3",
       "group": "original-installer",
-      "screen": "COPY D:\\SYSTEM\\MEDIA\\HOCUS\\*.* C:\\MEDIA\\HOCUS: \"N file(s) copied\"",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction (INSTALL.EXE embedded RENAME/RUNATEXIT lines); a read-only D: source fails with \"File not found on the install disk\", so the user copies the archive to C: first. One command per step: typing ahead of a busy shell overflows the 15-key BIOS buffer.",
+      "screen": "COPY D:\\SYSTEM\\MEDIA\\HOCUS\\*.* C:\\MEDIA\\HOCUS",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
       "source_line": 450,
       "actions": [
         {
@@ -97,9 +113,9 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 30,
-        "timeout": 900,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
@@ -108,8 +124,8 @@
     {
       "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE from C:\\MEDIA\\HOCUS",
-      "instruction": "Run the original installer from its (writable) source directory",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 450,
       "actions": [
         {
@@ -119,15 +135,49 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "CD C:\\MEDIA\\HOCUS",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
         {
-          "text": "CD \\MEDIA\\HOCUS"
+          "text": "CD C:\\MEDIA\\HOCUS"
         },
         {
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -138,52 +188,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Welcome dismissed: group selection [X] Install ...",
-      "instruction": "Press Enter at the welcome/title screen",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-6",
-      "group": "original-installer",
-      "screen": "Group selection accepted (F2/Enter): destination prompt",
-      "instruction": "[F2] or [Enter] to continue",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -193,8 +199,52 @@
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\HOCUS entered: extraction runs",
-      "instruction": "Clear the default path, type the install20 target, Enter",
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\HOCUS entered: extraction runs, then the web-page popup",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 450,
       "actions": [
         {
@@ -257,8 +307,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 20,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 1200,
         "changed": true
       },
@@ -266,94 +316,9 @@
       "verified": false
     },
     {
-      "name": "original-installer-8",
+      "name": "original-installer-10",
       "group": "original-installer",
-      "screen": "Extraction done: web-page popup or last screen",
-      "instruction": "Press Enter",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: DOS prompt (RUNATEXIT rename runs)",
-      "instruction": "Press any key",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-1",
-      "group": "sound-setup",
-      "screen": "Start SETUP.EXE from C:\\GAME\\HOCUS",
-      "instruction": "Run the setup program from the game directory",
-      "source_line": 450,
-      "actions": [
-        {
-          "text": "C:"
-        },
-        {
-          "keys": [
-            "ret"
-          ]
-        },
-        {
-          "text": "CD \\GAME\\HOCUS"
-        },
-        {
-          "keys": [
-            "ret"
-          ]
-        },
-        {
-          "text": "SETUP.EXE"
-        },
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 8,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-2",
-      "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Popup dismissed: the last screen",
       "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
@@ -364,8 +329,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -373,21 +338,21 @@
       "verified": false
     },
     {
-      "name": "sound-setup-3",
-      "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "name": "original-installer-11",
+      "group": "original-installer",
+      "screen": "Last screen dismissed: the DOS prompt",
+      "instruction": "Keys: ret",
       "source_line": 450,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -395,54 +360,10 @@
       "verified": false
     },
     {
-      "name": "sound-setup-4",
+      "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-5",
-      "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
-      "source_line": 450,
-      "actions": [
-        {
-          "keys": [
-            "y"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "installed-return-1",
-      "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 450,
       "actions": [
         {
@@ -452,18 +373,74 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\HOCUS",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
         {
-          "text": "CD \\"
+          "text": "CD C:\\GAME\\HOCUS"
         },
         {
           "keys": [
             "ret"
           ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "SETUP.EXE"
         },
         {
-          "text": "DIR /W C:\\GAME\\HOCUS"
-        },
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
         {
           "keys": [
             "ret"
@@ -480,7 +457,148 @@
       "verified": false
     },
     {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Exploration: y",
+      "instruction": "Keys: y",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
       "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\HOCUS: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-4",
       "group": "installed-return",
       "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
       "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",

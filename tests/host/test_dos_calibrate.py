@@ -415,6 +415,27 @@ class SettleTests(unittest.TestCase):
         settle = cal.Settle(wait, 0)
         self.assertIsNone(settle.poll(2, None, 'x')); self.assertEqual(settle.poll(3, None, 'x'), 'elapsed')
 
+    def test_idle_waits_for_input_records_since_the_settle_and_a_quiet_screen(self):
+        perf = '[dosvm] perf vm=1 gen=7 exits=0 gp=0 pf=0 db=0 timer=0 other=0 pm=0 busy_pm=%d idle_2f=0 idle_28=%d idle_16=%d idle_hlt=0'
+        watch = cal.IdleWatch()
+        for line in (perf % (6, 34, 0), perf % (6, 34, 0)):     # the prompt before the command
+            watch.feed(line, (1, 7))
+        step = {'settle': {'kind': 'idle', 'seconds': 2, 'timeout': 60, 'changed': False}, 'expectation': None}
+        settle = cal.Settle(step, 0, idle_from=len(watch.records))
+        self.assertIsNone(settle.poll(0, None, 'A', watch))
+        self.assertIsNone(settle.poll(5, None, 'A', watch))      # earlier idle records are not evidence
+        for t in range(6, 30):                                   # a long copy: busy, no input waits, a static screen
+            watch.feed(perf % (500, 0, 0), (1, 7))
+            self.assertIsNone(settle.poll(t, None, 'A', watch))
+        watch.feed('[dosvm] perf vm=2 gen=9 exits=5 busy_pm=1 idle_2f=0 idle_28=9 idle_16=0 idle_hlt=0', (1, 7))
+        watch.feed(perf % (20, 34, 0), (1, 7))
+        self.assertIsNone(settle.poll(31, None, 'B', watch))     # one record only, and the screen just changed
+        watch.feed(perf % (5, 0, 12), (1, 7))                    # an installer menu: INT 16h waits
+        self.assertIsNone(settle.poll(32, None, 'B', watch))
+        self.assertEqual(settle.poll(34, None, 'B', watch), 'idle')
+        self.assertEqual(cal.Settle(step, 0, idle_from=len(watch.records)).poll(60, None, 'B', watch), 'unmatched')
+        self.assertIn('idle', cal.PASSING)
+
     def test_text_frames_bind_the_vm_decode_cp437_and_drop_damaged_frames(self):
         frames = cal.TextFrames()
         for line in text_frame(b'other', vm=2) + text_frame(b'C:\\>\x01\xc9\xcd'):
@@ -592,6 +613,20 @@ class SessionTests(Base):
                 self.assertIsNone(report['vm_closed'])
                 self.assertIn('stage=stop vm=1', report['vm_stopped'])
 
+    def test_an_idle_step_waits_until_the_guest_waits_for_input_again(self):
+        value = short_steps()
+        value['steps'][1]['settle'] = {'kind': 'idle', 'seconds': 2, 'timeout': 600, 'changed': False}
+        perf = '[dosvm] perf vm=1 gen=7 exits=0 gp=0 pf=0 db=0 timer=0 other=0 pm=0 busy_pm=%d idle_2f=0 idle_28=%d idle_16=0 idle_hlt=0'
+        session, qmp = self.session(value)
+        # A copy keeps the guest busy until t=200 s, then the prompt waits again.
+        lines = [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]
+        lines += [(float(t), perf % (500, 0)) for t in range(10, 200, 2)] + [(float(t), perf % (6, 34)) for t in range(200, 260, 2)]
+        drive(session, qmp, until=600.0, step=0.05, lines=lines)
+        self.assertTrue(session.done, session.failed or session.pending())
+        row = session.rows[1]
+        self.assertEqual(row['result'], 'idle')
+        self.assertGreater(row['elapsed'], 150)      # never before the busy period ended
+
     def test_exit_is_a_close_only_as_the_final_step(self):
         value = self.closing_steps()
         self.assertTrue(cal.closes(value['steps'], 3))
@@ -618,6 +653,101 @@ class SessionTests(Base):
         bad = copy.deepcopy(case); bad['_dos_calibrate']['steps']['steps'][0]['actions'] = [{'power_cut': True}]
         with self.assertRaises(ValueError):
             runner.case_kind(bad)
+
+
+class ParallelRunTests(Base):
+    """Parallel calibrations (owner 2026-10-29): runs in other slots create and
+    delete files while this run walks build/test-runs (2026-10-30: biomenace
+    dad21c9a failed on 0a94c57c/pace.ppm, a live run started in the same second)."""
+    def setUp(self):
+        super().setUp()
+        self.catalog = catalog_root(self.root / 'catalog')
+        self.settles = [patch.object(cal, 'BOOT_SETTLE', 0), patch.object(cal, 'VM_SETTLE', 0)]
+        for p in self.settles:
+            p.start()
+
+    def tearDown(self):
+        for p in self.settles:
+            p.stop()
+        super().tearDown()
+
+    def vanishing(self, victim):
+        """os.lstat as seen while another slot deletes `victim` right after
+        the directory listing named it (a pace.ppm, a pruned run)."""
+        real, fired = os.lstat, []
+
+        def lstat(path, *args, **kwargs):
+            if not fired and not kwargs and isinstance(path, (str, Path)) and Path(path) == victim:
+                fired.append(path)      # once: rmtree's own lstat calls pass through
+                shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
+            return real(path, *args, **kwargs)
+        return patch.object(res.os, 'lstat', side_effect=lstat)
+
+    def test_the_budget_walk_skips_another_runs_vanished_pace_file(self):
+        runs = self.root / 'build/test-runs'; live = runs / 'dos-calibration/0a94c57c'; own = runs / 'dos-calibration/dad21c9a'
+        live.mkdir(parents=True); own.mkdir(parents=True)
+        (live / acceptance.PACE_FILE).write_bytes(b'P6 frame'); (live / 'serial.log').write_bytes(b'x' * 10)
+        (own / 'serial.log').write_bytes(b'y' * 7)
+        with self.vanishing(live / acceptance.PACE_FILE):
+            sizes = res.check_budget(runs)
+        self.assertEqual(sizes['logical'], 17)
+        # The walk still refuses a symlink.
+        (own / 'link').symlink_to(own / 'serial.log')
+        with self.assertRaisesRegex(res.Refusal, 'symlink'):
+            res.usage(runs)
+
+    def test_prune_tolerates_runs_that_vanish_or_another_slot_removes(self):
+        runs = self.root / 'runs'; runs.mkdir()
+        for i in range(8):
+            d = runs / str(i); d.mkdir(); (d / 'serial.log').write_text('x')
+            os.utime(d / 'serial.log', (100 + i, 100 + i)); os.utime(d, (100 + i, 100 + i))
+        with self.vanishing(runs / '1'):            # another slot pruned it after our listing
+            res.prune(runs)
+        self.assertEqual(sorted(p.name for p in runs.iterdir()), ['3', '4', '5', '6', '7'])
+        for i in range(2):
+            d = runs / ('old%d' % i); d.mkdir(); os.utime(d, (10 + i, 10 + i))
+        real = shutil.rmtree
+
+        def raced(path, *args, **kwargs):           # the other slot removes the same run first
+            real(path); return real(path, *args, **kwargs)
+        with patch.object(res.shutil, 'rmtree', side_effect=raced):
+            res.prune(runs)
+        self.assertEqual(sorted(p.name for p in runs.iterdir()), ['3', '4', '5', '6', '7'])
+
+    def test_two_sessions_created_together_keep_their_own_directories_and_qmp(self):
+        sessions = []
+        for identity, run_id in (('doom', 'aaaa1111'), ('heretic', 'bbbb2222')):
+            value = short_steps(identity)
+            case = cal.bootstrap(identity)
+            case['_dos_calibrate'] = {'title': identity, 'steps': value, 'archive_dir': None, 'text_records': False, 'replace': False}
+            cal.validate_case(case)
+            directory = self.root / 'build/test-runs/dos-calibration' / run_id; directory.mkdir(parents=True)
+            session = cal.Session(case, run_id, directory, self.catalog, read_ppm=runner.read_ppm, observe_screen=None)
+            session.output.mkdir(parents=True); session.prepared = True
+            qmp = FakeQMP(frames=[ppm((0, 0, 0)), ppm((40, 40, 40))], on_key={'n#1': boot_lines(), 'ret#1': VM_LINES},
+                          parser=session.parser)
+            sessions.append((session, qmp, directory, [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]))
+        now = 0.0
+        while now < 600 and not all(s.done or s.failed for s, *_ in sessions):
+            for session, qmp, _, lines in sessions:          # lockstep: both runs tick in the same instants
+                if session.done or session.failed:
+                    continue
+                while lines and lines[0][0] <= now:
+                    session.parser.feed(lines.pop(0)[1].encode() + b'\n')
+                session.tick(now, qmp)
+            now += 0.05
+        (a, qa, da, _), (b, qb, db, _) = sessions
+        self.assertTrue(a.done and b.done, (a.failed, b.failed))
+        self.assertNotEqual(a.boot.directory, b.boot.directory)
+        self.assertIsNot(a.parser, b.parser)
+        for session, qmp, directory in ((a, qa, da), (b, qb, db)):
+            self.assertEqual(session.boot.directory, directory)
+            dumps = [Path(args['filename']) for name, args in qmp.commands if name == 'screendump']
+            self.assertTrue(dumps)
+            for path in dumps:
+                self.assertTrue(path.parent in (directory, session.output), path)
+            self.assertIn(directory / acceptance.PACE_FILE, dumps)
+            self.assertEqual(len(session.rows), 4)
 
 
 # ---- staging and the installed tree -----------------------------------------------------------

@@ -8,6 +8,22 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 581,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
       "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
       "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 581,
@@ -22,19 +38,19 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": true
+      "verified": false
     },
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE from D:\\SYSTEM\\MEDIA\\DESCENT: drive menu (C highlighted)",
-      "instruction": "Run the original installer from its directory (it reads its SOW volumes there)",
+      "screen": "D:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 581,
       "actions": [
         {
@@ -44,7 +60,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "CD D:\\SYSTEM\\MEDIA\\DESCENT",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 581,
+      "actions": [
         {
           "text": "CD D:\\SYSTEM\\MEDIA\\DESCENT"
         },
@@ -52,7 +85,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 581,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -63,18 +113,18 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": true
+      "verified": false
     },
     {
-      "name": "original-installer-2",
+      "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Drive C selected: Select installation directory (C:\\ fixed, default GAMES\\...)",
+      "screen": "Drive C selected: \"Select installation directory\" (C:\\ fixed, default GAMES\\...)",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -85,18 +135,18 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": true
+      "verified": false
     },
     {
-      "name": "original-installer-3",
+      "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Directory GAME\\DESCENT typed after the fixed C:\\: \"Create it?\" Yes/No",
+      "screen": "GAME\\DESCENT typed after the fixed C:\\: \"Create it?\" Yes/No",
       "instruction": "The field follows a fixed drive prefix: clear the default and type the path without the drive",
       "source_line": 581,
       "actions": [
@@ -160,16 +210,16 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": true
+      "verified": false
     },
     {
-      "name": "original-installer-4",
+      "name": "original-installer-6",
       "group": "original-installer",
       "screen": "Create it? Yes: \"Install ... to: C:\\GAME\\DESCENT\" menu",
       "instruction": "Keys: ret",
@@ -182,40 +232,18 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": true
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Install selected: extraction, 4GWBIND, \"Installation successful. Press any key to enter setup utility.\"",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 12,
-        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
       "verified": false
     },
     {
-      "name": "original-installer-6",
+      "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Any key: the setup utility starts (main menu)",
+      "screen": "Install: extraction, 4GWBIND, \"Installation successful. Press any key to enter setup utility.\"",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -226,9 +254,9 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
@@ -237,7 +265,29 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Main menu: highlight moves to Change Digital Sound Card",
+      "screen": "Any key: SETUP starts (main menu)",
+      "instruction": "Keys: ret",
+      "source_line": 581,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Main menu: highlight on Change Digital Sound Card",
       "instruction": "Keys: down",
       "source_line": 581,
       "actions": [
@@ -248,8 +298,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -257,7 +307,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-2",
+      "name": "sound-setup-3",
       "group": "sound-setup",
       "screen": "Select Sound Card list",
       "instruction": "Keys: ret",
@@ -270,8 +320,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -279,7 +329,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-3",
+      "name": "sound-setup-4",
       "group": "sound-setup",
       "screen": "List: one down",
       "instruction": "Keys: down",
@@ -292,8 +342,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -301,9 +351,9 @@
       "verified": false
     },
     {
-      "name": "sound-setup-4",
+      "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "List: back up (Esc next)",
+      "screen": "List: back up",
       "instruction": "Keys: up",
       "source_line": 581,
       "actions": [
@@ -314,8 +364,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -323,7 +373,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-5",
+      "name": "sound-setup-6",
       "group": "sound-setup",
       "screen": "Esc back to the main menu",
       "instruction": "Keys: esc",
@@ -336,8 +386,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -345,7 +395,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-6",
+      "name": "sound-setup-7",
       "group": "sound-setup",
       "screen": "Main menu: Change Music Card",
       "instruction": "Keys: down",
@@ -358,8 +408,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -367,7 +417,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-7",
+      "name": "sound-setup-8",
       "group": "sound-setup",
       "screen": "Select Music Card list",
       "instruction": "Keys: ret",
@@ -380,8 +430,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -389,7 +439,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Esc back to the main menu",
       "instruction": "Keys: esc",
@@ -402,8 +452,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -411,7 +461,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Esc from the main menu: Save changes?",
       "instruction": "Keys: esc",
@@ -424,8 +474,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -433,7 +483,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "Save changes? answered (Enter on the default)",
       "instruction": "Keys: ret",
@@ -446,30 +496,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-11",
-      "group": "sound-setup",
-      "screen": "Back at DOS",
-      "instruction": "Keys: ret",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -479,8 +507,8 @@
     {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 581,
       "actions": [
         {
@@ -490,7 +518,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 581,
+      "actions": [
         {
           "text": "CD \\"
         },
@@ -498,7 +543,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\DESCENT: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 581,
+      "actions": [
         {
           "text": "DIR /W C:\\GAME\\DESCENT"
         },
@@ -509,8 +571,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -518,7 +580,7 @@
       "verified": false
     },
     {
-      "name": "installed-return-2",
+      "name": "installed-return-4",
       "group": "installed-return",
       "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
       "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",

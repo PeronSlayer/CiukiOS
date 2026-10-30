@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 
@@ -127,12 +128,25 @@ def available_memory():
     return int(match[1])*1024
 
 
+def _entries(root):
+    """(path, lstat) of everything below root. Parallel runs create and delete
+    files while another slot walks (a live run replaces pace.ppm every second;
+    prune removes whole run directories): an entry that vanished between its
+    listing and its lstat is skipped, never an error of the walking run
+    (2026-10-30: a calibration failed on another live run's pace.ppm)."""
+    for top,dirs,files in os.walk(root):     # os.walk skips directories removed meanwhile
+        for name in dirs+files:
+            path=os.path.join(top,name)
+            try: yield path,os.lstat(path)
+            except FileNotFoundError: continue
+
+
 def usage(root):
     logical=allocated=0
-    for p in Path(root).rglob('*'):
-        if p.is_symlink(): raise Refusal('symlink in test-runs')
-        if p.is_file():
-            stat=p.stat();logical+=stat.st_size;allocated+=stat.st_blocks*512
+    for _,st in _entries(root):
+        if stat.S_ISLNK(st.st_mode): raise Refusal('symlink in test-runs')
+        if stat.S_ISREG(st.st_mode):
+            logical+=st.st_size;allocated+=st.st_blocks*512
     return {'logical':logical,'allocated':allocated}
 
 
@@ -168,13 +182,19 @@ def prune(suite_root, keep=5, active_seconds=1800):
     """Keep the newest runs; never remove a run another slot is still writing
     (owner 2026-10-29: parallel calibrations; a directory's own mtime does not
     move while its serial log grows, so the newest file inside decides)."""
-    def newest(p):
-        return max([p.stat().st_mtime]+[f.stat().st_mtime for f in p.rglob('*') if f.is_file() and not f.is_symlink()])
-    now=time.time()
-    runs=sorted((p for p in Path(suite_root).iterdir() if p.is_dir()),key=lambda p:p.stat().st_mtime_ns,reverse=True)
-    for p in runs[keep:]:
-        if now-newest(p) < active_seconds: continue
-        shutil.rmtree(p)
+    def newest(p,own):
+        return max([own]+[st.st_mtime for _,st in _entries(p) if stat.S_ISREG(st.st_mode)])
+    def vanished(function,path,error):
+        if not isinstance(error,FileNotFoundError): raise error   # another slot pruned it first
+    now=time.time();runs=[]
+    for p in Path(suite_root).iterdir():
+        try: st=os.lstat(p)
+        except FileNotFoundError: continue
+        if stat.S_ISDIR(st.st_mode): runs.append((st.st_mtime_ns,st.st_mtime,p))
+    runs.sort(key=lambda r:r[0],reverse=True)
+    for _,own,p in runs[keep:]:
+        if now-newest(p,own) < active_seconds: continue
+        shutil.rmtree(p,onexc=vanished)
 
 
 def scope_properties(unit):

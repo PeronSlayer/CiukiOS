@@ -98,7 +98,14 @@ versus the desktop VM's IRQ7 (`fx-games20.md`).
 
 Settles: `text` (the expectation appears in a text record frame), `quiet`
 (for `seconds` the screen stays one state, or toggles between two states, a
-blinking cursor; sampled once per second), `timeout` (a fixed wait); `changed`
+blinking cursor; sampled once per second), `timeout` (a fixed wait), `idle`
+(the guest waits for input again and the screen is quiet for `seconds`: the
+last two `[dosvm] perf vm= gen=` records of this VM since the settle began show
+DOS idle interrupts, INT 16h keyboard waits or an interruptible HLT,
+`idle_2f/idle_28/idle_16/idle_hlt` of `src/kernel/vm/dosvm_perf.inc`; a blocked
+copy or extraction shows none. Added 2026-10-30 because copy and extraction
+time depends on the write path and on the host load, so no fixed quiet window
+is safe); `changed`
 first waits for a state outside the previous step's final states; `timeout`
 bounds every settle. An unmatched settle is recorded and the run continues.
 A failed boot, a forbidden line, an unexpected reset or a QEMU exit stays

@@ -8,6 +8,22 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 155,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
       "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
       "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 155,
@@ -22,8 +38,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -33,8 +49,8 @@
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE from D:\\SYSTEM\\MEDIA\\WOLF3D",
-      "instruction": "The DCL installer only reads its source: run it from the read-only D: media",
+      "screen": "D:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 155,
       "actions": [
         {
@@ -44,7 +60,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "CD D:\\SYSTEM\\MEDIA\\WOLF3D",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 155,
+      "actions": [
         {
           "text": "CD D:\\SYSTEM\\MEDIA\\WOLF3D"
         },
@@ -52,7 +85,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 155,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -63,52 +113,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-2",
-      "group": "original-installer",
-      "screen": "Welcome dismissed: group selection [X] Install ...",
-      "instruction": "Press Enter",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Group selection accepted: destination prompt",
-      "instruction": "[F2] or [Enter] to continue",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -118,8 +124,52 @@
     {
       "name": "original-installer-4",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\WOLF3D entered: DCL extraction runs",
-      "instruction": "Clear the default path, type the install20 target, Enter",
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\WOLF3D entered: extraction runs, then the web-page popup",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 155,
       "actions": [
         {
@@ -182,8 +232,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 15,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 1200,
         "changed": true
       },
@@ -191,10 +241,10 @@
       "verified": false
     },
     {
-      "name": "original-installer-5",
+      "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Extraction done: web-page popup or last screen",
-      "instruction": "Press Enter",
+      "screen": "Popup dismissed: the last screen",
+      "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
@@ -204,8 +254,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -213,10 +263,10 @@
       "verified": false
     },
     {
-      "name": "original-installer-6",
+      "name": "original-installer-8",
       "group": "original-installer",
-      "screen": "Last screen dismissed: DOS prompt",
-      "instruction": "Press any key",
+      "screen": "Last screen dismissed: the DOS prompt",
+      "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
@@ -226,8 +276,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -237,8 +287,8 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start WOLF3D.EXE from C:\\GAME\\WOLF3D",
-      "instruction": "Run the game from its directory",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 155,
       "actions": [
         {
@@ -248,15 +298,49 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\WOLF3D",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 155,
+      "actions": [
         {
-          "text": "CD \\GAME\\WOLF3D"
+          "text": "CD C:\\GAME\\WOLF3D"
         },
         {
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start WOLF3D.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 155,
+      "actions": [
         {
           "text": "WOLF3D.EXE"
         },
@@ -267,52 +351,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 8,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-2",
-      "group": "sound-setup",
-      "screen": "Exploration: ret",
-      "instruction": "Keys: ret",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-3",
-      "group": "sound-setup",
-      "screen": "Exploration: ret",
-      "instruction": "Keys: ret",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -344,13 +384,13 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "down"
+            "ret"
           ]
         }
       ],
@@ -388,13 +428,13 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Exploration: down",
+      "instruction": "Keys: down",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "esc"
+            "down"
           ]
         }
       ],
@@ -409,28 +449,6 @@
     },
     {
       "name": "sound-setup-8",
-      "group": "sound-setup",
-      "screen": "Exploration: up",
-      "instruction": "Keys: up",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "up"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Exploration: ret",
       "instruction": "Keys: ret",
@@ -452,7 +470,73 @@
       "verified": false
     },
     {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
       "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Exploration: up",
+      "instruction": "Keys: up",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 155,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Exploration: y",
       "instruction": "Keys: y",
@@ -476,8 +560,8 @@
     {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 155,
       "actions": [
         {
@@ -487,7 +571,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 155,
+      "actions": [
         {
           "text": "CD \\"
         },
@@ -495,7 +596,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\WOLF3D: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 155,
+      "actions": [
         {
           "text": "DIR /W C:\\GAME\\WOLF3D"
         },
@@ -506,8 +624,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -515,7 +633,7 @@
       "verified": false
     },
     {
-      "name": "installed-return-2",
+      "name": "installed-return-4",
       "group": "installed-return",
       "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
       "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",

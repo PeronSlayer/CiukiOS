@@ -8,6 +8,22 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 493,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
       "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
       "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 493,
@@ -22,8 +38,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -34,7 +50,7 @@
       "name": "direct-zip-1",
       "group": "direct-zip",
       "screen": "CALCOPY.BAT copies the original members to C:\\GAME\\HEXEN",
-      "instruction": "Generated copy batch (fx-calstage); one long static copy per large member",
+      "instruction": "Generated copy batch (fx-calstage); the step ends when the prompt waits again",
       "source_line": 493,
       "actions": [
         {
@@ -47,9 +63,9 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 45,
-        "timeout": 1800,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
       },
       "expectation": null,
@@ -59,7 +75,7 @@
       "name": "direct-zip-2",
       "group": "direct-zip",
       "screen": "DIR /W C:\\GAME\\HEXEN",
-      "instruction": "List the copied tree",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 493,
       "actions": [
         {
@@ -72,8 +88,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -83,8 +99,8 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start SETUP.EXE from C:\\GAME\\HEXEN",
-      "instruction": "Run the setup program from the game directory",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 493,
       "actions": [
         {
@@ -94,15 +110,49 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\HEXEN",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
         {
-          "text": "CD \\GAME\\HEXEN"
+          "text": "CD C:\\GAME\\HEXEN"
         },
         {
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
         {
           "text": "SETUP.EXE"
         },
@@ -113,16 +163,16 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 8,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
         "changed": true
       },
       "expectation": null,
       "verified": false
     },
     {
-      "name": "sound-setup-2",
+      "name": "sound-setup-4",
       "group": "sound-setup",
       "screen": "Exploration: ret",
       "instruction": "Keys: ret",
@@ -136,7 +186,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -144,7 +194,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-3",
+      "name": "sound-setup-5",
       "group": "sound-setup",
       "screen": "Exploration: esc",
       "instruction": "Keys: esc",
@@ -158,7 +208,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -166,7 +216,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-4",
+      "name": "sound-setup-6",
       "group": "sound-setup",
       "screen": "Exploration: down",
       "instruction": "Keys: down",
@@ -180,51 +230,7 @@
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-5",
-      "group": "sound-setup",
-      "screen": "Exploration: ret",
-      "instruction": "Keys: ret",
-      "source_line": 493,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-6",
-      "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
-      "source_line": 493,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -234,73 +240,10 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
       "source_line": 493,
       "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-8",
-      "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
-      "source_line": 493,
-      "actions": [
-        {
-          "keys": [
-            "y"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "installed-return-1",
-      "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal",
-      "source_line": 493,
-      "actions": [
-        {
-          "text": "C:"
-        },
-        {
-          "keys": [
-            "ret"
-          ]
-        },
-        {
-          "text": "CD \\"
-        },
-        {
-          "keys": [
-            "ret"
-          ]
-        },
-        {
-          "text": "DIR /W C:\\GAME\\HEXEN"
-        },
         {
           "keys": [
             "ret"
@@ -317,7 +260,148 @@
       "verified": false
     },
     {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 493,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 493,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Exploration: y",
+      "instruction": "Keys: y",
+      "source_line": 493,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
       "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\HEXEN: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 493,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\HEXEN"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-4",
       "group": "installed-return",
       "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
       "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",

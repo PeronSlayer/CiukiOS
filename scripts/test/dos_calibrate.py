@@ -59,9 +59,10 @@ PLAYBOOKS = ('docs/validation/fx-games20-playbook-A.md', 'docs/validation/fx-gam
 NAME = re.compile(r'[a-z0-9-]{1,48}')
 STEP_KEYS = {'name', 'group', 'screen', 'instruction', 'source_line', 'actions', 'settle', 'expectation', 'verified'}
 SETTLE_KEYS = {'kind', 'seconds', 'timeout', 'changed'}
-SETTLE_KINDS = ('text', 'quiet', 'timeout')
+SETTLE_KINDS = ('text', 'quiet', 'timeout', 'idle')
 ACTION_KEYS = {'keys', 'text', 'pause', 'hold'}
-PASSING = ('matched', 'quiet', 'elapsed')   # an `unmatched` or `not_run` step is never promoted
+PASSING = ('matched', 'quiet', 'elapsed', 'idle')   # an `unmatched` or `not_run` step is never promoted
+IDLE_RECORDS = 2        # consecutive perf records of a guest waiting for input (an `idle` settle)
 MAX_STEPS = 160
 MAX_ACTIONS = 32
 MAX_SETTLE = 1800
@@ -83,6 +84,10 @@ TEXT_MISSING = ('[DOS text buffer not captured: this image emits no [dos-calibra
 TEXT_RECORD = re.compile(r'^(?:\[user \d+\] )?\[dos-calibrate\] vm=(\d+) gen=(\d+) frame=(\d+) (.*)$')
 # Existing kernel records (src/kernel/vm/dosvm_vga.c, dosvm.c).
 VIDEO_RECORD = re.compile(r'^\[dosvm-window\] video vm=(\d+) gen=(\d+) vbe=([0-9a-f]+) width=(\d+) height=(\d+) text=([01])$')
+# The VM's periodic counters (src/kernel/vm/dosvm_perf.inc perf_periodic, every DOSVM_SERIAL_INTERVAL):
+# idle_2f/idle_28 count the DOS idle interrupts of a prompt waiting for a line, idle_16 the
+# INT 16h keyboard waits and no-key polls, idle_hlt a HLT with interrupts enabled (dosvm.c idle_wait).
+PERF_RECORD = re.compile(r'^\[dosvm\] perf vm=(\d+) gen=(\d+) .* idle_2f=(\d+) idle_28=(\d+) idle_16=(\d+) idle_hlt=(\d+)$')
 LIFECYCLE = re.compile(r'^\[dosvm\] lifecycle stage=(stop|cleanup) vm=(\d+) generation=(\d+) ')
 STOP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=stop vm=(\d+) generation=(\d+) reason=(\d+) ')
 CLEANUP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=cleanup vm=(\d+) generation=(\d+) result=(-?\d+) data_loss=(\d+) ')
@@ -422,6 +427,18 @@ class VideoWatch:
             self.latest = {'vbe': match[3], 'width': int(match[4]), 'height': int(match[5]), 'text': match[6] == '1'}
 
 
+class IdleWatch:
+    """Whether the guest waited for input in each perf record of this VM: a
+    blocked copy or extraction has none, a prompt or an installer menu has some."""
+    def __init__(self):
+        self.records = []
+
+    def feed(self, line, identity):
+        match = PERF_RECORD.match(line)
+        if match and identity is not None and (int(match[1]), int(match[2])) == tuple(identity):
+            self.records.append(any(int(match[i]) for i in range(3, 7)))
+
+
 def quiet(samples, now, seconds):
     """Quiet: for `seconds` the screen stayed one state, or toggled between two
     states with at least two transitions (a blinking cursor or attribute).
@@ -440,12 +457,13 @@ def quiet(samples, now, seconds):
 class Settle:
     """One step's settle. `changed` waits first for a state outside the
     previous step's final states (blink-tolerant), then for the condition."""
-    def __init__(self, step, now, baseline=()):
+    def __init__(self, step, now, baseline=(), idle_from=0):
         self.spec = step['settle']; self.expectation = step['expectation']; self.start = now
         self.baseline = set(baseline) if self.spec['changed'] else set()
         self.changed = not self.baseline; self.samples = []
+        self.idle_from = idle_from      # perf records before the settle started are not evidence
 
-    def poll(self, now, text, sample=None):
+    def poll(self, now, text, sample=None, idle=None):
         if sample is not None:
             self.samples.append((now, sample))
             if sample not in self.baseline:
@@ -460,6 +478,12 @@ class Settle:
             return 'quiet'
         if kind == 'timeout' and now - self.start >= self.spec['seconds']:
             return 'elapsed'
+        if kind == 'idle' and self.changed and idle is not None:
+            # The guest waits for input again (the last records since the settle
+            # began) and the screen stayed quiet: a copy or extraction ended.
+            fresh = idle.records[self.idle_from:]
+            if len(fresh) >= IDLE_RECORDS and all(fresh[-IDLE_RECORDS:]) and quiet(self.samples, now, self.spec['seconds']):
+                return 'idle'
         if now - self.start >= self.spec['timeout']:
             return 'unmatched'
         return None
@@ -527,6 +551,7 @@ class Session:
         self.phase = 'boot'; self.index = 0; self.ctx = {}; self.rows = []; self.baseline = set()
         self.frames = TextFrames(); self.video = VideoWatch(); self.vm = None; self.vm_stopped = None; self.scanned = 0
         self.vm_stop = None; self.vm_cleanup = None; self.closed = None   # the orderly close of the final EXIT step
+        self.idle = IdleWatch()
         self.pid = None; self.focus = None
         self.overlay = None; self.staged = None; self.prepared = False
         self.output = local(self.root, OUTPUT + '/' + self.identity)
@@ -601,7 +626,7 @@ class Session:
             if ctx['queue']:
                 ctx['due'] = now + self.boot._perform(ctx['queue'].pop(0), qmp, now)
                 return
-            ctx['settle'] = Settle(step, now, self.baseline); ctx['next_sample'] = now
+            ctx['settle'] = Settle(step, now, self.baseline, len(self.idle.records)); ctx['next_sample'] = now
             self.phase = 'settle'
         text = self.frames.latest
         if closing:
@@ -611,7 +636,7 @@ class Session:
             if now >= ctx['next_sample']:
                 ctx['next_sample'] = now + SAMPLE_PERIOD
                 sample = ('text', text) if text is not None else self._frame(qmp)
-            status = ctx['settle'].poll(now, text, sample)
+            status = ctx['settle'].poll(now, text, sample, self.idle)
             if status is None and self.vm_stopped:
                 status = 'unmatched'
         if status is None:
@@ -629,6 +654,7 @@ class Session:
         for row in lines[self.scanned:]:
             self.frames.feed(row['text'], self.vm)
             self.video.feed(row['text'], self.vm)
+            self.idle.feed(row['text'], self.vm)
             focus = acceptance.FOCUS_RECORD.match(row['text'])
             if focus:
                 self.focus = {'dos_box': int(focus['pid']) == self.pid, 'record': row['text'][:160]}
