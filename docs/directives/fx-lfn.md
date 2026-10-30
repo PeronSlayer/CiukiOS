@@ -33,3 +33,24 @@ fx-dosdrive (`docs/validation/fx-dosdrive.md`, its audit table) records that Ciu
   - the dosvm section.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-lfn-report.md`.
+
+## Amendment 1 (2026-10-30 12:05, lead): review findings and the H57 main boot
+
+The Codex review of round 1 (`build/lead-scratch/fx-lfn-review-1052.md`) and the lead's rerun reject the diff. Fix every item below in the same worktree, keeping the round 1 work that the review found correct (one name store, the search ABI and its lifetimes, DOS handles, SUBST, 7139h/713Ah/713Bh, 7156h, 7143h, 71A0h, the 71A6h layout, 71A7h).
+
+1. **The H57 main boot fails (lead rerun, leak detection on).** After `boot lfn` passes, `unified_file.py` line 317 boots `H57.COM F` on the `ifs` kernel with `--d=` and stops at `AssertionError: missing H56 CPU` (`unified_binding.py` line 116): the guest never prints its CPU record, so the main ifs boot no longer reaches H57's first output. Find which change stops it (dispatcher, fork qualification, D: binding or the 71xxh hook) and fix that change, not the assertion. `tests/host/dos/run_unified_file.sh --deice` must finish green end to end.
+2. **P1: relative `..` selects the wrong file.** `dos_unified_lfn.inc:117` passes the backslash-separated CDS current directory to `path_normalize()`, which trims parents only at `/`. Normalize separators before parent trimming, or resolve components explicitly. Add a regression from `C:\PARENT\CHILD` that opens `..\FILE.TXT` and a sibling with the same name in another directory.
+3. **P2: a failed FindFirst leaks its retained directory** (`:360`, `search_drop()` while `c->used` is false). Release on every failure path. Add a leak-checked regression.
+4. **P2: literal deletion ignores SI=1 attribute filters** (`:410`). With SI=1, apply the CL allowable and CH required masks to a literal name as to a wildcard one.
+5. **P2: CL=0 truename requires an existing file** (`:551`). 7160h CL=0 canonicalizes a nonexistent final component, as for `C:\NEWFILE.TXT` before creation. Only CL=1 and CL=2 need the alias or long form of an existing entry.
+6. **P2: 716Ch ignores the alias hint in DI when `BX&0400h`.** Pass the hint to the native FAT allocator, which must try it first and fall back to the ordinary collision rules. If the native allocator cannot take a hint without a second name store, return the documented behaviour (ignore the flag the way Windows 98 does when the hint is unusable) and record the source.
+7. **P2: read-only D: rejects a nonmutating open-or-create** (`dos_unified_ifs.c:674`, action 11h). Classify open-or-create as a mutation only when the file does not exist. Opening an existing file on D: with action 11h and read access succeeds.
+8. **P2: replacement ignores CX attributes.** Actions 02h/12h truncate and must also set the CX attributes, as Windows 98 does.
+9. **P2: empty new files lack the archive bit.** A file created through 716Ch gets the archive attribute even when CX=0 and nothing is written.
+10. **P2: ordinary opens never update the last-access date.** Keep access mode 4 (no access-date update) distinct from mode 0, and update the FAT last-access date on open or close for the others, as VFAT does.
+11. **P2: "unbuffered" (BX bit 8 / commit flags) only checks alignment.** Implement what Windows 98 documents: either bypass the VM read cache and write through for that handle, or state in the report, with a cited source, that the documented contract is alignment plus commit-on-write. Do not claim a cache bypass the code does not do.
+12. **P2: LFN searches inherit DOS volume-only filtering** (`vfs.c:2844`). In 714Eh, CL is the allowable mask and CH the required mask. Only CH selects volume-only results, so `CL=08h, CH=00h` still returns ordinary files.
+13. **P2: 71A6h returns zero serial and identity for read-only providers.** For CDFS/NTFS-backed D:, return the volume serial and a stable file identity from the native node, as FAT does.
+14. **P2: 71A8h ANSI output is not CP1252.** Convert through a real Unicode→CP1252 table, and convert OEM output through the pinned CP437 table. Example: `ƒ` (U+0192) is CP1252 0x83.
+
+**Tests.** Add one H57 or unit regression per finding, then rerun the Rules list with leak detection: H57 `--deice` end to end, file API, unified fork, saves, DOS identity and the dosvm section. Never call a failure a sanitizer limitation unless every functional assertion completed. Write the report to `build/codex/fx-lfn-report.md` (overwrite round 1's), with one row per numbered item.
