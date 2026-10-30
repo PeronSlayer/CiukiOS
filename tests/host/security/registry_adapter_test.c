@@ -3,6 +3,8 @@
 #define CIUKI_DESKTOP_HOST_MAIN registry_unused_desktop_main
 #include "../proc/desktop_test.c"
 #include "../../../apps/registry/server.h"
+#include "../../../apps/registry/checker.h"
+#include "../../../apps/sysrecovery/recovery.h"
 #define U_ARGS (CIUKI_IMAGE_BASE+PAGE_SIZE+0x100)
 #define U_OUT (U_ARGS+0x100)
 #define U_IN (U_ARGS+0x200)
@@ -35,6 +37,28 @@ static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled){(v
 static int read_root(void *p,unsigned root,char **out,size_t *n){(void)p;CHECK(root==1);static const char text[]="; ciuki-registry generation=1\n[System]\n";*n=sizeof(text)-1;*out=malloc(*n);CHECK(*out);memcpy(*out,text,*n);return 0;}
 static int write_root(void *p,unsigned root,const char *v,size_t n,uint64_t g){(void)p;(void)root;(void)v;(void)n;(void)g;CHECK(false);return -EIO;}
 struct rt;struct rt *reg_hardware(uint64_t previous){(void)previous;return NULL;}
+/* The checker engine/files have a separate production test. Here the real
+ * kernel lease and server must still dispatch after a DOS-window child has
+ * opened its resources and exited. */
+static unsigned checker_calls;
+int rb_checker_exchange(struct rb_checker *k,const struct rb_identity *c,unsigned op,const uint8_t *in,size_t n,
+                        uint8_t *out,size_t cap,size_t *used)
+{
+    CHECK(k && !c->uid && c->process_generation && n==32+(op==RB_CHECKER_BACKUP ? RC_COMMENT : 0) && rb_get32(in)==1 && cap>=32);
+    CHECK(op==RB_CHECKER_DAILY || op==RB_CHECKER_BACKUP);checker_calls++;
+    memset(out,0,32);rb_put32(out,1);*used=32;return 0;
+}
+static void checker_request(struct rb_server *s,struct proc_thread *server,struct proc_thread *client,
+                             const struct ciuki_security_link *link,unsigned op,uint64_t id)
+{
+    uint32_t bytes=32+(op==RB_CHECKER_BACKUP ? RC_COMMENT : 0);
+    acting=client;struct ciuki_message m={.length=64+bytes};uint8_t *h=m.data;
+    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,op);rb_put32(h+20,1);
+    rb_put64(h+24,id);rb_put32(h+32,link->endpoint_generation);rb_put32(h+36,bytes);rb_put32(h+52,bytes);rb_put32(h+64,1);
+    CHECK(!acct_sys_channel_send(link->endpoint_fd,&m));acting=server;rb_server_step(s,0);acting=client;
+    CHECK(acct_sys_channel_recv(link->endpoint_fd,&m,0)==1);
+    CHECK(m.length==96 && !rb_get32(m.data+48) && rb_get32(m.data+64)==1);
+}
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
  * call-101 channels and the libreg/registry broker frontend. A Standard
@@ -166,6 +190,18 @@ int main(void)
     rb_put32(h+64,1);rb_put32(h+68,1);CHECK(!acct_sys_channel_send(out.endpoint_fd,&m));
     acting=server_thread;rb_server_step(s,0);acting=client_thread;CHECK(acct_sys_channel_recv(out.endpoint_fd,&m,0)==1);
     CHECK(m.length==96&&rb_get32(m.data+20)==2&&!rb_get32(m.data+48)&&rb_get64(m.data+80)==1);
+    struct rb_checker checker={0};s->broker.checker=&checker;
+    checker_request(s,server_thread,client_thread,&out,RB_CHECKER_DAILY,2);
+    acting=client_thread;current();struct process *dos_window;
+    struct proc_thread *dos_thread=make_process(client,&dos_window);desktop_select(dos_thread);
+    int32_t window_pair[2];CHECK(!channel_pair(dos_window,window_pair));
+    CHECK(surface_create(dos_window,320,200,1)>=0);
+    g_current=&controller;stop_collect(dos_window);CHECK(!proc_reap(client,dos_window));
+    /* Past a service deadline, idle links remain valid; child death cannot
+     * revoke its parent's registry lease. */
+    g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
+    CHECK(checker_calls==2);
+    puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;

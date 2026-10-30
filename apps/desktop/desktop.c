@@ -2742,6 +2742,7 @@ struct links_worker {
     int run_requested, run_busy, run_done, run_result;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
+    uint64_t history_retry_ns;
     char history_save[DESK_RUN_MAX];
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
@@ -2775,7 +2776,8 @@ static int run_history_idle(void)
     struct links_worker *w=links_worker; if (!w) return 1;
     pthread_mutex_lock(&w->mutex);
     int idle=!w->run_requested && !w->run_busy && !w->run_done &&
-        !w->history_requested && !w->history_busy && !w->history_done && !w->desktop->sh.run_save_count;
+        !w->history_requested && !w->history_busy && !w->history_done && !w->history_retry_ns &&
+        !w->history_save[0] && !w->desktop->sh.run_save_count;
     pthread_mutex_unlock(&w->mutex); return idle;
 }
 static void links_scan_once(struct links_worker *w, int games)
@@ -2818,6 +2820,18 @@ static int open_with_record(const char *path,struct desk_launch_record *record)
     strcpy(record->target,"/Programs/files"); record->show=1;
     int n=snprintf(record->arguments,sizeof(record->arguments),"\"--file-action=%u:%s\"",FILES_OPEN_WITH,path);
     return n<0 || (unsigned)n>=sizeof(record->arguments) ? -E2BIG : 0;
+}
+static int history_transient(int error)
+{ return error==-EPIPE || error==-ESRCH || error==-EAGAIN || error==-ETIMEDOUT || error==-EBUSY; }
+static void links_history_once(struct links_worker *w)
+{
+    int error=desk_run_history_load(&w->history_work);
+    if (!error && w->history_save[0]) error=desk_run_history_add(&w->history_work,w->history_save);
+    pthread_mutex_lock(&w->mutex);
+    if (!error) w->history=w->history_work;
+    if (!history_transient(error)) w->history_save[0]=0;
+    w->history_busy=0; w->history_done=1; w->history_error=error;
+    desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
 }
 static void *links_thread(void *arg)
 {
@@ -2866,11 +2880,7 @@ static void *links_thread(void *arg)
             w->run_result=result; w->run_busy=0; w->run_done=1;
             desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else if (history) {
-            int error=desk_run_history_load(&w->history_work);
-            if (!error && w->history_save[0]) error=desk_run_history_add(&w->history_work,w->history_save);
-            pthread_mutex_lock(&w->mutex);
-            w->history=w->history_work; w->history_save[0]=0; w->history_busy=0; w->history_done=1; w->history_error=error;
-            desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            links_history_once(w);
         } else if (browse) {
             unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
@@ -3103,13 +3113,21 @@ static void links_service(struct desktop *d)
         strcpy(command,w->run_command); w->run_done=0;
         if (run_result>=0) desk_run_remember(d,command);
     }
-    int history_error=0;
-    if (w->history_done) { desk_run_history_ready(d,&w->history); history_error=w->history_error; w->history_done=0; }
+    if (w->history_done) {
+        if (!w->history_error) desk_run_history_ready(d,&w->history);
+        /* RunMRU is silent shell bookkeeping. Retain a transiently failed
+         * command ahead of later saves and retry off the input thread. */
+        w->history_retry_ns=history_transient(w->history_error) ? d->now_ns+1000000000ull : 0;
+        if (w->history_error && !w->history_retry_ns)
+            fprintf(stderr,"[desktop] Run history persistence error=%d\n",w->history_error);
+        w->history_done=0;
+    }
     if (!w->run_requested && !w->run_busy && !w->history_requested && !w->history_busy &&
-        (d->sh.run_history_request || d->sh.run_save_count)) {
+        (!w->history_retry_ns || d->now_ns>=w->history_retry_ns) &&
+        (d->sh.run_history_request || d->sh.run_save_count || w->history_retry_ns)) {
         w->history_requested=1; d->sh.run_history_request=0;
-        w->history_save[0]=0;
-        if (d->sh.run_save_count) {
+        w->history_retry_ns=0;
+        if (!w->history_save[0] && d->sh.run_save_count) {
             strcpy(w->history_save,d->sh.run_saves[0]); d->sh.run_save_count--;
             memmove(d->sh.run_saves,d->sh.run_saves+1,d->sh.run_save_count*sizeof(d->sh.run_saves[0]));
         }
@@ -3139,7 +3157,6 @@ static void links_service(struct desktop *d)
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
     else if (completed && result<0) desk_shell_message(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
-    if (history_error) desk_shell_notify_error(d,"Run history could not be saved",-history_error);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }

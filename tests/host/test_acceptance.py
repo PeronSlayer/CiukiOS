@@ -502,6 +502,23 @@ class SessionTests(Base):
         self.assertEqual(s.state[0]['status'], 'fail')
         self.assertEqual(s.failed, 'forbidden serial line 2')
 
+    def test_quake3_rejects_error_balloon_and_accounts_waits_for_exit(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        quake = next(c for c in suite['cases'] if c['id'] == 'acc-quake3')
+        s, qmp = self.session(case(steps=[{'name': 'game', 'wait': '^done$'}], forbid=quake['forbid']))
+        s.parser.feed(b'[user 40] [desktop] notify icon=error title="Taskbar & Start Menu" text=" (15)"\n')
+        self.assertIsNotNone(s.parser.failure)
+        accounts = next(c for c in suite['cases'] if c['id'] == 'acc-accounts')
+        closed = copy.deepcopy(next(x for x in accounts['steps'] if x.get('name') == 'b1-win32-closed'))
+        closed['check'] = 'boot'
+        s, qmp = self.session(case(steps=[{'name': 'start', 'wait': r'^\[win32\] start pid=(?P<boot_win32>\d+) '}, closed]))
+        drive(s, qmp, until=1, lines=[(0.0, '[win32] start pid=15 exe=C:\\WINDOWS\\CDPLAYER.EXE '),
+                                   (0.5, D + ' focus pid=0 window=0 titled=0 internal=-1 app=desktop')])
+        self.assertFalse(s.done)
+        s.parser.feed(b'[win32] exit pid=15 code=00000000 reason=normal peak_commit=1\n')
+        s.tick(2, qmp)
+        self.assertTrue(s.done, s.state)
+
     def test_wizard_presses_only_on_installer_pages_and_closes_files(self):
         focus = D + ' focus pid=%s window=%d titled=%d internal=%d app=%s'
         steps = [{'name': 'start', 'wait': '^\\[win32\\] start pid=(?P<setup>\\d+) '},
