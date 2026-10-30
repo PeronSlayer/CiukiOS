@@ -1002,6 +1002,9 @@ struct desk_pointer_worker {
     pthread_t thread;
     int stop, pending, busy, ready;
     struct pointer_job request, result;
+    /* Off the 4 KiB stack: working belongs to the worker thread,
+     * taken to the desktop thread that polls the result. */
+    struct pointer_job working, taken;
     void (*notify)(void *);
     void *notify_ctx;
 };
@@ -1014,22 +1017,22 @@ static void *pointer_worker_run(void *ctx)
     pthread_mutex_lock(&w->lock);
     while (!w->stop) {
         if (!w->pending) { pthread_cond_wait(&w->changed,&w->lock); continue; }
-        struct pointer_job job=w->request;
+        struct pointer_job *job=&w->working; *job=w->request;
         w->pending=0; w->busy=1;
         pthread_mutex_unlock(&w->lock);
-        for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (job.mask&(1u<<r)) {
-            struct desk_pointer_image *p=job.paths[r][0] ? desk_pointer_read(job.paths[r]) : NULL;
-            if (!p && job.scheme!=0 && job.scheme!=2) p=pointer_variant(job.scheme,cfg_pointer_shapes[r]);
-            job.images[r]=p;
+        for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (job->mask&(1u<<r)) {
+            struct desk_pointer_image *p=job->paths[r][0] ? desk_pointer_read(job->paths[r]) : NULL;
+            if (!p && job->scheme!=0 && job->scheme!=2) p=pointer_variant(job->scheme,cfg_pointer_shapes[r]);
+            job->images[r]=p;
         }
         pthread_mutex_lock(&w->lock);
         w->busy=0;
-        if (!w->stop && job.generation==w->request.generation) {
-            pointer_job_free(&w->result); w->result=job; w->ready=1;
+        if (!w->stop && job->generation==w->request.generation) {
+            pointer_job_free(&w->result); w->result=*job; w->ready=1;
             pthread_mutex_unlock(&w->lock);
             if (w->notify) w->notify(w->notify_ctx);
             pthread_mutex_lock(&w->lock);
-        } else pointer_job_free(&job);
+        } else pointer_job_free(job);
     }
     pthread_mutex_unlock(&w->lock);
     return NULL;
@@ -1051,20 +1054,20 @@ static void pointer_poll(struct desktop *d)
 {
     struct desk_pointer_worker *w=d->pointer_worker;
     if (!w) return;
-    struct pointer_job result;
+    struct pointer_job *result=&w->taken;
     pthread_mutex_lock(&w->lock);
     if (!w->ready) { pthread_mutex_unlock(&w->lock); return; }
-    result=w->result; memset(&w->result,0,sizeof(w->result)); w->ready=0;
-    int current=result.generation==w->request.generation;
+    *result=w->result; memset(&w->result,0,sizeof(w->result)); w->ready=0;
+    int current=result->generation==w->request.generation;
     pthread_mutex_unlock(&w->lock);
-    if (!current) { pointer_job_free(&result); return; }
-    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (result.mask&(1u<<r)) {
+    if (!current) { pointer_job_free(result); return; }
+    for (unsigned r=0;r<CFG_POINTER_ROLES;r++) if (result->mask&(1u<<r)) {
         if (d->pointer_animation==d->pointer_roles[r]) d->pointer_animation=NULL;
-        free(d->pointer_roles[r]); d->pointer_roles[r]=result.images[r];
-        strcpy(d->pointer_paths[r],result.paths[r]);
+        free(d->pointer_roles[r]); d->pointer_roles[r]=result->images[r];
+        strcpy(d->pointer_paths[r],result->paths[r]);
     }
-    d->pointer_scheme_loaded=(int)result.scheme;
-    if (result.mask) { d->pointer_next=0; d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT; }
+    d->pointer_scheme_loaded=(int)result->scheme;
+    if (result->mask) { d->pointer_next=0; d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT; }
 }
 int desk_pointer_pending(struct desktop *d)
 {
