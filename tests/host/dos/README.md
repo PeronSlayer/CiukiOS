@@ -442,6 +442,15 @@ For a focused rerun after a successful fork build, use
 after checking every current pinned source hash and both binary hashes;
 this mode does not write a fork qualification record or claim a fresh build.
 `--reproduce` selects the two 4 MiB/2 KiB–32 KiB cases used before the fix.
+
+Amendment 9's focused production regressions run with
+`nice -n 19 bash tests/host/dos/run_persistent_saves.sh --admission` and are
+also part of the default saves suite. They fill the real outer FAT without
+freeing space before orderly volume/disk close, exercise retained close
+ownership after timeout, shrink 12 MiB to 6 MiB across repeated drains with
+an exact cluster census, and place capacity failures after sectors 0 through
+8 of a 4 KiB IFS slice. The latter checks one journal data record for each
+offset-distinct sector and exact replay data. Leak detection stays enabled.
 Leak detection stays at the runner's default in every mode.
 
 ```sh

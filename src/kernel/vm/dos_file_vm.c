@@ -513,6 +513,9 @@ int dosvm_file_destroy(struct dosvm *v) {
     if (v->file_volume) {
         int e=v->save_discarding ? dos_file_volume_abandon(v->file_volume) : dos_file_volume_close(v->file_volume);
         if (e) {
+            /* An orderly admission/cancellation failure retains the mount
+             * and its acknowledged journal records for the next close. */
+            if (!v->save_discarding && !fs_error_device(e)) return e;
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
             /* The worker is joined. Media failure uses failed-mount discard;
              * an interrupted wait or revoked subject uses private abandon,

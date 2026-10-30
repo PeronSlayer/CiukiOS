@@ -418,3 +418,30 @@ The smaller the file, the larger the journal at the fault. That fits a replay lo
 **Also required:**
 - an ENOSPC, real or not, must never make the journal read-only or turn an orderly close into data loss. The committed state up to the last marker stays sealed and intact; the failed write is reported to DOS, and the session continues writable for files that fit;
 - **test:** a real exhaustion followed by an orderly close keeps every committed byte and reports no data loss.
+
+## Amendment 9 (2026-10-30 12:51, lead): the three review findings on amendment 8
+
+Amendment 8 (`780245430`) is merged into integration 11b (`4f776c20c`). The merge kept amendment 7's cancellation-first check at the top of the capacity wait and dropped the immediate `-FS_ENOSPC` on `save.full`: a full buffer waits for the drain, and only the drain reports real exhaustion.
+
+The lead verified amendment 8 green with leak detection: H57 10, file API 77, saves 35, identity 50, dosvm 450, filesystem suite. The Codex review (`build/codex/fx-dosperf9-review-1238.md`) still found three defects.
+
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf10`, branch `wt/fx-dosperf10` from `wt/integ11b` (`4f776c20c`).
+- **Implementer:** Codex `gpt-6.1-sol`, effort `xhigh`.
+
+1. **P1: an orderly close after real outer ENOSPC discards acknowledged writes** (`dosvm_disk.c` close path, about line 967; it releases the batch unconditionally).
+   - Reserve outer capacity for acknowledged buffered records and their commit and seal before acknowledging them, so that every acknowledged write can always be committed. This is the Windows 98 rule: a write that returned success is on disk after an orderly close.
+   - A write that cannot get that reservation fails up front with ENOSPC (DOS error 27h through the critical-error path where DOS uses it), never later.
+   - On a retryable close failure, keep ownership of the batch.
+   - **Test:** real outer exhaustion followed directly by the production orderly close, without freeing space. Expect `data_loss=0`, seal and replay, and every acknowledged byte intact.
+2. **P1: shrinking a large file still uses the whole-file `replace()` path** (`vfs.c:2469` → `fat_truncate()`). It allocates a second chain, can exceed the journal capacity, and on retry leaves the abandoned chain allocated.
+   - Implement a resumable shrink for the private DOS store: ordered size publication, then reclamation of the tail clusters, keeping progress across interruptions and drains, as FreeDOS and VFAT do (truncate frees the tail, never copies).
+   - **Test:** a nonzero shrink larger than the journal capacity, repeated drains, bounded journal growth, zero lost clusters, fsck clean.
+3. **P2: a partially admitted native slice can append its data twice** (`dos_unified_ifs.c:314`).
+   - Pre-admit the whole slice's sector requirement before mutating, or keep resumable publication progress across drains.
+   - **Test:** inject a capacity failure after each sector of a 4 KiB slice and assert exact data-record counts with offset-distinct payloads.
+
+**Rules.**
+- No commit or staging; no QEMU, `systemd-run` or image builds.
+- Run sequentially with `nice -n 19` and leak detection: H57 (`--deice` and `--dosperf-only`), the file API, the unified fork, the saves test, the DOS desktop C test, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`.
+- Never call a failure a sanitizer limitation unless every functional assertion completed.
+- Write the report to `build/codex/fx-dosperf10-report.md`.

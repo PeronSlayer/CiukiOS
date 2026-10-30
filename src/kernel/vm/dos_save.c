@@ -34,7 +34,9 @@ static void buffer_release(struct dos_save *s,struct dos_save_buffer *b) {
 }
 void dos_save_buffer_enable(struct dos_save *s) { if (s->append) s->buffering=true; }
 bool dos_save_buffer_pressure(const struct dos_save *s) {
-    return s->buffering && __atomic_load_n(&s->pending,__ATOMIC_ACQUIRE)>=SAVE_BUFFER_HIGH;
+    unsigned pending=__atomic_load_n(&s->pending,__ATOMIC_ACQUIRE);
+    unsigned need=__atomic_load_n(&s->admission_need,__ATOMIC_ACQUIRE);
+    return s->buffering && (pending>=SAVE_BUFFER_HIGH || (pending && need && (need>SAVE_BUFFER_SECTORS-64u || pending>SAVE_BUFFER_SECTORS-64u-need)));
 }
 unsigned dos_save_frozen_sectors(const struct dos_save *s) { return s->frozen ? s->frozen->count : 0; }
 static uint8_t *buffer_data(struct dos_save_buffer *b,unsigned i) { return b->data[i/8u]+i%8u*512u; }
@@ -173,7 +175,7 @@ int dos_save_retire(struct dos_save *s,int e) {
             if (s->progressed) s->progressed(s->progress_arg);
         }
         s->sealed=b->seal && !s->buffer;
-        s->full=s->end>s->quota-2048u;
+        s->full=(uint64_t)s->end+2048u+(uint64_t)s->close_sectors*1024u>s->quota;
         s->frozen=0; buffer_release(s,b);
     }
     s->writing=false;
@@ -198,7 +200,7 @@ static int save_commit(struct dos_save *s,bool seal)
     bool advanced=s->pending!=0;
     if (advanced) __atomic_add_fetch(&s->progress,1,__ATOMIC_RELEASE);
     __atomic_store_n(&s->pending,0,__ATOMIC_RELEASE); s->sealed=seal;
-    s->full=s->end>s->quota-2048u;
+    s->full=(uint64_t)s->end+2048u+(uint64_t)s->close_sectors*1024u>s->quota;
     if (advanced && s->progressed) s->progressed(s->progress_arg);
     return 0;
 }
@@ -238,7 +240,7 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
     /* Buffering belongs to the current backing provider. Reopening a
      * released object must not retain another provider's append callback. */
-    s->buffering=false; s->append=0;
+    s->buffering=false; s->append=0; s->reserve=0; s->capacity_end=0; s->admission_need=s->close_sectors=0;
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
     s->progress=s->committed_sectors=0;
     s->progressed=0; s->progress_arg=0;
@@ -310,6 +312,30 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
     }
     return slot && *slot ? save_io(s,*slot,data,512,false) : -FS_ENOENT;
 }
+int dos_save_admit(struct dos_save *s,unsigned sectors) {
+    if (s->readonly) return -FS_EROFS;
+    const struct vfs_request *r=fs_request_current();
+    unsigned limit=r && r->storage ? SAVE_BUFFER_SECTORS : SAVE_BUFFER_SECTORS-64u;
+    if (s->buffering && (sectors>limit || s->pending>limit-sectors)) {
+        __atomic_store_n(&s->admission_need,sectors,__ATOMIC_RELEASE);
+        FS_WORK(FS_WORK_CAPACITY,true,1); return -FS_EAGAIN;
+    }
+    /* Each sector needs a record; the active commit and final seal each
+     * need one marker. The private mount also owns its clean-flag records
+     * until unmount spends them. A frozen batch already owns its marker. */
+    uint64_t need=(uint64_t)s->end+((uint64_t)sectors+s->close_sectors)*1024u+1024u;
+    if (need>s->quota) return save_failed(s,-FS_ENOSPC);
+    if (s->reserve && need>s->capacity_end) {
+        uint32_t target=(uint32_t)((need+65535u)&~65535ull);
+        if (target>s->quota) target=s->quota;
+        int e=s->reserve(s,target);
+        if (e==-FS_ENOSPC && target!=need) { target=(uint32_t)need; e=s->reserve(s,target); }
+        if (e) return save_failed(s,e);
+        s->capacity_end=target;
+    }
+    __atomic_store_n(&s->admission_need,0,__ATOMIC_RELEASE);
+    s->full=false; return 0;
+}
 static int save_write(struct dos_save *s,uint32_t lba,const void *data)
 {
     if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
@@ -320,7 +346,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     }
     /* Reserve a data commit and the orderly-close seal. Quota rejection
      * issues no data write and can never prevent sealing a full session. */
-    if (s->end>s->quota-2048u) { s->full=true; return -FS_ENOSPC; }
+    int admission=dos_save_admit(s,1); if (admission) return admission;
     uint32_t *slot=save_slot(s,lba,true); if (!slot) return -FS_ENOMEM;
     if (s->buffering) {
         if (!s->buffer) {

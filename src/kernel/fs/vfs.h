@@ -101,7 +101,9 @@ int vfs_dos_share(unsigned old_mode, unsigned old_access, uint64_t old_owner,
                   unsigned new_mode, unsigned new_access, uint64_t new_owner, bool readonly);
 struct vfs_node { struct fat_volume *volume; struct fat_entry entry; unsigned refs;
     struct fs_ro_volume *ro; uint64_t ro_id, ro_size; uint32_t drive, generation;
-    uint32_t log_capacity, pins; struct vfs_file_identity *identity; };
+    uint32_t log_capacity, pins; struct vfs_file_identity *identity;
+    uint32_t journal_limit, journal_reserved; /* clusters: high water and unconsumed promise */
+    struct fat_shrink shrink; };
 /* f3-51c: cursor is this open file's FAT cluster cursor. Only the
  * description's own serialized I/O (io_active or the handle reservation)
  * reads or writes it; fat.c validates it against the node entry. */
@@ -502,6 +504,7 @@ int vfs_log_publish(struct vfs_table *, int, bool finish);
  * must explicitly commit data before its marker, and commit the marker.
  * The on-disk EOF may include zero capacity; replay trims the unused tail. */
 int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
+int vfs_journal_reserve(struct vfs_table *,int,uint32_t);
 /* Kernel journal owner only: positioned read of an immutable prefix while
  * the same deny-all description appends. Caller excludes truncation and
  * prefix rewrites. No shared description cursor or durability wait. */

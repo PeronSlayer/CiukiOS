@@ -31,6 +31,10 @@ static int save_file_append(struct dos_save *s,uint32_t at,unsigned n,
     struct dos_save_file *f=s->io.arg;
     return f->writable ? vfs_journal_append(f->table,f->fd,at,n,read_data,arg) : -FS_EROFS;
 }
+static int save_file_reserve(struct dos_save *s,uint32_t end) {
+    struct dos_save_file *f=s->io.arg;
+    return f->writable ? vfs_journal_reserve(f->table,f->fd,end) : -FS_EROFS;
+}
 void dos_save_file_io(struct dos_save_file *f,struct dos_save_io *io)
 { f->read_cursor=(struct fat_cursor){0}; *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
 /* Every name below a root fits DOS_SAVE_PATH with this root bound. */
@@ -112,7 +116,7 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
         e=dos_save_open(s,&io,id,0);
     }
     if (!e && !file->writable) s->readonly=true;
-    if (!e) s->append=save_file_append;
+    if (!e) { s->append=save_file_append; s->reserve=save_file_reserve; }
     if (e) { dos_save_release(s); (void)vfs_close(t,file->fd); file->fd=-1; }
     return e;
 }

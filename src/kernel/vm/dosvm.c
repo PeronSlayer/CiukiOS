@@ -1799,7 +1799,8 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     if (dosvm_file_destroy) {
         int file_error=dosvm_file_destroy(v);
         if (file_error) {
-            v->info.cleanup_error=file_error; v->info.data_loss=v->info.dirty;
+            v->info.cleanup_error=file_error;
+            if (v->save_discarding || fs_error_device(file_error)) v->info.data_loss=v->info.dirty;
             destroying[slot]=false; return file_error;
         }
         file_cleanup=v->info.cleanup_error;
@@ -1809,6 +1810,11 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     int floppy_error=dosvm_floppy_close(v);
     if (floppy_error) { destroying[slot]=false; return floppy_error; }
     int e = dosvm_disk_close(v, forced || v->info.reason != DOSVM_EXIT || (v->persistent && file_cleanup));
+    if (e && v->overlay_open) {
+        /* A retryable orderly seal still owns acknowledged records. Keep
+         * their VM commitment and identity alive until close can finish. */
+        v->info.cleanup_error=e; destroying[slot]=false; return e;
+    }
     if (!e) e=file_cleanup;
     if (!e) e=printer_cleanup;
     if (e && v->info.dirty) v->info.data_loss = true;

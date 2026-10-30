@@ -1,5 +1,75 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 9: admission, orderly close and shrinking
+
+Research and implementation decision, 2026-10-30. Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+distinguishes write-behind caching from synchronous File-Commit calls. The
+owner's Resource Kit (`build/rskt/wrkc10_6.htm`, VCACHE;
+`wrkc10_7.htm`, VFAT; `wrkc28_5.htm`, architecture), read in place, describes
+immediate cache writes followed by later VFAT disk writes. Admission must
+therefore reserve disk space before acknowledging buffered records, including
+their commit and final seal; a later unrelated allocator must not consume it.
+These sources do not specify CiukiOS's reservation counters or batch sizes.
+
+[FreeDOS shrink_file](https://github.com/FDOS/kernel/blob/master/kernel/fatfs.c)
+and [upstream VFAT fat_free](https://github.com/torvalds/linux/blob/master/fs/fat/file.c)
+truncate by freeing the tail, without copying the retained data. VFAT publishes
+the size before changing the end link and reclaiming clusters. The private
+DOS store will retain reclamation progress across admission interruptions,
+and pre-admit each bounded publication before changing its sectors. A native
+write slice likewise reserves its complete worst-case sector requirement
+before publishing its first sector.
+
+The reservation is a volume-wide cluster promise, held by the exclusive
+journal node. Native allocation claims enter the same accounting before
+their FAT images are published; publication consumes the charge and an
+interrupted plan returns unused journal credit. This prevents another file
+or an in-flight allocator from consuming acknowledged records' capacity.
+Reservation itself issues no disk I/O. Existing rounded journal growth and
+the immutable data-before-marker protocol remain in use. Production providers
+also reserve the two private FAT clean-flag records written by unmount; the
+unmount boundary spends that allowance before committing and marking clean.
+Retryable orderly failures retain the mount/batch and the VM's commitment
+and identity instead of being converted to forced teardown.
+
+Private DOS shrink state belongs to the VFS node. Its phases publish the
+smaller owning entry, detach the tail, and reclaim clusters while retaining
+the next link before each interruptible mirrored update. Readmission resumes
+that state; write/resize/commit/close complete pending reclamation first.
+Native physical-volume truncate semantics are unchanged.
+
+Whole-slice admission includes unaligned data, initialized gaps, worst-case
+split FAT12 entries in both mirrors, tail links and directory/FSInfo updates.
+Private gap initialization is bounded to 128 KiB so one admitted operation
+fits the existing journal cap. A rejection records the required space as
+pressure even if pending sectors are below the usual watermark; the writer
+then unwinds its private ownership and drains before retrying the slice.
+The IFS count/position and offset-distinct data records are checked together.
+
+Host results: the default persistent-saves binary completes 41 PASS groups.
+The exhausted outer-volume case acknowledges 185 sectors, refuses the next
+record upfront, completes production private-volume and disk close without
+freeing space, seals, reports `data_loss=0`, and replays every acknowledged
+sector. A 12 MiB to 6 MiB shrink crosses 12 injected admission/drain points
+with 46,592 journal bytes, exact free/owned cluster counts and a clean
+ownership scan. A further interrupted shrink finishes during orderly volume
+close before its node is retired. All nine 4 KiB slice capacity cases (room
+for 0..8 sectors) record each offset-distinct sector exactly once. A 2 MiB+17
+gap also resumes across drains without allocation or record amplification.
+
+The original 1 MiB model remains at six barriers, one journal commit,
+2,107,904 physical bytes and 119,091 model microseconds. H57's fragmented
+60 MiB COPY retains 34,683 initially free 4 KiB clusters, completes 35 capacity
+drains, commits 126,010,368 bytes, and replays with zero crosslinks/lost
+clusters and exact data. The native filesystem runner completes with exit 0,
+including its crash, fsck and mtools oracles, under its existing ASan/UBSan
+policy (that runner disables LSan). Save/H57 executions keep leak detection
+enabled: their functional assertions complete, followed by a fatal LSan
+ptrace diagnostic at process teardown. Leak validation is not claimed.
+Exact commands, all nonzero exits, the independent cache timing fixture
+failure and remaining checks are in `build/codex/fx-dosperf10-report.md`.
+
 ## Amendment 7: bounded diagnostics, cancellation and clean idle work
 
 Research and implementation decision, 2026-10-30. Re-read Microsoft's

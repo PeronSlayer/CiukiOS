@@ -176,10 +176,10 @@ static void snapshot_tests(void) {
     }
     printf("PASS overlap recovery: %u lost/torn cuts and %u timeout/cancel/EAGAIN/ENOSPC retries; old/new snapshots atomic, newer rows and hashes isolated\n",events*2,(unsigned)(events*sizeof(errors)/sizeof(*errors)));
     snapshot_mirror_test();
-    /* Quota includes both markers, and capacity is shared, not doubled. */
+    /* Quota includes both markers and unmount flags; capacity is shared. */
     snapshot_setup(); struct dos_save *s=durability_provider_save();
     snapshot_io=0; OK(dos_save_freeze(s,false)); uint32_t marker_end=s->end;
-    s->quota=marker_end+2048u;
+    s->quota=marker_end+2048u+s->close_sectors*1024u;
     OK(dos_save_write(s,7001,snapshot_later));
     assert(dos_save_write(s,7004,snapshot_later)==-FS_ENOSPC);
     OK(dos_save_retire(s,dos_save_writeback(s)));

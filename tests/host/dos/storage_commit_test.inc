@@ -14,6 +14,7 @@ static struct dos_file_volume *commit_volume;
 static struct dos_unified commit_unified;
 static struct dfv2_ifs commit_ifs;
 static struct dfv2_backend commit_backend;
+static bool commit_large_inner;
 static void commit_pending_sector(void) {
     /* BIOS writes share this provider. Leave a pending tail after FAT's own
      * publication barriers so the following file commit must reach media. */
@@ -23,6 +24,16 @@ static void commit_pending_sector(void) {
 }
 static void commit_setup(void) {
     format(system_disk,SYSTEM_SECTORS); format(base_disk,DISK_SECTORS);
+    if (commit_large_inner) {
+        /* Sparse 64 MiB FAT16 disk; the 4 MiB base contains its metadata,
+         * and the production provider supplies zeros beyond base EOF. */
+        base_disk[13]=8; fs_wr16(base_disk+19,0); fs_wr32(base_disk+32,131072);
+        memcpy(base_disk+43,"NO NAME    ",11);
+        fs_wr16(base_disk+22,65); memset(base_disk+512,0,sizeof(base_disk)-512);
+        for (unsigned i=0;i<2;i++) {
+            fs_wr16(base_disk+(1+i*65)*512,0xfff8); fs_wr16(base_disk+(1+i*65)*512+2,0xffff);
+        }
+    }
     physical_stopped=false; physical_cut_at=0;
     system_device=(struct blkdev){.read=memory_read,.write=memory_write,.flush=memory_flush,
         .capacity=SYSTEM_SECTORS,.sector_size=512,.write_cache_state=BLKDEV_CACHE_ENABLED,.ctx=system_disk};

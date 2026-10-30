@@ -78,8 +78,8 @@ void arch_debug_load(const uint32_t a[4], uint32_t dr7) { debug_dr7=dr7; for (un
 uint32_t arch_debug_take(void) { uint32_t d=debug_dr6; debug_dr6=0; return d; }
 uint8_t arch_cpu_family(void) { return 6; }
 #include "../../src/kernel/vm/dosvm_internal.h"
-static int simulated_file_cleanup;
-int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return 0; }
+static int simulated_file_cleanup,simulated_file_error;
+int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return simulated_file_error; }
 #include "dosvm_fullscreen_seams.inc"
 static bool allocation_fails(void) { return ++allocation_calls == fail_at; }
 /* Deterministic work accounting, enabled only for the F0-41 replay. */
@@ -948,6 +948,13 @@ static void test_cleanup_errors(void)
     CHECK(dosvm_destroy(dosvm_key(files),true)==-VFS_ECANCELLED);
     CHECK(files->info.state==DOSVM_DEAD && files->info.cleanup_error==-VFS_ECANCELLED);
     simulated_file_cleanup=0; empty();
+    struct dosvm *retained=create(); uint8_t acknowledged[512]={9};
+    CHECK(!dosvm_disk_write(retained,5,acknowledged));
+    simulated_file_error=-VFS_ETIMEOUT;
+    CHECK(dosvm_destroy(dosvm_key(retained),false)==-VFS_ETIMEOUT);
+    CHECK(retained->info.state==DOSVM_STOPPING && !retained->info.data_loss &&
+        retained->overlay_open && used_pages && handles && tables);
+    simulated_file_error=0; destroy(retained,false); empty();
     struct dosvm *v=create(); uint8_t sector[512]={7}; CHECK(!dosvm_disk_write(v,5,sector)); unsigned committed=commits;
     fail_delete=true; CHECK(dosvm_destroy(dosvm_key(v),false)==-V86_EIO && v->info.state==DOSVM_STOPPING && !used_pages && !handles && scratch==1 && tables==1 && commits==committed+1);
     fail_delete=false; destroy(v,false); empty();

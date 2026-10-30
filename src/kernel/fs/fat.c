@@ -15,7 +15,8 @@ bool fat_native_ready(void) { return true; }
  * below; a mutation adds an entries page, two image pages (16 sectors),
  * their two base and two snapshot pages and a cluster-claim page (nine
  * pages in all); a lookup adds read-copy pages only as it reads. */
-struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry; };
+struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry;
+    uint32_t *capacity_claim; uint32_t claim_pending, claim_credit; };
 #define FAT_TX_READ_PAGES 4u
 #define FAT_TX_PAGE_SECTORS 8u
 struct fat_transaction {
@@ -166,7 +167,14 @@ static int transaction_cluster(struct fat_volume *v, uint32_t c) {
         unsigned i=0; while (i<t->allocated && t->clusters[i]!=c) i++;
         if (i==t->allocated) {
             if (i==t->cluster_limit) e=-FS_ENOSPC;
-            else t->clusters[t->allocated++]=c;
+            else if (t->meta->capacity_claim && *t->meta->capacity_claim) {
+                --*t->meta->capacity_claim; t->meta->claim_credit++; t->meta->claim_pending++;
+                t->clusters[t->allocated++]=c;
+            } else if (t->source->free_clusters<=t->source->capacity_reserved) e=-FS_ENOSPC;
+            else {
+                t->source->capacity_reserved++; t->meta->claim_pending++;
+                t->clusters[t->allocated++]=c;
+            }
         }
     }
     transaction_unclaim(t); return e;
@@ -886,7 +894,9 @@ static int release_chain(struct fat_volume *v, uint32_t c) {
 static bool split12(struct fat_volume *v, uint32_t c) { return v->type==12 && offset(v,c)%512==511; }
 static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *first) {
     int stage_error=publication_stage(v,FAT_P_CHAIN); if (stage_error) return stage_error;
-    *first=0; if (n>v->free_clusters) return -FS_ENOSPC;
+    *first=0;
+    uint32_t available=v->free_clusters>v->capacity_reserved ? v->free_clusters-v->capacity_reserved : 0;
+    if (n>v->free_clusters || (!v->transaction && n>available)) return -FS_ENOSPC;
     uint32_t tail=0, found=0, c=v->next_free;
     for (uint32_t scanned=0;scanned<v->clusters && found<n;scanned++) {
         if (!valid(v,c)) c=2;
@@ -1264,6 +1274,16 @@ static int write_data(struct fat_volume *v, uint32_t c, uint64_t base,
     return 0;
 }
 static int write_span(struct fat_volume *, struct fat_entry *, struct fat_cursor *, uint64_t, const void *, size_t, uint32_t, size_t *, bool);
+struct logical_admission { struct fat_volume *volume; unsigned sectors; };
+static int admit_call(void *arg) {
+    struct logical_admission *a=arg;
+    return a->volume->logical_admit(a->volume->logical_commit_ctx,a->sectors);
+}
+static int logical_admit(struct fat_volume *v,unsigned sectors) {
+    if (!v->logical_admit) return 0;
+    struct logical_admission a={v,sectors};
+    return v->io_window ? v->io_window(v->io_window_ctx,v,false,admit_call,&a) : admit_call(&a);
+}
 int fat_write_cursor(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
                      uint64_t pos, const void *data, size_t size, size_t *done) {
     context(v,file->name);
@@ -1273,6 +1293,18 @@ int fat_write_cursor(struct fat_volume *v, struct fat_entry *file, struct fat_cu
     if (!data && size && !(v->transaction && v->transaction->read_data)) return -FS_EINVAL;
     if (pos>UINT32_MAX || size>UINT32_MAX-pos) return -FS_EFBIG;
     if (!size) return 0;
+    if (v->logical_admit) {
+        /* Include unaligned DATA, gap initialization, both FAT mirrors
+         * (including split FAT12 entries), the old tail, directory/FSInfo.
+         * The private writer turn excludes another mutator until retirement. */
+        uint32_t cb=(uint32_t)v->spc*512, end=(uint32_t)(pos+size);
+        uint32_t first=(uint32_t)(pos<file->size ? pos : file->size);
+        unsigned data_sectors=(end-1u)/512u-first/512u+1u;
+        unsigned extra=end>file->size ? (end+cb-1ull)/cb-(file->size+cb-1ull)/cb : 0;
+        unsigned metadata=1u+(extra ? (extra+1u)*v->fats*2u+(v->type==32 && v->fsinfo ? 1u : 0u) : 0u);
+        e=logical_admit(v,data_sectors+metadata);
+        if (e) return e;
+    }
     e=write_span(v,file,cursor,pos,data,size,(uint32_t)(pos+size),done,true);
     if (e && cursor) *cursor=(struct fat_cursor){0};
     return e;
@@ -1286,6 +1318,13 @@ static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, b
     if (file->attr&FAT_ATTR_DIR) return -FS_EISDIR;
     if (file->attr&FAT_ATTR_RO) return -FS_EACCES;
     if (size<=file->size) return size==file->size ? 0 : -FS_EINVAL;
+    if (v->logical_admit) {
+        uint32_t cb=(uint32_t)v->spc*512;
+        unsigned extra=(size+cb-1ull)/cb-(file->size+cb-1ull)/cb;
+        unsigned data=initialize ? (size-1u)/512u-file->size/512u+1u : 0;
+        unsigned metadata=1u+(extra ? (extra+1u)*v->fats*2u+(v->type==32 && v->fsinfo ? 1u : 0u) : 0u);
+        if ((e=logical_admit(v,data+metadata))) return e;
+    }
     size_t done;
     return write_span(v,file,0,file->size,0,0,size,&done,initialize);
 }
@@ -1320,7 +1359,8 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
         }
         if (need>count) extra=need-count;
     }
-    if (extra>v->free_clusters) return -FS_ENOSPC;
+    uint32_t available=v->free_clusters>v->capacity_reserved ? v->free_clusters-v->capacity_reserved : 0;
+    if (extra>v->free_clusters || (!v->transaction && extra>available)) return -FS_ENOSPC;
     if (extra && tail && split12(v,tail)) return -FS_EOPNOTSUPP;
     uint32_t free_cursor=v->next_free, scanned=0, c=0;
     /* Claims already live in the transaction's page. Reuse them rather
@@ -1402,6 +1442,62 @@ int fat_truncate(struct fat_volume *v, struct fat_entry *file, uint64_t size) {
     if (size==file->size && (size || !file->first)) return 0;
     identity_changed(v,file,file,FAT_ID_TRUNCATE);
     return replace(v,file,(uint32_t)size,0,0,0);
+}
+/* VFAT ordering: smaller owning entry, then EOF, then tail reclamation.
+ * No retained data is copied and no new cluster is allocated. Each phase
+ * keeps its next pointer before any interruptible publication. */
+int fat_dos_shrink(struct fat_volume *v,struct fat_entry *file,struct fat_shrink *s,uint32_t size) {
+    int e=writable(v); if (e) return e;
+    if (!v->dev->logical) return -FS_EOPNOTSUPP;
+    if (file->attr&(FAT_ATTR_DIR|FAT_ATTR_RO)) return -FS_EACCES;
+    if (s->phase && s->size!=size) return -FS_EBUSY;
+    if (!s->phase) {
+        if (size>file->size) return -FS_EINVAL;
+        if (size==file->size && (size || !file->first)) return 0;
+        uint32_t last=0,tail=file->first;
+        if (size) {
+            if ((e=file_cluster(v,file,0,(size-1)/((uint32_t)v->spc*512),&last)) ||
+                (e=fat_get_cluster(v,last,&tail))) return e;
+            if (eoc(v,tail)) tail=0;
+            else if (!valid(v,tail)) return corrupt(v,"shrink_tail",tail);
+        }
+        *s=(struct fat_shrink){.size=size,.last=last,.tail=tail,.phase=1};
+        identity_changed(v,file,file,FAT_ID_TRUNCATE);
+        file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_cursor){0};
+    }
+    if (s->phase==1) {
+        if ((e=logical_admit(v,1))) return e;
+        file->size=size; if (!size) file->first=0;
+        file->attr|=FAT_ATTR_ARCHIVE;
+        uint8_t tenths; fs_timestamp(&file->times.write_date,&file->times.write_time,&tenths);
+        if ((e=update(v,file))) return e;
+        s->phase=2;
+    }
+    if (s->phase==2) {
+        if (s->last && s->tail) {
+            if ((e=logical_admit(v,v->fats*2u))) return e;
+            if ((e=publication_stage(v,FAT_P_LINK)) || (e=set_cluster(v,s->last,mask(v)))) return e;
+        }
+        s->phase=3;
+        if ((e=barrier(v))) return e;
+    }
+    while (s->phase==3 || s->phase==4) {
+        if (!s->tail) { s->phase=5; break; }
+        if ((e=logical_admit(v,v->fats*2u+1u))) return e;
+        if (s->phase==3) {
+            if (!valid(v,s->tail)) return corrupt(v,"shrink_chain",s->tail);
+            if ((e=fat_get_cluster(v,s->tail,&s->next))) return e;
+            if (eoc(v,s->next)) s->next=0;
+            else if (!valid(v,s->next)) return corrupt(v,"shrink_next",s->next);
+            s->phase=4;
+        }
+        if ((e=publication_stage(v,FAT_P_RECLAIM)) || (e=set_cluster(v,s->tail,0))) return e;
+        v->free_clusters++; if (s->tail<v->next_free) v->next_free=s->tail;
+        s->tail=s->next; s->phase=3;
+        if ((e=barrier(v))) return e;
+    }
+    if ((e=logical_admit(v,1)) || (e=hints(v))) return e;
+    *s=(struct fat_shrink){0}; return 0;
 }
 int fat_write_reserved_cursor(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *cursor, uint32_t capacity,
                        uint64_t pos, const void *data, size_t size, size_t *done) {
@@ -2318,7 +2414,8 @@ int fat_commit(struct fat_volume *v) {
     return write_error(v,committed);
 }
 int fat_unmount(struct fat_volume *v) {
-    int e=fat_commit(v); if (e) return e;
+    int e=logical_admit(v,0); if (e) return e;
+    e=fat_commit(v); if (e) return e;
     fat_census_end(v);
     if (v->writable_session && !v->readonly && cleanbit(v) && !v->dirty_preserved) {
         if ((e=set_clean(v,true))) return e;
@@ -2502,6 +2599,12 @@ retry:
             for (unsigned k=0;k<t->count;k++) census_mark(t->source,t->sectors[k]);
             /* Publish only this transaction's own change of the free count. */
             int64_t delta=(int64_t)v->free_clusters-(int64_t)t->free_synced;
+            if (delta<0) {
+                uint32_t used=(uint32_t)-delta;
+                if (used>t->meta->claim_pending) used=t->meta->claim_pending;
+                t->source->capacity_reserved-=used; t->meta->claim_pending-=used;
+                t->meta->claim_credit-=used<t->meta->claim_credit ? used : t->meta->claim_credit;
+            }
             t->source->free_clusters=(uint32_t)((int64_t)t->source->free_clusters+delta);
             v->free_clusters=t->source->free_clusters; t->free_synced=v->free_clusters;
             t->source->next_free=v->next_free;
@@ -2682,6 +2785,7 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     if (!t) return -FS_ENOMEM;
     t->source=source; t->guard=*guard;
     t->op=a->op;
+    if (t->meta) t->meta->capacity_claim=a->capacity_claim;
     t->read_data=a->read_data; t->read_data_ctx=a->read_data_ctx;
     t->cluster_limit=a->read_data ? FAT_JOURNAL_CLUSTERS : FAT_TX_CLUSTERS;
     int e;
@@ -2766,6 +2870,13 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
         struct fat_transaction **link=&source->transactions;
         while (*link && *link!=t) link=&(*link)->next;
         if (*link) *link=t->next;
+        /* An interrupted plan returns unused journal promises to its owner.
+         * Native speculative claims are simply released. Published clusters
+         * already consumed their charge at the free-count exchange. */
+        if (t->meta) {
+            if (t->meta->capacity_claim) *t->meta->capacity_claim+=t->meta->claim_credit;
+            source->capacity_reserved-=t->meta->claim_pending-t->meta->claim_credit;
+        }
         guard->leave(guard->ctx);
     }
     transaction_free(t);

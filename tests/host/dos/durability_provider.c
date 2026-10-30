@@ -113,6 +113,7 @@ uint64_t deadline_after_ms(uint32_t ms) { return (uint64_t)fs_now_ms()+ms; }
 void task_sleep_ms(uint32_t ms) { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; nanosleep(&t,0); }
 /* Weak: the saves test supplies a klog that counts readonly records. */
 __attribute__((weak)) void klog(const char *fmt,...) { (void)fmt; }
+__attribute__((weak)) void kpreempt_point(void) { }
 /* No optional VM read cache is configured by this fixture. */
 uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; assert(0); return 0; }
 void pmm_free(uint32_t phys) { (void)phys; assert(0); }
@@ -128,6 +129,7 @@ struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_
     vm.save_file=(struct dos_save_file){.table=&vm.disk_table};
     char path[DOS_SAVE_PATH]; unsigned archived=0;
     assert(!dos_save_store_open(&vm.save_file,&vm.save,id,DOS_SAVE_ROOT,path,&archived)); assert(!archived);
+    vm.overlay=vm.save_file.fd; vm.table_ready=true;
     vm.overlay_open=true; dosvm_disk_provider_init(&vm,&provider); return &provider;
 }
 struct dos_save *durability_provider_save(void) { return &vm.save; }
@@ -139,8 +141,12 @@ void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
 int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
 uint32_t durability_provider_progress(void *arg,uint64_t *completed) { (void)arg; return dosvm_disk_write_progress(&vm,completed); }
 void durability_provider_clock(uint64_t (*clock)(void *)) { vm.save_progress_clock=clock; }
+int durability_provider_orderly_close(void) { return dosvm_disk_close(&vm,false); }
+bool durability_provider_data_loss(void) { return vm.info.data_loss; }
+bool durability_provider_owned(void) { return vm.overlay_open && vm.table_ready; }
 void durability_provider_close(void) {
     free(read_memory); read_memory=0; vm.read_capacity=0;
     dos_save_release(&vm.save); vm.disk_table.request=0;
-    vfs_table_destroy(&vm.disk_table); vm.base_open=vm.overlay_open=false;
+    if (vm.disk_table.vfs) vfs_table_destroy(&vm.disk_table);
+    vm.base_open=vm.overlay_open=vm.table_ready=false;
 }

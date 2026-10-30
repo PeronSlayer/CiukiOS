@@ -46,6 +46,15 @@ int dos_file_volume_flush(struct dos_file_volume *v) {
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
     struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    /* Quiesced orderly teardown must finish resumable reclamation before
+     * table_destroy retires its owning node. Forced abandon skips this. */
+    if (v->table_ready) for (unsigned h=0;h<VFS_HANDLES;h++) {
+        struct vfs_description *d=v->table.handles[h];
+        if (d && d->node->shrink.phase) {
+            int e=vfs_close(&v->table,(int)h);
+            if (e) { dos_storage_leave(&scope); return e; }
+        }
+    }
     if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
     int e=vfs_detach(&v->space,2);
     dos_storage_leave(&scope);
