@@ -773,6 +773,11 @@ static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
 {
     if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
     disk_access(v, lba);
+    const struct vfs_request *request=fs_request_current();
+    if (request && request->bypass_vm_cache) {
+        disk_cache_result(v,false);
+        return read_sector_uncached(v,lba,sector);
+    }
     unsigned slot = read_find(v, lba);
     if (slot < v->read_capacity) {
         memcpy(sector, (uint8_t *)P2V(v->read_cache[slot].phys) + (lba - v->read_cache[slot].lba) * 512u, 512);

@@ -28,6 +28,22 @@ SHA-pinned archives (no implicit downloads), run:
 nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
 ```
 
+When Watcom cannot execute in the sandbox, add `--fork-artifacts=/path/to/fork-a`
+to run the full H57 suite against matching existing `fork-a`, sibling `fork-b`
+and `pristine` builds. The runner checks the pinned source/manifest and binary
+hashes and both determinism records, never modifies the supplied directories,
+and compiles the current host code. All guest checks and leak settings remain
+the same. This replays existing DOS build evidence; it does not rebuild DOS.
+
+H57 also always runs `h57/lfn.asm`, an archive-independent DOS Box LFN
+regression over the live native FAT: mixed-case creation, ordinary DOS
+I/O/dup/close, colliding aliases, both search time formats, explicit FindClose,
+truename, rename/delete, SUBST shared with the short-name dispatcher, read-only
+D:, volume information, alias basis and FILETIME conversion. A supplemental
+run against a source/binary-hash-matching existing fork is available with
+`nice -n 19 python3 -B tests/host/dos/unified_file.py --lfn-fork-build DIR`.
+It keeps leak detection enabled and never publishes fork qualification.
+
 The optional replay checks both default and edited destinations, hashes the
 copied payload, and reproduces the missing-parent error when text is appended
 to the prefilled path. Its logs contain every INT 21h/2Fh entry and return,

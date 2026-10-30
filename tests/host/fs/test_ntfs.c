@@ -68,7 +68,10 @@ static void stop(void)
     storage_destroy(storage); close(disk.fd);
 }
 static struct storage_ntfs *volume(void) { return &storage->ntfs[0]; }
-static void tables(void) { OK(vfs_table_init(&storage->vfs, &table, 2)); }
+static void tables(void) {
+    CHECK(volume()->ro.volume_identity==0x4349554B494E5446ULL);
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+}
 static void zero_writes(void)
 {
     struct storage_ntfs *n = volume();

@@ -50,6 +50,7 @@ struct vfs_request {
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
     bool storage; /* owns a total durability budget; nested scopes retain it */
+    bool bypass_vm_cache; /* DOS unbuffered transfer: authoritative image/overlay reads */
     struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
     struct fs_flush_evidence *flush_evidence;
 };

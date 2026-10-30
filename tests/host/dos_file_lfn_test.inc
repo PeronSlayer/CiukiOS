@@ -1,0 +1,369 @@
+/* Native LFN boundary: production IFS/VFS/FAT, synthetic guest structures.
+ * Real fork-dispatcher regression is h57/lfn.asm. GPL-2.0-only. */
+static int32_t lfn_zone_seconds;
+int32_t timezone_offset_at(int64_t utc) { (void)utc; return lfn_zone_seconds; }
+int64_t timezone_local_utc(int64_t local) { return local-lfn_zone_seconds; }
+static unsigned lfn_unbuffered_commits;
+static int lfn_unbuffered_commit(void *arg) {
+    (void)arg; const struct vfs_request *r=fs_request_current();
+    CHECK(r && r->storage && r->bypass_vm_cache); lfn_unbuffered_commits++; return 0;
+}
+static int lfn_admission_error(void *arg) { (void)arg; return -FS_EIO; }
+static struct dfv2_call lfn_call(struct dfv2_backend *b,uint16_t ax,uint16_t bx,uint16_t cx,uint16_t dx,uint16_t si) {
+    struct dfv2_call k={.ax=ax,.bx=bx,.cx=cx,.dx=dx,.si=si,.ds=0x9800,.es=0x9900,.flags=0x203};
+    struct dfv2_critical critical={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&k,&critical)==DOS_FILE_DONE);
+    CHECK(!critical.raise); return k;
+}
+static void lfn_close(struct dfv2_backend *b) {
+    struct dfv2_call k={.ax=0x1106,.es=0x9500}; struct dfv2_critical c={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    guest[0x20018]=255;
+}
+static void lfn_native_file(const char *name,const char *bytes) {
+    int h=vfs_open(&native_table,name,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);
+    CHECK(h>=0); size_t done;
+    OK(vfs_write(&native_table,h,bytes,strlen(bytes),&done)); CHECK(done==strlen(bytes)); OK(vfs_close(&native_table,h));
+}
+static int lfn_ro_root(struct fs_ro_volume *v,struct fs_ro_node *n) {
+    (void)v; *n=(struct fs_ro_node){.id=1,.attr=16,.name="root"}; return 0;
+}
+static int lfn_ro_metadata(struct fs_ro_volume *v,uint64_t id,struct fs_ro_node *n) {
+    if (id==1) return lfn_ro_root(v,n);
+    if (id!=101 && id!=202) return -FS_ENOENT;
+    *n=(struct fs_ro_node){.id=id,.parent=1,.attr=1,.size=3};
+    strcpy(n->name,id==101 ? "First.txt" : "Second.txt"); return 0;
+}
+static int lfn_ro_next(struct fs_ro_volume *v,uint64_t id,struct fs_ro_cursor *c,struct fs_ro_node *n) {
+    if (id!=1 || c->opaque[0]>=2) return -FS_ENOENT;
+    return lfn_ro_metadata(v,++c->opaque[0]*101,n);
+}
+static uint32_t lfn_ro_generation(struct fs_ro_volume *v) { (void)v; return 1; }
+static const struct fs_ro_ops lfn_ro_ops={.name="cdfs",.root=lfn_ro_root,.readdir=lfn_ro_next,
+    .metadata=lfn_ro_metadata,.generation=lfn_ro_generation,.unmount=alias_unmount};
+static void lfn_amendment_tests(struct dfv2_backend *b) {
+    uint8_t *input=guest+0x98000,*output=guest+0x99000;
+    struct dfv2_ifs *ifs=b->arg; struct dfv2_call k; struct fat_entry ent;
+    /* #2: parent traversal must not select the same basename at root,
+     * in CHILD itself, or in a sibling. Repeat through a SUBST root. */
+    OK(vfs_mkdir(&native_table,"C:/PARENT",0));
+    OK(vfs_mkdir(&native_table,"C:/PARENT/CHILD",0));
+    OK(vfs_mkdir(&native_table,"C:/PARENT/SIBLING",0));
+    lfn_native_file("C:/FILE.TXT","ROOT"); lfn_native_file("C:/PARENT/FILE.TXT","PARENT");
+    lfn_native_file("C:/PARENT/CHILD/FILE.TXT","CHILD"); lfn_native_file("C:/PARENT/SIBLING/FILE.TXT","SIBLING");
+    for (unsigned subst=0;subst<2;subst++) {
+        if (subst) {
+            strcpy((char *)input,"C:\\PARENT"); k=lfn_call(b,0x71aa,24,0,0,0); CHECK(!(k.flags&1));
+        }
+        strcpy((char *)input,subst ? "X:\\CHILD" : "C:\\PARENT\\CHILD");
+        k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+        for (unsigned sibling=0;sibling<2;sibling++) {
+            snprintf((char *)input,100,"%c:..\\%sFILE.TXT",subst ? 'X' : 'C',sibling ? "SIBLING\\" : "");
+            k=lfn_call(b,0x716c,0x40,0,1,0); CHECK(!(k.flags&1));
+            fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+            struct dfv2_call io={.ax=0x1108,.es=0x9500,.cx=7}; struct dfv2_critical c={0};
+            CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&io,&c)==DOS_FILE_DONE && !(io.flags&1));
+            CHECK(io.cx==(sibling ? 7 : 6) && !memcmp(input+0x300,sibling ? "SIBLING" : "PARENT",io.cx));
+            lfn_close(b);
+        }
+        if (subst) { k=lfn_call(b,0x71aa,0x118,0,0,0); CHECK(!(k.flags&1)); }
+    }
+    strcpy((char *)input,"C:\\"); k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    /* #4: literal and wildcard SI=1 both enforce required/allowable masks. */
+    strcpy((char *)input,"C:\\FILE.TXT"); k=lfn_call(b,0x7141,0,0x0202,0,1); CHECK((k.flags&1) && k.ax==2);
+    OK(vfs_stat(&native_table,"C:/FILE.TXT",&ent));
+    OK(vfs_attrib(&native_table,"C:/FILE.TXT",2));
+    k=lfn_call(b,0x7141,0,0,0,1); CHECK((k.flags&1) && k.ax==2);
+    k=lfn_call(b,0x7141,0,0x0202,0,1); CHECK(!(k.flags&1));
+    CHECK(vfs_stat(&native_table,"C:/FILE.TXT",&ent)==-FS_ENOENT);
+    /* #5: form zero accepts nonexistent final names, absolute and relative. */
+    strcpy((char *)input,"C:\\NEWFILE.TXT"); k=lfn_call(b,0x7160,0,0,0,0);
+    CHECK(!(k.flags&1) && !strcmp((char *)output,"C:\\NEWFILE.TXT"));
+    strcpy((char *)input,"newfile.txt"); k=lfn_call(b,0x7160,0,0,0,0);
+    CHECK(!(k.flags&1) && !strcmp((char *)output,"C:\\NEWFILE.TXT"));
+    k=lfn_call(b,0x7160,0,1,0,0); CHECK((k.flags&1) && k.ax==2);
+    k=lfn_call(b,0x7160,0,2,0,0); CHECK((k.flags&1) && k.ax==2);
+    /* #6: use DI=42 once; an occupied hint falls back to ordinary tails. */
+    for (unsigned i=0;i<2;i++) {
+        strcpy((char *)input,i ? "C:\\Alias Hint Beta.txt" : "C:\\Alias Hint Alpha.txt");
+        struct dfv2_call hint={.ax=0x716c,.bx=0x442,.dx=0x10,.di=42,.ds=0x9800,.flags=0x203};
+        struct dfv2_critical c={0}; CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&hint,&c)==DOS_FILE_DONE && !(hint.flags&1));
+        lfn_close(b); OK(vfs_stat(&native_table,(char *)input,&ent));
+        CHECK(!strcmp(ent.alias,i ? "ALIASH~1.TXT" : "ALIAS~42.TXT"));
+    }
+    /* #7: existing readonly open-or-create never calls mutation admission. */
+    ifs->write_ready=lfn_admission_error;
+    strcpy((char *)input,"D:\\Alias Hint Alpha.txt"); k=lfn_call(b,0x716c,0x40,0,0x11,0);
+    CHECK(!(k.flags&1) && k.cx==1); lfn_close(b);
+    strcpy((char *)input,"D:\\Missing File.txt"); k=lfn_call(b,0x716c,0x40,0,0x11,0); CHECK((k.flags&1) && k.ax==5);
+    ifs->write_ready=0;
+    /* #8/#9: both replacement actions set attributes, including an already
+     * empty file; untouched new files start with the DOS archive bit. */
+    strcpy((char *)input,"C:\\Empty Archive.txt"); k=lfn_call(b,0x716c,0x42,0,0x10,0);
+    CHECK(!(k.flags&1) && k.cx==2); lfn_close(b);
+    OK(vfs_stat(&native_table,(char *)input,&ent)); CHECK(!ent.size && ent.attr==0x20);
+    for (unsigned i=0;i<2;i++) {
+        lfn_native_file((char *)input,"REPLACE");
+        k=lfn_call(b,0x716c,0x42,i ? 4 : 2,i ? 0x12 : 2,0); CHECK(!(k.flags&1) && k.cx==3); lfn_close(b);
+        OK(vfs_stat(&native_table,(char *)input,&ent)); CHECK(!ent.size && ent.attr==(i ? 0x24 : 0x22));
+        k=lfn_call(b,0x716c,0x42,0,2,0); CHECK(!(k.flags&1) && k.cx==3); lfn_close(b);
+        OK(vfs_stat(&native_table,(char *)input,&ent)); CHECK(!ent.size && ent.attr==0x20);
+    }
+    /* #10: mode 4 preserves an old access date, modes 0/1/2 update it. */
+    for (unsigned i=0;i<4;i++) {
+        struct fat_times times=ent.times; times.access_date=0x21;
+        OK(vfs_times(&native_table,(char *)input,&times));
+        static const unsigned access[]={4,0,1,2};
+        k=lfn_call(b,0x716c,(uint16_t)(0x40|access[i]),0,1,0); CHECK(!(k.flags&1));
+        CHECK((fs_rd16(guest+0x95000+2)&7)==access[i]); lfn_close(b);
+        OK(vfs_stat(&native_table,(char *)input,&ent));
+        uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
+        CHECK(ent.times.access_date==(i ? date : 0x21));
+    }
+    /* #12: allowable volume label bit does not select volume-only search. */
+    strcpy((char *)input,"C:\\Alias Hint Alpha.txt"); k=lfn_call(b,0x714e,0,8,0,1); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x71a1,k.ax,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x714e,0,0x0808,0,1); CHECK((k.flags&1) && k.ax==18);
+    strcpy((char *)input,"C:\\*"); k=lfn_call(b,0x714e,0,0x0808,0,1); CHECK(!(k.flags&1) && fs_rd32(output)==8);
+    k=lfn_call(b,0x71a1,k.ax,0,0,0); CHECK(!(k.flags&1));
+    /* #13/#12: distinct provider IDs and volume identity survive handle
+     * metadata, reopening and LFN CL=08 searches on a readonly provider. */
+    struct blkdev ro_device=device;
+    struct fs_ro_volume ro={.ops=&lfn_ro_ops,.cache=&cache,.dev=&ro_device,.mounted=true,.mount_generation=1,
+        .volume_identity=0x1122334455667788ULL};
+    OK(vfs_attach_ro(&space,4,&ro)); struct dfv2_ifs_view saved=ifs->view[3];
+    ifs->view[3]=(struct dfv2_ifs_view){.table=&table,.drive=4,.readonly=true,.generation=space.generation[4]};
+    for (unsigned i=0;i<3;i++) {
+        strcpy((char *)input,i==1 ? "D:\\Second.txt" : "D:\\First.txt");
+        k=lfn_call(b,0x716c,0x40,0,0x11,0); CHECK(!(k.flags&1) && k.cx==1);
+        k=lfn_call(b,0x71a6,0,0,0x100,0); CHECK(!(k.flags&1));
+        CHECK(fs_rd32(input+0x11c)==(0x11223344u^0x55667788u));
+        CHECK(!fs_rd32(input+0x12c) && fs_rd32(input+0x130)==(i==1 ? 202u : 101u)); lfn_close(b);
+    }
+    strcpy((char *)input,"D:\\*"); k=lfn_call(b,0x714e,0,8,0,1); CHECK(!(k.flags&1));
+    uint16_t search=k.ax; k=lfn_call(b,0x714f,search,0,0,1); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x714f,search,0,0,1); CHECK((k.flags&1) && k.ax==18);
+    k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x714e,0,0x0808,0,1); CHECK((k.flags&1) && k.ax==18);
+    ifs->view[3]=saved; OK(vfs_detach(&space,4));
+    /* #14: actual CP1252 and CP437 output for U+0192, not Latin-1. */
+    fs_wr16(input,0x192); fs_wr16(input+2,0);
+    k=lfn_call(b,0x71a8,0,0,0x102,0); CHECK(!(k.flags&1) && output[0]==0x83 && !output[1]);
+    k=lfn_call(b,0x71a8,0,0,0x112,0); CHECK(!(k.flags&1) && output[0]==0x9f && !output[1]);
+    input[0]=0x83; input[1]=0; k=lfn_call(b,0x71a8,0,0,0x120,0);
+    CHECK(!(k.flags&1) && fs_rd16(output)==0x192 && !fs_rd16(output+2));
+    puts("fx-lfn Amendment 1: PASS nested parent/SUBST, literal attributes, missing truename, alias hints, readonly open-or-create, replacement/archive/access dates, LFN volume mask, provider identities and CP1252/CP437");
+}
+static void lfn_failure_tests(struct dfv2_backend *b) {
+    struct dfv2_ifs *ifs=b->arg;
+    struct dfv2_ifs_failure saved[DFV2_IFS_FAILURES]; memcpy(saved,ifs->failure,sizeof(saved));
+    uint32_t failed=ifs->stats.failed; uint64_t next=ifs->failure_log_next;
+    ifs->stats.failed=0;
+    static const uint16_t functions[]={0x716c,0x7143,0x714e,0x713a,0x713b,0x7141,0x7156,0x7160};
+    for (unsigned i=0;i<DFV2_IFS_FAILURES;i++) {
+        strcpy((char *)guest+0x98000,"C:\\NOFILE.TXT");
+        strcpy((char *)guest+0x98080,"C:\\WRONG.TXT");
+        /* DS:SI and DS:DX disagree, to catch extraction from the wrong
+         * register. Rename's destination is different as well. */
+        bool si=functions[i]==0x716c || functions[i]==0x7160;
+        unsigned logs=ifs_failure_logs;
+        strcpy((char *)guest+0x99000,"C:\\OTHER.TXT");
+        struct dfv2_call k=lfn_call(b,functions[i],functions[i]==0x716c ? 0x40 : 0,
+            functions[i]==0x7160 ? 2 : 0,si ? 1 : 0,si || functions[i]==0x7141 ? 0 : functions[i]==0x714e ? 1 : 0x80);
+        if (!(k.flags&1) || k.ax!=(functions[i]==0x714e ? 18 : 2))
+            fprintf(stderr,"LFN failure fixture fn=%04x flags=%04x error=%u\n",functions[i],k.flags,k.ax);
+        CHECK((k.flags&1) && k.ax==(functions[i]==0x714e ? 18 : 2));
+        CHECK(ifs->stats.failed==i+1 && ifs->failure[i].fn==functions[i] && ifs->failure[i].error==k.ax);
+        CHECK(!strcmp(ifs->failure[i].name,"NOFILE.TXT"));
+        char expected[64]; snprintf(expected,sizeof(expected),"[dosvm] ifs-fail fn=%04x ",functions[i]);
+        CHECK(ifs_failure_logs==logs+1 && strstr(ifs_failure_log,expected) && strstr(ifs_failure_log,"name=NOFILE.TXT "));
+    }
+    struct dfv2_ifs_failure full[DFV2_IFS_FAILURES]; memcpy(full,ifs->failure,sizeof(full));
+    unsigned logs=ifs_failure_logs;
+    /* Beyond eight failures, preserve the table and the log rate limit.
+     * Nameless and invalid-pointer errors must not reuse NOFILE.TXT. */
+    struct dfv2_call k=lfn_call(b,0x71a7,2,0,0,0); CHECK((k.flags&1));
+    CHECK(ifs->stats.failed==9 && ifs_failure_logs==logs && !memcmp(full,ifs->failure,sizeof(full)));
+    wall_time+=1000000;
+    k=lfn_call(b,0x716c,0x40,0,1,0xffff); CHECK((k.flags&1) && k.ax==87);
+    CHECK(ifs->stats.failed==10 && ifs_failure_logs==logs+1 && strstr(ifs_failure_log,"fn=716c ") &&
+          strstr(ifs_failure_log,"name= dos=87 ") && !memcmp(full,ifs->failure,sizeof(full)));
+    ifs->stats.failed=0;
+    strcpy((char *)guest+0x98000,"C:\\A Missing Long Filename.txt");
+    k=lfn_call(b,0x7143,0,0,0,0); CHECK((k.flags&1) && k.ax==2);
+    CHECK(!strcmp(ifs->failure[0].name,"A Missing Lo"));
+    /* Unknown LFN calls have no filename, regardless of stale scratch. */
+    k=lfn_call(b,0x71ff,0,0,0,0); CHECK((k.flags&1) && k.ax==0x7100);
+    CHECK(ifs->failure[1].fn==0x71ff && !ifs->failure[1].name[0]);
+    /* Handle and continuation calls have no pathname register: attribute
+     * them through the guest JFT/SFT and the PSP-owned search pattern. */
+    strcpy((char *)guest+0x98000,"C:\\EVIDENCE.TXT");
+    k=lfn_call(b,0x716c,0x42,0,0x10,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x71a6,k.ax,0,0xffff,0); CHECK((k.flags&1) && k.ax==87);
+    CHECK(ifs->failure[2].fn==0x71a6 && !strcmp(ifs->failure[2].name,"EVIDENCE.TXT")); lfn_close(b);
+    k=lfn_call(b,0x714e,0,0,0,1); CHECK(!(k.flags&1)); uint16_t search=k.ax;
+    k=lfn_call(b,0x714f,search,0,0,1); CHECK((k.flags&1) && k.ax==18);
+    CHECK(ifs->failure[3].fn==0x714f && !strcmp(ifs->failure[3].name,"EVIDENCE.TXT"));
+    k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)guest+0x98000,"D:/No Such Dir");
+    k=lfn_call(b,0x7139,0,0,0,0); CHECK((k.flags&1) && k.ax==5);
+    CHECK(ifs->failure[4].fn==0x7139 && !strcmp(ifs->failure[4].name,"No Such Dir"));
+    k=lfn_call(b,0x71a7,2,0,0,0); CHECK((k.flags&1) && !ifs->failure[5].name[0]);
+    strcpy((char *)guest+0x98000,"C:\\EVIDENCE.TXT"); k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
+    memcpy(ifs->failure,saved,sizeof(saved)); ifs->stats.failed=failed; ifs->failure_log_next=next;
+    puts("fx-lfn Amendment 2: PASS original function/error/name, DS:SI/DS:DX, JFT/SFT/search, early readonly rejection, bounded table/log rate, long leaf and unreadable/nameless requests");
+}
+static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
+    uint8_t *input=guest+0x98000,*output=guest+0x99000,*psp=guest+0x20000;
+    u->layout.field[DFV2_PSP]=(struct dos_file_far){DFV2_SDA_PSP,0x9200};
+    fs_wr16(guest+0x92000+DFV2_SDA_PSP,0x2000);
+    fs_wr16(psp+0x32,20); fs_wr16(psp+0x34,0x18); fs_wr16(psp+0x36,0x2000); memset(psp+0x18,255,20);
+    lfn_failure_tests(b);
+    struct dfv2_call k;
+    strcpy((char *)input,"C:\\Mixed Case Directory"); k=lfn_call(b,0x7139,0,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x7147,0,0,3,0x100); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)input+0x100,"Mixed Case Directory"));
+    CHECK(!strcmp((char *)guest+0x90000+2*88,"C:\\MIXEDC~1"));
+    for (unsigned i=0;i<2;i++) {
+        strcpy((char *)input,i ? "Mixed File Beta.txt" : "Mixed File Alpha.txt");
+        k=lfn_call(b,0x716c,0x42,0x20,0x10,0); CHECK(!(k.flags&1) && k.cx==2 && k.ax==0);
+        CHECK(psp[0x18]==0 && fs_rd16(guest+0x95000)==1);
+        k=lfn_call(b,0x71a6,0,0,0x100,0); CHECK(!(k.flags&1));
+        CHECK(fs_rd32(input+0x100+0x28)==1);
+        CHECK(fs_rd32(input+0x100+0x2c) || fs_rd32(input+0x100+0x30));
+        /* The ordinary redirector owns writes/closes of the LFN SFT. */
+        memcpy(input+0x300,"LFN",3);
+        fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+        struct dfv2_call io={.ax=0x1109,.es=0x9500,.ds=0x9800,.si=0x300,.cx=3}; struct dfv2_critical c={0};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&io,&c)==DOS_FILE_DONE && !(io.flags&1) && io.cx==3);
+        io=(struct dfv2_call){.ax=0x1106,.es=0x9500};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&io,&c)==DOS_FILE_DONE && !(io.flags&1)); psp[0x18]=255;
+        int verify=vfs_open(&native_table,i ? "C:\\Mixed Case Directory\\Mixed File Beta.txt" :
+            "C:\\Mixed Case Directory\\Mixed File Alpha.txt",VFS_READ,VFS_DENY_NONE,0);
+        CHECK(verify>=0); char bytes[4]={0}; size_t done;
+        OK(vfs_read(&native_table,verify,bytes,3,&done)); CHECK(done==3 && !memcmp(bytes,"LFN",3)); OK(vfs_close(&native_table,verify));
+    }
+    strcpy((char *)input,"Mixed File Alpha.txt"); k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\MIXEDC~1\\MIXEDF~1.TXT"));
+    strcpy((char *)input,"Mixed File Beta.txt"); k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\MIXEDC~1\\MIXEDF~2.TXT"));
+    strcpy((char *)input,(char *)output); k=lfn_call(b,0x7160,0,2,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\Mixed Case Directory\\Mixed File Beta.txt"));
+    strcpy((char *)input,"C:\\Mixed Case Directory"); k=lfn_call(b,0x71aa,24,0,0,0); CHECK(!(k.flags&1));
+    CHECK(fs_rd16(guest+0x90000+23*88+0x43)==0x5000 && guest[0x90000+23*88+0x51]==2);
+    k=lfn_call(b,0x71aa,0x218,0,0,0); CHECK(!(k.flags&1) && !strcmp((char *)input,"C:\\Mixed Case Directory"));
+    strcpy((char *)input,"X:\\..\\Mixed File Beta.txt"); k=lfn_call(b,0x7160,0,0x8002,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"X:\\Mixed File Beta.txt"));
+    k=lfn_call(b,0x7160,0,2,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\Mixed Case Directory\\Mixed File Beta.txt"));
+    strcpy((char *)input,"X:\\Sub Folder"); k=lfn_call(b,0x7139,0,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x7147,0,0,24,0x100); CHECK(!(k.flags&1) && !strcmp((char *)input+0x100,"Sub Folder"));
+    strcpy((char *)input,"X:\\"); k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"X:\\Sub Folder"); k=lfn_call(b,0x713a,0,0,0,0); CHECK(!(k.flags&1));
+    guest[0x92016]=23; k=lfn_call(b,0x71aa,0x118,0,0,0); CHECK((k.flags&1) && k.ax==15);
+    guest[0x92016]=2; k=lfn_call(b,0x71aa,0x118,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x71aa,0x218,0,0,0); CHECK((k.flags&1) && k.ax==15);
+    strcpy((char *)input,"D:\\"); k=lfn_call(b,0x71aa,25,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"Y:\\Denied Directory"); k=lfn_call(b,0x7139,0,0,0,0); CHECK((k.flags&1) && k.ax==5);
+    k=lfn_call(b,0x71aa,0x119,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"Mixed File *"); k=lfn_call(b,0x714e,0,0,0,1); CHECK(!(k.flags&1));
+    unsigned handle=k.ax; CHECK(fs_rd32(output+0x20)==3);
+    CHECK(!strcmp((char *)output+0x2c,"Mixed File Alpha.txt") && !strcmp((char *)output+0x130,"MIXEDF~1.TXT"));
+    k=lfn_call(b,0x714f,(uint16_t)handle,0,0,1); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output+0x2c,"Mixed File Beta.txt"));
+    k=lfn_call(b,0x714f,(uint16_t)handle,0,0,1); CHECK((k.flags&1) && k.ax==18);
+    k=lfn_call(b,0x71a1,(uint16_t)handle,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x71a1,(uint16_t)handle,0,0,0); CHECK((k.flags&1) && k.ax==6);
+    strcpy((char *)input,"Sector File.dat"); k=lfn_call(b,0x716c,0x142,0x20,0x10,0); CHECK(!(k.flags&1));
+    struct dfv2_call sector={.ax=0x1109,.es=0x9500,.cx=3}; struct dfv2_critical sector_critical={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&sector,&sector_critical)==DOS_FILE_DONE && (sector.flags&1) && sector.ax==87);
+    CHECK(!fs_rd32(guest+0x95000+0x15));
+    if (device.logical) { volume.logical_commit=lfn_unbuffered_commit; lfn_unbuffered_commits=0; }
+    memset(input+0x300,0x5a,512); sector=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=512};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&sector,&sector_critical)==DOS_FILE_DONE && !(sector.flags&1) && sector.cx==512);
+    CHECK(fs_rd32(guest+0x95000+0x15)==512);
+    if (device.logical) CHECK(lfn_unbuffered_commits==1);
+    CHECK(((struct dfv2_ifs *)b->arg)->request.bypass_vm_cache);
+    fs_wr32(guest+0x95000+0x15,0); memset(input+0x300,0,512);
+    sector=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=512};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&sector,&sector_critical)==DOS_FILE_DONE && !(sector.flags&1) && sector.cx==512);
+    CHECK(((struct dfv2_ifs *)b->arg)->request.bypass_vm_cache && input[0x300]==0x5a && input[0x4ff]==0x5a);
+    sector=(struct dfv2_call){.ax=0x1106,.es=0x9500};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&sector,&sector_critical)==DOS_FILE_DONE && !(sector.flags&1)); psp[0x18]=255;
+    if (device.logical) volume.logical_commit=0;
+    strcpy((char *)input,"Sector File.dat"); k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"Mixed File *");
+    /* Search handles are independent, PSP-owned, and retained until close;
+     * exhausting the bank must never invalidate an earlier live handle. */
+    uint16_t handles[DFV2_IFS_SEARCHES];
+    for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) {
+        k=lfn_call(b,0x714e,0,0,0,0); CHECK(!(k.flags&1)); handles[i]=k.ax;
+    }
+    k=lfn_call(b,0x714e,0,0,0,0); CHECK((k.flags&1) && k.ax==4);
+    fs_wr16(guest+0x92000+DFV2_SDA_PSP,0x2100);
+    k=lfn_call(b,0x714f,handles[0],0,0,1); CHECK((k.flags&1) && k.ax==6);
+    k=lfn_call(b,0x71a1,handles[0],0,0,0); CHECK((k.flags&1) && k.ax==6);
+    fs_wr16(guest+0x92000+DFV2_SDA_PSP,0x2000);
+    k=lfn_call(b,0x714f,handles[0],0,0,1); CHECK(!(k.flags&1));
+    for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) { k=lfn_call(b,0x71a1,handles[i],0,0,0); CHECK(!(k.flags&1)); }
+    k=lfn_call(b,0x714e,0,0,0,0); CHECK(!(k.flags&1)); handle=k.ax;
+    struct dfv2_call ending={.ax=0x1122,.ds=0x2000}; struct dfv2_critical cleanup={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&ending,&cleanup)==DOS_FILE_CHAIN);
+    k=lfn_call(b,0x71a1,(uint16_t)handle,0,0,0); CHECK((k.flags&1) && k.ax==6);
+    strcpy((char *)input,"Mixed File Alpha.txt"); strcpy((char *)output,"Renamed Mixed.txt");
+    k=lfn_call(b,0x7156,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"Renamed Mixed.txt");
+    struct dfv2_call stamp={.ax=0x7143,.bx=7,.cx=0x645c,.di=0x5d5e,.si=123,.ds=0x9800}; struct dfv2_critical c={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&stamp,&c)==DOS_FILE_DONE && !(stamp.flags&1));
+    k=lfn_call(b,0x7143,8,0,0,0); CHECK(!(k.flags&1) && k.cx==0x645c && k.di==0x5d5e && k.si==123);
+    k=lfn_call(b,0x7143,0,0,0,0); CHECK(!(k.flags&1) && (k.cx&0x20));
+    k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"Mixed File Beta.txt"); k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"C:\\"); k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"C:\\Mixed Case Directory"); k=lfn_call(b,0x713a,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"D:\\Forbidden Long Directory"); k=lfn_call(b,0x7139,0,0,0,0); CHECK((k.flags&1) && k.ax==5);
+    k=lfn_call(b,0x716c,0x42,0x20,0x10,0); CHECK((k.flags&1) && k.ax==5);
+    struct dfv2_ifs *ifs=b->arg; ifs->write_ready=lfn_admission_error;
+    strcpy((char *)input,"C:\\Admission Directory");
+    struct dfv2_call admit={.ax=0x7139,.ds=0x9800,.flags=0x203},retry=admit; struct dfv2_critical admission={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&admit,&admission)==DOS_FILE_DONE && (admit.flags&1));
+    CHECK(admission.raise && (admission.ax&255)==2); /* preceding request was D: */
+    ifs->write_ready=0; retry.retry=1; admission=(struct dfv2_critical){0};
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&retry,&admission)==DOS_FILE_DONE && !(retry.flags&1) && !admission.raise);
+    k=lfn_call(b,0x713a,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"C:\\"); k=lfn_call(b,0x71a0,0,4,0,0); CHECK(!(k.flags&1) && k.cx==255 && k.dx==260);
+    CHECK(!strcmp((char *)output,"FAT"));
+    strcpy((char *)input,"Mixed File Alpha.txt"); k=lfn_call(b,0x71a8,0,0,0x111,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"MIXEDFIL.TXT"));
+    const uint16_t unicode_name[]={'L','o','n','g',' ','R',0xe9,'s','u','m',0xe9,'.','t','x','t',0};
+    for (unsigned i=0;i<sizeof(unicode_name)/sizeof(unicode_name[0]);i++) fs_wr16(input+i*2,unicode_name[i]);
+    k=lfn_call(b,0x71a8,0,0,0x22,0); CHECK(!(k.flags&1));
+    CHECK(fs_rd16(output)=='L' && fs_rd16(output+10)==0xc9 && fs_rd16(output+20)=='T' && !fs_rd16(output+22));
+    k=lfn_call(b,0x71a7,0x7b01,0x645c,0x5d5e,0); CHECK(!(k.flags&1));
+    memcpy(input,output,8); k=lfn_call(b,0x71a7,0,0,0,0); CHECK(!(k.flags&1) && k.dx==0x5d5e && k.cx==0x645c && k.bx==0x7b00);
+    lfn_zone_seconds=3600; k=lfn_call(b,0x71a7,0x6401,0,0x21,0); CHECK(!(k.flags&1));
+    CHECK((fs_rd32(output)|(uint64_t)fs_rd32(output+4)<<32)==119600028010000000ULL);
+    memcpy(input,output,8); k=lfn_call(b,0x71a7,0,0,0,0); CHECK(!(k.flags&1) && k.dx==0x21 && !k.cx && k.bx==0x6400);
+    lfn_zone_seconds=0;
+    k=lfn_call(b,0x71a7,1,0,0xf05d,0); CHECK((k.flags&1)); /* 2100 is not a leap year */
+    k=lfn_call(b,0x71a7,1,0,0x285d,0); CHECK(!(k.flags&1)); /* 2000 is a leap year */
+    memset(input,0,8); k=lfn_call(b,0x71a7,0,0,0,0); CHECK((k.flags&1));
+    memset(output,0xcc,318); strcpy((char *)input,"C:\\missing\\file"); k=lfn_call(b,0x7160,0,2,0,0);
+    CHECK((k.flags&1) && k.ax==3 && output[0]==0xcc);
+    /* A device is a guest SFT, even through a read-only drive spelling.
+     * It must never create a native FAT file named NUL.TXT. */
+    struct dos_file_far nul=u->layout.nul; u->layout.nul=(struct dos_file_far){0,0x9b00};
+    uint8_t *dh=guest+0x9b000; memset(dh,0,18); memset(dh,0xff,4); fs_wr16(dh+4,0x8004); memcpy(dh+10,"NUL     ",8);
+    strcpy((char *)input,"D:\\NUL.TXT"); k=lfn_call(b,0x716c,0x42,0,0x10,0); CHECK(!(k.flags&1) && k.cx==1 && k.ax==0);
+    CHECK(psp[0x18]==0 && fs_rd16(guest+0x95000+5)==0xc4 && fs_rd16(guest+0x95000+9)==0x9b00);
+    struct dfv2_call device_write={.ax=0x1109,.es=0x9500,.cx=3}; struct dfv2_critical device_critical={0};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&device_write,&device_critical)==DOS_FILE_CHAIN);
+    fs_wr16(guest+0x95000,0); psp[0x18]=255; /* the guest's ordinary device close */
+    struct fat_entry absent; CHECK(vfs_stat(&native_table,"C:\\NUL.TXT",&absent)==-FS_ENOENT);
+    fs_wr16(dh+4,0x8804); k=lfn_call(b,0x716c,0x42,0,0x10,0); CHECK((k.flags&1) && k.ax==0x7100 && psp[0x18]==255);
+    u->layout.nul=nul;
+    lfn_amendment_tests(b);
+    puts("fx-lfn native: PASS create/ordinary I/O/alias collision/find/rename/truename/delete, CDS, metadata, FILETIME, D: and pointers");
+}

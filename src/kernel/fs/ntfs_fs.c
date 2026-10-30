@@ -94,6 +94,9 @@ static int mount_ntfs(struct fs_ro_volume *v)
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
     int e = ntfs_ro_mount((uint8_t *)s + workspace_offset(), ws, lib_read, s, 512, v->sectors, &s->lib, &reason);
     if (!e) {
+        uint8_t boot[512];
+        e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
+        v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
         v->diagnostic = "ntfs"; return 0;
     }
