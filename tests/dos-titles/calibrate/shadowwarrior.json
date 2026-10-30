@@ -459,21 +459,21 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Down x2: Sound Blaster highlighted",
-      "instruction": "Keys: down x2",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 3,
         "timeout": 60,
         "changed": true
       },
@@ -482,6 +482,30 @@
     },
     {
       "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Sound Blaster highlighted",
+      "instruction": "Keys: down",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
       "group": "sound-setup",
       "screen": "Enter on Sound Blaster: Sound Blaster Configuration (0x220, SB16/AWE32, IRQ 7, DMA 1/5)",
       "instruction": "Keys: ret",
@@ -503,7 +527,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-9",
       "group": "sound-setup",
       "screen": "Use These Settings and Continue: Number of Voices (8 Voices highlighted)",
       "instruction": "Keys: ret",
@@ -525,7 +549,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "8 Voices: Number of Mixing Bits (8 Bit mixing highlighted)",
       "instruction": "Keys: ret",
@@ -547,7 +571,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-11",
       "group": "sound-setup",
       "screen": "8 Bit mixing: Number of Channels (Stereo Sound highlighted)",
       "instruction": "Keys: ret",
@@ -569,7 +593,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-11",
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Stereo: Mixing Rate (11 Khz highlighted)",
       "instruction": "Keys: ret",
@@ -591,7 +615,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-12",
+      "name": "sound-setup-13",
       "group": "sound-setup",
       "screen": "11 Khz: Sound Setup (Current Sound FX Card Sound Blaster)",
       "instruction": "Keys: ret",
@@ -613,7 +637,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-13",
+      "name": "sound-setup-14",
       "group": "sound-setup",
       "screen": "Down: Choose Music Card highlighted",
       "instruction": "Keys: down",
@@ -635,7 +659,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-14",
+      "name": "sound-setup-15",
       "group": "sound-setup",
       "screen": "Enter on Choose Music Card: the music card list (None highlighted)",
       "instruction": "Keys: ret",
@@ -657,23 +681,23 @@
       "verified": true
     },
     {
-      "name": "sound-setup-15",
+      "name": "sound-setup-16",
       "group": "sound-setup",
-      "screen": "Down x2: Sound Blaster highlighted",
-      "instruction": "Keys: down x2",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 3,
         "timeout": 60,
         "changed": true
       },
@@ -681,7 +705,31 @@
       "verified": true
     },
     {
-      "name": "sound-setup-16",
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Sound Blaster highlighted",
+      "instruction": "Keys: down",
+      "source_line": 12,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
       "group": "sound-setup",
       "screen": "Enter on Sound Blaster music: Sound Setup (FX card Sound Blaster, music card Sound Blaster)",
       "instruction": "Keys: ret",
@@ -703,7 +751,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-17",
+      "name": "sound-setup-19",
       "group": "sound-setup",
       "screen": "Esc: the Main Menu",
       "instruction": "Keys: esc",
@@ -725,7 +773,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-18",
+      "name": "sound-setup-20",
       "group": "sound-setup",
       "screen": "Esc on the Main Menu: \"Save Settings before exiting?\" (Yes highlighted)",
       "instruction": "Keys: esc",
@@ -747,7 +795,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-19",
+      "name": "sound-setup-21",
       "group": "sound-setup",
       "screen": "Enter on Yes: SETUP writes SW.CFG and returns to DOS (\"Type SW to play Shadow Warrior\")",
       "instruction": "Keys: ret",

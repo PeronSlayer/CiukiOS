@@ -14209,11 +14209,11 @@
    ],
    "dos_install": {
     "title": "wolf3d",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "71f8a6fd",
-    "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
-    "measured_seconds": 411,
+    "run_id": "8f398445",
+    "steps_identity": "b33ce7c63ccf9b00d37a4742b31e636fdf6140a859d8e84bb789a057ad637837",
+    "measured_seconds": 380,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -14564,9 +14564,6 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
          "up"
         ],
         "pause": 0.8,
@@ -14575,8 +14572,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14587,7 +14584,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14595,8 +14592,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14607,7 +14604,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14615,8 +14612,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14627,13 +14624,7 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
-         "down",
-         "down",
-         "down",
-         "down",
-         "down"
+         "up"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -14641,8 +14632,8 @@
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -14670,6 +14661,186 @@
      },
      {
       "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
       "actions": [
        {
         "keys": [
@@ -14891,11 +15062,11 @@
    ],
    "dos_install": {
     "title": "keen4",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "7ca7c119",
-    "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
-    "measured_seconds": 401,
+    "run_id": "0082e099",
+    "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
+    "measured_seconds": 389,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -15246,18 +15417,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -15268,16 +15437,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -15288,16 +15457,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -15318,7 +15487,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -15328,7 +15497,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15348,7 +15517,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15358,7 +15527,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -15368,7 +15537,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "esc"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15388,7 +15557,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15398,7 +15567,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -15408,7 +15577,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15428,7 +15597,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -15438,7 +15607,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -15465,6 +15634,46 @@
      },
      {
       "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
       "actions": [
        {
         "keys": [
@@ -15640,11 +15849,11 @@
    ],
    "dos_install": {
     "title": "duke3d",
-    "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "e6ce5c49",
-    "steps_identity": "f2eb9a1d28f5aa9d7611e49d43b29aef53774c2d6c4d1983c6c955488276ca2f",
-    "measured_seconds": 573,
+    "run_id": "6754e1e9",
+    "steps_identity": "c920cfa64dd37d2ad9219d7dec7b4cb06d5a6a06e53a67ba7d1e56c9b68ee30e",
+    "measured_seconds": 555,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -16034,15 +16243,15 @@
       "actions": [
        {
         "keys": [
-         "down",
          "down"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
+       "seconds": 3,
        "timeout": 60,
        "changed": true
       },
@@ -16054,13 +16263,15 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
+       "seconds": 3,
        "timeout": 60,
        "changed": true
       },
@@ -16162,7 +16373,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ]
        }
       ],
@@ -16180,7 +16391,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ]
        }
       ],
@@ -16198,10 +16409,8 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
-        ],
-        "pause": 0.6
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -16215,6 +16424,46 @@
      },
      {
       "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
       "actions": [
        {
         "keys": [
@@ -16232,43 +16481,43 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-17",
-      "actions": [
-       {
-        "keys": [
-         "esc"
-        ]
-       }
-      ],
-      "settle": {
-       "kind": "quiet",
-       "seconds": 4,
-       "timeout": 60,
-       "changed": true
-      },
-      "expectation": null,
-      "group": "sound-setup"
-     },
-     {
-      "name": "sound-setup-18",
-      "actions": [
-       {
-        "keys": [
-         "esc"
-        ]
-       }
-      ],
-      "settle": {
-       "kind": "quiet",
-       "seconds": 4,
-       "timeout": 60,
-       "changed": true
-      },
-      "expectation": null,
-      "group": "sound-setup"
-     },
-     {
       "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
       "actions": [
        {
         "keys": [
@@ -18501,9 +18750,9 @@
     "title": "shadowwarrior",
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "bdc437d0",
-    "steps_identity": "7d519a8761ca4f0a6c21e4c75a0baac16f038fa5dd07f38266d8b5ea6d416847",
-    "measured_seconds": 871,
+    "run_id": "0fb3aec4",
+    "steps_identity": "bc3e9744ba76bb4d7dd955b6a790e01ac0cecbbd47746f9cfd91bc4693b315f5",
+    "measured_seconds": 804,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -18893,15 +19142,15 @@
       "actions": [
        {
         "keys": [
-         "down",
          "down"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
+       "seconds": 3,
        "timeout": 60,
        "changed": true
       },
@@ -18913,13 +19162,15 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
+       "seconds": 3,
        "timeout": 60,
        "changed": true
       },
@@ -19021,7 +19272,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ]
        }
       ],
@@ -19039,7 +19290,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ]
        }
       ],
@@ -19057,10 +19308,8 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
-        ],
-        "pause": 0.6
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -19074,6 +19323,46 @@
      },
      {
       "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
       "actions": [
        {
         "keys": [
@@ -19091,43 +19380,43 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-17",
-      "actions": [
-       {
-        "keys": [
-         "esc"
-        ]
-       }
-      ],
-      "settle": {
-       "kind": "quiet",
-       "seconds": 4,
-       "timeout": 60,
-       "changed": true
-      },
-      "expectation": null,
-      "group": "sound-setup"
-     },
-     {
-      "name": "sound-setup-18",
-      "actions": [
-       {
-        "keys": [
-         "esc"
-        ]
-       }
-      ],
-      "settle": {
-       "kind": "quiet",
-       "seconds": 4,
-       "timeout": 60,
-       "changed": true
-      },
-      "expectation": null,
-      "group": "sound-setup"
-     },
-     {
       "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
       "actions": [
        {
         "keys": [
@@ -21210,11 +21499,11 @@
    ],
    "dos_install": {
     "title": "hocus",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "7c2b760a",
-    "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
-    "measured_seconds": 418,
+    "run_id": "7b49bf3a",
+    "steps_identity": "876f2a5d2d894c82e0af2416a906e6fac8e37f0759c7931bede63458309a2e50",
+    "measured_seconds": 403,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -21586,19 +21875,16 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
-         "up",
          "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -21609,14 +21895,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -21627,14 +21915,16 @@
       "actions": [
        {
         "keys": [
-         "down"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -21645,14 +21935,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -21663,19 +21955,16 @@
       "actions": [
        {
         "keys": [
-         "up",
-         "up",
-         "up",
-         "up",
          "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -21704,7 +21993,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ]
        }
       ],
@@ -21740,10 +22029,108 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
+         "up"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -21756,7 +22143,83 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-14",
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-22",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-23",
       "actions": [
        {
         "keys": [
@@ -21931,11 +22394,11 @@
    ],
    "dos_install": {
     "title": "biomenace",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "1faaf202",
-    "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
-    "measured_seconds": 482,
+    "run_id": "d7540e23",
+    "steps_identity": "ffe8c25babd4e452465630af9affee9940848b5b74a352eed7cedf0e7527d554",
+    "measured_seconds": 526,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -22286,18 +22749,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -22308,16 +22769,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -22328,16 +22789,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
-        "pause": 0.8,
+        "pause": 0.6,
         "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -22358,7 +22819,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -22368,7 +22829,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22388,7 +22849,7 @@
       "actions": [
        {
         "keys": [
-         "down"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22398,7 +22859,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -22408,7 +22869,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "esc"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22428,7 +22889,7 @@
       "actions": [
        {
         "keys": [
-         "ret"
+         "down"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22438,7 +22899,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": false
+       "changed": true
       },
       "expectation": null,
       "group": "sound-setup"
@@ -22448,7 +22909,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22468,7 +22929,7 @@
       "actions": [
        {
         "keys": [
-         "esc"
+         "ret"
         ],
         "pause": 0.8,
         "hold": 0.2
@@ -22478,7 +22939,7 @@
        "kind": "quiet",
        "seconds": 5,
        "timeout": 120,
-       "changed": true
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -22505,6 +22966,46 @@
      },
      {
       "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
       "actions": [
        {
         "keys": [
@@ -22680,11 +23181,11 @@
    ],
    "dos_install": {
     "title": "blakestone",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "985845e0",
-    "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
-    "measured_seconds": 675,
+    "run_id": "51c96655",
+    "steps_identity": "8f2555b7aa143b23aef14eda1be51b88473adc0516a825259968efa508b01caf",
+    "measured_seconds": 843,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -23026,8 +23527,8 @@
       ],
       "settle": {
        "kind": "timeout",
-       "seconds": 120,
-       "timeout": 120,
+       "seconds": 300,
+       "timeout": 300,
        "changed": false
       },
       "expectation": null,
@@ -23047,7 +23548,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23067,7 +23568,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23087,7 +23588,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23107,7 +23608,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23127,7 +23628,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23147,7 +23648,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23167,7 +23668,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23187,7 +23688,7 @@
       "settle": {
        "kind": "quiet",
        "seconds": 5,
-       "timeout": 120,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -23200,6 +23701,47 @@
         "keys": [
          "y"
         ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
         "hold": 0.2
        }
       ],
@@ -23370,11 +23912,11 @@
    ],
    "dos_install": {
     "title": "terminal",
-    "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "4da102c0",
-    "steps_identity": "c3a10fe97fd698dc223efdb13f5e20adfb8e95c085bfcffc06aeb13019f9bed5",
-    "measured_seconds": 471,
+    "run_id": "f85c7ff7",
+    "steps_identity": "34b74f00f29f4035e0f6de08a5dec361f45dbe7e3d1fa0c9213c5773a1c0254a",
+    "measured_seconds": 465,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -23782,18 +24324,15 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
+       "seconds": 3,
        "timeout": 60,
        "changed": true
       },
@@ -23802,6 +24341,86 @@
      },
      {
       "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
       "actions": [
        {
         "keys": [
@@ -23819,7 +24438,7 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-9",
+      "name": "sound-setup-13",
       "actions": [
        {
         "keys": [
@@ -23837,7 +24456,7 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-10",
+      "name": "sound-setup-14",
       "actions": [
        {
         "keys": [
@@ -23855,7 +24474,7 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-11",
+      "name": "sound-setup-15",
       "actions": [
        {
         "keys": [
@@ -23873,7 +24492,7 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-12",
+      "name": "sound-setup-16",
       "actions": [
        {
         "keys": [
@@ -24048,11 +24667,11 @@
    ],
    "dos_install": {
     "title": "jazz",
-    "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
+    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
-    "run_id": "554ae206",
-    "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
-    "measured_seconds": 400,
+    "run_id": "b420d551",
+    "steps_identity": "744e943148c10fdd13c999261dfad75764477179520376717af465a946427c88",
+    "measured_seconds": 365,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -24215,18 +24834,16 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down",
-         "down",
          "down"
         ],
-        "pause": 0.6
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -24237,14 +24854,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -24255,14 +24874,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -24273,14 +24894,16 @@
       "actions": [
        {
         "keys": [
-         "ret"
-        ]
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
        }
       ],
       "settle": {
        "kind": "quiet",
-       "seconds": 4,
-       "timeout": 120,
+       "seconds": 3,
+       "timeout": 60,
        "changed": true
       },
       "expectation": null,
@@ -24291,10 +24914,8 @@
       "actions": [
        {
         "keys": [
-         "down",
-         "down"
-        ],
-        "pause": 0.6
+         "ret"
+        ]
        }
       ],
       "settle": {
@@ -24308,6 +24929,82 @@
      },
      {
       "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
       "actions": [
        {
         "keys": [

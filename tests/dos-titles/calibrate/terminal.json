@@ -481,24 +481,21 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Down x5: Creative Labs SoundBlaster 16, \"SoundBlaster or compatible detected at base address: 220 IRQ: 7\"",
-      "instruction": "Keys: down x5",
+      "screen": "Down 1/5",
+      "instruction": "Keys: down",
       "source_line": 693,
       "actions": [
         {
           "keys": [
-            "down",
-            "down",
-            "down",
-            "down",
             "down"
           ],
-          "pause": 0.6
+          "pause": 0.6,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 4,
+        "seconds": 3,
         "timeout": 60,
         "changed": true
       },
@@ -507,6 +504,102 @@
     },
     {
       "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Down 2/5",
+      "instruction": "Keys: down",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Down 3/5",
+      "instruction": "Keys: down",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Down 4/5",
+      "instruction": "Keys: down",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Down 5/5: Creative Labs SoundBlaster 16, \"SoundBlaster or compatible detected at base address: 220 IRQ: 7\"",
+      "instruction": "Keys: down",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
       "group": "sound-setup",
       "screen": "Enter on SoundBlaster 16: \"Are you ready to test the sound driver you have selected? (y/n)\"",
       "instruction": "Keys: ret",
@@ -528,7 +621,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-9",
+      "name": "sound-setup-13",
       "group": "sound-setup",
       "screen": "Y: \"Playing sound effect 2 times. Playing once.\"",
       "instruction": "Keys: y",
@@ -550,7 +643,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-10",
+      "name": "sound-setup-14",
       "group": "sound-setup",
       "screen": "Any key: back to the Main Menu (driver configured as SOUNDRV.COM)",
       "instruction": "Keys: y",
@@ -572,7 +665,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-11",
+      "name": "sound-setup-15",
       "group": "sound-setup",
       "screen": "Esc on the Main Menu: the exit (a save question or the DOS prompt expected)",
       "instruction": "Keys: esc",
@@ -594,7 +687,7 @@
       "verified": true
     },
     {
-      "name": "sound-setup-12",
+      "name": "sound-setup-16",
       "group": "sound-setup",
       "screen": "Exploration: ret (Yes to saving, or a key at the DOS prompt)",
       "instruction": "Keys: ret",

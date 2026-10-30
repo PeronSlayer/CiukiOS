@@ -251,7 +251,7 @@ fn= err= name= dos=` records name each failed redirector call.
 
 | Title | Run | Installed tree | Steps verified | State |
 | --- | --- | --- | --- | --- |
-| wolf3d | `71f8a6fd` | 12/12 identical + `CONFIG.WL1` | 25/25 | calibrated: every settle passed, orderly close |
+| wolf3d | `71f8a6fd` (re-promoted on `8f398445`, see below) | 12/12 identical + `CONFIG.WL1` | 25/25 | calibrated: every settle passed, orderly close |
 | keen4 | `7ca7c119` | 7/7 identical + `CONFIG.CK4` | 31/31 | calibrated: every settle passed, orderly close |
 | jazz | `554ae206` | 77/78 identical + `SOUNDCRD.INF`, `MDRV004D.MUS` rewritten by SETUP | 18/18 | calibrated: CALCOPY, SETUP Sound Blaster 16 (BLASTER A220 I7 D1 H5 accepted), High Quality, Exit and Save, orderly close |
 | biomenace | `e6b94535` (alone) | 14/14 identical + `CONFIG.BM1` | 31/31 screens | starts and runs alone (Main Menu, Configure, Sound Effects and Music AdLib/SoundBlaster, quit, order screen); one settle after the game's exit timed out (prompt idle after 76–123 s; the next file allows 240 s). With six guests (`df8dfdf1`) it hung at "Initializing" |
@@ -720,6 +720,106 @@ OPERATIONS, LIVES: 3. Several areas depend on timing, so they are left out:
 The region's pixels are identical in both runs (`2af31ec7…`, also in
 `f0db9a96`/`e7776937`). `promote --gameplay` recorded run `f3d56ce1`, and
 `acc-dos-blakestone` is runnable on bfb587cd.
+
+**Wolfenstein 3-D install re-promoted: one arrow per step** (lead
+2026-10-30).
+
+What failed: `acc-install-wolf3d` failed in the acc-t23 run `77a390a5` on
+bfb587cd, with a host load average of about 9. In `sound-setup-10`
+(`down x7` in one action, Sound to Quit), only one Down registered, so the
+cursor stopped on Control:
+- Enter opened Control, and Y did nothing there.
+- The installed-return text then walked into the menus.
+- Nothing caught the slip at the step that slipped, because those steps have
+  no expectation.
+
+Wolf3D's menu polls the key-state table and ignores keys while the cursor
+slides, so a press and release that falls inside the slide is lost when the
+VM runs slowly.
+
+The fix: the step file now sends one arrow per step:
+- up x4 to Sound;
+- down x7 to Quit (Control, Load Game, Change View, Read This!, View Scores,
+  Back to Demo, Quit; Save Game is greyed and skipped).
+
+Each step holds the key 0.2 s and settles quiet with `changed=true`: the
+screen must change, then stay still for 3 s, within 60 s. A lost key leaves
+the screen unchanged, so that step ends unmatched and the replay fails at the
+step that slipped. A text expectation cannot be used, because these menus are
+in graphics mode.
+
+Exploration `8f398445` (bfb587cd):
+- 34/34 steps, 0 unmatched.
+- Each capture shows the cursor on the named item.
+- The quit confirmation is one of Wolf3D's random messages ("Dost thou wish
+  to leave with such hasty abandon?").
+- The installed tree is byte-identical to the earlier pins.
+
+The `71f8a6fd` calibration was reset to needs-lead-calibration and
+re-promoted on `8f398445` (reviewer Lead, measured 380 s, timeout 2,400 s).
+compare-installed PASS: 12 same, `CONFIG.WL1` config.
+
+The wolf3d gameplay route already sends one key per action with timed waits
+of 5-12 s, so it is unchanged.
+
+**Audit of the other promoted install routes** (lead 2026-10-30, after the
+acc-t23 run on bfb587cd). Every promoted step file was searched for an action
+with more than one menu key. Seven titles had repeated arrows in one action:
+- biomenace and keen4: down x3, in the game's own menu;
+- duke3d and shadowwarrior: down x2, twice, in 3D Realms SETUP;
+- hocus: up x5 twice and down x2, in its SETUP;
+- jazz: down x4 and down x2, in its SETUP;
+- terminal: down x5, in the DIGPAK driver list.
+
+These now go through `Steps.arrows` in the step-file generator: one key per
+step, held 0.2 s, then a quiet settle with `changed=true` (3 s still, 60 s
+timeout). The step names note the position, e.g. "Down 2/2: Sound Blaster
+highlighted". wacky's draft also has repeated arrows, but it is still
+parked.
+
+The other multi-key actions left are the Backspace runs that clear text-mode
+path fields; those go through the BIOS key buffer.
+
+Each title was explored again on bfb587cd, under the usual four parallel
+explorations. Every capture was checked, and every exploration had 0
+unmatched settles and a tree byte-identical to the earlier pins. Each
+calibration was then reset and promoted again (reviewer Lead):
+
+| Title | Run | Measured | compare-installed |
+| --- | --- | --- | --- |
+| keen4 | `0082e099` | 389 s | PASS, 7 same + `CONFIG.CK4` |
+| biomenace | `d7540e23` | 526 s | PASS, 14 same + `CONFIG.BM1` |
+| hocus | `7b49bf3a` | 403 s | PASS, 10 same + `HOCUS.SAV` |
+| duke3d | `6754e1e9` | 555 s | PASS, 17 same + `DUKE3D.CFG` |
+| jazz | `b420d551` | 365 s | PASS, 77 same + `MDRV004D.MUS` |
+| terminal | `f85c7ff7` | 465 s | PASS, 36 same + `SETUP.CFG`, `SOUNDRV.COM` |
+| shadowwarrior | `0fb3aec4` | 804 s | PASS, 13 same + `SW.CFG` |
+
+These replace `e6ce5c49` (duke3d) and `bdc437d0` (shadowwarrior). All
+acc-install timeouts stay at 2,400 s.
+
+Blake Stone's install route (acc-t23 `5d6ee39d`) already used one key per
+step. It slipped because the JAM intro logo was still on screen 120 s after
+`BS_AOG.EXE`, so every later key landed one screen early. Those intro screens
+run on the game's timer. Two changes follow:
+- The start step now waits a fixed 300 s. The menu steps settle within 60 s
+  instead of 120 s, which keeps the session inside its 7,200 s budget.
+- In `11fceddb` the shareware screens after Y ("Goldfire must be stopped!",
+  "You'll never succeed Stone!") waited more than 300 s for a key or their
+  timer. The quit is now Y, Enter, Enter, as in the gameplay quit. An Enter
+  that reaches the DOS prompt only prints a new prompt.
+
+Exploration `51c96655` (bfb587cd) passed with 30/30 steps and 0 unmatched:
+- At 300 s the title is on screen, and Enter opens MAIN OPTIONS.
+- Down, Down reach Game Options; Sound and the sound settings follow.
+- Esc x3 brings up the quit prompt, then Y and the two shareware screens,
+  and Enter returns to DOS.
+
+It was re-promoted (reviewer Lead, measured 843 s, timeout 2,400 s);
+compare-installed PASS, 18 same + `CONFIG.BS1`. `CONFIG.BS1` differs from
+the earlier pin in one byte (offset 742: 0x4f where the old pin had 0x4b).
+This is state the game writes into its own config, so the tree was re-pinned
+(`pin-installed`).
 
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
