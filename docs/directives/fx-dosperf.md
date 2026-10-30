@@ -370,3 +370,24 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path: the last six 
 - Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf9-report.md`.
+
+**Amendment 8, addendum (2026-10-30 11:45): the journal grows far beyond the bytes copied.** The worktree may hold early edits from a first start; review them.
+
+| Title (run, image af6a3cec) | File copied | File size | Expected journal (≈2× + metadata) | Journal at the ENOSPC | Ratio |
+|---|---|---|---|---|---|
+| terminal `f5b671e8` | TV12S.SHR | 3,748,866 B | ≈7.6 MB | 76,064,256 B (21 cycles of 3.6 MB) | ≈10× |
+| duke3d `89de570f` | DN3DSW13.SHR | 5,848,108 B | ≈12 MB | 43,287,040 B | ≈3.6× |
+| hexen `5f247401` | HEXEN.WAD | 10,644,136 B | ≈23 MB | 27,086,336 B | — |
+| shadowwarrior `74dda2d3` | SWSW12.SHR | 13,233,269 B | ≈26 MB | 21,981,184 B | fault before the end |
+
+- terminal's COPY step ran 298 s. On image `90e64163` (before amendment 6), terminal faulted at 7,569,408 B, a ratio of 2.0: almost done when the old 30 s deadline cut it.
+- Every cycle looks the same: `lazy-defer reason=capacity pending=3520`, then `lazy-run ms=4600-5100 io_ms=4500-5000 drained=3520 advanced_bytes=3604992`. Every few cycles there is one `ms=8600-8900 pending=0->0`.
+
+**Reading.** With the no-progress deadline, the writer keeps making "progress" while writing far more than the file, so the ENOSPC is a consequence. `dos_unified_ifs.c` (around line 320) says admission and deadline failures are retryable and that "Retry replays the same byte range". A replay that appends new records for the same sectors, advances the file position, or allocates inner clusters again would amplify exactly like this. The inner C: (about 70 MB free at the start) or a per-sector table would then be what fills.
+
+**Required, before anything else:** reproduce the amplification with a COPY whose writes hit capacity admission several times. Make a retry idempotent:
+- the same sectors are overwritten in the active batch, never appended twice;
+- the position is never advanced by a failed slice;
+- no cluster is allocated twice.
+
+Assert that journal bytes per file byte stay at about 2× through 20 capacity cycles. Then re-check the ENOSPC with the amplification gone.
