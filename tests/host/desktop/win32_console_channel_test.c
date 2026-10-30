@@ -22,6 +22,8 @@ int desk_w32_fresh_clients(const struct ciuki_proc_system *s,const struct ciuki_
 {(void)s;(void)r;(void)pid;abort();}
 void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
 {(void)d;(void)title;(void)text;(void)error;abort();}
+void desk_shell_notice_dialog(struct desktop *d,const char *title,const char *text,int icon,int kind,uint32_t pid,uint32_t flags,const char *details)
+{(void)d;(void)title;(void)text;(void)icon;(void)kind;(void)pid;(void)flags;(void)details;abort();}
 void desk_put32(uint8_t *p,uint32_t v) {(void)p;(void)v;abort();}
 uint32_t desk_get32(const uint8_t *p) {(void)p;abort();}
 uint32_t desk_w32_record(void *record,uint32_t size)

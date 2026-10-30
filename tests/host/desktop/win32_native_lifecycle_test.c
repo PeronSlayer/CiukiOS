@@ -27,8 +27,14 @@ static int authorized=1;
 static pthread_t desktop_thread;
 static unsigned native_launches,dos_launches;
 static int expected_show=1;
+static unsigned expected_origin;
+static _Atomic unsigned autoplay_fixture;
+static unsigned autoplay_spawned, autoplay_release;
+static int autoplay_report;
+static uint32_t autoplay_pid=701;
+static _Thread_local int autoplay_rpc;
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
-{assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,"D:\\INSTALL.BAT"));dos_launches++;return 152;}
+{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,"D:\\INSTALL.BAT"));dos_launches++;return 152;}
 static int readiness;
 static unsigned idle_enabled,idle_calls,idle_finished,idle_boot_checks;
 static uint64_t fixture_ms;
@@ -57,10 +63,16 @@ static int launch(struct desktop *d,const struct desk_program *p)
     assert(!strcmp(p->name,"control") && !strcmp(p->path,"/Programs/control"));
     assert(!d->launch_arg && !strcmp(d->launch_argv[0],"--panel=display") && !d->launch_argv[1]);
     assert(d->launch_show==expected_show);
+    assert(d->launch_request.origin==expected_origin);
     native_launches++;return 151;
 }
 void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
 {(void)d;(void)title;(void)text;(void)error;assert(0);}
+void desk_shell_notice_dialog(struct desktop *d,const char *title,const char *text,int icon,int kind,uint32_t pid,uint32_t flags,const char *details)
+{(void)d;(void)title;(void)text;(void)icon;(void)kind;(void)pid;(void)flags;(void)details;assert(0);}
+void desk_launch_origin(struct desktop *d,unsigned origin,const char *label)
+{(void)label;d->launch_request.origin=origin;}
+
 uint32_t desk_w32_record(void *record,uint32_t bytes)
 {
     if(((struct ciuki_w32_header *)record)->operation==W32_SYSTEM){
@@ -72,19 +84,23 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     }
     if(((struct ciuki_w32_header *)record)->operation==W32_REPORT){assert(bytes==sizeof(struct ciuki_w32_report_args));return 0;}
     struct w32r_service *a=record;assert(bytes==sizeof(*a));if(a->service==2){
-        if(__atomic_load_n(&idle_enabled,__ATOMIC_ACQUIRE)){a->result=1;a->endpoint=7;}else a->error=1062;
+        if(autoplay_fixture || __atomic_load_n(&idle_enabled,__ATOMIC_ACQUIRE)){a->result=1;a->endpoint=7;}else a->error=1062;
         return 0;
     }assert(a->service==1);
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
     else {
         assert(a->action==3);
-        if(accept_pending){a->result=1;a->endpoint=61;a->pid=701;accept_pending=0;}
+        if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
     }
     return 0;
 }
 static int spawn_after_registration;   /* after a registry exchange succeeded the respawn carries no --fresh-clients */
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags)
 {
+    if (autoplay_fixture && !strcmp(path,"/System/Win32/shell-launch")) {
+        assert(count==1 && maps[0].target==4 && !strcmp(argv[1],"0"));
+        accept_pending=1; __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
+    }
     /* The snapshot lists a live pid 700: a survivor of an earlier desktop
      * when this process's pid is above it (no reset), a child otherwise;
      * after a registry exchange succeeded the respawn carries no flag. */
@@ -97,13 +113,15 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 static unsigned kills;   /* review P2-7: the bounded shutdown's SIGKILL */
 int __wrap_kill(pid_t pid,int signo){assert(pid==(int)(100+starts) && (signo==SIGTERM || signo==SIGKILL));if(signo==SIGKILL)kills++;else signals++;return 0;}
 int desk_add_client(struct desktop *d,int fd){assert(fd==61);d->clients[1].channel=fd;return 1;}
-int ciuki_channel_pair(int *fds){(void)fds;assert(0);return -1;}
+int ciuki_channel_pair(int *fds){assert(autoplay_fixture);assert(!pipe(fds));autoplay_report=fds[0];return 0;}
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
     memcpy(&idle_packet,m->data,sizeof(idle_packet));
     if(idle_packet.kind==W32R_BEGIN){
         struct w32r_request r;memcpy(&r,idle_packet.bytes,sizeof(r));
+        autoplay_rpc=autoplay_fixture && (r.op==W32R_OPEN || r.op==W32R_CLOSE);
+        if (autoplay_rpc) return 0;
         assert(r.op==W32R_SHUTDOWN && r.index==W32R_SHUTDOWN_POLL);
         if(r.flags)__atomic_add_fetch(&idle_boot_checks,1,__ATOMIC_RELEASE);
         unsigned n=__atomic_add_fetch(&idle_calls,1,__ATOMIC_RELEASE);
@@ -114,11 +132,15 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
+    if (autoplay_fixture && fd==autoplay_report) {
+        if (!__atomic_load_n(&autoplay_release,__ATOMIC_ACQUIRE)) {errno=EAGAIN;return -1;}
+        memset(m,0,sizeof(*m));m->sender_pid=900;m->length=8;desk_put32(m->data,autoplay_pid);return 1;
+    }
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
     memset(m,0,sizeof(*m));m->length=256;
     struct w32r_packet p={.version=1,.id=idle_packet.id,.kind=idle_packet.kind,.total=sizeof(struct w32r_reply)};
     p.offset=p.kind==W32R_READ?sizeof(struct w32r_reply):idle_packet.total;
-    if(p.kind==W32R_READ){struct w32r_reply r={.version=1};memcpy(p.bytes,&r,sizeof(r));__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);}
+    if(p.kind==W32R_READ){struct w32r_reply r={.version=1};memcpy(p.bytes,&r,sizeof(r));if(!autoplay_rpc)__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);}
     memcpy(m->data,&p,sizeof(p));return 1;
 }
 static void idle_traffic(struct desktop *d)
@@ -156,6 +178,38 @@ static void idle_traffic(struct desktop *d)
     advance(111000);desk_w32_poll(d);wait_for(&idle_finished,5);
     puts("PASS desktop idle: blocked 2 s RPC off frame thread, one persistent worker, boot once, 500 ms HWND/launch and 5 s quiet intervals");
 }
+static void *autoplay_launch_thread(void *arg)
+{
+    assert(desk_w32_launch_origin(DESK_W32_PE,arg,DESK_LAUNCH_AUTOPLAY)==(int)autoplay_pid);
+    return NULL;
+}
+static void autoplay_handoff(struct desktop *d)
+{
+    struct desk_launch_record r={.label="Setup",.target="D:\\SETUP.EXE",.show=1};
+    autoplay_fixture=1; pthread_t worker;
+    assert(!pthread_create(&worker,NULL,autoplay_launch_thread,&r));
+    wait_for(&autoplay_spawned,1);
+    assert(d->launch_pid_origin(d,0));
+    uint64_t begin=real_ms(); desk_w32_poll(d);
+    assert(real_ms()-begin<50 && accept_pending);
+    /* The game becomes exclusive while the helper's result is still held. */
+    d->v3_lease_state=1; d->v3_lease_pid=555;
+    __atomic_store_n(&autoplay_release,1,__ATOMIC_RELEASE); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);
+    assert(!accept_pending && !d->launch_pid_origin(d,0));
+    assert(d->clients[1].pid==701 && d->clients[1].launch_origin==DESK_LAUNCH_AUTOPLAY);
+    assert(d->v3_lease_state==1 && d->v3_lease_pid==555);
+    /* No waitpid notification for a helper/broker's child. The process
+     * directory no longer lists it; the next launch reclaims its binding. */
+    autoplay_pid=702;
+    assert(!pthread_create(&worker,NULL,autoplay_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    assert(d->launch_pid_origin(d,701)==DESK_LAUNCH_SHELL);
+    desk_w32_poll(d); assert(d->clients[1].pid==702 && d->clients[1].launch_origin==DESK_LAUNCH_AUTOPLAY);
+    desk_w32_child_exited(d,702,0); assert(d->launch_pid_origin(d,702)==DESK_LAUNCH_SHELL);
+    d->v3_lease_state=0; autoplay_fixture=0;
+    puts("PASS fx-lowdisk Win32 AutoPlay: held launch report never blocks frame service; transport waits for PID provenance across later exclusive entry, exit clears binding");
+}
+
 int main(void)
 {
     assert(desk_restart_process_alive(700));directory_state=CIUKI_PROC_STOPPING;assert(desk_restart_process_alive(700));
@@ -228,6 +282,7 @@ int main(void)
     assert(session.clients[1].awaiting_frame && session.clients[1].launch_feedback_remote);
     assert(!session.clients[1].window && !session.launch_remote_count && !session.launch_remote_until);
     assert(session.clients[1].launched_ns==400000000000ull);
+    autoplay_handoff(&session);
     puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
     return 0;
 }

@@ -4205,7 +4205,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     int foreground=d->menu_open ? d->menu_focus : d->focus;
     int background=notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
         d->clients[foreground].window && !d->clients[foreground].minimized) ||
-        d->sh.levels || d->sh.switcher);
+        d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen);
     if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
@@ -4359,6 +4359,13 @@ static void confirm_answer(struct desktop *d, int index, int yes)
 }
 static void message_class(struct desktop *d, const char *title, const char *text, int error, int notice)
 {
+    if (notice) {
+        desk_shell_notice_dialog(d,title,text,error,0,0,0,NULL);
+        return;
+    }
+    /* Run the old dialog's callbacks before installing this dialog's data. */
+    int old=internal_find(d,DESK_INTERNAL_MESSAGE);
+    if (old>=0) desk_drop_client(d,old);
     snprintf(d->sh.message_title, sizeof(d->sh.message_title), "%s", title);
     snprintf(d->sh.message_text, sizeof(d->sh.message_text), "%s", text);
     d->sh.message_kind = error;
@@ -4366,6 +4373,45 @@ static void message_class(struct desktop *d, const char *title, const char *text
     if (!d->shell) return;
     shell_notice_record("message",error,title,text);
     internal_open(d, DESK_INTERNAL_MESSAGE, notice);
+}
+static void service_notice_next(struct desktop *d)
+{
+    if (!d->sh.notice_count || internal_find(d,DESK_INTERNAL_MESSAGE)>=0 ||
+        d->sh.confirm || d->v3_dialog_kind || d->power.state) return;
+    const struct sh_service_notice *n=&d->sh.notices[d->sh.notice_head];
+    snprintf(d->sh.message_title,sizeof(d->sh.message_title),"%s",n->title);
+    snprintf(d->sh.message_text,sizeof(d->sh.message_text),"%s",n->text);
+    d->sh.message_kind=n->icon;
+    d->v3_dialog_kind=n->dialog_kind; d->v3_dialog_pid=n->pid; d->v3_restart_flags=n->flags;
+    d->v3_details_open=0; snprintf(d->v3_details,sizeof(d->v3_details),"%s",n->details);
+    if (internal_open(d,DESK_INTERNAL_MESSAGE,1)<0) {
+        d->v3_dialog_kind=0; d->v3_dialog_pid=0;
+        return;
+    }
+    desk_sound(d,du_message_sound(n->icon));
+    shell_notice_record("message",n->icon,n->title,n->text);
+    d->sh.notice_head=(d->sh.notice_head+1)%SH_NOTICE_QUEUE; d->sh.notice_count--;
+}
+void desk_shell_notice_dialog(struct desktop *d, const char *title, const char *text,
+                             int icon, int kind, uint32_t pid, uint32_t flags, const char *details)
+{
+    if (!d->shell) {
+        snprintf(d->sh.message_title,sizeof(d->sh.message_title),"%s",title);
+        snprintf(d->sh.message_text,sizeof(d->sh.message_text),"%s",text);
+        d->sh.message_kind=icon;
+        return;
+    }
+    if (d->sh.notice_count==SH_NOTICE_QUEUE) {
+        fprintf(stderr,"[desktop] service notice queue full title=%.47s\n",title);
+        return;
+    }
+    unsigned at=(d->sh.notice_head+d->sh.notice_count)%SH_NOTICE_QUEUE;
+    struct sh_service_notice *n=&d->sh.notices[at];
+    snprintf(n->title,sizeof(n->title),"%s",title); snprintf(n->text,sizeof(n->text),"%s",text);
+    snprintf(n->details,sizeof(n->details),"%s",details ? details : "");
+    n->icon=icon; n->dialog_kind=kind; n->pid=pid; n->flags=flags;
+    d->sh.notice_count++;
+    service_notice_next(d);
 }
 void desk_shell_message_class(struct desktop *d, const char *title, const char *text, int icon)
 { message_class(d,title,text,icon,0); }
@@ -5415,6 +5461,7 @@ void desk_shell_motion(struct desktop *d)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    service_notice_next(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         if (c->window && c->notice_flash_ns && d->now_ns>=c->notice_flash_ns) {

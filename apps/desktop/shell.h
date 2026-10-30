@@ -146,6 +146,12 @@ struct sh_dnd {
     int icons[SH_DRAG_IMAGE_ITEMS]; unsigned icon_count;   /* desktop source: dragged icons drawn */
     struct desk_box image;            /* drag image bounds as last painted */
 };
+#define SH_NOTICE_QUEUE 16u
+struct sh_service_notice {
+    char title[48], text[320], details[640];
+    int icon, dialog_kind;
+    uint32_t pid, flags;
+};
 struct desk_shell {
     struct lr_state lowres;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() last painted */
@@ -237,6 +243,8 @@ struct desk_shell {
     char run_saves[DESK_RUN_MRU][DESK_RUN_MAX];
     unsigned run_save_count;
     char message_title[48], message_text[320];
+    struct sh_service_notice notices[SH_NOTICE_QUEUE];
+    unsigned notice_head, notice_count;
     unsigned modifiers;             /* DU_SHIFT | DU_CTRL | DU_ALT from the raw key stream */
     int logo_down, alt_routed, alt_used, alt_code;
     /* G4 (KB-12, KB-13): Windows keys held (bit 0 left, bit 1 right) and the keys
@@ -351,6 +359,8 @@ int desk_internal_notice(struct desktop *, int kind);
 /* Asynchronous service messages never acquire foreground input from a window. */
 void desk_shell_notice(struct desktop *, const char *title, const char *text, int error);
 void desk_shell_notice_class(struct desktop *, const char *title, const char *text, int icon);
+void desk_shell_notice_dialog(struct desktop *, const char *title, const char *text,
+                             int icon, int kind, uint32_t pid, uint32_t flags, const char *details);
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
 enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */ };

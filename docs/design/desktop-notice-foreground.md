@@ -36,7 +36,7 @@ that placement does not create modal ownership.
 Direct user-action messages remain owned modal dialogs. Balloons only
 activate a dialog when the user clicks them. AutoPlay can present a prompt
 behind a windowed DOS Box or another application, while automatic launches
-continue to wait for DOS input ownership to end. Menu, drag, shell-dialog
+wait for DOS input ownership and exclusive display use to end. Menu, drag, shell-dialog
 and in-flight launch deferral remain intact.
 
 An activated service notice is still unowned. The existing renderer therefore
@@ -45,29 +45,50 @@ that change only: a host-fixture control restoring old ownership reproduced
 all old hashes, and pixel comparison isolates 221 (Ciuki Blue) or 290
 (Platinum) changed pixels to the minimize button. No other visual is changed.
 
+## Amendment 1: asynchronous ownership
+
+Round 2 decision, 2026-10-30: Microsoft's Q97925 and SetForegroundWindow
+rules above distinguish presentation from permission to activate. Checking
+only when AutoPlay submits a launch cannot protect an exclusive session
+entered before CREATE arrives. Keep remembered actions pending during DOS
+fullscreen or an exclusive display lease, and retain AutoPlay provenance
+through native spawn and Win32 worker/transport handoff. Check that provenance
+again at CREATE, show and activation; a late window requests taskbar attention
+without releasing the foreground application's input or lease. Console
+enumeration waits during exclusive display use so its asynchronous creation
+cannot bypass that rule.
+
+Service messages wait in a bounded FIFO while the singleton message window
+is occupied. Enqueueing changes neither its text nor its confirmation/crash/
+restart state. Each queued entry retains its own optional dialog action and
+details, installed only on presentation. Delivery runs on the next shell
+service turn after closure, outside close/answer callbacks. The queue has
+16 entries; overflow is diagnosed and the incoming notice is discarded
+without touching an existing dialog. No new panic path is used.
+
 ## Activation audit
 
 All production `desk_focus()` callers under `apps/desktop/` are classified
 below by enclosing function. Native/Win32 clients' own CREATE/ACTIVATE
-requests are recorded separately: this change governs desktop service
-windows, not a new foreground-lock implementation for the public USER API.
+requests are recorded separately: AutoPlay provenance guards asynchronous
+CREATE/ACTIVATE/PLACE; other public USER API behavior retains its policy.
 
 | File / caller(s) | Foreground policy and reason |
 | --- | --- |
 | `input.c`: `desk_geometry_begin`, `input` (modal redirection, right button, left button) | Explicit move/resize or pointer activation; may focus. |
 | `client.c`: `desk_drop_client` (clear, successor) | Selects a successor if the destroyed window held focus, or no window has focus. Removing an unactivated service notice preserves even desktop/menu input; never replaces another window's focus. |
-| `client.c`: `desk_receive` / CREATE_WINDOW | Application-created native window; existing application launch behavior. |
+| `client.c`: `desk_receive` / CREATE_WINDOW | Native launch origin is bound when its slot is reserved, before asynchronous spawn. Late AutoPlay CREATE uses background placement and attention during another process's DOS fullscreen or display lease; it never sends activation or changes saved menu focus. Other launches retain existing behavior. |
 | `client.c`: `desk_minimize` (modal target, restore, successor), `desk_minimize_all`, `desk_arrange_undo` | User window-management commands; may restore/change focus. |
 | `client.c`: `session_escalate`, `desk_user_close`, `session_step` | End Task / user-requested close or session shutdown; existing modal save/end-task interaction. |
 | `client.c`: `desk_task_switch` | Explicit task-switch request; may focus. |
 | `client.c`: `desk_power_cancel` | Restores the focus saved before the shutdown/session interaction. |
-| `client.c`: `desk_v3_receive` (CREATE, hide successor, owned-modal redirect, ACTIVATE, deactivate successor) | Win32/native v3 application window requests; existing USER behavior, outside service-notice scope. CRASH/RESTART messages now use service notices. |
+| `client.c`: `desk_v3_receive` (CREATE, hide successor, owned-modal redirect, ACTIVATE, deactivate successor) | AutoPlay origin is copied from the authenticated transport to every created window. CREATE and ACTIVATE recheck exclusive ownership; PLACE cannot activate a late modal AutoPlay window over the exclusive owner. Other USER behavior is retained. CRASH/RESTART state is queued with its notice instead of overwriting the active dialog. |
 | `shell.c`: `desk_menu_open`, `desk_menu_close` | User menu owns input temporarily, then restores the saved focus. |
 | `shell.c`: `act` (address, task focus/zoom/close/properties) | Explicit menu commands; may focus. |
 | `shell.c`: `desktop_icon_rename_begin` | User renaming a desktop item; desktop takes input. |
 | `shell.c`: `dnd_finish`, `dnd_commit`, `dnd_tick` | User drag/drop, menu restoration, hover-to-raise during a drag; may focus. |
 | `shell.c`: `switcher_finish` | Explicit Alt+Tab selection; may focus. |
-| `shell.c`: `internal_open` (existing window, new window) | Explicit `desk_internal_open` retains activation. `desk_internal_notice` never activates over an existing foreground window; unowned, lower stack band and timed taskbar attention. |
+| `shell.c`: `internal_open` (existing window, new window) | Explicit `desk_internal_open` retains activation. `desk_internal_notice` never activates over an existing foreground window or exclusive owner; unowned, lower stack band and timed taskbar attention. Service-message entry points queue before changing any singleton data, so their presentation never replaces a live message. |
 | `shell.c`: `lowres_notice` | Called only by a balloon/tray click; user activation may focus/restore the notice. |
 | `shell.c`: `desk_shell_button` | User taskbar click, restore/activate; may focus. |
 | `shell.c`: `taskbar_set`, `taskbar_blur`, `taskbar_keys` | Explicit taskbar keyboard navigation and saved-focus restoration; may focus. |
@@ -82,7 +103,7 @@ Message and indirect window-creation paths:
 | Path | Policy |
 | --- | --- |
 | `desk_shell_lowres_present` | Low space, full disk and memory: service notice plus nonactivating balloon. Fullscreen/busy deferral retained. |
-| `autoplay.c`: `desk_autoplay_service`, launch/save failure paths | Prompt and errors use service notices. Windowed DOS focus no longer suppresses prompt presentation; it still prevents an automatic launch. |
+| `autoplay.c`: `desk_autoplay_service`, launch/save failure paths | Prompt and errors use service notices. Windowed DOS focus permits prompt presentation; automatic launches wait. Both DOS fullscreen and an exclusive display lease defer service/automatic launch with the action retained, including the AP_READY to AP_LAUNCH_PENDING interval. |
 | `desktop.c`: media-check, self-test, shortcut-edit/launch completions | Service notices; delayed service results do not activate. |
 | `client.c`: `desk_display_start_recover`, `desk_launch_completed`, `desk_w32_fault_dialog`, CRASH/RESTART dispatch | Service notices; unrelated programs retain input. The Run result helper keeps a modal error when Run itself is still foreground. |
 | `win32_native.c`: restart request, restart progress, launch errors | Service notices. The request no longer releases an unrelated foreground pointer/lease. Confirmed restart retains its existing shutdown behavior. |
@@ -91,5 +112,17 @@ Message and indirect window-creation paths:
 | `run_ui.inc`: browse completion, late Run result | Background results preserve focus; the current Run command's modal error retains activation. |
 | `desk_shell_message[_class]`, `desk_shell_confirm` other than Cleanup | Retained for direct menu, keyboard, icon, accessibility-hotkey, shutdown and DOS-mode commands. They create an owned modal dialog because the user requested the interaction. |
 | `desk_shell_notify`, program balloons, notification timers | Only paint/damage/sound; never focus. Clicking balloon/tray details invokes the corresponding user-action dialog. |
-| `win32_console_impl.h`: `dc_sync` | Presents a launched Win32 console application, not a system notice; retains application launch behavior. |
+| `desktop.c`: `links_thread`; `win32_launch.c`: `ciuki_win32_shell_launch_origin`; `win32_native.c`: `launch_execute`, `desk_w32_poll` | The worker's explicit request origin travels to ELF/DOS handoff and PE PID binding. Win32 transport admission waits for an in-flight AutoPlay report; a transport accepted at that boundary waits before parsing until its origin resolves. CREATE cannot race ahead of provenance. Direct-child exit clears bindings; the next AutoPlay launch also checks the process directory off-thread, reclaiming exited helper/broker children that the desktop cannot reap with waitpid. |
+| `win32_console_impl.h`: `desk_console_poll` | Console enumeration retains ordinary launch behavior but waits during DOS fullscreen or an exclusive display lease. The server keeps the pending console; it is not opened and activated over the exclusive session. |
 | Other internal windows: About, Run, Programs, game data, shortcut properties/wizard, Shutdown, End Task, shutdown progress | Explicit user command or its session-management continuation; retain activation. |
+
+Service-triggered destruction and callbacks:
+
+| Path | Effect on foreground ownership |
+| --- | --- |
+| `shell.c`: `message_class`, `desk_shell_notice_dialog`, `service_notice_next`, `desk_internal_closed` | Service arrivals enqueue without destruction, callback execution, shared-state mutation or successor selection. FIFO delivery occurs on a later shell turn after the user closes/answers the existing message. Ordinary user-action replacement runs the old close callbacks before installing the new data. Optional crash/restart action and details belong to each queued entry. |
+| `win32_native.c`: `restart_closing_pending`, `restart_notice` kind 3 | Restart progress is created only when no message or queued notice exists; its stable window ID is recorded only after actual creation. Cancellation closes only that ID and clears the pending request. It cannot bind to or destroy a user's Delete confirmation or leave queued progress after cancellation. |
+| `autoplay.c`: media update/eject, Shift cancellation | Removes only the AutoPlay prompt. An inactive prompt's removal preserves foreground input through `desk_drop_client`; an explicitly activated prompt may select its successor on closure. |
+| `folder.c`: transfer completion, shortcut-picker closure | Completion drops only the operation's own progress window. Background progress removal preserves focus; closing an explicitly active progress window selects a successor. User confirmation/message windows are not reused as progress. Wizard closure is the continuation of the user's wizard command. |
+| `run_ui.inc`: successful Run completion | Closes only the matching Run window, checked against its command text; a different message/confirmation is untouched. |
+| `desktop.c`: launch failure/early exit; `win32_console_impl.h`: console removal | Drops the reserved transport or the exited process's own window. Background removal preserves input; destruction of the foreground application's own window may choose a successor. |

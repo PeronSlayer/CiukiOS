@@ -243,6 +243,7 @@ static int current_media(const struct desk_autoplay *a)
 }
 static int input_owned(const struct desktop *d, int prompt)
 {
+    if (d->sh.lowres.memory.fullscreen || d->v3_lease_state) return 1;
     /* Windows Shell 4.70+ asks the foreground app to cancel AutoRun;
      * ordinary focus is not cancellation (Microsoft autoplay-reg). Files
      * may stay open across eject/reinsert. Keep shell commands/dialogs and

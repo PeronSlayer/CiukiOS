@@ -622,6 +622,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
     c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
+    c->launch_origin=d->launch_request.origin;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
 }
@@ -2649,6 +2650,8 @@ __attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENO
 /* Optional f5-07A/f5-08 adapters. Until integrated, operations fail explicitly. */
 __attribute__((weak)) int ciuki_win32_shell_launch(const struct desk_launch_record *record)
 { (void)record; return -ENOSYS; }
+__attribute__((weak)) int ciuki_win32_shell_launch_origin(const struct desk_launch_record *record, unsigned origin)
+{ (void)origin; return ciuki_win32_shell_launch(record); }
 __attribute__((weak)) int ciuki_win32_shell_restart(uint32_t pid, uint32_t flags)
 { (void)pid; (void)flags; return -ENOSYS; }
 /* f5-08 supplies this transaction: switch/delegate, or synchronously revoke
@@ -2991,7 +2994,7 @@ static void *links_thread(void *arg)
                 char unresolved[260]; snprintf(unresolved,sizeof(unresolved),"%s",r->target[0]?r->target:path);
                 result=open_with_record(unresolved,r);
             }
-            if (!result) result=ciuki_win32_shell_launch(r);
+            if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
             pthread_mutex_lock(&w->mutex); w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else links_scan_once(w,games);
