@@ -1,5 +1,47 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 7: bounded diagnostics, cancellation and clean idle work
+
+Research and implementation decision, 2026-10-30. Re-read Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+and the owner's Windows 98 Resource Kit in place at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/`: `wrkc10_6.htm`,
+"VCACHE and CDFS Supplemental Cache", and `wrkc28_5.htm`, "VFAT File System".
+The primary sources describe protected-mode read/write caching and distinguish
+write-behind from synchronous File-Commit calls. They do not prescribe CiukiOS
+gate admission or timeout constants. This amendment retains that write-behind
+model and the existing durability protocol.
+
+The lead review's P1 was addressed first: both optional lazy-run diagnostic
+snapshots now try the provider gate once. If either sample cannot be taken,
+the paired diagnostic is omitted. Request-aware mandatory flush admission
+and uncancellable snapshot retirement remain intact. A diagnostic cannot
+keep `save_lazy_busy` pinned waiting for another provider operation.
+
+Capacity admission checks shared request status (including cancellation)
+before checking the local no-progress and hard-limit timers. Cancellation
+therefore retains the shared checker's precedence when both expire together.
+
+Clean idle work is skipped before private FAT writer-turn admission when
+the provider gate is free, the journal has no pending sectors or writeback,
+there is no failed-flush debt, and the private FAT has neither publication
+nor mirror repair pending. The observation has no preemption point under
+the existing IRQ guard. Production logical FAT writes bypass the shared dirty
+cache (`fat.c:writesec`), so those conditions establish a clean point without
+taking the private writer turn. A subsequent write rearms the idle deadline.
+Dirty capacity assistance, frozen batches, repair and failed-flush retries
+continue through the existing flush path.
+
+`tests/host/dosvm_persistent_test.inc` exercises production capacity/poll
+helpers with occupied provider gates before and after flush, cancellation
+at the 30-second and ten-minute boundaries (with and without simultaneous
+shared expiry), and clean idle work with an occupied private writer turn.
+The volume flush fixture also checks that publication, mirror and retry debt
+still invoke the FAT boundary even with an empty journal. Real FAT repair,
+snapshot overlap and replay remain covered by persistent saves and H57.
+Exact commands, outcomes and sandbox limitations are recorded in
+`build/codex/fx-dosperf8-report.md`; host results are not hardware evidence.
+
 ## Amendment 6: progress budgets and commit accounting
 
 Research and implementation decision, 2026-10-30. Re-read the owner's
