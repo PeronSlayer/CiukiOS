@@ -1990,6 +1990,9 @@ f3-41 VBE rule that any dirty page redraws every row.
   modeled (window or VBE full screen); native VGA full screen keeps direct
   adapter I/O, and any trapped VGA access there takes the ordinary exit.
   Mouse callbacks due also refuse lean exits in protected mode.
-- The SB16 DSP ports (22xh), the keyboard (60h/64h) and the game port
-  (201h) keep the ordinary exit; so do exits during a
-  CLI-seed demand window (fx-16) and every exit with a pending IRQ.
+- The SB16 DSP ports (22xh) and the keyboard (60h/64h) keep the ordinary
+  exit. fx-gameport admits byte game-port (201h) cycles through the same
+  guarded lean path and the authoritative joystick RC handler; absent axes
+  remain high. See [fx-gameport validation](../validation/fx-gameport.md).
+  A CLI-seed demand window (fx-16) and every exit with a pending IRQ still
+  require the ordinary path.
