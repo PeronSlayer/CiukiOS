@@ -36,3 +36,19 @@ Research both the exact Windows 98 notice (who shows it, when, which thresholds)
 - Run sequentially with `nice -n 19` and leak detection: the desktop host tests (`discover -s tests/host/desktop`), the taskbar and window model tests, user32 and the acceptance tests.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-lowdisk-report.md`.
+
+## Amendment 1 (2026-10-30 15:02, lead): review findings, round 2 in the same worktree
+
+Round 1 (`3abe8971d`) is not merged. The review (`build/codex/fx-lowdisk-review-1455.md`) confirmed the notice policy, the flashing and the Windows 98 thresholds (KB Q191824). It also found two gaps that the audit missed. Continue in `/home/peronslayer/Desktop/CiukiOS-wt-fx-lowdisk` on the branch head, effort `high`.
+
+1. **P1: remembered AutoPlay actions can interrupt an exclusive 3D session** (`autoplay.c:251`, `:290`; `input_owned()` does not check `v3_lease_state`; the launched window's CREATE activates it at `client.c:1008`, and `desk_focus()` revokes the game's lease at `input.c:188`).
+   - Defer automatic AutoPlay launches while DOS full screen or an exclusive display lease is active, keeping the pending action.
+   - Carry the AutoPlay origin through asynchronous presentation, so that a launch already underway never activates over an exclusive session entered later.
+   - **Test:** remembered actions under both full-screen modes.
+2. **P2: a service notice can destroy the user's modal confirmation** (`shell.c:4219`, `:4362`: the singleton `DESK_INTERNAL_MESSAGE` window is shared; `desk_internal_closed()` at `:4305` treats the replacement as No/Cancel and moves the focus).
+   - Queue service notices while a message or confirmation is present, or give notices their own windows and per-window state.
+   - Replacing a notice must never run another dialog's close or answer callbacks.
+   - **Test:** a delayed service result arriving during an owned Delete confirmation, whose answer and focus are kept.
+3. **Complete the audit:** add service-triggered window destruction and automatic-launch activation through CREATE to the focus-path audit in `docs/design/desktop-notice-foreground.md`.
+
+**Rules.** The same as round 1. Write "Round 2" into `build/codex/fx-lowdisk-report.md`.
