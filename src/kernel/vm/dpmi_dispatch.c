@@ -276,7 +276,7 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
                 struct dpmi_record *candidate = &d->rec[n - 1];
                 if (candidate->client != d->clients || !(candidate->flags & DPMI_RF_HWINT)) continue;
                 r = candidate;
-                for (unsigned i = n; i < depth; i++) dosvm_isr_end(v, &d->rec[i]);
+                for (unsigned i = n; i < depth; i++) dosvm_irq_complete(v, &d->rec[i]);
                 dpmi_unwind(v, n);
                 v->perf.isr_late_return++;
                 uint64_t tick = g_ticks;
@@ -293,7 +293,7 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
     }
     struct dpmi_record rec = *r;
     struct v86_frame result = *f;
-    dosvm_isr_end(v, &rec);
+    dosvm_irq_complete(v, &rec);
     dpmi_unwind(v, d->depth - 1);
     dpmi_set_pm(v, rec.saved_pm);
     *f = rec.saved;
@@ -1269,7 +1269,7 @@ void dpmi_irq_resync(struct dosvm *v, struct v86_frame *f)
             bool vif = r->vif;
             if_recovery_end(v, f);
             dpmi_return_cancel(v);
-            for (unsigned i = n - 1; i < d->depth; i++) dosvm_isr_end(v, &d->rec[i]);
+            for (unsigned i = n - 1; i < d->depth; i++) dosvm_irq_complete(v, &d->rec[i]);
             dpmi_unwind(v, n - 1);
             /* Preserve the exact returned context's live host-stack bytes
              * when the next IRQ allocates a frame. */

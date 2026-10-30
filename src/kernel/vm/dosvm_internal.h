@@ -614,6 +614,7 @@ uint64_t dosvm_perf_task_clock(void);
 void dosvm_vif_restore(struct dosvm *, bool, enum dosvm_if_path);
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
+void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
