@@ -691,10 +691,36 @@ static void links_policy_test(void)
            "60 s idle: scans=%u (was 30) game_queries=%u (was 90)\n",scans,games);
 }
 
+/* fx-accellost (T23 74f361b1: 5,186 "stall stage=shell" records with no input
+ * or work pending and the CPU 77 % idle): the loop stamp was taken only before
+ * the sleep, so the first blocking call of a turn after a one-second idle
+ * sleep already looked 500 ms late. The turn stamps its own start; a real
+ * block in a labelled call is still reported, naming that call. */
+static void shell_stage_stamp_test(void)
+{
+    memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
+    uint32_t base=(uint32_t)(monotonic()/1000000ull);
+    /* The previous turn: frame stamp at its start, loop stamp before sleeping. */
+    __atomic_store_n(&desktop_watchdog.frame_ms,base,__ATOMIC_RELEASE);
+    desktop_watchdog_loop((uint64_t)(base+1)*1000000ull,0); desktop_stage(STALL_IDLE);
+    char line[512];
+    assert(!desktop_stall_record(base+1000,line,sizeof(line))); /* asleep: idle limit */
+    /* One second later the turn begins; its first call blocks for 2 ms. */
+    desktop_turn_begin((uint64_t)(base+1001)*1000000ull);
+    desktop_wait("power-status");
+    assert(!desktop_stall_record(base+1003,line,sizeof(line)));
+    /* A real 600 ms block in that call is reported and named. */
+    assert(desktop_stall_record(base+1601,line,sizeof(line))>0);
+    assert(strstr(line,"stage=shell") && strstr(line,"wait=power-status") &&
+           strstr(line,"input_pending=0 work_pending=0"));
+    memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
+    puts("PASS fx-accellost watchdog: a turn after a 1 s idle sleep is no shell stall; a 600 ms block names its call");
+}
 int main(int argc,char **argv)
 {
     gate_main_thread=pthread_self();
     idle_policy_test();
+    shell_stage_stamp_test();
     idle_wake_test();
     if (argc==2 && !strcmp(argv[1],"--g18-snapshot")) { g18_snapshot_test(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--links")) { links_policy_test(); return 0; }

@@ -37,7 +37,11 @@ static unsigned minimum_calls3;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
-static char stop_record3[512];
+static char stop_record3[512], lost_record3[512];
+/* fx-accellost: variant 7 is the T23 all-ones state read, variant 28 a
+ * prepare-phase budget overrun deferred and retried once. */
+static unsigned refusals7, deferred28, retry_sleeps28, results28;
+static bool jumped28;
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -54,8 +58,13 @@ void task_yield(void)
 {
     assert(worker_running3 && frame3 && !locked3);
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : 5000000;
+    if (variant3==28 && !jumped28) { jumped28=true; now3+=SAVAGE3D_PROBE_PHASE_US+1000; } /* boot contention */
 }
-void task_sleep_ms(uint32_t ms) { assert(ms==1 && !locked3); now3+=ms*1000; }
+void task_sleep_ms(uint32_t ms)
+{
+    assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++)));
+    now3+=ms*1000ull;
+}
 /* The real blkreq.c request scope (built with FS_HOST) converts the owner's
  * deadline exactly as the block layer does for every marker VFS operation. */
 uint32_t blk_request_remaining_ms(void);
@@ -75,8 +84,18 @@ void klog(const char *fmt,...)
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
-        strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed"));
+        strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state="));
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
+    if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
+    if (variant3==7 && strstr(line,"[3d] probe result=")) {
+        assert(strstr(line,"result=blocked reason=state_unreadable error=-6 hardware=0 phase=1 expected=00048584 actual=ffffffff"));
+        assert(strstr(line,"packets=0") && strstr(line,"marker=clear")); refusals7++;
+    }
+    if (variant3==28 && strstr(line,"phase=deferred reason=budget_phase retry_ms=10000")) deferred28++;
+    if (variant3==28 && strstr(line,"[3d] probe result=")) {
+        assert(results28++ ? strstr(line,"result=qualified") && strstr(line,"marker=clear") :
+            strstr(line,"result=deferred reason=budget_phase error=-110 hardware=0") && strstr(line,"marker=clear"));
+    }
     if (strstr(line,"phase=prepare index=0 state=end") && strstr(line,"error=0")) prepare_ok3++;
     if (strstr(line,"phase=minimum index=0 state=begin")) minimum_started3++;
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
@@ -229,6 +248,7 @@ int __real_savage3d_depth24_probe(struct savage3d_device *,struct render3d_servi
 int __wrap_savage3d_probe(struct savage3d_device *d)
 {
     if (variant3<21) return __real_savage3d_probe(d);
+    if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
     assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
     observed3=d;
     if (variant3==25 && minimum_calls3++) {
@@ -325,7 +345,7 @@ int main(int argc,char **argv)
         printf("probe page failure index=%u scratch/fullsize/reference cleanup PASS\n",fail_page3);
         goto teardown;
     }
-    bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26;
+    bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 || variant3==28;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
@@ -364,9 +384,32 @@ int main(int argc,char **argv)
             size_of(THREE_KEY)==14 && commits==1 && !truncates);
         assert(fullsize_calls3==1 && !optional_calls3[0] && optional_calls3[1]==1);
     }
-    else if (variant3==7 || variant3==10 || variant3==18 || variant3==19 || variant3==17) {
+    else if (variant3==7) {
+        /* fx-accellost (T23 74f361b1, phase 1, packets 0): an all-ones state
+         * read is a refusal before the first write. The 2D engine stays
+         * active, claims and cache return, the marker clears; nothing is
+         * quarantined, so the later 2D stop and cursor are unaffected. */
+        assert(refusals7==1 && !engine3.quarantined && engine3.active && engine3.cpu_safe && !quarantined3 &&
+            claimed3==2 && released3==2 && !stores3 && !size_of(THREE_KEY) && commits==2 && truncates==1 &&
+            engine3.rows==2048);
+        assert(!savage3d_owner_stop(&engine3) && !lost_record3[0] && !stop_record3[0]);
+        /* A new mode does not repeat a deterministic read-only refusal (a new
+         * probe here would create a second worker and abort). */
+        fb3.generation++; unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
+        assert(logs3==logs); fb3.generation--;
+        puts("T23 all-ones 3D state read: clean refusal naming MM48584, 2D kept, stop accepted, once per boot PASS");
+    }
+    else if (variant3==10 || variant3==18 || variant3==19 || variant3==17) {
         assert(engine3.quarantined && !engine3.active && quarantined3==2 && !released3 &&
-            size_of(THREE_KEY)==14 && stores3==(variant3==7 ? 0u : 1u));
+            size_of(THREE_KEY)==14 && stores3==1);
+        /* fx-accellost (c): the minimum phase failed after its first write
+         * (device lost). The owner still refuses while 2D idle is unproven;
+         * once the 2D stop's sync or bounded reset proves it, the stop is
+         * accepted and the lost claims stay quarantined. */
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=device-lost"));
+        engine3.cpu_safe=true;
+        assert(!savage3d_owner_stop(&engine3) && strstr(lost_record3,"stop state=lost-retained") &&
+            quarantined3==2 && !released3);
         if (variant3==19) assert(prepares3==4 && now3==3000);
     }
     else {
@@ -403,13 +446,19 @@ int main(int argc,char **argv)
         assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=engine-not-idle"));
         engine3.cpu_safe=true; engine3.event_pending=true;
         assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"event_pending=1"));
-        engine3.event_pending=false; engine3.quarantined=true;
-        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=engine-quarantined"));
-        engine3.quarantined=false; observed3->lost=true;
-        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=device-lost"));
-        observed3->lost=false; /* fresh synthetic proof; never reset production quarantine */
+        /* fx-accellost: a 2D quarantine with proven idle and a lost device
+         * with proven idle no longer refuse the 2D stop (T23 74f361b1: every
+         * later revoke failed EIO). Without the idle proof both still do. */
+        engine3.event_pending=false; engine3.quarantined=true; stop_record3[0]=0;
+        assert(!savage3d_owner_stop(&engine3) && !stop_record3[0]);
+        engine3.quarantined=false; observed3->lost=true; engine3.cpu_safe=false;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"reason=device-lost") && strstr(stop_record3,"cpu_safe=0"));
+        engine3.cpu_safe=true; engine3.quarantined=true; unsigned released=released3,quarantined=quarantined3;
+        assert(!savage3d_owner_stop(&engine3) && strstr(lost_record3,"stop state=lost-retained") &&
+            released3==released && quarantined3==quarantined);
+        observed3->lost=false; engine3.quarantined=false; /* fresh synthetic proof; never reset production quarantine */
         assert(!savage3d_owner_stop(&engine3) && !engine3.render3d_qualified);
-        puts("Savage fullscreen shared owner: consumer busy, cached idle/event, quarantine/loss and clean stop diagnostics PASS");
+        puts("Savage fullscreen shared owner: consumer busy, cached idle/event, idle quarantine/loss accepted, clean stop diagnostics PASS");
     }
     if (variant3==24 || variant3==25) {
         struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
@@ -471,6 +520,10 @@ int main(int argc,char **argv)
             assert(!render3d_close(client));
         }
         free(client);
+    }
+    if (variant3==28) {
+        assert(deferred28==1 && retry_sleeps28==1 && results28==2);
+        puts("T23 boot contention: prepare-phase budget overrun deferred, retried once after 10 s, qualified PASS");
     }
 teardown:
     /* Destroy the emulated device/boot, then free all retained allocations.

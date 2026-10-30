@@ -10,7 +10,9 @@ int savage3d_owner_stop(struct savage2d *s)
     CHECK(s==&engine);
     owner_calls++;
     if (owner_error) return owner_error;
-    return s->quarantined || !s->cpu_safe || s->event_pending ? -EIO : 0;
+    /* fx-accellost: the production owner accepts a quarantined engine once
+     * its idle is proven (savage3d_owner_test.c variant 23). */
+    return !s->cpu_safe || s->event_pending ? -EIO : 0;
 }
 static void start(void)
 {
@@ -42,12 +44,26 @@ int main(void)
         CHECK(!log_matches("stop_step="));
         acceleration=NULL; finish();
     }
-    /* A stale parser tag is never enough, even with all idle bits set. */
+    /* A stale parser tag is never enough, even with all idle bits set.
+     * fx-accellost: the bounded CR66 reset (X.Org SavagePreInit) retires it
+     * and one fresh idle observation proves the stop; no mode set is
+     * blocked by it any more (T23 74f361b1). */
     start(); engine.cpu_safe=false; engine.event_pending=true; m.event_wrong=true;
     uint64_t began=m.us;
-    CHECK(acceleration->stop(acceleration->ctx)==-EIO && !owner_calls && !engine.cpu_safe);
-    CHECK(m.us-began<=2u*WAIT_US+100u && engine.quarantined);
-    CHECK(log_matches("stop_step=engine-idle error=-5 reason=event_timeout")==1);
+    CHECK(!acceleration->stop(acceleration->ctx) && owner_calls==1 && engine.cpu_safe && engine.quarantined);
+    CHECK(m.us-began<=3u*WAIT_US+100u && log_matches("stop_reset error=0")==1 && !log_matches("stop_step="));
+    CHECK(binding_resources[1].state==RS_RELEASED && binding_resources[2].state==RS_RELEASED);
+    finish();
+    /* A stuck engine the reset clears: proven and released as well. */
+    start(); m.stuck=true; m.clear_on_reset=true; engine.cpu_safe=false; /* work outstanding */
+    CHECK(!acceleration->stop(acceleration->ctx) && engine.cpu_safe && log_matches("stop_reset error=0")==1);
+    finish();
+    /* A wedged engine the reset does not clear stays a recorded refusal. */
+    start(); m.stuck=true; engine.cpu_safe=false; engine.event_pending=true;
+    began=m.us;
+    CHECK(acceleration->stop(acceleration->ctx)==-EIO && !owner_calls && !engine.cpu_safe && engine.quarantined);
+    CHECK(m.us-began<=3u*WAIT_US+100u && log_matches("stop_reset error=-5")==1);
+    CHECK(log_matches("stop_step=engine-idle error=-5")==1);
     CHECK(binding_resources[2].state==RS_QUARANTINED && !binding_successor[2]);
     finish();
     /* A consumer refusal is still a refusal, with its original errno and
@@ -72,7 +88,7 @@ int main(void)
         CHECK(binding_successor[handle] && binding_resources[handle].state==RS_QUARANTINED);
         finish();
     }
-    printf("Savage fullscreen stop: repeated entry, idle/event-before-owner, stale-tag bound, consumer/BCI/lease refusal reasons %s\n",
+    printf("Savage fullscreen stop: repeated entry, idle/event-before-owner, stale tag and stuck engine reset, wedged-engine and consumer/BCI/lease refusal reasons %s\n",
         failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

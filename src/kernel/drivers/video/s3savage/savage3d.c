@@ -220,16 +220,24 @@ static uint32_t bitmap_read(struct savage3d_device *d,uint32_t reg)
     struct savage_io *io=&d->engine->io;
     return io->read16(io->ctx,reg)|((uint32_t)io->read16(io->ctx,reg+2)<<16);
 }
+/* fx-accellost: the T23 SuperSavage IX/C failed here (phase 1, packets=0).
+ * No upstream driver reads the 3D state block or MM48C40 (X.Org reads only
+ * MM850C), so an all-ones read is a refusal before the first write, never
+ * an engine fault: name the register and value, write nothing. */
+static int unreadable(struct savage3d_device *d,uint32_t reg,uint32_t value)
+{ d->expected=reg; d->actual=value; return -ENXIO; }
 static int save_state(struct savage3d_device *d,struct saved_state *saved)
 {
     for (unsigned i=0;i<17;i++) {
-        uint32_t value=mmio_read(d,0x4850cu+selectors[i]*4u);
-        if (value==UINT32_MAX) return -EIO;
+        uint32_t reg=0x4850cu+selectors[i]*4u, value=mmio_read(d,reg);
+        if (value==UINT32_MAX) return unreadable(d,reg,value);
         saved->state[i]=value&masks[i];
     }
     saved->write_mask=bitmap_read(d,0x8128);
-    saved->tile=mmio_read(d,0x48c40); saved->agd=mmio_read(d,0x850c);
-    if (saved->tile==UINT32_MAX || saved->agd==UINT32_MAX) return -EIO;
+    saved->tile=mmio_read(d,0x48c40);
+    if (saved->tile==UINT32_MAX) return unreadable(d,0x48c40,saved->tile);
+    saved->agd=mmio_read(d,0x850c);
+    if (saved->agd==UINT32_MAX) return unreadable(d,0x850c,saved->agd);
     /* PBD/SBD are the only 2D descriptors this path modifies. Halfword
      * readback is mandatory for this bank (existing owner rule). */
     for (unsigned i=0;i<4;i++) saved->bitmap[i]=bitmap_read(d,0x8170+i*4);
@@ -815,6 +823,9 @@ static int idle(void *device)
     struct savage3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
+/* The 2D owner (savage2d.c) hides its cursor before release and records the
+ * quarantine; host backend fixtures that model only the engine omit it. */
+extern void savage2d_render3d_fault(struct savage2d *,bool locked) __attribute__((weak));
 static void quarantine(void *device)
 {
     struct savage3d_device *d=device;
@@ -822,9 +833,12 @@ static void quarantine(void *device)
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
     d->depth24_qualified=d->color565_qualified=false;
     d->engine->render3d_qualified=false;
-    d->engine->quarantined=true; d->engine->active=false;
-    d->engine->reason="render3d_fault";
-    if (d->engine->io.fault) d->engine->io.fault(d->engine->io.ctx);
+    if (savage2d_render3d_fault) savage2d_render3d_fault(d->engine,d->locked);
+    else {
+        d->engine->quarantined=true; d->engine->active=false;
+        d->engine->reason="render3d_fault";
+        if (d->engine->io.fault) d->engine->io.fault(d->engine->io.ctx);
+    }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
 /* A qualification owns disjoint offscreen extents and pins their generation.
@@ -918,7 +932,8 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
     e=execute(d,q,r);
     if (d->fullsize_testing) d->fullsize_us+=d->engine->io.now_us(d->engine->io.ctx)-start;
     d->probe_transfers=false;
-    if (e && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
+    /* -ENXIO: unreadable state before any write (Mach64 policy as well). */
+    if (e && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     leave(d);
     /* execute leaves attachments in VRAM; every qualification compares the
      * restored-window readback, paced or not (trusted unpaced callers). */
@@ -1053,8 +1068,9 @@ int savage3d_probe(struct savage3d_device *d)
         if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
     if (!e) e=idle(d);
     d->probing=false;
-    if (e && e!=-EBUSY && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
-    else { d->qualified=true; d->failed_phase=0; }
+    /* A clean -ENXIO refusal keeps its phase and register for the record. */
+    if (e && e!=-EBUSY && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
+    else if (e!=-ENXIO) { d->qualified=true; d->failed_phase=0; }
     if (e) d->qualified=false;
     return e;
 }

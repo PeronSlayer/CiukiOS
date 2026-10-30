@@ -74,6 +74,9 @@ struct savage2d {
     /* Never set by normal 2D activation. Only a completed guarded offscreen
      * 3D qualification may enable this shared-owner transport. */
     bool render3d_qualified;
+    /* fx-accellost: quarantine imposed by the shared 3D owner, and its
+     * cursor hide/resource release still owed to a presenter-held entry. */
+    bool render3d_fault, fault_owed;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
 };
@@ -97,6 +100,12 @@ int savage2d_attempt_end(struct vfs *);
 int savage2d_attempt_failed(struct vfs *);
 int savage2d_check_begin(struct vfs *, bool *retained_marker);
 void savage2d_quarantine(const char *reason);
+/* fx-accellost: the shared 3D owner's quarantine of this engine; locked
+ * means the caller holds the presenter (an entered render3d job). */
+void savage2d_render3d_fault(struct savage2d *, bool locked);
+/* Display-driver recovery hooks (display_driver.h), presenter held. */
+bool savage2d_recoverable(const char *trigger, const char **why);
+int savage2d_recover(const char **why);
 /* f1-97: the activation decision (false before it exists); the reason is the
  * quarantine token, "none" when accelerated. f2-92: used is true once the
  * engine has executed a drawing request of a presenter (not the self-test). */

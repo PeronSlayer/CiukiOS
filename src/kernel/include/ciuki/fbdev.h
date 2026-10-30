@@ -51,6 +51,10 @@ const struct fb_device *fbdev_get(void);
 int fbdev_change_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
 void fbdev_change_end(void);
+/* fx-accellost: stop a quarantined accelerator its driver calls recoverable
+ * and run the production activation again. Outside every display lock;
+ * -EBUSY: the display is owned (mode change, activation, 3D pin), retry. */
+int fbdev_accel_recover(const char *trigger);
 int fbdev_mode_decode(uint16_t id, const uint8_t info[256], struct fb_device *out);
 void console_framebuffer_changed(const struct fb_device *dev);
 void console_framebuffer_revoke(void);

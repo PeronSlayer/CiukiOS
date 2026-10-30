@@ -1,0 +1,206 @@
+/* fx-accellost: production fbdev + Savage 2D driver + register model, replaying
+ * T23 74f361b1. A shared-3D-owner quarantine of the 2D engine must hide the
+ * hardware cursor before the desktop's software pointer; a refused full-screen
+ * stop must not leave the session unaccelerated; only a proven-idle 3D-fault
+ * quarantine earns a bounded re-run of the production activation and BCI
+ * self-test, and a real 2D failure keeps a recorded quarantine. The shared 3D
+ * owner's own stop policy is savage3d_owner_test.c (variants 7 and 23).
+ * FX_ACCELLOST_BEFORE compiles this replay against the previous sources.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "savage_fullscreen_fixture.inc"
+#ifdef FX_ACCELLOST_BEFORE
+static const bool quarantine_block=false; /* no such latch before */
+#endif
+static unsigned owner_calls;
+static int owner_error;
+int savage3d_owner_stop(struct savage2d *s)
+{
+    CHECK(s==&engine);
+    owner_calls++;
+    if (owner_error) return owner_error; /* the lost-device owner before fx-accellost */
+    return !s->cpu_safe || s->event_pending ? -EIO : 0;
+}
+/* savage3d.c quarantine(), engine half. Before fx-accellost the 3D owner set
+ * the flags itself and released the leases; the fallback is that code. */
+static void quarantine3d(struct savage2d *s,bool locked)
+{
+    s->render3d_qualified=false;
+#ifndef FX_ACCELLOST_BEFORE
+    savage2d_render3d_fault(s,locked);
+#else
+    (void)locked; s->quarantined=true; s->active=false; s->reason="render3d_fault";
+    if (s->io.fault) s->io.fault(s->io.ctx);
+#endif
+}
+static int recover(const char *trigger)
+{
+#ifndef FX_ACCELLOST_BEFORE
+    return fbdev_accel_recover(trigger);
+#else
+    (void)trigger; return -ENOSYS; /* no recovery existed */
+#endif
+}
+static int cursor_request(unsigned op,uint32_t colour)
+{
+    struct ciuki_accel_request q=request(op); q.colour=colour;
+    if (op==CIUKI_ACCEL_CURSOR_SET) { q.cursor_mask[0]=0xc0000000u; q.cursor_image[0]=0x40000000u; }
+    return fbdev_accel_request(&q);
+}
+static unsigned caps(void)
+{ struct ciuki_accel_request q=request(CIUKI_ACCEL_QUERY); int c=fbdev_accel_request(&q); return c>0 ? (unsigned)c : 0u; }
+static void cursor_visible(void)
+{
+    prepare(32);
+    CHECK(!cursor_request(CIUKI_ACCEL_CURSOR_SET,0xffffff) && !cursor_request(CIUKI_ACCEL_CURSOR_SHOW,1));
+    CHECK((m.cr[0x45]&1) && caps()==3);
+}
+static void start(void)
+{
+    boot_fixture_accel(false);
+#ifndef FX_ACCELLOST_BEFORE
+    recoveries=0; recover_pending=false; quarantine_block=false; /* a fresh boot */
+#endif
+    m.async_parser=m.exact_clock=true; m.status_value=0x07e00000;
+    fbdev_accel_schedule(&settings_vfs); run_accel_init();
+    CHECK(acceleration==&engine.ops && engine.active && engine.cpu_safe && !engine.event_pending);
+    owner_calls=0; owner_error=0; accel_count=0;
+}
+/* The production marker/start/self-test sequence once more (counts relative). */
+static void run_reinit(void)
+{
+    CHECK(accel_marker_request==ACCEL_MARKER_BEGIN && accel_queued);
+    marker_commits=0; /* the fixture's per-activation marker accounting */
+    marker_thread_step(); CHECK(accel_marker_request==ACCEL_MARKER_INIT);
+    marker_thread_step(); CHECK(accel_marker_request==ACCEL_MARKER_CLEAR);
+    marker_thread_step();
+    CHECK(!accel_queued && !accel_marker_pending(NULL) && !disk_size);
+}
+static void software_frame(void)
+{
+    struct fb_rect r={16,16,4,4};
+    CHECK(!fbdev_fill(&r,0x123456)); /* desktop draws; unlock refresh and record run */
+}
+int main(void)
+{
+    /* 1. Pointer ownership. An entered 3D job's fault (presenter held): the
+     * cursor is hidden at once; the desktop's later hide request succeeds. */
+    cursor_visible();
+    unsigned faults=m.fault_count;
+    quarantine3d(&test_engine,true);
+    CHECK(!(m.cr[0x45]&1) && test_engine.quarantined && caps()==0 && m.fault_count==faults+1);
+    CHECK(!cursor_request(CIUKI_ACCEL_CURSOR_SHOW,0) && !(m.cr[0x45]&1));
+    finish();
+    /* A fault without the presenter must not write the CRTC pair; the hide
+     * is owed and taken by the desktop's request before its software pointer
+     * (before fx-accellost: EOPNOTSUPP and a frozen visible cursor). */
+    cursor_visible();
+    faults=m.fault_count;
+    quarantine3d(&test_engine,false);
+    CHECK(caps()==0 && test_engine.quarantined);
+    CHECK(!cursor_request(CIUKI_ACCEL_CURSOR_SHOW,0) && !(m.cr[0x45]&1) && m.fault_count==faults+1);
+    CHECK(!cursor_request(CIUKI_ACCEL_CURSOR_SHOW,0) && m.fault_count==faults+1); /* once */
+    finish();
+    /* A lease or grant takes the owed hide too (display_present, grants). */
+    cursor_visible();
+    quarantine3d(&test_engine,false);
+    fbdev_cursor_hide();
+    CHECK(!(m.cr[0x45]&1));
+    finish();
+    printf("Savage 3D-fault pointer ownership: locked hide, owed hide on the desktop request and lease %s\n",
+        failures ? "FAIL" : "PASS");
+
+    /* 2. T23 order: the runtime 3D probe faults inside its entered job and
+     * the lost-device owner of the T23 image refuses every stop with EIO. */
+    start();
+    owner_error=-EIO; /* the lost-device owner before fx-accellost */
+    quarantine3d(&engine,true);
+    CHECK(engine.quarantined && !(m.cr[0x45]&1));
+    software_frame(); /* the record's recovery meets the refusing owner */
+    CHECK(!caps() && log_matches("savage quarantined reason=render3d_fault phase=draw")==1);
+    CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=refused reason=stop_refused error=-5")==1);
+    /* The Warcraft II revoke: an EIO stop no longer fails every later mode
+     * set (3 h of framebuffer-begin EIO on the T23). The accelerator is
+     * abandoned, recorded, and its VGA port lease is free for the firmware
+     * path. This fixture has no framebuffer quiesce; display_test.c replays
+     * the complete full screen and the Win32 274/273 leases. */
+    CHECK(fbdev_change_begin()!=-EIO && log_matches("stop_step=render3d-owner error=-5")>=1 && owner_calls>=1);
+    CHECK(!acceleration && accel_blocked && !quarantine_block && binding_resources[1].state==RS_RELEASED);
+    finish();
+    /* A busy owner (a GL consumer mid-job) still refuses the revoke; when
+     * the window resumes, the fixed owner's proven-idle stop is accepted and
+     * the production activation and its BCI self-test run again. */
+    start();
+    const uint8_t firmware50=engine.saved50; const uint32_t firmware_gbd=engine.saved_gbd[1];
+    owner_error=-EBUSY;
+    quarantine3d(&engine,true);
+    CHECK(fbdev_change_begin()==-EBUSY && acceleration==&engine.ops && (!accel_blocked || quarantine_block));
+    owner_error=0;
+    unsigned tests=log_matches("bci_test result=ok"), ready=log_matches("[accel] savage ready");
+    CHECK(!recover("refused_stop"));
+    CHECK(log_matches("[accel] recover trigger=refused_stop driver=s3savage result=scheduled reason=render3d_fault")==1);
+    run_reinit();
+    CHECK(acceleration==&engine.ops && engine.active && !engine.quarantined && caps()==1);
+    CHECK(log_matches("bci_test result=ok")==tests+1 && log_matches("[accel] savage ready")==ready+1);
+    /* The re-run read the driver's own CR50/GBD; the next stop restores firmware's. */
+    CHECK(m.cr[0x50]!=firmware50 && engine.saved50==firmware50 && engine.saved_gbd[1]==firmware_gbd);
+    CHECK(log_matches("[accel] savage quarantined reason=render3d_fault phase=draw")==1 &&
+          log_matches("[accel] summary accelerated=1 driver=savage reason=none")==1);
+    software_frame(); CHECK(caps()==1 && !accel_blocked); /* no stale quarantine latch or record */
+    CHECK(log_matches("[accel] savage quarantined")==1 && log_matches("[accel] summary accelerated=0")==1 &&
+          log_matches("[accel] summary accelerated=1 driver=savage reason=none used=0")==1);
+    printf("T23 stop after a 3D fault: EIO owner abandoned with its port lease freed, busy owner refused, window recovery re-ran init and BCI self-test %s\n",
+        failures ? "FAIL" : "PASS");
+
+    /* 3. The record trigger: the next desktop draw after the fault recovers
+     * without any full-screen attempt (budget: two per boot). */
+    quarantine3d(&engine,true);
+    tests=log_matches("bci_test result=ok");
+    software_frame();
+    CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=scheduled")==1);
+    run_reinit();
+    CHECK(caps()==1 && log_matches("bci_test result=ok")==tests+1);
+    quarantine3d(&engine,true);
+    software_frame();
+    CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=refused reason=budget")==1);
+    CHECK(!caps() && !accel_queued && accel_blocked);
+    finish();
+    printf("Savage record recovery: re-run after a 3D fault, third fault refused by the per-boot budget %s\n",
+        failures ? "FAIL" : "PASS");
+
+    /* 4. A mode change re-initialises a 3D-faulted engine (Windows 98 model):
+     * the accelerator half of fbdev_change_begin, then fbdev_change_end. The
+     * fault without the presenter writes no CRTC pair; the stop takes the
+     * owed cursor hide and restores the registers after its idle proof. */
+    for (unsigned locked=0;locked<2;locked++) {
+        start(); m.cr[0x45]|=1;
+        quarantine3d(&engine,locked); /* no display call before the switch */
+        CHECK(engine.quarantined && !engine.active && ((m.cr[0x45]&1u)==0)==(locked!=0));
+        CHECK(!acceleration->stop(acceleration->ctx) && !(m.cr[0x45]&1));
+        acceleration=NULL; changing=true;
+        fbdev_change_end();
+        CHECK(log_matches("[accel] recover trigger=mode_change driver=s3savage result=scheduled reason=render3d_fault")==1);
+        run_reinit();
+        CHECK(caps()==1 && engine.active && !engine.quarantined && !accel_blocked);
+        finish();
+    }
+    printf("Savage mode change after a 3D fault: owed or immediate hide, re-initialised at fbdev_change_end %s\n",
+        failures ? "FAIL" : "PASS");
+
+    /* 5. Real failures stay recorded quarantines. A 3D fault on an engine
+     * that never proves idle is refused at its stop; a 2D drawing fault is
+     * never recoverable. */
+    start();
+    m.stuck=true; quarantine3d(&engine,false);
+    CHECK(recover("refused_stop")!=0 && !caps() && !accel_queued);
+    CHECK(log_matches("stop_reset error=-5")>=1 && log_matches("stop_step=engine-idle")>=1 &&
+          log_matches("[accel] recover trigger=refused_stop driver=s3savage result=refused reason=stop_refused")==1);
+    finish();
+    start();
+    engine.reason="idle_timeout"; (void)fault(&engine); /* a 2D fault, proven idle afterwards */
+    CHECK(recover("refused_stop")!=0 && !caps() && !accel_queued);
+    CHECK(log_matches("[accel] recover trigger=refused_stop driver=s3savage result=refused reason=engine_fault")==1);
+    finish();
+    printf("Savage recovery refusals: unproven idle and 2D faults keep recorded quarantines %s\n",
+        failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}

@@ -188,7 +188,7 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
             'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq)], args=['0'],
             flags=['-pthread',*wraps])
-        for variant in range(1,28):
+        for variant in range(1,29):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

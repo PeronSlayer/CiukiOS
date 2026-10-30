@@ -60,6 +60,14 @@ static struct savage2d engine; /* the production instance (defined below) */
 extern void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *) __attribute__((weak));
 extern void savage3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
+static bool recover_pending;
+static unsigned recoveries;
+/* fx-accellost: this activation completed; only its runtime faults earn the
+ * stop's bounded reset (an activation's unsafe guard keeps refusing). */
+static bool activated;
+#define SAVAGE_RECOVERIES 2u
+/* fx-accellost: firmware register values carried over a recovery. */
+static struct firmware_values { bool valid; uint32_t bci, gbd[2]; uint8_t r31, r50, r45, r55; } firmware;
 static void init_record(const char *, uint32_t, unsigned, uint32_t, uint32_t);
 static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
@@ -695,6 +703,24 @@ static int stop_engine(void *ctx)
     s->active = false; s->touched = false; s->cursor_loaded = false;
     return 0;
 }
+/* fx-accellost: a 3D quarantine taken without the presenter left the cursor
+ * enabled and the leases held (savage2d_render3d_fault). Presenter held:
+ * what fault() would have done, after the one final idle observation. */
+static void owed_fault(struct savage2d *s)
+{
+    if (!s->fault_owed) return;
+    s->fault_owed = false;
+    if (s->touched) port_cr_write(s, 0x45, s->saved45 & ~1u);
+    (void)sync_engine(s);
+    restore_mmio(s);
+    if (s->io.fault) s->io.fault(s->io.ctx);
+}
+static int cursor_off(void *ctx)
+{
+    struct savage2d *s = ctx;
+    owed_fault(s);
+    return s->active && !s->quarantined && s->cursor ? cursor_show(s, false) : 0;
+}
 static unsigned capabilities(void *ctx)
 {
     struct savage2d *s = ctx;
@@ -774,7 +800,8 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     s->descriptor = cfg.descriptor;
     s->ops = (struct accel_ops){s, sync_engine, copy_rect, fill_rect, pattern_rect,
         cursor_set, cursor_move, cursor_show, stop_engine, capabilities, cpu_ready,
-        write_rect, offscreen_rows, set_pause, .verify_write=verify_write};
+        write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off};
+    s->render3d_fault = s->fault_owed = false;
     s->rows = d->height; s->offscreen_first = d->height; s->pause = 0; s->pause_arg = 0;
     s->fb = d; s->write_state = 0; s->offscreen_ok = false;
     s->reason = 0; s->idle_mask = s->idle_value = s->status = 0; s->status_logged = false;
@@ -825,6 +852,8 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     klog("[accel] savage engine_probe reg=48c18 raw=%08x", s->saved_bci);
     if (s->saved_bci == UINT32_MAX) return fail(s, "dead_bci");
     if (s->saved_bci & 7u) return fail(s, "firmware_command_buffer");
+    bool carried = s == &engine && firmware.valid; /* fx-accellost recovery */
+    if (carried) s->saved_bci = firmware.bci;
     s->status_ready = true;
     if (sync_engine(s)) return -EIO;
     /* VBE linear aperture only: do not reinterpret a tiled primary stream. */
@@ -832,6 +861,7 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     s->saved31 = port_cr_read(s, 0x31);
     s->saved50 = port_cr_read(s, 0x50); s->saved45 = port_cr_read(s, 0x45);
     s->saved55 = port_cr_read(s, 0x55);
+    if (carried) { s->saved31 = firmware.r31; s->saved50 = firmware.r50; s->saved45 = firmware.r45; s->saved55 = firmware.r55; }
     /* Repeat the upstream engine access sequence after the reset. Reserved
      * CR40 fields are zero in both acceleration initializers. */
     if (!(init_cr_write(s, 0x40, 1) & 1u)) return fail(s, "crtc_locked");
@@ -839,6 +869,7 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     uint32_t disabled = init_write(s, BCI_CONTROL, s->saved_bci & 0x3ff0u, false);
     if (disabled == UINT32_MAX || (disabled & 0x0fu)) return fail(s, "bci_disable_failed");
     s->saved_gbd[0] = read_2d(s, 0x8168); s->saved_gbd[1] = read_2d(s, 0x816c) & GBD_READ_MASK;
+    if (carried) { s->saved_gbd[0] = firmware.gbd[0]; s->saved_gbd[1] = firmware.gbd[1]; }
     s->touched = true;
     init_write(s, 0x8128, UINT32_MAX, true); init_write(s, 0x812c, UINT32_MAX, true);
     init_mix(s, 0x8134, 0x27); init_mix(s, 0x8136, 0x07);
@@ -1350,13 +1381,40 @@ static int stop_failure(const char *step,int error,int handle,gen_t generation)
         r ? r->generation : 0,r ? (int)r->state : -1);
     return error;
 }
+/* fx-accellost (T23 74f361b1: after one unprovable stop every later mode set
+ * failed at framebuffer-begin). X.Org SavagePreInit resets the graphics
+ * engine "to avoid memory corruption" with CR66 bit 1, 10 ms each way: the
+ * reset_engine() activation already uses. Bounded, then one fresh idle
+ * observation; a fault may have released the VGA ports, so they are claimed
+ * for the reset alone. A pending event tag died with the reset. */
+static int stop_reset(struct savage2d *s)
+{
+    bool claimed = false;
+    int e = 0;
+    if (port_claim < 0) {
+        int h = registry_claim(RES_PORT, CIUKI_VGA_COLOR_FIRST, CIUKI_VGA_COLOR_END, "savage-vga", false);
+        if (h < 0) e = h;
+        else {
+            port_claim = h; port_generation = registry_get(h)->generation; claimed = true;
+            if (registry_activate(h, port_generation)) { registry_quarantine(h, port_generation); port_claim = -1; e = -EIO; }
+        }
+    }
+    if (!e) e = reset_engine(s);
+    if (!e) { s->event_pending = false; s->final_idle_checked = true; e = wait_idle(s); }
+    klog("[accel] savage stop_reset error=%d reason=%s status=%08x cpu_safe=%u ports=%s",
+        e, s->reason ? s->reason : "none", s->status, s->cpu_safe, claimed ? "reclaimed" : "held");
+    if (claimed && port_claim >= 0) release_access(&port_claim, port_generation, port_idle);
+    return e;
+}
 static int runtime_stop(void *ctx)
 {
     /* fx-war2fs: the shared 3D owner requires proven idle, whereas its stop
      * check does not drain the 2D engine. Prove completion while fbdev has
      * excluded new submissions, before releasing either owner's resources.
      * Linux savagefb_set_par_int likewise waits before mode programming. */
+    owed_fault(ctx);
     int err=sync_engine(ctx);
+    if (err && ctx==&engine && engine.touched && activated) err=stop_reset(ctx);
     if (err) { stop_failure("engine-idle",err,reg_claim,reg_generation); hw_fault(0); return err; }
     if (savage3d_owner_stop) {
         int e=savage3d_owner_stop(ctx);
@@ -1485,6 +1543,15 @@ static void runtime_fault(struct savage2d *s)
     (void)s;
     summary_state.fault_pending = true;
 }
+static void fault_record(void)
+{
+    if (!summary_state.fault_pending) return;
+    summary_state.fault_pending = false;
+    const char *reason = engine.reason ? engine.reason : "engine_fault";
+    klog("[accel] savage quarantined reason=%s phase=draw ops=%llu writes=%llu status=%08x status_valid=%u",
+        reason, engine.operations, engine.writes, engine.status, engine.status_logged);
+    summary(false, reason);
+}
 /* Desktop and device list: false until a decision exists. */
 bool savage2d_summary(bool *accelerated, bool *used, const char **reason)
 {
@@ -1586,13 +1653,11 @@ void savage2d_record(void)
             write_test.offscreen_ok, write_test.wrote, write_test.read, write_test.error,
             write_test.first, write_test.rows);
     }
-    if (summary_state.fault_pending) {
-        summary_state.fault_pending = false;
-        const char *reason = engine.reason ? engine.reason : "engine_fault";
-        klog("[accel] savage quarantined reason=%s phase=draw ops=%llu writes=%llu status=%08x status_valid=%u",
-            reason, engine.operations, engine.writes, engine.status, engine.status_logged);
-        summary(false, reason);
-    }
+    fault_record();
+    /* fx-accellost: outside the presenter, once the 3D attempt or job that
+     * faulted has released its pin and drawing claim (EBUSY: next record). */
+    if (recover_pending && fbdev_accel_recover("render3d_fault") != -EBUSY)
+        recover_pending = false;
     if (!initializing && reg_claim >= 0 && g_ticks - last_log >= 1000) record();
 }
 /* Safe mode never reaches the activation code. */
@@ -1683,7 +1748,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
         activation_now = io->now_us; activation_ctx = io->ctx;
         activation_start = activation_now(activation_ctx);
     }
-    trace_us = 0; init_count = 0; init_failure_fresh = false;
+    trace_us = 0; init_count = 0; init_failure_fresh = false; activated = false;
     const struct pci_func *gpu;
     const char *reason = eligibility(d, &gpu);
     if (reason) return decline(reason);
@@ -1785,6 +1850,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     }
     initializing = true;
     int err = start_chip_config(&engine, io, d, chip, cursor, cursor_phys - d->phys, selected_config, cob);
+    firmware.valid = false;
     if (!err) err = bci_test(&engine, d);
     else klog("[accel] savage bci_test result=skipped reason=%s", engine.reason ? engine.reason : "init_failed");
     initializing = false;
@@ -1815,6 +1881,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     klog("[accel] savage ready us=%llu reset_us=%llu poll_us=%llu trace_us=%llu status=%08x status_valid=%u",
         activation_elapsed(), engine.reset_us, engine.poll_us, trace_us, engine.status, engine.status_logged);
     attempt_in_progress = false;
+    activated = true;
     summary(true, 0);
     return &engine.ops;
 }
@@ -1876,6 +1943,53 @@ void savage2d_quarantine(const char *reason)
     engine.quarantined = true; engine.active = false; engine.reason = reason;
     hw_fault(0);
     decline(reason);
+}
+/* fx-accellost. The 3D owner used to set the quarantine flags itself: the
+ * cursor stayed enabled at its last position (T23 74f361b1: a frozen copy
+ * while the software pointer moved) and no 2D quarantine was recorded.
+ * With the presenter held this is fault() (cursor hidden, 2D registers left
+ * as found, leases released). Without it no CRTC index/data pair may race
+ * the desktop's cursor writes: like the Mach64 owner, close the engine now
+ * (idle re-proved once) and owe the hide and release (owed_fault). */
+void savage2d_render3d_fault(struct savage2d *s, bool locked)
+{
+    if (s->quarantined) return;
+    s->reason = "render3d_fault"; s->render3d_fault = true;
+    if (s == &engine) recover_pending = true;
+    if (locked) { (void)fault(s); return; }
+    s->quarantined = true; s->active = false; s->cpu_safe = false;
+    s->timeouts++; s->fallbacks++; s->fault_owed = true;
+    runtime_fault(s);
+}
+/* Windows 98 re-initialises the display engine at every mode set and keeps
+ * the DIB engine for a driver that cannot start. A 3D fault is not a 2D
+ * driver failure: only that cause, never a 2D drawing/idle fault, earns one
+ * new production activation (marker, reset, BCI self-test), twice a boot. */
+bool savage2d_recoverable(const char *trigger, const char **why)
+{
+    (void)trigger;
+    *why = 0;
+    if (!engine.quarantined) return false;
+    *why = !engine.render3d_fault ? "engine_fault" : attempt_blocked ? "attempt_blocked" :
+        recoveries >= SAVAGE_RECOVERIES ? "budget" : 0;
+    return !*why;
+}
+int savage2d_recover(const char **why)
+{
+    /* The stop resolved any owed hide and proved idle; never re-arm without. */
+    *why = engine.fault_owed || !engine.cpu_safe || engine.event_pending ? "unproven_idle" : 0;
+    if (*why) return -EIO;
+    /* A quarantined stop restored nothing: the activation below reads this
+     * driver's own programming. The next real stop must still restore what
+     * firmware set (before its mode set), so the saved values carry over. */
+    firmware = (struct firmware_values){true, engine.saved_bci, {engine.saved_gbd[0], engine.saved_gbd[1]},
+        engine.saved31, engine.saved50, engine.saved45, engine.saved55};
+    fault_record(); /* never after the new activation's summary */
+    recoveries++; recover_pending = false;
+    engine.quarantined = false; engine.active = false; engine.reason = 0;
+    engine.final_idle_checked = false;
+    *why = "render3d_fault";
+    return 0;
 }
 const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs)
 {

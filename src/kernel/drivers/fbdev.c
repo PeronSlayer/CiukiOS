@@ -66,9 +66,14 @@ static uint32_t offscreen_end(uint32_t *first);
 static uint64_t full_count, full_bytes, full_total_us, full_last_us, full_max_us, full_log_tick;
 enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
 
+/* fx-accellost: accel_blocked set only because the bound driver's snapshot
+ * reports a quarantine (the driver decides whether that is recoverable);
+ * every other block is permanent for the boot. */
+static bool quarantine_block;
+static void accel_block(void) { accel_blocked=true; quarantine_block=false; }
 static void presenter_unlock(void)
 {
-    if (!accel_initializing && display_driver_refresh()) accel_blocked=true;
+    if (!accel_initializing && display_driver_refresh() && !accel_blocked) accel_blocked=quarantine_block=true;
     batch_video_first=batch_video_end=0;
     batch_video_generation=device.generation;
     if (!accel_initializing && !accel_blocked) batch_video_end=offscreen_end(&batch_video_first);
@@ -287,7 +292,7 @@ static void accel_marker_run(void)
     if (accel_marker_request == ACCEL_MARKER_STATUS) {
         accel_marker_request = ACCEL_MARKER_IDLE;
         if (adapter->attempt_failed) adapter->attempt_failed(accel_vfs);
-        accel_blocked = true;
+        accel_block();
         display_driver_software("start_failed");
         accel_queued = false;
         accel_class_end();
@@ -304,7 +309,7 @@ static void accel_marker_run(void)
         if (status || retained || !adapter->attempt_begin || adapter->attempt_begin(accel_vfs)) {
             accel_queued = false;
             accel_class_end();
-            accel_blocked = true;
+            accel_block();
             display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
             return;
         }
@@ -314,7 +319,7 @@ static void accel_marker_run(void)
     if (!adapter->attempt_end || adapter->attempt_end(accel_vfs)) {
         /* The clear did not reach the disk: the next boot would skip the
          * accelerator anyway; keep the software presenter now as well. */
-        accel_blocked = true;
+        accel_block();
         kmutex_lock(&presenter);
         if (acceleration) {
             /* Failed stop retains the rejecting guard and console exclusion. */
@@ -358,7 +363,7 @@ void fbdev_accel_schedule(struct vfs *vfs)
         kwait_init(&accel_marker_wait);
         accel_marker_task = task_create_kernel("display-marker", accel_marker_main, 0, P_NORMAL);
         if (!accel_marker_task) {
-            accel_blocked=true;
+            accel_block();
             display_driver_software("marker_worker_unavailable");
             klog("[accel] driver quarantined reason=marker_worker_unavailable");
             return;
@@ -755,8 +760,18 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         }
         (void)present_end(&device,&c,false); goto done;
     }
-    if (!acceleration || !(acceleration->capabilities(acceleration->ctx)&2u)) { err=-EOPNOTSUPP; goto done; }
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!acceleration || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+        /* fx-accellost: the desktop hides a pointer it abandons before it
+         * draws the software one; a quarantine may still owe that hide. */
+        err=-EOPNOTSUPP;
+        if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && !q->colour && acceleration && acceleration->cursor_off) {
+            if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+            err=acceleration->cursor_off(acceleration->ctx);
+            (void)present_end(&device,&busy,false);
+        }
+        goto done;
+    }
     if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
     if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
         struct accel_cursor cursor;
@@ -915,7 +930,7 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
 finish:
     service_end(); validate_deadline=0; validate_cancel=0; validate_context=0;
     if (e && e!=-EOPNOTSUPP && adapter && adapter->quarantine) {
-        accel_blocked=true;
+        accel_block();
         adapter->quarantine("native_comparison_failed");
         const struct accel_ops *guard=adapter->fallback ? adapter->fallback() : acceleration;
         if (guard) acceleration=guard;
@@ -965,7 +980,7 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
     if (acceleration) {
         int stop=acceleration->stop(acceleration->ctx);
         if (!stop) acceleration=0;
-        else { accel_blocked=true; e=-EIO; }
+        else { accel_block(); e=-EIO; }
     }
     presenter_unlock();
     return e;
@@ -974,8 +989,11 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
 void fbdev_cursor_hide(void)
 {
     kmutex_lock(&presenter);
-    if (acceleration && !changing && !accel_inflight && (acceleration->capabilities(acceleration->ctx)&2u))
-        (void)acceleration->cursor_show(acceleration->ctx,false);
+    if (acceleration && !changing && !accel_inflight) {
+        /* fx-accellost: a lease or grant also takes the cursor a quarantine owes. */
+        if (acceleration->capabilities(acceleration->ctx)&2u) (void)acceleration->cursor_show(acceleration->ctx,false);
+        else if (acceleration->cursor_off) (void)acceleration->cursor_off(acceleration->ctx);
+    }
     presenter_unlock();
 }
 
@@ -1029,10 +1047,23 @@ int fbdev_change_begin(void)
     }
     if (acceleration) {
         int e=acceleration->stop(acceleration->ctx);
+        /* fx-accellost (T23 74f361b1: one refused stop failed every later
+         * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
+         * refuses this change, and so does a writer the driver could not
+         * prove idle even after its bounded reset (the rejecting guard: no
+         * CPU or firmware pixels beside it). A CPU-safe accelerator whose
+         * stop failed otherwise is abandoned for the boot, recorded, and the
+         * mode set proceeds; the driver keeps its leases quarantined. */
+        bool transient=e==-EBUSY || e==-EAGAIN || e==-EINTR;
+        bool unsafe=e && !transient && !acceleration->cpu_ready(acceleration->ctx);
+        if (e) klog("[display] revoke_failed step=accel-stop driver=%s error=%d continuation=%s",
+            adapter ? adapter->id : "unbound",e,transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
+        if (transient || unsafe) { changing = false; presenter_unlock(); return e; }
         if (e) {
-            klog("[display] revoke_failed step=accel-stop driver=%s error=%d",
-                adapter ? adapter->id : "unbound",e);
-            changing = false; presenter_unlock(); return e;
+            /* The driver hides its cursor and gives up the leases it can
+             * (the firmware path claims the VGA ports next). */
+            if (adapter && adapter->quarantine) adapter->quarantine("stop_failed");
+            accel_block();
         }
     }
     acceleration=0; /* successful stop may have revoked register mappings */
@@ -1078,11 +1109,64 @@ int fbdev_change_commit(const struct fb_device *next)
     return 0;
 }
 
+/* fx-accellost: Windows 98 re-initialises the display engine at every mode
+ * set; the DIB engine stays only for a driver that cannot start. The bound
+ * driver decides whether its quarantine allows that (a 3D fault on a proven
+ * idle 2D engine, bounded); every other block is kept. Presenter held. */
+static int recover_check(const char *trigger, const char **why)
+{
+    *why = 0;
+    if (!adapter || !adapter->recoverable || !adapter->recover) return -ENODEV;
+    if (!adapter->recoverable(trigger, why)) return *why ? -EPERM : -ENODEV;
+    if (accel_blocked && !quarantine_block) { *why = "blocked"; return -EPERM; }
+    if (!accel_vfs) { *why = "no_volume"; return -EPERM; }
+    return 0;
+}
+static void recover_record(const char *trigger, const char *why, int e)
+{
+    if (why) klog("[accel] recover trigger=%s driver=%s result=%s reason=%s error=%d",
+        trigger, adapter ? adapter->id : "unbound", e ? "refused" : "scheduled", why, e);
+}
+/* Outside any display lock: a quarantined, idle-proven accelerator is
+ * stopped and the production marker/start/self-test runs again. EBUSY:
+ * a mode change, activation, 3D pin or batch owns the display; retry. */
+int fbdev_accel_recover(const char *trigger)
+{
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    const char *why = 0;
+    int e = !live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ? -EBUSY :
+        !acceleration ? -ENODEV : acceleration->capabilities(acceleration->ctx) ? -EALREADY : recover_check(trigger, &why);
+    if (!e) {
+        /* The driver's stop resolves an owed cursor hide and proves idle. As
+         * in fbdev_change_begin, nothing may enter render3d or submit while
+         * it runs (a 3D consumer close must not wait for this presenter). */
+        changing = true;
+        e = acceleration->stop(acceleration->ctx);
+        changing = false;
+        if (e) why = "stop_refused";
+        else {
+            acceleration = 0; batch_cursor_shape = false;
+            e = adapter->recover(&why);
+            if (e && adapter->fallback) acceleration = adapter->fallback();
+            if (!e) accel_blocked = quarantine_block = false;
+        }
+    }
+    presenter_unlock();
+    recover_record(trigger, why, e);
+    if (!e) fbdev_accel_schedule(accel_vfs);
+    return e;
+}
+
 void fbdev_change_end(void)
 {
     kmutex_lock(&presenter);
     changing = false;
+    const char *why = 0;
+    int e = acceleration ? -ENODEV : recover_check("mode_change", &why);
+    if (!e && !(e = adapter->recover(&why))) accel_blocked = quarantine_block = false;
     presenter_unlock();
+    recover_record("mode_change", why, e);
     if (accel_vfs) fbdev_accel_schedule(accel_vfs);
 }
 
@@ -1247,7 +1331,7 @@ static bool batch_recovery(void *arg)
     batch_recovery_active=true; batch_recovery_task=g_current;
     int e=batch_sync(arg);
     if (b->reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) {
-        accel_blocked=true;
+        accel_block();
         if (adapter && adapter->quarantine) adapter->quarantine("batch completion failure");
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */

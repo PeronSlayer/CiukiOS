@@ -228,6 +228,7 @@ struct model {
     uint64_t us;
     bool exact_clock, last_status_busy;
     bool strict_window, window_locked, postreset_enable, gbd_reserved, ignore_fill, depth_locked, corrupt_high, recover_on_final;
+    bool clear_on_reset; /* fx-accellost: a CR66 engine reset ends a stuck engine */
     unsigned half_reads, half_writes, dead_window_writes, dword_2d_reads;
     struct { uint32_t reg, value; } setup[64];
     unsigned setup_count;
@@ -582,6 +583,7 @@ static void chip_cr_write(struct model *p,uint8_t index,uint8_t value)
         if (p->reset_fault==2 && p->reset_phase) value|=2u;
         p->reset_phase=value&2u ? 1 : 2;
         if (value&2u) {
+            if (p->clear_on_reset) { p->stuck=false; p->busy=0; }
             p->postreset_enable=false;
             p->depth_preamble_seen=false;
             p->first_rect_pending=p->first_rect_8bpp;
