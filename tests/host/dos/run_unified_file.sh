@@ -12,4 +12,4 @@ if [[ ! -f /usr/include/x86emu.h ]]; then
 fi
 # ASan/UBSan with leak detection left at its default (on).
 ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-    python3 -B tests/host/dos/unified_file.py </dev/null
+    python3 -B tests/host/dos/unified_file.py "$@" </dev/null

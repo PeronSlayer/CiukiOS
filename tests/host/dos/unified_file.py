@@ -44,7 +44,7 @@ check = h56.check
 def compile_ifs():
     cpu = OUT / "unified_ifs_cpu"
     subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-pthread", "tests/host/dos/unified_cpu_test.c", *VM,
-                    *h56.FS, "-lx86emu", "-o", str(cpu)], cwd=ROOT, check=True)
+                    *h56.FS, "src/kernel/lib/sha256.c", "-lx86emu", "-o", str(cpu)], cwd=ROOT, check=True)
     return cpu
 
 
@@ -73,7 +73,8 @@ def builds():
 def d_volume():
     boot, _ = conformance.installed_boot(h56.release_folder())
     path = OUT / "d.vol"
-    dos.write_fat16(path, bytes(boot), b"", {"/RO.TXT": b"HELLO WORLD"}, label="CIUKIRO", sectors=65536)
+    dos.write_fat16(path, bytes(boot), b"", {"/RO.TXT": b"HELLO WORLD"}, label="CIUKIRO", sectors=65536,
+                    directories=("MEDIA", "MEDIA/DOOM"))
     return path
 
 
@@ -87,6 +88,7 @@ def boot(cpu, name, kernel, shell, files, device=b"DEVICE=C:\\CIUKIDF.SYS\r\n", 
     (OUT / f"{name}.log").write_text(result.stdout + result.stderr)
     path.unlink()
     run = h56.Boot(result.stdout + result.stderr)
+    run.returncode = result.returncode
     cpu_line = run.field("CPU")
     print(f"H57 boot {name}: exit={result.returncode} instructions={cpu_line['instructions']} "
           f"stop={cpu_line['stop']} failure={cpu_line['failure']}", flush=True)
@@ -221,6 +223,20 @@ def main():
     native = run.field("NATIVE")
     check(native["bound"] == "1" and native["refused"] == "0", f"ifs: binding {native}")
     released(run, "ifs")
+
+    # Independent replay of the original installers' pathname/drive calls,
+    # including the valid-path and missing-parent outcomes. No game media.
+    regression = h56.assemble(ROOT / "tests/host/dos/h57/deice.asm", OUT / "programs/DEICESEQ.COM")
+    run = boot(cpu, "deice-regression", kernel, "DEICESEQ.COM", files | {"/DEICESEQ.COM": regression},
+               args=("--d=" + str(dvol), "--trace-ints"))
+    boots += 1
+    check(passed(run, "deice-path-sequence") and run.field("CPU")["stop"] == "0", "deice-regression: call sequence")
+    check(field(run, "IO")["int13_after"] == "0", "deice-regression: no guest sectors after activation")
+    released(run, "deice-regression")
+
+    if "--deice" in sys.argv[1:]:
+        originals = module("h57_deice", ROOT / "tests/host/dos/deice.py")
+        check(originals.run(cpu, kernel, driver), "deice-originals: optional pinned installers")
 
     # The f3-56 guest suite over the live backend (EXEC, TSR, PSP, internals).
     run = boot(cpu, "ifs-h56", kernel, "H56.COM N", files)
