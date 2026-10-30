@@ -41,8 +41,10 @@ static struct { unsigned patches; uint16_t patch_at[16]; uint8_t patch_byte[16];
 /* Optional original-installer diagnostics. The return address and original
  * SS:SP identify a completed interrupt even across DOS's internal stacks,
  * nested INT 2F calls and a child's EXEC. No guest instructions are replaced. */
-static bool trace_ints;
+static bool trace_ints,trace_data;
 static const char *keys;
+static const char *stop_screen[8];
+static unsigned stop_screens;
 static size_t key_at;
 static bool keys_active;
 static unsigned empty_key_polls;
@@ -57,6 +59,20 @@ static bool waiting_console(void) {
     return false;
 }
 static void dump_text(const char *,const char *,size_t);
+static bool screen_stop(void) {
+    if (!keys_active || !keys || keys[key_at] || !stop_screens) return false;
+    char screen[25*81+1]; unsigned at=0;
+    for (unsigned y=0;y<25;y++) {
+        for (unsigned x=0;x<80;x++) screen[at++]=(char)x86emu_read_byte(E,0xb8000+2*(80*y+x));
+        screen[at++]='\n';
+    }
+    screen[at]=0;
+    for (unsigned i=0;i<stop_screens;i++) if (strstr(screen,stop_screen[i])) {
+        printf("H57 SCREENSTOP match=%s\n",stop_screen[i]);
+        stopped=0; x86emu_stop(E); return true;
+    }
+    return false;
+}
 static void dump_screen(void) {
     char screen[25*81]; unsigned at=0;
     for (unsigned y=0;y<25;y++) { for (unsigned x=0;x<80;x++) screen[at++]=(char)x86emu_read_byte(E,0xb8000+2*(80*y+x)); screen[at++]='\n'; }
@@ -82,6 +98,18 @@ static void trace_return(unsigned i,const struct dos_file_frame *out) {
         printf("H57 INT id=%u n=%02x end=no-return\n",trace_pending[j].id,trace_pending[j].n);
     trace_regs(trace_pending[i].id,trace_pending[i].n,"out",out);
     const struct dos_file_frame *in=&trace_pending[i].in;
+    if (trace_data && !(out->flags&1) &&
+        ((trace_pending[i].n==0x21 && in->ax>>8==0x3f) ||
+         (trace_pending[i].n==0x2f && in->ax==0x1108))) {
+        unsigned seg=in->ds,off=in->dx,n=out->ax;
+        if (trace_pending[i].n==0x2f) {
+            uint32_t dta=((uint32_t)U.layout.sda.seg<<4)+U.layout.sda.off+DFV2_SDA_DTA;
+            off=x86emu_read_word(E,dta); seg=x86emu_read_word(E,dta+2); n=out->cx;
+        }
+        printf("H57 READ id=%u requested=%u count=%u data=",trace_pending[i].id,in->cx,n);
+        for (unsigned j=0;j<n;j++) printf("%02x",x86emu_read_byte(E,((uint32_t)seg<<4)+off+j));
+        putchar('\n');
+    }
     if (trace_pending[i].n==0x21 && in->ax>>8==0x47 && !(out->flags&1)) {
         char path[64]; unsigned n=0;
         while (n<sizeof(path) && (path[n]=(char)x86emu_read_byte(E,((uint32_t)in->ds<<4)+(uint16_t)(in->si+n)))) n++;
@@ -200,7 +228,8 @@ static unsigned fault_reads,faults_hit,mounts,unmounts,held_samples[64],held_n;
  * 21h snapshots the sum, IN EBh returns the change since (0..255). */
 static unsigned provider_sectors,sector_snapshot;
 static bool fault_sticky,dvol_open;
-static const char *ifs_fail,*inspect_file;
+static const char *ifs_fail,*inspect_files[8];
+static unsigned inspect_count;
 static int c_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     (void)d; provider_sectors+=n;
     if (fault_sticky || fault_reads) { if (fault_reads) fault_reads--; faults_hit++; return -FS_EIO; }
@@ -384,6 +413,7 @@ static int bios(unsigned n) {
             } else E->x86.R_AX=0x1c0d;
             return 1;
         case 0x01: case 0x11:
+            if (screen_stop()) return 1;
             if (keys && keys_active && keys[key_at]) {
                 E->x86.R_AX=key_word((uint8_t)keys[key_at]); E->x86.R_EFLG&=~0x40u;
             } else {
@@ -582,11 +612,19 @@ int main(int argc,char **argv) {
         else if (!strncmp(argv[i],"--budget=",9)) budget=strtoull(argv[i]+9,0,10);
         else if (!strcmp(argv[i],"--claims")) L.claims=true;
         else if (!strcmp(argv[i],"--trace-ints")) trace_ints=true;
+        else if (!strcmp(argv[i],"--trace-data")) trace_ints=trace_data=true;
         else if (!strncmp(argv[i],"--keys=",7)) keys=argv[i]+7;
+        else if (!strncmp(argv[i],"--stop-screen=",14)) {
+            if (stop_screens==sizeof(stop_screen)/sizeof(*stop_screen)) return 2;
+            stop_screen[stop_screens++]=argv[i]+14;
+        }
 #ifdef H57_IFS
         else if (!strncmp(argv[i],"--d=",4)) { dimage_bytes=load(argv[i]+4,&dimage,64u<<20); if (!dimage_bytes) return 3; }
         else if (!strncmp(argv[i],"--ifs-fail=",11)) ifs_fail=argv[i]+11;
-        else if (!strncmp(argv[i],"--inspect=",10)) inspect_file=argv[i]+10;
+        else if (!strncmp(argv[i],"--inspect=",10)) {
+            if (inspect_count==sizeof(inspect_files)/sizeof(*inspect_files)) return 2;
+            inspect_files[inspect_count++]=argv[i]+10;
+        }
 #ifdef H57_DOSPERF
         else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
@@ -694,7 +732,8 @@ int main(int argc,char **argv) {
            L.runtime,live,L.prepared,L.committed,L.aborted,L.released,L.bad,L.requests[1],L.requests[2],L.completions,
            L.seen[0],L.seen[1],L.seen[2],L.seen[3],L.seen[4],L.seen[5],L.seen[6],L.seen[7]);
 #ifdef H57_IFS
-    if (inspect_file && IFS.active) {
+    for (unsigned inspect=0;inspect<inspect_count && IFS.active;inspect++) {
+        const char *inspect_file=inspect_files[inspect];
         struct fat_entry ent; CVOL.table.request=0;
         int e=vfs_stat(&CVOL.table,inspect_file,&ent);
         struct sha256_ctx hash; sha256_init(&hash); uint32_t total=0;

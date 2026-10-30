@@ -13,6 +13,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import zipfile
 
@@ -26,6 +27,14 @@ def archive(pin):
     paths = [ROOT / "build/downloads/dos-titles" / pin["archive"]]
     if pin.get("package"):
         paths.append(ROOT / "third_party/games" / pin["package"] / pin["archive"])
+    # Linked worktrees share the lead's ignored download cache. Validate the
+    # exact same size/SHA pin; never download or copy the archive into Git.
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    primary = Path(common).parent
+    paths.append(primary / "build/downloads/dos-titles" / pin["archive"])
+    if pin.get("package"):
+        paths.append(primary / "third_party/games" / pin["package"] / pin["archive"])
     for path in paths:
         if path.is_file():
             data = path.read_bytes()
