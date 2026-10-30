@@ -124,3 +124,24 @@ Fix all seven, each with a regression through the real paths (driver, adapter, f
 - If `wmake` cannot run in your sandbox, run H57 with `--fork-artifacts=/home/peronslayer/Desktop/CiukiOS-wt-integ11b/build/host/dos/h57/fork-a` and say so.
 - A fork source change needs requalification; say so in the report.
 - Write the report to `build/codex/fx-lfn2-report.md`.
+
+## Amendment 5 (2026-10-30 14:32, lead): fx-lfn2 corrupts the 60 MiB COPY
+
+The lead reran fx-lfn2 merged with integration 11b (`wt/fx-lfn2` head), with leak detection:
+- green: file API 95, fork 12, saves 35, NTFS 10, desktop C 13, identity 54, dosvm 638, file-enforcement census;
+- **H57 fails two checks** (`build/codex/lead-r2-h57.log`, `build/codex/lead-r2-space-copy.log`):
+
+```
+H57 boot space-copy: exit=-6 …
+H57 SPACE copy=60MiB amplification=bounded real_space=available
+unified_ifs_cpu: tests/host/dos/unified_perf_test.inc:442: void perf_cleanup(void): Assertion `data[i]==0x5a' failed.
+H56 CHECK FAILED: space: 60 MiB preallocated COPY, 20+ hard-cap drains, amplification and replay
+```
+
+The same H57 on integration 11b with rounds 1–4 passes (`9cbf4660e`, H57 11 PASS). So a round 5 change makes the copied file's bytes wrong after the preallocated COPY and its capacity drains. Suspects: the action 12h truncate/recreate change in `vfs.c` (the COPY preallocates, then writes), and the CP437↔UTF-8 path conversion at `dos_unified_ifs.c:123`, if the copy opens the destination under two different name forms.
+
+1. **Find the change that breaks it.** Bisect your round 5 hunks against this one test (`tests/host/dos/run_unified_file.sh --dosperf-only --space-only` is the focused form, with `--fork-artifacts=/home/peronslayer/Desktop/CiukiOS-wt-integ11b/build/host/dos/h57/fork-a` if `wmake` cannot run). Report the exact byte offsets that differ and their content.
+2. **Fix it without losing the review fixes.** Every amendment 4 item stays fixed. Add a regression for the specific interaction that broke: for example, a DOS COPY over an existing destination through the fork with a preallocated size, then an ordinary close.
+3. **Run H57 `--deice` end to end and the file API.** Both must be green with every functional assertion completed.
+
+Write "Round 2" into `build/codex/fx-lfn2-report.md`.
