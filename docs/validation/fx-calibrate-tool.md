@@ -266,6 +266,23 @@ Host tests:
   step, and the order is vm, start-game, graphics.
 - `GameplayTests.test_start_phase_grammar_identity_and_order`.
 
+### Optional `begin` phase (lead decision 2026-10-30)
+
+For a title whose music must be proven at the main menu (Terminal Velocity
+mixes its music into the digital stream), `enter` stops at the menu. The
+single-player case then adds these steps right after `enter-game`:
+- `menu-digital`: the first `[vm-audio] … play_dma=`, since boot.
+- `menu-music-1` and `menu-music-2`: two cadence windows, each
+  `[vm-audio] vm=<<game_vm>> cadence blocks=≥20 …`.
+- `begin-game`: the `begin` inputs, same grammar as `enter`.
+
+`begin` counts in the gameplay `steps_identity`. Titles without it are
+unchanged, and the IPX roles never get these steps.
+
+Host tests:
+- `CatalogTests.test_begin_phase_proves_menu_music_before_entering_the_game`
+- `GameplayTests.test_begin_phase_counts_in_identity_and_follows_the_menu_music`
+
 Exploration stages the pinned installed tree and the temporary Games shortcut,
 then executes the complete single-player acceptance recipe, including actual
 fullscreen, digital/OPL/MIDI observations, play, natural return, VM cleanup and

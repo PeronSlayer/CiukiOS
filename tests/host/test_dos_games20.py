@@ -194,6 +194,46 @@ class CatalogTests(unittest.TestCase):
             save_title(root, started)
             self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
 
+    def test_begin_phase_proves_menu_music_before_entering_the_game(self):
+        # Lead 2026-10-30: a title whose music is mixed into the digital stream (Terminal Velocity)
+        # must play it at the main menu, continuously, before any action; `begin` then enters the game.
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        titles, _ = games.load()
+        self.assertFalse(any('begin' in t for t in titles))
+        for title in titles:
+            self.assertFalse([st for st in games.acceptance_case(title)['steps']
+                              if st.get('name') in ('menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game')])
+        title = next(t for t in titles if t['id'] == 'terminal')
+        self.assertEqual((title['audio'], title['music']), ('digital', 'digital'))
+        begun = {**title, 'begin': ['ret', {'wait': 4}, 'ret']}
+        case = games.acceptance_case(begun)
+        names = [st.get('name') for st in case['steps']]
+        at = names.index('enter-game')
+        self.assertEqual(names[at:at + 6], ['enter-game', 'menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game', 'digital'])
+        steps = {st.get('name'): st for st in case['steps']}
+        self.assertEqual(steps['begin-game']['actions'], [{'keys': ['ret'], **held}, {'sleep': 4}, {'keys': ['ret'], **held}])
+        self.assertEqual(steps['menu-digital']['since'], 'boot')
+        music = re.compile(steps['menu-music-1']['wait'].replace('<<game_vm>>', '1'))
+        ok = '[vm-audio] vm=1 cadence blocks=40 late_acks=0 merged=0 ack_max_ms=5 irq_latency_max_us=5002 underruns=0'
+        self.assertTrue(music.match(ok))
+        for blocks in ('0', '8', '19'):
+            self.assertFalse(music.match(ok.replace('blocks=40', 'blocks=' + blocks)))
+        self.assertTrue(music.match(ok.replace('blocks=40', 'blocks=215')))
+        self.assertFalse(music.match(ok.replace('vm=1', 'vm=2')))
+        self.assertEqual(steps['menu-music-1']['wait'], steps['menu-music-2']['wait'])
+        self.assertNotIn('since', steps['menu-music-1'])   # windows after the menu was reached, not since boot
+        for role in ('host', 'join'):
+            self.assertNotIn('begin-game', [st.get('name') for st in games.acceptance_case(begun, role)['steps']])
+        for st in case['steps']:
+            for action in st.get('actions', []):
+                acceptance.validate_action(action, 'begin fixture')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for bad in ([], [{'wait': 3}], ['nope']):
+                save_title(root, {**title, 'begin': bad})
+                with self.subTest(begin=bad), self.assertRaises(ValueError):
+                    games.load(root)
+
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
         plan = {'comparison': {'config': ['GAME.CFG'], 'installer_only': ['SETUP.LOG', 'NEW.LOG'], 'reference_only': []}}

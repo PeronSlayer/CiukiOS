@@ -21,10 +21,25 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 20
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -32,6 +47,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -42,7 +60,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T17:39:59Z",
+        "run_id": "c2a96332",
+        "steps_identity": "caa780d10dc2c0705a028c827a902579111a97c6f9c32f2261f876ed4bdcf64c",
+        "captures": {
+          "checkpoint.log": "4809b354d9d4003411065e973ccd8908d9f6ef4330f12d2a21accb33cecc4dd0",
+          "checkpoint.png": "bc72925faafdc5a32b0b93a748f9289400037d878edebcfa48f73d728709dedd",
+          "checkpoint.ppm": "8a0df0c118fa413a999fd920c9d8019c4cda9cee4a48d66e4e4847b983f1e922"
+        },
+        "single": {
+          "region": [
+            0,
+            336,
+            284,
+            64
+          ],
+          "sha256": "9fa02bf04bdccfd1f97d5d47ee210ce7d306773c47bdb1dd1a659e1e647360ef"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/doom-installed",
         "files": [
@@ -433,7 +474,7 @@
         "mouse": false,
         "joystick": true
       },
-      "audio": "both",
+      "audio": "opl",
       "enter": [
         "ret",
         "ret",
@@ -661,10 +702,25 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 20
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -672,6 +728,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -682,7 +741,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T17:40:00Z",
+        "run_id": "4dd2a522",
+        "steps_identity": "7b339ec3504cf7bdd45638776434e8738619096931b4162cab5df3be8e21bb2b",
+        "captures": {
+          "checkpoint.log": "effa3e91ea18e7b1be9e2ebbb8ef8d084e9a735102046f559348fe2d79cf7cb9",
+          "checkpoint.png": "3c6e557c916ef31ec5cb0eed4df852411280accaf9bb5eb6905ca7bc35cf87db",
+          "checkpoint.ppm": "a3f181deb26cc1b13970c4715ac07185e4b74301bde290b766947ce9b4ff63c3"
+        },
+        "single": {
+          "region": [
+            110,
+            322,
+            414,
+            54
+          ],
+          "sha256": "8dd2ff1504619fc0d7197bed691c07a3a5f2faeedf4a97c0ed6f6243c7d67cd8"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/heretic-installed",
         "files": [
@@ -1950,13 +2032,12 @@
         ],
         "extender": "dos4gw",
         "music": [
-          "opl",
-          "general-midi"
+          "digital"
         ],
         "mouse": true,
         "joystick": true
       },
-      "audio": "both",
+      "audio": "digital",
       "enter": [
         "esc",
         "ret",
@@ -2177,7 +2258,7 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "digital"
     },
     {
       "id": "jazz",

@@ -1575,7 +1575,7 @@ class GameplayTests(Base):
             with self.subTest(start=bad), self.assertRaises(ValueError):
                 gameplay.validate_steps({**self.value, 'start': bad}, title)
         with self.assertRaises(ValueError):
-            gameplay.validate_steps({**self.value, 'begin': ['ret']}, title)
+            gameplay.validate_steps({**self.value, 'launch': ['ret']}, title)
         case = gameplay.recipe(started, root=self.root)
         gameplay.validate_case(case, self.root)
         names = [st.get('name') for st in case['steps']]
@@ -1589,6 +1589,22 @@ class GameplayTests(Base):
                 t['start'] = ['ret']
         (self.root / games.CATALOG).write_text(json.dumps(data))
         self.assertEqual(gameplay.recipe(self.value, root=self.root)['steps'], plain['steps'])
+
+    def test_begin_phase_counts_in_identity_and_follows_the_menu_music(self):
+        title, _ = games.title_for('heretic', self.root)
+        base = gameplay.steps_identity(self.value)
+        begun = {**self.value, 'begin': ['ret', {'wait': 4}]}
+        gameplay.validate_steps(begun, title)
+        self.assertNotEqual(gameplay.steps_identity(begun), base)
+        for bad in ([], [{'wait': 4}], ['x'] * 65):
+            with self.subTest(begin=bad), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'begin': bad}, title)
+        case = gameplay.recipe(begun, root=self.root)
+        gameplay.validate_case(case, self.root)
+        names = [st.get('name') for st in case['steps']]
+        at = names.index('enter-game')
+        self.assertEqual(names[at:at + 5], ['enter-game', 'menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game'])
+        self.assertNotIn('begin-game', [st.get('name') for st in gameplay.recipe(self.value, root=self.root)['steps']])
 
     def test_exploration_with_waits_sleeps_without_pressing_keys(self):
         self.value['enter'] = [{'wait': 3}, 'esc', {'wait': 2.5}, 'ret', 'ret', 'ret']

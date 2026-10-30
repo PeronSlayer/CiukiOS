@@ -25,7 +25,7 @@ ARTIFACTS = {'checkpoint.ppm', 'checkpoint.png', 'checkpoint.log'}
 
 def validate_steps(value, title):
     fields = {'schema_version', 'title', 'profile', 'enter', 'play', 'quit', 'region', 'verified'}
-    cal.require(isinstance(value, dict) and fields <= set(value) <= fields | {'start'}, 'gameplay step file fields')
+    cal.require(isinstance(value, dict) and fields <= set(value) <= fields | {'start', 'begin'}, 'gameplay step file fields')
     cal.require(type(value['schema_version']) is int and value['schema_version'] == 1 and value['title'] == title['id']
                 and value['profile'] == cal.PROFILE, 'gameplay step identity')
     for phase in phases(value):
@@ -40,12 +40,12 @@ def validate_steps(value, title):
 def phases(value):
     """The input phases a step file or title carries; `start` only when present (an absent
     `start` keeps the step identity and the generated case of a title unchanged)."""
-    return (('start',) if 'start' in value else ()) + ('enter', 'play', 'quit')
+    return (('start',) if 'start' in value else ()) + ('enter',) + (('begin',) if 'begin' in value else ()) + ('play', 'quit')
 
 
 def with_inputs(title, value):
     """The title with the step file's input phases; a `start` the step file does not have is dropped."""
-    title = {k: v for k, v in title.items() if k != 'start'}
+    title = {k: v for k, v in title.items() if k not in ('start', 'begin')}
     return {**title, **{p: value[p] for p in phases(value)}}
 
 

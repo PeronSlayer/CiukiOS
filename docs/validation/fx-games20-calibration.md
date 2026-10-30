@@ -554,11 +554,10 @@ recorded here. The lead is told afterwards.
   - The driver test plays (`[vm-audio] play_dma=1 hz=11000`).
   - The setup reports "Sound Driver successfully configured as SOUNDRV.COM".
 
-  `SETUP.CFG` records `FXDevice = 0` and `MusicDevice = 0`. In the Apogee
-  Sound System enum used by 3D Realms setups (`sndcards.h`, `soundcardnames`;
-  rottexpr `src/audiolib/sndcards.h`), 0 is SoundBlaster (Duke3D's
-  `DUKE3D.CFG` uses the same codes for its SB choices), so both effects and
-  music are on the Sound Blaster.
+  `SETUP.CFG` records `FXDevice = 0` and `MusicDevice = 0`. Correction: TV
+  does not use the Apogee Sound System enum. Its sound goes through DIGPAK
+  (`SOUNDRV.COM`), and its music is mixed in software into the same digital
+  stream (see "Terminal Velocity audio" below).
 - duke3d `e6ce5c49` (standing rule): compare-installed PASS, 17 same,
   `DUKE3D.CFG` config, written by SETUP on "Save Settings before exiting?
   Yes" (`FXDevice = 0` and `MusicDevice = 0`, SoundBlaster in the enum
@@ -619,6 +618,40 @@ Region and promotion:
 - `promote --gameplay` recorded run `bada9ea1` with region hash `fbf1f92f…`.
   `acc-dos-wolf3d` is now runnable on that image.
 
+**DOOM and Heretic gameplay** (standing gameplay rule, Beta image
+bfb587cd). Both routes go from the title through Esc, New Game, episode and
+skill, with timed waits: `w20, esc, w5, ret, w5, ret, w5, ret, w10`. Play is
+`up, ctrl`; quit is `f10, w2, y`. The per-key screendumps of the explorations
+show every screen of the route: DOOM `6352aad2` and Heretic `87fd835c`, both
+on 3a7c03d8, with the same keys. DOOM's first pair run (`2d20e7b1`) stopped
+at the skill menu: the step file had lost the third Return, which is now
+restored.
+
+Pair runs on bfb587cd: DOOM `7e8b077f` and `c2a96332`, Heretic `af1d7243` and
+`4dd2a522`.
+- Every acceptance step passes: VM, fullscreen mode 13h, enter, digital
+  `play_dma=1 hz=11025 units=256`, OPL (DOOM `opl_writes=440 key_writes=15`,
+  Heretic `opl_writes=377 key_writes=9`), checkpoint, play, quit (F10, Y),
+  `returned early=0`, `cleanup data_loss=0`, desktop.
+- The journal tree check is unchanged in all four runs: DOOM 21 files,
+  Heretic 23, no rewritten config, no added file, sealed.
+
+Regions (the checkpoint is taken at the first in-game frame, before the play
+keys):
+- DOOM `[0,336,284,64]`: the status bar's AMMO 50, HEALTH 100% and ARMS
+  block. The face animates and the 3D view depends on timing, so both are
+  left out.
+- Heretic `[110,322,414,54]`: LIFE 100, the wand ammo 50, the key slots, the
+  empty inventory box and ARMOR 0. The life chain and its gem slide, the
+  gargoyles at both ends animate, and the 3D view depends on timing, so all
+  are left out.
+- The region pixels are identical in both runs of each pair (DOOM
+  `9fa02bf0…`, Heretic `8dd2ff15…`).
+
+`promote --gameplay` (reviewer Lead, standing rule) recorded DOOM `c2a96332`
+and Heretic `4dd2a522` on bfb587cd. `write-cases` makes `acc-dos-doom` and
+`acc-dos-heretic` runnable on that image.
+
 **Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
 Menace wait in text mode for a key before graphics:
 - Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."
@@ -630,6 +663,51 @@ explorations (`ac17ae76` for Hexen, `64fd8171` for Keen 4) waited 900 s at
 original binary runs, and G20RUN.BAT cannot send keys. The optional `start`
 phase (`docs/validation/fx-calibrate-tool.md`) sends these keys between `vm`
 and `graphics`.
+
+**Terminal Velocity audio** (lead 2026-10-30). In gameplay run `8dd4a83e`
+(3a7c03d8) the game reached flight and digital sound played
+(`play_dma=1 hz=11025 units=1378`), but there was not a single OPL write in
+menus or flight. TV's music is mixed in software into the digital stream:
+- `GAME.EXE` contains "Music Freq : %d", "Music Volume : %d%%", "Music : On/Off"
+  and "Low on memory. Turning off music.".
+- The installed tree has only DIGPAK drivers (`SB16.COM`, `SBPRO.COM`, …) and
+  the GUS `ULTRAMID`; there is no FM or MIDPAK driver.
+- TV's SETUP has no music-device step.
+
+The catalog entry is changed from `"audio": "both", "music": "opl"` (coverage
+music `opl`, `general-midi`) to `"audio": "digital", "music": "digital"`
+(coverage music `digital`).
+
+The music must be proven separately from the effects. The optional gameplay
+`begin` phase makes this possible:
+- `enter` stops at the main menu.
+- `menu-digital` waits for the first `play_dma`.
+- `menu-music-1` and `menu-music-2` each wait for a cadence record
+  (`[vm-audio] vm=N cadence blocks=…`, one per ~2 s window) with at least
+  20 DMA blocks. This is a continuing transfer at the menu before any action,
+  not a one-off effect: TV's menu showed 40 blocks per window.
+- `begin` then enters the game.
+- Titles without `begin` keep their case. The phase applies to the
+  single-player case only (`dos_games.menu_music_steps`).
+
+`VOX.INI` is written by TV on its first in-game run, as a runtime
+configuration. The gameplay tree check accepts it as an added file next to
+the pins (`verify_copied` `added`). It cannot be in the install comparison's
+`config`, because `compare_installed` requires config files to exist in the
+installed tree.
+
+**Commander Keen 4 audio** (lead 2026-10-30). Gameplay run `932c9811`
+(bfb587cd) reached the world map (start, mode 0Dh fullscreen and enter
+passed), then failed its `digital` step: no `play_dma` in the whole run, only
+`opl_writes=418`. The Galaxy engine of Keen 4-6 has AdLib FM and PC speaker
+sound only: its sound effects use the OPL chip even on a Sound Blaster, and no
+digitized sound exists in these games
+(<https://www.vogons.org/viewtopic.php?p=1433706>). The Sound Blaster-specific
+soundtrack was dropped during development in favour of AdLib only
+(<https://keenwiki.shikadi.net/wiki/Keen_6_Development>). The catalog entry
+changes from `"audio": "both"` to `"audio": "opl"` (music stays `opl`), as
+already for biomenace and cosmo, which use the same engine family;
+`write-cases` drops the `digital` step from `acc-dos-keen4`.
 
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 

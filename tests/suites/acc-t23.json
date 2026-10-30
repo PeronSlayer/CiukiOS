@@ -3261,14 +3261,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -3333,7 +3366,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -4132,13 +4174,6 @@
      ]
     },
     {
-     "name": "digital",
-     "check": "sound",
-     "since": "boot",
-     "timeout": 120,
-     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
-    },
-    {
      "name": "opl",
      "check": "sound",
      "since": "boot",
@@ -4504,14 +4539,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -4576,7 +4644,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -6829,13 +6906,6 @@
      "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
     },
     {
-     "name": "opl",
-     "check": "sound",
-     "since": "boot",
-     "timeout": 120,
-     "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
-    },
-    {
      "name": "gameplay",
      "check": "gameplay",
      "settle": 10,
@@ -7200,14 +7270,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -7286,7 +7389,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -7415,14 +7527,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -7501,7 +7646,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -8978,14 +9132,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -9064,7 +9251,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -9193,14 +9389,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -9279,7 +9508,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -11247,13 +11485,6 @@
        "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
       },
       {
-       "name": "opl",
-       "check": "sound",
-       "since": "boot",
-       "timeout": 120,
-       "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
-      },
-      {
        "name": "ipx-tx",
        "check": "lan",
        "since": "boot",
@@ -11461,13 +11692,6 @@
        "since": "boot",
        "timeout": 120,
        "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
-      },
-      {
-       "name": "opl",
-       "check": "sound",
-       "since": "boot",
-       "timeout": 120,
-       "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
       },
       {
        "name": "ipx-tx",
