@@ -1,5 +1,143 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 7: bounded diagnostics, cancellation and clean idle work
+
+Research and implementation decision, 2026-10-30. Re-read Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+and the owner's Windows 98 Resource Kit in place at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/`: `wrkc10_6.htm`,
+"VCACHE and CDFS Supplemental Cache", and `wrkc28_5.htm`, "VFAT File System".
+The primary sources describe protected-mode read/write caching and distinguish
+write-behind from synchronous File-Commit calls. They do not prescribe CiukiOS
+gate admission or timeout constants. This amendment retains that write-behind
+model and the existing durability protocol.
+
+The lead review's P1 was addressed first: both optional lazy-run diagnostic
+snapshots now try the provider gate once. If either sample cannot be taken,
+the paired diagnostic is omitted. Request-aware mandatory flush admission
+and uncancellable snapshot retirement remain intact. A diagnostic cannot
+keep `save_lazy_busy` pinned waiting for another provider operation.
+
+Capacity admission checks shared request status (including cancellation)
+before checking the local no-progress and hard-limit timers. Cancellation
+therefore retains the shared checker's precedence when both expire together.
+
+Clean idle work is skipped before private FAT writer-turn admission when
+the provider gate is free, the journal has no pending sectors or writeback,
+there is no failed-flush debt, and the private FAT has neither publication
+nor mirror repair pending. The observation has no preemption point under
+the existing IRQ guard. Production logical FAT writes bypass the shared dirty
+cache (`fat.c:writesec`), so those conditions establish a clean point without
+taking the private writer turn. A subsequent write rearms the idle deadline.
+Dirty capacity assistance, frozen batches, repair and failed-flush retries
+continue through the existing flush path.
+
+`tests/host/dosvm_persistent_test.inc` exercises production capacity/poll
+helpers with occupied provider gates before and after flush, cancellation
+at the 30-second and ten-minute boundaries (with and without simultaneous
+shared expiry), and clean idle work with an occupied private writer turn.
+The volume flush fixture also checks that publication, mirror and retry debt
+still invoke the FAT boundary even with an empty journal. Real FAT repair,
+snapshot overlap and replay remain covered by persistent saves and H57.
+Exact commands, outcomes and sandbox limitations are recorded in
+`build/codex/fx-dosperf8-report.md`; host results are not hardware evidence.
+
+## Amendment 6: progress budgets and commit accounting
+
+Research and implementation decision, 2026-10-30. Re-read the owner's
+Windows 98 Resource Kit in place: `wrkc10_6.htm`, "VCACHE and CDFS
+Supplemental Cache"; `wrkc10_7.htm`, installable file systems; and
+`wrkc28_5.htm`, file system architecture. VFAT accepts writes into VCACHE
+and writes them later. Microsoft's [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+separately documents normally synchronous File-Commit calls and deferred
+write-behind. These sources describe Windows 98's DOS/IFS path; they do not
+specify a 30-second or ten-minute timeout. Those are CiukiOS policy from
+amendment 6, not a claimed Windows timeout constant.
+
+The write request will use a 30-second no-progress budget, renewed on
+accepted native write slices and completed nonempty journal commits. A
+separate ten-minute wall-clock ceiling remains fixed for the attempt.
+Dedicated durability scopes keep their existing total 30-second budget,
+cancellation and device-error handling, also bounded by that ceiling.
+Commit progress is a per-store atomic sequence. A retirement hook publishes
+the sequence and completion timestamp as one IRQ-protected pair, using a
+clock callback explicitly bound to the IFS wall clock. It does not compare
+that clock's epoch with scheduler ticks. A late observer uses the completion
+time, never its later wake time. Empty polls and failed commits cannot renew it.
+
+The production journal currently regenerates each sector's record header
+and hashes the data twice: once for append and again for the commit digest.
+Accumulate the digest while emitting the immutable batch, preserving an
+ordered hashed prefix and a fallback for nonsequential callback reads.
+Retries retain the same payload and marker. Both ordering barriers and the
+wire format stay intact; power-cut and replay tests must qualify the change.
+
+### Measurements and regressions
+
+The paired H57 12 MiB / 32 KiB benchmark retains the fragmented outer FAT32
+file, production IFS/provider/cache and the existing qemu-t23 host cost
+settings: 100 us/ATA command, 33 MB/s transfer, 8 ms/barrier and 1 us per
+counted metadata operation. A scratch baseline restores only the old second
+hash pass. For a 3,077-sector batch both versions use seven barriers
+(56,000 us), 880 commands, 239,179 us of ATA cost and 9,082 us of counted
+work. Thus non-barrier ATA costs 183,179 us; the model total is 248,261 us.
+Outer metadata includes 7,556 FAT reads, two directory reads and zero
+uncached cluster links. The unchanged seven barriers include outer FAT
+publication and the two journal ordering barriers; neither can be removed
+merely to meet a timing target.
+
+Header generation falls from 6,154 to 3,077. Record hashing falls from
+9,255,616 to 6,203,232 bytes (3,008 to 2,016 bytes/sector, excluding the
+constant-size marker), a 33.0% reduction. Across eight full batches, median
+host thread CPU falls from 81,519 to 59,278.5 us (27.3%). Physical bytes,
+commands, barriers and replay content remain the same. This model does not
+reproduce six seconds of guest wall time; those six seconds include costs
+outside this transport model. New `io_ms` versus total `ms` diagnostics
+separate snapshot writeback/retirement from admission/capture and scheduling.
+
+H57's slow-device case charges exactly six seconds to each nonempty batch.
+It suppresses supervisor dispatch/PIT delivery, forcing the production
+writer-assisted path, then models a 25-second scheduling delay before the
+writer resumes. Eight batches complete a 12 MiB open-file COPY. Seven
+requests span a six-second drain plus that delay; the longest is 31,258,189
+model us, so the former absolute deadline would reject it. Replay verifies
+all 12,582,912 bytes, with no cross-links or lost clusters. The stalled-device
+case makes the first physical barrier stop for exactly 30,000,000 wall-clock
+us and return `ETIMEOUT`: one retryable INT 24h, no short-write success and no
+read-only transition.
+
+The persistent-save regression also runs one request through eight real
+nonempty commits over 48 seconds, verifies no-progress and empty-poll expiry
+at 30 seconds, cancellation and device errors, and the fixed 600-second
+ceiling despite continuing commits. It also covers shared controller checks
+and an observer first noticing a six-second commit
+after another 30 seconds asleep: it expires at 36 seconds, without a renewed
+observation-time budget. The callback-order regression covers
+reverse, partial and repeated reads plus the missing-prefix fallback. All
+existing power-cut, interrupted-mirror, overlap and replay assertions finish,
+including 22 lost/torn overlap cuts and 33 timeout/cancel/EAGAIN retries.
+H57 retains both 12 MiB mid-file cut/replay checks. Sanitizer and runner exit
+statuses are recorded separately in `build/codex/fx-dosperf7-report.md`.
+
+### The two apparently inconsistent records
+
+Read the supplied `5bca5584/serial.log` around lines 626–630 and 812.
+`committed_bytes` is the cumulative journal frontier, not bytes written by
+that particular lazy invocation. `pending` includes the frozen batch: freeze
+does not subtract it; retirement does. It is therefore incorrect to explain
+`0->0` as an omitted frozen count. The two snapshots bracket admission,
+writer-turn waits, capture and I/O; intervening writes or explicit commits
+can change the frontier while both endpoint counts are zero. The old record
+cannot attribute its 11.6 seconds to those phases.
+
+The earlier `11->11` invocation advances the frontier from 3,584 to 15,360,
+exactly eleven records plus a marker. The next recorded invocation drains
+`11->0` in 23 ms and advances to 27,136: it was not stuck. Concurrent next-batch
+ownership is expected and the overlap matrices exercise it. The logging
+defect is incomplete accounting, addressed by gate-consistent active/frozen
+counts, cumulative drained-sector deltas, frontier-byte deltas and `io_ms`.
+No evidence justifies discarding that next batch or changing its ownership.
+
 ## Amendment 5 investigation
 
 The Resource Kit chapters and Microsoft KB 247485 cited below were re-read

@@ -270,7 +270,11 @@ static int h_mount(void *a,struct dfv2_ifs *s) {
 #endif
     int e=dos_file_volume_open(&CVOL,&CACHE,source,true);
 #ifdef H57_DOSPERF
-    if (!e && perf_enabled) { durability_provider_bind(&CVOL); s->write_ready=perf_ready; }
+    if (!e && perf_enabled) {
+        durability_provider_bind(&CVOL); s->write_ready=perf_ready;
+        durability_provider_clock(s->ops.wall);
+        s->write_progress=durability_provider_progress;
+    }
 #endif
     if (e) return e;
     e=dfv2_ifs_map(s,2,&CVOL.table,2,false);
@@ -641,16 +645,25 @@ int main(int argc,char **argv) {
         }
 #ifdef H57_DOSPERF
         else if (!strcmp(argv[i],"--dosperf")) perf_enabled=true;
+        else if (!strcmp(argv[i],"--pakread")) perf_enabled=perf_pakread=true;
+        else if (!strcmp(argv[i],"--pakread-late-header")) { perf_enabled=perf_pakread=true; perf_pakread_late=1; }
+        else if (!strcmp(argv[i],"--pakread-late-directory")) { perf_enabled=perf_pakread=true; perf_pakread_late=2; }
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
         else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
         else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
         else if (!strcmp(argv[i],"--dosperf-hard-cap")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=true;
+        else if (!strcmp(argv[i],"--dosperf-slow")) perf_enabled=perf_slow=perf_threaded=perf_no_kick=true;
+        else if (!strcmp(argv[i],"--dosperf-stall")) perf_enabled=perf_slow=perf_stall=perf_threaded=perf_no_kick=true;
 #endif
 #endif
         else return 2;
     }
     L.fail_event=L.fail_event ? L.fail_event : (L.fail_at ? 0 : 99);
     image_bytes=load(argv[1],&image,64u<<20);
+#ifdef H57_DOSPERF
+    if (perf_pakread_late) native_read_completed=pakread_completed;
+    if (perf_pakread) native_read_observe=pakread_observe;
+#endif
     if (!image_bytes || image_bytes<512 || image[510]!=0x55 || image[511]!=0xaa) { fprintf(stderr,"bad image\n"); return 3; }
     E=x86emu_new(X86EMU_PERM_RWX,X86EMU_PERM_RW); if (!E) return 4;
     default_memio=x86emu_set_memio_handler(E,memio);
@@ -777,7 +790,7 @@ int main(int argc,char **argv) {
 #endif
     /* VM stop: event 8, then a late completion must be refused. */
 #ifdef H57_DOSPERF
-    if (perf_enabled && CVOL.mounted) perf_finish();
+    if (perf_enabled && !perf_pakread && CVOL.mounted) perf_finish();
 #endif
     dos_unified_destroy(&U);
     struct dos_file_frame late={.cs=DFV2_ROM_SEG,.ip=DFV2_CRITICAL+2,.ss=U.layout.driver_seg,.sp=(uint16_t)(U.layout.stack_off+U.layout.stack_bytes-4)};

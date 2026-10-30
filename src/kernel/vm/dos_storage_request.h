@@ -37,6 +37,7 @@ static inline void dos_storage_enter(struct dos_storage_scope *s,struct vfs_requ
         .task=fs_request_identity(0)};
     s->started=s->request.now(s->request.arg);
     if (!parent || !parent->storage) s->request.deadline=s->started+DOS_STORAGE_BUDGET_US;
+    s->request.deadline_at=0;
     s->request.storage=true;
     s->request.operation="dos_commit"; s->request.site="dos";
     fs_request_enter(&s->scope,&s->request);
@@ -45,7 +46,7 @@ static inline void dos_storage_leave(struct dos_storage_scope *s) {
     /* Suspend only storage time, preserving the DOS budget already spent.
      * The caller owns this mutable request; never alter an ambient request. */
     if (s->table) s->table->request=s->previous;
-    if (s->dos) s->dos->deadline+=s->request.now(s->request.arg)-s->started;
+    if (s->dos && !s->dos->deadline_at) s->dos->deadline+=s->request.now(s->request.arg)-s->started;
     fs_request_leave(&s->scope);
 }
 static inline void dos_storage_table_enter(struct dos_storage_scope *s,struct vfs_table *t,struct vfs_request *dos) {

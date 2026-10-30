@@ -39,9 +39,13 @@ static bool burst_blocked(const struct dosvm *v, const struct v86_frame *f)
         v->dpmi.dr7 || v->dpmi.return_steps || v->monitor.shadow || v->dpmi.shadow ||
         (v->monitor.vif && v86_irq_pending(&v->monitor) >= 0);
 }
-static bool io_hot_port(uint16_t port)
+static bool io_hot_port(const struct dosvm *v, uint16_t port)
 {
-    return (port >= 0x40 && port <= 0x43) || port == 0x388 || port == 0x389 ||
+    /* All OPL aliases retire through the registered audio handler, with
+     * identical ISA delay for scalar and burst cycles. */
+    uint16_t sb = v->audio.sb.base;
+    if (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 || port == sb + 9)) return true;
+    return (port >= 0x40 && port <= 0x43) || (port >= 0x388 && port <= 0x38B) ||
         port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1 || port == 0x201;
 }
 /* Common byte cycles and VGA word OUTs need no generic decoder. Other
@@ -72,7 +76,7 @@ bool dosvm_io_fast(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *
     if (!(op & 1)) width = 1;
     bool write = op & 2;
     bool vga = port == 0x3C4 || port == 0x3C5 || port == 0x3CE || port == 0x3CF;
-    if (!((width == 1 && io_hot_port(port)) || (write && vga && width <= 2))) return false;
+    if (!((width == 1 && io_hot_port(v, port)) || (write && vga && width <= 2))) return false;
     uint32_t value = f->tf.eax;
     if (!dosvm_io_hot(v,port,width,write,&value,error))
         *error = v86_io(&v->monitor, port, width, write, &value);
@@ -190,7 +194,7 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
         if (!(op & 1)) width = 1;
         bool write = op & 2;
         if (!((write && port >= 0x3B0 && port <= 0x3DF && (port<0x3BC || port>0x3BE)) ||
-              (width == 1 && io_hot_port(port)))) return 0;
+              (width == 1 && io_hot_port(v, port)))) return 0;
         if (!big && (n.tf.eip > 0xFFFF || len > 0x10000u - n.tf.eip)) return 0;
         uint32_t value = n.tf.eax;
         *f = n; /* setup instructions retired even if the I/O fails */

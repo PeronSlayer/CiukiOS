@@ -3377,6 +3377,84 @@ static UINT window_icon_sends(UINT from, UINT size) {
       n++;
   return n;
 }
+static BOOL W32API message_window_enum(HWND h, LPARAM l) {
+  CHECK(h != (HWND)l);
+  return 1;
+}
+static void test_hidden_create(void) {
+  HWND active = GetActiveWindow(), focus = GetFocus(), foreground = GetForegroundWindow();
+  UINT before = outgoing_count;
+  HWND hidden = CreateWindowExA(0, "USER fixture", "hidden create", WS_CAPTION | WS_THICKFRAME,
+                                30, 30, 160, 120, 0, 0, 0, 0);
+  CHECK(hidden && !IsWindowVisible(hidden));
+  struct u32_window *w = u32_window(hidden);
+  BOOL created = 0;
+  for (UINT i = before; i < outgoing_count; i++) {
+    const struct ciuki_message *m = &outgoing[i];
+    if (desk_get32(m->data + 8) != w->wire) continue;
+    CHECK(m->data[1] != DESK_V3_PLACE && m->data[1] != DESK_V3_ACTIVATE);
+    if (m->data[1] == DESK_CREATE_WINDOW) {
+      UINT n = desk_get32(m->data + 48);
+      CHECK(m->length == 16 + 44 + n);
+      CHECK(desk_get32(m->data + 52 + n) == DESK_V3_CREATE_STATE_VERSION);
+      CHECK(desk_get32(m->data + 56 + n) == 2);
+      created = 1;
+    }
+  }
+  CHECK(created);
+  ui_kernel_pause(100); u32_pump();
+  CHECK(GetActiveWindow() == active && GetFocus() == focus && GetForegroundWindow() == foreground);
+  UINT gain[2] = {1, 1};
+  event(w, DESK_V3_ACTIVATE, gain, 2); discard();
+  CHECK(GetActiveWindow() == active && GetFocus() == focus);
+  before = outgoing_count;
+  CHECK(!SetActiveWindow(hidden) && !SetForegroundWindow(hidden));
+  CHECK(outgoing_count == before && !IsWindowVisible(hidden));
+  CHECK(!ShowWindow(hidden, 5) && IsWindowVisible(hidden));
+  event(w, DESK_V3_ACTIVATE, gain, 2); discard();
+  CHECK(GetActiveWindow() == hidden && GetFocus() == hidden);
+  CHECK(ShowWindow(hidden, 0) && !IsWindowVisible(hidden));
+  CHECK(SetWindowPos(hidden, 0, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW));
+  CHECK(IsWindowVisible(hidden));
+  CHECK(DestroyWindow(hidden));
+
+  before = outgoing_count;
+  HWND message = CreateWindowExA(0, "USER fixture", "message only", WS_VISIBLE,
+                                 0, 0, 10, 10, HWND_MESSAGE, 0, 0, 0);
+  CHECK(message && GetParent(message) == HWND_MESSAGE && !IsWindowVisible(message));
+  CHECK(!u32_window(message)->wire && outgoing_count == before);
+  CHECK(EnumWindows(message_window_enum, (LPARAM)message));
+  CHECK(FindWindowExA(HWND_MESSAGE, 0, "USER fixture", "message only") == message);
+  traces = 0;
+  CHECK(!SendMessageA(message, WM_USER + 100, 0, 0));
+  CHECK(traces && trace[traces-1].h == message && trace[traces-1].m == WM_USER + 100);
+  ShowWindow(message, 5);
+  CHECK(SetWindowPos(message, 0, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW));
+  CHECK(!IsWindowVisible(message) && !u32_window(message)->wire);
+  HWND nested = CreateWindowExA(0, "USER fixture", "nested message", WS_VISIBLE,
+                                0, 0, 10, 10, message, 0, 0, 0);
+  CHECK(nested && GetParent(nested) == message && !IsWindowVisible(nested));
+  CHECK(!u32_window(nested)->wire && EnumWindows(message_window_enum, (LPARAM)nested));
+  CHECK(!SetFocus(message) && !SetForegroundWindow(message));
+  CHECK(PostMessageA(message, WM_USER + 22, 123, 0));
+  MSG posted;
+  CHECK(PeekMessageA(&posted, message, WM_USER + 22, WM_USER + 22, 1) && posted.wParam == 123);
+  CHECK(PostMessageA((HWND)(uintptr_t)0xffff, WM_USER + 23, 0, 0));
+  CHECK(!PeekMessageA(&posted, message, WM_USER + 23, WM_USER + 23, 1));
+  discard();
+  CHECK(DestroyWindow(message) && !IsWindow(nested));
+  HWND reparent = CreateWindowExA(0, "USER fixture", "reparent message", 0,
+                                  0, 0, 40, 40, 0, 0, 0, 0);
+  CHECK(reparent && u32_window(reparent)->wire);
+  SetParent(reparent, HWND_MESSAGE);
+  CHECK(GetParent(reparent) == HWND_MESSAGE && !u32_window(reparent)->wire);
+  CHECK(EnumWindows(message_window_enum, (LPARAM)reparent));
+  CHECK(SetParent(reparent, 0) == HWND_MESSAGE && u32_window(reparent)->wire);
+  CHECK(!IsWindowVisible(reparent) && DestroyWindow(reparent));
+  puts("PASS fx-hiddencreate: atomic hidden create, delayed ShowWindow, SWP_SHOWWINDOW, message-only identity/enumeration/broadcast/dispatch");
+}
 static void test_window_icons(void) {
   WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "fx-exeicons",
                  .hIcon = LoadIconA(0, (const char *)(uintptr_t)32515)};
@@ -3485,6 +3563,7 @@ static void run(void) {
   test_g18_shell();
   test_shell_folder();
 #endif
+  test_hidden_create();
   test_window_icons();
   test_order();
   test_arrange();

@@ -137,6 +137,8 @@ void durability_provider_bind(struct dos_file_volume *volume) {
 int dosvm_file_flush(struct dosvm *v) { return dos_file_volume_flush(v->file_volume); }
 void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
 int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
+uint32_t durability_provider_progress(void *arg,uint64_t *completed) { (void)arg; return dosvm_disk_write_progress(&vm,completed); }
+void durability_provider_clock(uint64_t (*clock)(void *)) { vm.save_progress_clock=clock; }
 void durability_provider_close(void) {
     free(read_memory); read_memory=0; vm.read_capacity=0;
     dos_save_release(&vm.save); vm.disk_table.request=0;

@@ -39,7 +39,8 @@ int fs_request_check(void) {
     const struct vfs_request *r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    return r->now(r->arg)>=r->deadline ? -VFS_ETIMEOUT : 0;
+    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    return now>=end ? -VFS_ETIMEOUT : 0;
 }
 void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
 #ifndef FS_HOST
@@ -56,8 +57,9 @@ bool blk_request_interrupted(void) { return fs_request_check()!=0; }
 uint32_t blk_request_remaining_ms(void) {
     const struct vfs_request *r=fs_request_current(); if (!r) return UINT32_MAX;
     uint64_t now=r->now(r->arg);
-    if (now>=r->deadline || (r->cancelled && r->cancelled(r->arg))) return 0;
-    uint64_t left=(r->deadline-now+999)/1000;
+    uint64_t end=fs_request_deadline(r);
+    if (now>=end || (r->cancelled && r->cancelled(r->arg))) return 0;
+    uint64_t left=(end-now+999)/1000;
     return left>UINT32_MAX ? UINT32_MAX : (uint32_t)left;
 }
 

@@ -36,6 +36,9 @@ struct dos_save {
     void (*release)(void *, void *);
     void *memory;
     uint32_t end, committed, rows, pending, quota, recovered_bytes, index_pages;
+    uint32_t progress, committed_sectors; /* completed nonempty commits / drained sectors */
+    void (*progressed)(void *); /* provider publishes completion at retirement, including explicit batches */
+    void *progress_arg;
     /* Optional bounded journal write-behind, charged to the VM's existing
      * private commitment through alloc/release. No new memory admission cap. */
     struct dos_save_buffer *buffer;
@@ -58,6 +61,7 @@ int dos_save_commit(struct dos_save *, bool seal);
 void dos_save_release(struct dos_save *);
 void dos_save_buffer_enable(struct dos_save *);
 bool dos_save_buffer_pressure(const struct dos_save *);
+unsigned dos_save_frozen_sectors(const struct dos_save *); /* provider gate held */
 /* Caller serializes begin/end with reads/writes. Between them only the
  * immutable frozen batch is accessed by writeback; new writes may proceed. */
 int dos_save_freeze(struct dos_save *, bool seal);

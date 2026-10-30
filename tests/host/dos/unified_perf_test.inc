@@ -23,9 +23,18 @@ unsigned durability_provider_pauses(void);
 unsigned durability_provider_ticks(void);
 bool durability_provider_gate_busy(void);
 int durability_provider_ready(void *);
+uint32_t durability_provider_progress(void *,uint64_t *);
+void durability_provider_clock(uint64_t (*)(void *));
 static bool perf_enabled,perf_cut,perf_counting;
+static bool perf_pakread;
+static unsigned perf_pakread_late,perf_pakread_expired;
+static uint64_t pakread_chain_before,pakread_fat_before;
+static uint64_t pakread_chain_max,pakread_fat_max;
+static unsigned pakread_blocks;
 static bool perf_threaded,perf_no_kick;
 static bool perf_hard_cap,perf_cap_wait;
+static bool perf_slow,perf_stall,perf_stalled;
+static unsigned perf_slow_commits,perf_late_resumes;
 static unsigned perf_cap_hits,perf_cap_drains,perf_cap_pending,perf_commits;
 static unsigned perf_suppressed;
 void __real_proc_notify(void);
@@ -42,19 +51,50 @@ static struct blkpart perf_part;
 static struct dos_save_identity perf_id={.kernel=2};
 static uint64_t perf_commands,perf_bytes,perf_flushes,perf_ata_us;
 static unsigned perf_max_pending,perf_committed_size,perf_live_size;
-static uint64_t perf_gate_io,perf_gate_tick,perf_longest;
+static uint64_t perf_gate_io,perf_gate_tick,perf_longest,perf_wall_longest;
 static uint64_t perf_work[2][FS_WORK_COUNT],perf_gate_work[2][FS_WORK_COUNT];
 static uint64_t perf_gate_written,perf_low_cost,perf_high_cost,perf_work_longest;
 static struct timespec perf_cpu_start;
 static uint64_t perf_commit_work,perf_commit_io,perf_commit_max;
+static uint64_t perf_headers,perf_hash_bytes,perf_commit_headers,perf_commit_hash;
+static uint64_t perf_commit_flushes,perf_commit_commands,perf_commit_tick;
+static uint64_t perf_commit_fat,perf_commit_dir,perf_commit_links;
 static struct timespec perf_commit_cpu;
 static uint64_t perf_total_work(void) {
     uint64_t n=0;
     for (unsigned l=0;l<2;l++) for (unsigned k=0;k<FS_WORK_COUNT;k++) n+=perf_work[l][k];
     return n;
 }
+static void pakread_completed(struct vfs_table *t,size_t done) {
+    if (t==&CVOL.table && done==(perf_pakread_late==1 ? 12u : 1216u)) {
+        /* Expire only after a real native file chunk has reached the IFS.
+         * No byte/count/error is replaced by this clock-only seam. */
+        assert(t->request && t->request->deadline);
+        g_ticks=(t->request->deadline+999u)/1000u;
+        perf_pakread_expired++;
+    }
+}
+static void pakread_observe(struct vfs_table *t,size_t n,bool complete) {
+    if (t==&CVOL.table || n!=65536) return;
+    if (!complete) {
+        pakread_chain_before=perf_work[0][FS_WORK_CHAIN];
+        pakread_fat_before=perf_work[0][FS_WORK_FAT_ENTRY];
+    } else {
+        uint64_t links=perf_work[0][FS_WORK_CHAIN]-pakread_chain_before;
+        uint64_t entries=perf_work[0][FS_WORK_FAT_ENTRY]-pakread_fat_before;
+        if (links>pakread_chain_max) pakread_chain_max=links;
+        if (entries>pakread_fat_max) pakread_fat_max=entries;
+        pakread_blocks++;
+        /* The 64 MiB maximum fixture, fragmented into 4 KiB clusters,
+         * needs at most 16384 positioning links plus 32 run decodes.
+         * Cost is in the chain length, never in the 256 VM cache slots. */
+        assert(links<=16384 && entries<=16416);
+    }
+}
 void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
     if (!perf_counting) return;
+    if (kind==FS_WORK_SAVE_HEADER) { perf_headers+=units; return; }
+    if (kind==FS_WORK_SAVE_HASH) { perf_hash_bytes+=units; return; }
     if (kind<FS_WORK_COUNT) { perf_work[logical][kind]+=units; return; }
     if (kind==FS_WORK_CAPACITY) {
         perf_cap_hits++; perf_cap_wait=true;
@@ -64,15 +104,31 @@ void fs_host_work(enum fs_work_kind kind,bool logical,unsigned units) {
         assert(CVOL.space.turn_owner[2] && durability_provider_gate_busy());
     } else if (kind==FS_WORK_COMMIT_BEGIN) {
         perf_commits++; perf_commit_work=perf_total_work(); perf_commit_io=perf_ata_us;
+        perf_commit_headers=perf_headers; perf_commit_hash=perf_hash_bytes;
+        perf_commit_flushes=perf_flushes; perf_commit_commands=perf_commands; perf_commit_tick=g_ticks;
+        perf_commit_fat=perf_work[0][FS_WORK_FAT_READ]; perf_commit_dir=perf_work[0][FS_WORK_DIR_READ];
+        perf_commit_links=perf_work[0][FS_WORK_CHAIN];
         clock_gettime(CLOCK_THREAD_CPUTIME_ID,&perf_commit_cpu);
     } else if (kind==FS_WORK_COMMIT_END) {
         struct timespec end; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&end);
         uint64_t cpu=(uint64_t)((int64_t)(end.tv_sec-perf_commit_cpu.tv_sec)*1000000000+
             end.tv_nsec-perf_commit_cpu.tv_nsec)/1000;
         uint64_t work=perf_total_work()-perf_commit_work,io=perf_ata_us-perf_commit_io;
+        /* A completed nonempty batch takes six seconds on the slow disk.
+         * This advances the same request wall clock used by production. */
+        if (perf_slow && units && !perf_stalled) { g_ticks=perf_commit_tick+6000; perf_slow_commits++; }
         if (work+io>perf_commit_max) perf_commit_max=work+io;
-        printf("H57 COMMIT sectors=%u work_us=%llu ATA_us=%llu model_us=%llu cpu_us=%llu\n",
-            units,(unsigned long long)work,(unsigned long long)io,(unsigned long long)(work+io),(unsigned long long)cpu);
+        printf("H57 COMMIT sectors=%u work_us=%llu ATA_us=%llu model_us=%llu cpu_us=%llu barriers=%llu commands=%llu headers=%llu hash_bytes=%llu outer_fat_reads=%llu outer_dir_reads=%llu outer_links=%llu device_ms=%llu\n",
+            units,(unsigned long long)work,(unsigned long long)io,(unsigned long long)(work+io),(unsigned long long)cpu,
+            (unsigned long long)(perf_flushes-perf_commit_flushes),(unsigned long long)(perf_commands-perf_commit_commands),
+            (unsigned long long)(perf_headers-perf_commit_headers),(unsigned long long)(perf_hash_bytes-perf_commit_hash),
+            (unsigned long long)(perf_work[0][FS_WORK_FAT_READ]-perf_commit_fat),
+            (unsigned long long)(perf_work[0][FS_WORK_DIR_READ]-perf_commit_dir),
+            (unsigned long long)(perf_work[0][FS_WORK_CHAIN]-perf_commit_links),(unsigned long long)(g_ticks-perf_commit_tick));
+        if (!perf_stalled) {
+            assert(perf_headers-perf_commit_headers==units);
+            assert(perf_hash_bytes-perf_commit_hash==(uint64_t)units*2016);
+        }
     }
 }
 static int perf_ready(void *arg) {
@@ -83,6 +139,11 @@ static int perf_ready(void *arg) {
     assert(!durability_provider_gate_busy());
     unsigned committed=durability_provider_save()->committed;
     int e=durability_provider_ready(arg);
+    if (perf_slow && !perf_stall && !e && durability_provider_save()->committed>committed) {
+        /* A runnable VM resumes late after the successful six-second
+         * drain: 31 s in one call, but only 25 s without progress. */
+        g_ticks+=25000; perf_late_resumes++;
+    }
     if (perf_cap_wait && !e) {
         assert(durability_provider_save()->committed>committed);
         perf_cap_drains++; perf_cap_wait=false;
@@ -115,6 +176,11 @@ static int perf_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *in) {
 static int perf_flush(struct blkdev *d) {
     (void)d;
     if (perf_counting) { perf_commands++; perf_flushes++; perf_ata_us+=8000; }
+    if (perf_stall && perf_counting && !perf_stalled) {
+        perf_stalled=true; g_ticks+=30000;
+        assert(fs_request_check()==-VFS_ETIMEOUT);
+        return -VFS_ETIMEOUT;
+    }
     return 0;
 }
 #define PERF_OK(expr) do { int result_=(expr); if (result_) { fprintf(stderr,"H57 DOSPERF %s = %d\n",#expr,result_); abort(); } } while (0)
@@ -184,6 +250,8 @@ static void perf_before_gate(void) {
     clock_gettime(CLOCK_THREAD_CPUTIME_ID,&perf_cpu_start);
 }
 static void perf_after_gate(void) {
+    uint64_t wall=(g_ticks-perf_gate_tick)*1000u;
+    if (wall>perf_wall_longest) perf_wall_longest=wall;
     uint64_t elapsed=(g_ticks-perf_gate_tick)*1000u+perf_ata_us-perf_gate_io;
     uint64_t work=perf_work_units();
     /* One us for each decoded FAT entry, metadata read, followed link,
@@ -240,9 +308,21 @@ static void perf_finish(void) {
         (unsigned long long)perf_work_longest,perf_fat.type);
     if (perf_high_cost) {
         assert(perf_low_cost && perf_high_cost<=perf_low_cost*4);
-        assert(perf_work_longest<=2000000);
+        if (!perf_slow) assert(perf_work_longest<=2000000);
     }
-    assert(perf_longest<=2000000);
+    if (!perf_slow) assert(perf_longest<=2000000);
+    if (perf_slow && !perf_stall) {
+        assert(perf_slow_commits>=7 && perf_late_resumes>=6 && perf_longest>30000000);
+        assert(!IFS.stats.failed && perf_longest<DOS_FILE_WRITE_LIMIT_US);
+        printf("H57 PROGRESS slow_commits=%u commit_ms=6000 late_resumes=%u resume_ms=25000 longest_us=%llu result=complete\n",
+            perf_slow_commits,perf_late_resumes,(unsigned long long)perf_longest);
+    }
+    if (perf_stall) {
+        assert(perf_stalled && stopped==1 && IFS.stats.failed==1 && IFS.stats.critical==1);
+        assert(perf_wall_longest==30000000);
+        assert(!durability_provider_save()->failed && !durability_provider_save()->readonly);
+        puts("H57 PROGRESS stalled_ms=30000 error=ETIMEOUT INT24=retryable no_short_write=1");
+    }
     assert(perf_max_pending<=3584 && !durability_provider_save()->failed);
     if (stopped==0 && !perf_cut) {
         assert(perf_live_size==IFS.stats.written_bytes && !IFS.stats.critical);
@@ -284,7 +364,13 @@ static void perf_cleanup(void) {
      * discard the outer cache, then replay the actually written prefix. */
     perf_counting=false; durability_provider_close();
     vfs_table_destroy(&perf_table); vfs_destroy(&perf_space); cache_destroy(&CACHE);
-    if (stopped!=0) { free(perf_disk); return; }
+    if (stopped!=0 || perf_pakread) {
+        if (perf_pakread_late) assert(perf_pakread_expired);
+        if (perf_pakread) printf("H57 PAKREAD late=%u expired=%u base_blocks=%u max_chain=%llu max_fat=%llu\n",
+            perf_pakread_late,perf_pakread_expired,pakread_blocks,
+            (unsigned long long)pakread_chain_max,(unsigned long long)pakread_fat_max);
+        free(perf_disk); return;
+    }
     unsigned pages=512u*1024*1024/4096;
     PERF_OK(cache_init(&CACHE,cache_initial_bytes(pages,pages-4096,4096)));
     PERF_OK(fat_mount(&perf_fat,&CACHE,&perf_device,0,1048576,true));

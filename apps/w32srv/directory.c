@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "registry.h"
+#include "../../sdk/win32/include/w32/window_handles.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,7 +269,8 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
         struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
         if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-25]||memchr(title,0,r->data_bytes-25)||!wr_name(title)||v.parent==v.hwnd)return 87;
-        if(v.parent && v.parent!=0xfffffffdu){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
+        /* HWND_MESSAGE is a synthetic parent, never another process's handle. */
+        if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
         size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
         char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;

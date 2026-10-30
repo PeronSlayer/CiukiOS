@@ -3,6 +3,7 @@
 #include "kernel_adapter.h"
 #include "../accounts/kernel_sys.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 static int call(unsigned op,struct ciuki_security_args *a,const void *in,void *out,uint32_t bytes)
 {a->version=1;a->size=64;a->operation=op;return acct_sys_security(a,in,in?64:0,out,bytes);}
@@ -25,9 +26,14 @@ static struct rb_kernel_link *link(void *p,uintptr_t lease)
 }
 static int peer(struct rb_kernel_link *l,struct ciuki_credential *out)
 {
-    if(!l||l->retiring)return -ESRCH;
-    struct ciuki_security_args a={.endpoint_fd=l->wire.endpoint_fd};int e=call(CIUKI_SECURITY_QUERY_PEER,&a,NULL,out,64);if(e)return e;
-    if(a.result!=l->wire.endpoint_generation||memcmp(out,&l->credential,64))return -ESRCH;
+    if(!l||l->retiring){fprintf(stderr,"[registry] lease refused check=%s\n",l?"retiring":"missing");return -ESRCH;}
+    struct ciuki_security_args a={.endpoint_fd=l->wire.endpoint_fd};int e=call(CIUKI_SECURITY_QUERY_PEER,&a,NULL,out,64);
+    if(e){fprintf(stderr,"[registry] lease refused check=query_peer fd=%d endpoint=%u error=%d\n",l->wire.endpoint_fd,l->wire.endpoint_generation,e);return e;}
+    if(a.result!=l->wire.endpoint_generation||memcmp(out,&l->credential,64)){
+        fprintf(stderr,"[registry] lease refused check=identity endpoint=%u/%u uid=%u/%u session=%u/%u credential_changed=%u\n",
+                a.result,l->wire.endpoint_generation,out->uid,l->credential.uid,out->session_id,l->credential.session_id,
+                !!memcmp(out,&l->credential,64));return -ESRCH;
+    }
     return 0;
 }
 static int retain(void *p,uintptr_t lease)

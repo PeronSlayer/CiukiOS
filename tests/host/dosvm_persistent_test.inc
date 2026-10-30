@@ -69,16 +69,110 @@ static void test_persistent_provider(void)
  * monitor harness replaces only that boundary, checking selection/lifetime. */
 static unsigned lazy_file_flushes;
 static int lazy_file_error;
+static bool lazy_file_hold_gate;
 static struct dos_file_volume lazy_volume;
 int dosvm_file_flush(struct dosvm *v)
 {
     CHECK(v->file_volume && v->save_lazy_busy && !v->disk_busy);
     lazy_file_flushes++;
     if (lazy_file_error) return lazy_file_error;
-    return provider_commit(v);
+    int e=provider_commit(v);
+    if (lazy_file_hold_gate) v->disk_busy=true;
+    return e;
+}
+static bool lazy_cancelled;
+static bool lazy_cancel(void *arg) { (void)arg; return lazy_cancelled; }
+static void test_lazy_diagnostic_contention(void)
+{
+    empty(); memset(&vm_save_disk,0,sizeof(vm_save_disk));
+    struct dosvm *v=create(); vm_save_attach(v); v->started=true;
+    struct vfs_request r={.now=provider_test_clock,.pause=provider_test_pause,.cancelled=lazy_cancel};
+    /* Production capacity assistance enters poll_one synchronously with the
+     * provider gate held by another task. Neither diagnostic may join it. */
+    for (unsigned cancelled=0;cancelled<2;cancelled++) {
+        v->save.buffering=true; v->save.pending=3072; v->disk_busy=true;
+        v->save_lazy_next=g_ticks; r.deadline=provider_test_clock(0)+DOS_STORAGE_BUDGET_US;
+        lazy_cancelled=cancelled; host_storage_request=&r;
+        CHECK(dosvm_disk_write_ready(v)==(cancelled ? -VFS_ECANCELLED : -VFS_ETIMEOUT));
+        CHECK(v->disk_busy && !v->save_lazy_busy);
+        if (!cancelled) CHECK(provider_test_clock(0)==r.deadline);
+        v->disk_busy=false; v->save.pending=0; v->save.buffering=false;
+    }
+    /* A cancelled request that reaches the worker also skips diagnostics. */
+    v->disk_busy=true; v->save_lazy_next=g_ticks;
+    dosvm_disk_poll_one(v); CHECK(!v->save_lazy_busy && v->disk_busy);
+    v->disk_busy=false;
+    host_storage_request=0; lazy_cancelled=false;
+    /* Contention arising after flush must skip the second sample too. */
+    uint8_t sector[512]={1}; CHECK(!dosvm_disk_write(v,71,sector));
+    v->file_volume=&lazy_volume; lazy_file_hold_gate=true;
+    g_ticks+=1000; v->save_lazy_next=g_ticks;
+    dosvm_disk_poll_one(v);
+    CHECK(v->disk_busy && !v->save_lazy_busy && !v->save.pending);
+    v->disk_busy=false; lazy_file_hold_gate=false; v->file_volume=0;
+    destroy(v,false); empty();
+    puts("PASS lazy diagnostics: occupied gate preserves timeout/cancellation and skips post-flush sampling");
+}
+static uint64_t lazy_boundary_now,lazy_boundary_step;
+static unsigned lazy_boundary_pauses;
+static uint64_t lazy_boundary_clock(void *arg) { (void)arg; return lazy_boundary_now; }
+static void lazy_boundary_pause(void *arg)
+{
+    (void)arg; lazy_boundary_now+=lazy_boundary_step; lazy_boundary_pauses++;
+    lazy_cancelled=true;
+}
+static void test_capacity_cancellation_boundaries(void)
+{
+    empty(); memset(&vm_save_disk,0,sizeof(vm_save_disk));
+    struct dosvm *v=create(); vm_save_attach(v);
+    /* Keep the lazy worker occupied so the real capacity helper parks.
+     * Cancellation and both local limits become due in the same pause. */
+    const uint64_t limits[]={DOS_FILE_WRITE_BUDGET_US,DOS_FILE_WRITE_LIMIT_US};
+    for (unsigned i=0;i<ARRAY_SIZE(limits);i++) {
+        struct vfs_request r={.deadline=limits[i],.now=lazy_boundary_clock,
+            .pause=lazy_boundary_pause,.cancelled=lazy_cancel};
+        for (unsigned shared=0;shared<2;shared++) {
+            r.deadline=shared ? limits[i] : limits[i]+1;
+            lazy_boundary_now=0; lazy_boundary_step=limits[i]; lazy_boundary_pauses=0; lazy_cancelled=false;
+            v->save_lazy_busy=true; v->save.buffering=true; v->save.pending=3072;
+            host_storage_request=&r;
+            CHECK(dosvm_disk_write_ready(v)==-VFS_ECANCELLED && lazy_boundary_pauses==1);
+            CHECK(lazy_boundary_now==limits[i] && v->save_lazy_busy);
+        }
+    }
+    host_storage_request=0; lazy_cancelled=false;
+    v->save_lazy_busy=false; v->save.pending=0; v->save.buffering=false;
+    destroy(v,false); empty();
+    puts("PASS capacity cancellation: 30 s and hard-limit boundaries, with and without shared expiry");
+}
+static void test_clean_idle_contention(void)
+{
+    empty(); memset(&vm_save_disk,0,sizeof(vm_save_disk));
+    struct dosvm *v=create(); vm_save_attach(v); v->started=true; v->file_volume=&lazy_volume;
+    /* An unrelated writer holds the private FAT turn, with no dirty work.
+     * The flush fixture fails if invoked: idle sampling must not queue. */
+    lazy_volume.space.turn_owner[2]=1; lazy_volume.space.turn_depth[2]=1;
+    unsigned flushed=lazy_file_flushes;
+    lazy_file_error=-FS_EIO; v->save_lazy_next=g_ticks; v->save_lazy_notified=true;
+    uint64_t begin=g_ticks; dosvm_disk_poll_one(v);
+    CHECK(lazy_file_flushes==flushed && !v->save_lazy_busy && !v->save_lazy_notified);
+    CHECK(g_ticks==begin && !v->save_flush_debt && !v->info.data_loss);
+    lazy_volume.space.turn_owner[2]=0; lazy_volume.space.turn_depth[2]=0; lazy_file_error=0;
+    /* Even an empty journal cannot suppress publication/mirror repair or
+     * failed-flush retry. The real FAT repair matrix runs in persistent saves. */
+    for (unsigned i=0;i<3;i++) {
+        lazy_volume.fat.publication_pending=i==0; lazy_volume.fat.mirror_pending=i==1;
+        v->save_flush_debt=i==2; v->save_lazy_next=g_ticks;
+        dosvm_disk_poll_one(v); CHECK(lazy_file_flushes==++flushed && !v->save_lazy_busy);
+    }
+    lazy_volume.fat.publication_pending=false; lazy_volume.fat.mirror_pending=false;
+    v->file_volume=0; destroy(v,false); empty();
+    puts("PASS clean idle: occupied writer turn skipped; publication, mirror and retry work retained");
 }
 static void test_lazy_provider(void)
 {
+    test_lazy_diagnostic_contention();
+    test_capacity_cancellation_boundaries(); test_clean_idle_contention();
     empty(); memset(&vm_save_disk,0,sizeof(vm_save_disk));
     struct dosvm *v=create(); vm_save_attach(v);
     v->started=true; v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
@@ -123,6 +217,7 @@ static void test_lazy_provider(void)
     CHECK(!v->save_flush_debt && !v->info.data_loss && !v->save.pending && v->save.committed>frontier);
     /* A real device failure still reports loss, and later success cannot
      * erase already confirmed failure history. */
+    CHECK(!dosvm_disk_write(v,71,last));
     lazy_file_error=-FS_EIO; g_ticks=v->save_lazy_next; dosvm_disk_poll();
     CHECK(v->save_flush_debt && v->info.data_loss);
     lazy_file_error=0; g_ticks=v->save_lazy_next; dosvm_disk_poll();

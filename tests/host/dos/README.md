@@ -42,6 +42,25 @@ the current native adapter, and runs the independent and original cases.
 It does not publish `fork-qualified.json` or replace full H57 qualification.
 Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
 
+H57 also runs `h57/pakread.asm`: the Quake open/length/header/directory
+sequence with byte verification across 16 MiB, 32 MiB and the 54 MiB file
+end, alone and after three child sessions that evict the resident VM cache.
+It uses the production provider over fragmented outer FAT32. Two additional
+cases expire the clock only after a native header/directory chunk completes;
+the reported count must still match the bytes copied to the guest. Two
+physical-placement cases put the exact 18,276,119-byte
+pak after a 34 MiB file, with its directory near the base's physical end.
+For a hash-checked supplemental replay with an existing matching fork, run:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a --dpmi
+```
+
+The second command exercises the production VM's DPMI 0300h translation
+with its existing host-file base transport. Neither command publishes a
+qualification record. See [fx-quakepak](../../../docs/validation/fx-quakepak.md).
+
 H57 also always runs an independent Descent II file-buffer sequence: a
 1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
 then 9,000-byte reads/writes across the segment and native chunk boundaries.

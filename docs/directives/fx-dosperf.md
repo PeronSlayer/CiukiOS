@@ -272,3 +272,70 @@ Each nested FAT sector read goes through the provider, the journal index and the
 1. Find what the waiting writer holds at the hard-cap path. Make the commit independent of it: release before waiting, or let the waiter run the commit itself on its own thread, as Windows 98's write throttling makes the writer flush.
 2. Bound a lazy commit's own duration. 6–12 s for about 3,000 sectors is too slow; measure where that time goes.
 3. **Test:** a writer that reaches the hard cap in mid-transaction completes, and the commit runs while it waits.
+
+## Amendment 6 (2026-10-30 09:33, lead): a write that is making progress never times out
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path.**
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf7`, branch `wt/fx-dosperf7` from `wt/integ11b` (`98c90ca7b`). That base contains amendments 1–5, the capacity kick and the port 60h fix.
+
+**QEMU evidence**, image `90e64163…` (amendment 5), hexen run `91ffe926`. The serial log is `../CiukiOS-wt-dos-cal/build/test-runs/dos-calibration/91ffe926/serial.log`, around line 815. The run gets much further than before, then stops at a deadline:
+- 9 MB are committed before the fault (it was 1.5 MiB). The storage records, in order:
+  - `lazy-defer reason=capacity committed_bytes=1851392 pending=3520` ×6;
+  - `lazy-run ms=5977 result=0 pending=3323->0 committed_bytes=5456384`;
+  - `lazy-defer reason=capacity … pending=3520` ×6;
+  - `lazy-run ms=5968 result=0 pending=3364->0 committed_bytes=9061376`;
+  - `ifs-fail fn=1109 err=-205 name=HEXEN.WAD dos=29`.
+- For 14 consecutive perf windows (about 28 s) the VM sits inside one INT 2Fh 1109h write: two capacity cycles of about 6 s of commit each, plus the waits around them. The call then hits the 30 s `DOS_FILE_WRITE_BUDGET_US` right after the second commit.
+- A commit of about 3,300 sectors takes 6 s under QEMU TCG with six guests.
+
+**Windows 98.** A DOS write waits as long as the disk makes progress; there is no request timeout while write-behind drains.
+
+**Required:**
+1. **A progress deadline.** The write budget is a no-progress deadline. Restart it whenever a lazy or writer-assisted commit completes, or whenever capacity is freed. Fail only when no progress has happened for 30 s, so a long copy on a slow disk never surfaces as a write fault. Keep cancellation, device errors and a hard upper bound (for example 10 minutes) so a stuck device still fails.
+2. **Commit throughput.** Measure where the 6 s per 3,300-sector commit goes in the host model, at the qemu-t23 cost settings: barriers, outer FAT updates, journal header writes, per-sector work. Reduce it, for example by larger coalesced outer writes and fewer barriers per commit, within the crash-consistency rules.
+3. **Tests:**
+   - a 12 MiB COPY with a slow-device model where each commit takes 6 s: it completes;
+   - a device that stops making progress: it fails after 30 s;
+   - the existing power-cut and replay matrices.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf7-report.md`.
+
+**Amendment 6, addendum (2026-10-30 09:34).** duke3d run `5bca5584` on the same image hits the same deadline after 7.2 MB, while copying DN3DSW13.SHR to C:\MEDIA. Two of its records look inconsistent; explain them and fix them if they are defects:
+- `lazy-run ms=11598 pending=0->0 committed_bytes=7237120`: an 11.6 s commit that reports nothing pending, yet commits 3.6 MB. It is probably a frozen batch that the pending counter no longer shows.
+- An earlier lazy run of 2 s left `pending` stuck at 11.
+
+**Amendment 6, addendum 2 (2026-10-30 09:38).** More round-7 runs on `90e64163` show the same deadline during the D: to C:\MEDIA copies:
+- raptor `4169540a`, after 11.1 MB and 3 capacity cycles of about 6.1–6.3 s;
+- rott `1b7d15d3`, after 11.1 MB and 3 cycles;
+- shadowwarrior `7dd85646`, after 3.9 MB and 1 cycle.
+
+Every run also starts with a `lazy-run ms=1001-2001 pending=11->11`: a commit that commits nothing, yet occupies the lazy worker for 1–2 s. Explain it and remove it. It is probably the mirror/publication wait of an open file at the idle deadline.
+
+## Amendment 7 (2026-10-30 11:15, lead): from the Codex review of amendment 6
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosperf8`, branch `wt/fx-dosperf8` from `wt/integ11b`. That base contains amendment 6 (`3d723ba66`).
+- **Review:** `build/lead-scratch/fx-dosperf7-review-1050.md`. It found the progress definition, deadlines, hashing and crash consistency correct.
+
+1. **P1: diagnostic sampling bypasses the request bounds.**
+   - **Where:** `dosvm_disk.c:610` and `:620` call `disk_gate_take()`, whose retry loop ignores deadlines and cancellation. Writer assistance runs it synchronously, so gate contention can keep a DOS request, and `save_lazy_busy`, blocked beyond both limits.
+   - **Required:** make the optional diagnostic snapshots non-blocking, or deadline-aware, and skip the sample on failure. Keep mandatory retirement.
+   - **Test:** a contention regression in which timeout or cancellation returns although the gate is occupied.
+2. **P2: cancellation reported as timeout.**
+   - **Where:** `dosvm_disk.c:563` checks the local timers before `fs_request_check()`. When cancellation and expiry coincide, it returns ETIMEOUT instead of ECANCELLED.
+   - **Required:** check cancellation and the request status first.
+   - **Test:** cancellation at the 30 s boundary and at the hard-limit boundary, through the production capacity helper.
+3. **P2: clean idle runs still queue for the writer turn.**
+   - **Where:** `dosvm_disk.c:614` flushes on every due run, and the provider only finds out that nothing is dirty after writer-turn admission.
+   - **Required:** skip provably clean work, or defer idle work while admission is busy. Keep publication and mirror repair, and capacity assistance.
+   - **Test:** a clean-idle contention regression.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test and the dosvm section, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosperf8-report.md`.

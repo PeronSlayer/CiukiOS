@@ -3485,8 +3485,6 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->channel=anchor->channel; c->surface=m->fds[0]; c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
-                    p.flags=(p.style&DESK_V3_CREATE_HIDDEN)?2:0;
-                    p.style&=~DESK_V3_CREATE_HIDDEN;
                     c->v3_style=p.style; c->next_ping_ns=d->now_ns+1000000000ull;
                     if (!++d->next_window_id) ++d->next_window_id;
                     c->window_id=d->next_window_id; c->order=++d->order;
@@ -3648,6 +3646,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (c->closing && !p.flags) { c->closing=0; c->close_later=0; desk_damage_add(&d->damage,desk_outer(c),d->width,d->height); }
         break;
     case DESK_V3_ACTIVATE:
+        /* Activation alone must never show a hidden window. */
+        if (p.focused && c->minimized==2) { error=-EINVAL; break; }
         if (p.focused) { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;

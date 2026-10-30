@@ -150,9 +150,9 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
-  uint8_t data[100];
+  uint8_t data[108];
   w32_fill(data, 0, sizeof(data));
-  desk_put32(data, u32_style(w) | (!(w->style & WS_VISIBLE) ? DESK_V3_CREATE_HIDDEN : 0));
+  desk_put32(data, u32_style(w));
   struct u32_window *owner = u32_wire_owner(w);
   if (owner) {
     desk_put32(data + 4, owner->wire);
@@ -166,7 +166,10 @@ BOOL u32_create_wire(struct u32_window *w) {
   desk_put32(data + 28, 1);
   UINT n = u32_utf8((char *)data + 36, 64, w->title);
   desk_put32(data + 32, n);
-  if (!u32_wire(w, DESK_CREATE_WINDOW, data, 36 + n, w->surface.fd)) {
+  desk_put32(data + 36 + n, DESK_V3_CREATE_STATE_VERSION);
+  desk_put32(data + 40 + n, !(w->style & WS_VISIBLE) ? 2 :
+             IsIconic(w->handle) ? 1 : IsZoomed(w->handle) ? 3 : 0);
+  if (!u32_wire(w, DESK_CREATE_WINDOW, data, 44 + n, w->surface.fd)) {
     u32_backend.drop_surface(&w->surface);
     w->wire = 0;
     return 0;
@@ -178,8 +181,6 @@ BOOL u32_create_wire(struct u32_window *w) {
     if (!u32_wire(w,DESK_ACCEPT_FILES,identity,4,-1)) return 0;
   }
   (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
-  if (!(w->style & WS_VISIBLE) || IsIconic(w->handle))
-    return u32_place(w);
   return 1;
 }
 BOOL u32_resize(struct u32_window *w) {

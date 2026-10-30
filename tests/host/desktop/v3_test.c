@@ -89,12 +89,22 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1);
     assert(desk_parse(&m,1,&s,&p) && !p.title[0]);
+    /* Versioned initial state; old CREATE above remains initially shown. */
+    assert(!p.flags);
+    m.length+=8;
+    desk_put32(m.data+52,DESK_V3_CREATE_STATE_VERSION);
+    for (unsigned state=0;state<=3;state++) {
+        desk_put32(m.data+56,state);
+        check_packet(&m,1,&s);
+        assert(desk_parse(&m,1,&s,&p) && p.flags==state);
+    }
+    desk_put32(m.data+56,4); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+56,2); desk_put32(m.data+52,2); assert(!desk_parse(&m,1,&s,&p));
     /* G15: the context-help style bit is accepted, unknown style bits are not; HELP has no payload. */
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);
     assert(desk_parse(&m,1,&s,&p) && p.style==DESK_V3_CONTEXTHELP);
-    desk_put32(m.data+16,DESK_V3_CREATE_HIDDEN); assert(desk_parse(&m,1,&s,&p));
-    desk_put32(m.data+16,DESK_V3_CREATE_HIDDEN*2); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_STYLES+1); assert(!desk_parse(&m,1,&s,&p));   /* hidden-at-create is the versioned state tail, not a style bit */
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1); desk_put32(m.data+40,DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST);
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));
     desk_v3_message(&m,DESK_V3_HELP,0,0,1,1); assert(desk_parse(&m,0,&s,&p) && p.opcode==DESK_V3_HELP && !desk_parse(&m,1,&s,&p));
@@ -116,6 +126,20 @@ static int create_size(int root, int fd, unsigned id, unsigned generation, unsig
     desk_put32(m.data+16,style); desk_put32(m.data+20,owner); desk_put32(m.data+24,owner ? 1 : 0);
     desk_put32(m.data+28,80+id*20); desk_put32(m.data+32,100+id*24);
     desk_put32(m.data+36,width); desk_put32(m.data+40,height); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Test",4);
+    assert(!desk_v3_receive(&d,root,&m));
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].v3_peer==(unsigned)root+1 && d.clients[i].v3_id==id) return i;
+    assert(0); return -1;
+}
+/* fx-hiddencreate CREATE with the versioned initial-state tail (2 = hidden). */
+static int create_state(int root, int fd, unsigned id, unsigned generation, unsigned style, unsigned owner, unsigned state)
+{
+    fake_surface(fd,200,100,0x7498b0);
+    struct ciuki_message m; msg(&m,DESK_CREATE_WINDOW,48,id,generation); m.sender_pid=d.clients[root].pid;
+    m.fd_count=1; m.fds[0]=fd;
+    desk_put32(m.data+16,style); desk_put32(m.data+20,owner); desk_put32(m.data+24,owner ? 1 : 0);
+    desk_put32(m.data+28,80+id*20); desk_put32(m.data+32,100+id*24);
+    desk_put32(m.data+36,200); desk_put32(m.data+40,100); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Test",4);
+    desk_put32(m.data+56,DESK_V3_CREATE_STATE_VERSION); desk_put32(m.data+60,state);
     assert(!desk_v3_receive(&d,root,&m));
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].v3_peer==(unsigned)root+1 && d.clients[i].v3_id==id) return i;
     assert(0); return -1;
@@ -342,7 +366,7 @@ static void place_window(int root, unsigned id, int index, unsigned show, unsign
 static void modal_page_shown(void)
 {
     setup(); int root=peer(10,42), owner=create(root,20,1,1,0,0); assert(d.focus==owner);
-    int hidden=create(root,26,6,1,DESK_V3_CREATE_HIDDEN,0);
+    int hidden=create_state(root,26,6,1,0,0,2);
     assert(d.clients[hidden].minimized==2 && d.focus==owner);
     assert(!strcmp(desk_window_state(&d,hidden),"hidden"));
     desk_heartbeat(&d,1000000000ull);flush();

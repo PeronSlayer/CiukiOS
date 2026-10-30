@@ -1,8 +1,11 @@
 # Quake pak open investigation (fx-quakepak)
 
-Status: the dispatcher diagnostic gap is covered; the reported Quake startup
-failure is **not yet reproduced or fixed conclusively**. Host evidence below
-does not qualify a new hardware image.
+Status, amendment 1: fixed a reproducible IFS defect that reported completed
+reads without copying their bytes when the request deadline expired. Large
+file/cache regressions are added below. Attribution of the reported Beta
+failure remains open; this is not new image or hardware qualification.
+
+The round 1 investigation and failure records below are retained as history.
 
 ## Primary sources and decisions
 
@@ -121,3 +124,107 @@ probe with a current matching fork outside these sandbox restrictions;
 obtain the real failing DOS function/error using the new diagnostics, then
 fix and requalify that specific compatibility defect. Quake startup remains
 an acceptance item for the lead.
+
+## Amendment 1: high-offset reads (2026-10-30)
+
+### Research and bounded implementation decision
+
+The primary sources above were checked again. In id's `COM_LoadPackFile`,
+the directory follows a header read and a seek; its byte count matters even
+when the open succeeds. FreeDOS K2043 `rwblock` copies data before incrementing
+the transferred count and file position; `DosRWSft` passes the redirector's
+count through to the caller. Consequently, a successful count must describe
+bytes actually delivered to guest memory. The existing DOS short-read
+contract remains valid. Microsoft's Resource Kit `wrkc10_6.htm`, section
+“VCACHE and CDFS Supplemental Cache”, and `wrkc29_2.htm`, “Redirectors and
+Installable File System Manager”, were read in the primary checkout: they
+support protected-mode file transfers and caching, not an address limit of
+16 MiB for files. Linux's [FAT chain cache](https://raw.githubusercontent.com/torvalds/linux/master/fs/fat/cache.c)
+is a comparison for positioning cost, not a Windows implementation.
+The [DPMI 0300h register contract](https://www.delorie.com/djgpp/doc/dpmi/api/310300.html)
+is exercised independently of the game's CRT. No NTVDM semantics are assumed.
+
+The defect is in `dos_unified_ifs.c:do_rw`. After `vfs_read` returns `done`,
+the former code called `vfs_request_check` before copying. If the clock had
+reached the deadline, it omitted that copy but still added `done` to the
+returned count. A final chunk therefore returned success with stale guest
+bytes and no `ifs-fail`. A native wrapper that changes only the clock after
+an actual read reproduces this for the 12-byte header and the last 1,216
+bytes of the 21,696-byte directory. The file API regression fails on the
+unmodified implementation at the byte comparison, despite its successful
+count/position assertions.
+
+Completed bytes are now copied before being counted, even if elapsed time
+exhausted the request budget. The next iteration retains the original
+deadline. A stopped/cancelled VM still receives no data or SFT write. A
+partial read still reports its delivered prefix; zero-progress failures
+retain their existing error path. No memory limit, cache size, wire format,
+fork source, public ABI, failure-record observer or panic path changes.
+
+### Source comparison with the passing image
+
+`fx-acc-round1.md` identifies image `7c01ad46` as `c18eff9cb` plus a resource
+refresh. The image prefix itself is not a Git revision. The following is
+source comparison and targeted testing, not a measured image bisect:
+
+| Change family | Finding |
+| --- | --- |
+| fx-dosc / close commits | Changes journal selection, dirty tracking and durability; high-offset read tests include private writes and three child PSP lifetimes. |
+| fx-dosperf amendments 1–6 | Buffered journal snapshots, capacity wake/drain and cache update on successful writes; no change to `read_find`, its full `uint32_t` LBA/count, or base refill keying. The 16 MiB limit is resident cache capacity, not an address mask. |
+| Amendment 5 specifically (`637660d28`) | Copies only the successfully written sector into its resident block; failed writes still invalidate. It did not introduce the VM block cache. |
+| fx-d2adv (`20fc5448e`) | Changes guest buffer advance to linear addresses. The file position remains a 32-bit SFT field. |
+| fx-d2adv2 (`a4409dd35`) | Makes earlier read progress a short success if a later chunk fails. The separate omitted-copy defect predates this change and is also visible in `c18eff9cb`. |
+| fx-dosdrive | Changes CDS/DPB/control answers, not file length/position widths; real dispatcher open/seek/read tests cover both 3Dh and 6Ch. |
+| fx-wgate | Changes mutation/storage budgets and failure classification; ordinary reads retain the 2 s deadline. The fix preserves it. |
+
+Neither an open failure nor high-address cache aliasing occurs in the new
+independent fixture. Since the omitted-copy defect also exists in the older
+passing source, these tests do **not** establish which change made the actual
+Beta execution fail. No speculative cache rewrite is included.
+
+### Regression and cost coverage
+
+`h57/pakread.asm` opens `./id1/pak0.pak` from `C:\QUAKE`, seeks to EOF,
+rewinds, reads the 12-byte `PACK` header, seeks to 18,254,423 and compares
+all 21,696 directory bytes with an independent position-based byte oracle.
+Both 3D00h and 6C00h are exercised. Further reads straddle 16 MiB and 32 MiB
+and check the last 8 KiB plus EOF of a 54 MiB + 123-byte file. Every position
+byte contributes to the expected data, so a 16/32 MiB alias is detectable.
+The first sequence runs alone; three separate DOS child processes then read
+more than 256 distinct cache windows and write a private save before the
+sequence runs again. These are synthetic game-like sessions, not original
+game binaries. H57 runs it through the real fork/IFS, production VM cache
+and journal, fragmented outer FAT32/VFS and the 512 MiB profile's 8 MiB cache.
+Two clock-only cases expire after a completed header/directory chunk.
+All INT 21h/2Fh register entry/returns are retained in the fixture logs.
+
+Two further H57 cases use the exact 18,276,119-byte pak length, preceded by
+an owned 34 MiB padding file. The pak directory is then near the physical
+base end, independently of its logical file offset. Both ordinary and
+late-directory reads pass the byte oracle before/after child sessions.
+They measure 13,136 positioning links / 13,166 FAT decodes for a cold refill,
+reproducing work beyond the reported 9,488 lookups without corrupt data.
+
+`pakread.py --dpmi` runs the same fixture through the production VM/DPMI
+0300h CPU harness, after its real-mode sequence and child sessions. Its
+outer base transport is the existing host-file transport; the fragmented
+outer FAT path is qualified separately by H57. `dosvm_quake_start_test.inc`
+also checks full-width raw-sector keys, replacement over a 54 MiB cut base,
+the final partial block, zero-filled tail and image/VM-generation isolation.
+
+The slow 64 KiB refills are consistent with positioning in a fragmented
+outer `UNIFIED.IMG`, not a search through 9,488 VM cache entries: there are
+only 256 slots, with at most one refill per missed 128-sector block. A
+backward seek outside the learned leading contiguous run walks from the
+start of the file, one FAT decode/cache lookup per link. A 54.6 MB base on
+4 KiB clusters permits roughly 14,000 such links, plus at most 31 data-run
+look-ahead decodes for a 64 KiB read across fragmented clusters. H57 counts
+the outer links/decodes per refill and asserts <=16,384 positioning links
+and <=16,416 FAT decodes for its <=64 MiB fixture. This bounds work, not
+QEMU/T23 elapsed time; the observed 690–805 ms needs lead remeasurement.
+
+Exact commands, counter results, negative controls and environmental
+failures are in `build/codex/fx-quakepak2-report.md`. Full H57 cannot build
+Open Watcom inside this sandbox; hash-matching existing fork artifacts give
+supplemental coverage only. Leak detection remains enabled wherever the
+repository enables it; a LeakSanitizer shutdown failure is not a green run.

@@ -108,7 +108,41 @@ static void snapshot_mirror_test(void) {
     commit_abandon();
     puts("PASS overlap mirror: old complete publication commits during newer interrupted FAT mirror; power-cut replay stays writable");
 }
+static int (*ordered_append)(struct dos_save *,uint32_t,unsigned,void (*)(void *,uint32_t,void *,unsigned),void *);
+static void scrambled_copy(void *arg,uint32_t at,void *out,unsigned n) { memcpy(out,(uint8_t *)arg+at,n); }
+static int scrambled_append(struct dos_save *s,uint32_t at,unsigned n,
+                            void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    uint8_t bytes[512];
+    /* The digest must not depend on callback order, partial header reads,
+     * repeat reads or a reader that stops part way through the batch. */
+    read_data(arg,2048,bytes,512);
+    read_data(arg,1024+123,bytes,17);
+    read_data(arg,123,bytes,17);
+    read_data(arg,123,bytes,17);
+    uint8_t *encoded=malloc(n); assert(encoded);
+    for (unsigned end=n;end;end-=512) read_data(arg,end-512,encoded+end-512,512);
+    int e=ordered_append(s,at,n,scrambled_copy,encoded);
+    free(encoded); return e;
+}
+static void snapshot_reader_order_test(void) {
+    commit_setup(); struct dos_save *s=durability_provider_save();
+    uint32_t progress=s->progress,drained=s->committed_sectors;
+    unsigned sectors=s->pending+3; /* mount may already own a FAT dirty-bit publication */
+    ordered_append=s->append; s->append=scrambled_append;
+    struct blkdev *p=commit_volume->provider; uint8_t bytes[512];
+    for (unsigned i=0;i<3;i++) { memset(bytes,0x51+i,512); OK(p->write(p,7000+i,1,bytes)); }
+    OK(dos_file_volume_flush(commit_volume));
+    assert(s->progress==progress+1 && s->committed_sectors==drained+sectors && !s->pending);
+    commit_abandon(); commit_reopen(); p=commit_volume->provider;
+    for (unsigned i=0;i<3;i++) {
+        OK(p->read(p,7000+i,1,bytes));
+        for (unsigned j=0;j<512;j++) assert(bytes[j]==0x51+i);
+    }
+    commit_abandon();
+    puts("PASS incremental journal digest: out-of-order, partial and repeated callback reads replay identical committed sectors");
+}
 static void snapshot_tests(void) {
+    snapshot_reader_order_test();
     unsigned events=snapshot_overlap(1);
     for (unsigned at=2;at<=events;at++) assert(snapshot_overlap(at)==events);
     printf("PASS idle overlap: IFS write and committed-prefix read finish at all %u stopped physical writes/barriers; close persists next batch\n",events);

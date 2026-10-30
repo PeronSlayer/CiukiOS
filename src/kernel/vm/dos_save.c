@@ -9,7 +9,7 @@
 #define SAVE_SLOT_MASK (SAVE_BUFFER_SLOT|SAVE_FROZEN_SLOT)
 struct dos_save_buffer {
     struct sha256_ctx prefix;
-    uint32_t start,count,previous;
+    uint32_t start,count,previous,hashed;
     struct sha256_ctx result;
     bool seal;
     uint8_t *data[SAVE_BUFFER_SECTORS/8u];
@@ -36,6 +36,7 @@ void dos_save_buffer_enable(struct dos_save *s) { if (s->append) s->buffering=tr
 bool dos_save_buffer_pressure(const struct dos_save *s) {
     return s->buffering && __atomic_load_n(&s->pending,__ATOMIC_ACQUIRE)>=SAVE_BUFFER_HIGH;
 }
+unsigned dos_save_frozen_sectors(const struct dos_save *s) { return s->frozen ? s->frozen->count : 0; }
 static uint8_t *buffer_data(struct dos_save_buffer *b,unsigned i) { return b->data[i/8u]+i%8u*512u; }
 static uint32_t buffer_lba(struct dos_save_buffer *b,unsigned i) { return b->lba[i/1024u][i%1024u]; }
 static void save_digest(const struct sha256_ctx *hash, uint8_t digest[32])
@@ -90,8 +91,20 @@ static void buffer_read(void *arg,uint32_t at,void *out,unsigned n) {
             unsigned i=block/2u;
             if (block&1) source=buffer_data(b,i);
             else {
+                FS_WORK(FS_WORK_SAVE_HEADER,true,1);
                 memcpy(header,"CSDAT01",8); fs_wr32(header+8,b->start+i*1024u);
                 fs_wr32(header+12,buffer_lba(b,i)); sha256(buffer_data(b,i),512,header+32); save_check(header);
+                FS_WORK(FS_WORK_SAVE_HASH,true,512+480);
+                /* The normal appender visits headers in order. Hash each
+                 * immutable record here instead of regenerating it later.
+                 * Repeated/partial/out-of-order reads cannot double hash;
+                 * writeback fills any missing prefix after append. */
+                if (i==b->hashed) {
+                    sha256_update(&b->result,header,512);
+                    sha256_update(&b->result,buffer_data(b,i),512);
+                    b->hashed++;
+                    FS_WORK(FS_WORK_SAVE_HASH,true,1024);
+                }
             }
         }
         memcpy(out,source+offset,step); out=(uint8_t *)out+step; at+=step; n-=step;
@@ -110,6 +123,7 @@ int dos_save_freeze(struct dos_save *s,bool seal) {
         struct dos_save_buffer *b=s->buffer;
         if (!b) { b=buffer_page(s); if (!b) return -FS_ENOMEM; b->start=s->end; }
         b->prefix=s->hash; b->previous=s->committed; b->seal=seal;
+        b->result=b->prefix; b->hashed=0;
         for (unsigned i=0;i<b->count;i++) {
             uint32_t *slot=save_slot(s,buffer_lba(b,i),false);
             *slot=SAVE_FROZEN_SLOT|i;
@@ -125,12 +139,11 @@ int dos_save_writeback(struct dos_save *s) {
     FS_WORK(FS_WORK_COMMIT_BEGIN,true,b->count);
     int e=0;
     if (b->count) e=s->append(s,b->start,b->count*1024u+512u,buffer_read,b);
-    struct sha256_ctx hash=b->prefix;
-    for (unsigned i=0;!e && i<b->count;i++) {
+    for (unsigned i=b->hashed;!e && i<b->count;i++) {
         uint8_t header[512]; buffer_read(b,i*1024u,header,512);
-        sha256_update(&hash,header,512); sha256_update(&hash,buffer_data(b,i),512);
         fs_service();
     }
+    struct sha256_ctx hash=b->result;
     uint8_t marker[512]={0}; memcpy(marker,"CSCOM01",8);
     uint32_t at=b->start+b->count*1024u;
     fs_wr32(marker+8,at); fs_wr32(marker+12,b->previous);
@@ -151,6 +164,11 @@ int dos_save_retire(struct dos_save *s,int e) {
         }
         s->hash=b->result; s->committed=b->start+b->count*1024u+512u;
         __atomic_sub_fetch(&s->pending,b->count,__ATOMIC_RELEASE);
+        s->committed_sectors+=b->count;
+        if (b->count) {
+            __atomic_add_fetch(&s->progress,1,__ATOMIC_RELEASE);
+            if (s->progressed) s->progressed(s->progress_arg);
+        }
         s->sealed=b->seal && !s->buffer;
         s->frozen=0; buffer_release(s,b);
     }
@@ -171,7 +189,12 @@ static int save_commit(struct dos_save *s,bool seal)
     if (!e) e=s->io.flush(s->io.arg);
     if (e) return save_failed(s,e);
     sha256_update(&s->hash,block,sizeof(block));
-    s->end+=512; s->committed=s->end; __atomic_store_n(&s->pending,0,__ATOMIC_RELEASE); s->sealed=seal;
+    s->end+=512; s->committed=s->end;
+    s->committed_sectors+=s->pending;
+    bool advanced=s->pending!=0;
+    if (advanced) __atomic_add_fetch(&s->progress,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&s->pending,0,__ATOMIC_RELEASE); s->sealed=seal;
+    if (advanced && s->progressed) s->progressed(s->progress_arg);
     return 0;
 }
 /* A journal owns a complete durable operation, including both barriers.
@@ -184,6 +207,7 @@ static void save_request_enter(struct fs_request_scope *scope,struct vfs_request
     if (caller) {
         *request=*caller;
         if (!caller->storage) request->deadline=request->now(request->arg)+DOS_SAVE_IO_BUDGET_US;
+        request->deadline_at=0;
         request->storage=true;
     }
     fs_request_enter(scope,caller ? request : 0);
@@ -211,6 +235,8 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
      * released object must not retain another provider's append callback. */
     s->buffering=false; s->append=0;
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
+    s->progress=s->committed_sectors=0;
+    s->progressed=0; s->progress_arg=0;
     s->index_pages=0;
     s->readonly=s->failed=s->sealed=s->full=false;
     uint32_t bound=id->game==DOS_SAVE_DESKTOP ? DOS_SAVE_DESKTOP_QUOTA : DOS_SAVE_QUOTA;

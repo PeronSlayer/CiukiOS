@@ -7202,10 +7202,13 @@ G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom)
 #define DESK_V3_STYLES 31u
 ```
 
-CREATE only: hidden from its first publication, before focus or pings.
+CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
+Extended payload = legacy payload followed by u32 version, u32 state.
+State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.
+The state is installed before CONFIGURE, records or activation.
 
 ```c
-#define DESK_V3_CREATE_HIDDEN 32u
+#define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
 #define DESK_V3_RELATIVE 4u

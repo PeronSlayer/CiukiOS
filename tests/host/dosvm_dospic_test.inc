@@ -457,6 +457,8 @@ static void test_dospic_exact_return(void)
 static void test_dospic(void)
 {
     test_timer_hlt();
+    test_timer_hlt_precise();
+    test_timer_parking_boundaries();
     test_timer_mask_pacing();
     test_timer_timeline();
     test_timer_wall_phase();
