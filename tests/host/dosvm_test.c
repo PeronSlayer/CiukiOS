@@ -1172,6 +1172,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_fx4_test.inc"
 #include "dosvm_fx16_test.inc"     /* fx-16: T23 trial e831e685 replays */
 #include "dosvm_dospic_test.inc"   /* fx-dospic: early EOI and handler completion */
+#include "dosvm_irq0poll_test.inc"
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
@@ -1199,6 +1200,7 @@ static void test_t23dosperf(void) {}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1288,6 +1290,7 @@ int main(void)
     test_cost_bursts();
     test_fx27();
     test_gameport();
+    test_irq0poll();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
