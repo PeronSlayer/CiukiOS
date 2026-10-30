@@ -38,6 +38,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "06a1bbde",
             "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+            "measured_seconds": 489,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -98,6 +99,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "06a1bbde",
             "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+            "measured_seconds": 489,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -298,6 +300,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "06a1bbde",
             "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+            "measured_seconds": 489,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -571,6 +574,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "06a1bbde",
             "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+            "measured_seconds": 489,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -784,6 +788,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "71f8a6fd",
             "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
+            "measured_seconds": 411,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -844,6 +849,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "71f8a6fd",
             "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
+            "measured_seconds": 411,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -1084,6 +1090,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "71f8a6fd",
             "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
+            "measured_seconds": 411,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -1412,6 +1419,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "71f8a6fd",
             "steps_identity": "e64db6653503caaaae96cd5d5711edc0412a31a2ba11cbc230849bfe16cec1da",
+            "measured_seconds": 411,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -1624,6 +1632,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "7ca7c119",
             "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
+            "measured_seconds": 401,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -1684,6 +1693,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "7ca7c119",
             "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
+            "measured_seconds": 401,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -1924,6 +1934,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "7ca7c119",
             "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
+            "measured_seconds": 401,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -2395,6 +2406,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "7ca7c119",
             "steps_identity": "b6f8dfe210297e129405178f985f36eda422771e1465d2f04ba494ba91d567ac",
+            "measured_seconds": 401,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -2541,36 +2553,980 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T14:47:32Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "e6ce5c49",
+            "steps_identity": "f2eb9a1d28f5aa9d7611e49d43b29aef53774c2d6c4d1983c6c955488276ca2f",
+            "measured_seconds": 573,
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "74cc4d0b039391cdec79419c4bae324cb7973652173a564f631e2f6d9b4aef60",
+                  "log": "ba67be271e9afcdfe545c89b0f36b202ad81963426331867dd32ed7569bb9ada"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e7fe784024c9582fb02502cfeec637819e76f08737459f67b05cbcb8ea5a424a",
+                  "log": "fcef9b09b122eb142baac24f4fa8d676f4e5005f0d16d0cda63c59a02306c987"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "original-installer",
           "command": "D:\\SYSTEM\\MEDIA\\DUKE3D\\INSTALL.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DUKE3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\DUKE3D; run INSTALL.EXE to natural exit. Enter C:\\GAME\\DUKE3D as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T14:47:32Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "e6ce5c49",
+            "steps_identity": "f2eb9a1d28f5aa9d7611e49d43b29aef53774c2d6c4d1983c6c955488276ca2f",
+            "measured_seconds": 573,
+            "steps": [
+              {
+                "name": "original-installer-1",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ab26076d0b70209c667cf004080f8936a71cb9735afaa5290f4b80ba83dec8bd",
+                  "log": "cab9eab0ed9f536ab03cbf76d8cacd3915d4ca89af3ba202fc7c47d048af1300"
+                }
+              },
+              {
+                "name": "original-installer-2",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "915d41567aee4efda4a5a031c1bb1877723da6b3f92bda7716b47f39091772d6",
+                  "log": "7725e512787abd721c0ee1e07741d8e4215f8dab5c06a99e775e912106949e2d"
+                }
+              },
+              {
+                "name": "original-installer-3",
+                "actions": [
+                  {
+                    "text": "COPY D:\\SYSTEM\\MEDIA\\DUKE3D\\*.* C:\\MEDIA\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "860d440ee7e5f1887b548956b59bb66993a3547c671503dfbf27b339551cc9e5",
+                  "log": "e72cec01e1097a8a7773738fa7f95855c386da9d06b79c85a027b7e89dad9abc"
+                }
+              },
+              {
+                "name": "original-installer-4",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f5514a4c0d75bf57e2b1a05a5e010dfae7234c4cf4737734382cf9d3a6de82f6",
+                  "log": "2f893350172d3ffc86e47263f4f825439055a8f395949c45dc7ae3a05f323e93"
+                }
+              },
+              {
+                "name": "original-installer-5",
+                "actions": [
+                  {
+                    "text": "CD C:\\MEDIA\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e017a85af33d5c5f55e04c1eed3022ebeea4511baa165aabfc2fd178e2bb6723",
+                  "log": "4f0ec0fa16d003fb3cded0bc7d447811aad2e0c12cccc802f827e971981556a0"
+                }
+              },
+              {
+                "name": "original-installer-6",
+                "actions": [
+                  {
+                    "text": "INSTALL.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "134f55c2622f8bfa1d21c6e32a58c982ea17f0cfecbe889da0dada7a8d3743f5",
+                  "log": "fa6dede0d245f99afc04ed2af588b1a4c9d0a433da948d3d86ae9c88a7073f49"
+                }
+              },
+              {
+                "name": "original-installer-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "aaf7a56a1deba892692dc925a5196a6b9c3745841a34ae04a1532fdfc130aaba",
+                  "log": "ffd092d8bb9537b4d46d0d1b0842c7a313d069912e4b0bf50e7e19191ed0249e"
+                }
+              },
+              {
+                "name": "original-installer-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "4f44b69b2cf29e94a98eb25c4f908a521a8ecd0da54b23fe60340cb04bd5546e",
+                  "log": "708947f3d4750085c44bc414a406626d8b675f6a4ed7987e5121837dbe3aea4c"
+                }
+              },
+              {
+                "name": "original-installer-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "end"
+                    ]
+                  },
+                  {
+                    "keys": [
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace"
+                    ],
+                    "pause": 0.05
+                  },
+                  {
+                    "text": "C:\\GAME\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "8734bf6821bf35904ac7a6d06dd59855c082e76c0b9eca984cb37e6ccf337780",
+                  "log": "31284fd4e57ed24f0d0a1185a96e4d24a07874fd4f68e88255b8fd5d5f7e521f"
+                }
+              },
+              {
+                "name": "original-installer-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f755e5f74574acd6d5fd4ac72050b07562f77dea84c5e36d68418323040951b6",
+                  "log": "1ff34c5db503ec3801f54f180b407fe044d2515b447ebc63239352163f49f4c9"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\DUKE3D\\SETUP.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T14:47:32Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "e6ce5c49",
+            "steps_identity": "f2eb9a1d28f5aa9d7611e49d43b29aef53774c2d6c4d1983c6c955488276ca2f",
+            "measured_seconds": 573,
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cbd004899a878b9d171a2b3b6c9f113ca3b86e67a27d749dd290500da922151d",
+                  "log": "4f2c3417359364f9f4f05de61fb07a811276ebb95c723eded162fca973e41061"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "282dc5430ae103382cd8d870210af5d122d8ecb777f206bf1903a48ffe96e937",
+                  "log": "61e66d17d4b60390aa89aa235c41a893b7c329d3396698f424eb1fceda89988c"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "SETUP.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 8,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "c3fe6759fe65eff2aa7475446b5362a2e3d20e0494e62661b5495063420f4176",
+                  "log": "58efbb712f4dc42010a45dae9ae5d189e1e6a1bab0b199432ec30596201d476c"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "98ea5d1546438ae2ce226be90178586f12ce7fe62b99df5d8b399f4a701bac42",
+                  "log": "02e878959deaded9f4189f793b97d90d816eb2e8984f2ffb39abfdfb41a4fa49"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9cfea478d3de2b25c353fb2173316db4f24fc8eb0488254f521b94036a60a13f",
+                  "log": "dafaa109a2509ce9f18ba48d905e5997710f1bac3f97192a366dbf5eab8e94d4"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "down",
+                      "down"
+                    ],
+                    "pause": 0.6
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "38a5e21152b6dbcbca46ae9598f347c64fce591159d65934866e957b16dd7050",
+                  "log": "29aa3cf4f30c4afb5d2af597dc55708e2c14b63fc536949d7ef1a0df4a93445a"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b88199d817ca04a20269e400fea00819de273b684f1ae6963f15ab79ca6284b8",
+                  "log": "9d37b0e14f54a6797a3457c7c05b52e402b7593eca9b4540a363ebe1b55519f9"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "bd0396b039df03fa8e4ef83a4598e67915cc3abc753b0b6f0bd05f30efd54919",
+                  "log": "ac5731f9c8be63e10b532cdac1ea7f355e98e17db82cc81b8cd9295bab271a99"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f06c0fbdec06548b78c6a25d214ca75bfee29c475a0dc4bec321372e0ef3b213",
+                  "log": "9af7f7df6db4283c574a109d3885a86375604c22697be89e8a3acb0f4251ccab"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "21369310799bb9f3b937f4189b7a8b800da15d8bb238b1248be9a7f58e71b71e",
+                  "log": "c3c21e417c95d58797a1a52dfb3880dce03b52d3e24f9f4f467d85961b36a14c"
+                }
+              },
+              {
+                "name": "sound-setup-11",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d43f8b3f67939f2e766dac1297a6c7926de601f87d71b1fa652749d1649564d7",
+                  "log": "5addec7600672924433d5c06c64bda1c1cfa10d07278e2615b13ce93ec855943"
+                }
+              },
+              {
+                "name": "sound-setup-12",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f5bceb21ca463ea62ba467d228f5b13a13180ac8d2aefa123b0e8c2684e8c2bd",
+                  "log": "d69996d5a3dbfb17b83e1be98ac584ab6a0fb87b17768f8f1fbf12386905be98"
+                }
+              },
+              {
+                "name": "sound-setup-13",
+                "actions": [
+                  {
+                    "keys": [
+                      "down"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "634f29b5fe86b91a7fba81db2b19995824fd2cc509391072573983d1da6b1ed5",
+                  "log": "f3485a23b1a8bd4599f0586444a2d2ee0a99d1bd3ca47b51791d9aebdf197f05"
+                }
+              },
+              {
+                "name": "sound-setup-14",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9d3cf4eaf119498f2396c8bdfb307cee530d6ef4cd28faefddf7caafb01f20f2",
+                  "log": "cb1dc4017f6c8795432337b0c2417ee77d483a361f9932f73342e7c630c31e10"
+                }
+              },
+              {
+                "name": "sound-setup-15",
+                "actions": [
+                  {
+                    "keys": [
+                      "down",
+                      "down"
+                    ],
+                    "pause": 0.6
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "4b5c0077b3d4a9e2150990714b70c4cdc03d8c9c59841585d9622802faad61b0",
+                  "log": "21f96f589ca615abec9832ace1d932cb2ada87eb0e974027b59ad8f272938c72"
+                }
+              },
+              {
+                "name": "sound-setup-16",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f6a2c0f57aa8471649ed779a98a7ebb2b7199fb2c6bde1143f8bfa44e12cd8d2",
+                  "log": "19bcbdf052f0098112acb53181a53f376845b89a75816a4d256df7c5c3535275"
+                }
+              },
+              {
+                "name": "sound-setup-17",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ee4afc177cc37c0495eae1fe414fd400fc15a0dd02945a0ac1973b0b8fa283b2",
+                  "log": "de17ecfe3f3ee16061a74e0ac0a4afd0ab353e0ecdae866a39c5e84a27fb3fe5"
+                }
+              },
+              {
+                "name": "sound-setup-18",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b72d7c0ff34abdafddc9dd3d6b3721c41fa8d83e928eed67a903592df34a003c",
+                  "log": "c3f6e71ec5616755edb1a3b9c750fcadaba36b431f311f9bd4436e6a4487c946"
+                }
+              },
+              {
+                "name": "sound-setup-19",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a780bd4b2528ac8257b781d5a31392d21d7ea97c84b362cbfa170da7d4371561",
+                  "log": "36122733f453cca12ee62e17286b02c2d83b445e948b497bbb2d14cb771d3215"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\DUKE3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T14:47:32Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "e6ce5c49",
+            "steps_identity": "f2eb9a1d28f5aa9d7611e49d43b29aef53774c2d6c4d1983c6c955488276ca2f",
+            "measured_seconds": 573,
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ea9678688c16cf2fbbc3a5472adbe41463a453f77cde1675d814e9d20c7170f7",
+                  "log": "6d3f8eaa4cd2e9a42ebfda093f85e0deafe05a3ec218b58803316e6a0a71d556"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d416083cdbf5a731fb2fac385808274ced92d3503277a7876c0c9a650cd51ba7",
+                  "log": "0c1572960cf173ae849a46a5b9e189ecbe53dffa21c617bba469673c0a8761a2"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\DUKE3D"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3cf1238de758764faad259050885c5f2496f81ef8dc90368e338b518d1047962",
+                  "log": "4829d1b298e1ab527a670dfcb9a34d5701257fa738b4c98d9e3b75b6f2928e69"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "1f4548efb7435a488cc66e0619bfdfd954419e1e1495087fefb696167a935bb2",
+                  "log": "f023537aac2af09b40582396353f34b893191a7967c70ff5db17f36aba9457be"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "DUKE3D.CFG"
+        ]
       }
     },
     {
@@ -2610,6 +3566,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "9886fc7e",
             "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+            "measured_seconds": 416,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -2670,6 +3627,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "9886fc7e",
             "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+            "measured_seconds": 416,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -2872,6 +3830,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "9886fc7e",
             "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+            "measured_seconds": 416,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -3195,6 +4154,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "9886fc7e",
             "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+            "measured_seconds": 416,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -3330,36 +4290,589 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:32:55Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "a244c627",
+            "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+            "measured_seconds": 377,
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f06cdd785ce7b3d7bb23a873a5e591695c4f3f4d7ef712f8d667ee2bab7a76e0",
+                  "log": "af8ccbd340ea6f3a3abf3890863e0a514205f566b54ddb266448287a437e4075"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "de2345a4579a91842606e00679a7f21eafbdc58a1270324b6721761755205826",
+                  "log": "81e45bc258a0e4a067be86dd7af1cf9a429bbf895102c5edf2b7f22ec59c593d"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "direct-zip",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "DOS prompt with original direct ZIP files in C:\\GAME\\HEXEN",
-          "goal": "This package has no installer. Copy all original direct ZIP members to C:\\GAME\\HEXEN; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install."
+          "goal": "This package has no installer. Copy all original direct ZIP members to C:\\GAME\\HEXEN; host extraction is allowed by G20-1. Record that exception, then configure sound in the VM; extraction alone is never accepted as a calibrated install.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:32:55Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "a244c627",
+            "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+            "measured_seconds": 377,
+            "steps": [
+              {
+                "name": "direct-zip-1",
+                "actions": [
+                  {
+                    "text": "D:\\SYSTEM\\MEDIA\\HEXEN\\CALCOPY.BAT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "0022c22bd9f1dfc91cdb66607dca43414cbe1494f1b2018e1dcfcbc91b656e28",
+                  "log": "e004f10f09be2b29b40a297f7e7d8396513ca02356271d46f3cfec4e76dbf9a3"
+                }
+              },
+              {
+                "name": "direct-zip-2",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\HEXEN"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "18a7954cfee27a9f506d679d7f98c373c981f91ce86e226a8d741d99bfc8f68c",
+                  "log": "e0c12ad0e4d17ad21a3c988edac8ad9bf47fde8d5dfd4412fe6742b682afd87c"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\HEXEN\\SETUP.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. README.TXT describes the demo and soundtrack, but gives no sound setup key sequence. SETUP.EXE is present; inspect its card, port, IRQ and save/exit screens."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. README.TXT describes the demo and soundtrack, but gives no sound setup key sequence. SETUP.EXE is present; inspect its card, port, IRQ and save/exit screens.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:32:55Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "a244c627",
+            "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+            "measured_seconds": 377,
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3b894bafb79d7f942c5f46df4afdee18a4cafd2e5f00206536a1b4d3467873cc",
+                  "log": "7de6c4add2d1b28f45e6f1185f377f640b1efa3cbe05694d0b4aa187a6aee32b"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\HEXEN"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "7443ce70a30c27ac437c42dd12cedc7622929696766bdbcdefe4bfb74db57b39",
+                  "log": "9b730a6b1a4bc1213c6339305006f13c78ebfe282c22b0e6396c0f3d7898ae78"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "SETUP.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "1dab76c34c367f837d6270a53fe9934cc1c82e4f84c3d6174da4537bb9c1655c",
+                  "log": "3fc305ea3ec6a75b8b8b058c394e2e3ae6b497a6b7b468ad886abcc0aa7b03bb"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "15d44c5c9e204b11f8b9f0c2147d9873cf836d379b5271ab86f9c57e1d14dc17",
+                  "log": "ea68bef2248f8ec250b0914d74d4572107ba0ae6403d3a2489a6877e28258840"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9a1520094c91629af062aacad490d13315905f935434062a5c7c5e5c2285b730",
+                  "log": "eba39f63aee9931089567869009afc95ed4bdcd0905629d852aa84b55477e6b4"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e2462e50551305e9d36a62be4079acccbdcd71fe8b9e50889b7d1dd25f7d37af",
+                  "log": "420871ba9d10f61f3e74f7ca8d154886029a1564f684b89a0d611e3a6fd4a02e"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9a1520094c91629af062aacad490d13315905f935434062a5c7c5e5c2285b730",
+                  "log": "6a082f569c45ca24b238090e28d61eb6ab8f6de57013eac8db9369f57b46731c"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ff9ade4c86cc6aa3fc829286fc8ab75fdb5cee9b788a89aef70ef440bf30feb6",
+                  "log": "48b8a3f4f11a6f778c22cbb51774026a2537415f714f6a109fdd2950d7095dad"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f3376ce1fd40d7ec226852c09db422fde946b13299441e89b4d498cd3fcfc671",
+                  "log": "249511dee6862ba9c4f3199bb5120e7be8744f5f29c6fee003ec4f70dfacd88d"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a63386f71788a208f94f809751659c687d4462f2b4cc5be31c83fb5f876b73fa",
+                  "log": "9b48515d1e900a08bc5b88eceb0abdd129a612d75865094731bd6116328ebbca"
+                }
+              },
+              {
+                "name": "sound-setup-11",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ef5d5c8ce10044e551c35b2a2846c6f75e28dfb1d889e2172ecd1d6520c35907",
+                  "log": "171a2ea853c8657674f9862597f69121721f3b1c720a3700f348ac5ae17f0d85"
+                }
+              },
+              {
+                "name": "sound-setup-12",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 6,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "fe648f2d02d0598378586ee98746f4bbed0cbc595c7776da63a469f473c6ae86",
+                  "log": "8a5e104a4c553e63841cb0c1a32f271937bee123adb443982ee477d4a8e83d44"
+                }
+              },
+              {
+                "name": "sound-setup-13",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "914739c35c1d2a0e8a199840852b303b421d0209ef035398922fd07e2cee976b",
+                  "log": "a10581fde710cfdf6203e649fd66d73c93918c4da10d93286bb90be946094da6"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\HEXEN from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\HEXEN from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:32:55Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "a244c627",
+            "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+            "measured_seconds": 377,
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "fbed4d7c7325b531a1a931f1898897ae5bb4ea4cf63e87569589854e93c33704",
+                  "log": "4e50952914100836a42f9cd9293a868fc6061e9c1e724915444054bb0528aaeb"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d5739e9f3479fb0604fa85f7005db1f7bb3e6ab222984b69eaa34e0adcdf3d21",
+                  "log": "410d2f60401483fc8aba64d1535def6f9e3098bc71a2aa7b97ca2243e2c222de"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\HEXEN"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "894d931d45bda20a249cb0f95cd5d15f36ef3763d9bfa118a3781d75305d59f6",
+                  "log": "56a6e1e50e02faffeb8a39c3d3448521e557270dde25eca1603543df76dcf8aa"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cdcd5b31c233fe565b0162ec752d7d6338a83c0d3e95f8d29e719940a74a3592",
+                  "log": "ba1ca405aecf4d29bd75872372ae71e796f7aa401224d04d01e00c293a919a29"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "HEXEN.CFG"
+        ]
       }
     },
     {
@@ -3393,6 +4906,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c16d503e",
             "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+            "measured_seconds": 721,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -3453,6 +4967,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c16d503e",
             "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+            "measured_seconds": 721,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -3693,6 +5208,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c16d503e",
             "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+            "measured_seconds": 721,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -3848,6 +5364,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c16d503e",
             "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+            "measured_seconds": 721,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -3996,6 +5513,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "ad788ae6",
             "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
+            "measured_seconds": 456,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -4056,6 +5574,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "ad788ae6",
             "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
+            "measured_seconds": 456,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -4296,6 +5815,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "ad788ae6",
             "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
+            "measured_seconds": 456,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -4451,6 +5971,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "ad788ae6",
             "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
+            "measured_seconds": 456,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -4714,6 +6235,7 @@
             "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
             "run_id": "2c8c27f0",
             "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "measured_seconds": 413,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -4774,6 +6296,7 @@
             "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
             "run_id": "2c8c27f0",
             "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "measured_seconds": 413,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -5014,6 +6537,7 @@
             "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
             "run_id": "2c8c27f0",
             "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "measured_seconds": 413,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -5225,6 +6749,7 @@
             "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
             "run_id": "2c8c27f0",
             "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+            "measured_seconds": 413,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -5376,6 +6901,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c353a7be",
             "steps_identity": "01f5eb125ce0bc4b97838c7d99ebb796d6749dd58958f1e12bfc7dbb3b5b308c",
+            "measured_seconds": 503,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -5436,6 +6962,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c353a7be",
             "steps_identity": "01f5eb125ce0bc4b97838c7d99ebb796d6749dd58958f1e12bfc7dbb3b5b308c",
+            "measured_seconds": 503,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -5754,6 +7281,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c353a7be",
             "steps_identity": "01f5eb125ce0bc4b97838c7d99ebb796d6749dd58958f1e12bfc7dbb3b5b308c",
+            "measured_seconds": 503,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -6023,6 +7551,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "c353a7be",
             "steps_identity": "01f5eb125ce0bc4b97838c7d99ebb796d6749dd58958f1e12bfc7dbb3b5b308c",
+            "measured_seconds": 503,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -6165,36 +7694,815 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T12:55:35Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "75d1e71d",
+            "steps_identity": "beff5cfbcdf138793dd1c81c950fb2815309d94ecdf2a2378e809277ff17253a",
+            "measured_seconds": 409,
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "838cb0517ddeb8dcd339b9a64df97f75d868073c3d947786396fe3b589243aab",
+                  "log": "878dfabeefc326b8ed2b1a883ad278171783642599d0ed7ab1b737231e9ffbb1"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a7ef891100d34e3a116f2b9fcd716951812c6562e0e4aa669d4354db09947500",
+                  "log": "e1913201a54c649cada1dfb788ae83ab159ba78e212075546ce23f4c8ba027bb"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "original-installer",
           "command": "D:\\SYSTEM\\MEDIA\\RAPTOR\\INSTALL.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\RAPTOR; run INSTALL.EXE to natural exit. Enter C:\\GAME\\RAPTOR as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\RAPTOR; run INSTALL.EXE to natural exit. Enter C:\\GAME\\RAPTOR as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T12:55:35Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "75d1e71d",
+            "steps_identity": "beff5cfbcdf138793dd1c81c950fb2815309d94ecdf2a2378e809277ff17253a",
+            "measured_seconds": 409,
+            "steps": [
+              {
+                "name": "original-installer-1",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "0ce30f4744304af41486b7e367b7a0b29d8833c1f226c95854bee54fb4929140",
+                  "log": "cd5918d5528d39556b91df5be40a36f66584114cdd5b0f84ada476e1634ba201"
+                }
+              },
+              {
+                "name": "original-installer-2",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "964ab0f7a5fa4b2b449049a326b565dc33b9d008027dcc23b4e025c57ba1251e",
+                  "log": "c83b4e3a5afc65835ed57044972891a7d2fa34c98d614112fcbce759c1513340"
+                }
+              },
+              {
+                "name": "original-installer-3",
+                "actions": [
+                  {
+                    "text": "COPY D:\\SYSTEM\\MEDIA\\RAPTOR\\*.* C:\\MEDIA\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f141b277b0b9d9bfb819a8d17986865c1cdf6b88e037b54ee4f5e2b4e418686c",
+                  "log": "a0e39d9cb88f17de6f2d4fbaee180af4ff8c50ca55a006f230f76cdddfd7ec17"
+                }
+              },
+              {
+                "name": "original-installer-4",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5d9e8cee86c12e52fd51b528aa7d97b8974e3166c421b2994d0492341416cf74",
+                  "log": "0551bfb12177753c3f058cd5957ff0ea1991f43febec19456d0d4849fab4ecfd"
+                }
+              },
+              {
+                "name": "original-installer-5",
+                "actions": [
+                  {
+                    "text": "CD C:\\MEDIA\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "02190932d7b2af21f62bf8d0e633691ef88471f185fdded55ea3d85618fa4233",
+                  "log": "fc1b3fc012cba7d3337e1fe5442e4441a26f80cda909067cb7fb058429fae1f8"
+                }
+              },
+              {
+                "name": "original-installer-6",
+                "actions": [
+                  {
+                    "text": "INSTALL.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d9d6af58bd76577f198f7aa4d153e2670f963d74664c3d59165db218fa18f161",
+                  "log": "fcc8a20a04272bc526be10cf69e29bbdf4a818778211820e9c72f58d27be7be5"
+                }
+              },
+              {
+                "name": "original-installer-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "2e3d17a9f5f49cc16347cf91a26016a3e893d5f7e7549182efda3e3b0ea944bd",
+                  "log": "ff4432db85a4fff9d3fd4b7e9a377c889d47fbf78cd61ee58bebab980f45dbda"
+                }
+              },
+              {
+                "name": "original-installer-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b91074ae3cd763d75783bcd2f26b7aad31bcf5162613fb7966277219f1689c3e",
+                  "log": "5ed56ac818c46231e96b1a5b279a19c41c393e6a0b1a6331d82dce5348e3aeca"
+                }
+              },
+              {
+                "name": "original-installer-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "end"
+                    ]
+                  },
+                  {
+                    "keys": [
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace"
+                    ],
+                    "pause": 0.05
+                  },
+                  {
+                    "text": "C:\\GAME\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ffba78f816365bba69509ef9a16380c90f3475f31943f83df7d6f4694353b30a",
+                  "log": "b82161e3fbffa7a7b1cde8a920faa1b35ff650e47daf113ec9047d2b3ae32042"
+                }
+              },
+              {
+                "name": "original-installer-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5e6bd2e6dd1a23104d0df25570eb0648e9fc6e9338d756280413e72e263bec52",
+                  "log": "abcd37a0e034070879f3a3ba5de44f12fac1145cace96d4659d47caf26b5017a"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\RAPTOR\\SETUP.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T12:55:35Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "75d1e71d",
+            "steps_identity": "beff5cfbcdf138793dd1c81c950fb2815309d94ecdf2a2378e809277ff17253a",
+            "measured_seconds": 409,
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a2b4ba6312cbc6f70ae3e3b94c89448dae5055923c77b51efa6bbc5f8f98a6ef",
+                  "log": "f875dc8b393cd3eda3857d704f9f96c58923713b982eabb3df4b6a6b88a08271"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f56a8d292ebce7917a651be254b724d068c68a8c5988b6adafa5ffd6291948fa",
+                  "log": "6ac540889d4d5a75996c3248c062657bb830dc8064ac7403dded6e6ed264e89c"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "SETUP.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "c197b5e3cd58753b7afd6cf4cc7aa9e075c8ce43e7ce3189470d690ab687dc18",
+                  "log": "0d2c0c0672f94dfeea44416ce38694a64eafb7010e0d730edf7d83ac4c238f64"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "455f8c63a2fab42998973898a2c6b3aae1104ef70b3208c96f05d6ec9754c2d0",
+                  "log": "a639901b030744e85ed7dfb1481488627bd0b280194ea44b3a0b7d27d8dc3832"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "04437c50481741824b2e7e311f79b0effd37720367e75077cf613bd02afb1650",
+                  "log": "30c94c1b24390e38f38467af706d4df7c78e64734ca12ff50a4c13b99357af1f"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6fcb60ce9d545c7dbb55fe276693f0e071290da34fa674a37850df72f44ce78e",
+                  "log": "59d69a9e94ee457da87e5b32e0a459b475a7e45025b82113c0932640fd786f68"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "04437c50481741824b2e7e311f79b0effd37720367e75077cf613bd02afb1650",
+                  "log": "eff6bddeb6f4c6289e0980d1cdaa8792654223cb6a69c4bfe68872ea255cdece"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "ee10306fdae52fedcdb936fdf4ab2eaf4d6498db49941905130f25b58862166c",
+                  "log": "91acac8fe66359a4f9ba0caefb22e44a783a2162672bef1eaf2feb8f8bbc5a8e"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b76dda8c045b746e5892c77a2b60f167fdbcf434ccac67b990cd099a9c8308bc",
+                  "log": "a7de75538e92ac289f705396e2d62c4052e15d89690e6e3ec2ce2f08daf4508d"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "2cc122d3e6e7dff0e1f5bac36992331af4704023b14aae12bb881797d5922999",
+                  "log": "de1fddb6bd09bbf6f5a07514dfa9f49a818eaacfcfb70317fd34b94994a0b2ae"
+                }
+              },
+              {
+                "name": "sound-setup-11",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9453ba55c5729693b413ca0d129883d66900271b16f21fb7bab38afa5f86ae9e",
+                  "log": "151fb41016f46de305ce1ca3191007b43e7636c1db08a83360f5f97564ba7b11"
+                }
+              },
+              {
+                "name": "sound-setup-12",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5e6bd2e6dd1a23104d0df25570eb0648e9fc6e9338d756280413e72e263bec52",
+                  "log": "8e6bb70993a92a6b35f40414623fde9c2f96093a0d19aae1be5c18d9a7dbb153"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\RAPTOR from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\RAPTOR from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T12:55:35Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "75d1e71d",
+            "steps_identity": "beff5cfbcdf138793dd1c81c950fb2815309d94ecdf2a2378e809277ff17253a",
+            "measured_seconds": 409,
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a8978479d0ac451d4a5ec762907be105fd902efae033a4bcc442789ea662d09a",
+                  "log": "1794d125c480eb78aaaf932e850a248cad99d82f2f8a5039adb51c74ec277abb"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "aa438121e6fa5515d959c092b50458b57374310984a014503383448e878a8993",
+                  "log": "c999d0bacae00587ca9a26c6527fc05516f093727fd81205b5549944abc5a98d"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\RAPTOR"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "0f84cefd2b16af8d4a8d98ba09cf415236408676d2f9b74d32c0ffc1cf1e1eb2",
+                  "log": "a85e4010480037af707314ca8c33eddbd6f7ab90249385abf9e1cb6d8c462a4d"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cb59fafbf0bec3c997b87f5561dbef1ee39798e215b2ac8e0b45c0bf89bd7d2c",
+                  "log": "089c478fdb01eba6bf990dd0121b6a0f5cd20b27697e26d39609b795796b9849"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "SETUP.INI"
+        ]
       }
     },
     {
@@ -6231,6 +8539,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "7c2b760a",
             "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
+            "measured_seconds": 418,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -6291,6 +8600,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "7c2b760a",
             "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
+            "measured_seconds": 418,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -6609,6 +8919,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "7c2b760a",
             "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
+            "measured_seconds": 418,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -6969,6 +9280,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "7c2b760a",
             "steps_identity": "413b82acd60443c9c6085b3949f6f6902234376833643958a7ab6402bc29c744",
+            "measured_seconds": 418,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -7120,6 +9432,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "1faaf202",
             "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
+            "measured_seconds": 482,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -7180,6 +9493,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "1faaf202",
             "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
+            "measured_seconds": 482,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -7420,6 +9734,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "1faaf202",
             "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
+            "measured_seconds": 482,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -7891,6 +10206,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "1faaf202",
             "steps_identity": "a2858dc74a6f40a8f90499b39f4f39c89f9372850f3f0f72a660943f61cdad95",
+            "measured_seconds": 482,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -8042,6 +10358,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "985845e0",
             "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
+            "measured_seconds": 675,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -8102,6 +10419,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "985845e0",
             "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
+            "measured_seconds": 675,
             "steps": [
               {
                 "name": "original-installer-1",
@@ -8420,6 +10738,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "985845e0",
             "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
+            "measured_seconds": 675,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -8739,6 +11058,7 @@
             "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
             "run_id": "985845e0",
             "steps_identity": "910610eeb8e23449d66949b4fc990cddd7d1316488e3019b54b1d2040a10393f",
+            "measured_seconds": 675,
             "steps": [
               {
                 "name": "installed-return-1",
@@ -8880,36 +11200,821 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:35:50Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "4da102c0",
+            "steps_identity": "c3a10fe97fd698dc223efdb13f5e20adfb8e95c085bfcffc06aeb13019f9bed5",
+            "measured_seconds": 471,
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a1e9ab52c0e1dcba19df5b5ecad8df281bc37bd12eb50b7e00f607257ea786a4",
+                  "log": "9f2d8e80538a895340b9c2c01e50157caf5bc8fb47a3dd5abfef2a7f25fcc5c5"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e333220b18ffc243858fadcca20f79bcde1a75b1ba31556d9ccc9995776be57b",
+                  "log": "7c4688daae2eb99497967f89a2e2d7b8198df9d4cedbf0b9f2c267db29f4c0dc"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "original-installer",
           "command": "D:\\SYSTEM\\MEDIA\\TV\\INSTALL.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\TV; run INSTALL.EXE to natural exit. Enter C:\\GAME\\TV as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\TV; run INSTALL.EXE to natural exit. Enter C:\\GAME\\TV as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:35:50Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "4da102c0",
+            "steps_identity": "c3a10fe97fd698dc223efdb13f5e20adfb8e95c085bfcffc06aeb13019f9bed5",
+            "measured_seconds": 471,
+            "steps": [
+              {
+                "name": "original-installer-1",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cb714a9ab46a75255e1c810ec2fdf405014ddc6a52f0a04c9ab6afff11f8cfc1",
+                  "log": "41967534285d5be042392ae64d8ceabdd80c22ead2a99ef4a3c675f8162d7ecb"
+                }
+              },
+              {
+                "name": "original-installer-2",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "11d93b9a60e11f7bf0cd1d029641d1ab84ce255f6d08f07206cef6e3ab14f525",
+                  "log": "1a1cade46c1d214bed2af35b32b76c589a507b0e4219818442351c922487e08a"
+                }
+              },
+              {
+                "name": "original-installer-3",
+                "actions": [
+                  {
+                    "text": "COPY D:\\SYSTEM\\MEDIA\\TV\\*.* C:\\MEDIA\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5a7dd1cab9b884334f4432666127e033e185c70fcb281889e37ded00590a808c",
+                  "log": "b07fa0735c5f6ada43d615dcb9415f0da0cbe0a49fa836b9faf483f3a4e52919"
+                }
+              },
+              {
+                "name": "original-installer-4",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "af187d24d0b6bb35815ec507ccb597be2efd3cbc0818e549a7dcd5b085869e0e",
+                  "log": "02da820af81501ff0b84e1593214c1610c6b2a02eb76053607ffc3e665842801"
+                }
+              },
+              {
+                "name": "original-installer-5",
+                "actions": [
+                  {
+                    "text": "CD C:\\MEDIA\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "7dbd4a3d9add75460eccaa40227df6fbcab276cc04e74bdacf0681563a260c87",
+                  "log": "5bee95546f573daa49f04d53bfb703d5773d3d6fd8fc9992c24fef533b31ee7a"
+                }
+              },
+              {
+                "name": "original-installer-6",
+                "actions": [
+                  {
+                    "text": "INSTALL.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6011a8ed18657b5026f9045692bb7ac965976a8134996db55909d66bcf406600",
+                  "log": "70d7739e5508d7724359da31513d6083254b8e2cef0a6db6fadc28e12bc1e905"
+                }
+              },
+              {
+                "name": "original-installer-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d523f4ce0e13a7f5d23797b374443e212f1da05c628c1db31d893c7b9d28843e",
+                  "log": "a73d09b78c2be2d41f015a326e76aa39f9e644d839f7f3da5d5ed916a8d3ad12"
+                }
+              },
+              {
+                "name": "original-installer-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "58a148c1c30ff6e8fe4a98920425c825ea2fb37535f3f69a959a7a48f82a2637",
+                  "log": "fddd3cca9c809d51feef6c2a4d2a6171455fd52bd889531ca3ae726c81800db0"
+                }
+              },
+              {
+                "name": "original-installer-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "end"
+                    ]
+                  },
+                  {
+                    "keys": [
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace"
+                    ],
+                    "pause": 0.05
+                  },
+                  {
+                    "text": "C:\\GAME\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "fb6da2724e32e88c66f625a967a65e5d9b52044b94451a5bb3d194327904c8a7",
+                  "log": "cc291eeada14b4670849a0f6be0623f527d98db7e7d468f704b4e1eee823aa59"
+                }
+              },
+              {
+                "name": "original-installer-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "af33f93716b6b90fcfde8d22f82243d5fff6c26a48a3e903110e88f903a8703d",
+                  "log": "86fcdb5ae6c653891630f9c10187008e624da2846fe82f66fa871e12e108b0ff"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\TV\\SETUP.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:35:50Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "4da102c0",
+            "steps_identity": "c3a10fe97fd698dc223efdb13f5e20adfb8e95c085bfcffc06aeb13019f9bed5",
+            "measured_seconds": 471,
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a2ef3efaa13680e17383d5fd8000f836160360b0e808a3dcb36787ba1a53150c",
+                  "log": "b36dd8c7a29312d082ee813670789e52dae6265ef4e7c87a89729f9d7cd40fe4"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "1c4dfc955aebb0d964c781a1b342e793dea84fd5b7f3fe16f40654b54d3ddb87",
+                  "log": "3d4af367a92f103339e79343131f62b6dd4d5244caa7b78ca987aec7e86028a2"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "SETUP.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a6bf5e31085eb84770dd137dc8d01cd89815cb9e39c754c9eb501dfee369d6a2",
+                  "log": "0a1afb61be3aec91acb75ef1d5a0c0d0b6c88934e634b45c00861daf91104b3d"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "7ececb272f2b13370318d38076f423d04c229c120dc394dcb786dec8f255627f",
+                  "log": "628f122127c83e45a94d45ddce34a12832533f82ef7a4450527118f98dae9eea"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "4035c8750c8590c3b790a450937c893e7b7cc155d560e886b4cdc8cd1b6f13dd",
+                  "log": "1bd815f89ecf3e94f2cb93d5b415d6300eb19e6cac5fcbbc1f753f9010d1b587"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "y"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cce1cd53bb1a0d2221d31e21139b3402f05bd38b1e7a9020d0dbab3ca7091bd1",
+                  "log": "4f09a56ef6da0ebce6bdd2ba092de39d9edf1ee685289a08a9ebeb4147bca388"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "down",
+                      "down",
+                      "down",
+                      "down",
+                      "down"
+                    ],
+                    "pause": 0.6
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f0c3100c8bd6756abbd552f384cbaa76f406d3b6399c975d9c4fa6145e78955c",
+                  "log": "5af21262029ec6204fdce73532a0d07d807f842c0f00b619097b0bd0eacabfa7"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "113ba03d52645c82f8238775157b8f02690a199b6f3c8de50a815768a56985b4",
+                  "log": "efdb62548331d83211a401e7e6f9e925d1baab63b94783fe9b5a03cd56e5f059"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "y"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6c250c99e7b11d64b6c706ec7ab74991bcb36834143133c9a2a71d5daf2cfae3",
+                  "log": "1811c65a3aa2038c20a83d7e1e583ed811395f657cd59a339a997ecc78fa8404"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "y"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a6bf5e31085eb84770dd137dc8d01cd89815cb9e39c754c9eb501dfee369d6a2",
+                  "log": "078b8d438e35a999c0e5deaeb275d283f152ca74cbc54701ae249caf541a2719"
+                }
+              },
+              {
+                "name": "sound-setup-11",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "08510cdf6b511fb7189ae3da416bd9eb6787316bbc0d55cfe9bb67141765aa89",
+                  "log": "726ad88517b03daa05f535d14d4eb5ddbb284917ca892099a81a10f63109e89c"
+                }
+              },
+              {
+                "name": "sound-setup-12",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6cd41c4c7ac7c2d4094b5b20613a28b549b23349282dea3ec88d8196dc91ccf4",
+                  "log": "ae27f53dd0e145819a72c6ac480d8006908582f73235a6187912bb443582a1cb"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\TV from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\TV from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-30T13:35:50Z",
+            "profile": "qemu-t23",
+            "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+            "run_id": "4da102c0",
+            "steps_identity": "c3a10fe97fd698dc223efdb13f5e20adfb8e95c085bfcffc06aeb13019f9bed5",
+            "measured_seconds": 471,
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "2faf7335c7fef8bbb08585a836ed3d5158fbc5bb40465201b5117e8c2c3cda65",
+                  "log": "0bcf8f7fef32e75e1d644e42222d78a8c8bd5ac48382f6f40d885632383bcb1d"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cdd3c5aca9fb06aff9cfdc8a1528e0195773e212657b4817fb1693dc1b9ab75e",
+                  "log": "adb624ab306716c1871c00f1a9b580334ca27478fcbaa6879f4327f88c24675e"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\TV"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "87361fd01876cb9ace2963b55bda0bbd3c7f27359637c9e328162f455a002b7b",
+                  "log": "91e5a368526e78f2225bedb56284688febbaa8ee93a63120c4b90e4078a4fda4"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "eafbfda4fa6e117f74034e132fc32a3620974e7bd21a69e2cbfe69577cc8213a",
+                  "log": "49e8ff55bc37c9be24044e34056e8b5b1080236707fa0f35bf7d1935bc4e5614"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "SETUP.CFG",
+          "SOUNDRV.COM"
+        ]
       }
     },
     {
@@ -8945,6 +12050,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "554ae206",
             "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
+            "measured_seconds": 400,
             "steps": [
               {
                 "name": "desktop-dosvm-1",
@@ -9005,6 +12111,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "554ae206",
             "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
+            "measured_seconds": 400,
             "steps": [
               {
                 "name": "direct-zip-1",
@@ -9074,6 +12181,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "554ae206",
             "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
+            "measured_seconds": 400,
             "steps": [
               {
                 "name": "sound-setup-1",
@@ -9336,6 +12444,7 @@
             "image_sha256": "4e093628f3d2a9e50ad366da666daf7b7f4478008788996592f95b49cfd2c52f",
             "run_id": "554ae206",
             "steps_identity": "9125bfd2179605adbc384fc3ca6ac24d9fb86164de25ab35807a435651efa040",
+            "measured_seconds": 400,
             "steps": [
               {
                 "name": "installed-return-1",

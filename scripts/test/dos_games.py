@@ -7,6 +7,7 @@ See docs/validation/fx-games20.md for sources and the qualification boundary.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -794,12 +795,15 @@ def installation_case(title, plan):
     if all(p['status'] == 'calibrated' for p in plan['steps']):
         import dos_calibrate as cal
         phases = [p['calibration'] for p in plan['steps']]
-        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity')
+        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity', 'measured_seconds')
         require(all(all(p[k] == phases[0][k] for k in identity) for p in phases), 'install promotions must belong to one run')
         reviewed = [{**{k: row[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': phase['name']}
                     for phase in plan['steps'] for row in phase['calibration']['steps']]
         case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed))
-        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True)
+        # The replay's bound follows its promoted run (lead 2026-10-30): one and a half times the
+        # measured session, at least the 2,400 s of the other acceptance cases, at most 7,200 s.
+        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True,
+                    timeout=install_timeout(phases[0]['measured_seconds']))
         case['dos_install'] = {'title': title['id'], **{k: phases[0][k] for k in identity}, 'steps': reviewed}
         return case
     citations = '; '.join(s['member'] + ' SHA-256 ' + s['sha256'] for s in plan['sources'])
@@ -817,6 +821,10 @@ def installation_case(title, plan):
             'pending': {'directive': 'fx-games20c', 'requires': [], 'blocking': True,
                         'reason': 'needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see ' + INSTALL_PLANS},
             'steps': steps}
+
+
+def install_timeout(measured):
+    return min(7200, max(2400, math.ceil(1.5 * measured)))
 
 
 def acceptance_cases(titles, root=ROOT):

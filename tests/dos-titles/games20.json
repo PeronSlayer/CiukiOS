@@ -495,7 +495,98 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/duke3d-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COMMIT.EXE",
+            "size": 25942,
+            "sha256": "63c12997aaed8048cff56944603d17b7202d096812b05ab2b53cc4d407c6d8c4"
+          },
+          {
+            "path": "DEFS.CON",
+            "size": 28893,
+            "sha256": "20d415b974191ac53ca1d453ced487408462a6c627f8dff409b20e05d5a6d839"
+          },
+          {
+            "path": "DEMO1.DMO",
+            "size": 6226,
+            "sha256": "28e05772cdf1e6b4d8c11649f96fbd3a76bf73e335ba7fe255dc8f6ab4a938a3"
+          },
+          {
+            "path": "DEMO2.DMO",
+            "size": 9701,
+            "sha256": "5c6021b85a8a23ba235819c6498a8c4b0a4015d64bff24d1a8d48d2ed4dbb780"
+          },
+          {
+            "path": "DEMO3.DMO",
+            "size": 3759,
+            "sha256": "c86efbdef20dbdefbb1aa2480bc02e096225e9ef7f9f01fb5d970c382196ba6d"
+          },
+          {
+            "path": "DN3DHELP.EXE",
+            "size": 73594,
+            "sha256": "5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177"
+          },
+          {
+            "path": "DUKE.RTS",
+            "size": 188954,
+            "sha256": "3fbc1d9b221f2a6952825a511ed63756f8eac4f98001eb094a81f17cb0fd05e5"
+          },
+          {
+            "path": "DUKE3D.CFG",
+            "size": 5074,
+            "sha256": "948787714f05994ef919b8a8ae04c77277197df9c659e0d2843a61a1b500c51a"
+          },
+          {
+            "path": "DUKE3D.EXE",
+            "size": 1178963,
+            "sha256": "6e6f5159f21e795302221622df8be89325ede968c099126d5421dbec589ab3be"
+          },
+          {
+            "path": "DUKE3D.GRP",
+            "size": 11035779,
+            "sha256": "f943d0c2e2a0803a644a2107c81ea897dec87596d9dd1a6a432131ad6f5818d6"
+          },
+          {
+            "path": "GAME.CON",
+            "size": 99639,
+            "sha256": "b3095352dc2303b5616d6180bffbe24ddd1a853d2105b384dab0e8535814e0e4"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 9108,
+            "sha256": "38cd7edf73ba672db785a2c30ae0f2cceded7f94a6297397548ee8ce5312547d"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 4125,
+            "sha256": "8a4a11b45eb361f7f5bc8dd0369ec4604f90bbcd2d301b46d2e600bd414e42fa"
+          },
+          {
+            "path": "README.DOC",
+            "size": 2760,
+            "sha256": "bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e"
+          },
+          {
+            "path": "SETMAIN.EXE",
+            "size": 95177,
+            "sha256": "09012d6a5ea099e1fcfaa92f28dbb4ff34526c8e50943732d5ab69e07cf2c735"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 27153,
+            "sha256": "79154ab8d112fcf534c4f61392896e15bf40575bba9a0f97a429cf61be84ba92"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6871,
+            "sha256": "2df529ccb0188fa861e40326a03b88bdda5b858c6dd0b26c095a4adbdb4e6cfe"
+          },
+          {
+            "path": "USER.CON",
+            "size": 36960,
+            "sha256": "1e872508f1abaa9f5e0504292e275de73a86bc57b29bce35f210c61d29b7255f"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -709,7 +800,68 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/hexen-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DM.DOC",
+            "size": 6437,
+            "sha256": "6a3f6d66880fe5d9b4798713385acf5d0f1a1d2711e8712aefbe486defae12f3"
+          },
+          {
+            "path": "DM.EXE",
+            "size": 21484,
+            "sha256": "cb51bfaa01ab2c2cb9c57b228159b0a5afd42258de95f8dcb6f83a494a3008d4"
+          },
+          {
+            "path": "HEXEN.CFG",
+            "size": 975,
+            "sha256": "2fa712c9efa26d4d047404c8159dd15fbbd3270d2d7830bcc231f605009d6c02"
+          },
+          {
+            "path": "HEXEN.EXE",
+            "size": 875885,
+            "sha256": "9a29f526d7e307ccb4157e9672c0542fd90c4393304bda354392fada7830de8a"
+          },
+          {
+            "path": "HEXEN.WAD",
+            "size": 10644136,
+            "sha256": "c26d6e5ca01039d40f9e53fbc15a242616c633f4bbc0fca0b3f73b871101311d"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 18003,
+            "sha256": "cc4d27016b970869235716d1c5c2d8d5ca56317c9187857858e04cfc5f733e68"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 67,
+            "sha256": "0eb17ba5df3f319a02325401c9fbe212a3aa9065d63d4b7bd49d75bd2bb0268b"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 67,
+            "sha256": "604a8033fa26c634a758006e318573206d123419fefc9df8cf76f2b1e67ba105"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3405,
+            "sha256": "84a5af6596ce180bdb03a0bee414421538c27df5b0722041213cec953099d1d2"
+          },
+          {
+            "path": "README.TXT",
+            "size": 3417,
+            "sha256": "052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20273,
+            "sha256": "a31765094000c3151129f87b3b51be43bb5a7b573c9fd428bababa361bc8aac9"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 47682,
+            "sha256": "ed413dc72dea897416060892cbd9565e2db38f28c3d60ce62c5be9d1bdf20c1d"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -1338,7 +1490,48 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/raptor-installed",
-        "files": []
+        "files": [
+          {
+            "path": "FILE0000.GLB",
+            "size": 575577,
+            "sha256": "6933afc73f9d12c8d215693057bd564920a2e29d25b617bba969767c60a60d9e"
+          },
+          {
+            "path": "FILE0001.GLB",
+            "size": 4027556,
+            "sha256": "0afc45983e79f499609a1ea55ee59ebd606daa9a529fcd9ac487e4a5e1e0f589"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "RAP.EXE",
+            "size": 474343,
+            "sha256": "a0af546f7f348d529d0da1774755b4bb6c3826c4fc1a893ac7683f001b8431f5"
+          },
+          {
+            "path": "RAPHELP.EXE",
+            "size": 16429,
+            "sha256": "c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 64772,
+            "sha256": "2d08fa365b96dc22cf780d248fb5c880e81b930c4960858333e43cb3a7f5077a"
+          },
+          {
+            "path": "SETUP.INI",
+            "size": 404,
+            "sha256": "b8273f55a3b77a7488aa3942a56a1e6843eb0c36b723652dae63bdc15675ceb6"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7446,
+            "sha256": "3e4811d1ce11e2dc2ea219b364573d8cc49590e63ecedde2f1626c54b82e4d62"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -1740,7 +1933,198 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/terminal-installed",
-        "files": []
+        "files": [
+          {
+            "path": "ARIA.COM",
+            "size": 4704,
+            "sha256": "3c5e203f09f023f8f80bc1c6e014b8dc26dbae5cce05f798138f6e9cde9b25d0"
+          },
+          {
+            "path": "COMMIT.EXE",
+            "size": 25702,
+            "sha256": "fce7790fd339528a94e84ffd5039a5067ca1e39ae85740ebd3918cc144b3bdaf"
+          },
+          {
+            "path": "GAME.EXE",
+            "size": 620459,
+            "sha256": "28c4b7bc5e3f9fd64a0c9390fa62259e480ffc7bfc3d47496cb11188d2105cad"
+          },
+          {
+            "path": "GF166.COM",
+            "size": 5608,
+            "sha256": "9b5ac3e10073dfce9ee0b9830ba8e1aa22bef5c29b08d1e22164da678d1aee8f"
+          },
+          {
+            "path": "GF1DIGI.ADV",
+            "size": 5248,
+            "sha256": "073742e8f84788cabaf4ab7b2a49cdc4d30316c5e77615ba4d07c2476a409b5a"
+          },
+          {
+            "path": "GF1MIDI.ADV",
+            "size": 10816,
+            "sha256": "a989e6d802f8ede5e1e78a47fc1f63ab7492ca012700233b07ba93add69629cf"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 8902,
+            "sha256": "3c1b606f5fe8c74c4e7757f1494d821f8aec8f442d0c8e45d8a7646734b76fd5"
+          },
+          {
+            "path": "NOSOUND.COM",
+            "size": 3280,
+            "sha256": "ee075ea64786ea0782af08252eaf35aa46cd5a49c6bdc2ad4935352fc6315028"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "PAS16.COM",
+            "size": 5440,
+            "sha256": "87249a15cbb3dbe5245b35129598a7f10c53cc1b2d67ea8399dd6ab2f5314d39"
+          },
+          {
+            "path": "PAUDIO.COM",
+            "size": 5376,
+            "sha256": "71991456671fd2a9c06b20956d6cfdb26362f6a3ff51ddfa2ca3ca2e7f0d0963"
+          },
+          {
+            "path": "SB16.COM",
+            "size": 4909,
+            "sha256": "821f38b8b2ab04bc00dd4a7ee9f7ce7552d5ad9ebbd43596718c1977ec0eb0fc"
+          },
+          {
+            "path": "SBCLONE.COM",
+            "size": 4576,
+            "sha256": "087af163d8eab83a0fb770dbddbec73c817ca5af4d0a3e0cd1d74779946a1b27"
+          },
+          {
+            "path": "SBLASTER.COM",
+            "size": 4560,
+            "sha256": "a5e7b8e76ba2a7f78e3061dd878c823f4ec78a0ef556498608594a854adda8e9"
+          },
+          {
+            "path": "SBPRO.COM",
+            "size": 4704,
+            "sha256": "3c7d00b022e9b24267ad9692e901e690dec156b901523ac7bafa448c28019e77"
+          },
+          {
+            "path": "SETD.DES",
+            "size": 170,
+            "sha256": "131fb761145f32d8778d304eecd0715dee4d20b6fbe6cb608c6649c38276ab87"
+          },
+          {
+            "path": "SETD.EXE",
+            "size": 47156,
+            "sha256": "aecf5d74309ca14bf048d290a1ccd4e62ccde41bbb1e18eab4d4854018c93267"
+          },
+          {
+            "path": "SETD.SND",
+            "size": 47616,
+            "sha256": "f86f3193eebbf83d1075b2f5e6bd0ed5ee7faed03de350b8d2ae226762d9e1c7"
+          },
+          {
+            "path": "SETUP.CFG",
+            "size": 1055,
+            "sha256": "a1b311239e9b9ceb76742782470a487dc2a00896abdcd4948ad4f20c3b7147d3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 57928,
+            "sha256": "362790864417d9a7020d76e5fb47ecef6be212b2800f4ce9924f11de07e9efdf"
+          },
+          {
+            "path": "SHARE.POD",
+            "size": 5432430,
+            "sha256": "d7c5511c166c60ba5f005f233f4fbf641da285cbc7e852f05daeb58b6b3d8a64"
+          },
+          {
+            "path": "SOUNDRV.COM",
+            "size": 4909,
+            "sha256": "5798320fc4c32135dec62962ee1d45364f3a4cef44d719f23d9603966a36708e"
+          },
+          {
+            "path": "STARTUP.POD",
+            "size": 3390588,
+            "sha256": "583bb82b05dd9f0c9268d7bd24c9f45398313a7bf107a8d3992f65e07d9d5a6f"
+          },
+          {
+            "path": "TRI1.WAV",
+            "size": 15849,
+            "sha256": "d82a074d33c78245ddb357551e600a076c5891fde82870e401def277880a9d6e"
+          },
+          {
+            "path": "TRI10.WAV",
+            "size": 15959,
+            "sha256": "4029507b8ea5268dcff772ec36edc11415e5e6533bba868e62c8efee8c0ae7f6"
+          },
+          {
+            "path": "TRI2.WAV",
+            "size": 13024,
+            "sha256": "d4e69ec2e10ad447554784d6f91845df681014395432a69330cf7deb9f586372"
+          },
+          {
+            "path": "TRI3.WAV",
+            "size": 15636,
+            "sha256": "cb7eab37d70f9d55beb3e37c0e00c52c1a33b0ec938981ee8402d6b1859f8c91"
+          },
+          {
+            "path": "TRI4.WAV",
+            "size": 25005,
+            "sha256": "1388cdd0a14d451bb625302b4c74455d1196276f780936c181681f504add1d3f"
+          },
+          {
+            "path": "TRI5.WAV",
+            "size": 14829,
+            "sha256": "10812c601c7a33fbe286b7e4a72343e6df8c368f4d969850f109a60814969335"
+          },
+          {
+            "path": "TRI6.WAV",
+            "size": 17828,
+            "sha256": "90cc2e13d99b9a2d4aa1cee1f51da1f59428dd3415fdaeb594dc7b862fe12f0f"
+          },
+          {
+            "path": "TRI7.WAV",
+            "size": 28974,
+            "sha256": "8efb21e3f245a7385e77561fe3599d30f43b1f08aeec9a221435889bc14f9adb"
+          },
+          {
+            "path": "TRI8.WAV",
+            "size": 21269,
+            "sha256": "5b34a029e26a5d6c13ea68e6c5b76c742a594e12eaccd4f9ca74b313637a3a3f"
+          },
+          {
+            "path": "TRI9.WAV",
+            "size": 24137,
+            "sha256": "dc531053e5d2447e305f47e652ea9d5fcf58d7acb20bab10d6d645c0070c2e61"
+          },
+          {
+            "path": "TV.EXE",
+            "size": 29238,
+            "sha256": "154fce0f8cba88111eb82de6303d43155e9e8682aa47c8e332e1ffd9e968ee71"
+          },
+          {
+            "path": "TVDWANGO.ZIP",
+            "size": 60739,
+            "sha256": "fa4a71e91ed910c726a83d3909df4747493edc06bd78174bf8936bb07210bf19"
+          },
+          {
+            "path": "TVHELP.EXE",
+            "size": 34663,
+            "sha256": "a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1"
+          },
+          {
+            "path": "ULTRAMID.EXE",
+            "size": 38844,
+            "sha256": "4252c8f5104a2d56bed9b247a07143772a9a55ac509f0f19a3bf7cf3d2af1f0c"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6309,
+            "sha256": "e883b9cd55344eb0cadff773bc7a3a3c0334bf4b161f064e5a2b4d568b060f89"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

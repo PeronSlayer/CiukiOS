@@ -469,6 +469,126 @@ reached Sound. A diagnosis run with a screendump after every key follows.
   Planet title opens the MAIN MENU, then Q and Y. The menu's wait spinner
   animates, so those two steps use fixed 10 s waits.
 
+## Round 8: images af6a3cec, b4221412 (integration 11b) and 3a7c03d8 (Beta), 2026-10-30
+
+**af6a3cec** (fx-dosperf amendment 6, the no-progress write deadline). All six
+large-file copies ended in `ifs-fail fn=1109 err=-28 dos=39` (ENOSPC). The
+journal had grown well past the size of the file being written:
+
+| title | journal at ENOSPC | file size |
+| --- | --- | --- |
+| shadowwarrior | 22.0 MB | 13.2 MB |
+| hexen | 27.1 MB | 10.6 MB |
+| duke3d | 43.3 MB | 5.8 MB |
+| rott | 76.0 MB | 3.6 MB |
+| terminal | 76.1 MB | 3.7 MB |
+| raptor | 119.3 MB | 1.9 MB |
+
+Raptor's close reported `cleanup result=-30 data_loss=1`. The fix was fx-dosperf
+amendments 7 and 8.
+
+On the same image the port 60h fix opened Cosmo's main menu, and Cosmo was
+promoted (above).
+
+Quake: `dos-fail fn=3d00 name=c:/game/quake/id1/pak0.pak dos=1 origin=1`, with
+`fn=4400 dos=31` before it, both from protected mode. That is fx-quakeopen:
+the DPMI 0300h caller frame on the host's real-mode stack in UMA.
+
+**b4221412** (fx-gameport amendment 4). Wacky Wheels' SETUP still reports
+"Unknown Music error code" for both the SoundBlaster and AdLib music devices.
+Only `[vm-audio] attach` and `play_dma` (the FX choice) appear; no OPL record.
+This is parked until fx-wackyopl.
+
+**3a7c03d8** (Beta merge with fx-dosperf amendment 8). The large-file titles
+install with journal growth of about 2x the data and no write failures:
+
+| title | run | COPY | tree |
+| --- | --- | --- | --- |
+| raptor | `ce3c677d` | 30 s | 7/7 + `SETUP.INI` |
+| duke3d | `85589bbf` | 62 s | 17/17 + `DUKE3D.CFG` |
+| hexen | `0193aa56` | 114 s (CALCOPY) | 11/11 + `HEXEN.CFG` |
+| rott | `4c6dfe42` | 43 s | 17/18 + `BATTLE.ROT`, `CONFIG.ROT`, `SCORES.ROT`, `SOUND.ROT`; `VENDOR.DOC` changed |
+
+ROTT's `VENDOR.DOC` is the game's own behaviour, not storage. The installed
+file is 8,120 bytes and carries the older Apogee number 214-271-2137; the SHR's
+copy is 7,752 bytes with 972-271-1765. `CheckVendor()` (`rt_cfg.c`; rottexpr,
+https://github.com/LTCHIPS/rottexpr) compares the CRC of `VENDOR.DOC` with the
+WAD's `VENDOR` lump and rewrites the file from the lump when they differ.
+`HUNTBGIN.WAD` holds the old text. SNDSETUP runs ROTT's own SOUND SETUP, which
+calls it. Lead decision 2026-10-30: `VENDOR.DOC` is config for ROTT, alongside
+`SOUND.ROT`, `CONFIG.ROT`, `SCORES.ROT` and `BATTLE.ROT`.
+
+The SETUP routes of the four titles select Sound Blaster next. Hexen's DMX
+SETUP asks for Keyboard only, then SB music 220, SB FX 220, IRQ 7, then Save
+and launch; the game quits through its menu. Raptor's Cygnus SETUP takes the
+defaults. Duke3D's and ROTT's card lists are explored first.
+
+**Promoted on 3a7c03d8** (reviewer Lead; the Beta line becomes main, and acc-t23
+revalidates every title on the final image):
+- raptor `75d1e71d`: compare-installed PASS, 7 same, `SETUP.INI` config.
+  Route: Keyboard, Sound Blaster music 220, Sound Blaster FX 220, IRQ 7, DMA 1,
+  four digital channels, Save Settings.
+- hexen `a244c627`: compare-installed PASS, 11 same (`HEXEN.WAD` included),
+  `HEXEN.CFG` config (written by SETUP: `snd_sfxdevice 3`, `snd_musicdevice 3`,
+  `snd_sbport 544`, `snd_sbirq 7`, `snd_sbdma 1`). DMX route: Keyboard only,
+  then Sound Blaster music 220, Sound Blaster FX 220, IRQ 7, DMA 1, 6 voices,
+  then Esc, "Quitting to DOS. Save settings?", Yes.
+
+Standing rule (lead 2026-10-30): a title may be promoted without asking when
+its run has every step verified, an orderly close, and an installed tree that
+is identical except for config files the game writes itself, with the reason
+recorded here. The lead is told afterwards.
+
+- terminal `4da102c0` (standing rule): compare-installed PASS, 36 same. Two config
+  files, both written by setup programs:
+  - `SETUP.CFG`: TV SETUP writes it on "Save Settings before exiting? Yes".
+  - `SOUNDRV.COM`: DIGPAK's SETD copies the chosen driver `SB16.COM` and patches
+    its IRQ field. The file differs from `SB16.COM` in two bytes, at offsets
+    264-265: FFFFh in `SB16.COM`, 0007h in `SOUNDRV.COM`.
+
+  Route:
+  - DIGPAK auto-detect lists its drivers with Gravis UltraSound first; this is
+    its fixed list order.
+  - Five down selects SoundBlaster 16, and the status line reads "SoundBlaster
+    or compatible detected at base address: 220 IRQ: 7".
+  - The driver test plays (`[vm-audio] play_dma=1 hz=11000`).
+  - The setup reports "Sound Driver successfully configured as SOUNDRV.COM".
+
+  `SETUP.CFG` records `FXDevice = 0` and `MusicDevice = 0`. In the Apogee
+  Sound System enum used by 3D Realms setups (`sndcards.h`, `soundcardnames`;
+  rottexpr `src/audiolib/sndcards.h`), 0 is SoundBlaster (Duke3D's
+  `DUKE3D.CFG` uses the same codes for its SB choices), so both effects and
+  music are on the Sound Blaster.
+- duke3d `e6ce5c49` (standing rule): compare-installed PASS, 17 same,
+  `DUKE3D.CFG` config, written by SETUP on "Save Settings before exiting?
+  Yes" (`FXDevice = 0` and `MusicDevice = 0`, SoundBlaster in the enum
+  above; `BlasterAddress = 0x220`, `BlasterInterrupt = 7`, `BlasterDma8 = 1`,
+  `NumVoices = 8`, `MixRate = 11000`). Route:
+  - Sound Setup; FX card Sound Blaster (two below None).
+  - Sound Blaster Configuration: Use These Settings (0x220, SB16/AWE32, IRQ 7,
+    DMA 1/5).
+  - 8 voices, 8-bit mixing, stereo, 11 kHz.
+  - Music card Sound Blaster (two below None).
+  - Esc, Esc, Yes.
+
+  SETUP's start step settles on 8 s of quiet: at 4 s, run `f83780b3`
+  captured it still loading.
+
+**acc-install timeouts** (lead 2026-10-30, security contract
+`test_owner_security_items_in_acc_t23`):
+- A promoted run records `measured_seconds` in its calibration. This is the
+  session from the runner's start to the end of its last step: each step starts
+  at its first stimulus and lasts its `elapsed` (`dos_calibrate.measured_seconds`).
+- `write-cases` sets the replay's timeout to
+  `min(7200, max(2400, ceil(1.5 * measured_seconds)))` and copies the value
+  into `dos_install`. Today every promoted run is 377-721 s, so every timeout
+  is 2,400 s.
+- The 15 earlier promotions took the value from their promoted run's
+  `run.json`; for wolf3d, keen4 and jazz that file is the copy kept after round 4.
+- The contract test accepts up to 7,200 s for `acc-install-*` only, and
+  checks the formula and the total against the real per-case bounds.
+  `acc-dos-*` and LAN cases stay at most 2,400 s.
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |

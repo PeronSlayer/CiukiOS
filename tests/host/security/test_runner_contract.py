@@ -12,6 +12,7 @@ Run: python3 -B -m unittest discover -s tests/host/security -p test_runner_contr
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -118,11 +119,21 @@ class SuiteWiring(unittest.TestCase):
         self.assertEqual(case['resets'], 1)
         self.assertEqual([s['wait_event'] for s in steps.values() if 'wait_event' in s], ['RESET', 'SHUTDOWN'])
         total = sum(c['timeout'] for c in self.acc['cases'])
-        # Games, LAN guests (f6-28), and installer/sound setup (fx-games20c)
-        # retain their separate 2,400 s bounds.
-        extra = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        self.assertTrue(all(c['timeout'] <= 2400 for c in extra))
-        self.assertLessEqual(total, 7200 * 4 + 2400 * len(extra))
+        # Games and LAN guests (f6-28) retain their separate 2,400 s bounds. An
+        # installer/sound setup replay (fx-games20c) is bounded by its promoted
+        # run (lead 2026-10-30): min(7200, max(2400, ceil(1.5 * measured_seconds)));
+        # a pending one keeps 2,400 s.
+        games = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c]
+        installs = [c for c in self.acc['cases'] if c['id'].startswith('acc-install-')]
+        self.assertTrue(all(c['timeout'] <= 2400 for c in games))
+        for case in installs:
+            with self.subTest(case=case['id']):
+                if 'dos_install' in case:
+                    measured = case['dos_install']['measured_seconds']
+                    self.assertEqual(case['timeout'], min(7200, max(2400, math.ceil(1.5 * measured))))
+                else:
+                    self.assertLessEqual(case['timeout'], 2400)
+        self.assertLessEqual(total, 7200 * 4 + 2400 * len(games) + sum(c['timeout'] for c in installs))
 
     def test_contract_cases_are_covered(self):
         """SU-01..14 and each runtime case the directive names have a case or a

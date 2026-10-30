@@ -1386,6 +1386,35 @@ class PromoteTests(Base):
                                            'expectation': None, 'result': 'quiet', 'captures': row['artifacts']}])
         self.assertEqual((self.root / games.CATALOG).read_bytes(), self.catalog)   # promote never pins
 
+    def test_measured_session_bounds_the_promoted_replay(self):
+        # Lead 2026-10-30: each step starts at its first stimulus (runner-relative t) or where the
+        # previous step ended, and lasts its elapsed; the acc-install timeout follows it.
+        rows = [{'stimuli': [], 'elapsed': 6.0}, {'stimuli': [{'t': 120.5, 'keys': 'ret'}], 'elapsed': 30.25},
+                {'stimuli': [], 'elapsed': 9.0}, {'stimuli': [{'t': 400.0, 'typed': 4}, {'t': 401.0, 'keys': 'ret'}], 'elapsed': 0.9}]
+        self.assertEqual(cal.measured_seconds(rows), 401)
+        self.assertEqual(cal.measured_seconds(rows[:3]), 160)
+        self.assertEqual(cal.measured_seconds([{'stimuli': [], 'elapsed': 2.5}]), 3)
+        report = copy.deepcopy(self.report)
+        for n, row in enumerate(report['steps']):
+            row['stimuli'] = [{'t': 100.0 + 50 * n, 'keys': 'ret'}]
+        self.save(report)
+        cal.promote('doom', 'Lead', self.root)
+        plan = games.installation_plans(self.root)['doom']
+        measured = cal.measured_seconds(report['steps'])
+        self.assertTrue(all(p['calibration']['measured_seconds'] == measured for p in plan['steps']))
+        title, _ = games.title_for('doom', self.root)
+        case = games.installation_case(title, plan)
+        self.assertEqual((case['timeout'], case['dos_install']['measured_seconds']), (2400, measured))
+        self.assertEqual([games.install_timeout(m) for m in (1, 1600, 1601, 2000, 4800, 4801, 7200)],
+                         [2400, 2400, 2402, 3000, 7200, 7200, 7200])
+        for bad in (None, 0, 7201, 400.0, True, '400'):
+            broken = copy.deepcopy(plan['steps'][0]['calibration']); broken['measured_seconds'] = bad
+            with self.subTest(measured=bad), self.assertRaisesRegex(ValueError, 'measured_seconds'):
+                cal.validate_promoted(broken)
+        broken = copy.deepcopy(plan['steps'][0]['calibration']); del broken['measured_seconds']
+        with self.assertRaisesRegex(ValueError, 'calibration fields'):
+            cal.validate_promoted(broken)
+
     def test_promote_refusals(self):
         for reviewer in ('', ' Lead', 'L\x00', 'x' * 97):
             with self.subTest(reviewer=reviewer), self.assertRaisesRegex(ValueError, 'reviewer'):
@@ -1602,7 +1631,7 @@ class InstallPlanTests(unittest.TestCase):
         step = data['titles'][0]['steps'][0]
         step['status'] = 'calibrated'
         step['calibration'] = {'reviewer': 'Lead', 'when': '2026-10-29T16:00:00Z', 'profile': 'qemu-t23', 'image_sha256': 'a' * 64,
-                               'run_id': 'abcd1234', 'steps_identity': 'b' * 64,
+                               'run_id': 'abcd1234', 'steps_identity': 'b' * 64, 'measured_seconds': 400,
                                'steps': [{'name': 'desktop-dosvm-1', 'actions': [{'keys': ['ret']}],
                                           'settle': {'kind': 'quiet', 'seconds': 1, 'timeout': 2, 'changed': False},
                                           'expectation': None, 'result': 'quiet', 'captures': {'txt': 'c' * 64, 'png': 'c' * 64, 'log': 'c' * 64}}]}
