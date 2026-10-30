@@ -101,3 +101,26 @@ With the LFN API answering, FreeCOM at boot or at its first prompt takes a diffe
 3. **Run H57 end to end yourself.** If Open Watcom `wmake` cannot run in your sandbox, run H57 against the lead's fork build (`--fork-artifacts=/home/peronslayer/Desktop/CiukiOS-wt-integ11b/build/host/dos/h57/fork-a`, as fx-dosperf9 did). The H61 step runs from the same script; report its `shell_idle` value and the full `H61 IFS end` lines.
 
 Write the result into the same report under "Round 4".
+
+## Amendment 4 (2026-10-30 13:53, lead): review of the merged API, round 5 as fx-lfn2
+
+Rounds 1–4 are merged into integration 11b (`b90b831c5`). The lead's rerun is green: H57 11, file API, fork 12, saves, NTFS, identity and dosvm 479. The design-conformance review of the merged API (`build/codex/fx-lfn-review-1342.md`) found seven P2 defects and confirmed the rest; its table lists what is correct.
+
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-lfn2`, branch `wt/fx-lfn2` from `wt/integ11b`.
+- **Implementer:** Codex `gpt-6.1-sol`, effort `xhigh`.
+
+Fix all seven, each with a regression through the real paths (driver, adapter, fork):
+
+1. **Non-ASCII aliases do not round-trip through FreeCOM's short-name fallback.** Convert incoming SFN paths from CP437 to UTF-8 at `dos_unified_ifs.c:123`, and native aliases to CP437 before building guest SFT/DTA names (`fcb_name()` at `dos_unified_lfn.inc:332`). Test `7160h CL=1 → ordinary open` and `713Bh → relative ordinary open` with accented names.
+2. **Action 12h can create a file and then report failure** (`vfs.c:1819`; `fat_recreate()` rejects read-only). Truncate or recreate only an existing file. A newly created file returns CX=2.
+3. **BX bit 13 of 716Ch never reaches INT 24h** (`dos_unified.c:463` delivers critical errors only for LOCAL). Implement critical-error delivery and Retry for DIRECT calls through the fork, preserving the caller frame. Test through the driver and adapter.
+4. **LFN failures leave the extended-error state stale.** Publish error, class, action and locus into the SDA for handled LFN failures, so that a following AH=59h reports them.
+5. **713Ah/713Bh return AX=2 for a missing directory.** Normalize to AX=3 and update the tests that required 2.
+6. **A full LFN search bank makes an ordinary FindFirst leak its directory hold** (`dos_unified_ifs.c:601`). Release the hold, or reserve the slot before retaining it. Test on a gated D:.
+7. **CDFS/NTFS D: reports zero last-write times** (`vfs.c:914`). Carry provider timestamps through the read-only node and entry interfaces, for 71A6h, 714Eh and 7143h BL=4.
+
+**Rules.**
+- Run sequentially with `nice -n 19` and leak detection: H57 (`--deice`), the file API, the unified fork, saves, NTFS, identity and the dosvm section.
+- If `wmake` cannot run in your sandbox, run H57 with `--fork-artifacts=/home/peronslayer/Desktop/CiukiOS-wt-integ11b/build/host/dos/h57/fork-a` and say so.
+- A fork source change needs requalification; say so in the report.
+- Write the report to `build/codex/fx-lfn2-report.md`.
