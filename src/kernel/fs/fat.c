@@ -1577,7 +1577,7 @@ int fat_dos_shrink(struct fat_volume *v,struct fat_entry *file,struct fat_shrink
         }
         *s=(struct fat_shrink){.size=size,.last=last,.tail=tail,.phase=1};
         identity_changed(v,file,file,FAT_ID_TRUNCATE);
-        file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_cursor){0};
+        file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_write_cursor){0};
     }
     if (s->phase==1) {
         if ((e=logical_admit(v,1))) return e;
