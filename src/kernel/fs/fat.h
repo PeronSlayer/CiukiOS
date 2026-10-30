@@ -97,6 +97,10 @@ struct fat_volume {
      * writer turn serializes repair with mutations and durable commits. */
     uint32_t mirror_cluster, mirror_value, mirror_generation;
     bool mirror_pending;
+    /* Reclamation owns its cluster until mirror repair, accounting and the
+     * owning shrink cursor have advanced together under the writer turn. */
+    struct fat_shrink *reclaim_shrink;
+    unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */

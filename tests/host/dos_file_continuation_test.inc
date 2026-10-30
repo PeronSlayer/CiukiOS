@@ -254,7 +254,7 @@ static void private_failure_teardown(void) {
     uint8_t bytes[512]={0x42}; size_t done=99; fail_write=1;
     CHECK(vfs_write(&private.table,h,bytes,sizeof(bytes),&done)==-FS_EIO && !done);
     fs_request_leave(&scope); CHECK(cleanup==-FS_EIO && private.fat.readonly);
-    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && private.mounted && !private.table_ready);
+    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && private.mounted && private.table_ready && private.table.handles[h]);
     CHECK(dos_file_volume_discard(&private)==-FS_EBUSY); /* another native claim survives */
     OK(vfs_close(&other,second)); vfs_table_destroy(&other);
     CHECK(dos_file_volume_close(&private)==-FS_EROFS && cleanup==-FS_EIO);

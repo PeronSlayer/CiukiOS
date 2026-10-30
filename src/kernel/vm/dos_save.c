@@ -122,11 +122,19 @@ int dos_save_freeze(struct dos_save *s,bool seal) {
     if (!s->buffering) return -FS_EINVAL;
     if (s->failed) return -FS_EIO;
     if (s->writing) return -FS_EAGAIN;
+    if (s->closing && s->close_records && !seal) return -FS_EBUSY;
     if (!s->frozen) {
         if (!s->pending && s->committed && (!seal || s->sealed)) return 0;
         if (s->end>s->quota-512u) return save_failed(s,-FS_ENOSPC);
         struct dos_save_buffer *b=s->buffer;
         if (!b) { b=buffer_page(s); if (!b) return -FS_ENOMEM; b->start=s->end; }
+        if (s->closing) {
+            if (!s->close_markers || s->end>s->close_end-512u) {
+                if (!s->buffer) buffer_release(s,b);
+                return -FS_ENOSPC;
+            }
+            s->close_markers--;
+        }
         b->prefix=s->hash; b->previous=s->committed; b->seal=seal;
         b->result=b->prefix; b->hashed=0;
         for (unsigned i=0;i<b->count;i++) {
@@ -184,8 +192,10 @@ int dos_save_retire(struct dos_save *s,int e) {
 static int save_commit(struct dos_save *s,bool seal)
 {
     if (s->failed) return -FS_EIO;
+    if (s->closing && s->close_records && !seal) return -FS_EBUSY;
     if (!s->pending && s->committed && (!seal || s->sealed)) return 0;
     if (s->end>s->quota-512u) return save_failed(s,-FS_ENOSPC);
+    if (s->closing && (!s->close_markers || s->end>s->close_end-512u)) return -FS_ENOSPC;
     /* Both barriers matter: a valid marker cannot precede its data. */
     int e=s->io.flush(s->io.arg);
     uint8_t block[512]={0}; memcpy(block,"CSCOM01",8);
@@ -195,6 +205,7 @@ static int save_commit(struct dos_save *s,bool seal)
     if (!e) e=s->io.flush(s->io.arg);
     if (e) return save_failed(s,e);
     sha256_update(&s->hash,block,sizeof(block));
+    if (s->closing) s->close_markers--;
     s->end+=512; s->committed=s->end;
     s->committed_sectors+=s->pending;
     bool advanced=s->pending!=0;
@@ -241,6 +252,7 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     /* Buffering belongs to the current backing provider. Reopening a
      * released object must not retain another provider's append callback. */
     s->buffering=false; s->append=0; s->reserve=0; s->capacity_end=0; s->admission_need=s->close_sectors=0;
+    s->closing=s->close_records=false; s->close_end=s->close_markers=0;
     s->io=*io; s->end=s->committed=s->rows=s->pending=s->recovered_bytes=0;
     s->progress=s->committed_sectors=0;
     s->progressed=0; s->progress_arg=0;
@@ -312,6 +324,18 @@ int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
     }
     return slot && *slot ? save_io(s,*slot,data,512,false) : -FS_ENOENT;
 }
+int dos_save_begin_close(struct dos_save *s) {
+    if (s->closing) return 0;
+    /* Ordinary admission has already promised these bytes. A frozen batch
+     * owns its marker in end; no retry may reserve or consume it again. */
+    bool initial=s->buffering ? (s->buffer && s->buffer->count) || (!s->committed && !s->frozen) :
+        s->pending!=0 || !s->committed;
+    unsigned markers=initial ? 2u : 1u;
+    uint64_t end=(uint64_t)s->end+(uint64_t)s->close_sectors*1024u+(uint64_t)markers*512u;
+    if (end>s->quota) return -FS_ENOSPC;
+    s->close_end=(uint32_t)end; s->close_markers=markers; s->close_records=false; s->closing=true;
+    return 0;
+}
 int dos_save_admit(struct dos_save *s,unsigned sectors) {
     if (s->readonly) return -FS_EROFS;
     const struct vfs_request *r=fs_request_current();
@@ -319,6 +343,13 @@ int dos_save_admit(struct dos_save *s,unsigned sectors) {
     if (s->buffering && (sectors>limit || s->pending>limit-sectors)) {
         __atomic_store_n(&s->admission_need,sectors,__ATOMIC_RELEASE);
         FS_WORK(FS_WORK_CAPACITY,true,1); return -FS_EAGAIN;
+    }
+    if (s->closing) {
+        /* Spend the fixed promise, rather than asking for two fresh future
+         * markers after the initial commit has already consumed one. */
+        uint64_t need=(uint64_t)s->end+(uint64_t)s->close_sectors*1024u+
+            (uint64_t)s->close_markers*512u;
+        return sectors>s->close_sectors || need>s->close_end ? -FS_ENOSPC : 0;
     }
     /* Each sector needs a record; the active commit and final seal each
      * need one marker. The private mount also owns its clean-flag records
@@ -368,6 +399,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
         memcpy(buffer_data(b,i),data,512); b->lba[i/1024u][i%1024u]=lba;
         if (!*slot) s->rows++;
         *slot=SAVE_BUFFER_SLOT|i; b->count++; s->end+=1024; __atomic_add_fetch(&s->pending,1,__ATOMIC_RELEASE); s->sealed=false;
+        if (s->closing) { s->close_sectors--; s->close_records=true; }
         return 0;
     }
     uint8_t block[512]={0}; memcpy(block,"CSDAT01",8);
@@ -378,6 +410,7 @@ static int save_write(struct dos_save *s,uint32_t lba,const void *data)
     sha256_update(&s->hash,block,512); sha256_update(&s->hash,data,512);
     if (!*slot) s->rows++;
     *slot=s->end+512; s->end+=1024; s->pending++; s->sealed=false;
+    if (s->closing) { s->close_sectors--; s->close_records=true; }
     return 0;
 }
 int dos_save_write(struct dos_save *s,uint32_t lba,const void *data)

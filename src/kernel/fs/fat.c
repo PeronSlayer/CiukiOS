@@ -558,7 +558,14 @@ static int finish_mirrors(struct fat_volume *v) {
      * and adjacent FAT12 nibble. Repeating an already written entry is safe.
      * No barrier or later mutation may publish past an unfinished intent. */
     int e=set_cluster_copies(v,v->mirror_cluster,v->mirror_value);
-    if (!e) v->mirror_pending=false;
+    if (!e) {
+        struct fat_shrink *s=v->reclaim_shrink;
+        if (s && v->mirror_cluster==s->tail && !v->mirror_value) {
+            v->free_clusters++; if (s->tail<v->next_free) v->next_free=s->tail;
+            s->tail=s->next; s->phase=3; v->reclaim_shrink=0;
+        }
+        v->mirror_pending=false;
+    }
     return e;
 }
 static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
@@ -572,17 +579,21 @@ static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
  * Complete each copy's sector write and barrier before touching the next.
  * A cut between copies remains detectable by the full-sector mount scan.
  * Preserve the hard-error flag and FAT32's reserved upper nibble. */
-static int set_clean(struct fat_volume *v, bool clean) {
+static int set_clean_copy(struct fat_volume *v, unsigned f, bool clean) {
     if (!cleanbit(v)) return 0;
     int stage_error=publication_stage(v,FAT_P_FLAGS); if (stage_error) return stage_error;
     unsigned n=v->type/8;
+    uint8_t b[4]; int e=fat_bytes(v,f,offset(v,1),b,n,false);
+    if (e) return write_error(v,e);
+    uint32_t x=n==4 ? fs_rd32(b) : fs_rd16(b);
+    x=clean ? x|cleanbit(v)|errorbit(v) : x&~cleanbit(v);
+    if (n==4) fs_wr32(b,x); else fs_wr16(b,(uint16_t)x);
+    if ((e=fat_bytes(v,f,offset(v,1),b,n,true)) || (e=barrier(v))) return e;
+    return 0;
+}
+static int set_clean(struct fat_volume *v, bool clean) {
     for (unsigned f=0;f<v->fats;f++) {
-        uint8_t b[4]; int e=fat_bytes(v,f,offset(v,1),b,n,false);
-        if (e) return write_error(v,e);
-        uint32_t x=n==4 ? fs_rd32(b) : fs_rd16(b);
-        x=clean ? x|cleanbit(v)|errorbit(v) : x&~cleanbit(v);
-        if (n==4) fs_wr32(b,x); else fs_wr16(b,(uint16_t)x);
-        if ((e=fat_bytes(v,f,offset(v,1),b,n,true)) || (e=barrier(v))) return e;
+        int e=set_clean_copy(v,f,clean); if (e) return e;
     }
     return 0;
 }
@@ -1514,9 +1525,11 @@ int fat_dos_shrink(struct fat_volume *v,struct fat_entry *file,struct fat_shrink
             else if (!valid(v,s->next)) return corrupt(v,"shrink_next",s->next);
             s->phase=4;
         }
-        if ((e=publication_stage(v,FAT_P_RECLAIM)) || (e=set_cluster(v,s->tail,0))) return e;
-        v->free_clusters++; if (s->tail<v->next_free) v->next_free=s->tail;
-        s->tail=s->next; s->phase=3;
+        if ((e=publication_stage(v,FAT_P_RECLAIM))) return e;
+        v->reclaim_shrink=s;
+        /* finish_mirrors also reconciles the cursor and free count. A later
+         * writer repairing this intent must do so before allocating. */
+        if ((e=set_cluster(v,s->tail,0))) return e;
         if ((e=barrier(v))) return e;
     }
     if ((e=logical_admit(v,1)) || (e=hints(v))) return e;
@@ -2437,11 +2450,21 @@ int fat_commit(struct fat_volume *v) {
     return write_error(v,committed);
 }
 int fat_unmount(struct fat_volume *v) {
+    if (!v->mounted) return 0;
+    /* Only a quiesced private logical close spends a fixed journal promise.
+     * A physical detach may be retried after ordinary filesystem use. */
+    if (!v->dev->logical) v->unmount_phase=0;
     int e=logical_admit(v,0); if (e) return e;
-    e=fat_commit(v); if (e) return e;
-    fat_census_end(v);
+    if (!v->unmount_phase) {
+        e=fat_commit(v); if (e) return e;
+        v->unmount_phase=1;
+        fat_census_end(v);
+    }
     if (v->writable_session && !v->readonly && cleanbit(v) && !v->dirty_preserved) {
-        if ((e=set_clean(v,true))) return e;
+        while (v->unmount_phase<=v->fats) {
+            if ((e=set_clean_copy(v,v->unmount_phase-1,true))) return e;
+            v->unmount_phase++;
+        }
     }
     v->mounted=false; return 0;
 }

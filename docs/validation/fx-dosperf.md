@@ -1,5 +1,70 @@
 # fx-dosperf: write-behind performance and capacity notification
 
+## Amendment 10: retained teardown, close promises and mirror repair
+
+Research and implementation decision, 2026-10-30. Re-read the owner's
+Windows 98 Resource Kit in place (`wrkc10_6.htm`, VCACHE;
+`wrkc10_7.htm`, lazy VFAT writes; `wrkc28_5.htm`, architecture) and
+Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM).
+They distinguish cached writes from synchronous commits. The implementation
+must retain acknowledged data and its ownership until an orderly close can
+finish. CiukiOS's exact reservation and retry state machines are local
+implementation decisions, not Windows internals specified by these sources.
+
+The production unified teardown now prepares the private volume's close
+before destroying the DFV2 binding or its descriptions. Preparation finishes
+pending shrink work and performs unmount I/O while handles remain owned.
+Retryable failures return to `dosvm_destroy()` with the runtime, mount,
+handles, journal and commitment retained. A successful retry does not turn
+the previous timeout into a forced disk close. Preparation uses its own
+storage request in the private table, replacing the stopped guest's cancelled
+request. Foreign tables, descriptions and identity/page pins are checked
+before unmount; the explicit device-failure discard retires only the owned
+table and still refuses foreign claims. The unmount callback clears ownership
+only after the corresponding volume retires, propagates retryable errors,
+and keeps the runtime until every owned mount has retired.
+
+Unmount spends an immutable endpoint promise, with separate remaining
+clean-flag records and commit/seal markers. FAT unmount retains its initial
+commit and per-mirror progress so retries cannot consume extra markers.
+Admission during teardown never obtains fresh outer capacity.
+Once clean-flag records start, an intervening non-seal flush returns EBUSY
+instead of consuming the marker reserved for the final seal.
+
+Upstream [FreeDOS shrink_file](https://github.com/FDOS/kernel/blob/master/kernel/fatfs.c)
+and [VFAT fat_free](https://github.com/torvalds/linux/blob/master/fs/fat/file.c)
+free a detached tail rather than copying retained data. The existing ordered
+shrink follows that model. Its interrupted mirrored reclamation now owns
+the shrink cursor until mirror repair also updates the free count and
+advances that cursor. The next allocator cannot observe a reusable cluster
+while a stale shrink cursor can still free it again.
+
+Round 11 host evidence: all 44 persistent-save functional groups complete,
+including the production unified teardown Retry chain, a foreign identity
+pin, the stopped guest's cancelled request, all 16 exhausted outer-cluster
+alignment cases and the interrupted mirrored-reclaim/reallocation test.
+The close matrix restores the desktop quota before exhausting the outer FAT,
+and an intervening non-seal flush preserves the final marker. Sealed replay
+and independent fsck checks pass. The unified-fork source suite passes 12
+tests; the 15 cached H57 performance cases and the independent De-ICE plus
+seven installer cases finish their functional checks. Eight production units
+compile with the real i686 flags, and the linked production teardown symbols
+have no duplicate external definitions.
+
+Qualification limits are recorded separately from functional completion.
+Leak-enabled native runs terminate at LSan's ptrace diagnostic; desktop C:
+runtime class setup cannot complete, so those class assertions are not
+claimed. Fresh H57 stops when pinned Watcom wmake reports Bad system call.
+The full filesystem runner completes its runtime/crash/fsck/conversion
+matrices, then fails the pre-existing source census at
+`test_file_enforcement.py:72`: `vfs_open_claim()` delegates to `open_claim()`,
+which contains `table_authorize()`, while the census requires the call in
+the wrapper body. Both files are unchanged from the branch head; the native
+enforcement harness passes 101,349 checks. The filesystem artifact budget
+passes separately. Exact commands, every nonzero exit and the remaining lead
+qualification work are in `build/codex/fx-dosperf10-report.md`, also mirrored
+as `fx-dosperf11-report.md` for the directive's round-specific filename.
+
 ## Amendment 9: admission, orderly close and shrinking
 
 Research and implementation decision, 2026-10-30. Microsoft's

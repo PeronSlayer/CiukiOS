@@ -116,7 +116,8 @@ __attribute__((weak)) void klog(const char *fmt,...) { (void)fmt; }
 __attribute__((weak)) void kpreempt_point(void) { }
 /* No optional VM read cache is configured by this fixture. */
 uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; assert(0); return 0; }
-void pmm_free(uint32_t phys) { (void)phys; assert(0); }
+bool durability_teardown_free(uint32_t) __attribute__((weak));
+void pmm_free(uint32_t phys) { assert(durability_teardown_free && durability_teardown_free(phys)); }
 void *(kmalloc)(size_t bytes) { (void)bytes; assert(0); return 0; }
 void kfree(void *p) { (void)p; assert(0); }
 struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_identity *id) {
@@ -136,7 +137,8 @@ struct dos_save *durability_provider_save(void) { return &vm.save; }
 void durability_provider_bind(struct dos_file_volume *volume) {
     dosvm_disk_bind_volume(&vm,volume); vm.file_volume=volume; vm.started=true;
 }
-int dosvm_file_flush(struct dosvm *v) { return dos_file_volume_flush(v->file_volume); }
+__attribute__((weak)) int dosvm_file_flush(struct dosvm *v) { return dos_file_volume_flush(v->file_volume); }
+struct dosvm *durability_provider_vm(void) { return &vm; }
 void durability_provider_buffer(void) { dos_save_buffer_enable(&vm.save); }
 int durability_provider_ready(void *arg) { (void)arg; return dosvm_disk_write_ready(&vm); }
 uint32_t durability_provider_progress(void *arg,uint64_t *completed) { (void)arg; return dosvm_disk_write_progress(&vm,completed); }

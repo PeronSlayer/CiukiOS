@@ -182,4 +182,188 @@ static void admission_gap_test(void) {
     commit_abandon();
     puts("PASS admitted gap: 2MiB+17 seek/4KiB write, bounded zero initialization across drains, exact position/data/cluster count, journal amplification <=2.03x");
 }
-static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); }
+static int (*reclaim_write_real)(struct blkdev *,uint64_t,uint32_t,const void *);
+static struct fat_shrink *reclaim_cursor;
+static uint32_t reclaim_interrupted;
+static int reclaim_write(struct blkdev *p,uint64_t lba,uint32_t count,const void *data) {
+    struct fat_volume *f=&commit_volume->fat;
+    if (!reclaim_interrupted && reclaim_cursor->phase==4 && f->mirror_pending && !f->mirror_value &&
+        lba==f->reserved+f->fat_sectors+(uint64_t)reclaim_cursor->tail*2u/512u) {
+        /* The active FAT is already free; the second actual mirror write
+         * has not happened. This is not an admission-boundary injection. */
+        reclaim_interrupted=reclaim_cursor->tail; return -FS_EAGAIN;
+    }
+    return reclaim_write_real(p,lba,count,data);
+}
+static void admission_reclaim_mirror_test(void) {
+    commit_large_inner=true; commit_setup(); commit_large_inner=false;
+    struct vfs_table *t=&commit_volume->table;
+    struct fat_volume *f=&commit_volume->fat;
+    unsigned cb=f->spc*512u,initial=f->free_clusters;
+    int h=vfs_open(t,"C:\\SHRINK.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(h>=0);
+    OK(vfs_dos_resize(t,h,16u*cb)); OK(vfs_commit(t,h));
+    reclaim_cursor=&t->handles[h]->node->shrink; reclaim_interrupted=0;
+    struct blkdev *p=commit_volume->provider;
+    reclaim_write_real=p->write; p->write=reclaim_write;
+    assert(vfs_dos_resize(t,h,cb)==-FS_EAGAIN);
+    p->write=reclaim_write_real;
+    assert(reclaim_interrupted && f->mirror_pending && reclaim_cursor->phase==4);
+    assert(f->free_clusters==initial-16 && f->reclaim_shrink==reclaim_cursor);
+    uint32_t next=reclaim_cursor->next;
+    OK(dos_file_volume_flush(commit_volume)); /* drain and repair on another operation */
+    assert(!f->mirror_pending && !f->reclaim_shrink && reclaim_cursor->phase==3 && reclaim_cursor->tail==next);
+    assert(f->free_clusters==initial-15);
+    f->next_free=reclaim_interrupted;
+    int other=vfs_open(t,"C:\\OWNER.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(other>=0);
+    uint8_t data[4096]; memset(data,0xc7,sizeof(data)); size_t done;
+    OK(vfs_write(t,other,data,sizeof(data),&done)); assert(done==sizeof(data));
+    struct fat_entry owner; OK(vfs_handle_stat(t,other,&owner,0)); assert(owner.first==reclaim_interrupted);
+    assert(f->free_clusters==initial-16);
+    OK(vfs_dos_resize(t,h,cb)); OK(vfs_commit(t,h));
+    uint32_t link; OK(fat_get_cluster(f,reclaim_interrupted,&link)); assert(link>=0xfff8);
+    assert(f->free_clusters==initial-2 && !reclaim_cursor->phase);
+    OK(vfs_close(t,h)); OK(vfs_close(t,other));
+    OK(fat_scan(f)); assert(!f->lost_clusters && !f->repaired_lost && !f->repaired_copies);
+    OK(dos_file_volume_close(commit_volume)); free(commit_volume); commit_volume=0;
+    admission_fsck(p);
+    OK(durability_provider_orderly_close()); assert(!durability_provider_data_loss());
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    commit_reopen(); t=&commit_volume->table; f=&commit_volume->fat;
+    assert(!f->repaired_lost && !f->repaired_copies && f->free_clusters==initial-2);
+    other=vfs_open(t,"C:\\OWNER.DAT",VFS_READ,VFS_DENY_ALL,0); assert(other>=0);
+    uint8_t got[4096]; OK(vfs_read(t,other,got,sizeof(got),&done)); assert(done==sizeof(got) && !memcmp(got,data,sizeof(got)));
+    OK(vfs_handle_stat(t,other,&owner,0)); assert(owner.first==reclaim_interrupted);
+    OK(vfs_close(t,other)); OK(fat_scan(f)); assert(!f->lost_clusters);
+    commit_abandon();
+    puts("PASS interrupted shrink mirror: actual second-copy write fails, drain/repair reconciles cursor/free count, new owner reuses cluster, resume preserves ownership/data, replay exact and independent fsck clean");
+}
+static int (*close_write_real)(struct blkdev *,uint64_t,uint32_t,const void *);
+static unsigned close_cut; /* before/after the actual second clean-flag write */
+static int close_write(struct blkdev *p,uint64_t lba,uint32_t count,const void *data) {
+    struct fat_volume *f=&commit_volume->fat;
+    if (close_cut && durability_provider_save()->closing && lba==f->reserved+f->fat_sectors &&
+        (fs_rd16((const uint8_t *)data+2)&0x8000u)) {
+        unsigned cut=close_cut; close_cut=0;
+        if (cut==2) { int e=close_write_real(p,lba,count,data); if (e) return e; }
+        return -FS_EAGAIN;
+    }
+    return close_write_real(p,lba,count,data);
+}
+static void admission_close_alignment_test(void) {
+    enum { SECTORS=65528 }; /* real FAT16 with 4 KiB outer clusters */
+    uint8_t *disk=malloc((size_t)SECTORS*512); assert(disk);
+    for (unsigned drained=0;drained<2;drained++) for (unsigned alignment=0;alignment<8;alignment++) {
+        format(disk,SECTORS); disk[13]=8; format(base_disk,DISK_SECTORS);
+        system_device=(struct blkdev){.read=memory_read,.write=memory_write,.flush=memory_flush,
+            .capacity=SECTORS,.sector_size=512,.write_cache_state=BLKDEV_CACHE_ENABLED,.ctx=disk};
+        OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SECTORS,true));
+        assert(native.type==16 && native.spc==8);
+        vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+        OK(vfs_mkdir(&table,"C:\\SYSTEM",0)); OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS",0));
+        int base=vfs_open(&table,"C:\\BASE.IMG",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(base>=0);
+        size_t done; OK(vfs_write(&table,base,base_disk,sizeof(base_disk),&done)); assert(done==sizeof(base_disk));
+        OK(vfs_commit(&table,base)); OK(vfs_close(&table,base));
+        struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
+        struct blkdev *p=durability_provider_open(&space,&id); durability_provider_buffer();
+        commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
+        OK(dos_file_volume_open(commit_volume,&cache,p,true)); durability_provider_bind(commit_volume);
+        struct dos_save *s=durability_provider_save();
+        s->quota=65536u+alignment*512u;
+        /* DATA records are 1024 bytes; one preliminary marker chooses
+         * either parity before filling to the exact promised endpoint. */
+        if (s->end%1024u!=s->quota%1024u) OK(dos_file_volume_flush(commit_volume));
+        uint8_t data[4096]; memset(data,0x57,sizeof(data));
+        unsigned acknowledged=0; int e;
+        while (!(e=p->write(p,7000+acknowledged,1,data))) acknowledged++;
+        assert(e==-FS_ENOSPC && acknowledged && s->end+3072u==s->quota);
+        if (drained) OK(dos_file_volume_flush(commit_volume));
+        uint32_t capacity=s->capacity_end,promised=s->quota;
+        /* The temporary quota chose an exact promise without 64 KiB growth
+         * slack. Restore the desktop quota: close is constrained solely by
+         * the genuinely exhausted outer FAT, not by a synthetic quota. */
+        s->quota=DOS_SAVE_DESKTOP_QUOTA;
+        int filler=vfs_open(&table,"C:\\FILL.BIN",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(filler>=0);
+        while (native.free_clusters>native.capacity_reserved) {
+            OK(vfs_write(&table,filler,data,sizeof(data),&done)); assert(done==sizeof(data));
+        }
+        assert(vfs_write(&table,filler,data,512,&done)==-FS_ENOSPC && !done);
+        OK(vfs_close(&table,filler));
+        close_write_real=p->write; p->write=close_write; close_cut=1+drained;
+        assert(dos_file_volume_close(commit_volume)==-FS_EAGAIN && !close_cut);
+        assert(commit_volume->table_ready && commit_volume->fat.unmount_phase==2 && s->close_markers==1);
+        assert(dos_file_volume_flush(commit_volume)==-FS_EBUSY && s->close_markers==1);
+        OK(dos_file_volume_close(commit_volume)); free(commit_volume); commit_volume=0;
+        p->write=close_write_real;
+        assert(s->closing && s->close_end==promised && s->capacity_end==capacity && !s->close_sectors);
+        OK(durability_provider_orderly_close());
+        assert(s->sealed && s->committed==promised && !s->close_markers && !durability_provider_data_loss());
+        durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+        OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SECTORS,true));
+        vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+        (void)durability_provider_open(&space,&id); s=durability_provider_save();
+        assert(s->sealed && s->committed==promised);
+        uint8_t got[512];
+        for (unsigned i=0;i<acknowledged;i++) { OK(dos_save_read(s,7000+i,got)); assert(!memcmp(got,data,512)); }
+        durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    }
+    free(disk);
+    puts("PASS close reservation matrix: 16 exhausted real outer FAT cases, 4KiB clusters, all 8 sector endpoint alignments/both marker parities, pending or already drained, retry before/after actual second clean-flag write, no fresh capacity, seal/replay exact");
+}
+void durability_teardown_handle(int);
+int durability_teardown_destroy(bool);
+bool durability_teardown_retained(int);
+bool durability_teardown_dead(void);
+static int teardown_admit(void *arg,unsigned n) {
+    if (n && reclaim_cursor->phase>=3) return -FS_EAGAIN;
+    return shrink_admit_real(arg,n);
+}
+static void admission_teardown_test(void) {
+    commit_teardown_runtime=commit_large_inner=true; commit_setup();
+    commit_teardown_runtime=commit_large_inner=false;
+    struct vfs_table *t=&commit_volume->table;
+    int h=vfs_open(t,"C:\\RETRY.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(h>=0);
+    durability_teardown_handle(h);
+    uint8_t data[4096]; for (unsigned i=0;i<sizeof(data);i++) data[i]=(uint8_t)(i*37u+i/512u);
+    size_t done; OK(vfs_write(t,h,data,sizeof(data),&done)); assert(done==sizeof(data));
+    OK(vfs_dos_resize(t,h,65536)); OK(vfs_commit(t,h));
+    struct blkdev *p=commit_volume->provider;
+    uint8_t acknowledged[512]; memset(acknowledged,0x9e,sizeof(acknowledged));
+    OK(p->write(p,7001,1,acknowledged));
+    reclaim_cursor=&t->handles[h]->node->shrink;
+    shrink_admit_real=commit_volume->fat.logical_admit; commit_volume->fat.logical_admit=teardown_admit;
+    assert(vfs_dos_resize(t,h,sizeof(data))==-FS_EAGAIN && reclaim_cursor->phase==3);
+    /* These calls enter the actual dosvm_destroy -> dosvm_file_destroy ->
+     * unified_release chain. No file/disk close or unmount callback is stubbed. */
+    assert(durability_teardown_destroy(false)==-FS_EAGAIN);
+    assert(durability_teardown_retained(h) && reclaim_cursor->phase==3);
+    struct dos_save *s=durability_provider_save(); assert(s->pending && s->buffer);
+    uint8_t got[512]; OK(dos_save_read(s,7001,got)); assert(!memcmp(got,acknowledged,512));
+    commit_volume->fat.logical_admit=shrink_admit_real;
+    struct fs_request_scope scope;
+    struct vfs_request request={.deadline=durability_clock+30000000,.now=durability_wall,.pause=durability_pause};
+    fs_request_enter(&scope,&request); copy_commit_timeout=true;
+    assert(durability_teardown_destroy(false)==-VFS_ETIMEOUT); fs_request_leave(&scope);
+    assert(durability_teardown_retained(h) && !reclaim_cursor->phase && s->pending);
+    struct vfs_file_identity *foreign;
+    OK(vfs_identity_get(t->vfs,&commit_volume->fat,&t->handles[h]->node->entry,&foreign));
+    assert(durability_teardown_destroy(false)==-FS_EBUSY && durability_teardown_retained(h));
+    vfs_identity_put(t->vfs,foreign);
+    OK(durability_teardown_destroy(false)); commit_volume=0;
+    assert(durability_teardown_dead() && s->sealed && !s->buffer && !s->frozen);
+    durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
+    vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+    struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
+    p=durability_provider_open(&space,&id); admission_fsck(p); /* sealed replay, before a writable remount */
+    durability_provider_buffer(); commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
+    OK(dos_file_volume_open(commit_volume,&cache,p,true)); durability_provider_bind(commit_volume);
+    t=&commit_volume->table;
+    s=durability_provider_save(); OK(dos_save_read(s,7001,got)); assert(!memcmp(got,acknowledged,512));
+    h=vfs_open(t,"C:\\RETRY.DAT",VFS_READ,VFS_DENY_ALL,0); assert(h>=0);
+    uint8_t back[4096]; OK(vfs_read(t,h,back,sizeof(back),&done)); assert(done==sizeof(back) && !memcmp(back,data,sizeof(back)));
+    struct fat_entry entry; OK(vfs_handle_stat(t,h,&entry,0)); assert(entry.size==sizeof(data));
+    assert(!commit_volume->fat.repaired_lost && !commit_volume->fat.repaired_copies);
+    OK(vfs_close(t,h)); commit_abandon();
+    puts("PASS production unified teardown: shrink admission failure and commit timeout retain runtime/mount/handles/shrink/journal/commitment, retry completes dosvm_destroy without forced close/data loss; all acknowledged bytes replay and independent fsck clean");
+}
+static void admission_tests(void) { admission_close_test(); admission_shrink_test(); admission_slice_test(); admission_gap_test(); admission_reclaim_mirror_test(); admission_close_alignment_test(); admission_teardown_test(); }

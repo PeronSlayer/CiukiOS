@@ -15,6 +15,8 @@ static struct dos_unified commit_unified;
 static struct dfv2_ifs commit_ifs;
 static struct dfv2_backend commit_backend;
 static bool commit_large_inner;
+struct dos_file_volume *durability_teardown_volume(void);
+static bool commit_teardown_runtime;
 static void commit_pending_sector(void) {
     /* BIOS writes share this provider. Leave a pending tail after FAT's own
      * publication barriers so the following file commit must reach media. */
@@ -46,7 +48,7 @@ static void commit_setup(void) {
     struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
     struct blkdev *provider=durability_provider_open(&space,&id);
     durability_provider_buffer();
-    commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
+    commit_volume=commit_teardown_runtime ? durability_teardown_volume() : calloc(1,sizeof(*commit_volume)); assert(commit_volume);
     OK(dos_file_volume_open(commit_volume,&cache,provider,true));
     durability_provider_bind(commit_volume);
 }

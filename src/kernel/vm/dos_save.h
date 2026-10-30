@@ -47,7 +47,11 @@ struct dos_save {
     unsigned buffer_pages;
     bool buffering;
     unsigned admission_need;
-    unsigned close_sectors; /* private FAT clean flags, spent at unmount */
+    unsigned close_sectors; /* remaining private FAT clean-flag records */
+    unsigned close_markers; /* remaining initial-commit/final-seal markers */
+    uint32_t close_end; /* immutable endpoint promised before unmount */
+    bool closing;
+    bool close_records; /* clean flags may be committed only by the seal */
     uint32_t capacity_end;
     int (*reserve)(struct dos_save *,uint32_t);
     int (*append)(struct dos_save *,uint32_t,unsigned,
@@ -62,6 +66,7 @@ int dos_save_open(struct dos_save *, const struct dos_save_io *,
 int dos_save_read(struct dos_save *, uint32_t lba, void *); /* ENOENT = base */
 int dos_save_write(struct dos_save *, uint32_t lba, const void *);
 int dos_save_admit(struct dos_save *,unsigned sectors);
+int dos_save_begin_close(struct dos_save *);
 int dos_save_commit(struct dos_save *, bool seal);
 void dos_save_release(struct dos_save *);
 void dos_save_buffer_enable(struct dos_save *);

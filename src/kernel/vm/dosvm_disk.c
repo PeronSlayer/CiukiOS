@@ -964,7 +964,7 @@ static int provider_writeback(void *arg)
 }
 static int provider_admit(void *arg,unsigned sectors) {
     struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
-    if (!sectors) { v->save.close_sectors=0; e=0; } /* unmount spends its promise */
+    if (!sectors) e=dos_save_begin_close(&v->save);
     else e=dos_save_admit(&v->save,sectors);
     disk_gate_drop(v); return e;
 }

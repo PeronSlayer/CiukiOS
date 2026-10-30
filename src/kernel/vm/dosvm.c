@@ -1797,6 +1797,9 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     int file_cleanup=0;
     v->save_discarding=v->save_discarding || forced || v->info.reason!=DOSVM_EXIT;
     if (dosvm_file_destroy) {
+        /* A completed retry supersedes the previous admission/cancellation
+         * failure. Preserve device failures and errors from this attempt. */
+        if (!fs_error_device(v->info.cleanup_error)) v->info.cleanup_error=0;
         int file_error=dosvm_file_destroy(v);
         if (file_error) {
             v->info.cleanup_error=file_error;
