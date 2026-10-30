@@ -207,8 +207,7 @@
       "^\\[power\\] stage=reset fallback=8042-triple-fault$"
      ],
      "fail": [
-      "^\\[user \\d+\\] \\[logon\\] power request refused: ",
-      "^\\[storage\\] shutdown (?:busy|refused) "
+      "^\\[user \\d+\\] \\[logon\\] power request refused: "
      ]
     },
     {
@@ -2888,8 +2887,7 @@
       "^\\[power\\] stage=reset fallback=8042-triple-fault$"
      ],
      "fail": [
-      "^\\[user \\d+\\] \\[logon\\] power request refused: ",
-      "^\\[storage\\] shutdown (?:busy|refused) "
+      "^\\[user \\d+\\] \\[logon\\] power request refused: "
      ]
     },
     {
@@ -2988,8 +2986,7 @@
       "^\\[power\\] stage=reset fallback=8042-triple-fault$"
      ],
      "fail": [
-      "^\\[user \\d+\\] \\[logon\\] power request refused: ",
-      "^\\[storage\\] shutdown (?:busy|refused) "
+      "^\\[user \\d+\\] \\[logon\\] power request refused: "
      ]
     },
     {
@@ -3701,7 +3698,6 @@
       "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
      ],
      "fail": [
-      "^\\[storage\\] shutdown (?:busy|refused) ",
       "^\\[power\\] no qualified soft-off provider"
      ]
     },

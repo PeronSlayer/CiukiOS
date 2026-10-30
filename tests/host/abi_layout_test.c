@@ -13,6 +13,8 @@ _Static_assert(sizeof(((struct ciuki_font_classification *)0)->panose)==10,"font
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,family_class)==10,"font classification.family_class");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,weight)==12,"font classification.weight");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==14,"font classification.selection");
+#include "../../sdk/win32/include/w32/server.h"
+_Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
@@ -225,7 +227,24 @@ _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
+_Static_assert(DESK_V3_CREATE_STATE_VERSION == 1u, "fx-hiddencreate initial-state tail version");
+#include "../../sdk/win32/include/w32/window_handles.h"
+_Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
+ * No kernel syscall record changes; each added decoded field is checked. */
+_Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");
+_Static_assert(AUDIO_SET_PRODUCER_TARGET!=AUDIO_NOTIFY_SOUND,"Beta audio operations distinct");
+_Static_assert(CIUKI_RECOVERY_COMPONENT!=CIUKI_RECOVERY_FONT,"Beta recovery operations distinct");
+_Static_assert(DESK_APPEARANCE_PART_BYTES==88u,"fx-q3resp appearance part extent");
+_Static_assert(DESK_INPUT_APPEARANCE==4u,"fx-q3resp appearance snapshot negotiation");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance)==88u,"fx-q3resp appearance bytes");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance)==__builtin_offsetof(struct desk_packet,input_settings)+DESK_INPUT_VALUES*4u,"fx-q3resp appearance offset");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__builtin_offsetof(struct desk_packet,appearance)+91u)&~3u),"fx-q3resp appearance serial offset");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance_serial)==4u,"fx-q3resp appearance serial width");
+_Static_assert(__builtin_offsetof(struct desk_packet,appearance_part)==__builtin_offsetof(struct desk_packet,appearance_serial)+4u,"fx-q3resp appearance part offset");
+_Static_assert(sizeof(((struct desk_packet *)0)->appearance_part)==4u,"fx-q3resp appearance part width");
+_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==176u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-q3resp snapshot fits channel");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
@@ -243,10 +262,15 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==1544,"fx-files-nav du_widget size");
+_Static_assert(sizeof(struct du_widget)==1576,"fx-files-nav du_widget size");
 _Static_assert(__builtin_offsetof(struct du_widget,icon_positions)==1532,"fx-files-nav du_widget.icon_positions");
 _Static_assert(__builtin_offsetof(struct du_widget,suggestions)==1536,"fx-files-nav du_widget.suggestions");
 _Static_assert(__builtin_offsetof(struct du_widget,previews)==1540,"fx-thumbnails du_widget.previews");
+_Static_assert(__builtin_offsetof(struct du_widget,own_find)==1544,"fx-shotfix1 du_widget.own_find");
+_Static_assert(__builtin_offsetof(struct du_widget,find)==1548,"fx-shotfix1 du_widget.find");
+_Static_assert(sizeof(((struct du_widget *)0)->find)==16,"fx-shotfix1 du_widget.find extent");
+_Static_assert(__builtin_offsetof(struct du_widget,find_len)==1564,"fx-shotfix1 du_widget.find_len");
+_Static_assert(__builtin_offsetof(struct du_widget,find_ns)==1568,"fx-shotfix1 du_widget.find_ns");
 #endif
 /* G16B native common-dialog contracts; no kernel or wire IDs added. */
 _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
@@ -1061,6 +1085,19 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_scandisk.elapsed_ms", __builtin_offsetof(struct ciuki_scandisk, elapsed_ms), 116u},
     {"offsetof.ciuki_scandisk.found", __builtin_offsetof(struct ciuki_scandisk, found), 120u},
     {"offsetof.ciuki_scandisk.first_problem", __builtin_offsetof(struct ciuki_scandisk, first_problem), 136u},
+    {"constant.CIUKI_RECOVERY_COMPONENT", CIUKI_RECOVERY_COMPONENT, 12u},
+    {"constant.CIUKI_COMPONENT_VERSION", CIUKI_COMPONENT_VERSION, 1u},
+    {"constant.CIUKI_COMPONENT_REMOVE", CIUKI_COMPONENT_REMOVE, 0u},
+    {"constant.CIUKI_COMPONENT_ADD", CIUKI_COMPONENT_ADD, 1u},
+    {"sizeof.ciuki_component_job", sizeof(struct ciuki_component_job), 564u},
+    {"alignof.ciuki_component_job", _Alignof(struct ciuki_component_job), 4u},
+    {"offsetof.ciuki_component_job.version", __builtin_offsetof(struct ciuki_component_job, version), 0u},
+    {"offsetof.ciuki_component_job.size", __builtin_offsetof(struct ciuki_component_job, size), 4u},
+    {"offsetof.ciuki_component_job.action", __builtin_offsetof(struct ciuki_component_job, action), 8u},
+    {"offsetof.ciuki_component_job.reserved", __builtin_offsetof(struct ciuki_component_job, reserved), 12u},
+    {"offsetof.ciuki_component_job.component", __builtin_offsetof(struct ciuki_component_job, component), 16u},
+    {"offsetof.ciuki_component_job.path", __builtin_offsetof(struct ciuki_component_job, path), 48u},
+    {"offsetof.ciuki_component_job.source", __builtin_offsetof(struct ciuki_component_job, source), 308u},
     /* sec-sysvc: SYSTEM services of call 99 (boot configuration, logs, driver packs). */
     {"constant.CIUKI_RECOVERY_BOOT_CONFIG", CIUKI_RECOVERY_BOOT_CONFIG, 5u},
     {"constant.CIUKI_RECOVERY_LOG", CIUKI_RECOVERY_LOG, 6u},
@@ -3109,6 +3146,13 @@ static const struct expectation expectations[] = {
     {"constant.AUDIO_REFILL_READ", (uint32_t)(AUDIO_REFILL_READ), 16647u},
     {"constant.AUDIO_GET_PRODUCER", (uint32_t)(AUDIO_GET_PRODUCER), 16648u},
     {"constant.CIUKI_AUDIO_PRODUCER_BEHIND", (uint32_t)(CIUKI_AUDIO_PRODUCER_BEHIND), 1u},
+    {"constant.AUDIO_SET_PRODUCER_TARGET", (uint32_t)(AUDIO_SET_PRODUCER_TARGET), 16658u},
+    {"sizeof.ciuki_audio_producer_target", sizeof(struct ciuki_audio_producer_target), 16u},
+    {"alignof.ciuki_audio_producer_target", _Alignof(struct ciuki_audio_producer_target), 4u},
+    {"offsetof.ciuki_audio_producer_target.version", __builtin_offsetof(struct ciuki_audio_producer_target, version), 0u},
+    {"offsetof.ciuki_audio_producer_target.size", __builtin_offsetof(struct ciuki_audio_producer_target, size), 4u},
+    {"offsetof.ciuki_audio_producer_target.output_frames", __builtin_offsetof(struct ciuki_audio_producer_target, output_frames), 8u},
+    {"offsetof.ciuki_audio_producer_target.reserved", __builtin_offsetof(struct ciuki_audio_producer_target, reserved), 12u},
     {"constant.CIUKI_AUDIO_PRODUCER_BOOSTED", (uint32_t)(CIUKI_AUDIO_PRODUCER_BOOSTED), 2u},
     {"constant.CIUKI_AUDIO_PRODUCER_OVER_BUDGET", (uint32_t)(CIUKI_AUDIO_PRODUCER_OVER_BUDGET), 4u},
     {"constant.MIXER_GET_MASTER", (uint32_t)(MIXER_GET_MASTER), 16897u},

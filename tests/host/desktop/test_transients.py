@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # F2-82: orb changes in frames containing desktop chrome; dialogs stay pinned.
 # F2-83: shaded bars and notification surfaces; dialog-only hashes stay pinned.
 # F2-99: balloon, notification and tooltip contain the new arrow/shadow; other pins unchanged.
+# fx-semver: tooltip-task includes About's human version and build metadata.
 GOLDENS = {
     "balloon": "a3f647ee5ff5e1abc672c9dac66bf21df543b9c200b908a7a6716616f9b08e65",
     "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",

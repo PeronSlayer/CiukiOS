@@ -57,6 +57,67 @@ static int wait_work(uint64_t deadline)
     uint32_t status=CU_CALL(W32,CU_PTR(&a),sizeof(a),0,0,0,0);
     return status || (a.error && a.error!=995) ? -1 : 0;
 }
+static const char *rpc_name(uint32_t op)
+{
+    switch(op){
+    case W32R_OPEN:return "open";
+    case W32R_CREATE:return "create";
+    case W32R_CLOSE:return "close";
+    case W32R_SET:return "set";
+    case W32R_QUERY:return "query";
+    case W32R_DELETE_KEY:return "delete_key";
+    case W32R_DELETE_VALUE:return "delete_value";
+    case W32R_ENUM_KEY:return "enum_key";
+    case W32R_ENUM_VALUE:return "enum_value";
+    case W32R_INFO:return "info";
+    case W32R_FLUSH:return "flush";
+    case W32R_USERNAME:return "username";
+    case W32R_ATOM_ADD:return "atom_add";
+    case W32R_ATOM_FIND:return "atom_find";
+    case W32R_ATOM_DELETE:return "atom_delete";
+    case W32R_ATOM_NAME:return "atom_name";
+    case W32R_WINDOW_ALLOC:return "window_alloc";
+    case W32R_WINDOW_SET:return "window_set";
+    case W32R_WINDOW_GET:return "window_get";
+    case W32R_WINDOW_ENUM:return "window_enum";
+    case W32R_WINDOW_FREE:return "window_free";
+    case W32R_SHUTDOWN:return "shutdown";
+    case W32R_COMPAT:return "compat";
+    case W32R_PROFILE_ACQUIRE:return "profile_acquire";
+    case W32R_PROFILE_RELEASE:return "profile_release";
+    case W32R_CLIP_OPEN:return "clip_open";
+    case W32R_CLIP_CLOSE:return "clip_close";
+    case W32R_CLIP_EMPTY:return "clip_empty";
+    case W32R_CLIP_SET:return "clip_set";
+    case W32R_CLIP_GET:return "clip_get";
+    case W32R_CLIP_QUERY:return "clip_query";
+    case W32R_CLIP_OWNER:return "clip_owner";
+    case W32R_CLIP_VIEWER:return "clip_viewer";
+    case W32R_CLIP_CHAIN:return "clip_chain";
+    case W32R_WINDOW_CLASS:return "window_class";
+    case W32R_USER_CLEANUP:return "user_cleanup";
+    case W32R_PROGMAN_EXECUTE:return "progman_execute";
+    case W32R_PROGMAN_REQUEST:return "progman_request";
+    case W32R_PROGMAN_CLOSE:return "progman_close";
+    case W32R_PROGMAN_OPEN:return "progman_open";
+    case W32R_ENDSESSION:return "endsession";
+    case W32R_CLIENT:return "client";
+    case W32R_FONT_BATCH:return "font_batch";
+    case W32R_DATA:return "data";
+    case W32R_FONT_GLYPHS:return "font_glyphs";
+    case W32R_FONT_CMAP:return "font_cmap";
+    case W32R_FONT_STATS:return "font_stats";
+    default:return "unknown";
+    }
+}
+static void rpc_record(struct wr_server *s,uint64_t *last,uint32_t op,uint32_t pid,uint32_t tid,uint64_t started)
+{
+    uint64_t finished=now(),elapsed=finished-started;
+    if(elapsed<=250 || (*last!=UINT64_MAX && finished-*last<1000))return;
+    char record[160];snprintf(record,sizeof(record),"[w32srv] slow-rpc op=%s ms=%llu pid=%u tid=%u",
+        rpc_name(op),(unsigned long long)elapsed,pid,tid);
+    s->io.log(s->io.opaque,record);*last=finished;
+}
 static struct {struct ciuki_proc_system system;struct ciuki_proc_record records[CIUKI_PROCESS_MAX];} snapshot;
 static uint32_t console_parent(uint32_t pid)
 {
@@ -170,6 +231,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<64;i++){clients[i].fd=-1;memset(&clients[i].session,0,sizeof(clients[i].session));}
     signal(SIGTERM,stop);signal(SIGINT,stop);
     /* Readiness covers both the next fragment and newly connected clients. */
+    uint64_t slow_rpc_last=UINT64_MAX;
     while(!stopping){
         s.now=now(); /* every wake starts a fresh request-time interval */
         int busy=0;
@@ -222,7 +284,11 @@ int main(int argc,char **argv)
             if(m.length!=256||m.fd_count||m.sender_pid!=clients[i].session.pid)continue;
             struct w32r_packet packet,reply;memcpy(&packet,m.data,256);
             s.now=now(); /* transport/earlier clients can take time too */
+            uint64_t rpc_started=now();
             wr_packet(&s,&clients[i].session,&packet,&reply);busy=1;
+            rpc_record(&s,&slow_rpc_last,clients[i].session.op,clients[i].session.pid,clients[i].session.caller_tid,
+                (packet.kind==W32R_BEGIN || packet.kind==W32R_WRITE) && clients[i].session.received==clients[i].session.total ?
+                    clients[i].session.started:rpc_started);
             memset(&m,0,sizeof(m));m.length=256;memcpy(m.data,&reply,256);
             if(ciuki_channel_send(clients[i].fd,&m,1)<0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;}
         }

@@ -1007,6 +1007,7 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_SET_GAIN: return sizeof(struct ciuki_audio_gain);
     case AUDIO_DRAIN: case AUDIO_RESET: case AUDIO_REFILL_READ: return sizeof(struct ciuki_audio_command);
     case AUDIO_GET_PRODUCER: return sizeof(struct ciuki_audio_producer);
+    case AUDIO_SET_PRODUCER_TARGET: return sizeof(struct ciuki_audio_producer_target);
     case AUDIO_SET_SOURCE: return sizeof(struct ciuki_audio_route);
     case AUDIO_NOTIFY_SOUND: case MIXER_GET_SOUND: case MIXER_REPORT_SOUND: return sizeof(struct ciuki_sound_event);
     case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
@@ -1039,7 +1040,8 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (!err && record[0] != 1) err = -EOPNOTSUPP;
     if (!err && record[1] != size) err = -EINVAL;
     bool observation = op == AUDIO_GET_STATUS || op == AUDIO_GET_PRODUCER || op == MIXER_GET_SOUND; /* output-only records */
-    unsigned reserved = size / 4 - (op >= MIXER_GET_MASTER || op == AUDIO_SET_SOURCE ? 1 : observation ? 0 : 2);
+    unsigned reserved = size / 4 - (op >= MIXER_GET_MASTER || op == AUDIO_SET_SOURCE ||
+        op == AUDIO_SET_PRODUCER_TARGET ? 1 : observation ? 0 : 2);
     if (op==AUDIO_NOTIFY_SOUND || op==MIXER_REPORT_SOUND) reserved=size/4-1;
     for (unsigned i = reserved; !err && i < size / 4; i++) if (record[i]) err = -EINVAL;
     if (!err) { err = ua_pin(p->memory, &o->pin, address, size, true); o->pinned = !err; }
@@ -1163,6 +1165,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         err=audio_line_control((struct ciuki_mixer_line *)record,op==MIXER_SET_LINE);
         kmutex_unlock(&audio_lock.control); break;
     case AUDIO_SET_FORMAT: err = audio_stream_format(s, (struct ciuki_audio_format *)record); break;
+    case AUDIO_SET_PRODUCER_TARGET: err = audio_stream_producer_target(s, record[2]); break;
     case AUDIO_SET_GAIN:
         if (record[2] > 100 || record[3] > 100) err = -EINVAL;
         else { s->gain[0] = record[2]; s->gain[1] = record[3]; }

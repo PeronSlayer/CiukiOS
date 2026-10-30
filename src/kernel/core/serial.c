@@ -10,7 +10,7 @@
 #include <ciuki/work.h>
 extern bool com_legacy_attach(unsigned, irq_handler_t) __attribute__((weak));
 
-#define UART_POLL_LIMIT 20000u   /* panic only */
+#define UART_POLL_LIMIT 20000u   /* panic or final reset drain only */
 #define UART_INIT_POLL_LIMIT 4096u
 #define UART_DEAD_LIMIT 8u
 #define UART_LSR_THRE 0x20u
@@ -214,7 +214,7 @@ uint32_t serial_evidence_begin(size_t bytes)
     }
 }
 
-/* Panic alone polls, with IF already clear. No cursor rollback or FIFO reset. */
+/* Terminal polling, with IF already clear. No cursor rollback or FIFO reset. */
 static void serial_drain(void)
 {
     unsigned polls = 0;
@@ -275,6 +275,17 @@ uint64_t serial_write_ticket(const char *s, size_t n)
 }
 void serial_write(const char *s, size_t n) { (void)serial_write_ticket(s, n); }
 void serial_buffered(bool enabled) { (void)enabled; }
+
+void serial_flush(void)
+{
+    /* fx-acc2-safe: TEMT alone says nothing about the software queue.
+     * Take over its one cursor before resetting, even without a TX IRQ. */
+    uint32_t f = irq_save();
+    if (uart_ok) outb(uart_base + 1, 0);
+    uart_armed = false;
+    serial_drain();
+    irq_restore(f);
+}
 
 void serial_panic(void)
 {

@@ -54,8 +54,6 @@ def add_check(report, check_id, status, ms, figures, where):
         raise ReportError(f'{where}: invalid check id {check_id!r}')
     if any(c['id'] == check_id for c in report['checks']):
         report['problems'].append(f'check {check_id} reported twice')
-    if status == 'skip' and 'reason' not in figures:
-        report['problems'].append(f'SKIP {check_id} has no reason')
     report['checks'].append({'id': check_id, 'status': status, 'ms': ms, 'figures': figures})
 
 
@@ -200,7 +198,11 @@ def parse_serial(data, source='serial', run=None):
 
 
 def finish(report):
-    """Totals from the check lines, compared with the summary when present."""
+    """Totals from the check lines, compared with the summary when present.
+    A SKIP reason may arrive in a part=N continuation, so it is checked here."""
+    for c in report['checks']:
+        if c['status'] == 'skip' and 'reason' not in c['figures']:
+            report['problems'].append(f'SKIP {c["id"]} has no reason')
     counts = {s: sum(c['status'] == s for c in report['checks']) for s in STATUS.values()}
     report['counts'] = {'passed': counts['pass'], 'failed': counts['fail'],
                         'skipped': counts['skip'], 'checks': len(report['checks'])}

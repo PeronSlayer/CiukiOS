@@ -119,6 +119,7 @@ struct desk_client {
     unsigned cursor, native_flags;
     /* V3 child slots share the transport's fd but never receive/close it. */
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
+    int v3_appearance; /* negotiated resident appearance snapshots */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
@@ -190,6 +191,8 @@ struct desk_client {
     uint32_t minor, resize_serial, applied_serial;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
+    uint64_t rx_empty_ns; /* transport root: this receive turn's EAGAIN, zero if incomplete */
+    int rx_tracked;       /* real receive turns, versus direct protocol fixtures */
     struct ciuki_surface_info info;
     const uint32_t *pixels;
     struct desk_box frame;
@@ -276,6 +279,9 @@ struct desk_power_sequence {
     int w32_list_retry;         /* the list is fetched again on the next tick */
     int w32_listed;             /* the list succeeded at least once (the Win32 inventory is known) */
     int targets_overflow;       /* a live process could not be entered in the table (review 2, finding 8) */
+    uint64_t flush_deadline;
+    int session_flushed;
+    int flush_error;            /* lifecycle flush refusal; dirty state/session retained */
     int last_error;             /* the last refusal of the power call (EBUSY, EAGAIN) named by the busy dialog */
     uint32_t serial;            /* this sequence's request serial: a worker result from another is discarded */
     /* An orderly call 73 running on another thread (review P1-1). */
@@ -449,7 +455,7 @@ struct desktop {
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
     void *wake_ctx;
-    uint64_t drain_ns;  /* f2-88: when the loop last drained every client channel (0: not tracked, host tests) */
+    uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
     int (*open_path)(struct desktop *,const char *); /* G8, shared with Files and G9 */
@@ -676,6 +682,7 @@ struct desktop {
     int (*power_request)(struct desktop *, int action);
     int (*power_state)(void); /* query capabilities and irreversible progress */
     void (*power_prepare)(struct desktop *);
+    int (*session_flush)(struct desktop *); /* 0 committed, negative errno: retry before ending the session */
     void (*logoff)(struct desktop *); /* G32: called after G3 has closed the session */
     /* --- sec-user-03 (begin): desktop of a session the trusted LOGON service
      * launched (SESSION_LAUNCH labels present). No desktop-owned logon gate:
@@ -942,6 +949,8 @@ int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
+void desk_receive_turn(struct desktop *, int index,
+    int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
 void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);

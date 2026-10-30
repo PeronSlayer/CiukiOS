@@ -894,6 +894,13 @@ static const char *const desktop_stages[]={"idle","input","ipc","display",
     "theme","launch","shell","render","report"};
 static void desktop_wait(const char *name)
 { __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); }
+static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
+{
+    desktop_wait("ipc-recv");
+    int r=ciuki_channel_recv(fd,m,flags);
+    if (r==1) desktop_wait("ipc-message");
+    return r;
+}
 static void desktop_stage(unsigned stage)
 {
     desktop_wait(stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown");
@@ -2291,12 +2298,48 @@ static void power_prepare(struct desktop *d)
 }
 /* sec-user-03: settings are saved by G3 (want_power) or the power state;
  * wait (bounded) for the writer, then end the LOGON session. */
+extern int desk_w32_flush(void) __attribute__((weak));
+static pthread_mutex_t session_flush_lock=PTHREAD_MUTEX_INITIALIZER;
+static int session_flush_running, session_flush_done, session_flush_result;
+static uint32_t session_flush_serial;
+static void *session_flush_worker(void *arg)
+{
+    (void)arg;
+    int result=desk_w32_flush ? desk_w32_flush() : 0;
+    pthread_mutex_lock(&session_flush_lock);
+    session_flush_result=result;session_flush_done=1;session_flush_running=0;
+    pthread_mutex_unlock(&session_flush_lock);
+    return NULL;
+}
+/* One attempt per shutdown tick. Refusal keeps the dirty broker and session
+ * alive; client.c bounds retries and offers Cancel or an explicit Force. */
+static int session_flush(struct desktop *d)
+{
+    if (!d->logon_session) return 0;
+    if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
+    pthread_mutex_lock(&session_flush_lock);
+    if (session_flush_done) {
+        int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
+        session_flush_done=0;
+        pthread_mutex_unlock(&session_flush_lock);
+        if (!stale) return result;
+        return -EAGAIN;
+    }
+    if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
+    session_flush_running=1;session_flush_serial=d->power.serial;
+    pthread_mutex_unlock(&session_flush_lock);
+    pthread_t thread;pthread_attr_t attr;
+    pthread_attr_init(&attr);pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    int error=pthread_create(&thread,&attr,session_flush_worker,NULL);
+    pthread_attr_destroy(&attr);
+    if (error) {
+        pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
+        return -error;
+    }
+    return -EAGAIN;
+}
 static void logon_end(struct desktop *d, unsigned notice)
 {
-    uint64_t until=monotonic()+UINT64_C(3000000000);
-    while (settings_writer_started && cfg_writer_busy(&settings_writer) && monotonic()<until) {
-        struct timespec pause={.tv_sec=0,.tv_nsec=10000000L}; nanosleep(&pause,NULL);
-    }
     desk_logon_end(d,notice);
 }
 static void user_logoff(struct desktop *d)
@@ -2773,6 +2816,7 @@ struct links_worker {
     int run_requested, run_busy, run_done, run_result;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
+    uint64_t history_retry_ns;
     char history_save[DESK_RUN_MAX];
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
@@ -2809,7 +2853,8 @@ static int run_history_idle(void)
     struct links_worker *w=links_worker; if (!w) return 1;
     pthread_mutex_lock(&w->mutex);
     int idle=!w->run_requested && !w->run_busy && !w->run_done &&
-        !w->history_requested && !w->history_busy && !w->history_done && !w->desktop->sh.run_save_count;
+        !w->history_requested && !w->history_busy && !w->history_done && !w->history_retry_ns &&
+        !w->history_save[0] && !w->desktop->sh.run_save_count;
     pthread_mutex_unlock(&w->mutex); return idle;
 }
 /* Its scan state (profile path, scratch) stays out of links_thread's 4 KiB target frame. */
@@ -2855,6 +2900,18 @@ static int open_with_record(const char *path,struct desk_launch_record *record)
     strcpy(record->target,"/Programs/files"); record->show=1;
     int n=snprintf(record->arguments,sizeof(record->arguments),"\"--file-action=%u:%s\"",FILES_OPEN_WITH,path);
     return n<0 || (unsigned)n>=sizeof(record->arguments) ? -E2BIG : 0;
+}
+static int history_transient(int error)
+{ return error==-EPIPE || error==-ESRCH || error==-EAGAIN || error==-ETIMEDOUT || error==-EBUSY; }
+static void links_history_once(struct links_worker *w)
+{
+    int error=desk_run_history_load(&w->history_work);
+    if (!error && w->history_save[0]) error=desk_run_history_add(&w->history_work,w->history_save);
+    pthread_mutex_lock(&w->mutex);
+    if (!error) w->history=w->history_work;
+    if (!history_transient(error)) w->history_save[0]=0;
+    w->history_busy=0; w->history_done=1; w->history_error=error;
+    desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
 }
 static void *links_thread(void *arg)
 {
@@ -2903,11 +2960,7 @@ static void *links_thread(void *arg)
             w->run_result=result; w->run_busy=0; w->run_done=1;
             desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else if (history) {
-            int error=desk_run_history_load(&w->history_work);
-            if (!error && w->history_save[0]) error=desk_run_history_add(&w->history_work,w->history_save);
-            pthread_mutex_lock(&w->mutex);
-            w->history=w->history_work; w->history_save[0]=0; w->history_busy=0; w->history_done=1; w->history_error=error;
-            desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            links_history_once(w);
         } else if (browse) {
             unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
@@ -3146,13 +3199,21 @@ static void links_service(struct desktop *d)
         strcpy(command,w->run_command); w->run_done=0;
         if (run_result>=0) desk_run_remember(d,command);
     }
-    int history_error=0;
-    if (w->history_done) { desk_run_history_ready(d,&w->history); history_error=w->history_error; w->history_done=0; }
+    if (w->history_done) {
+        if (!w->history_error) desk_run_history_ready(d,&w->history);
+        /* RunMRU is silent shell bookkeeping. Retain a transiently failed
+         * command ahead of later saves and retry off the input thread. */
+        w->history_retry_ns=history_transient(w->history_error) ? d->now_ns+1000000000ull : 0;
+        if (w->history_error && !w->history_retry_ns)
+            fprintf(stderr,"[desktop] Run history persistence error=%d\n",w->history_error);
+        w->history_done=0;
+    }
     if (!w->run_requested && !w->run_busy && !w->history_requested && !w->history_busy &&
-        (d->sh.run_history_request || d->sh.run_save_count)) {
+        (!w->history_retry_ns || d->now_ns>=w->history_retry_ns) &&
+        (d->sh.run_history_request || d->sh.run_save_count || w->history_retry_ns)) {
         w->history_requested=1; d->sh.run_history_request=0;
-        w->history_save[0]=0;
-        if (d->sh.run_save_count) {
+        w->history_retry_ns=0;
+        if (!w->history_save[0] && d->sh.run_save_count) {
             strcpy(w->history_save,d->sh.run_saves[0]); d->sh.run_save_count--;
             memmove(d->sh.run_saves,d->sh.run_saves+1,d->sh.run_save_count*sizeof(d->sh.run_saves[0]));
         }
@@ -3182,17 +3243,26 @@ static void links_service(struct desktop *d)
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
     else if (completed && result<0) desk_shell_message(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
-    if (history_error) desk_shell_notify_error(d,"Run history could not be saved",-history_error);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }
-static void shell_setup(struct desktop *d, int gate)
+static void shell_discovery_start(struct desktop *d, int gate)
 {
+    /* The shortcut worker snapshots profile.programs at construction. Load
+     * the committed profile before it can start its first scan. */
+    d->sh.gate=gate;
+    if (d->logon_session) desk_logon_profile(d);
+    else users_profile(&d->sh.profile,"",0,0);
+    if (!gate) session_folders(&d->sh.profile);
     if (!gate) {
         if (du_file_icons_start(icons_wake,d)) fprintf(stderr,"[desktop] icon worker unavailable\n");
         desk_w32_start(d); links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
         d->v3_restart=win32_restart;
     }
+}
+static void shell_setup(struct desktop *d, int gate)
+{
+    shell_discovery_start(d,gate);
     d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->autoplay_fs=fm_native_vfs(); d->autoplay_preference=autoplay_preference; d->media_sound=media_sound;
     d->self_pid=(uint32_t)getpid();
@@ -3230,7 +3300,7 @@ static void shell_setup(struct desktop *d, int gate)
     if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
     else users_profile(&d->sh.profile,"",0,0);
     if (!gate) session_folders(&d->sh.profile);   /* sec-user-05: XP per-user and common shell folders */
-    d->logoff=user_logoff;
+    d->session_flush=session_flush; d->logoff=user_logoff;
     /* fx-dosmode: Guest gets Windows 98's "Disable single-mode MS-DOS
      * applications" policy (the kernel credential's primary group). */
     d->dosmode_restricted=getgid()==CIUKI_GID_GUESTS;
@@ -3421,14 +3491,11 @@ int main(int argc, char **argv)
     uint64_t shift_base=0, shift_release=0, mixer_poll_next=0;
     for (;;) {
         uint64_t now = monotonic();
+        d->now_ns=now;
         desktop_stage(STALL_SHELL);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
         if (!gate || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
-        /* Test pacing suppresses unsolicited heartbeat PINGs only. */
-        if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
-        desktop_wait("heartbeat"); desk_heartbeat(d,now);
-        sound_notifications(d);
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;
@@ -3573,17 +3640,15 @@ int main(int argc, char **argv)
          * drains again before rendering if a full FIFO left anything queued. */
         desktop_stage(STALL_IPC);
         for (int i=0; i<DESK_CLIENTS; i++) {
-            struct desk_client *c=&d->clients[i];
-            for (unsigned n=0; n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending; n++) {
-                struct ciuki_message m;
-                desktop_wait("ipc-recv");
-                int r=ciuki_channel_recv(c->channel,&m,DONTWAIT);
-                if (r==1) { desktop_wait("ipc-message"); desk_receive(d,i,&m); }
-                else { if (!r || (errno!=EAGAIN && errno!=EINTR)) desk_drop_client(d,i); break; }
-            }
-            desktop_wait("ipc-flush"); desk_flush(d,i);
+            desk_receive_turn(d,i,desktop_receive);
         }
-        d->drain_ns=monotonic();
+        /* Read queued replies before deciding that a delivered PING expired.
+         * Each transport's current turn must reach EAGAIN; the 16-packet
+         * budget and an unrelated client's empty queue are not that proof. */
+        /* Test pacing suppresses unsolicited heartbeat PINGs only. */
+        if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
+        now=monotonic(); desktop_wait("heartbeat"); desk_heartbeat(d,now);
+        sound_notifications(d);
         if (!gate && fifo_count==0) {
             (void)desk_drain_input(d,ciuki_input_read);
         }

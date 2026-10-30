@@ -9,6 +9,7 @@ static bool idle_report;
 static struct blk_queue_stats reported;
 static bool fake_clock;
 static uint32_t clock_ms;
+static bool check_request_timeout;
 uint32_t fs_host_clock_ms(void) {
     if (fake_clock) return clock_ms;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
@@ -30,6 +31,7 @@ struct disk {
 };
 static int transfer(struct blkdev *d,uint64_t lba,uint32_t n,void *buf,bool write) {
     struct disk *m=d->ctx;
+    if (check_request_timeout) assert(m->queue.active->timeout==30000);
     assert(n<=128 && lba*512+n*512<=sizeof(m->data));
     unsigned call=m->calls++; assert(call<128); m->order[call]=lba; m->sizes[call]=n;
     m->frontier=m->queue.active->frontier; m->priority=m->queue.active->priority;
@@ -78,6 +80,23 @@ static void pool_bounds(void) {
 }
 static uint64_t urgent_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000; }
 static void urgent_pause(void *arg) { (void)arg; }
+static void caller_deadline_isolation(void) {
+    struct disk m; init(&m); uint8_t b[512]={0};
+    fake_clock=true; clock_ms=1000000; check_request_timeout=true;
+    m.delay_ms=3000;
+    for (unsigned write=0;write<2;write++) for (unsigned fail=0;fail<2;fail++) {
+        m.fail=fail;
+        struct vfs_request request={.deadline=urgent_now(0)+2000000,.now=urgent_now,.pause=urgent_pause};
+        struct fs_request_scope scope; fs_request_enter(&scope,&request);
+        int e=blkdev_request(&m.dev,write ? BLK_WRITE : BLK_READ,0,1,b,BLK_BACKGROUND,0);
+        fs_request_leave(&scope);
+        assert(e==(fail ? -FS_EIO : write ? 0 : -VFS_ETIMEOUT));
+        assert(!m.queue.stats.timeouts && !m.dev.quarantined);
+    }
+    assert(!blk_queue_destroy(&m.queue));
+    fake_clock=false; check_request_timeout=false;
+    puts("PASS caller deadline: independent transport timeout; issued EIO wins over expired wait; no quarantine or false device timeout");
+}
 static void urgent_readers(void) {
     struct disk m; init(&m); uint8_t b[2][512];
     struct blk_request *normal=prepare(&m,BLK_READ,20,512,b[0],BLK_DEMAND,0);
@@ -168,7 +187,7 @@ static void faults(void) {
     assert(blkdev_write(&m.dev,0,256,b)==-FS_EIO && m.calls==before+1); /* uncertain write never replayed */
     m.fail=false;
     struct blk_request *r=prepare(&m,BLK_READ,0,512,b,BLK_DEMAND,0);
-    assert(!blk_request_submit(r)); r->enqueued-=30001; drop(r,-FS_EIO); assert(m.queue.stats.timeouts==1);
+    assert(!blk_request_submit(r)); r->enqueued-=30001; drop(r,-VFS_ETIMEOUT); assert(m.queue.stats.timeouts==1);
     before=m.calls; r=prepare(&m,BLK_READ,0,512,b,BLK_DEMAND,0);
     assert(!blk_request_submit(r)); m.dev.media_generation++; drop(r,-FS_EIO); assert(m.calls==before);
     r=prepare(&m,BLK_WRITE,0,512,b,BLK_BACKGROUND,0); assert(!blk_request_submit(r));
@@ -325,6 +344,29 @@ static void idle_telemetry(void) {
     assert(!blk_queue_destroy(&m.queue)); fake_clock=idle_report=false;
     puts("PASS f1-86 idle queue telemetry: completed DMA burst published at next 5s boundary, no empty duplicates, later PIO completion retained");
 }
+static void queue_expiry_orderings(void) {
+    for (unsigned fault=0;fault<3;fault++)
+    for (unsigned first=0;first<2;first++) for (unsigned ambient=0;ambient<2;ambient++) {
+        struct disk m; init(&m); uint8_t b[512]={0}; fake_clock=true; clock_ms=1000000;
+        struct vfs_request request={.deadline=urgent_now(0)+30000000,.now=urgent_now,.pause=urgent_pause};
+        struct fs_request_scope scope; fs_request_enter(&scope,ambient ? &request : 0);
+        struct blk_request *r=prepare(&m,BLK_WRITE,0,512,b,BLK_BACKGROUND,1);
+        assert(!blk_request_submit(r)); clock_ms+=30001;
+        if (fault==1) m.dev.media_generation++;
+        if (fault==2) m.dev.quarantined=true;
+        if (first) assert(blk_queue_run_one(&m.queue)); /* worker retires first */
+        else if (!ambient) assert(blk_request_cancel(r)); /* waiter retires first */
+        drop(r,fault ? -FS_EIO : ambient || first ? -VFS_ETIMEOUT : -FS_EAGAIN);
+        fs_request_leave(&scope);
+        assert(!m.calls && m.dev.quarantined==(fault==2) && !m.queue.stats.issued);
+        /* Admission debt has no effect on the next healthy write. */
+        if (!fault) assert(!blkdev_write(&m.dev,0,1,b) && m.calls==1);
+        assert(!blk_queue_destroy(&m.queue)); fake_clock=false;
+    }
+    puts("PASS queued write expiry: worker/waiter first, with/without caller deadline, generation loss/quarantine win without dispatch; healthy timeout retries");
+}
 int main(void) {
+    queue_expiry_orderings();
+    caller_deadline_isolation();
     urgent_readers();
     background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); pool_cleanup(); return 0; }

@@ -115,6 +115,10 @@ class Media(unittest.TestCase):
             imports = {row['dll'].lower(): set(row['symbols']) for row in info['imports']}
             self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
             self.assertIn('ExitProcess', imports['kernel32.dll'])
+            if image.name == 'cdplayer.exe':
+                for name in ('CreateThread', 'WaitForSingleObject', 'CloseHandle'):
+                    self.assertIn(name, imports['kernel32.dll'])
+                    self.assertNotIn(name, imports['user32.dll'])
             self.assertFalse(info.get('delay_imports'))
         import json
         suite = json.loads((ROOT/'tests/suites/f5-core.json').read_text())

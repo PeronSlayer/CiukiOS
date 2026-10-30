@@ -134,6 +134,7 @@ struct u32_pending_event {
   struct desk_packet packet;
 };
 struct u32_thread {
+  BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
   BOOL session_deferred;
   DWORD id;
@@ -195,6 +196,8 @@ BOOL u32_fail(DWORD);
 DWORD u32_tid(void);
 DWORD u32_pid(void);
 DWORD u32_ticks(void);
+DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
+
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
 struct u32_thread *u32_existing_thread(DWORD);
@@ -276,6 +279,7 @@ void u32_input_focus(void);
 BOOL u32_input_pointer(HWND, BOOL);
 extern HWND u32_input_exclusive;
 void u32_settings(void);
+void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
 void u32_activate(struct u32_window *, BOOL, BOOL);
@@ -292,6 +296,7 @@ void u32_region_add(struct u32_region *, RECT);
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
 void u32_mark(void);
+BOOL u32_modal_peek(MSG *,UINT);
 BOOL u32_rect_intersect(RECT *, RECT, RECT);
 BOOL u32_pointer_message(UINT);
 int u32_ansi(unsigned);

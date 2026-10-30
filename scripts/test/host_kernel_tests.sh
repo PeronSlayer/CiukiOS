@@ -98,6 +98,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthrea
 python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
 python3 -B "$root/tests/host/test_general_speed.py"
 "$out/serial_audio_test"
+# fx-acc2-safe: production reset entry points must drain the software queue
+# before inspecting TEMT or touching the reset hardware.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
+    -I "$root/src/kernel/include" "$root/tests/host/reboot_serial_test.c" \
+    "$root/src/kernel/lib/fmt.c" -o "$out/reboot_serial_test"
+"$out/reboot_serial_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" "$root/tests/host/serial_record_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_record_test"
@@ -410,6 +416,7 @@ nice -n 19 python3 -B "$root/tests/host/desktop/test_systools.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_g30b_runtime.py"
 nice -n 19 python3 -B "$root/tests/host/test_hwprofiles_boot.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_system_tools.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_setup_components.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_systools_ui.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_schedtask.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_schedsvc.py"
@@ -882,6 +889,8 @@ bash "$root/tests/host/dos/run_unified_binding.sh"
 # f3-57: unified CiukiDOS local IFS (live VFS backend, critical errors,
 # activation barrier, kernel=unified installation record).
 bash "$root/tests/host/dos/run_unified_file.sh"
+# fx-quakepak: archive-independent DPMI pak opens, host/caller RM stacks.
+python3 -B "$root/tests/host/dos/quakepak.py"
 # DOS Box memory: XMS visible in front of the guest INT 2Fh chain, FreeCOM's
 # XMS swap, free conventional memory against Wolfenstein 3-D 1.4's own check
 # and the game itself on the production VM code (uses the H57 qualification).

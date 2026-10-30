@@ -19,7 +19,12 @@ extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,un
                                uint8_t *,size_t,size_t *) __attribute__((weak));
 static int io_live(struct rb_broker *b)
 {
-    if(b->active_link<0||b->active_link>=(int)RB_LINK_MAX||b->faulted)return -ESRCH;
+    if(b->faulted)return -ESRCH;
+    /* fx-acc4: the lazy hive commit and a departing link's flush run outside
+     * any request; they write only state a live, current caller had already
+     * admitted (rb_tick, rb_flush, rb_disconnect). */
+    if(b->maintenance)return 0;
+    if(b->active_link<0||b->active_link>=(int)RB_LINK_MAX)return -ESRCH;
     struct rb_identity c;return current(b,b->links+b->active_link,&c);
 }
 static int scoped_read(void *p,const char *name,uint8_t **out,size_t *n)
@@ -44,8 +49,37 @@ int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_sto
 void rb_disconnect(struct rb_broker *b,unsigned slot)
 {
     if(slot>=RB_LINK_MAX)return;struct rb_link *l=b->links+slot;
-    if(l->retained){if(b->win32&&!b->faulted)wr_exit(b->win32,l->id);b->authority.release(b->authority.context,l->retained);}
+    if(l->retained){
+        /* fx-acc4: a client's exit commits the lazily held hives (wr_exit). */
+        if(b->win32&&!b->faulted){int m=b->maintenance;b->maintenance=1;wr_exit(b->win32,l->id);b->maintenance=m;}
+        b->authority.release(b->authority.context,l->retained);
+    }
     discard(l);free(l->reply);memset(l,0,sizeof(*l));
+}
+/* fx-acc4: the hives commit lazily, the w32srv-era rule (apps/w32srv/registry.c
+ * wr_tick: dirty for 2000 ms), plus RegFlushKey, a client's exit, a profile
+ * switch and an orderly stop; never after every request (each commit is a
+ * write and two whole-drive fsyncs: acc-quake3's VISE installer waited on
+ * them until it was reported not responding). Windows 98 flushes lazily too. */
+uint32_t rb_tick(struct rb_broker *b,uint64_t now)
+{
+    if(!b||!b->win32||b->faulted||b->busy)return 0;
+    int m=b->maintenance;b->maintenance=1;uint32_t e=wr_tick(b->win32,now);b->maintenance=m;return e;
+}
+uint32_t rb_flush(struct rb_broker *b)
+{
+    if(!b||!b->win32||b->faulted)return 1016;
+    if(b->busy)return 170;
+    int m=b->maintenance;b->maintenance=1;uint32_t e=wr_flush(b->win32);b->maintenance=m;return e;
+}
+int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
+{
+    if(!stop->begun){stop->begun=1;stop->started=now;}
+    if(now<stop->next_try)return 0;
+    stop->error=rb_flush(b);
+    if(!stop->error)return 1;
+    stop->next_try=now+1000;
+    return now-stop->started>=5000 ? -1 : 0;
 }
 void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);if(b->win32)b->win32->io=b->raw_io;memset(b,0,sizeof(*b));}
 int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
@@ -92,9 +126,15 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
 }
 static int current(struct rb_broker *b,struct rb_link *l,struct rb_identity *c)
 {
-    int e=b->authority.inspect(b->authority.context,l->retained,c);if(e)return e;
+    int e=b->authority.inspect(b->authority.context,l->retained,c);
+    if(e){fprintf(stderr,"[registry] link refused id=%u check=inspect error=%d\n",l->id,e);return e;}
     if(c->group_count>8||c->uid!=l->identity.uid||c->session!=l->identity.session||
-       c->process_generation!=l->identity.process_generation)return -ESRCH;
+       c->process_generation!=l->identity.process_generation){
+        fprintf(stderr,"[registry] link refused id=%u check=identity groups=%u uid=%u/%u session=%u/%u process_generation=%u/%u\n",
+                l->id,c->group_count,c->uid,l->identity.uid,c->session,l->identity.session,
+                c->process_generation,l->identity.process_generation);
+        return -ESRCH;
+    }
     return 0;
 }
 static int tree_read(struct rb_broker *b,unsigned root,const struct rb_identity *c,char **text,size_t *n,struct rt **tree)
@@ -173,8 +213,9 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     int e=wr_dispatch(b->win32,l->id,p,n,out,cap,used)?-EINVAL:0;
     struct rb_identity fresh={0};if(!e)e=current(b,l,&fresh);
     if(e){b->faulted=1;return e;}
-    if(!e&&wr_flush(b->win32)){b->faulted=1;e=-EIO;}
-    return e;
+    /* fx-acc4: no commit here. W32R_FLUSH commits inside wr_dispatch and
+     * reports its error in the reply; other changes wait for rb_tick. */
+    return 0;
 }
 static int win32_stream(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,unsigned op,
                         const uint8_t *p,size_t n,uint8_t *out,size_t cap,size_t *used)
@@ -217,8 +258,11 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
         else{memset(out,0,32);rb_put32(out,1);for(unsigned i=0;i<3;i++)rb_put32((uint8_t *)out+4+i*4,c.machine_sid[i]);
             rb_put64((uint8_t *)out+16,c.volume);rb_put64((uint8_t *)out+24,c.account_generation);*used=32;}
     }else if(!e&&op>=RB_CHECKER_LIST&&op<=RB_CHECKER_STATUS){
-        /* sec-sysvc2: Registry Checker, as SYSTEM after the caller's check. */
-        e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+        /* sec-sysvc2: Registry Checker, as SYSTEM after the caller's check.
+         * fx-acc4: a backup copies the hive files, so the lazily held hives
+         * commit first (in this live request's scope). */
+        if((op==RB_CHECKER_BACKUP||op==RB_CHECKER_DAILY)&&b->win32&&wr_flush(b->win32))e=-EIO;
+        if(!e)e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES)discard(l);}
     b->active_link=-1;b->busy=0;return e;

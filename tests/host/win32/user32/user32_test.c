@@ -51,6 +51,9 @@ DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
 DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
 DWORD W32API GetTickCount(void) { return ui_kernel_ticks(); }
 static int g23_files_enabled,g23_temporary,g23_flush_failure,g23_rename_failure;
+static BOOL message_drive_held, use_appearance_snapshot;
+static UINT message_file_requests, appearance_fixture_serial;
+static char snapshot_appearance[AP_HEX_BYTES+1];
 static char g23_config[65536],g23_pending[65536];
 BOOL host_appearance_write(void *h,const void *data,DWORD bytes,DWORD *written) {
   if(!g23_files_enabled || (uintptr_t)h!=0x732 || bytes>=sizeof(g23_pending)) return 0;
@@ -70,6 +73,7 @@ static int g18_snapshot(const char *);
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *security, DWORD creation,
                           DWORD flags, HANDLE template) {
+  message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && !strcmp(name,"a.ani")) return (HANDLE)0x733;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg")) return (HANDLE)0x731;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg.appearance.tmp")) {
@@ -93,6 +97,7 @@ DWORD W32API GetFileSize(HANDLE h,DWORD *high) {
 }
 BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
                      OVERLAPPED *o) {
+  message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && (uintptr_t)h==0x733) {
     DWORD n=cursor_fixture_bytes<bytes ? cursor_fixture_bytes : bytes;
     w32_copy(data,cursor_fixture,n); *count=n; return 1;
@@ -456,11 +461,22 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if(sent->data[1]==DESK_INPUT_SETTINGS) {
       UINT key=desk_get32(sent->data+16),value=desk_get32(sent->data+20),flags=desk_get32(sent->data+24);
       if(key && key<=DESK_INPUT_VALUES){shared_input[key-1]=value;if(flags&1)saved_input[key-1]=value;}
-      CHECK(in_tail-in_head<256);
-      struct ciuki_message *state=&incoming[in_tail++%256];
-      desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8,desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
-      for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
-      desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+      if(!++appearance_fixture_serial)++appearance_fixture_serial;
+      for(UINT part=0;part<(use_appearance_snapshot ? DESK_APPEARANCE_PARTS : 1u);part++) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+        if(use_appearance_snapshot) {
+          UINT at=24+DESK_INPUT_VALUES*4;
+          desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
+          for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+            uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+            state->data[at+8+k]=(uint8_t)byte;
+          }
+        }
+      }
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_eio) {
@@ -1198,10 +1214,83 @@ static void settings_allocation_failure(void)
   CHECK(refreshes==1);
   puts("PASS settings refresh: a failed allocation does not disable it");
 }
+/* Another task owns C: throughout the owner-thread message retrieval.
+ * The file adapters reject any admission; resident desktop settings and
+ * owner-thread PONG must still complete, including a due settings refresh. */
+static struct desk_packet appearance_half(const struct appearance *value,UINT serial,UINT part) {
+  struct ciuki_message m;UINT at=24+DESK_INPUT_VALUES*4;
+  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
+  CHECK(m.length<=CIUKI_MESSAGE_PAYLOAD_MAX);
+  desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
+  if(value) {
+    char encoded[AP_HEX_BYTES+1];ap_encode(value,encoded);
+    for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+      uint32_t byte;CHECK(ap_unhex(encoded+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+      m.data[at+8+k]=(uint8_t)byte;
+    }
+  }
+  struct desk_packet p;CHECK(desk_parse(&m,0,0,&p));
+  struct desk_packet ignored;
+  desk_put32(m.data+at+4,DESK_APPEARANCE_PARTS);CHECK(!desk_parse(&m,0,0,&ignored));
+  desk_put32(m.data+at+4,part);desk_put32(m.data+at,0);CHECK(!desk_parse(&m,0,0,&ignored));
+  desk_put32(m.data+at,serial);m.length--;CHECK(!desk_parse(&m,0,0,&ignored));
+  return p;
+}
+static void appearance_snapshot_ordering(void) {
+  struct appearance old,newer;ap_default(&old,0);old.dpi=120;newer=old;newer.dpi=192;
+  UINT serial=++appearance_fixture_serial;
+  struct desk_packet a=appearance_half(&old,serial,0), b=appearance_half(&old,serial,1);
+  u32_appearance_snapshot(&a);                       /* incomplete: keep existing metrics */
+  CHECK(GetSystemMetrics(2)==16);
+  serial=++appearance_fixture_serial;
+  struct desk_packet c=appearance_half(&newer,serial,1), d=appearance_half(&newer,serial,0);
+  u32_appearance_snapshot(&c);u32_appearance_snapshot(&b);CHECK(GetSystemMetrics(2)==16);
+  u32_appearance_snapshot(&d);CHECK(GetSystemMetrics(2)==16);
+  for(UINT part=2;part<DESK_APPEARANCE_PARTS;part++) {
+    struct desk_packet tail=appearance_half(&newer,serial,part);u32_appearance_snapshot(&tail);
+  }
+  CHECK(GetSystemMetrics(2)==32);
+  u32_appearance_snapshot(&a);CHECK(GetSystemMetrics(2)==32); /* old revision ignored */
+  serial=++appearance_fixture_serial;
+  a=appearance_half(&old,serial,0);b=appearance_half(&old,serial,1);a.appearance[0]=0xff;
+  u32_appearance_snapshot(&a);u32_appearance_snapshot(&b);
+  for(UINT part=2;part<DESK_APPEARANCE_PARTS;part++) {
+    struct desk_packet tail=appearance_half(&old,serial,part);u32_appearance_snapshot(&tail);
+  }
+  CHECK(GetSystemMetrics(2)==32); /* invalid DPI */
+  serial=++appearance_fixture_serial;
+  a=appearance_half(0,serial,0);b=appearance_half(0,serial,1);
+  u32_appearance_snapshot(&a);u32_appearance_snapshot(&b);
+  for(UINT part=2;part<DESK_APPEARANCE_PARTS;part++) {
+    struct desk_packet tail=appearance_half(0,serial,part);u32_appearance_snapshot(&tail);
+  }
+  CHECK(GetSystemMetrics(2)==16);
+  puts("PASS fx-q3resp appearance snapshots: bounded packets, legacy input, incomplete/newer/old/invalid/default revisions");
+}
+static void ping_during_drive_hold(void) {
+  struct u32_window *w=u32_window(windows[0]); CHECK(w && w->wire);
+  discard(); ui_kernel_pause(1100);
+  struct appearance value; ap_default(&value,0); value.dpi=144;
+  ap_encode(&value,snapshot_appearance); use_appearance_snapshot=1;
+  UINT before=outgoing_count, reads=message_file_requests;
+  UINT token[]={0x715}; event(w,DESK_PING,token,1);
+  DWORD error=0x1234;SetLastError(error);message_drive_held=1;
+  u32_pump();
+  CHECK(message_drive_held && message_file_requests==reads && GetLastError()==error);
+  UINT pongs=0;
+  for(UINT i=before;i<outgoing_count;i++) if(outgoing[i].data[1]==DESK_PONG) {
+    CHECK(desk_get32(outgoing[i].data+16)==0x715);pongs++;
+  }
+  CHECK(pongs==1 && !w->ping);
+  CHECK(GetSystemMetrics(2)==ap_scale(&value,value.item[AP_SCROLLBAR].size));
+  message_drive_held=0;use_appearance_snapshot=0;u32_appearance_load("");
+  puts("PASS fx-q3resp ping during drive hold: due settings snapshot, no file calls, owner PONG");
+}
 static void test_quake_pump(void) {
   struct u32_window *w = u32_window(windows[0]);
   quake_configure_callback_pump();
   settings_allocation_failure();
+
   for (unsigned delivery=0; delivery<6; delivery++) {
     discard(); u32_clear_input(); SetFocus(w->handle);
     quake_pump(w,"map q3dm17",delivery);
@@ -1323,6 +1412,9 @@ static void test_paint(void) {
   ui_kernel_pause(20);
   u32_flush();
   ValidateRect(windows[0], 0);
+  /* Creation-time message retrieval can already have painted the whole
+   * window. Check preservation outside this update against that baseline. */
+  uint32_t untouched=w32_u32(w->surface.pixels);
   outgoing_count = 0;
   ui_kernel_pause(20);
   RECT a = {1, 2, 4, 6}, b = {10, 10, 12, 12};
@@ -1353,8 +1445,8 @@ static void test_paint(void) {
   CHECK(damages == 2 || damages == 3);
   CHECK(w32_u32((uint8_t *)w->surface.pixels + 2 * w->surface.pitch + 4) ==
         0xaabbcc);
-  CHECK(w32_u32(w->surface.pixels) == 0);
-  printf("TRACE paint damage: (1,2,3,4) (10,10,2,2)\n");
+  CHECK(w32_u32(w->surface.pixels) == untouched);
+  printf("TRACE paint damage: (1,2,3,4) (10,10,2,2), outside pixel preserved=%08x\n",untouched);
 }
 static void test_clipboard(void) {
   CHECK(OpenClipboard(windows[0]));
@@ -2796,19 +2888,30 @@ static void contrast_notices(BOOL expected)
 static void test_high_contrast_file(void)
 {
 #ifndef U32_TEST_EXTERNAL_MODULES
-  /* Initial state comes from the real settings reader before a desktop
-   * snapshot has established authority. The last valid line wins. */
+  /* The desktop parses the committed profile and publishes its resident
+   * snapshot. USER must never poll a settings file while retrieving it. */
   g23_files_enabled=1;
   strcpy(g23_config,"access_contrast=7f,High Contrast White\naccess_contrast=garbage\n");
+  uint32_t flags=0x7e;unsigned scheme=0;
+  CHECK(hc_settings(g23_config,(unsigned)strlen(g23_config),&flags,&scheme));
+  struct ciuki_message wire;struct desk_packet packet;
+  desk_v3_message(&wire,DESK_V3_CONTRAST,8,0,0,0);
+  desk_put32(wire.data+16,flags);desk_put32(wire.data+20,scheme);
+  CHECK(desk_parse(&wire,0,0,&packet));u32_event(&packet);
+  UINT reads=message_file_requests;
   ui_kernel_pause(1000);
   struct { UINT cb; DWORD flags; char *scheme; } hc={sizeof(hc),0,0};
   CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7f && !strcmp(hc.scheme,"High Contrast White"));
   CHECK(GetSysColor(5)==0xffffff && !GetSysColor(8));
-  strcpy(g23_config,"access_contrast=7e,High Contrast White\n"); ui_kernel_pause(1000);
+  strcpy(g23_config,"access_contrast=7e,High Contrast White\n");
+  CHECK(hc_settings(g23_config,(unsigned)strlen(g23_config),&flags,&scheme));
+  desk_put32(wire.data+16,flags);desk_put32(wire.data+20,scheme);
+  CHECK(desk_parse(&wire,0,0,&packet));u32_event(&packet);ui_kernel_pause(1000);
   CHECK(SystemParametersInfoA(66,sizeof(hc),&hc,0) && hc.flags==0x7e);
+  CHECK(message_file_requests==reads);
   g23_files_enabled=0;
   /* Reset the scheme for the existing default-value assertions. */
-  u32_contrast_load(0x7e,0,0);
+  u32_contrast_load(0x7e,0,1);
   for(unsigned thread=0;thread<3;thread++) { ui_kernel_switch(thread); discard(); }
   ui_kernel_switch(0);
 #endif
@@ -2874,6 +2977,8 @@ static void test_high_contrast(void)
   puts("TRACE fx-hicontrast: 12 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
 }
 static void test_g23_appearance(void) {
+  ping_during_drive_hold();
+  appearance_snapshot_ordering();
   struct appearance value; ap_default(&value,0); value.dpi=144;
   value.item[AP_SELECTED].colour=0x112233;
   char encoded[AP_HEX_BYTES+1]; ap_encode(&value,encoded); u32_appearance_load(encoded);
@@ -3488,6 +3593,84 @@ static UINT window_icon_sends(UINT from, UINT size) {
       n++;
   return n;
 }
+static BOOL W32API message_window_enum(HWND h, LPARAM l) {
+  CHECK(h != (HWND)l);
+  return 1;
+}
+static void test_hidden_create(void) {
+  HWND active = GetActiveWindow(), focus = GetFocus(), foreground = GetForegroundWindow();
+  UINT before = outgoing_count;
+  HWND hidden = CreateWindowExA(0, "USER fixture", "hidden create", WS_CAPTION | WS_THICKFRAME,
+                                30, 30, 160, 120, 0, 0, 0, 0);
+  CHECK(hidden && !IsWindowVisible(hidden));
+  struct u32_window *w = u32_window(hidden);
+  BOOL created = 0;
+  for (UINT i = before; i < outgoing_count; i++) {
+    const struct ciuki_message *m = &outgoing[i];
+    if (desk_get32(m->data + 8) != w->wire) continue;
+    CHECK(m->data[1] != DESK_V3_PLACE && m->data[1] != DESK_V3_ACTIVATE);
+    if (m->data[1] == DESK_CREATE_WINDOW) {
+      UINT n = desk_get32(m->data + 48);
+      CHECK(m->length == 16 + 44 + n);
+      CHECK(desk_get32(m->data + 52 + n) == DESK_V3_CREATE_STATE_VERSION);
+      CHECK(desk_get32(m->data + 56 + n) == 2);
+      created = 1;
+    }
+  }
+  CHECK(created);
+  ui_kernel_pause(100); u32_pump();
+  CHECK(GetActiveWindow() == active && GetFocus() == focus && GetForegroundWindow() == foreground);
+  UINT gain[2] = {1, 1};
+  event(w, DESK_V3_ACTIVATE, gain, 2); discard();
+  CHECK(GetActiveWindow() == active && GetFocus() == focus);
+  before = outgoing_count;
+  CHECK(!SetActiveWindow(hidden) && !SetForegroundWindow(hidden));
+  CHECK(outgoing_count == before && !IsWindowVisible(hidden));
+  CHECK(!ShowWindow(hidden, 5) && IsWindowVisible(hidden));
+  event(w, DESK_V3_ACTIVATE, gain, 2); discard();
+  CHECK(GetActiveWindow() == hidden && GetFocus() == hidden);
+  CHECK(ShowWindow(hidden, 0) && !IsWindowVisible(hidden));
+  CHECK(SetWindowPos(hidden, 0, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW));
+  CHECK(IsWindowVisible(hidden));
+  CHECK(DestroyWindow(hidden));
+
+  before = outgoing_count;
+  HWND message = CreateWindowExA(0, "USER fixture", "message only", WS_VISIBLE,
+                                 0, 0, 10, 10, HWND_MESSAGE, 0, 0, 0);
+  CHECK(message && GetParent(message) == HWND_MESSAGE && !IsWindowVisible(message));
+  CHECK(!u32_window(message)->wire && outgoing_count == before);
+  CHECK(EnumWindows(message_window_enum, (LPARAM)message));
+  CHECK(FindWindowExA(HWND_MESSAGE, 0, "USER fixture", "message only") == message);
+  traces = 0;
+  CHECK(!SendMessageA(message, WM_USER + 100, 0, 0));
+  CHECK(traces && trace[traces-1].h == message && trace[traces-1].m == WM_USER + 100);
+  ShowWindow(message, 5);
+  CHECK(SetWindowPos(message, 0, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW));
+  CHECK(!IsWindowVisible(message) && !u32_window(message)->wire);
+  HWND nested = CreateWindowExA(0, "USER fixture", "nested message", WS_VISIBLE,
+                                0, 0, 10, 10, message, 0, 0, 0);
+  CHECK(nested && GetParent(nested) == message && !IsWindowVisible(nested));
+  CHECK(!u32_window(nested)->wire && EnumWindows(message_window_enum, (LPARAM)nested));
+  CHECK(!SetFocus(message) && !SetForegroundWindow(message));
+  CHECK(PostMessageA(message, WM_USER + 22, 123, 0));
+  MSG posted;
+  CHECK(PeekMessageA(&posted, message, WM_USER + 22, WM_USER + 22, 1) && posted.wParam == 123);
+  CHECK(PostMessageA((HWND)(uintptr_t)0xffff, WM_USER + 23, 0, 0));
+  CHECK(!PeekMessageA(&posted, message, WM_USER + 23, WM_USER + 23, 1));
+  discard();
+  CHECK(DestroyWindow(message) && !IsWindow(nested));
+  HWND reparent = CreateWindowExA(0, "USER fixture", "reparent message", 0,
+                                  0, 0, 40, 40, 0, 0, 0, 0);
+  CHECK(reparent && u32_window(reparent)->wire);
+  SetParent(reparent, HWND_MESSAGE);
+  CHECK(GetParent(reparent) == HWND_MESSAGE && !u32_window(reparent)->wire);
+  CHECK(EnumWindows(message_window_enum, (LPARAM)reparent));
+  CHECK(SetParent(reparent, 0) == HWND_MESSAGE && u32_window(reparent)->wire);
+  CHECK(!IsWindowVisible(reparent) && DestroyWindow(reparent));
+  puts("PASS fx-hiddencreate: atomic hidden create, delayed ShowWindow, SWP_SHOWWINDOW, message-only identity/enumeration/broadcast/dispatch");
+}
 static void test_window_icons(void) {
   WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "fx-exeicons",
                  .hIcon = LoadIconA(0, (const char *)(uintptr_t)32515)};
@@ -3521,6 +3704,10 @@ static void test_cursor_files(void) {
   cursor_fixture_bytes--; CHECK(!LoadImageA(0,"a.ani",2,32,32,0x10)); cursor_fixture_bytes++;
   CHECK(!LoadCursorFromFileA("absent.ani"));
   CHECK(SetForegroundWindow(windows[0]));
+  /* The mock desktop must grant the request: hidden/message-only window
+   * tests can leave no foreground window, so no prior grant is assumed. */
+  UINT gain[2]={1,1};event(u32_window(windows[0]),DESK_V3_ACTIVATE,gain,2);discard();
+  CHECK(GetForegroundWindow()==windows[0]);
   UINT begin=outgoing_count;
   SetCursor(owned);
   UINT installed=0;
@@ -3618,6 +3805,8 @@ static void run(void) {
   test_idle_timer_race();
   test_idle_nested_session();
   test_idle_service_retries();
+  test_idle_desktop_ping();
+  test_creating_window_ping();
   puts("STEP send");
   test_send();
   puts("STEP queues");
@@ -3643,6 +3832,7 @@ static void run(void) {
   test_g18_shell();
   test_shell_folder();
 #endif
+  test_hidden_create();
   test_window_icons();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_cursor_files();

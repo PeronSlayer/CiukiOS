@@ -22,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/test'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
+import acceptance_selftest as st  # noqa: E402
 import https_fixture  # noqa: E402
 import iso_fixtures  # noqa: E402
 import loader_model  # noqa: E402
 import resources as res  # noqa: E402
 import run as runner  # noqa: E402
+import win32_inventory  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 from test_normal_boot import frame as desktop_frame  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
@@ -143,7 +145,7 @@ class KeysAndValidationTests(Base):
         self.assertEqual(safe[1]['wait'][0], r'^L:STARTUP=3$')
         # Safe mode never logs on automatically: the blank CiukiUser logs on at Welcome.
         self.assertEqual([s['name'] for s in safe], ['s1-loader', 's1-kernel', 's1-welcome', 's1-typed', 's1-auth', 's1-desktop', 's1-display'])
-        self.assertIn('safe=1$', safe[-1]['wait'])
+        self.assertIn('safe=1$', safe[-1]['wait'][0])
         for bad in ({'template': 'boot', 'prefix': 'B1'}, {'template': 'nope', 'prefix': 'b1'},
                     {'template': 'boot', 'prefix': 'b1', 'name': 'x'}, {'template': 'boot', 'prefix': 'b1', 'timeout': 10}):
             with self.subTest(step=bad), self.assertRaises(res.Refusal):
@@ -240,7 +242,8 @@ class SessionTests(Base):
                  '[user 10] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
         logon = ['[user 5] [logon] authenticated uid=1000; starting session', '[user 5] [logon] session 1 created uid=1000',
                  '[security] session 1 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
-                 '[user 5] [logon] session 1 running uid=1000 start_ms=700', D + ' display start mode=274 640x480x32 saved=0 safe=1']
+                 D + ' display start mode=274 640x480x32 saved=0 safe=1',
+                 '[user 5] [logon] session 1 running uid=1000 start_ms=700']
         s, qmp = self.session(c, on_key={'f5': lines, 'ret#1': ['[user 10] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
                                          'ret#3': logon})
         drive(s, qmp, until=60, lines=[(0.0, 'SELECT_READY')])
@@ -251,6 +254,102 @@ class SessionTests(Base):
         s, qmp = self.session(c, on_key={'n': ['L:SAFE=1'] + boot_lines()})
         drive(s, qmp, lines=[(0.0, 'SELECT_READY')])
         self.assertIn('failure line', s.failed)
+
+    def test_power_transient_refusal_still_requires_completion(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        power_steps = [step for scenario in suite['cases'] for step in scenario.get('steps', [])
+                       if step.get('name') in ('s1-power', 'b2-power', 'b3-power', 'is5-power')]
+        self.assertEqual(len(power_steps), 4)
+        for step in power_steps:
+            reboot = step['check'] == 'restart'
+            action = 'reboot' if reboot else 'power off'
+            refusal = f'[power] {action} request by pid 5 refused'
+            records = [f'[power] {action} requested by pid 5 attempt=2 progress=1 storage=ready',
+                       '[storage] completion drive=C kind=durable result=0 generation=1',
+                       '[power] stage=reset fallback=8042-triple-fault' if reboot else
+                       '[power] stage=acpi-off state=quiescent']
+            for outcome in ('complete', 'missing', 'native-failure'):
+                with self.subTest(step=step['name'], outcome=outcome):
+                    s, qmp = self.session(case(steps=[copy.deepcopy(step)], timeout=300))
+                    lines = [(0.0, refusal)]
+                    if outcome == 'complete':
+                        lines += [(0.5 + i * 0.1, record) for i, record in enumerate(records)]
+                    elif outcome == 'native-failure':
+                        lines.append((0.5, '[power] native quiesce failed error=-16'))
+                    drive(s, qmp, until=301, lines=lines)
+                    if outcome == 'complete':
+                        self.assertTrue(s.done, s.state)
+                        self.assertFalse(s.failed)
+                    else:
+                        self.assertIn('failure line' if outcome == 'native-failure' else step['name'], s.failed)
+        logon_steps = [step for scenario in suite['cases'] for step in scenario.get('steps', [])
+                       if step.get('name') in ('wprestart-power', 'wpoff-power')]
+        self.assertEqual(len(logon_steps), 2)
+        for step in logon_steps:
+            with self.subTest(terminal_logon=step['name']):
+                s, qmp = self.session(case(steps=[copy.deepcopy(step)], timeout=300))
+                drive(s, qmp, lines=[(0.0, '[user 5] [logon] power request refused: -16 progress=128')])
+                self.assertIn('failure line', s.failed)
+
+    def test_safe_restart_follows_display_then_activation(self):
+        # Reduced replay of 80285757, preserving production record order.
+        # Use the actual case's Restart actions and power/reset predicates.
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        scenario = next(c for c in suite['cases'] if c['id'] == 'acc-safe-restart-shutdown')
+        steps = copy.deepcopy(scenario['steps'][:5])
+        boot = ['L:STARTUP=3', 'L:SELECT_SOURCE=menu', 'Ciuki VMM F0 build c18eff9cbd6d - CiukiOS',
+                '[user 27] [logon] automatic logon not applicable safe=1',
+                '[user 28] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
+        auth = ['[user 27] [logon] authenticated uid=1000; starting session',
+                '[user 27] [logon] session 1 created uid=1000',
+                '[security] session 1 desktop pid=7 pgid=7 uid=1000 gid=545 groups=544,545']
+        display = '[user 30] [desktop] display start mode=322 640x480x32 saved=0 safe=1'
+        running = '[user 27] [logon] session 1 running uid=1000 start_ms=8249'
+        power = ['[power] reboot requested by pid 5 attempt=1 progress=1 storage=ready',
+                 '[storage] completion drive=C kind=durable result=0 generation=1',
+                 '[power] stage=reset fallback=8042-triple-fault',
+                 {'event': 'RESET', 'data': {'guest': True, 'reason': 'guest-reset'}}]
+        for missing in (None, 'display', 'running', 'current-boot-display', 'failed-start'):
+            with self.subTest(missing=missing):
+                records = auth + ([] if missing in ('display', 'current-boot-display') else [display])
+                records += [running] if missing != 'running' else []
+                if missing == 'failed-start':
+                    records = auth + [display, '[user 27] [logon] session start failed: -5']
+                s, qmp = self.session(case(steps=steps, resets=1), on_key={
+                    'f5': boot,
+                    'ret#1': ['[user 28] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
+                    'ret#3': records, 'ret#4': power})
+                # A previous boot's display must never satisfy this boot.
+                if missing == 'current-boot-display':
+                    s.parser.feed(display.encode() + b'\n')
+                drive(s, qmp, until=360, lines=[(0.0, 'SELECT_READY')])
+                if missing is None:
+                    self.assertTrue(s.done, s.state)
+                    self.assertFalse(s.failed)
+                    self.assertEqual(qmp.pressed()[-7:], ['esc', 'esc', 'ctrl', 'esc', 'u', 'r', 'ret'])
+                    self.assertEqual(s.vars['s1_mode'], '322')
+                    observed = next(row for row in s.state if row['name'] == 's1-display')['matched']
+                    self.assertEqual([row['text'] for row in observed], [display, running])
+                else:
+                    self.assertIn('failure line' if missing == 'failed-start' else 's1-display', s.failed)
+                    self.assertNotIn('ctrl', qmp.pressed())
+
+    def test_explicit_normal_logon_uses_the_same_readiness_order(self):
+        boot = ['L:SELECT_SOURCE=menu', 'Ciuki VMM F0 build c18eff9cbd6d - CiukiOS',
+                '[user 5] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none']
+        records = ['[user 4] [logon] authenticated uid=1000; starting session',
+                   '[user 4] [logon] session 2 created uid=1000',
+                   '[security] session 2 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
+                   D + ' display start mode=280 1024x768x32 saved=280 safe=0',
+                   '[user 4] [logon] session 2 running uid=1000 start_ms=700']
+        s, qmp = self.session(case(steps=[{'template': 'boot-logon', 'prefix': 'b2', 'user': 'CiukiUser'}]),
+                              on_key={'n': boot,
+                                      'ret#1': ['[user 5] [logon-ui] view mode=welcome view=typed items=5 accounts=1 status=none'],
+                                      'ret#3': records})
+        drive(s, qmp, until=60, lines=[(0.0, 'SELECT_READY')])
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(s.vars['b2_session'], '2')
+        self.assertEqual(s.vars['b2_saved'], '280')
 
     def test_failure_kinds_known_failures_and_continue(self):
         steps = [{'name': 'enter', 'check': 'fs', 'wait': '^entered$', 'fail': '^refused$', 'timeout': 2,
@@ -336,6 +435,62 @@ class SessionTests(Base):
         drive(s, qmp)
         self.assertIn('unexpected guest reset', s.failed)
 
+    def test_orderly_restart_firmware_reset_is_bounded(self):
+        # Run 5e363ccb: an orderly Restart followed by SeaBIOS's hard reset
+        # 35.795 ms later. Keep the real case's power predicates unchanged.
+        scenario = next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                        if c['id'] == 'acc-safe-restart-shutdown')
+        power = copy.deepcopy(next(s for s in scenario['steps'] if s.get('name') == 's1-power'))
+        steps = [{'name': 'restart', 'arm': 'reset'}, power,
+                 {'name': 'reset', 'wait_event': 'RESET'}, {'name': 'boot', 'wait': '^SELECT_READY$'}]
+        records = ['[power] reboot requested by pid 5 attempt=1 progress=0 storage=pending',
+                   '[storage] completion drive=C kind=durable result=0 incomplete=0 generation=0',
+                   '[power] stage=reset fallback=8042-triple-fault']
+        def event(microseconds):
+            return {'event': 'RESET', 'data': {'guest': True, 'reason': 'guest-reset'},
+                    'timestamp': {'seconds': 1793277774, 'microseconds': microseconds}}
+        first, follow = event(244371), event(280166)
+        for fault in (None, 'batched', 'missing-stage', 'stale-stage', 'missing-flush', 'late',
+                      'backwards', 'no-timestamp', 'third', 'new-boot', 'host'):
+            with self.subTest(fault=fault):
+                s, qmp = self.session(case(resets=1, steps=steps))
+                if fault == 'stale-stage':
+                    s.parser.feed((records[-1] + '\n').encode())
+                s.tick(0, qmp)  # arms the actual request
+                for record in records:
+                    if fault in ('missing-stage', 'stale-stage') and record == records[-1]:
+                        continue
+                    if fault == 'missing-flush' and record == records[1]:
+                        continue
+                    s.parser.feed((record + '\n').encode())
+                a, b = copy.deepcopy(first), copy.deepcopy(follow)
+                if fault == 'late':
+                    b['timestamp']['seconds'] += 4
+                if fault == 'backwards':
+                    b['timestamp']['seconds'] -= 1
+                if fault == 'no-timestamp':
+                    a.pop('timestamp'); b.pop('timestamp')
+                if fault == 'host':
+                    b['data']['reason'] = 'host-qmp-system-reset'
+                qmp.events.append(a)
+                if fault == 'batched':
+                    qmp.events.append(b)
+                s.tick(0.1, qmp)
+                if fault == 'new-boot':
+                    s.parser.feed(b'L:CPU signature=1\n')
+                if fault != 'batched':
+                    qmp.events.append(b)
+                s.tick(0.2, qmp)
+                if fault == 'third':
+                    qmp.events.append(event(300000)); s.tick(0.3, qmp)
+                if fault not in (None, 'batched'):
+                    self.assertIn('unexpected', s.failed)
+                else:
+                    s.parser.feed(b'SELECT_READY\n'); s.tick(0.3, qmp)
+                    self.assertTrue(s.done, s.state)
+                    self.assertEqual(s.resets, 1)
+                    self.assertEqual(s.observations[-1]['firmware_followup'], True)
+
     def test_forbidden_lines_and_abandon(self):
         s, qmp = self.session(case(steps=[{'name': 'a', 'wait': '^never$', 'timeout': 50}], forbid='^\\[desktop\\] bad'))
         for line in ('ok', 'Ciuki VMM panic: halting.', '[desktop] bad'):
@@ -346,6 +501,23 @@ class SessionTests(Base):
         s.abandon('forbidden serial line 2')
         self.assertEqual(s.state[0]['status'], 'fail')
         self.assertEqual(s.failed, 'forbidden serial line 2')
+
+    def test_quake3_rejects_error_balloon_and_accounts_waits_for_exit(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        quake = next(c for c in suite['cases'] if c['id'] == 'acc-quake3')
+        s, qmp = self.session(case(steps=[{'name': 'game', 'wait': '^done$'}], forbid=quake['forbid']))
+        s.parser.feed(b'[user 40] [desktop] notify icon=error title="Taskbar & Start Menu" text=" (15)"\n')
+        self.assertIsNotNone(s.parser.failure)
+        accounts = next(c for c in suite['cases'] if c['id'] == 'acc-accounts')
+        closed = copy.deepcopy(next(x for x in accounts['steps'] if x.get('name') == 'b1-win32-closed'))
+        closed['check'] = 'boot'
+        s, qmp = self.session(case(steps=[{'name': 'start', 'wait': r'^\[win32\] start pid=(?P<boot_win32>\d+) '}, closed]))
+        drive(s, qmp, until=1, lines=[(0.0, '[win32] start pid=15 exe=C:\\WINDOWS\\CDPLAYER.EXE '),
+                                   (0.5, D + ' focus pid=0 window=0 titled=0 internal=-1 app=desktop')])
+        self.assertFalse(s.done)
+        s.parser.feed(b'[win32] exit pid=15 code=00000000 reason=normal peak_commit=1\n')
+        s.tick(2, qmp)
+        self.assertTrue(s.done, s.state)
 
     def test_wizard_presses_only_on_installer_pages_and_closes_files(self):
         focus = D + ' focus pid=%s window=%d titled=%d internal=%d app=%s'
@@ -579,6 +751,33 @@ class DiskAndSummaryTests(unittest.TestCase):
                 self.assertEqual(acceptance.disk_check(self.SPEC, {**delta, **change})['status'], 'fail')
         self.assertEqual(acceptance.disk_check(self.SPEC, {'error': 'no overlay'})['status'], 'fail')
 
+    def test_personal_installer_shortcuts_are_inventoried(self):
+        path = r'C:\WINDOWS\Profiles\u000003e8\Start Menu\Programs\Quake 3 Arena Demo\quake3.lnk'
+        target = r'C:\Q3Ademo\quake3.exe'
+        label = b'quake3'
+        fields = [label, target.encode(), b'', b'', b'']
+        raw = b'CIUKLNK3' + struct.pack('<8I', 1, 0, *map(len, fields), 0) + b''.join(fields)
+        class Volume:
+            def __init__(self, records):
+                self.records = records
+            def walk(self):
+                return self.records
+            def content(self, record):
+                return raw
+        record = {'path': path, 'directory': False, 'size': len(raw), 'stamp': 1, 'first': 2}
+        delta = win32_inventory.delta(Volume({}), Volume({path.upper(): record}))
+        self.assertEqual(delta['menu_links'], [path])
+        self.assertEqual(delta['links'], [{'path': path, 'target': target}])
+        spec = {'files': [{'path': path, 'size': len(raw)}], 'menu_link_target': 'quake3.exe'}
+        self.assertEqual(acceptance.disk_check(spec, delta)['status'], 'pass')
+        for bad in (r'C:\Games\Start Menu\Programs\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\u000003e8\Downloads\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\u000003e8\..\Start Menu\Programs\quake3.lnk',
+                    r'C:\WINDOWS\Profiles\\Start Menu\Programs\quake3.lnk'):
+            self.assertFalse(win32_inventory.is_menu_link(bad), bad)
+            self.assertFalse(win32_inventory.is_link(bad), bad)
+        self.assertTrue(win32_inventory.is_link(r'C:\WINDOWS\Profiles\u000003e8\Documents\Desktop\game.lnk'))
+
     def rows(self):
         def acc(item, checks, items=None, title='t'):
             return {'item': item, 'title': title, 'blocking': True, 'checks': {k: {'status': v, 'items': 1} for k, v in checks.items()},
@@ -632,6 +831,263 @@ class DiskAndSummaryTests(unittest.TestCase):
             with patch('sys.stdout'):
                 self.assertEqual(acceptance.main(['summarize', str(path)]), 0)
             self.assertIn('verdict BLOCKED', (Path(temp) / 'summary.txt').read_text())
+
+
+class SelftestAcceptanceTests(Base):
+    # Serial line 448 quoted in integration-11 run 29674d44/result.json.
+    ADMISSION = (b'CIUKI_TEST v=1 run=8defb872 seq=000030 probe=vm-window event=DATA group=admission '
+                 b'free=450666496 reserved=0 resident=0 outstanding=0 request=50331648 headroom=33554432 admitted=1')
+
+    @staticmethod
+    def definition():
+        return copy.deepcopy(next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                                  if c['id'] == 'acc-selftest'))
+
+    @staticmethod
+    def fixtures(changes=None, dos_records=False):
+        folder = ROOT / 'tests/host/fixtures/selftest'
+        log = (folder / 't23.txt').read_text()
+        serial = (folder / 't23.serial').read_text()
+        # Change paired fixture observations and their totals, preserving the
+        # recorded continuations and details. Only use short first records.
+        for check, (status, reason) in (changes or {}).items():
+            log = re.sub(r'^PASS ' + re.escape(check) + r' ms=(\d+)[^\n]*',
+                         lambda m: '%s %s ms=%s reason=%s' % (status.upper(), check, m[1], reason), log, flags=re.M)
+            serial = re.sub(r'(check=' + re.escape(check) + r' status=)pass ms=(\d+)[^\n]*',
+                            lambda m: m[1] + '%s ms=%s reason=%s' % (status, m[2], reason), serial)
+            serial = re.sub(r'^CIUKI_TEST [^\n]* check=' + re.escape(check) + r' part=\d+[^\n]*\n', '', serial, flags=re.M)
+        parsed = st.report.parse_log(log)
+        c = parsed['counts']
+        totals = 'passed=%d failed=%d skipped=%d checks=%d ms=%d' % (
+            c['passed'], c['failed'], c['skipped'], c['checks'], parsed['summary']['ms'])
+        log = re.sub(r'^SUMMARY .*$', 'SUMMARY ' + totals, log, flags=re.M)
+        log = re.sub(r'^Self-test complete: .*$', 'Self-test complete: %d passed, %d failed, %d skipped' % (
+            c['passed'], c['failed'], c['skipped']), log, flags=re.M)
+        serial = re.sub(r'event=END .*', 'event=END status=%s %s' % ('FAIL' if c['failed'] else 'PASS', totals), serial)
+        serial = serial.encode('ascii')
+        if dos_records:
+            rows = []
+            for row in serial.splitlines():
+                if b'check=dos.window status=' in row:
+                    rows.append(SelftestAcceptanceTests.ADMISSION.replace(b'run=8defb872', b'run=0badf00d'))
+                if b'check=dos.return status=' in row:
+                    # The ordinary VM's guest, verbose and lifecycle records
+                    # share the controller's run and sequence in output.c.
+                    for fields in (b'group=guest vm=1 generation=1 part=1 parts=1 data=465354455354',
+                                   b'group=vm_perf_disk vm=1 gen=1 n=1 reads=1 bytes=512 max=1 hits=0',
+                                   b'group=vm_stop vm=1 generation=1 reason=0 vector=0 eip=00000000 address=00000000 error=0 code=0000000000000000',
+                                   b'group=vm_cleanup vm=1 generation=1 data_loss=0 error=0'):
+                        rows.append(b'CIUKI_TEST v=1 run=0badf00d seq=000000 probe=vm-window event=DATA ' + fields)
+                rows.append(row)
+            serial = b'\n'.join(re.sub(rb' seq=\d+ ', b' seq=%06d ' % i, row)
+                                for i, row in enumerate(rows, 1)) + b'\n'
+        return log, serial
+
+    def test_case_definition_census_and_budget(self):
+        c = self.definition()
+        self.assertEqual(runner.case_kind(c), 'acceptance')
+        self.assertEqual(c['profile'], 'qemu-t23')
+        self.assertEqual(c['timeout'], 2100)
+        self.assertEqual(c['selftest'], {'known_failures': {}})
+        steps = acceptance.expand_steps(c['steps'])
+        self.assertEqual(steps[0]['actions'], [{'keys': 't'}])
+        self.assertEqual(steps[-2]['wait'], st.END)
+        self.assertEqual(steps[-1]['wait'], st.LOG_END)
+        args, _ = runner.qemu_args('/qemu', PROFILE, c, '12345678', self.dir / 'run.qcow2', self.dir / 'bios')
+        self.assertNotIn('-fw_cfg', args)
+        self.assertIn('i82559er,netdev=ciuknet0,mac=52:54:00:12:34:56,romfile=', args)
+        source = (ROOT / 'src/kernel/core/selftest_checks.c').read_text()
+        table = source[source.index('const struct selftest_check selftest_phase1[]'):]
+        self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
+        suite = runner.load_suite('acc-t23')['cases']
+        extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
+        self.assertEqual(7200 * 4 + 2400 * len(extra) - sum(c['timeout'] for c in suite), 60)
+
+    def test_pass_allowed_skip_known_fail_fail_and_summary(self):
+        spec = self.definition()['selftest']
+        log, serial = self.fixtures({'power.thinkpad_ec': ('skip', 'not_a_thinkpad')})
+        ok = st.evaluate(log, serial, spec)
+        self.assertEqual(ok['status'], 'pass', ok)
+        self.assertEqual(ok['counts'], {'PASS': 32, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})
+        self.assertIn('PASS=32 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
+        log, serial = self.fixtures({'desktop.start': ('fail', 'tcg_fixture')})
+        failed = st.evaluate(log, serial, spec)
+        self.assertEqual(failed['status'], 'fail')
+        self.assertEqual(failed['first_failure'], 'desktop.start')
+        self.assertEqual(failed['counts']['FAIL'], 1)
+        self.assertIn('first_failure=desktop.start', st.describe(failed))
+        spec['known_failures']['desktop.start'] = {'directive': 'fixture-directive', 'reason': 'tcg_fixture'}
+        known = st.evaluate(log, serial, spec)
+        self.assertEqual(known['status'], 'known_fail', known)
+        self.assertEqual(known['counts']['PASS*'], 1)
+        self.assertIn('PASS*: desktop.start (fixture-directive)', st.describe(known))
+        spec['known_failures']['desktop.start']['reason'] = 'another_defect'
+        self.assertEqual(st.evaluate(log, serial, spec)['status'], 'fail')
+        for evidence, label in ((ok, 'PASS'), (known, 'PASS*'), (failed, 'FAIL')):
+            s = acceptance.Session(self.definition(), '00000000', self.dir)
+            for state in s.state:
+                state['status'] = 'pass'
+            result = {'outcome': 'pass'}
+            summary = s.finish(result, selftest=evidence)
+            row = {'case': 'acc-selftest', 'outcome': result['outcome'], 'evidence': result}
+            self.assertEqual(summary['checks']['selftest']['status'], evidence['status'])
+            self.assertEqual(acceptance.outcome_label(row), label)
+            text = acceptance.write_summary('acc-t23', [row], self.dir / 'summary.txt')
+            self.assertIn(st.describe(evidence), text)
+
+    def test_unexpected_skip_and_invalid_evidence_cannot_be_known_failures(self):
+        spec = self.definition()['selftest']
+        for check, reason in [('desktop.start', 'no_desktop'), ('power.thinkpad_ec', 'not_built'),
+                              ('security.registry_backup', 'no_answer'), ('audio.device', 'no_device')]:
+            log, serial = self.fixtures({check: ('skip', reason)})
+            out = st.evaluate(log, serial, spec)
+            self.assertEqual((out['status'], out['first_failure']), ('fail', check), out)
+        log, serial = self.fixtures()
+        bad_pairs = [
+            ('', serial), (log + 'RUNNING dos.window\n', serial),
+            (log, serial.replace(b'run=0badf00d', b'run=11111111')),
+            (log, serial.replace(b'build=12345678', b'build=87654321')),
+            (log, serial.replace(b'event=END', b'event=DATA')),
+            (log, serial[:serial.rfind(b'CIUKI_TEST')]),
+            (log.replace('error=0\n', 'error=5\n'), serial),
+            (log.replace('PASS desktop.start', 'PASS other.check'), serial),
+            (log, serial.replace(b'passed=33', b'passed=32')),
+            (log, serial.replace(b'kind=uhci', b'kind=ohci')),
+        ]
+        for disk, capture in bad_pairs:
+            with self.subTest(disk=disk[:30], capture=capture[-100:]):
+                out = st.evaluate(disk, capture, spec)
+                self.assertEqual(out['status'], 'fail', out)
+                self.assertTrue(out['problems'], out)
+                self.assertTrue(out['first_failure'].startswith('evidence:'), out)
+
+    def test_profile_policy_validation_and_narrow_record_exception(self):
+        for field, value in [('selftest', None), ('profile', 'qemu-desktop-2002'), ('devices', {}),
+                             ('selftest', {'known_failures': {'desktop.start': {'directive': 'x'}}})]:
+            c = self.definition(); c[field] = value
+            with self.assertRaises(res.Refusal): acceptance.validate_case(c)
+        c = self.definition(); del c['selftest']
+        with self.assertRaises(res.Refusal): acceptance.validate_case(c)
+        line = self.fixtures()[1].splitlines()[0]
+        normal = acceptance.Timeline('host'); normal.feed(line)
+        self.assertIsNotNone(normal.failure)
+        special = acceptance.Session(self.definition(), 'host', self.dir).parser
+        special.feed(line)
+        self.assertIsNone(special.failure)
+        special.feed(line.replace(b'probe=selftest', b'probe=other'))
+        self.assertIsNotNone(special.failure)
+
+    def test_dos_runtime_data_is_allowed_only_in_selftest(self):
+        normal = acceptance.Timeline('host')
+        normal.feed(self.ADMISSION)
+        self.assertIsNotNone(normal.failure)
+        special = acceptance.Session(self.definition(), 'host', self.dir).parser
+        special.feed(self.ADMISSION)
+        self.assertIsNone(special.failure)
+        log, serial = self.fixtures(dos_records=True)
+        for row in serial.splitlines():
+            special.feed(row)
+        self.assertIsNone(special.failure)
+        self.assertEqual(st.evaluate(log, serial, self.definition()['selftest'])['status'], 'pass')
+        log, serial = self.fixtures({'dos.return': ('fail', 'exit_forced')}, dos_records=True)
+        failed = st.evaluate(log, serial, self.definition()['selftest'])
+        self.assertEqual((failed['status'], failed['first_failure']), ('fail', 'dos.return'))
+
+    def test_dos_runtime_exception_keeps_probe_and_failure_guards(self):
+        denied = [self.ADMISSION.replace(b'probe=vm-window', b'probe=' + name)
+                  for name in (b'vm-boot', b'vm-fullscreen', b'vm-game', b'other')]
+        denied += [self.ADMISSION.replace(b'event=DATA', b'event=' + event)
+                   for event in (b'BEGIN', b'END', b'ARM', b'ERROR')]
+        denied += [self.ADMISSION.replace(b'v=1', b'v=2'),
+                   self.ADMISSION.replace(b'run=8defb872', b'run=invalid'),
+                   self.ADMISSION.replace(b'seq=000030', b'seq=invalid'),
+                   self.ADMISSION.replace(b'group=admission ', b'group=admission! '),
+                   self.ADMISSION.replace(b'group=admission ', b''),
+                   b'Ciuki VMM panic: failure', b'Ciuki VMM double fault',
+                   b'L:SELECT_SOURCE=bootcfg']
+        for row in denied:
+            with self.subTest(row=row):
+                special = acceptance.Session(self.definition(), 'host', self.dir).parser
+                special.feed(row)
+                self.assertIsNotNone(special.failure)
+        explicit = acceptance.Timeline('host', selftest=True, forbid=(r'^CIUKI_TEST .* group=admission ',))
+        explicit.feed(self.ADMISSION)
+        self.assertIsNotNone(explicit.failure)
+
+    def test_loader_t_and_wait_for_final_write(self):
+        c = self.definition()
+        s, qmp = self.session(c)
+        log, serial = self.fixtures(dos_records=True)
+        for line in ['L:CPU signature=00000673', 'SELECT_READY']:
+            s.parser.feed(line.encode())
+        s.tick(0, qmp)
+        self.assertIn('t', qmp.pressed())
+        for line in ['L:SELFTEST=1', *boot_lines()[:2]]:
+            s.parser.feed(line.encode())
+        for line in serial.splitlines()[:-1]:
+            s.parser.feed(line)
+        for now in range(1, 6): s.tick(now, qmp)
+        self.assertFalse(s.done)
+        self.assertEqual(s.pending()['step'], 'st-log')
+        s.parser.feed(serial.splitlines()[-1])
+        for now in range(6, 10): s.tick(now, qmp)
+        self.assertTrue(s.done, s.pending())
+        self.assertIsNone(s.failed)
+
+    def test_readonly_fat_extraction_and_own_record_timing(self):
+        log, serial = self.fixtures()
+        volume, image = self.fat_fixture(log.encode('ascii'))
+        (self.dir / 'serial.log').write_bytes(serial)
+        from contextlib import contextmanager
+        calls = []
+        class Host:
+            @contextmanager
+            def export_readonly(host, overlay, directory, offset, size):
+                calls.append((overlay, offset, size))
+                yield volume
+        timeline = acceptance.Timeline('different-host-id', selftest=True)
+        clock = iter(range(len(serial.splitlines())))
+        timeline.clock = lambda: next(clock)
+        for line in serial.splitlines(): timeline.feed(line)
+        overlay = self.dir / 'run.qcow2'
+        out = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
+        self.assertEqual(out['status'], 'pass', out)
+        self.assertEqual(out['timing']['host_seconds'], 63)
+        self.assertEqual(out['timing']['guest_ms'], 30044)
+        self.assertEqual(calls, [(overlay, 512, 6000 * 512)])
+        self.assertEqual((self.dir / 'SELFTEST.LOG').read_text(), log)
+        self.assertEqual(volume.read_bytes()[0:3], b'\xeb\x3c\x90')
+        # Corrupt/missing report evidence fails closed.
+        with volume.open('r+b') as stream:
+            stream.seek(25 * 512); stream.write(b'\0' * 32)
+        missing = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
+        self.assertEqual(missing['status'], 'fail')
+        self.assertIn('missing C:', missing['first_failure'])
+
+    def fat_fixture(self, payload):
+        """Small authored FAT16 partition, real reader/cluster chain, no tools."""
+        data = bytearray(6000 * 512)
+        data[:3] = b'\xeb\x3c\x90'
+        struct.pack_into('<HBHBHHBHHHII', data, 11, 512, 1, 1, 1, 16, 6000, 0xf8, 24, 32, 64, 0, 0)
+        data[510:512] = b'\x55\xaa'
+        def entry(at, name, attr, cluster, size=0):
+            data[at:at + 11] = name
+            data[at + 11] = attr
+            struct.pack_into('<H', data, at + 26, cluster)
+            struct.pack_into('<I', data, at + 28, size)
+        entry(25 * 512, b'SYSTEM     ', 0x10, 2)
+        entry(26 * 512, b'LOGS       ', 0x10, 3)
+        entry(27 * 512, b'SELFTESTLOG', 0x20, 4, len(payload))
+        clusters = (len(payload) + 511) // 512
+        for cluster in range(2, 4 + clusters):
+            nxt = cluster + 1 if 4 <= cluster < 3 + clusters else 0xffff
+            struct.pack_into('<H', data, 512 + cluster * 2, nxt)
+        data[28 * 512:28 * 512 + len(payload)] = payload
+        volume = self.dir / 'volume.raw'; volume.write_bytes(data)
+        mbr = bytearray(512); mbr[510:512] = b'\x55\xaa'
+        struct.pack_into('<II', mbr, 454, 1, 6000)
+        image = self.dir / 'canonical.raw'; image.write_bytes(mbr)
+        return volume, image
 
 
 class SuiteTests(unittest.TestCase):
@@ -714,7 +1170,7 @@ class SuiteTests(unittest.TestCase):
                     else:
                         self.assertEqual(bool(steps), not c.get('pending'))
                     if steps:
-                        self.assertIn(c['steps'][0].get('template'), ('boot', 'boot-safe'))
+                        self.assertIn(c['steps'][0].get('template'), ('boot', 'boot-safe', 'boot-selftest'))
                     for step in steps:
                         for action in step.get('actions', []):
                             if 'keys' in action:
@@ -1419,6 +1875,32 @@ class RunnerIntegrationTests(unittest.TestCase):
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
             result, _ = self.run_case(c, records=['L:CPU signature=1'])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_selftest_offline_evidence_through_runner(self):
+        from contextlib import contextmanager
+        self.dir = self.root
+        log, serial = SelftestAcceptanceTests.fixtures(dos_records=True)
+        volume, self.image = SelftestAcceptanceTests.fat_fixture(self, log.encode('ascii'))
+        c = SelftestAcceptanceTests.definition()
+        c['timeout'] = 30  # scripted host boundary; never wait the TCG ceiling
+        records = ['L:CPU signature=00000673', 'SELECT_READY']
+        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines()]
+        exports = []
+        @contextmanager
+        def exported(host, overlay, directory, offset, size):
+            self.assertEqual(host.scope_pids(self.cgroup), [])
+            exports.append((offset, size))
+            yield volume
+        with patch.object(FakeHost, 'export_readonly', exported):
+            result, directory = self.run_case(c, records=records, on_key={'t': after_t})
+        self.assertEqual(result['outcome'], 'pass', result.get('reason'))
+        evidence = result['acceptance']['selftest']
+        self.assertEqual(evidence['counts'], {'PASS': 33, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})
+        self.assertIn('timing', evidence)
+        self.assertEqual(exports, [(512, 6000 * 512)])
+        self.assertFalse((directory / 'run.qcow2').exists())
+        self.assertEqual((directory / 'SELFTEST.LOG').read_text(), log)
+        self.assertIn('SELFTEST.LOG', result['retention']['passing_files'])
 
     def test_site_snapshots_absent_or_served(self):
         c = {'id': 'site', 'probe': 'browser', 'profile': 'qemu-t23', 'item': 5, 'title': 'site',

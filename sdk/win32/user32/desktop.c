@@ -150,7 +150,7 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
-  uint8_t data[100];
+  uint8_t data[108];
   w32_fill(data, 0, sizeof(data));
   desk_put32(data, u32_style(w));
   struct u32_window *owner = u32_wire_owner(w);
@@ -166,7 +166,10 @@ BOOL u32_create_wire(struct u32_window *w) {
   desk_put32(data + 28, 1);
   UINT n = u32_utf8((char *)data + 36, 64, w->title);
   desk_put32(data + 32, n);
-  if (!u32_wire(w, DESK_CREATE_WINDOW, data, 36 + n, w->surface.fd)) {
+  desk_put32(data + 36 + n, DESK_V3_CREATE_STATE_VERSION);
+  desk_put32(data + 40 + n, !(w->style & WS_VISIBLE) ? 2 :
+             IsIconic(w->handle) ? 1 : IsZoomed(w->handle) ? 3 : 0);
+  if (!u32_wire(w, DESK_CREATE_WINDOW, data, 44 + n, w->surface.fd)) {
     u32_backend.drop_surface(&w->surface);
     w->wire = 0;
     return 0;
@@ -178,8 +181,6 @@ BOOL u32_create_wire(struct u32_window *w) {
     if (!u32_wire(w,DESK_ACCEPT_FILES,identity,4,-1)) return 0;
   }
   (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
-  if (!(w->style & WS_VISIBLE) || IsIconic(w->handle))
-    return u32_place(w);
   return 1;
 }
 BOOL u32_resize(struct u32_window *w) {
@@ -322,6 +323,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
       if((!p->index || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
     u32_input_snapshot(p->input_settings);
+    if(p->appearance_serial) u32_appearance_snapshot(p);
     if(changed && (p->flags&2)) {
       static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
@@ -356,8 +358,11 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
     u32_event_release(p);
     return;
   }
+  /* Owner-thread pings need no completed window procedure. Other events
+   * retain FIFO order behind creation and previously deferred input. */
   struct u32_thread *t = u32_thread_for(w->tid);
-  if (w->tid != u32_tid() || w->creating || (!deferred && t && t->events)) {
+  if (w->tid != u32_tid() || (p->opcode != DESK_PING &&
+      (w->creating || (!deferred && t && t->events)))) {
     if (!t || t->event_count >= 256) {
       u32_event_release(p);
       u32_fail(1816);
@@ -467,6 +472,20 @@ void u32_event_release(const struct desk_packet *p)
  * creation-time typeahead on every nested pump and let newer events pass
  * it. Request RESULT packets bypass this queue so creation can finish. */
 static void deferred_drain(struct u32_thread *t) {
+  /* A creating window can hold application events at the head. Heartbeats
+   * are transport bookkeeping, so service them on their owner even behind
+   * that event; keep every application event in its existing FIFO order. */
+  struct u32_pending_event **at=t ? &t->events : 0, *previous=0;
+  while (at && *at) {
+    struct u32_pending_event *e=*at;
+    if (e->packet.opcode!=DESK_PING) {previous=e;at=&e->next;continue;}
+    *at=e->next;
+    if(t->events_tail==e)t->events_tail=previous;
+    t->event_count--;
+    struct desk_packet packet=e->packet;
+    u32_free(e);
+    u32_event(&packet);
+  }
   while (t && t->events) {
     struct u32_pending_event *e = t->events;
     struct u32_window *w = event_window(&e->packet);
@@ -485,7 +504,7 @@ void u32_pump(void) {
   u32_palette_deliver();
   if (!connected)
     return;
-  u32_settings();   /* once a second, before any packet is taken (see u32_input) */
+  u32_settings();   /* resident desktop snapshot before retrieving packets */
   /* Events another thread of the program drained for this thread's windows
    * (u32_event defers them) are older than anything still in the channel:
    * they go first, or a key down deferred by the second thread of Quake III

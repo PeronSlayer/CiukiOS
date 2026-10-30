@@ -121,6 +121,7 @@ void dosvm_clipboard_checkpoint(struct dosvm *v)
     uint8_t *data=clipboard_alloc(&physical);
     if (!data) return;
     uint32_t n=0; int e=0;
+    v->fullscreen_transfer_ax=0; /* fx-acc4: a kernel copy, not a guest INT 10h */
     dosvm_fullscreen_model_begin(v);
     for (unsigned y=0;y<=rows && !e;y++) {
         uint8_t raw[320]; unsigned used=columns;

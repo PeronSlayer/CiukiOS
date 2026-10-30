@@ -97,7 +97,7 @@ static void test_device_pit(void)
     CHECK(v86_io(&v->monitor,0x40,1,true,&bad)==-V86_EPERM && c->null_count);
     dosvm_pit_init(v); CHECK(!dosvm_boot(v)); v->monitor.vif=false;
     uint64_t start=v->clock_ms; g_ticks+=1000; host_clock_tick();
-    CHECK(v->clock_ms==start+1000 && v->pit.dropped_ticks==936 && v->pit.clocks==64*1193 && (v->monitor.pic[0].irr&1));
+    CHECK(v->clock_ms==start+1000 && !v->pit.dropped_ticks && v->pit.clocks==1193182 && (v->monitor.pic[0].irr&1));
     destroy(v,true); empty();
 }
 static void test_device_input(void)
@@ -107,6 +107,9 @@ static void test_device_input(void)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1D,.value=1};
     CHECK(dosvm_input_event(key,&e)); e.code=0x11D; CHECK(dosvm_input_event(key,&e));
     CHECK(device_in(v,0x60)==0x1D && device_in(v,0x60)==0xE0 && device_in(v,0x60)==0x1D);
+    /* An empty queue keeps the 8042 data register: polling for a held key
+     * outside IRQ1 sees the last make code, and no read or IRQ is counted. */
+    { unsigned reads=v->kbd.reads; CHECK(!v->kbd.count && device_in(v,0x60)==0x1D && device_in(v,0x60)==0x1D && v->kbd.reads==reads); }
     e.code=0x1E; CHECK(dosvm_input_event(key,&e)); e.value=2; CHECK(dosvm_input_event(key,&e));
     CHECK(v->kbd.count==2); /* host typematic, not duplicate makes */
     e.type=CIUKI_INPUT_TEXT; e.code='a'; CHECK(dosvm_input_event(key,&e) && v->kbd.count==2);
@@ -236,10 +239,10 @@ static void device_payload_setup(struct dosvm *v, struct v86_frame *f)
     for (unsigned i=0;i<ARRAY_SIZE(init);i++) guest_out(v,f,init[i][0],init[i][1]);
     CHECK(v->monitor.pic[0].base==8 && v->monitor.pic[1].base==0x70 && v->monitor.pic[0].imr==0xFC && v->monitor.pic[1].imr==0xFF);
     guest_out(v,f,0x21,0xFF); task_sleep_ms(5); /* shadow stage: everything masked, IRQ0 pending */
-    CHECK((v->monitor.pic[0].irr&1) && v->pit.edges==4 && !v->monitor.stats.reflected_irqs);
+    CHECK(!(v->monitor.pic[0].irr&1) && v->pit.owed==2 && v->pit.edges==4 && !v->monitor.stats.reflected_irqs);
     struct dosvm_key key=dosvm_key(v); struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1E,.value=1};
     CHECK(dosvm_input_focus(key,true) && dosvm_input_event(key,&e)); e.value=2; CHECK(dosvm_input_event(key,&e));
-    CHECK(v->monitor.pic[0].irr==3 && v->kbd.count==2 && !v->monitor.pic[0].isr);
+    CHECK(v->monitor.pic[0].irr==2 && v->pit.owed==2 && v->kbd.count==2 && !v->monitor.pic[0].isr);
 }
 /* OCW1, STI, the 6-byte MOV publishing stage 5 and its single-step boundary. */
 static uint32_t guest_unmask(struct dosvm *v, struct v86_frame *f, uint8_t ocw1)
@@ -293,7 +296,7 @@ static void test_device_irq_delivery(void)
     const uint8_t hlt=0xF4; device_hook_arm(v,200,device_hang_stop);
     CHECK(!device_insn(v,&f,0xFD,&hlt,1) && hang_halted && v->info.reason==DOSVM_TERMINATE);
     CHECK(v->frame.tf.cs==0x200 && v->frame.tf.eip==resume+1 && (uint16_t)v->frame.tf.eax==0xFD && v->frame.tf.user_esp==0x100);
-    CHECK(v->monitor.pic[0].irr==1 && !v->monitor.pic[0].isr && v->monitor.pic[0].imr==0xFD &&
+    CHECK(!v->monitor.pic[0].irr && v->pit.owed==2 && !v->monitor.pic[0].isr && v->monitor.pic[0].imr==0xFD &&
           v->monitor.stats.delivered[1]==2 && !v->monitor.stats.delivered[0] && !v->kbd.count);
     destroy(v,true); empty();
 
@@ -308,7 +311,7 @@ static void test_device_irq_delivery(void)
     CHECK(g.last_key==0x1E && g.isr1==2 && f.tf.cs==0x280 && v->monitor.stats.delivered[1]==2);
     guest_keyboard(v,&f,&g);
     CHECK(g.keys==2 && g.last_key==0x1E && g.isr1==2 && f.tf.cs==0x200 && f.tf.eip==resume && v->monitor.vif);
-    CHECK(!v->kbd.count && v->monitor.pic[0].irr==1 && !v->monitor.pic[0].isr && !v->monitor.stats.delivered[0]);
+    CHECK(!v->kbd.count && !v->monitor.pic[0].irr && v->pit.owed==2 && !v->monitor.pic[0].isr && !v->monitor.stats.delivered[0]);
     /* .wait_keys: CLI; CMP keys,2; JAE .keys_done; .keys_done: STI; XOR AX,AX. */
     guest_op(v,&f,0xFA); CHECK(!v->monitor.vif && f.tf.eip==resume+1);
     f.tf.eip+=7; guest_op(v,&f,0xFB); CHECK(v->monitor.vif && v->monitor.shadow);
@@ -330,7 +333,7 @@ static void test_device_irq_delivery(void)
     guest_op(v,&f,0xFB); CHECK(v->monitor.vif && v->monitor.shadow);
     uint64_t edges=v->pit.edges; uint32_t halt=f.tf.eip;
     device_hook_arm(v,50,device_pointer); CHECK(device_insn(v,&f,0,&hlt,1));
-    CHECK(!sleep_hook && v->pit.edges>=edges+48 && (v->monitor.pic[0].irr&1) && !v->monitor.stats.delivered[0]);
+    CHECK(!sleep_hook && v->pit.edges>=edges+48 && !(v->monitor.pic[0].irr&1) && v->pit.owed==2 && !v->monitor.stats.delivered[0]);
     CHECK((uint16_t)f.tf.eax==3 && (uint16_t)f.tf.ebx==1 && (uint16_t)f.tf.ecx==24 && (uint16_t)f.tf.edx==0 &&
           (uint16_t)f.tf.esi==17 && (uint16_t)f.tf.edi==8);
     guest_callback(v,&f,&g,halt+1); CHECK(f.tf.cs==0x200);

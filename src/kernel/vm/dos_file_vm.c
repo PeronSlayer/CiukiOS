@@ -99,8 +99,10 @@ static int file_bind(struct dosvm *v,struct dos_file_frame *f,uint16_t caller_cs
     dos_file_init(&runtime->files,v->info.key.id,v->info.key.generation,&ops);
     dosvm_disk_provider_init(v,&runtime->provider);
     struct storage *storage=storage_get();
+    bool view=dosvm_disk_view_enter(v);
     int e=!storage || !storage->ready ? -FS_EIO :
         dos_file_volume_open(&runtime->volume,&storage->cache,&runtime->provider,file_disk_writable(v));
+    if (!e) dosvm_disk_bind_volume(v,&runtime->volume);
     if (!e) e=dos_file_map(&runtime->files,2,&runtime->volume.table,2,!file_disk_writable(v));
     if (!e && vfs_drive_present(&storage->vfs,2)) {
         e=vfs_table_init(&storage->vfs,&runtime->native,2);
@@ -115,14 +117,19 @@ static int file_bind(struct dosvm *v,struct dos_file_frame *f,uint16_t caller_cs
     }
     if (!e) e=dos_file_hook_bind(&runtime->files,f,caller_cs);
     if (e) {
+        /* An unpublished mount can leave a mirror intent. Never seal its
+         * uncommitted tail on a later orderly VM close. */
+        v->save_discarding=true;
         dos_file_cancel(&runtime->files);
         if (runtime->native_ready) vfs_table_destroy(&runtime->native);
         if (runtime->removable) (void)dos_file_volume_close(runtime->removable);
         (void)dos_file_volume_close(&runtime->volume);
         for (unsigned i=0;i<bytes/PAGE_SIZE;i++) mm_free(phys+i*PAGE_SIZE,MM_VM_PRIVATE);
+        dosvm_disk_view_leave(v,view);
         return e;
     }
     v->files=&runtime->files; v->file_volume=&runtime->volume;
+    dosvm_disk_view_leave(v,view);
     v->file_phys=phys; v->file_bytes=bytes; v->info.resident+=bytes; return 0;
 }
 static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file_frame *r) {
@@ -147,6 +154,7 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * COW, never the host system volume); D:/E: are read-only host views whose
  * every path, listing and transfer is authorized as the VM's retained
  * subject (dos_identity.c gate) for a user VM. */
+#include "dos_file_failure.inc"
 struct unified_runtime {
     struct dos_unified unified;
     struct dfv2_ifs ifs;
@@ -154,6 +162,7 @@ struct unified_runtime {
     struct blkdev provider,removable_provider;
     struct vfs_table native;
     bool volume_open,removable_open,native_ready,active_logged;
+    struct dos_failure_state failures;
     /* f3-61: C: is a partition of the VM disk (kernel=unified base: MBR,
      * FAT16 at LBA 63); start/sectors map guest INT 13h onto the view. */
     struct partition_table table;
@@ -176,24 +185,36 @@ static struct blkdev *unified_source(struct unified_runtime *r) {
 }
 static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified; (void)s;
+    bool view=dosvm_disk_view_enter(v);
     if (v->file_volume==&r->volume) v->file_volume=0;
     if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
     if (r->removable_open) { (void)dos_file_volume_close(&r->removable); r->removable_open=false; }
     if (r->volume_open) {
-        int e=dos_file_volume_close(&r->volume);
+        /* A forced close preserves only the COW's committed frontier. The
+         * owner's subject may already be revoked: do not try to publish a
+         * FAT clean bit through it, or misreport EACCES as a storage fault. */
+        int e=v->save_discarding ? dos_file_volume_abandon(&r->volume) : dos_file_volume_close(&r->volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
-            (void)dos_file_volume_discard(&r->volume);
+            if (fs_error_device(e)) (void)dos_file_volume_discard(&r->volume);
+            else (void)dos_file_volume_abandon(&r->volume);
         }
         r->volume_open=false;
     }
+    dosvm_disk_view_leave(v,view);
 }
-static int unified_mount(void *arg,struct dfv2_ifs *s) {
+static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
+static uint32_t unified_write_progress(void *arg,uint64_t *completed) { return dosvm_disk_write_progress(arg,completed); }
+static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified;
     struct storage *storage=storage_get();
+    s->write_ready=unified_write_ready;
+    s->write_progress=unified_write_progress;
+    v->save_progress_clock=file_wall;
     if (!storage || !storage->ready || v->file_volume) return -FS_EIO;
     dosvm_disk_provider_init(v,&r->provider);
     int e=dos_file_volume_open(&r->volume,&storage->cache,unified_source(r),file_disk_writable(v));
+    if (!e) dosvm_disk_bind_volume(v,&r->volume);
     if (!e) { r->volume_open=true; e=dfv2_ifs_map(s,2,&r->volume.table,2,!file_disk_writable(v)); }
     /* A user VM's host views always carry its gate; an internal VM's are
      * SYSTEM views. Both stay read-only. */
@@ -218,6 +239,12 @@ static int unified_mount(void *arg,struct dfv2_ifs *s) {
     if (e) { unified_unmount(v,s); return e; }
     v->file_volume=&r->volume;
     return 0;
+}
+static int unified_mount(void *arg,struct dfv2_ifs *s) {
+    struct dosvm *v=arg; bool view=dosvm_disk_view_enter(v);
+    int e=unified_mount_view(arg,s);
+    if (e) v->save_discarding=true;
+    dosvm_disk_view_leave(v,view); return e;
 }
 static int unified_create(struct dosvm *v) {
     unsigned bytes=(sizeof(struct unified_runtime)+PAGE_SIZE-1)&~(PAGE_SIZE-1);
@@ -303,6 +330,13 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     return 0;
 }
 int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin) {
+    if (vector==0x21 && v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        if (u->ifs.active) {
+            struct dos_file_frame input=unpack(f);
+            dos_failure_enter(v,&u->failures,u->ifs.stats.failed,u->unified.selected,&input,origin);
+        }
+    }
     if (v->conformance_media.mode && vector==0x21 && (f->tf.eax&0xff00)==0x3d00) {
         static const char path[]="E:\\D48FAULT.DAT";
         char input[sizeof(path)]; struct dos_file_frame r=unpack(f);
@@ -388,6 +422,14 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
     return file_finish(v,f,&r);
 }
 int dosvm_file_reflect(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin,uint16_t image) {
+    if (vector==0x21 && v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        if (u->ifs.active) {
+            struct dos_file_frame input=unpack(f);
+            input.cs=0xf000; input.ip=DPMI_RM_RETURN; input.sp=(uint16_t)(input.sp+6);
+            dos_failure_enter(v,&u->failures,u->ifs.stats.failed,u->unified.selected,&input,origin);
+        }
+    }
     if (!v->files || v->files->personality.live || (vector!=0x21 && vector!=0x2f)) return -ENOSYS;
     struct v86_frame returned=*f;
     returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
@@ -401,6 +443,10 @@ int dosvm_file_reflect(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsign
 }
 void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
     struct dos_file_frame r=unpack(f);
+    if (v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        dos_failure_return(v,&u->failures,u->ifs.stats.failed,&r);
+    }
     d48_open_return(&v->conformance_media,&r,v->disable_file_bridge);
     if (!v->files) return;
     r.flags=(uint16_t)((r.flags&~V86_IF)|(v->monitor.vif ? V86_IF : 0));
@@ -408,8 +454,12 @@ void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
     dosvm_file_dump(v);
 }
 void dosvm_file_reflected_return(struct dosvm *v,const struct v86_frame *f,bool vif) {
-    if (!v->files) return;
     struct dos_file_frame r=unpack(f); r.ip=(uint16_t)(r.ip-2);
+    if (v->unified) {
+        struct unified_runtime *u=(struct unified_runtime *)v->unified;
+        dos_failure_return(v,&u->failures,u->ifs.stats.failed,&r);
+    }
+    if (!v->files) return;
     r.flags=(uint16_t)((r.flags&~V86_IF)|(vif ? V86_IF : 0));
     dos_file_observe_return(v->files,&r);
     dosvm_file_dump(v);
@@ -441,6 +491,13 @@ int dosvm_file_disk(struct dosvm *v,uint32_t lba,void *sector,bool write) {
     }
     return dos_file_volume_raw(v->file_volume,lba,sector,write,0);
 }
+int dosvm_file_flush(struct dosvm *v) {
+    if (!v->file_volume) return -ENOSYS;
+    /* No guest table/request is borrowed by the supervisor. The private
+     * writer turn spans each file mutation before the provider's journal
+     * commit. Its lifetime is pinned by save_lazy_busy. */
+    return dos_file_volume_flush(v->file_volume);
+}
 int dosvm_file_destroy(struct dosvm *v) {
     unified_release(v);
     if (v->files) {
@@ -452,13 +509,15 @@ int dosvm_file_destroy(struct dosvm *v) {
         v->info.cleanup_error=v->files->cleanup_status;
     }
     if (v->file_volume) {
-        int e=dos_file_volume_close(v->file_volume);
+        int e=v->save_discarding ? dos_file_volume_abandon(v->file_volume) : dos_file_volume_close(v->file_volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
-            /* The worker is joined. A failed private image cannot pin the
-             * VM forever; report its durability loss while retiring its
-             * quiescent mount. Other clients/claims still force retention. */
-            if (dos_file_volume_discard(v->file_volume)) return e;
+            /* The worker is joined. Media failure uses failed-mount discard;
+             * an interrupted wait or revoked subject uses private abandon,
+             * since neither revokes the gate. Both retain foreign claims. */
+            int retire=fs_error_device(e) ? dos_file_volume_discard(v->file_volume) :
+                dos_file_volume_abandon(v->file_volume);
+            if (retire) return e;
         }
         v->file_volume=0;
     }

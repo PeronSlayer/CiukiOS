@@ -386,6 +386,7 @@ static void test_irq_restore(uint32_t f) {
                 ('scheduler_irqoff_test.c', []),
                 ('general_speed_stats_test.c', []),
                 ('general_speed_irqoff_test.c', []),
+                ('acc_serialcap_test.c', []),
                 ('scheduler_priorities_test.c', []),
                 ('control_display_wait_test.c', ['apps/control/display.c']),
                 ('timer_audio_load_test.c', []),

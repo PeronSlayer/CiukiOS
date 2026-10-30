@@ -43,8 +43,18 @@ check = h56.check
 
 def compile_ifs():
     cpu = OUT / "unified_ifs_cpu"
-    subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-pthread", "tests/host/dos/unified_cpu_test.c", *VM,
-                    *h56.FS, "-lx86emu", "-o", str(cpu)], cwd=ROOT, check=True)
+    disk = OUT / "durability_disk.o"
+    subprocess.run(["clang", *h56.CFLAGS, "-DH57_DOSPERF", "-ffunction-sections", "-fdata-sections",
+                    "-include", "tests/host/dos/durability_cpu_shim.h", "-c",
+                    "src/kernel/vm/dosvm_disk.c", "-o", str(disk)], cwd=ROOT, check=True)
+    subprocess.run(["clang", *h56.CFLAGS, "-DH57_IFS", "-DH57_DOSPERF", "-pthread",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=proc_notify", "-Wl,--wrap=vfs_read,--wrap=vfs_write",
+                    "tests/host/dos/unified_cpu_test.c", *VM, *h56.FS,
+                    "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c",
+                    "src/kernel/vm/dos_save.c", "src/kernel/vm/dos_save_store.c",
+                    "tests/host/dos/durability_provider.c", str(disk),
+                    "src/kernel/lib/fmt.c", "src/kernel/lib/sha256.c", "-lx86emu", "-o", str(cpu)],
+                   cwd=ROOT, check=True)
     return cpu
 
 
@@ -73,7 +83,8 @@ def builds():
 def d_volume():
     boot, _ = conformance.installed_boot(h56.release_folder())
     path = OUT / "d.vol"
-    dos.write_fat16(path, bytes(boot), b"", {"/RO.TXT": b"HELLO WORLD"}, label="CIUKIRO", sectors=65536)
+    dos.write_fat16(path, bytes(boot), b"", {"/RO.TXT": b"HELLO WORLD"}, label="CIUKIRO", sectors=65536,
+                    directories=("MEDIA", "MEDIA/DOOM"))
     return path
 
 
@@ -83,10 +94,15 @@ def boot(cpu, name, kernel, shell, files, device=b"DEVICE=C:\\CIUKIDF.SYS\r\n", 
               b"SHELL=C:\\" + shell.encode() + b"\r\n")
     image = files | {"/KERNEL.SYS": kernel, "/FDCONFIG.SYS": config}
     path = h56.disk(OUT / f"{name}.img", image, directories)
-    result = subprocess.run([str(cpu), str(path), *args], cwd=ROOT, capture_output=True, text=True, timeout=900)
-    (OUT / f"{name}.log").write_text(result.stdout + result.stderr)
-    path.unlink()
-    run = h56.Boot(result.stdout + result.stderr)
+    log = OUT / f"{name}.log"
+    try:
+        with log.open("w") as stream:
+            result = subprocess.run([str(cpu), str(path), *args], cwd=ROOT, stdout=stream,
+                                    stderr=subprocess.STDOUT, timeout=900)
+    finally:
+        path.unlink(missing_ok=True)
+    run = h56.Boot(log.read_text())
+    run.returncode = result.returncode
     cpu_line = run.field("CPU")
     print(f"H57 boot {name}: exit={result.returncode} instructions={cpu_line['instructions']} "
           f"stop={cpu_line['stop']} failure={cpu_line['failure']}", flush=True)
@@ -105,7 +121,7 @@ def passed(run, test):
     return re.search(rf"^H57 {re.escape(test)} PASS$", run.e9, re.M) is not None
 
 
-H57_TESTS = ("classify", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
+H57_TESTS = ("classify", "local-drive-queries", "local-drive-controls", "serial-output-buffer", "deice-drive-sequence", "files", "dup", "find", "attr", "rename", "dirs", "space", "lock", "extopen", "time",
              "fcb-close-metadata", "readonly-d", "absolute-sectors", "critical-retry", "critical-fail", "nocrit",
              "critical-abort", "after-abort")
 
@@ -184,7 +200,97 @@ def released(run, name):
           f"{name}: native state after VM stop {destroy}")
 
 
+def growing_file_tests(cpu, kernel, driver):
+    notification_tests(cpu, kernel, driver)
+    progress_tests(cpu, kernel, driver)
+    cases = ((4, 2048, False), (4, 32768, False)) if "--reproduce" in sys.argv else (
+        (12, 512, False), (12, 2048, False), (12, 32768, False),
+        (12, 512, True), (12, 32768, True))
+    for mib, chunk, cut in cases:
+        program = OUT / f"programs/GROW{chunk}.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", f"-DCHUNK={chunk}", f"-DTOTAL={mib * 1024 * 1024}",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        run = boot(cpu, f"growing-{chunk}-{'cut' if cut else 'close'}", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-cut" if cut else "--dosperf",))
+        check(run.field("CPU")["stop"] == "0", f"growing-{chunk}: no error/short write")
+        check("FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+              f"growing-{chunk}: replay/census/data")
+        check("err=-205" not in run.text, f"growing-{chunk}: no deadline failure")
+        print("\n".join(line for line in run.text.splitlines() if line.startswith("H57 DOSPERF")), flush=True)
+
+
+def progress_tests(cpu, kernel, driver):
+    program = OUT / "programs/PROGRESS.COM"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["nasm", "-f", "bin", "-DCHUNK=32768", "-DTOTAL=12582912",
+                    "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+    for stalled in (False, True):
+        run = boot(cpu, "progress-stalled" if stalled else "progress-slow", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                   args=("--dosperf-stall" if stalled else "--dosperf-slow",))
+        if stalled:
+            check(run.field("CPU")["stop"] == "1" and "stalled_ms=30000 error=ETIMEOUT" in run.text,
+                  "progress: stopped device expires after 30 s and raises retryable INT24")
+        else:
+            check(run.field("CPU")["stop"] == "0" and "result=complete" in run.text and
+                  "replay_size=12582912 live_size=12582912" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "progress: 12 MiB COPY, six-second commits, calls over 30 s, replay/data")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 PROGRESS", "H57 COMMIT", "[dosvm] lazy-run"))), flush=True)
+
+
+def notification_tests(cpu, kernel, driver):
+    # Same 6 MiB open-file workload and production capacity wait on two
+    # tasks. No PIT is delivered; only proc_notify can dispatch the worker.
+    for chunk in (2048, 32768):
+        program = OUT / f"programs/NOTIFY{chunk}.COM"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["nasm", "-f", "bin", f"-DCHUNK={chunk}", "-DTOTAL=6291456",
+                        "tests/host/dos/h57/growing.asm", "-o", str(program)], cwd=ROOT, check=True)
+        for kick in (False, True):
+            run = boot(cpu, f"notify-{chunk}-{'kick' if kick else 'no-kick'}", kernel, "GROW.COM",
+                       {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
+                       args=("--dosperf-notify" if kick else "--dosperf-no-kick",))
+            check(run.field("CPU")["stop"] == "0", f"notify-{chunk}: complete")
+            if kick:
+                check("replay_size=6291456 live_size=6291456" in run.text and
+                      "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                      f"notify-{chunk}: full file/replay/census/data")
+                check("err=-205" not in run.text, f"notify-{chunk}: no timeout")
+            else:
+                check("fallback=writer-drain assertions=complete" in run.text and
+                      "replay_size=6291456 live_size=6291456" in run.text,
+                      f"notify-{chunk}: writer drains without supervisor service")
+            check("PIT_ticks=0" in run.text, f"notify-{chunk}: no PIT while waiting")
+            print("\n".join(line for line in run.text.splitlines()
+                            if line.startswith(("H57 DOSPERF", "H57 NOTIFY"))), flush=True)
+        run = boot(cpu, f"hard-cap-{chunk}", kernel, "GROW.COM",
+                   {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver}, args=("--dosperf-hard-cap",))
+        check(run.field("CPU")["stop"] == "0" and "ownership=released" in run.text and
+              "replay_size=6291456 live_size=6291456" in run.text,
+              f"hard-cap-{chunk}: mid-transaction capacity rejection unwinds and drains on writer")
+        print("\n".join(line for line in run.text.splitlines()
+                        if line.startswith(("H57 DOSPERF", "H57 CAPACITY", "H57 TOTAL"))), flush=True)
+
+
 def main():
+    if "--dosperf-only" in sys.argv[1:]:
+        artifact_arg = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--fork-artifacts=")), None)
+        artifacts = Path(artifact_arg) if artifact_arg else OUT / "fork-a"
+        record = json.loads((artifacts / "build.json").read_text())
+        expected = {name: fork.sha(data) for name, data in fork.fork_sources().items()}
+        if record["status"] != "ok" or record["source_hashes"] != expected:
+            raise SystemExit("H57 DOSPERF: fork artifacts do not match current pinned sources")
+        for name, key in (("KERNEL.SYS", "kernel_sha256"), ("CIUKIDF.SYS", "driver_sha256")):
+            if fork.sha((artifacts / name).read_bytes()) != record[key]:
+                raise SystemExit("H57 DOSPERF: artifact hash mismatch: " + name)
+        cpu = compile_ifs()
+        growing_file_tests(cpu, (artifacts / "KERNEL.SYS").read_bytes(),
+                           (artifacts / "CIUKIDF.SYS").read_bytes())
+        return 1 if failures else 0
     if not Path("/usr/include/x86emu.h").exists():
         print("H57: unavailable (libx86emu development headers missing)")
         return 1
@@ -202,6 +308,10 @@ def main():
                                   ("RUNALL.COM", "h56/runall"))}
     files = guest | {"/CIUKIDF.SYS": driver}
     boots = 0
+    pakread = module("h57_pakread", ROOT / "tests/host/dos/pakread.py")
+    check(pakread.run(sys.modules[__name__], cpu, kernel, driver), "pakread: high-offset base reads")
+    boots += 5
+    growing_file_tests(cpu, kernel, driver)
 
     # H57-01..05 on the real CPU: the live IFS for C: and a read-only D:.
     run = boot(cpu, "ifs", kernel, "H57.COM F", files, args=("--d=" + str(dvol),))
@@ -221,6 +331,42 @@ def main():
     native = run.field("NATIVE")
     check(native["bound"] == "1" and native["refused"] == "0", f"ifs: binding {native}")
     released(run, "ifs")
+
+    # Genuine unowned A: takes K2043's own 69h/IOCTL path. Compare errors,
+    # carry, INT 24h count and the complete guarded packet against pristine.
+    floppy_serial = {}
+    for name, kern, device in (("serial-floppy-pristine", pristine, b""),
+                               ("serial-floppy-ifs", kernel, None)):
+        extra = {} if device is None else {"device": device}
+        run = boot(cpu, name, kern, "H57.COM P", files, **extra)
+        boots += 1
+        check(passed(run, "serial-floppy") and "H57 END fails=0000" in run.e9,
+              f"{name}: guest completion")
+        floppy_serial[name] = re.findall(r"^H57 SERIAL ([0-9A-F]+)$", run.e9, re.M)
+        check(len(floppy_serial[name]) == 2, f"{name}: get/set serial results")
+        released(run, name)
+    check(floppy_serial["serial-floppy-pristine"] == floppy_serial["serial-floppy-ifs"],
+          f"unowned floppy serial results differ: {floppy_serial}")
+
+    # Independent replay of the original installers' pathname/drive calls,
+    # including the valid-path and missing-parent outcomes. No game media.
+    regression = h56.assemble(ROOT / "tests/host/dos/h57/deice.asm", OUT / "programs/DEICESEQ.COM")
+    run = boot(cpu, "deice-regression", kernel, "DEICESEQ.COM", files | {"/DEICESEQ.COM": regression},
+               args=("--d=" + str(dvol), "--trace-ints"))
+    boots += 1
+    check(passed(run, "deice-path-sequence") and run.field("CPU")["stop"] == "0", "deice-regression: call sequence")
+    check(field(run, "IO")["int13_after"] == "0", "deice-regression: no guest sectors after activation")
+    released(run, "deice-regression")
+
+    if "--deice" in sys.argv[1:]:
+        originals = module("h57_deice", ROOT / "tests/host/dos/deice.py")
+        check(originals.run(cpu, kernel, driver), "deice-originals: optional pinned installers")
+
+    descent2 = module("h57_descent2", ROOT / "tests/host/dos/descent2.py")
+    check(descent2.regression(cpu, kernel, driver), "descent2: independent buffer regression")
+    boots += 1
+    if "--descent2" in sys.argv[1:]:
+        check(descent2.run(cpu, kernel, driver), "descent2: optional pinned installer")
 
     # The f3-56 guest suite over the live backend (EXEC, TSR, PSP, internals).
     run = boot(cpu, "ifs-h56", kernel, "H56.COM N", files)

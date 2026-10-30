@@ -113,6 +113,12 @@ class LogonServiceTests(unittest.TestCase):
     def test_ready_image(self):
         self.run_scenario('ready', ('H10 ready boot:', 'H10 ready session:', 'H10 Welcome:', 'H10 logon-screen power:'))
 
+    def test_power_terminal_progress(self):
+        for progress in ('stopped', 'uncertain', 'both', 'query-failed'):
+            for action in ('off', 'restart'):
+                with self.subTest(progress=progress, action=action):
+                    self.run_scenario(f'power-{progress}-{action}', ('H10 terminal power:',))
+
     def test_setup_install(self):
         self.run_scenario('setup', ('H10 lock:', 'H10 LOGON_UI restart:', 'H10 shutdown:'))
 
@@ -124,6 +130,12 @@ class LogonServiceTests(unittest.TestCase):
 
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))
+
+    def test_safe_mode_session_power(self):
+        for account in ('ready', 'recovery'):
+            for action in ('restart', 'shutdown'):
+                with self.subTest(account=account, action=action):
+                    self.run_scenario('safe-%s-%s' % (account, action), ('H10 Safe Mode power:',))
 
 
 class LogonUiTests(unittest.TestCase):

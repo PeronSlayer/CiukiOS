@@ -225,14 +225,43 @@ unsupported:
     ah(f,0x86); carry(f,true); return 0;
 }
 
+/* Preserve the guest oscillator's BIOS phase even when wall compensation
+ * is needed. Every guest 65536-clock wrap increments BDA; wall correction
+ * only adds whole ticks, never moves that phase backwards or replays ISRs.
+ * Both clocks use the same oscillator frequency, without 1193/ms rounding. */
+void dosvm_bios_clock(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    uint64_t now = g_ticks, elapsed = now - v->bios_tick_at;
+    v->bios_tick_at = now;
+    uint64_t fraction = elapsed % 1000u * DOSVM_PIT_HZ + v->bios_fraction;
+    v->bios_wall_clocks += elapsed / 1000u * DOSVM_PIT_HZ + fraction / 1000u;
+    v->bios_fraction = fraction % 1000u;
+    uint64_t previous = v->bios_elapsed_ticks;
+    v->bios_elapsed_ticks += v->bios_guest_pending;
+    v->bios_guest_pending = 0;
+    uint64_t wall = v->bios_wall_clocks / 65536u;
+    if (v->bios_elapsed_ticks < wall) v->bios_elapsed_ticks = wall;
+    uint64_t ticks = v->bios_elapsed_ticks - previous + v->bios_ticks;
+    v->midnight += (uint8_t)(ticks / 0x1800B0u);
+    uint32_t count = ticks % 0x1800B0u;
+    if (count != v->bios_ticks) {
+        v->bios_ticks = count;
+        dosvm_write(v, 0x46C, &v->bios_ticks, 4);
+    }
+    if (ticks >= 0x1800B0u)
+        dosvm_write(v, 0x470, &v->midnight, 1);
+    irq_restore(flags);
+}
+
 int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
 {
     uint16_t ax = f->tf.eax;
     uint8_t fn = ax >> 8;
     switch (vector) {
     case 8: {
-        if (++v->bios_ticks >= 0x1800B0) { v->bios_ticks = 0; v->midnight++; }
-        dosvm_write(v, 0x46C, &v->bios_ticks, 4); dosvm_write(v, 0x470, &v->midnight, 1);
+        dosvm_pit_sync(v);
+        dosvm_bios_clock(v);
         return 0;
     }
     case 9: return dosvm_kbd_bios(v);
@@ -311,12 +340,18 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         carry(f, true); return 0;
     case 0x19: dosvm_stop(v->info.key, DOSVM_RESET); return 0;
     case 0x1A:
+        dosvm_pit_sync(v);
+        dosvm_bios_clock(v);
         if (fn == 0) {
             low(&f->tf.ecx, v->bios_ticks >> 16); low(&f->tf.edx, v->bios_ticks);
-            f->tf.eax = (f->tf.eax & ~255u) | v->midnight; v->midnight = 0; carry(f, false); return 0;
+            f->tf.eax = (f->tf.eax & ~255u) | v->midnight; v->midnight = 0;
+            dosvm_write(v, 0x470, &v->midnight, 1); carry(f, false); return 0;
         }
         if (fn == 1) {
             v->bios_ticks = (((uint32_t)(uint16_t)f->tf.ecx << 16) | (uint16_t)f->tf.edx) % 0x1800B0;
+            v->bios_fraction = 0;
+            v->bios_wall_clocks = v->bios_elapsed_ticks = 0;
+            v->bios_guest_pending = 0;
             dosvm_write(v, 0x46C, &v->bios_ticks, 4); carry(f, false); return 0;
         }
         int64_t local, changed;
@@ -382,6 +417,7 @@ int dosvm_bios_init(struct dosvm *v)
     bda16(v, 0x485, 16);
     /* G1: the tick count starts at the local time of day, as after POST. */
     int64_t local;
+    v->bios_tick_at = g_ticks;
     if (vm_local(v, &local)) { v->bios_ticks = dosvm_rtc_ticks(local); dosvm_write(v, 0x46C, &v->bios_ticks, 4); }
     for (unsigned i = 0; i < 2000; i++) v->text[i] = 0x0720;
     /* Text output belongs to the VGA model (dosvm_vga_init); no text buffer flush. */
@@ -518,24 +554,47 @@ int dosvm_record_byte(struct dosvm *v, uint8_t byte)
     return 0;
 }
 
+/* Shared scalar/hot PIC cycle: retain ICW reset, poll acknowledgement,
+ * cascade and statistics even on the lean path. */
+static int pic_io(struct dosvm *v, uint16_t port, bool write, uint32_t *value)
+{
+    uint32_t flags = irq_save();
+    if (write && !(port & 1) && (*value & 0x10)) {
+        /* ICW1 cancels latched requests, including those held outside
+         * IRR until the current handler returns. */
+        v->irq.owed &= port >= 0xA0 ? 0x00FFu : 0xFF00u;
+        if (port < 0xA0) v->pit.owed = 0;
+    }
+    uint8_t b = dosvm_pic_register(&v->monitor.pic[port >= 0xA0], port & 1, write, (uint8_t)*value);
+    dosvm_pic_cascade(&v->monitor);
+    v->monitor.stats.io[V86_PIC]++;
+    irq_restore(flags);
+    if (!write) *value = b;
+    return 0;
+}
+
 bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32_t *value,int *error)
 {
     if (width!=1 || v->monitor.io!=dosvm_io || v->info.state>=DOSVM_STOPPING) return false;
     bool pit=port==0x40 || port==0x43;
     bool opl=write && (port==0x388 || port==0x389);
-    if (!pit && !opl) return false;
+    bool pic=port==0x20 || port==0x21 || port==0xA0 || port==0xA1;
+    bool joy=port==0x201 && dosvm_joystick_port;
+    if (!pit && !opl && !pic && !joy) return false;
     /* Reprogramming a timer retains the trace/validation path. The polling
      * loop's latch command has no programming or IRQ-delivery side effect. */
     if (pit && write && !(port==0x43 && !(*value&0xf0u))) return false;
     unsigned hint=v->port_hint[pit ? 0 : 3];
-    dosvm_port_handler handler=pit ? dosvm_pit_port : dosvm_audio_port;
-    if (hint>=DOSVM_PORTS || v->ports[hint].handler!=handler ||
-        port<v->ports[hint].first || port>v->ports[hint].last) return false;
+    dosvm_port_handler handler=pit ? dosvm_pit_port : joy ? dosvm_joystick_port : dosvm_audio_port;
+    /* PIC is owned by the monitor itself; registered devices retain their
+     * authoritative hint/handler checks, including a replaced game port. */
+    if (!pic && (hint>=DOSVM_PORTS || v->ports[hint].handler!=handler ||
+        port<v->ports[hint].first || port>v->ports[hint].last)) return false;
     if (v->memory.pool.hold) v->memory.pool.effects++;
     if (v->perf.trap_active && !v->perf.io_valid) { v->perf.io_port=port; v->perf.io_valid=true; }
-    v->perf.cause=pit ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
+    v->perf.cause=(pit || pic) ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
     uint32_t flags=irq_save();
-    *error=handler(v,port,1,write,value,v->ports[hint].arg);
+    *error=pic ? pic_io(v,port,write,value) : handler(v,port,1,write,value,v->ports[hint].arg);
     irq_restore(flags); v->perf.io_fast_cycles++;
     return true;
 }
@@ -554,19 +613,7 @@ int dosvm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *val
     if (port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1) {
         v->perf.cause = DOSVM_COST_PIT_PIC;
         if (width != 1) return -V86_EPERM;
-        uint32_t flags = irq_save();
-        if (write && !(port & 1) && (*value & 0x10)) {
-            /* ICW1 cancels latched requests, including those held outside
-             * IRR until the current handler returns. */
-            v->irq.owed &= port >= 0xA0 ? 0x00FFu : 0xFF00u;
-            if (port < 0xA0) v->pit.owed = 0;
-        }
-        uint8_t b = dosvm_pic_register(&v->monitor.pic[port >= 0xA0], port & 1, write, (uint8_t)*value);
-        dosvm_pic_cascade(&v->monitor);
-        v->monitor.stats.io[V86_PIC]++;
-        irq_restore(flags);
-        if (!write) *value = b;
-        return 0;
+        return pic_io(v, port, write, value);
     }
     /* The default PIT registration is stable across reads/latches. Keep
      * registration/unregistration authoritative (including custom handlers)

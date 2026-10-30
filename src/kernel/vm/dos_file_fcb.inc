@@ -158,7 +158,13 @@ static __attribute__((noinline)) int fcb_service(struct dos_file *d,struct dos_f
     if (!s->refs || s->generation!=m->generation || (e=handle_live(s))) { if (!e) e=-FS_EBADF; goto fail; }
     if (s->table) { s->table->owner=owner(d,p->psp); s->table->request=&d->request; }
     if (ah==0x10) {
-        if (s->kind==DOS_FILE_REGULAR) e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+        if (s->kind==DOS_FILE_REGULAR) {
+            struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
+            e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+            if (!e) e=vfs_commit(s->table,s->handle);
+            if (!e) e=fcb_release(d,m);
+            dos_storage_leave(&scope); if (e) goto fail; goto done;
+        }
         if (!e) e=fcb_release(d,m); if (e) goto fail; goto done;
     }
     bool block=ah==0x27 || ah==0x28,random=block || ah==0x21 || ah==0x22;

@@ -203,15 +203,18 @@ static void lifecycle(void) {
   sample_at = 0;
   frames = 24;
   assert(!dc_start(b, 1));
+  assert(wa_capture_wait()==5);
   wa_capture_tick();
   assert(raw->running && raw->cursor == 0 && signals[1] == 3 && !signals[4]);
   frames = 3;
   wa_capture_tick();
   assert(raw->cursor == 12);
   assert(!dc_stop(b) && signals[4] == 1 && !running);
+  assert(wa_capture_wait()==UINT32_MAX);
   assert(!dc_stop(b) && signals[4] == 1);
   frames = 1;
   assert(!dc_start(b, 1));
+  assert(wa_capture_wait()==5);
   wa_capture_tick();
   assert(raw->cursor == 16);
   fail_read = 1;
@@ -227,6 +230,7 @@ static void lifecycle(void) {
   assert(!dc_create_buffer(d, &desc, (void **)&b, 0));
   frames = 1000;
   assert(!dc_start(b, 1));
+  assert(wa_capture_wait()==5);
   sample_at = 0;
   wa_capture_tick();
   assert(sample_at == 512 && frames == 488); /* per-worker bound */

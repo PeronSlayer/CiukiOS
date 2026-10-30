@@ -17,6 +17,7 @@
 #pragma weak dosvm_lpt_stop
 #pragma weak dosvm_print_service
 #pragma weak dosvm_print_flush
+#pragma weak proc_notify
 /* fx-4 refusal record: zone figures and the inventory step. Weak only so the
  * guest-CPU harness, which links neither, keeps its fixture seams. */
 #pragma weak pmm_zone_free
@@ -120,8 +121,10 @@ static bool lean_port(const struct dosvm *v, uint16_t port, unsigned width)
      * second at 12.8 us in trial c42f556e (bank n=3), never lean. */
     uint16_t sb = v->audio.sb.base;
     if (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 || port == sb + 9)) return true;
+    /* fx-gameport: retain FFh for empty axes and the connected RC handler;
+     * id-engine detection bounds its polls with an instruction countdown. */
     return (port >= 0x40 && port <= 0x43) || port == 0x20 || port == 0x21 || port == 0xA0 ||
-        port == 0xA1 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
+        port == 0xA1 || port == 0x201 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
         (port >= 0x80 && port <= 0x8F) || (port >= 0xC0 && port <= 0xDF);
 }
 static bool lean_fetch(struct dosvm *v, const struct v86_frame *f, const struct dpmi_seg *cs,
@@ -718,7 +721,7 @@ void dosvm_snapshot(struct dosvm_ledger *out)
         const struct vm_pool *pool = &v->memory.pool;
         if (v->as.pd_phys) out->pages += DOSVM_PAGES + pool->resident + pool->dir_pages + v->as.tables + 1;
         out->pages += v->audio.q.page_count; /* f3-05 PCM/event queues */
-        out->pages += v->read_pages + v->save.index_pages;
+        out->pages += v->read_pages + v->save.index_pages + v->save.buffer_pages;
         out->committed += pool->commit; out->swapped += pool->swapped;
         out->pinned += pool->pinned; out->cache += v->read_pages;
         out->overlay_rows += v->sector_count;
@@ -1084,7 +1087,7 @@ static uint64_t idle_deadline(const struct dosvm *v)
         if (c->pending && c->pending < clocks) clocks = c->pending;
         if (c->load) clocks = c->pending + 1; /* count transfer consumes a CLK */
     }
-    uint32_t ms = (clocks + 1192u) / 1193u;
+    uint32_t ms = ((uint64_t)clocks * 1000u + DOSVM_PIT_HZ - 1) / DOSVM_PIT_HZ;
     if (!ms) ms = 1;
     if (ms > 55) ms = 55;
     uint64_t until = g_ticks + ms;
@@ -1239,6 +1242,7 @@ static void stack_prefault(struct dosvm *v, const struct v86_frame *f)
  * return after scheduling/reporting. Physical PIC programming is unchanged. */
 static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
 {
+    if (v->monitor.state == V86_HALTED && !v->pit.halted) dosvm_pit_halt(v, true);
     dosvm_uart_service(v,g_ticks);
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     if (read_eflags() & 0x200) dosvm_network_service(v, g_ticks);
@@ -1261,6 +1265,7 @@ static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
         v->trace.injected_cs = (uint16_t)f->tf.cs;
         v->trace.injected_eip = f->tf.eip;
     }
+    if (v->pit.halted && v->monitor.state != V86_HALTED) dosvm_pit_halt(v, false);
     return e;
 }
 
@@ -1750,6 +1755,12 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     destroying[slot]=true;
     dosvm_stop(key, forced ? DOSVM_TERMINATE : DOSVM_EXIT);
     uint64_t until = deadline_after_ms(6000);
+    /* Stop prevents new lazy admissions. A supervisor flush may be asleep
+     * in native storage; retain its FAT mount/table until it returns. */
+    while (v->save_lazy_busy) {
+        if (deadline_passed(until)) { destroying[slot]=false; return -EBUSY; }
+        task_sleep_ms(1);
+    }
     while (v->task && task_alive(v->task)) {
         if (deadline_passed(until)) {
             klog("[dosvm] failure stage=destroy-wait vm=%u generation=%u result=%d fallback=retain",
@@ -1784,7 +1795,7 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     if (network_error) { destroying[slot] = false; return network_error; }
     if (dosvm_cdaudio_close) dosvm_cdaudio_close(v); /* fx-10: stop its CD stream */
     int file_cleanup=0;
-    v->save_discarding=forced || v->info.reason!=DOSVM_EXIT;
+    v->save_discarding=v->save_discarding || forced || v->info.reason!=DOSVM_EXIT;
     if (dosvm_file_destroy) {
         int file_error=dosvm_file_destroy(v);
         if (file_error) {
@@ -2127,6 +2138,7 @@ int dosvm_boot(struct dosvm *v)
     v->ticks = g_ticks;
     v->input_since = g_ticks;
     v->info.state = DOSVM_BOOTING;
+    v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
     v->started = true;
     if (!dosvm_valid(input_focus)) input_focus = v->info.key;
     v86_prepare_return(&v->monitor, &v->frame);
@@ -2181,6 +2193,7 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     dosvm_uart_service(v,g_ticks); /* wakes a halted COM client, no hard-IRQ I/O */
     v->monitor.ticks = g_ticks;
     uint64_t elapsed = g_ticks - v->ticks;
+    v->clock_ms += elapsed; /* BIOS/DOS wall time also runs while parked */
     /* fx-16: a VM parked at its full-screen checkpoint (the switch, or a
      * background full-screen VM suspended by its settings) is a suspended
      * VM: VPICD simulates no interrupt into it (Win95 DDK,
@@ -2201,9 +2214,10 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     }
     dosvm_pool_irq_sample(v, elapsed);
     v->ticks = g_ticks;
-    v->clock_ms += elapsed;
     uint64_t begin = dosvm_perf_clock();
-    if (elapsed) dosvm_pit_advance(v, elapsed);
+    if (g_tsc_per_ms) dosvm_pit_sync(v);
+    else if (elapsed) dosvm_pit_advance(v, elapsed);
+    dosvm_bios_clock(v);
     dosvm_irq_release(v);
     uint64_t audio = dosvm_perf_clock();
     bool pending = dosvm_audio_advance(v, elapsed);
@@ -2214,6 +2228,13 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     if (audio_vm_kick && (v->audio.q.seg_count || v->audio.q.event_count)) audio_vm_kick();
     dosvm_present_checkpoint(v);
     return pending;
+}
+/* The provider owns per-VM write-behind scheduling as well as its gate.
+ * Keep slot-lifetime validation here; host fixtures exercise the same worker. */
+void dosvm_disk_poll(void)
+{
+    for (unsigned i=0;i<DOSVM_LIMIT;i++)
+        if (dosvm_valid(slots[i].info.key)) dosvm_disk_poll_one(&slots[i]);
 }
 /* PIT top half (task.c sched_tick, IF clear). fx-9: no VM state advances
  * here. Per started VM it samples which task the tick interrupted while the
@@ -2229,6 +2250,7 @@ void dosvm_tick(void)
         struct dosvm *v = &slots[i];
         if (!v->started || !dosvm_valid(v->info.key)) continue;
         dosvm_audio_sample(v, g_current == v->task);
+        dosvm_disk_tick_one(v);
         started = true;
     }
     if (started) dosvm_clock_signal();

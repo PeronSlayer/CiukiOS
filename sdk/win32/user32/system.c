@@ -47,6 +47,30 @@ void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
     contrast_flags=flags; contrast_scheme=scheme;
     if(changed) appearance_notify(67);
 }
+/* Assemble a resident desktop snapshot atomically, tolerating nested pumps,
+ * duplicate/missing parts and an older part arriving after a newer one. */
+void u32_appearance_snapshot(const struct desk_packet *p) {
+  _Static_assert(2u*DESK_APPEARANCE_PARTS*DESK_APPEARANCE_PART_BYTES==AP_HEX_BYTES,"appearance wire extent");
+  static uint32_t serial, parts;
+  static uint8_t bytes[DESK_APPEARANCE_PARTS*DESK_APPEARANCE_PART_BYTES];
+  if(p->appearance_part>=DESK_APPEARANCE_PARTS || !p->appearance_serial) return;
+  if(serial && (int32_t)(p->appearance_serial-serial)<0) return;
+  if(serial!=p->appearance_serial) {serial=p->appearance_serial;parts=0;}
+  if(parts==((1u<<DESK_APPEARANCE_PARTS)-1)) return;
+  w32_copy(bytes+p->appearance_part*DESK_APPEARANCE_PART_BYTES,p->appearance,DESK_APPEARANCE_PART_BYTES);
+  parts|=1u<<p->appearance_part;
+  if(parts!=((1u<<DESK_APPEARANCE_PARTS)-1)) return;
+  char encoded[AP_HEX_BYTES+1];
+  static const char hex[]="0123456789abcdef";
+  BOOL any=0;
+  for(UINT i=0;i<sizeof(bytes);i++) {
+    any|=bytes[i]!=0;encoded[2*i]=hex[bytes[i]>>4];encoded[2*i+1]=hex[bytes[i]&15];
+  }
+  encoded[AP_HEX_BYTES]=0;
+  struct appearance value;
+  if(!any) u32_appearance_load("");
+  else if(ap_decode(&value,encoded)) u32_appearance_load(encoded);
+}
 static int appearance_metric(int item,int fallback) {
     const struct appearance *a=effective_appearance();
     return appearance_set || (contrast_flags&1) ? ap_scale(a,a->item[item].size) : fallback;
@@ -324,7 +348,8 @@ void u32_input_snapshot(const uint32_t *values)
 UINT u32_input_value(UINT key) {return key && key<=DESK_INPUT_VALUES ? input_values[key-1] : 0;}
 BOOL u32_input_setting(UINT key, UINT value, UINT flags)
 {
-  uint8_t data[12];desk_put32(data,key);desk_put32(data+4,value);desk_put32(data+8,flags&3);
+  uint8_t data[12];desk_put32(data,key);desk_put32(data+4,value);
+  desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE));
   struct u32_window context={0};
   return u32_wire(&context,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
 }
@@ -334,7 +359,7 @@ void u32_input_refresh(void)
   DWORD now=u32_ticks();
   if(busy || u32_input_depth || (read && now-last<1000))return;   /* no wire round trip inside an input event */
   busy=1;read=1;last=now;
-  DWORD error=GetLastError();(void)u32_input_setting(0,0,0);SetLastError(error);busy=0;
+  DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE);SetLastError(error);busy=0;
 }
 static void appearance_reset_metrics(void) {
     spi.ncm_set=spi.font_set=spi.icons_set=0; color_overrides=0;

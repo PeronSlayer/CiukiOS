@@ -90,12 +90,12 @@ static void test_fx16_pit_reinject(void)
     CHECK(taken == edges);                                  /* every DMX tick reaches the guest */
 #ifndef FX16_HEAD_BASELINE
     CHECK(v->pit.reinjected >= 20 && !v->pit.lost_edges && !v->pit.owed && v->pit.owed_max <= 2);
-    /* A reprogrammed timer owes nothing; a masked line latches one request. */
+    /* Reprogramming clears old debt; masked PIT edges stay in its paced queue. */
     v->pit.owed = 3; device_out(v, 0x43, 0x34); CHECK(!v->pit.owed);
     device_out(v, 0x40, 8523 & 255); device_out(v, 0x40, 8523 >> 8);
     device_out(v, 0x21, 0x7F); v->monitor.pic[0].irr = 0;
     g_ticks += 20; host_clock_tick();
-    CHECK(!v->pit.owed && (v->monitor.pic[0].irr & 1));
+    CHECK(v->pit.owed == 2 && !(v->monitor.pic[0].irr & 1) && !(v->irq.owed & 1));
 #endif
     destroy(v, true); empty();
     puts("fx-16 PIT reinjection: 9 ms late services and 8 ms stretches at 140 Hz, every edge delivered once, owed ticks bounded PASS");

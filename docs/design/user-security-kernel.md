@@ -1740,6 +1740,17 @@ checks, including accesses through poll, mmap/sections, dup and inheritance.
 
 ### Display/accelerator actions (call 77)
 
+The fx-cp-setup application-action census adds `CP_COMPONENT_REMOVE` and
+`CP_COMPONENT_ADD` (private Control Panel API). Both require a live administrator
+query before preflight and before each file operation, plus the existing VFS
+rights on every destination. The catalogue is public inventory, never a grant.
+`tests/host/desktop/components_test.c` bypasses the UI and checks Standard-user
+refusal for both operations. `tests/host/desktop/control_test.c` also sends a
+forged Apply event to the disabled Standard-user controls. Startup Disk's
+Create Disk control remains disabled until the rescue payload prerequisite is
+resolved; it introduces no new raw-write authorization. Existing
+`MEDIA_FORMAT`/`MEDIA_FLOPPY_WRITE` administrator checks remain in force.
+
 All rows currently require the owned writable display grant, including
 queries (proc/syscalls_desktop.c:13–67). All proposed rows are own-session
 compositor/grant operations, or SYSTEM for the secure UI, with retained
@@ -1936,3 +1947,23 @@ implementation, target KDF measurements, runtime security/installer evidence and
 hardware qualification remain outstanding. The proposed security QEMU suite
 still needs the lead's existing policy authorization before execution; this
 document grants none. No runtime evidence is claimed by the design.
+
+
+fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (11), and the
+REMOVE/ADD actions. A live administrator or SYSTEM is required before parsing
+and again before mutation. SETUP.LST and SFC.CMP are POLICY_SEALED; direct writes
+are refused even to administrators. Round 4 also seals the fixed SFC.PND,
+SFC.PNT and SFC.CPN recovery/staging names through the existing fixed-name
+policy path without consuming trie slots. The SYSTEM job publishes a
+checksummed removal intent before deleting, commits verification afterward,
+and replays the retained intent before the next job (including recovery of a
+torn CMP). Read-only consumers reconcile pending removal with actual presence.
+Caller-owned profile markers retain unfinished shortcut callbacks without
+giving the applet baseline-editing privileges. SYSTEM checks membership in the sealed
+catalogue and preserves modified files; ADD reads the caller's source using the
+retained caller subject and verifies the sealed size and SHA-256. File mutation
+and its bounded, catalogue-bound SFC removal bit share the same SYSTEM job.
+The applet receives no SYSTEM descriptor or baseline-editing API. Census rows
+cover the call, both service actions and both private applet actions. H16 tests
+run the production adapter/VFS/policy and SFC scanner together for removal,
+re-addition, Standard/Guest refusal, sealed direct routes and invalid state.

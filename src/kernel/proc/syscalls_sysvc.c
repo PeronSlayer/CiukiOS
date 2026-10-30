@@ -342,6 +342,8 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
     return e;
 }
 
+#include "syscalls_components.inc"
+
 /* ---- sec-sysvc2: SYSTEM jobs and sealed boot settings (fs/sysvc_jobs.c) ---- */
 static int system_job(struct security_subject *s, struct trap_frame *tf)
 {
@@ -474,6 +476,7 @@ int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_fra
     case CIUKI_RECOVERY_BOOT_CONFIG: *out = boot_config(s, tf); return 1;
     case CIUKI_RECOVERY_LOG: *out = system_log(s, tf); return 1;
     case CIUKI_RECOVERY_DRIVER_PACK: *out = driver_pack(p, s, tf); return 1;
+    case CIUKI_RECOVERY_COMPONENT: *out = component_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_SFC_RESTORE: *out = sfc_call(p, s, tf); return 1;
     default: return 0;
     }

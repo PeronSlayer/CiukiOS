@@ -27,7 +27,7 @@ def build_one(out, source, name, extra_sources=()):
         extra_objects.append(extra_obj)
     symbols = subprocess.check_output(['llvm-nm', '-u', str(obj), *map(str, extra_objects)], text=True)
     groups = {}
-    kernel = {'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA'}
+    kernel = {'CloseHandle', 'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA'}
     for symbol, arity in re.findall(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', symbols, re.M):
         dll = 'kernel32' if symbol in kernel else 'winmm' if symbol.startswith('mci') or symbol == 'CiukiMediaActive' else 'user32'
         groups.setdefault(dll, []).append(f'{symbol}@{arity}')

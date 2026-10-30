@@ -68,14 +68,14 @@ static inline unsigned audio_refill_lead(bool active, bool tail_start, bool vm_a
  * one period below the target lead (AUDIO_PRODUCER_TARGET, the f4-36 refill
  * mark one period under the ring, so AUDIO_PRODUCER_BEHIND equals the 3/4
  * ring mark of AUDIO_REFILL_READ demand at 48 kHz), and refilled once it is
- * back at the target. Rates are at most AUDIO_RATE, so every stream's ring
- * holds at least 2048 output frames and can reach the target. The lead stays
- * below 2^32 in 32-bit arithmetic: 2048 * 48000. */
+ * back at the target. A bounded producer can declare a smaller reachable
+ * output-frame target before writing. Other producers retain these defaults.
+ * The lead stays below 2^32 in 32-bit arithmetic: 2048 * 48000. */
 #define AUDIO_PRODUCER_TARGET (AUDIO_RING - AUDIO_QUANTUM)
 #define AUDIO_PRODUCER_BEHIND (AUDIO_PRODUCER_TARGET - AUDIO_QUANTUM)
-static inline bool audio_producer_behind(bool behind, unsigned lead, unsigned mark)
+static inline bool audio_producer_behind(bool behind, unsigned lead, unsigned mark, unsigned target)
 {
-    return behind ? lead < AUDIO_PRODUCER_TARGET : lead < mark;
+    return behind ? lead < target : lead < mark;
 }
 struct audio_stream {
     struct audio_midi *midi;
@@ -86,6 +86,7 @@ struct audio_stream {
     uint64_t accepted, consumed, discarded, starvation, last_output, drain_goal, drain_output;
     bool started, configured, draining, drain_latched;
     bool producer_behind; /* f1-101: last lead state reported to the scheduler */
+    uint32_t producer_target; /* declared output frames, zero means native default */
     struct audio_frame previous;
     bool have_previous;
     struct kwait changed;
@@ -128,6 +129,7 @@ void audio_stream_reset(struct audio_stream *);
 /* f1-101: report the stream's lead to the scheduler (on a state change) and
  * register the calling thread as one of its producers (task.h roles). */
 void audio_stream_lead(struct audio_stream *);
+int audio_stream_producer_target(struct audio_stream *, uint32_t output_frames);
 struct task;
 void audio_stream_producer(struct audio_stream *, struct task *, unsigned role);
 /* One quantum, no blocking/allocation/codec/file I/O. */

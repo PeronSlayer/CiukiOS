@@ -66,12 +66,13 @@ import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
+import acceptance_selftest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'blocking', '_run_id', '_prune_keep', 'dos_game', 'guests', '_lan', 'lan_fixture'}
+             'blocking', '_run_id', '_prune_keep', 'dos_game', 'guests', '_lan', 'lan_fixture', 'selftest'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -188,8 +189,8 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
     "Type a user name"), Enter, the typed view, the name, Enter (to the
     password field), the password, Enter. Then LOGON's records: the
     authenticated uid, the session, the kernel's desktop record with its
-    credential (security.c launch_record) and the running session, and the
-    desktop's display record. A refusal or a failed session start ends the
+    credential (security.c launch_record), the desktop's display record and
+    the running session. A refusal or a failed session start ends the
     step. Captures: <prefix>_uid, _session, _desktop, _gid, _groups and the
     display captures. The password never reaches result.json (typed text is
     counted only) or a record."""
@@ -198,6 +199,12 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
     if password:
         typed.append({'text': password})
     typed.append({'keys': 'ret'})
+    display = display_step(p, check, safe, settle)
+    # The desktop records its mode before rendering/sending readiness; only
+    # then does LOGON activate it and record "running". Consume both in that
+    # order and settle after activation, before sending any desktop input.
+    display['wait'] = [display['wait'],
+                       r'^%s session <<%s_session>> running uid=<<%s_uid>> start_ms=\d+$' % (LOGON, p, p)]
     return [
         {'name': p + '-welcome', 'check': check, 'timeout': timeout, 'settle': 1,
          'wait': r'^%s view mode=welcome view=list items=\d+ accounts=[1-9]\d* status=\w+$' % LOGON_UI,
@@ -212,10 +219,9 @@ def logon_steps(prefix, check, user, password, safe=False, settle=8, timeout=900
         {'name': p + '-desktop', 'check': check, 'timeout': 300,
          'wait': [r'^%s session (?P<%s_session>\d+) created uid=<<%s_uid>>$' % (LOGON, p, p),
                   r'^\[security\] session <<%s_session>> desktop pid=(?P<%s_desktop>\d+) pgid=\d+ uid=<<%s_uid>> '
-                  r'gid=(?P<%s_gid>\d+) groups=(?P<%s_groups>[0-9,]+)$' % (p, p, p, p, p),
-                  r'^%s session <<%s_session>> running uid=<<%s_uid>> start_ms=\d+$' % (LOGON, p, p)],
+                  r'gid=(?P<%s_gid>\d+) groups=(?P<%s_groups>[0-9,]+)$' % (p, p, p, p, p)],
          'fail': [r'^%s session start failed: ' % LOGON]},
-        display_step(p, check, safe, settle),
+        {**display, 'fail': [r'^%s session start failed: ' % LOGON]},
     ]
 
 
@@ -259,6 +265,7 @@ def boot_template(prefix, check, safe=False, settle=8, timeout=900, logon=None):
 
 
 TEMPLATES = {'boot': lambda p, c, s, t, a: boot_template(p, c, False, s, t),
+             'boot-selftest': lambda p, c, s, t, a: acceptance_selftest.boot_steps(p, c, t),
              'boot-safe': lambda p, c, s, t, a: boot_template(p, c, True, s, t),
              'boot-logon': lambda p, c, s, t, a: boot_template(p, c, False, s, t, logon=a),
              'boot-safe-logon': lambda p, c, s, t, a: boot_template(p, c, True, s, t, logon=a),
@@ -441,6 +448,11 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(case.get('title'), str) and case['title'], 'title')
     refuse(type(case.get('timeout')) is int and 30 <= case['timeout'] <= 7200, 'timeout 30..7200 s')
     refuse(case.get('expected') == {'evidence_kind': KIND}, 'expected is {"evidence_kind": "acceptance"}')
+    if 'selftest' in case:
+        try:
+            acceptance_selftest.validate(case)
+        except ValueError as error:
+            raise res.Refusal(str(error)) from error
     refuse(type(case.get('blocking', True)) is bool, 'blocking is a boolean')
     refuse(case.get('gate') is None or type(case['gate']) is bool or isinstance(case['gate'], str), 'gate: true or a check name')
     devices = case.get('devices', {})
@@ -486,6 +498,8 @@ def validate_case(case, root=ROOT):
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
     steps = expand_steps(case.get('steps', []))
     refuse(isinstance(case.get('steps', []), list) and (steps or pending), 'steps (or a pending declaration)')
+    refuse('selftest' in case or all(not isinstance(s, dict) or s.get('template') != 'boot-selftest' for s in case.get('steps', [])),
+           'boot-selftest requires selftest evidence')
     names, captured, checks = set(), {media_var(n) for n in media}, set()
     reset_armed = shutdown_armed = False
     for index, step in enumerate(steps):
@@ -642,11 +656,18 @@ class Timeline:
     Lines are kept with their host arrival time and boot number; a boot starts
     at each loader banner. A forbidden line is recorded as the failure; the
     runner raises it after a one-second grace that collects what follows."""
-    def __init__(self, run_id, probe=KIND, forbid=(), clock=None):
+    def __init__(self, run_id, probe=KIND, forbid=(), clock=None, selftest=False):
         self.run_id = run_id; self.probe = probe; self.clock = clock
         self.lines = []; self.boot = 0; self.boot_starts = []; self.dropped = 0
         self.records = []; self.terminal = None; self.not_run_subcases = []
-        self.forbid = [re.compile(p) for p in (*BASE_FORBID, *forbid)]
+        # T boots open a real DOS window (self-test.md, dos.window/return).
+        # Its runtime DATA diagnostics share the self-test run; BEGIN/END
+        # and other probe names still indicate an unexpected selected test.
+        selftest_forbid = (r'^CIUKI_TEST (?!v=1 run=[0-9a-f]{8} seq=\d+ probe='
+                           r'(?:selftest event=|vm-window event=DATA group=[a-z][a-z0-9_]* ))')
+        base = tuple(selftest_forbid if selftest and p == r'^CIUKI_TEST '
+                     else p for p in BASE_FORBID)
+        self.forbid = [re.compile(p) for p in (*base, *forbid)]
         self.failure = None
 
     def feed(self, raw):
@@ -714,13 +735,14 @@ class Session:
     def __init__(self, case, run_id, directory, root=ROOT, read_ppm=None, observe_screen=None):
         self.case = case; self.run_id = run_id; self.directory = Path(directory); self.root = Path(root)
         self.read_ppm = read_ppm; self.observe_screen = observe_screen
-        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'))
+        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'), selftest='selftest' in case)
         self.steps = expand_steps(case.get('steps', []))
         self.state = [{'name': s['name'], 'check': s.get('check', 'main'), 'status': 'pending', 'required': s.get('required', True)}
                       for s in self.steps]
         self.index = 0; self.phase = 'start'; self.cursor = 0; self.vars = {}; self.ctx = {}
         self.media = {}; self.events_seen = 0; self.resets = 0; self.reset_armed = False; self.reset_base = None
         self.shutdown_armed = False; self.shutdown = False; self.power_cut = False; self.cut_stamp = None
+        self.restart_from = 0; self.firmware_reset = None
         self.done = not self.steps; self.failed = None; self.observations = []; self.launched = None
         self.screens = []
 
@@ -784,7 +806,7 @@ class Session:
         return compiled
 
     def events(self, events):
-        """QMP guest events: a RESET or SHUTDOWN is legal only once a step armed it."""
+        """Require an armed power transition; retain bounded firmware follow-ups."""
         for event in events[self.events_seen:]:
             self.events_seen += 1
             name, data = event.get('event'), event.get('data', {})
@@ -801,12 +823,31 @@ class Session:
                 host_cut = self.power_cut and reason.startswith('host')
                 if not reason.startswith('guest') and not host_cut:
                     raise StepFailure('unexpected reset (%s)' % reason)
+                if reason == 'guest-reset' and self.firmware_reset is not None:
+                    first, start = self.firmware_reset
+                    # SeaBIOS promotes a soft reboot to a hard reboot
+                    # (src/resume.c:handle_resume32). One follow-up only,
+                    # before the next loader, backed by this request's
+                    # shutdown records. Never substitute for case predicates.
+                    row, _ = self.parser.find(r'^\[power\] reboot requested by pid \d+ ', start)
+                    if row:
+                        row, _ = self.parser.find(r'^\[storage\] completion drive=C kind=durable result=0 incomplete=0 ', row['i'] + 1)
+                    if row:
+                        row, _ = self.parser.find(r'^\[power\] stage=reset fallback=8042-triple-fault$', row['i'] + 1)
+                    if row and row['boot'] == self.parser.boot and 0 <= stamp - first <= 3:
+                        self.firmware_reset = None
+                        self.observations.append({'event': 'RESET', 'reason': reason, 'line': len(self.parser.lines),
+                                                  'firmware_followup': True})
+                        continue
+                self.firmware_reset = None
                 self.power_cut = False
                 if host_cut:
                     self.cut_stamp = stamp
                 if not self.reset_armed or self.resets >= self.case.get('resets', 0):
                     raise StepFailure('unexpected guest reset (%s)' % reason)
                 self.resets += 1; self.reset_armed = False
+                if not host_cut and reason == 'guest-reset' and stamp > 0:
+                    self.firmware_reset = (stamp, self.restart_from)
                 self.observations.append({'event': 'RESET', 'reason': reason, 'line': len(self.parser.lines)})
             elif name == 'SHUTDOWN':
                 if reason == 'guest-shutdown' and self.shutdown_armed:
@@ -870,6 +911,7 @@ class Session:
             self._record(started=self._rel(now), first_line=start)
             if step.get('arm') == 'reset':
                 self.reset_armed = True; self.reset_base = self.resets
+                self.restart_from = len(self.parser.lines); self.firmware_reset = None
             elif step.get('arm') == 'shutdown':
                 self.shutdown_armed = True
             self.phase = 'wait'
@@ -1358,7 +1400,7 @@ class Session:
                                             **({'page': False} if item.get('page') is False else {})}
         return out
 
-    def finish(self, result, disk=None):
+    def finish(self, result, disk=None, selftest=None):
         evaluation = self.evaluate()
         checks = {}
         rank = {'pass': 0, 'not_run': 1, 'known_fail': 2, 'fail': 3}
@@ -1378,6 +1420,8 @@ class Session:
             note(row['check'], row['status'], row['required'], 'known_failure' in row)
         if disk is not None:
             note(disk['check'], disk['status'], disk['required'], False)
+        if 'selftest' in self.case:
+            note('selftest', selftest['status'] if selftest else 'fail', True, False)
         failing = sorted(c for c, r in checks.items() if r['status'] == 'fail')
         summary = {'item': self.case['item'], 'title': self.case['title'], 'blocking': self.case.get('blocking', True),
                    'steps': self.state, 'checks': checks, 'variables': self.vars, 'observations': self.observations,
@@ -1392,6 +1436,8 @@ class Session:
                                 for number, names in sorted(self.case['items'].items(), key=lambda kv: int(kv[0]))}
         if disk is not None:
             summary['disk'] = disk
+        if selftest is not None:
+            summary['selftest'] = selftest
         if self.failed:
             summary['stopped'] = self.failed
         changed = self.media_unchanged()
@@ -1562,6 +1608,8 @@ def describe(row):
                 for f in d['files']), len(d.get('menu_links', [])), ' error: ' + d['error'][:80] if d.get('error') else ''))
         if acc.get('stopped'):
             out.append('stopped: ' + acc['stopped'][:180])
+        if acc.get('selftest'):
+            out.append(acceptance_selftest.describe(acc['selftest']))
     sites = evidence.get('browser_sites')
     if sites:
         page = next((r for r in evidence.get('observed', []) if r.get('case') == 'page'), None)

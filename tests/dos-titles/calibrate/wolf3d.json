@@ -1,0 +1,390 @@
+{
+  "schema_version": 1,
+  "title": "wolf3d",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-A.md",
+  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 155,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\WOLF3D\\INSTALL.EXE",
+      "source_line": 167,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\WOLF3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Step 1 \u2014 Component Confirmation:",
+      "instruction": "- **Step 1 \u2014 Component Confirmation:**",
+      "source_line": 170,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret` to accept.",
+      "instruction": "- Keys: Press `ret` to accept.",
+      "source_line": 173,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Step 2 \u2014 Destination Directory:",
+      "instruction": "- **Step 2 \u2014 Destination Directory:**",
+      "source_line": 175,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Keys: Backspace to clear `C:\\WOLF3D`, type `C:\\GAME\\WOLF3D`, press `ret`.",
+      "instruction": "- Keys: Backspace to clear `C:\\WOLF3D`, type `C:\\GAME\\WOLF3D`, press `ret`.",
+      "source_line": 177,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\WOLF3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Step 3 \u2014 Extraction:",
+      "instruction": "- **Step 3 \u2014 Extraction:**",
+      "source_line": 179,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Step 4 \u2014 Completion Screen:",
+      "instruction": "- **Step 4 \u2014 Completion Screen:**",
+      "source_line": 182,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret` to exit installer to DOS prompt.",
+      "instruction": "- Keys: Press `ret` to exit installer to DOS prompt.",
+      "source_line": 185,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start WOLF3D.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\WOLF3D\\WOLF3D.EXE",
+      "source_line": 188,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\WOLF3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "WOLF3D.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Title / Demo screen: Press `esc` to enter Main Menu.",
+      "instruction": "1. Title / Demo screen: Press `esc` to enter Main Menu.",
+      "source_line": 192,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Main Menu: Highlight `Sound` (or `Sound Menu`), press `ret`.",
+      "instruction": "2. Main Menu: Highlight `Sound` (or `Sound Menu`), press `ret`.",
+      "source_line": 193,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Sound Options:",
+      "instruction": "3. Sound Options:",
+      "source_line": 194,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Press `esc` to return to Main Menu.",
+      "instruction": "4. Press `esc` to return to Main Menu.",
+      "source_line": 198,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\WOLF3D from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 155,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\WOLF3D"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

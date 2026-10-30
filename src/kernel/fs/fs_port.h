@@ -5,6 +5,18 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ciuki/kheap_limits.h>
+/* H57 work accounting includes cache hits and nested logical I/O. It is
+ * absent from target builds and from other host qualifications. */
+#ifdef H57_DOSPERF
+enum fs_work_kind { FS_WORK_FAT_READ, FS_WORK_DIR_READ, FS_WORK_PROVIDER,
+    FS_WORK_INDEX, FS_WORK_CHAIN, FS_WORK_FAT_ENTRY, FS_WORK_COUNT,
+    FS_WORK_COMMIT_BEGIN, FS_WORK_COMMIT_END, FS_WORK_CAPACITY,
+    FS_WORK_SAVE_HEADER, FS_WORK_SAVE_HASH };
+void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
+#define FS_WORK(kind,logical,units) fs_host_work(kind,logical,units)
+#else
+#define FS_WORK(kind,logical,units) ((void)0)
+#endif
 /* Request context is task scoped and follows f1-83 calldowns, including a
  * controller worker. The caller keeps it alive until transport retirement. */
 #define VFS_ETIMEOUT 205
@@ -12,8 +24,13 @@
 enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VFS_WAIT_TRANSPORT,VFS_WAIT_CACHE };
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
+struct fs_read_evidence { uint32_t bytes,hits; };
 struct vfs_request {
     void *arg; uint64_t deadline;
+    /* Optional caller-owned progress budget. Storage scopes use a fixed
+     * deadline instead; the wall-clock ceiling applies to both. */
+    uint64_t (*deadline_at)(void *);
+    uint64_t hard_deadline;
     uint64_t (*now)(void *);
     bool (*cancelled)(void *);
     void (*pause)(void *);
@@ -31,7 +48,13 @@ struct vfs_request {
      * THREAD_MODE_BACKGROUND_BEGIN lowers I/O and memory priority as well as
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
+    bool storage; /* owns a total durability budget; nested scopes retain it */
+    struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
 };
+static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
+    uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
+    return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
+}
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
 void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
 void fs_request_leave(struct fs_request_scope *);
@@ -370,6 +393,11 @@ enum fs_error {
      * floppy) with no medium mounted: Win32 ERROR_NOT_READY, DOS 15h. */
     FS_ENXIO=6
 };
+/* Wait/admission/resource errors say nothing about device health. */
+static inline bool fs_error_device(int e) {
+    return e==-FS_EIO || e==-FS_EQUARANTINED || e==-FS_EROFS ||
+        e==-FS_ENXIO || e==-FS_EUCLEAN;
+}
 static inline uint16_t fs_rd16(const void *v) {
     const uint8_t *p=v; return (uint16_t)(p[0] | (uint16_t)p[1]<<8);
 }

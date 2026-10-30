@@ -97,6 +97,17 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1);
     assert(desk_parse(&m,1,&s,&p) && !p.title[0]);
+    /* Versioned initial state; old CREATE above remains initially shown. */
+    assert(!p.flags);
+    m.length+=8;
+    desk_put32(m.data+52,DESK_V3_CREATE_STATE_VERSION);
+    for (unsigned state=0;state<=3;state++) {
+        desk_put32(m.data+56,state);
+        check_packet(&m,1,&s);
+        assert(desk_parse(&m,1,&s,&p) && p.flags==state);
+    }
+    desk_put32(m.data+56,4); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+56,2); desk_put32(m.data+52,2); assert(!desk_parse(&m,1,&s,&p));
     /* G15: the context-help style bit is accepted, unknown style bits are not; HELP has no payload. */
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);
@@ -144,6 +155,45 @@ static void cleanup(void)
 }
 static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
+static void appearance_snapshots(void)
+{
+    setup();int root=peer(10,42);struct ciuki_message m;struct desk_packet p;
+    ap_default(&d.sh.cfg.appearance,0);d.sh.cfg.appearance.dpi=144;d.sh.cfg.appearance_set=1;
+    unsigned before=fake_sent;
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0);
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    unsigned states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+    }
+    assert(states==1 && !d.clients[root].v3_appearance); /* existing V3 clients */
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE);
+    assert(desk_parse(&m,1,NULL,&p));
+    struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m;desk_put32(bad.data+24,8);assert(!desk_parse(&bad,1,NULL,&p));
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
+        assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
+        for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
+            uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);
+        }
+        states++;
+    }
+    assert(states==DESK_APPEARANCE_PARTS && d.clients[root].v3_appearance);
+    create(root,20,1,1,0,0);flush();before=fake_sent;desk_preferences_changed(&d);flush();states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));states++;
+    }
+    assert(states==DESK_APPEARANCE_PARTS); /* window inherits its transport's negotiation */
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);assert(!desk_v3_receive(&d,root,&m));flush();states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+    }
+    assert(states==1 && !d.clients[root].v3_appearance);
+    cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 static void creation_typeahead(void)
@@ -712,6 +762,31 @@ static void shell_links(void)
     key(0x1c,1); key(0x1c,0); assert(link_started==2);
     cleanup(); puts("PASS shell link discovery, desktop icon, long launch arguments, stale source re-read");
 }
+static int q3_link_read(struct desktop *p,const char *source,struct desk_launch_record *out)
+{
+    assert(p==&d && !strcmp(source,d.v3_links[0].source));
+    *out=d.v3_links[0].launch;return 0;
+}
+static int q3_link_launch(struct desktop *p,const struct desk_launch_record *record)
+{
+    assert(p==&d && !strcmp(record->target,"c:\\Q3Ademo\\quake3.exe"));
+    link_started++;return 92;
+}
+static void q3_personal_menu(void)
+{
+    setup();d.v3_links=calloc(DESK_LINKS,sizeof(*d.v3_links));assert(d.v3_links);
+    strcpy(d.sh.profile.programs,"/Windows/Profiles/u000003e8/Start Menu/Programs");
+    d.v3_link_count=1;
+    d.v3_links[0]=(struct desk_link_entry){.source="/Windows/Profiles/u000003e8/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk",
+        .launch={.label="quake3",.target="c:\\Q3Ademo\\quake3.exe",.directory="c:\\Q3Ademo",.show=1}};
+    d.v3_link_read=q3_link_read;d.v3_launch=q3_link_launch;
+    unsigned before=link_started;
+    const int keys[]={0x1d,1,0x19,0x10,0x1c,0x10,0x1c};
+    key(keys[0],1);key(keys[1],1);key(keys[1],0);key(keys[0],0);
+    for(unsigned k=2;k<sizeof(keys)/sizeof(*keys);k++){key(keys[k],1);key(keys[k],0);}
+    assert(link_started==before+1);
+    cleanup();puts("PASS fx-acc2-q3 personal Start menu Ctrl+Esc P Q Enter Q Enter targets quake3.exe");
+}
 static void resize_and_cursor(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
@@ -942,6 +1017,41 @@ static void frames(const char *folder)
 #ifdef DESKTOP_GUEST_FIXTURE
 #include "v3_guest_test.inc"
 #endif
+static struct ciuki_message ping_backlog[17];
+static unsigned ping_at, ping_count;
+static int ping_receive(int fd,struct ciuki_message *m,uint32_t flags)
+{
+    assert(fd==10 && flags==DONTWAIT);
+    if(ping_at<ping_count){*m=ping_backlog[ping_at++];return 1;}
+    errno=EAGAIN;return -1;
+}
+static void ping_receive_budget(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0);
+    desk_heartbeat(&d,1000000000ull);flush();
+    assert(d.clients[a].ping_pending && !d.clients[a].ping_queued);
+    for(unsigned n=0;n<16;n++){
+        desk_v3_message(&ping_backlog[n],DESK_PING,4,0,1,1);
+        ping_backlog[n].sender_pid=42;
+    }
+    desk_v3_message(&ping_backlog[16],DESK_PONG,4,0,1,1);
+    ping_backlog[16].sender_pid=42;
+    desk_put32(ping_backlog[16].data+16,d.clients[a].serial);
+    ping_at=0;ping_count=17;d.now_ns=6000000000ull;
+    desk_receive_turn(&d,root,ping_receive);
+    desk_heartbeat(&d,6000000000ull);
+    assert(ping_at==16 && !d.clients[a].unresponsive && !d.clients[b].unresponsive);
+    desk_receive_turn(&d,root,ping_receive);
+    desk_heartbeat(&d,6000000000ull);
+    assert(ping_at==17 && !d.clients[a].ping_pending && !d.clients[a].unresponsive);
+    assert(d.clients[b].unresponsive); /* its own serial was never answered */
+    desk_v3_message(&ping_backlog[0],DESK_PONG,4,0,2,1);
+    ping_backlog[0].sender_pid=42;
+    desk_put32(ping_backlog[0].data+16,d.clients[b].serial);
+    ping_at=0;ping_count=1;desk_receive_turn(&d,root,ping_receive);
+    assert(!d.clients[b].unresponsive);
+    cleanup();puts("PASS v3 PONG backlog: shared transport EAGAIN, per-window serial and recovery");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -953,6 +1063,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    creation_typeahead(); protocol(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); close_and_native_tasks(); slow_client_storm(); frames(argv[2]);
+    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -636,7 +636,21 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     case LGN_MODE_LOADING: head="Welcome"; body="Loading your personal settings..."; break;
     case LGN_MODE_ENDING: head="Logging off..."; body="Saving your settings and closing your programs."; break;
     case LGN_MODE_POWER: head=(u->state.flags&LGN_STATE_RESTART) ? "CiukiOS is restarting..." : "CiukiOS is shutting down...";
-        body="Please wait."; break;
+        body="Please wait.";
+        if (u->state.flags&LGN_STATE_POWER_UNCERTAIN) {
+            head="Shutdown could not complete";
+            snprintf(line,sizeof(line),"Shutdown could not complete (error %d).\nA device or disk could not be stopped safely.\nIts resources remain reserved.\nUse the computer's reset button to restart CiukiOS.",-u->state.error);
+            body=line;
+        } else if (u->state.flags&LGN_STATE_POWER_STOPPED) {
+            head="It is now safe to turn off your computer";
+            if (u->state.error==-ENOTSUP)
+                body="Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.";
+            else {
+                snprintf(line,sizeof(line),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d.",-u->state.error);
+                body=line;
+            }
+        }
+        break;
     case LGN_MODE_UNAVAILABLE: head="Logon is not available";
         body=u->state.error==-ENOENT ?
             "The user accounts of this computer come from an earlier CiukiOS and must be converted before anyone can log on. This version cannot convert them yet. Turn off the computer." :

@@ -21,6 +21,11 @@ int main(int argc,char **argv)
     for (unsigned t=0;t<2;t++) {
         memset(&a,0,sizeof(a)); a.host.uninstall_list=entries; a.host.uninstall_run=remove_program;
         du_init(&u,pixels,CP_WIDTH,CP_HEIGHT); u.focused_window=1; assert(!cp_attach(&a,&u,CP_UNINSTALL)); du_theme_use(&u,themes[t]);
+        struct du_widget *tabs=du_get(&u,CP_SETUP_TABS);
+        assert(tabs && tabs->count==3 && tabs->active==0);
+        assert(!strcmp(tabs->items[0].text[0],"Install/Uninstall") &&
+               !strcmp(tabs->items[1].text[0],"Windows Setup") &&
+               !strcmp(tabs->items[2].text[0],"Startup Disk"));
         du_render(&u); char name[80]; snprintf(name,sizeof(name),"%s-add-remove",themes[t]); at_save(argv[1],name,&u);
         assert(a.uninstall_count==2 && du_get(&u,982)->count==2);
         struct du_event select={.type=DU_EV_SELECT,.id=982,.index=1}; u.event(&u,&select,u.user);

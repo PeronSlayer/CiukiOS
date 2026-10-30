@@ -25,6 +25,7 @@ static struct desktop d;
 static unsigned checked;
 static char launched[64], launched_arg[96];
 static unsigned launch_count;
+static char last_launch_args[2][CFG_PATH_MAX];
 
 static void event(unsigned type,int code,int value,int value2)
 {
@@ -53,6 +54,7 @@ static void frame_matches(const char *what)
 }
 static int fake_launch(struct desktop *dd,const struct desk_program *p)
 {
+    snprintf(last_launch_args[launch_count%2],CFG_PATH_MAX,"%s",dd->launch_arg ? dd->launch_arg : "");
     snprintf(launched,sizeof(launched),"%s",p->name);
     snprintf(launched_arg,sizeof(launched_arg),"%s",dd->launch_arg ? dd->launch_arg : "");
     return (int)(100+ ++launch_count);

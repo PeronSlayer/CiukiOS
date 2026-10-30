@@ -204,6 +204,9 @@ void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort();
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
 void klog(const char *fmt, ...)
 {
+    if (getenv("GUEST_FILE_FAILURE_TRACE") && (!strncmp(fmt,"[dosvm] dos-fail ",17) || !strncmp(fmt,"[dosvm] ifs-fail ",17))) {
+        va_list ap; va_start(ap,fmt); vprintf(fmt,ap); va_end(ap); putchar('\n');
+    }
     if (!uart_baud) return;
     char line[256];
     va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
@@ -893,10 +896,11 @@ static void trace_trap(const struct gcpu_event *ev)
         printf("    trace PM trap vec=%u err=%x at %04x:%08x op=%02x %02x ss:esp=%04x:%08x depth=%u\n", ev->vector, ev->err,
                cpu.tf.cs & 0xFFFF, cpu.tf.eip, op[0], op[1], cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp, gv->dpmi.depth);
     if (ev->vector == 13 && op[0] == 0xCD && (op[1] == 0x21 || op[1] == 0x31 || op[1] == 0x2F || op[1] == 0x20))
-        printf("    trace nest=%u slot=%u %s %04x:%04x INT %02x ax=%04x bx=%04x cx=%04x dx=%04x ss:sp=%04x:%04x ds=%04x es=%04x depth=%u clients=%u\n", nest, slot,
-               pm ? "PM " : "V86", cpu.tf.cs & 0xFFFF, cpu.tf.eip & 0xFFFF, op[1], cpu.tf.eax & 0xFFFF, cpu.tf.ebx & 0xFFFF,
-               cpu.tf.ecx & 0xFFFF, cpu.tf.edx & 0xFFFF, cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp & 0xFFFF,
-               (pm ? cpu.tf.ds : cpu.ds) & 0xFFFF, (pm ? cpu.tf.es : cpu.es) & 0xFFFF, gv->dpmi.depth, gv->dpmi.clients);
+        printf("    trace nest=%u slot=%u %s %04x:%08x INT %02x ax=%04x bx=%04x cx=%04x dx=%04x ss:sp=%04x:%08x ds=%04x es=%04x si=%08x di=%08x bp=%08x flags=%08x depth=%u clients=%u\n", nest, slot,
+               pm ? "PM " : "V86", cpu.tf.cs & 0xFFFF, cpu.tf.eip, op[1], cpu.tf.eax & 0xFFFF, cpu.tf.ebx & 0xFFFF,
+               cpu.tf.ecx & 0xFFFF, cpu.tf.edx & 0xFFFF, cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp,
+               (pm ? cpu.tf.ds : cpu.ds) & 0xFFFF, (pm ? cpu.tf.es : cpu.es) & 0xFFFF,
+               cpu.tf.esi,cpu.tf.edi,cpu.tf.ebp,cpu.tf.eflags,gv->dpmi.depth,gv->dpmi.clients);
 }
 /* f3-61 GUEST_INT21_TRACE=1: every INT 21h the guest's DOS kernel serves,
  * as one entry/return line. V86 INT 21h is matched to the kernel's IRET
@@ -906,7 +910,7 @@ static void trace_trap(const struct gcpu_event *ev)
  * only: the guest and the production monitor see the same traps. */
 static int i21_on = -1;
 static unsigned long i21_count;
-struct i21_entry { uint16_t cs, ip, ss, sp, ax, bx, cx, dx, si, ds; char path[48]; };
+struct i21_entry { uint16_t cs, ip, ss, sp, ax, bx, cx, dx, si, di, bp, ds, es, flags, vector; char path[128]; };
 static struct i21_entry i21_stack[48];
 static unsigned i21_depth;
 static void i21_string(uint32_t linear, char *out, size_t n)
@@ -923,16 +927,22 @@ static void i21_path(struct i21_entry *e)
 {
     unsigned ah = e->ax >> 8, al = e->ax & 255;
     e->path[0] = 0;
+    if (e->vector != 0x21) return;
+    bool si = ah == 0x60 || ah == 0x6C || (ah == 0x71 && (al == 0x60 || al == 0x6C || al == 0xA9));
     bool dx = ah == 0x39 || ah == 0x3A || ah == 0x3B || ah == 0x3C || ah == 0x3D || ah == 0x41 || ah == 0x43 ||
-              ah == 0x4B || ah == 0x4E || ah == 0x56 || ah == 0x5A || ah == 0x5B || (ah == 0x71 && al != 0xA1);
-    if (dx) i21_string(((uint32_t)e->ds << 4) + e->dx, e->path, sizeof(e->path));
-    else if (ah == 0x6C) i21_string(((uint32_t)e->ds << 4) + e->si, e->path, sizeof(e->path));
+              ah == 0x4B || ah == 0x4E || ah == 0x56 || ah == 0x5A || ah == 0x5B ||
+              (ah == 0x71 && (al == 0x39 || al == 0x3A || al == 0x3B || al == 0x41 || al == 0x43 || al == 0x4E || al == 0x56 || al == 0xA0));
+    unsigned off = si ? e->si : e->dx;
+    if (si || dx) i21_string(((uint32_t)e->ds << 4) + off, e->path,
+                            sizeof(e->path) < 65536u-off ? sizeof(e->path) : 65536u-off);
 }
 static void i21_line(const char *src, const struct i21_entry *e, uint32_t ax, uint32_t bx, uint32_t cx, uint32_t dx, uint32_t flags)
 {
-    printf("I21 n=%lu src=%s ax=%04x bx=%04x cx=%04x dx=%04x%s%s%s -> ax=%04x bx=%04x cx=%04x dx=%04x cf=%u ms=%llu\n",
-           ++i21_count, src, e->ax, e->bx, e->cx, e->dx, e->path[0] ? " path=\"" : "", e->path, e->path[0] ? "\"" : "",
-           ax & 0xFFFF, bx & 0xFFFF, cx & 0xFFFF, dx & 0xFFFF, flags & 1, (unsigned long long)g_ticks);
+    printf("I%02X n=%lu src=%s ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x ds=%04x es=%04x flags=%04x%s%s%s -> ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x ds=%04x es=%04x cf=%u ms=%llu\n",
+           e->vector, ++i21_count, src, e->ax, e->bx, e->cx, e->dx, e->si, e->di, e->bp, e->ds, e->es, e->flags,
+           e->path[0] ? " path=\"" : "", e->path, e->path[0] ? "\"" : "",
+           ax & 0xFFFF, bx & 0xFFFF, cx & 0xFFFF, dx & 0xFFFF, (uint16_t)cpu.tf.esi, (uint16_t)cpu.tf.edi,
+           (uint16_t)cpu.tf.ebp, (uint16_t)cpu.ds, (uint16_t)cpu.es, flags & 1, (unsigned long long)g_ticks);
 }
 static void i21_observe(const struct gcpu_event *ev)
 {
@@ -941,13 +951,15 @@ static void i21_observe(const struct gcpu_event *ev)
     uint16_t cs = (uint16_t)cpu.tf.cs, ip = (uint16_t)cpu.tf.eip, ss = (uint16_t)cpu.tf.user_ss, sp = (uint16_t)cpu.tf.user_esp;
     uint8_t op[2] = {0};
     if (dosvm_read(gv, ((uint32_t)cs << 4) + ip, op, 2)) return;
-    if (op[0] == 0xCD && op[1] == 0x21) {
+    if (op[0] == 0xCD && (op[1] == 0x21 || op[1] == 0x2F)) {
         if (i21_depth == sizeof(i21_stack) / sizeof(i21_stack[0])) {
             memmove(i21_stack, i21_stack + 1, sizeof(i21_stack) - sizeof(i21_stack[0])); i21_depth--;
         }
         struct i21_entry *e = &i21_stack[i21_depth++];
-        *e = (struct i21_entry){cs, (uint16_t)(ip + 2), ss, sp, (uint16_t)cpu.tf.eax, (uint16_t)cpu.tf.ebx,
-                                (uint16_t)cpu.tf.ecx, (uint16_t)cpu.tf.edx, (uint16_t)cpu.tf.esi, (uint16_t)cpu.ds, ""};
+        *e = (struct i21_entry){.cs=cs, .ip=(uint16_t)(ip+2), .ss=ss, .sp=sp, .ax=(uint16_t)cpu.tf.eax,
+            .bx=(uint16_t)cpu.tf.ebx, .cx=(uint16_t)cpu.tf.ecx, .dx=(uint16_t)cpu.tf.edx,
+            .si=(uint16_t)cpu.tf.esi, .di=(uint16_t)cpu.tf.edi, .bp=(uint16_t)cpu.tf.ebp,
+            .ds=(uint16_t)cpu.ds, .es=(uint16_t)cpu.es, .flags=(uint16_t)cpu.tf.eflags, .vector=op[1]};
         i21_path(e);
         return;
     }
@@ -966,22 +978,31 @@ static void i21_observe(const struct gcpu_event *ev)
     }
     if (op[0] == 0xCD && op[1] == 0xFE && cs == 0xF000 && ip == DPMI_RM_RETURN && gv->dpmi.depth) {
         const struct dpmi_record *r = &gv->dpmi.rec[gv->dpmi.depth - 1];
-        if (r->kind != DPMI_REC_REALCALL && (r->kind != DPMI_REC_REFLECT || r->vector != 0x21)) return;
+        if (r->kind != DPMI_REC_REALCALL && (r->kind != DPMI_REC_REFLECT || (r->vector != 0x21 && r->vector != 0x2F))) return;
         struct i21_entry e = {0};
         if (r->kind == DPMI_REC_REALCALL) {
             uint32_t lin; uint8_t b[0x32]; uint16_t ivt[2];
-            if (!dpmi_ptr(gv, r->sel, r->off, sizeof(b), false, &lin) || dosvm_read(gv, lin, b, sizeof(b)) ||
-                dosvm_read(gv, 0x21 * 4, ivt, sizeof(ivt))) return;
+            if (!dpmi_ptr(gv, r->sel, r->off, sizeof(b), false, &lin) || dosvm_read(gv, lin, b, sizeof(b))) return;
             /* 0300h BL=21h, or 0301h/0302h straight into the INT 21h vector
              * (DOS/4GW calls the kernel's handler with 0302h). */
-            bool vector = r->arg[0] == 0x0300 ? r->vector == 0x21 : vm_u16(b + 0x2C) == ivt[1] && vm_u16(b + 0x2A) == ivt[0];
+            bool vector = false;
+            for (unsigned n=0x21;n<=0x2F;n+=0xE) {
+                if (dosvm_read(gv, n * 4, ivt, sizeof(ivt))) return;
+                if (r->arg[0] == 0x0300 ? r->vector == n : vm_u16(b + 0x2C) == ivt[1] && vm_u16(b + 0x2A) == ivt[0]) {
+                    vector=true; e.vector=(uint16_t)n; break;
+                }
+            }
             if (!vector) return;
             e.ax = vm_u16(b + 0x1C); e.bx = vm_u16(b + 0x10); e.cx = vm_u16(b + 0x18); e.dx = vm_u16(b + 0x14);
             e.si = vm_u16(b + 0x04); e.ds = vm_u16(b + 0x24);
+            e.di = vm_u16(b); e.bp = vm_u16(b + 0x08); e.es = vm_u16(b + 0x22); e.flags = vm_u16(b + 0x20);
             i21_path(&e);
         } else {
             e.ax = (uint16_t)r->saved.tf.eax; e.bx = (uint16_t)r->saved.tf.ebx;
             e.cx = (uint16_t)r->saved.tf.ecx; e.dx = (uint16_t)r->saved.tf.edx;
+            e.si = (uint16_t)r->saved.tf.esi; e.di = (uint16_t)r->saved.tf.edi; e.bp = (uint16_t)r->saved.tf.ebp;
+            e.ds = (uint16_t)r->saved.ds; e.es = (uint16_t)r->saved.es; e.flags = (uint16_t)r->saved.tf.eflags;
+            e.vector = r->vector;
         }
         i21_line(r->kind != DPMI_REC_REALCALL ? "reflect" : r->arg[0] == 0x0300 ? "dpmi0300" : r->arg[0] == 0x0301 ? "dpmi0301" : "dpmi0302", &e, cpu.tf.eax, cpu.tf.ebx, cpu.tf.ecx, cpu.tf.edx,
                  cpu.tf.eflags);

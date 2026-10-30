@@ -34,7 +34,7 @@ static uint8_t fx22_in(void *a,uint16_t p) { return fs_access() ? card_in(a,p) :
 static void fx22_out(void *a,uint16_t p,uint8_t b) { if (fs_access()) card_out(a,p,b); }
 static uint8_t fx22_read(void *a,unsigned o) { if (!fs_access()) return 0xFF; fx22_access(); return card_read(a,o); }
 static void fx22_write(void *a,unsigned o,uint8_t b) { if (fs_access()) { fx22_access(); card_write(a,o,b); } }
-static struct vga_hardware_bus fx22_bus={&fs_card,fx22_in,fx22_out,fx22_read,fx22_write};
+static struct vga_hardware_bus fx22_bus={&fs_card,fx22_in,fx22_out,fx22_read,fx22_write,true};
 
 static void fx22_switch(ucontext_t *from, ucontext_t *to, struct task *next)
 {
@@ -131,6 +131,7 @@ static void fx22_transfer(void)
     preempt_hook=fx22_preempt; sleep_hook=fx22_sleep;
     fx22_coroutine(&fx22_vm_ctx,&fx22_vm_stack,fx22_vm_main);
     fx22_coroutine(&fx22_display_ctx,&fx22_display_stack,fx22_display_main);
+    v->window_video_key=UINT64_C(1)<<63|1;          /* fx-acc4: a record before the switch */
     uint64_t began=g_ticks;
     fx22_switch(&fx22_main_ctx,&fx22_vm_ctx,v->task);
     preempt_hook=0; sleep_hook=0; g_current=&caller;
@@ -149,6 +150,10 @@ static void fx22_transfer(void)
 #ifndef FX22_HEAD_BASELINE
     CHECK(strstr(last_return_log,"transfer=1") && strstr(last_return_log,"park=parked") &&
           strstr(last_return_log,"capture=complete"));
+    /* fx-acc4: the record names the INT 10h in flight (AH=00h AL=03h), and
+     * the window states its layout again after the return. */
+    CHECK(strstr(last_return_log,"transfer=1 transfer_ax=0003 "));
+    CHECK(!v->window_video_key);
 #endif
     fx22_close(v);
     puts("PASS fx-22 transfer: Alt+Enter during the guest's INT 10h mode set keeps its text mode");

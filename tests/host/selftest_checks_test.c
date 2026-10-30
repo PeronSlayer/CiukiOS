@@ -138,7 +138,15 @@ void grants_console_timing(struct grants_console_timing *out)
     }
     *out = gate;
 }
-void selftest_request_registry_backup(void) { CHECK(t23 && desktop_running); backup_requested = true; backup_at = g_ticks; }
+void selftest_request_registry_backup(void)
+{
+    CHECK(t23 && desktop_running);
+    /* fx-accfix5: backup is requested only after all production DOS-window
+     * checks have passed and their fullscreen/VM/overlay state is gone. */
+    CHECK(strstr(log_text,"PASS dos.window ") && strstr(log_text,"PASS dos.return "));
+    CHECK(vm_created && !vm_live_flag && !fs_active && !overlay_exists);
+    backup_requested = true; backup_at = g_ticks;
+}
 bool selftest_figure(const char *name, char *tokens, size_t size)
 {
     if (!backup_requested || g_ticks - backup_at < 1500 || strcmp(name, "registry_backup")) return false;
@@ -319,6 +327,10 @@ uint32_t pmm_free_count(void) { return 32000; }
 uint32_t pmm_total_usable(void) { return 65000; }
 uint32_t pmm_refusals(void) { return 0; }
 uint32_t supervisor_desktop_pid(void) { return desktop_running ? 77 : 0; }
+/* The logon session's desktop owns the display some time after the trusted
+ * logon screen's first frames (acc-selftest 2026-10-29: about 30 s on QEMU). */
+static uint64_t session_at;
+uint32_t grants_display_pid(void) { return desktop_running && g_ticks >= session_at ? 78 : 0; }
 uint32_t supervisor_desktop_deaths(void) { return 0; }
 uint32_t supervisor_desktop_restarts(void) { return 0; }
 
@@ -443,6 +455,7 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
     CHECK(selftest_phase1_count <= 32 && selftest_phase2_count <= 32);
     selftest_model_run(&ops, selftest_phase1, selftest_phase1_count, r1, &s);
     desktop_running = profile;         /* supervisor_bootstrap starts the desktop */
+    session_at = g_ticks + 25000;      /* autologon after the logon screen */
     selftest_model_run(&ops, selftest_phase2, selftest_phase2_count, r2, &s);
     selftest_model_end(&ops, &s, details);
     uint64_t took = g_ticks - began;
@@ -467,6 +480,7 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
                 fprintf(stderr, "%s: %s %s (expected %s)\n", c->id, selftest_status_text(r->status), r->figures, expected);
             CHECK(!strcmp(selftest_status_text(r->status), expected));
             if (r->status == SELFTEST_SKIP) CHECK(selftest_has_token(r->figures, "reason"));
+            if (!strcmp(c->id, "desktop.start")) CHECK(strstr(r->figures, profile ? " session=1 session_ms=25" : " session=0 "));
         }
     CHECK(took <= limit_total);
     printf("%s: %u passed, %u failed, %u skipped in %llu ms (bounds %u ms), %u records\n",

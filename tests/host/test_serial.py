@@ -30,6 +30,9 @@ class SerialTests(unittest.TestCase):
     def test_irq_transmitter(self):
         self.run_fixture('serial_audio_test')
 
+    def test_reset_transmitter(self):
+        self.run_fixture('reboot_serial_test')
+
     def test_records(self):
         self.run_fixture('serial_record_test')
 

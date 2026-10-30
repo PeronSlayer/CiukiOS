@@ -4,6 +4,7 @@
 #include "../accounts/kernel_sys.h"
 #include <errno.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 static void clear(struct rb_client *c){if(c->body){memset(c->body,0,c->total);free(c->body);}c->body=NULL;c->received=c->total=c->op=0;c->request=c->expected=c->deadline=0;}
 static void close_client(struct rb_server *s,struct rb_client *c)
@@ -20,7 +21,8 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
 {
     if(status)n=0;size_t at=0;
     do{
-        if(rb_kernel_live(&s->kernel,c->lease))return -ESRCH;
+        int live=rb_kernel_live(&s->kernel,c->lease);
+        if(live){fprintf(stderr,"[registry] reply refused check=lease op=%u endpoint=%u error=%d\n",c->op,c->endpoint,live);return -ESRCH;}
         struct ciuki_message m={0};uint8_t *p=m.data;size_t take=n-at;if(take>192)take=192;
         rb_put32(p,0x31435343);rb_put32(p+4,1);rb_put32(p+8,64);rb_put32(p+12,4);
         rb_put32(p+16,c->op);rb_put32(p+20,2);rb_put64(p+24,c->request);rb_put32(p+32,c->endpoint);
@@ -47,15 +49,19 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return -ENOMEM;size_t n=0;
     int e=0;if(c->op<RB_WIN32&&c->total>=32&&rb_get64(c->body+16)!=expected)e=-EINVAL;
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
+    if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
+        fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;clear(c);
     if(s->broker.links[c->slot].stage||s->broker.links[c->slot].reply)c->deadline=acct_sys_monotonic_ms()+5000;
     return sent;
 }
 void rb_server_step(struct rb_server *s,unsigned idle_ms)
 {
-    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&
-        (rb_kernel_live(&s->kernel,s->clients[i].lease)||
-         (s->clients[i].deadline&&acct_sys_monotonic_ms()>=s->clients[i].deadline)))close_client(s,s->clients+i);
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
+        struct rb_client *c=s->clients+i;int live=rb_kernel_live(&s->kernel,c->lease);
+        int expired=c->deadline&&acct_sys_monotonic_ms()>=c->deadline;
+        if(live||expired){fprintf(stderr,"[registry] link retired check=%s endpoint=%u error=%d\n",live?"lease":"stream_deadline",c->endpoint,live);close_client(s,c);}
+    }
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(!s->clients[i].lease){
         uintptr_t lease=0;int fd=-1;uint32_t generation=0;int e=rb_kernel_accept(&s->kernel,&lease,&fd,&generation);if(e)break;
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}

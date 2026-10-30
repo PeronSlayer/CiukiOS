@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: MIT */
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
+#include <stdint.h>
+static int fixture_history_get(uint32_t,const char *,const char *,char *,unsigned);
+static int fixture_history_set(uint32_t,const char *,const char *,const char *);
+#define fm_registry_root_get fixture_history_get
+#define fm_registry_root_set fixture_history_set
 #include "fake.h"
 #ifndef __i386__
 #undef DT_UNKNOWN
@@ -35,12 +40,17 @@
 static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
 #undef INTERNET_OPTIONS_PATH
 #define INTERNET_OPTIONS_PATH findnet_options_path
+#include <pthread.h>
+static int startup_capture_thread;
+static char startup_worker_programs[128];
+static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
 static uint16_t startup_display_last_mode;
 /* Keep the cfg_writer.write member out of the write() syscall macro below. */
 #include "../../../apps/desktop/settings_io.h"
+#include "../../../apps/desktop/customize_io.h"
 #define CIUKI_RUNTIME_H
 #define CIUKI_RAW_H
 #define CU_PTR(p) ((uintptr_t)(p))
@@ -88,6 +98,7 @@ static DIR *scan_opendir(const char *path)
 {if(refuse_program_scan && !strcmp(path,"/Programs")){errno=ENOENT;return NULL;}return opendir(path);}
 #define opendir scan_opendir
 #define main desktop_main
+#define pthread_create startup_thread_create
 #ifdef DESK_FOOTPRINT_TEST
 static const char *sequence_settings_path;
 static unsigned sequence_main_reads;
@@ -142,7 +153,44 @@ static inline uint32_t shell_screen_unavailable(uintptr_t a,uintptr_t b,uintptr_
 #undef CU_CALL
 #define CU_CALL(n,a,b,c,d,e,f) shell_screen_unavailable(a,b,c,d,e,f)
 #endif
+/* Inject failures at the existing registry boundary; production history
+ * parsing, persistence order, worker completion and UI scheduling run below. */
 #include "../../../apps/desktop/desktop.c"
+#undef fm_registry_root_get
+#undef fm_registry_root_set
+extern int fm_registry_root_get(uint32_t,const char *,const char *,char *,unsigned);
+extern int fm_registry_root_set(uint32_t,const char *,const char *,const char *);
+static int history_fixture,history_fixture_error,history_fixture_set_fail;
+static unsigned history_fixture_sets;
+static char history_fixture_order[27],history_fixture_command[DESK_RUN_MAX+2];
+static int fixture_history_get(uint32_t root,const char *key,const char *name,char *out,unsigned cap)
+{
+    if (!history_fixture) return fm_registry_root_get(root,key,name,out,cap);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));
+    if (history_fixture_error) return history_fixture_error;
+    snprintf(out,cap,"%s",!strcmp(name,"MRUList") ? history_fixture_order : history_fixture_command);return 0;
+}
+static int fixture_history_set(uint32_t root,const char *key,const char *name,const char *value)
+{
+    if (!history_fixture) return fm_registry_root_set(root,key,name,value);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));history_fixture_sets++;
+    if (history_fixture_set_fail && !strcmp(name,"MRUList")) return -EPIPE;
+    if (!strcmp(name,"MRUList")) snprintf(history_fixture_order,sizeof(history_fixture_order),"%s",value);
+    else snprintf(history_fixture_command,sizeof(history_fixture_command),"%s",value);
+    return 0;
+}
+/* Lifecycle flush uses the real desktop worker; only the broker RPC is faked. */
+static pthread_mutex_t flush_fixture_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flush_fixture_changed=PTHREAD_COND_INITIALIZER;
+static int flush_fixture_error,flush_fixture_block;
+int desk_w32_flush(void)
+{
+    pthread_mutex_lock(&flush_fixture_lock);
+    while(flush_fixture_block)pthread_cond_wait(&flush_fixture_changed,&flush_fixture_lock);
+    int error=flush_fixture_error;
+    pthread_mutex_unlock(&flush_fixture_lock);
+    return error;
+}
 #undef cfg_read_at
 #undef CU_CALL
 #undef write
@@ -165,6 +213,35 @@ static int footprint_master_save(const char *directory,unsigned left,unsigned ri
 }
 #endif
 #undef main
+#undef pthread_create
+#ifndef DESK_FOOTPRINT_TEST
+/* The new startup regression stops before the scan thread can touch a VFS. */
+const struct fm_vfs *fm_native_vfs(void) { assert(!"unexpected native VFS access");return NULL; }
+#endif
+static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
+                                 void *(*entry)(void *),void *arg)
+{
+    if(startup_capture_thread && entry==links_thread) {
+        struct links_worker *w=arg;
+        snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
+        return EAGAIN;
+    }
+    return pthread_create(thread,attr,entry,arg);
+}
+static void test_initial_personal_programs(void)
+{
+    struct desktop d;desk_init(&d,&fake_ops,640,480);
+    char *previous=getenv("USERPROFILE");previous=previous ? strdup(previous) : NULL;
+    assert(!setenv("USERPROFILE","/Windows/Profiles/u000003e8",1));
+    startup_capture_thread=1;startup_worker_programs[0]=0;
+    shell_discovery_start(&d,0);
+    startup_capture_thread=0;du_file_icons_stop();
+    assert(!strcmp(startup_worker_programs,"/Windows/Profiles/u000003e8/Start Menu/Programs"));
+    assert(!strcmp(startup_worker_programs,d.sh.profile.programs));
+    if(previous){assert(!setenv("USERPROFILE",previous,1));free(previous);}else assert(!unsetenv("USERPROFILE"));
+    fake_reset();
+    puts("PASS fx-acc2-q3 startup: shortcut worker captures personal Programs after profile initialization");
+}
 #undef close
 #undef open
 #undef fcntl
@@ -1558,6 +1635,22 @@ static void test_g9_run(void)
     desk_focus(&d,run); w->history_requested=0; w->history_done=1;
     strcpy(w->history.order,"a"); strcpy(w->history.commands[0],"hello");
     links_service(&d); assert(!strcmp(d.sh.run->history.order,"a"));
+    history_fixture=1;history_fixture_error=-EPIPE;
+    strcpy(w->history_save,"hello --again");w->history_requested=0;w->history_busy=1;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !w->history_requested && !strcmp(w->history_save,"hello --again"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello") && !run_history_idle());
+    assert(!d.sh.notification.active);
+    d.now_ns=w->history_retry_ns;links_service(&d);assert(w->history_requested);
+    history_fixture_error=0;history_fixture_set_fail=1;w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !strcmp(w->history_save,"hello --again") && !history_fixture_order[0]);
+    assert(!strcmp(history_fixture_command,"hello --again\\1") && !d.sh.notification.active);
+    history_fixture_set_fail=0;d.now_ns=w->history_retry_ns;links_service(&d);w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(!w->history_retry_ns && !w->history_save[0] && !strcmp(history_fixture_order,"a"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello --again") && history_fixture_sets==4 && !d.sh.notification.active);
+    history_fixture=0;
     struct desk_launch_request request={.origin=DESK_LAUNCH_RUN}; strcpy(request.run_command,missing);
     desk_launch_completed(&d,&request,"game.exe",-ENOEXEC); assert(d.sh.run && !strcmp(d.sh.run_text,missing));
     assert(!d.sh.run_save_count);
@@ -1571,6 +1664,24 @@ static void test_g9_run(void)
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
     puts("PASS G9 production Run: case-insensitive environment, native launch/history, external worker queue/busy/completion, error correction, late native failure/success");
 }
+#ifndef DESK_FOOTPRINT_TEST
+static void test_custom_launch_result(void)
+{
+    extern int customize_launch_result;
+    extern struct desk_launch_record customize_launched;
+    char directory[]="/tmp/ciuki-custom-launch-XXXXXX";assert(mkdtemp(directory));
+    char path[512];snprintf(path,sizeof(path),"%s/Game.lnk",directory);
+    assert(!sh_shortcut_add(directory,"C:\\Games\\quake3.exe","Game","+set r_mode 3"));
+    customize_launch_result=15;
+    assert(!custom_open_path(path) && !strcmp(customize_launched.target,"C:\\Games\\quake3.exe"));
+    assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
+    customize_launch_result=0;assert(!custom_open_path(path));
+    customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
+    assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
+    customize_launch_result=15;assert(!unlink(path));assert(!rmdir(directory));
+    puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
+}
+#endif
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -1665,6 +1776,10 @@ static void test_failed_settings_snapshot(void)
 }
 int main(int argc,char **argv)
 {
+    #ifndef DESK_FOOTPRINT_TEST
+    test_custom_launch_result();
+    #endif
+    test_initial_personal_programs();
     test_failed_settings_snapshot();
     if (argc==2 && !strcmp(argv[1],"--g26c-path")) { test_g26c_path_queue();return 0; }
     if (argc==2 && !strcmp(argv[1],"--slow-media-panel")) { test_slow_media_panel(); return 0; }
@@ -1836,6 +1951,7 @@ int main(int argc,char **argv)
     test_end_session();
     test_dos_mode_session();
     test_t23_hang_close();
+    test_close_run_focus();
     return 0;
 }
 

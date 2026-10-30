@@ -222,12 +222,16 @@ void desk_drop_client(struct desktop *d, int i)
  * quiet boots (the state was only drawn on the caption and the task button):
  * cause ping = a PING unanswered for 5 s, busy = the v3 delivery ring full,
  * pong = the program answered again, drained = the ring drained. */
-static void unresponsive_record(const struct desk_client *c, int state, const char *cause)
+static void unresponsive_record(struct desktop *d, const struct desk_client *c, int state, const char *cause)
 {
-    char line[160], app[25];
+    char line[240], app[25];
+    const struct desk_client *transport=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
     desk_diag_token(app, sizeof(app), c->application[0] ? c->application : c->title);
-    int n = snprintf(line, sizeof(line), "[desktop] not-responding pid=%u window=%u state=%d cause=%s app=%s",
-                     (unsigned)c->pid, (unsigned)c->window_id, state, cause, app);
+    int n = snprintf(line, sizeof(line), "[desktop] not-responding pid=%u window=%u state=%d cause=%s app=%s ping=%u sent_ns=%llu empty_ns=%llu now_ns=%llu",
+                     (unsigned)c->pid, (unsigned)c->window_id, state, cause, app, c->serial,
+                     (unsigned long long)c->ping_sent_ns,
+                     (unsigned long long)(transport->rx_tracked ? transport->rx_empty_ns : d->drain_ns),
+                     (unsigned long long)client_clock(d));
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
 /* f2-91: v3 pointer motion is merged exactly like older protocols when the client is behind (last
@@ -254,8 +258,8 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window) continue;
-        if (busy && !w->unresponsive) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(w,1,"busy"); }
-        else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(w,0,"drained"); }
+        if (busy && !w->unresponsive) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
+        else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(d,w,0,"drained"); }
         else continue;
         desk_damage_add(&d->damage,desk_outer(w),d->width,d->height);
         /* fx-2: the task button shows the state too ("Not responding"). */
@@ -1353,7 +1357,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->ping_pending = c->ping_queued = 0; c->next_ping_ns = d->now_ns + 1000000000ull;
             if (c->unresponsive) {
                 c->unresponsive = 0;
-                unresponsive_record(c, 0, "pong");
+                unresponsive_record(d, c, 0, "pong");
                 desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
                 if (d->shell) desk_damage_add(&d->damage, desk_task_button(d, i), d->width, d->height);
             }
@@ -1547,6 +1551,28 @@ void desk_saver_tick(struct desktop *d)
     }
 }
 
+/* Keep the IPC budget shared by the live desktop and its host replay. */
+void desk_receive_turn(struct desktop *d, int i,
+    int (*receive)(int, struct ciuki_message *, uint32_t))
+{
+    if (i<0 || i>=DESK_CLIENTS || !receive) return;
+    struct desk_client *c=&d->clients[i];
+    if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
+    c->rx_tracked=1;
+    c->rx_empty_ns=0;
+    for (unsigned n=0;n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending;n++) {
+        struct ciuki_message m;
+        int r=receive(c->channel,&m,DONTWAIT);
+        if (r==1) desk_receive(d,i,&m);
+        else {
+            if (r<0 && errno==EAGAIN) c->rx_empty_ns=client_clock(d);
+            else if (!r || errno!=EINTR) desk_drop_client(d,i);
+            break;
+        }
+    }
+    desk_flush(d,i);
+}
+
 void desk_heartbeat(struct desktop *d, uint64_t now)
 {
     d->now_ns = now;
@@ -1576,14 +1602,17 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
             desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now;
             session_ping_sent(d,i);
         }
-        /* One rule for every application: a PING unanswered for 5 s marks the window, but only when the desktop
-         * itself drained the channels after that deadline. A desktop-owned wait (a synchronous VFS lookup in a
-         * launch, a present, a worker mailbox) leaves the PONG unread in the channel and must not be charged
-         * to the application (f2-88). */
+        /* A bounded IPC turn may leave a PONG queued. Only EAGAIN on this
+         * transport after the deadline proves there is no answer to read.
+         * V3 windows share their anchor's receive queue. Direct protocol
+         * fixtures bypass receiving and retain their explicit drain clock. */
+        struct desk_client *transport=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+        uint64_t drained=transport->rx_tracked ? transport->rx_empty_ns : d->drain_ns;
+        int observed=(!transport->rx_tracked && !drained) || drained>=c->ping_sent_ns+5000000000ull;
         if (c->ping_pending && !c->ping_queued && now >= c->ping_sent_ns && now - c->ping_sent_ns >= 5000000000ull && !c->unresponsive &&
-            (!d->drain_ns || d->drain_ns >= c->ping_sent_ns + 5000000000ull)) {
+            observed) {
             c->unresponsive = 1;
-            unresponsive_record(c, 1, "ping");
+            unresponsive_record(d, c, 1, "ping");
             if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
             if (c->window && d->shell) desk_damage_add(&d->damage, desk_task_button(d, i), d->width, d->height);
         }
@@ -1949,6 +1978,17 @@ void desk_request_close(struct desktop *d, int i)
     if (d->shell_test && d->shell_stage==4 && c->pid==d->shell_pid) d->shell_stage=5;
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }
+/* A delayed WM_CLOSE timeout has no foreground permission after the user
+ * moved on. In particular its Cancel mnemonic must not consume typing in
+ * Run (acc-accounts d63b25c1). Keep the close pending until the application's
+ * visible window is foreground again. Explicit End Task and session shutdown
+ * have their own user-requested escalation paths. Share this with the wake
+ * deadline: a deferred prompt must not keep polling an expired timer. */
+static int close_prompt_foreground(const struct desktop *d, const struct desk_client *c)
+{
+    return !c->minimized && !d->sh.levels && !d->sh.switcher && d->focus>=0 &&
+           d->clients[d->focus].window && d->clients[d->focus].pid==c->pid;
+}
 void desk_close_timeouts(struct desktop *d)
 {
     if (d->power.state) return; /* shutdown owns its three-second deadline */
@@ -1969,6 +2009,7 @@ void desk_close_timeouts(struct desktop *d)
         struct desk_client *c=&d->clients[i];
         if (!c->window || c->internal || !c->closing || !c->close_sent_ns || c->version==DESK_VERSION || !c->pid ||
             !c->unresponsive || d->now_ns<c->close_sent_ns+DESK_HUNG_NS || d->now_ns<c->hang_retry_ns) continue;
+        if (!close_prompt_foreground(d,c)) continue;
         c->close_sent_ns=0; /* one dialog per close request */
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
         return;
@@ -2526,7 +2567,11 @@ static void power_busy(struct desktop *d)
     struct desk_power_sequence *p=&d->power;
     const char *verb=p->action==1 ? "restart" : "turn off";
     p->state=DESK_POWER_BUSY;
-    if (p->call_stuck) {
+    if (p->flush_error) {
+        snprintf(p->text,sizeof(p->text),"Registry changes could not be saved (error %d).\n"
+                 "The session remains open. Cancel and try again, or click Force\n"
+                 "to continue; changes not written to disk may be lost.",p->flush_error);
+    } else if (p->call_stuck) {
         snprintf(p->text,sizeof(p->text),"%s is waiting for a disk operation that has not finished.\n"
                  "Click Force to %s the computer without waiting: information not yet\n"
                  "written to disk may be lost, and ScanDisk will check the disk at the next start.",
@@ -2566,7 +2611,7 @@ void desk_power_force(struct desktop *d)
      * even SIGKILL (a thread in a kernel wait that never ends), must not
      * leave the machine on: the second Force (or the first on a stuck call)
      * is the forced restart or power off. */
-    if (p->action!=3 && (p->call_stuck || p->aux_stuck || p->forced)) {
+    if (p->action!=3 && p->action!=DESK_ACTION_DOSMODE && (p->call_stuck || p->aux_stuck || p->forced)) {
         p->force_power=1;
         fprintf(stderr,"[desktop] power forced action=%d reason=%s\n",p->action,p->call_stuck ? "call-73-not-returned" : p->aux_stuck ? "desktop-work-not-finished" : "second-force");
     }
@@ -2631,21 +2676,17 @@ void desk_power_tick(struct desktop *d)
                 for (unsigned i=0; i<p->count; i++) if (power_live(d,&p->targets[i]) && !p->targets[i].terminated) power_terminate(d,&p->targets[i],SIGTERM);
                 if (d->now_ns<p->close_deadline+DESK_POWER_BUSY_NS) return;
             }
-            power_session_end(d);
-            return;
         }
         p->state=DESK_POWER_RETRY; p->next_try=d->now_ns;
         p->busy_deadline=d->now_ns+DESK_POWER_BUSY_NS;
     }
-    if (p->action==3 || p->action==DESK_ACTION_DOSMODE) {   /* Force after a log-off busy dialog: the programs were killed, then logon */
+    if ((p->action==3 || p->action==DESK_ACTION_DOSMODE) && p->state==DESK_POWER_FORCE) {   /* Force after a log-off busy dialog */
         int pending=0;
         for (unsigned i=0; i<p->count; i++) pending|=power_live(d,&p->targets[i]);
         if (pending && d->now_ns<p->next_try+DESK_POWER_BUSY_NS) return;
-        power_session_end(d);
-        return;
     }
     if (d->now_ns<p->next_try) return;
-    if (!p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
+    if (p->action!=3 && p->action!=DESK_ACTION_DOSMODE && !p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
         /* Review 3, finding 1: the desktop's own readiness (sound tail,
          * settings/wallpaper/folder/media/custom workers) is bounded; a
          * worker stuck behind a filesystem lock leads to the busy dialog
@@ -2660,6 +2701,22 @@ void desk_power_tick(struct desktop *d)
         return;
     }
     p->aux_started_ns=0;
+    if (!p->force_power && !((p->action==3 || p->action==DESK_ACTION_DOSMODE) && p->forced) && !p->session_flushed && d->session_flush) {
+        if (!p->flush_deadline) p->flush_deadline=d->now_ns+DESK_POWER_BUSY_NS;
+        int error=d->session_flush(d);
+        if (error) {
+            if (error!=-EAGAIN || !p->flush_error) p->flush_error=error<0 ? -error : error;
+            p->last_error=p->flush_error;
+            if (p->state==DESK_POWER_FORCE || d->now_ns>=p->flush_deadline) power_busy(d);
+            else p->next_try=d->now_ns+DESK_POWER_RETRY_NS;
+            return;
+        }
+        p->flush_error=0;p->session_flushed=1;
+    }
+    if (p->action==3 || p->action==DESK_ACTION_DOSMODE) {
+        power_session_end(d);
+        return;
+    }
     if (!p->prepared) { p->prepared=1; if (d->power_prepare) d->power_prepare(d); }
     int r;
     if (p->force_power) {
@@ -3118,7 +3175,8 @@ uint64_t desk_session_deadline(const struct desktop *d)
     }
     if (!s->state && !d->end_task.kind && !d->power.state) for (int i=0; i<DESK_CLIENTS; i++) {
         const struct desk_client *c=&d->clients[i];
-        if (c->window && c->closing && c->close_sent_ns && c->unresponsive && c->version!=DESK_VERSION) {
+        if (c->window && c->closing && c->close_sent_ns && c->unresponsive && c->version!=DESK_VERSION &&
+            close_prompt_foreground(d,c)) {
             uint64_t t=c->close_sent_ns+DESK_HUNG_NS;
             if (t<c->hang_retry_ns) t=c->hang_retry_ns;
             if (!next || t<next) next=t;
@@ -3597,10 +3655,13 @@ static int v3_order(struct desktop *d, int peer, int i, const struct desk_packet
 }
 static void input_state(struct desktop *d, int i, uint32_t request)
 {
+    _Static_assert(2u*DESK_APPEARANCE_PARTS*DESK_APPEARANCE_PART_BYTES==AP_HEX_BYTES,"appearance wire extent");
     struct desk_client *c=&d->clients[i];
     struct ciuki_message m;
     unsigned offset=c->version==DESK_V3_VERSION ? 16 : 4;
-    desk_message(&m,DESK_INPUT_STATE,offset+DESK_INPUT_VALUES*4+8);
+    struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+    int appearance=offset==16 && peer->v3_appearance;
+    desk_message(&m,DESK_INPUT_STATE,offset+DESK_INPUT_VALUES*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
     if(offset==16) {
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
         desk_put32(m.data+8,c->v3_id);desk_put32(m.data+12,c->v3_generation);
@@ -3608,7 +3669,24 @@ static void input_state(struct desktop *d, int i, uint32_t request)
     for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)desk_put32(m.data+offset+(k-1)*4,(unsigned)*cfg_input_field(&d->sh.cfg,k));
     desk_put32(m.data+offset+DESK_INPUT_VALUES*4,d->input_change_key);
     desk_put32(m.data+offset+DESK_INPUT_VALUES*4+4,d->input_change_flags);
-    desk_queue(d,i,&m);
+    if(appearance) {
+        /* Four bounded packets fit the 256-byte channel. A serial prevents
+         * mixed revisions if a nested USER callback refreshes preferences. */
+        static uint32_t serial;
+        if(!++serial) ++serial;
+        char encoded[AP_HEX_BYTES+1]={0};
+        if(d->sh.cfg.appearance_set) ap_encode(&d->sh.cfg.appearance,encoded);
+        unsigned at=offset+DESK_INPUT_VALUES*4+8;
+        for(unsigned part=0;part<DESK_APPEARANCE_PARTS;part++) {
+            desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
+            for(unsigned k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+                uint32_t value=0;
+                if(encoded[0]) ap_unhex(encoded+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&value);
+                m.data[at+8+k]=(uint8_t)value;
+            }
+            desk_queue(d,i,&m);
+        }
+    } else desk_queue(d,i,&m);
 }
 void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *out)
 {
@@ -3733,6 +3811,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,&p);
+        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
@@ -3774,7 +3853,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     if (owner>=0 && (d->clients[owner].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
                     if (anchor->awaiting_frame && !anchor->window_ns) anchor->window_ns=client_clock(d);
-                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i)); desk_focus(d,i);
+                    v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i));
+                    if (!c->minimized) desk_focus(d,i);
                     /* fx-2: its task button, as for a native window. */
                     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
                     return 0;
@@ -3849,6 +3929,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_INPUT_SETTINGS:
         error=input_setting(d,&p);
+        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
         if(!error)input_state(d,i,p.request);
         break;
     case DESK_DAMAGE: case DESK_V3_PRESENT: {
@@ -3925,6 +4006,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (c->closing && !p.flags) { c->closing=0; c->close_later=0; desk_damage_add(&d->damage,desk_outer(c),d->width,d->height); }
         break;
     case DESK_V3_ACTIVATE:
+        /* Activation alone must never show a hidden window. */
+        if (p.focused && c->minimized==2) { error=-EINVAL; break; }
         if (p.focused) { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;
@@ -4015,7 +4098,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_PONG:
         if (c->ping_pending && p.serial==c->serial) {
             if (c->unresponsive) {
-                unresponsive_record(c,0,"pong");
+                unresponsive_record(d,c,0,"pong");
                 desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
                 if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
             }

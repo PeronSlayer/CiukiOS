@@ -769,6 +769,15 @@ There are at most 64 cached links (32 initial Programs slots, remaining slots
 for Desktop), 128 scanned directory entries per root and three directory levels
 under Programs. The Start menu shows eight shortcuts plus the native Programs
 folder view, which provides keyboard scrolling for the complete cached list.
+For the seeded Programs snapshot, common and personal groups merge recursively
+by case-insensitive relative name. Personal shortcuts replace common shortcuts
+with the same display name. Physical snapshot paths remain available for edits
+and launch. The 24-entry folder menu keeps its scrolling and, on overflow, its
+More action opens every physical folder contributing to that group, so personal
+entries remain reachable. This applies the fx-acc-round4 Amendment 1 policy;
+Microsoft's [CSIDL reference](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+distinguishes the common and personal Programs directories. It is a modern API
+reference, not evidence that Windows 98 used its example XP paths.
 Labels are sorted; activation reads the link again on the worker. No temporary
 file, command interpreter or v2 single-argument conversion is used.
 

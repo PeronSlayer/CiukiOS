@@ -1,4 +1,4 @@
-/* Bounded virtual VGA/PIT/PIC I/O at an actual trapped instruction boundary.
+/* Bounded virtual VGA/PIT/PIC/game-port I/O at a trapped instruction boundary.
  * No speculative memory writes, branch execution or physical I/O. Ordinary
  * MOV/INC setup is committed only when followed by another supported I/O cycle.
  * TF, watchpoints, IF restoration, shadows, enabled IRQs and rescheduling
@@ -42,7 +42,7 @@ static bool burst_blocked(const struct dosvm *v, const struct v86_frame *f)
 static bool io_hot_port(uint16_t port)
 {
     return (port >= 0x40 && port <= 0x43) || port == 0x388 || port == 0x389 ||
-        port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1;
+        port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1 || port == 0x201;
 }
 /* Common byte cycles and VGA word OUTs need no generic decoder. Other
  * prefixes, dword and string operations retain the scalar checks. */
@@ -194,7 +194,9 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
         if (!big && (n.tf.eip > 0xFFFF || len > 0x10000u - n.tf.eip)) return 0;
         uint32_t value = n.tf.eax;
         *f = n; /* setup instructions retired even if the I/O fails */
-        int e = v86_io(&v->monitor, port, width, write, &value);
+        int e;
+        if (!dosvm_io_hot(v, port, width, write, &value, &e))
+            e = v86_io(&v->monitor, port, width, write, &value);
         v->perf.cause = cause; /* mixed bursts retain their first port's cost */
         if (e) return e;
         if (!write) {

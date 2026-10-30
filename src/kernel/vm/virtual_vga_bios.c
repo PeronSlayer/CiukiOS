@@ -654,11 +654,10 @@ static int set_mode(cvbios *b, cvbios_regs *r)
         uint32_t source;
         unsigned height;
         if (rom_font(b, CVBIOS_FONT_8X16, &height, &source)) load_font(b, source, 0, 256, 0, 16);
-    } else {
-        font = b->font[m->char_height == 8 ? CVBIOS_FONT_8X8 :
-                       m->char_height == 14 ? CVBIOS_FONT_8X14 : CVBIOS_FONT_8X16];
-        if (font) set_vector(b, 0x43, font);
     }
+    font = b->font[m->char_height == 8 ? CVBIOS_FONT_8X8 :
+                   m->char_height == 14 ? CVBIOS_FONT_8X14 : CVBIOS_FONT_8X16];
+    if (font) set_vector(b, 0x43, font);
     ++b->mode_sets;
     return 1;
 }

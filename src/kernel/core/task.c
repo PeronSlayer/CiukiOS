@@ -598,9 +598,16 @@ static void priority_update(struct task *t)
      * producer level changes after it, so the interval keeps its budget. */
     if (t == g_current && cpu_account) cpu_account();
     t->producer_priority = (uint8_t)producer;
-    if (t->state == T_READY) rq_remove(t);
+    /* Relink only a task that is on a ready list. schedule() keeps the task
+     * rq_pop chose T_READY but unlinked until it runs, and cpu_switch's
+     * charge can flip the producer budget (producer_refresh_all) in between:
+     * linking it here put it on the list twice once it was preempted, a
+     * cycle that rq_pop walked forever with IF clear (acc-quake3 freeze,
+     * integration 11b, 2026-10-29). Same rule as share_set. */
+    bool queued = t->state == T_READY && rq_linked(t);
+    if (queued) rq_remove(t);
     t->effective_priority = p;
-    if (t->state == T_READY) rq_link(t);
+    if (queued) rq_link(t);
     if (g_current && ((t->state == T_READY && p > g_current->effective_priority) || t == g_current))
         g_need_resched = true;
     if (ksync_priority_changed) ksync_priority_changed(t);

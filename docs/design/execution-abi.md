@@ -594,9 +594,13 @@ Panic output remains immediate; explicit operator/evidence overlays remain
 synchronous. No normal console drawing occurs while the desktop owns the grant.
 
 The device-priority cpustat task emits the research section 5 records every
-2000 ms in verbose/test boots, and on a threshold in normal boots. A complete
-`[desktop] stall` diagnostic submitted to the console stream wakes it for an
-immediate report. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
+2000 ms in verbose/test boots, and on a threshold in normal boots. Normal
+boots admit at most one full dump per 60 seconds. A complete `[desktop] stall`
+diagnostic submitted to the console stream requests a report using the same
+budget; only an admitted request wakes the reporter (`fx-acc-serialcap`).
+Sampling and counter resets continue between published windows. Repeated
+donation-cycle warnings share a one-second limit across the two kwait paths;
+every cyclic edge is still refused. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
 before calibration); IRQ time is separated from task shares. Timer samples
 separate kernel and user/VM86 execution. The class shares total 1000 permille
 (rounding belongs to normal); reaping preserves class totals and reports
@@ -1532,6 +1536,7 @@ reserved zeros. No hardware address or user DMA mapping is returned.
 | AUDIO_RESET | 0x4106 | ciuki_audio_command / 16 |
 | AUDIO_REFILL_READ | 0x4107 | ciuki_audio_command / 16 |
 | AUDIO_GET_PRODUCER | 0x4108 | ciuki_audio_producer / 32 (f1-101) |
+| AUDIO_SET_PRODUCER_TARGET | 0x4111 | ciuki_audio_producer_target / 16 (fx-w32audio amendment 1) |
 | MIXER_GET_MASTER | 0x4201 | ciuki_mixer_master / 32 |
 | MIXER_SET_MASTER | 0x4202 | ciuki_mixer_master / 32 |
 | MIXER_REFRESH_MASTER | 0x4204 | ciuki_mixer_master / 32 (f1-100) |
@@ -1558,6 +1563,7 @@ limits bound urgency and do not promise a hardware completion time.
 | command | reserved[2] |
 | status | queued_frames, state (0=idle,1=started,2=failed), output_rate, generation, u64 accepted_frames, consumed_frames, output_frames, fetched_frames, source_starvation, fifo_errors, dma_halts, deadline_misses; i32 last_error; stream_generation, max_service_us, max_irq_us, transport_frames, latency_frames |
 | producer (f1-101) | flags (1 behind, 2 boosted, 4 withheld by the budget), boosts, over_budget, producers, u64 boost_us; output only, like status |
+| producer target | output_frames, reserved |
 
 F1-101 amendment (2026-10-22): the kernel raises the producers of a native
 stream that is behind its target lead. The mixer measures the lead (frames
@@ -1572,6 +1578,18 @@ operation sets the state: `AUDIO_GET_PRODUCER` only reports it, with the
 stream's boost episodes, budget withholdings and boosted CPU since the
 stream was opened or reset. Validation:
 `docs/validation/f1-101-audio-producer-priority.md`.
+
+Fx-w32audio amendment 1: a producer with a smaller queue declares its target
+with `AUDIO_SET_PRODUCER_TARGET` before producing. The target is in output
+frames after resampling, must exceed 256 and fit the configured stream ring.
+The mixer enters behind below `target - 256` and recovers at `target`.
+Omitting the declaration preserves the native 1536/1792 thresholds; DOS SB16
+is unchanged. A configured/MIDI stream rejects changes with EBUSY. Reset
+retains the target; setting the format restores the default. Version, size,
+reserved and user-copy validation follow the other copied controls. WinMM
+declares `512 * output_rate / engine_rate`. The existing producer roles,
+shared budget and donation cap remain unchanged. See
+`docs/design/win32-audio-worker.md` for priority comparisons and replay bounds.
 
 | master | left, right, mute (0/1), save_state (0=defaults,1=saved,2=applied_unsaved), i32 save_error, reserved |
 
@@ -2287,9 +2305,50 @@ server serializes operations from all accepted channels. Disconnect flushes dirt
 hives and closes the PID's registry handles/local atoms/windows. A reconnect
 does not replay mutations with ambiguous completion. Deleted key handles return
 1018 until close; registry handles belong to one PID and never alias a stale
-handle after restart. The directory checkpoints atoms and HWND metadata before
-publication; a persisted high-water reservation prevents handle reuse across
-server lifetimes. Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
+handle after restart. Atom changes and the HWND high-water reservation are written before
+publication as bounded checksummed deltas into the VFS cache, without fsync or
+barriers (fx-q3resp amendment 1). Each delta contains only the changed atom or
+reservation, not a directory copy. This survives a w32srv **process** crash;
+power-cut durability for atoms is not required. Microsoft's
+[GlobalAddAtom](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globaladdatoma)
+describes reference-counted strings in memory, surviving a client's exit.
+Windows 98 atoms do not survive a system restart; CiukiOS's crash recovery is
+an additional server-lifetime guarantee, not a power-failure contract.
+The directory checkpoint remains lazy: changes mark it dirty, and it commits
+once dirty for 2000 ms (`wr_tick`, in session-only servers too) or at `wr_flush`
+(disconnect, orderly exit, profile switch and server stop). Only a successful
+checkpoint permits journal compaction; journal capacity exhaustion refuses a
+mutation without forcing a barrier. Failed checkpoints retry after 2000 ms.
+A w32srv crash may lose window metadata changed since the last checkpoint;
+it never loses an acknowledged atom, and an issued HWND or atom id is never
+reused within the recovered server lifetime. The journal also preserves atom
+reference counts, deletions and reservation boundaries across checkpoints.
+The SYSTEM registry broker (sec-k06) applies the same lazy hive rule
+since fx-acc4: requests leave hives dirty, and they commit after 2000 ms, on
+RegFlushKey, when a client link closes, on a profile switch, before a Registry
+Checker backup, on an orderly stop and when the desktop ends the session (Log
+Off, Restart, Shut Down: `desk_w32_flush` in `apps/desktop/desktop.c`
+`logon_end`, before LOGON's power call), never after every request. Windows 98
+does the same: "data is written to the registry when a flush occurs, that is,
+after changed data has aged more than a few seconds, or when an application
+intentionally flushes the data" (Windows 98 Resource Kit, chapter 31,
+local extraction `build/rskt/wrkc31_4.htm`); Microsoft's
+[RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+limits its guarantee to registry hives: production ntdll routes W32R_FLUSH
+only to REGISTRY, and the session-only window server rejects that request.
+RegFlushKey does not checkpoint the window directory. The same documentation
+notes that the registry is flushed lazily and that a flush is expensive.
+Orderly session end retains the session on a failed hive flush. The desktop
+runs the RPC on a worker, retries at its 250 ms shutdown cadence, and after
+5 s uses the existing busy dialog with Cancel and Force. A completed flush
+from a canceled request cannot satisfy a new request. Only an explicit forced
+transition bypasses this barrier. Registry broker SIGTERM/SIGINT retries at
+1 s intervals; after 5 s it reports teardown pending and retains dirty state,
+continuing paced recovery attempts until a flush succeeds.
+Window ALLOC and SET reject a mutation before publication when its serialized
+checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
+reconciliation maintain the same running byte count.
+Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
 exhaustion fails rather than wrapping. Global atoms survive a client's exit;
 local atoms are scoped to the accepted PID.
 

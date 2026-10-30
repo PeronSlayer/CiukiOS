@@ -60,6 +60,8 @@ def call99_actions(root):
     out |= set(re.findall(r'r\.action [!=]= (CIUKI_BOOT_CONFIG_\w+)', sysvc))
     out |= set(re.findall(r'r\.action [!=]= (CIUKI_SYSTEM_SETTING_\w+)', sysvc))
     out |= set(re.findall(r'case (CIUKI_SYSTEM_SETTING_\w+)', jobs))
+    components = _read(root, 'src/kernel/proc/syscalls_components.inc')
+    out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_COMPONENT_\w+)', components))
     out |= set(re.findall(r'job [!=]= (CIUKI_SYSTEM_JOB_\w+)', jobs))
     out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_SYSTEM_FONT_\w+)', sysvc))
     return sorted(out)
@@ -108,7 +110,9 @@ def derive(root):
     access, kinds = vfs(root)
     return {'syscall': syscalls(root), 'call101': call101(root), 'call99': call99(root),
             'call99-action': call99_actions(root), 'channel': channel(root), 'devctl': devctl(root),
-            'vfs-access': access, 'vfs-kind': kinds}
+            'vfs-access': access, 'vfs-kind': kinds,
+            'component-action': re.findall(r'(CP_COMPONENT_(?:REMOVE|ADD))=\d+',
+                _read(root, 'apps/control/components.h'))}
 
 # ---- policy classes ---------------------------------------------------------
 ANY = 'anyone'                         # public or own-process data, bounded copies
@@ -137,6 +141,12 @@ POL = 'tests/host/security/owner_policy_test.c'
 
 LWIP = 'tests/host/lwip/'
 MAP = {
+    'component-action': {
+        'CP_COMPONENT_REMOVE': (ADMIN + '; live query before every file; catalogue-bound SYSTEM mutation and verification',
+                                'tests/host/desktop/components_test.c::CP_COMPONENT_REMOVE'),
+        'CP_COMPONENT_ADD': (ADMIN + '; matching catalogue and checked CD hashes; SYSTEM mutation and verification',
+                             'tests/host/desktop/components_test.c::CP_COMPONENT_ADD'),
+    },
     'syscall': {
         'CIUKI_SYS_EXIT': (OWN + ' (F0)', PROC + '::task_exit'),
         'CIUKI_SYS_YIELD': (OWN + ' (F0)', 'tests/host/proc/report_routing_test.c::task_yield'),
@@ -255,6 +265,7 @@ MAP = {
         'CIUKI_RECOVERY_LOG': ('per action/scope', SVC),
         'CIUKI_RECOVERY_DRIVER_PACK': (ADMIN, SVC),
         'CIUKI_RECOVERY_SFC_RESTORE': (ADMIN, SVC),
+        'CIUKI_RECOVERY_COMPONENT': (ADMIN + '; SYSTEM catalogue-bound mutation and verification state', SVC),
         'CIUKI_RECOVERY_JOB': ('any live session subject or SYSTEM', SVC),
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
         'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
@@ -269,6 +280,8 @@ MAP = {
         'CIUKI_BOOT_CONFIG_SET': (ADMIN, SVC),
         'CIUKI_SYSTEM_LOG_LIST': ('MACHINE administrator; USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_READ': ('MACHINE administrator; USER own profile', SVC),
+        'CIUKI_COMPONENT_REMOVE': (ADMIN + '; sealed catalogue, preserve modified files, SYSTEM verification update', SVC),
+        'CIUKI_COMPONENT_ADD': (ADMIN + '; source read as caller, sealed size/hash, SYSTEM verification update', SVC),
         'CIUKI_SYSTEM_LOG_APPEND': ('MACHINE administrator (SCANDISK/SFC only); USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_REPLACE': ('USER own profile; MACHINE never', SVC),
         'CIUKI_SYSTEM_LOG_MACHINE': (ADMIN, SVC),

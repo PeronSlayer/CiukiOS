@@ -97,8 +97,14 @@ int ciuki_net_control(unsigned op,struct ciuki_net_control *c)
 { (void)op; (void)c; errno=ENODEV; return -1; }
 int ciuki_system_setting_set(unsigned setting,const char *text,size_t length)
 { (void)setting; (void)text; (void)length; errno=ENOSYS; return -1; }
+int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
+{ (void)fd; (void)op; (void)record; (void)size; errno=ENODEV; return -1; }
 int cp_program_list(struct cp_program_store *store,struct desk_uninstall_entry *out,unsigned cap)
 { (void)store; assert(cap); memset(out,0,sizeof(*out)); strcpy(out->name,"Fixture"); return 1; }
+int cp_program_shortcuts(struct cp_program_store *store,const char *path)
+{ (void)store; (void)path; assert(!"list-only worker must not remove shortcuts"); return -ENOSYS; }
+int cp_program_restore_shortcut(struct cp_program_store *store,const char *path)
+{ (void)store; (void)path; assert(!"list-only worker must not install shortcuts"); return -ENOSYS; }
 static int load_config(void *ctx,char *text,size_t cap,size_t *length)
 {
     (void)ctx; const char *cfg="wallpaper=none\nclock_seconds=1\n";
@@ -118,7 +124,7 @@ static void init_panel(struct cp_main *m,int page)
 }
 static void finish_panel(struct cp_main *m)
 {
-    cp_job_finish(&m->assets); cp_job_finish(&m->program_scan);
+    cp_job_finish(&m->assets); cp_job_finish(&m->program_scan); cp_job_finish(&m->setup_job); free(m->setup_cfg);
     cp_detach(&m->app); completion_stop(m);
     free(m->program_next); free(m->hwid_pci); free(m->hwid_usb);
 }
@@ -249,6 +255,34 @@ static int network_adopted(struct cp_main *m)
 {
     return !m->app.network_busy && m->app.network_loaded && !m->network_worker.active &&
            !strcmp(m->app.network_message,"Network status refreshed.");
+}
+static int setup_adopted(struct cp_main *m)
+{
+    return !m->app.setup_busy && m->app.setup_loaded && !m->setup_job.started && !m->app.setup.error &&
+        m->app.setup.count==1 && m->app.setup.rows[0].present==1;
+}
+static void component_worker(void)
+{
+    char folder[1024],path[1100];
+    snprintf(folder,sizeof(folder),"%s/setup-XXXXXX",getenv("TMPDIR")); assert(mkdtemp(folder));
+    snprintf(path,sizeof(path),"%s/system",folder); assert(!mkdir(path,0700));
+    snprintf(path,sizeof(path),"%s/Programs",folder); assert(!mkdir(path,0700));
+    snprintf(path,sizeof(path),"%s/Programs/mines",folder); FILE *f=fopen(path,"wb"); assert(f && fwrite("test",1,4,f)==4 && !fclose(f));
+    snprintf(path,sizeof(path),"%s/system/SETUP.LST",folder); f=fopen(path,"wb"); assert(f);
+    assert(fprintf(f,"CIUKICMP1\nC\tgames-native\tGames\tTest game.\nF\tgames-native\tF0000000.BIN\t4\t%064d\t/Programs/mines\n",0)>0 && !fclose(f));
+    static struct cp_main m;
+    init_panel(&m,CP_HOME); m.setup_root=folder;
+    m.app.host.setup_begin=setup_begin_io; m.app.host.setup_poll=setup_poll_io;
+    cp_open(&m.app,CP_UNINSTALL);
+    du_post(&m.ui,DU_EV_SELECT,CP_SETUP_TABS,1); assert(m.app.setup_busy && m.setup_job.started);
+    event_mode=1; event_panel=&m; adopted=setup_adopted; expected_timeout=-1;
+    assert(!control_run(&m) && waits==2 && !event_mode);
+    finish_panel(&m); adopted=NULL;
+    snprintf(path,sizeof(path),"%s/system/SETUP.LST",folder); assert(!unlink(path));
+    snprintf(path,sizeof(path),"%s/Programs/mines",folder); assert(!unlink(path));
+    snprintf(path,sizeof(path),"%s/system",folder); assert(!rmdir(path));
+    snprintf(path,sizeof(path),"%s/Programs",folder); assert(!rmdir(path)); assert(!rmdir(folder));
+    puts("PASS Windows Setup production worker: real manifest scan, completion wake and next-turn UI adoption without a heartbeat");
 }
 static void worker_pages(void)
 {
@@ -396,6 +430,6 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); independent_jobs(); guarded_adoption();
+    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

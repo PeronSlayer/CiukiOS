@@ -219,5 +219,15 @@ int main(void)
     advance(319999);assert(!desk_w32_shutdown());
     advance(320000);assert(desk_w32_shutdown()==1 && kills==2);
     puts("PASS w32srv shutdown bound: SIGKILL 10 s after SIGTERM, a reaped kill is a lost flush not a failed shutdown, unreaped 10 s later abandoned");
+    /* fx-acc-autoplay: reproduce the producer in a LOGON-owned session.
+     * The server reports no pending startup, but its windowless transport
+     * keeps awaiting_frame. AutoPlay must not wait for that flag forever. */
+    static struct desktop session;
+    session.logon_session=1; desk_w32_start(&session);
+    accept_pending=1; feedback_pending=0; advance(400000); desk_w32_poll(&session);
+    assert(session.clients[1].awaiting_frame && session.clients[1].launch_feedback_remote);
+    assert(!session.clients[1].window && !session.launch_remote_count && !session.launch_remote_until);
+    assert(session.clients[1].launched_ns==400000000000ull);
+    puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
     return 0;
 }

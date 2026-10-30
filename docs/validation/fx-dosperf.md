@@ -1,0 +1,359 @@
+# fx-dosperf: write-behind performance and capacity notification
+
+## Amendment 7: bounded diagnostics, cancellation and clean idle work
+
+Research and implementation decision, 2026-10-30. Re-read Microsoft's
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+and the owner's Windows 98 Resource Kit in place at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/`: `wrkc10_6.htm`,
+"VCACHE and CDFS Supplemental Cache", and `wrkc28_5.htm`, "VFAT File System".
+The primary sources describe protected-mode read/write caching and distinguish
+write-behind from synchronous File-Commit calls. They do not prescribe CiukiOS
+gate admission or timeout constants. This amendment retains that write-behind
+model and the existing durability protocol.
+
+The lead review's P1 was addressed first: both optional lazy-run diagnostic
+snapshots now try the provider gate once. If either sample cannot be taken,
+the paired diagnostic is omitted. Request-aware mandatory flush admission
+and uncancellable snapshot retirement remain intact. A diagnostic cannot
+keep `save_lazy_busy` pinned waiting for another provider operation.
+
+Capacity admission checks shared request status (including cancellation)
+before checking the local no-progress and hard-limit timers. Cancellation
+therefore retains the shared checker's precedence when both expire together.
+
+Clean idle work is skipped before private FAT writer-turn admission when
+the provider gate is free, the journal has no pending sectors or writeback,
+there is no failed-flush debt, and the private FAT has neither publication
+nor mirror repair pending. The observation has no preemption point under
+the existing IRQ guard. Production logical FAT writes bypass the shared dirty
+cache (`fat.c:writesec`), so those conditions establish a clean point without
+taking the private writer turn. A subsequent write rearms the idle deadline.
+Dirty capacity assistance, frozen batches, repair and failed-flush retries
+continue through the existing flush path.
+
+`tests/host/dosvm_persistent_test.inc` exercises production capacity/poll
+helpers with occupied provider gates before and after flush, cancellation
+at the 30-second and ten-minute boundaries (with and without simultaneous
+shared expiry), and clean idle work with an occupied private writer turn.
+The volume flush fixture also checks that publication, mirror and retry debt
+still invoke the FAT boundary even with an empty journal. Real FAT repair,
+snapshot overlap and replay remain covered by persistent saves and H57.
+Exact commands, outcomes and sandbox limitations are recorded in
+`build/codex/fx-dosperf8-report.md`; host results are not hardware evidence.
+
+## Amendment 6: progress budgets and commit accounting
+
+Research and implementation decision, 2026-10-30. Re-read the owner's
+Windows 98 Resource Kit in place: `wrkc10_6.htm`, "VCACHE and CDFS
+Supplemental Cache"; `wrkc10_7.htm`, installable file systems; and
+`wrkc28_5.htm`, file system architecture. VFAT accepts writes into VCACHE
+and writes them later. Microsoft's [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+separately documents normally synchronous File-Commit calls and deferred
+write-behind. These sources describe Windows 98's DOS/IFS path; they do not
+specify a 30-second or ten-minute timeout. Those are CiukiOS policy from
+amendment 6, not a claimed Windows timeout constant.
+
+The write request will use a 30-second no-progress budget, renewed on
+accepted native write slices and completed nonempty journal commits. A
+separate ten-minute wall-clock ceiling remains fixed for the attempt.
+Dedicated durability scopes keep their existing total 30-second budget,
+cancellation and device-error handling, also bounded by that ceiling.
+Commit progress is a per-store atomic sequence. A retirement hook publishes
+the sequence and completion timestamp as one IRQ-protected pair, using a
+clock callback explicitly bound to the IFS wall clock. It does not compare
+that clock's epoch with scheduler ticks. A late observer uses the completion
+time, never its later wake time. Empty polls and failed commits cannot renew it.
+
+The production journal currently regenerates each sector's record header
+and hashes the data twice: once for append and again for the commit digest.
+Accumulate the digest while emitting the immutable batch, preserving an
+ordered hashed prefix and a fallback for nonsequential callback reads.
+Retries retain the same payload and marker. Both ordering barriers and the
+wire format stay intact; power-cut and replay tests must qualify the change.
+
+### Measurements and regressions
+
+The paired H57 12 MiB / 32 KiB benchmark retains the fragmented outer FAT32
+file, production IFS/provider/cache and the existing qemu-t23 host cost
+settings: 100 us/ATA command, 33 MB/s transfer, 8 ms/barrier and 1 us per
+counted metadata operation. A scratch baseline restores only the old second
+hash pass. For a 3,077-sector batch both versions use seven barriers
+(56,000 us), 880 commands, 239,179 us of ATA cost and 9,082 us of counted
+work. Thus non-barrier ATA costs 183,179 us; the model total is 248,261 us.
+Outer metadata includes 7,556 FAT reads, two directory reads and zero
+uncached cluster links. The unchanged seven barriers include outer FAT
+publication and the two journal ordering barriers; neither can be removed
+merely to meet a timing target.
+
+Header generation falls from 6,154 to 3,077. Record hashing falls from
+9,255,616 to 6,203,232 bytes (3,008 to 2,016 bytes/sector, excluding the
+constant-size marker), a 33.0% reduction. Across eight full batches, median
+host thread CPU falls from 81,519 to 59,278.5 us (27.3%). Physical bytes,
+commands, barriers and replay content remain the same. This model does not
+reproduce six seconds of guest wall time; those six seconds include costs
+outside this transport model. New `io_ms` versus total `ms` diagnostics
+separate snapshot writeback/retirement from admission/capture and scheduling.
+
+H57's slow-device case charges exactly six seconds to each nonempty batch.
+It suppresses supervisor dispatch/PIT delivery, forcing the production
+writer-assisted path, then models a 25-second scheduling delay before the
+writer resumes. Eight batches complete a 12 MiB open-file COPY. Seven
+requests span a six-second drain plus that delay; the longest is 31,258,189
+model us, so the former absolute deadline would reject it. Replay verifies
+all 12,582,912 bytes, with no cross-links or lost clusters. The stalled-device
+case makes the first physical barrier stop for exactly 30,000,000 wall-clock
+us and return `ETIMEOUT`: one retryable INT 24h, no short-write success and no
+read-only transition.
+
+The persistent-save regression also runs one request through eight real
+nonempty commits over 48 seconds, verifies no-progress and empty-poll expiry
+at 30 seconds, cancellation and device errors, and the fixed 600-second
+ceiling despite continuing commits. It also covers shared controller checks
+and an observer first noticing a six-second commit
+after another 30 seconds asleep: it expires at 36 seconds, without a renewed
+observation-time budget. The callback-order regression covers
+reverse, partial and repeated reads plus the missing-prefix fallback. All
+existing power-cut, interrupted-mirror, overlap and replay assertions finish,
+including 22 lost/torn overlap cuts and 33 timeout/cancel/EAGAIN retries.
+H57 retains both 12 MiB mid-file cut/replay checks. Sanitizer and runner exit
+statuses are recorded separately in `build/codex/fx-dosperf7-report.md`.
+
+### The two apparently inconsistent records
+
+Read the supplied `5bca5584/serial.log` around lines 626–630 and 812.
+`committed_bytes` is the cumulative journal frontier, not bytes written by
+that particular lazy invocation. `pending` includes the frozen batch: freeze
+does not subtract it; retirement does. It is therefore incorrect to explain
+`0->0` as an omitted frozen count. The two snapshots bracket admission,
+writer-turn waits, capture and I/O; intervening writes or explicit commits
+can change the frontier while both endpoint counts are zero. The old record
+cannot attribute its 11.6 seconds to those phases.
+
+The earlier `11->11` invocation advances the frontier from 3,584 to 15,360,
+exactly eleven records plus a marker. The next recorded invocation drains
+`11->0` in 23 ms and advances to 27,136: it was not stuck. Concurrent next-batch
+ownership is expected and the overlap matrices exercise it. The logging
+defect is incomplete accounting, addressed by gate-consistent active/frozen
+counts, cumulative drained-sector deltas, frontier-byte deltas and `io_ms`.
+No evidence justifies discarding that next batch or changing its ownership.
+
+## Amendment 5 investigation
+
+The Resource Kit chapters and Microsoft KB 247485 cited below were re-read
+before implementation. They support write-behind with synchronous explicit
+commits. Linux's upstream [FAT chain cache](https://raw.githubusercontent.com/torvalds/linux/master/fs/fat/cache.c)
+also demonstrates generation-checked file/physical cluster positions and
+bounded cached runs; this is a performance reference, not Windows 98 code.
+
+Initial review finds that `vfs_seek` retains its cursor and allocation already
+advances `next_free`. H57 previously omitted the VM's optional 64 KiB read
+cache. Its production refill merges every journal sector in the block, which
+can read older outer-file offsets in a different order than direct sector
+reads. Qualification must include that path and fragmented outer FAT32 files
+before deciding what chain cache is needed. A provider capacity error must
+also unwind the private writer turn before admission waits; no wait inside
+the provider may depend on a supervisor that needs that same turn.
+
+### Cause and implementation
+
+The growing cost is reproduced only after enabling the production VM read
+cache in H57. Every successful persistent provider write used to invalidate
+its entire 128-sector block. The next FAT/directory read refilled the base
+block and merged every journal sector in it. On a fragmented outer file,
+those older record offsets repeatedly walked from the outer chain's start.
+The IFS seek, private write cursor and next-free hint are already preserved;
+the measured inner chain walk is zero. No new cluster map is needed to make
+the sequential write path independent of file size.
+
+Successful writes now copy the changed sector into the resident VM block,
+as the transient provider already does. Errors still invalidate it. This
+uses existing resident RAM and does not change journal ownership, C2
+publication barriers, snapshot capture, quota, cache sizing or wire format.
+H57's outer fixture is FAT32 with 4 KiB clusters and an owned interleaved
+file forcing fragmentation. It retains the production 512 MiB profile's
+8 MiB filesystem cache and the production VM block-refill/merge path.
+
+The hard-cap path returns `EAGAIN` from `dos_save_write` at 3520 pending
+sectors (3584 total minus 64 repair sectors). The provider releases its gate;
+`vfs_write` unwinds its private writer turn/reservations; IFS `retry_write`
+then enters `dosvm_disk_write_ready`. The regression asserts ownership both
+at the rejected provider sector and after unwind. No retained private turn
+was found at this admission point in the current source. Progress still
+depended entirely on a supervisor which may be delayed in its preceding work.
+The waiter now invokes the same production lazy worker after native ownership
+has unwound. The IRQ-protected `save_lazy_busy` claim excludes a concurrent
+supervisor and preserves an already frozen batch. This removes the dependency
+on supervisor dispatch without performing a commit inside a FAT publication.
+The exact scheduling interleaving of the reported image remains lead evidence.
+
+### Measurements
+
+The work model charges one microsecond per FAT-entry decode, FAT/directory
+read, chain link, provider sector and journal-index lookup, including hot
+cache work. Physical ATA commands cost 100 us plus transfer at 33 MB/s;
+each flush costs 8000 us. Host thread CPU time is also recorded per write
+and per commit. These are host measurements, not T23 or QEMU cycle timings.
+
+| 12 MiB file, write bytes | Before: cost at 64 KiB / 10 MiB (us) | After: cost at 64 KiB / 10 MiB (us) | After: outer links at either offset |
+| ---: | ---: | ---: | ---: |
+| 512 | 941 / 37454 | 39 / 39 | 0 |
+| 32768 | 8784 / 396912 | 424 / 424 | 0 |
+
+For 32768-byte writes, FAT reads remain 96, directory reads 16 and provider
+reads 112 at both offsets. Index lookups fall from 5288 to 168; outer walks
+fall from 280 / 129656 to zero. Host write CPU at the sampled offsets falls
+from approximately 1.75 / 43.7 ms to 0.72 / 0.72 ms. The cost assertion requires
+the 10 MiB write to cost at most four times the 64 KiB write, and every
+request and every measured batch commit to stay below two model seconds.
+
+| Write bytes | Physical bytes | Barriers / commits | ATA commands | Total work + ATA (us) | Max batch commit (us) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 25353216 | 63 / 9 | 6970 | 2427183 | 252218 |
+| 2048 | 25353216 | 63 / 9 | 6970 | 2279854 | 252311 |
+| 32768 | 25346048 | 56 / 8 | 6954 | 2199880 | 250608 |
+
+Amplification is 2.0143–2.0149x. The original 2.02x bound remains; the FAT16
+fixture's 54-barrier bound becomes <=8 per commit for fragmented outer FAT32
+with its additional FSInfo publication. Typical 3077-sector commits cost
+about 9 ms of counted metadata work and 240 ms of ATA model time, with
+roughly 65–68 ms of measured host CPU. These model commits do not reproduce
+the reported image's 6–12 s; the lead must remeasure that image path.
+
+Two 6 MiB tests bypass watermark admission until an actual provider hard-cap
+rejection occurs inside a FAT write. Each hits/drains the real 3520-sector
+cap three times, with zero PIT ticks and zero supervisor runs/notifications.
+The writer commits while the DOS request remains active and then retries
+the unpublished slice. Worst requests are 287224 us (2 KiB) and 287603 us
+(32 KiB); max batch commit is 278123 us (host CPU below 79 ms). All bytes and
+FAT ownership are verified after replay. The former no-kick negative control
+now succeeds through writer assistance; amendment 4's pre-fix failure below
+is retained as historical evidence. Both 12 MiB mid-file cuts also pass:
+committed sizes 6279168 and 6291456, with no cross-links or lost clusters.
+
+Paired negative controls use scratch copies of the production disk unit;
+neither changes the checked-in source. Restoring only whole-block
+invalidation makes both 12 MiB workloads fail the four-times cost assertion.
+Removing only writer assistance, with supervisor notifications suppressed,
+stops at 1798144 bytes / 3520 pending sectors, raises `1109h` / `ETIMEOUT`
+after 30000388 model us, and issues zero ATA commands or barriers. The
+control driver asserts these expected failures and exits zero. This proves
+the cost and capacity tests detect their respective defects independently.
+
+The persistent-save model retains 6 barriers / 2107904 physical bytes for
+1 MiB, and 18 barriers / 8424960 bytes for 4 MiB. Its 12 MiB copies and all
+publication, mirror, overlap, retry, quota and allocation-failure matrices
+complete their assertions. Suite exit statuses and first failures, including
+earlier corrected test assumptions, are in `build/codex/fx-dosperf6-report.md`.
+
+## Amendment 4: prior notification evidence
+
+Research and scheduling review, 2026-10-30.
+
+The owner's Windows 98 Resource Kit, read in place at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc10_6.htm`
+("VCACHE and CDFS Supplemental Cache"), describes protected-mode caching
+of reads and writes and a dynamically sized cache. Microsoft
+[KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+distinguishes write-behind caching from the normally synchronous File-Commit
+API. These primary sources support background writeback and explicit durable
+commits; they do not specify CiukiOS's notification or journal protocol.
+Chapter 28, `wrkc28_5.htm` ("File System Architecture"), also describes the
+protected-mode IFS and block-I/O path and dynamic caching. This is Windows
+98 DOS/IFS behavior, not the Windows NT NTVDM architecture.
+
+The lead's `214404885` capacity kick follows the actual production chain:
+`proc_notify()` sets `collect_pending` and starts a blocked supervisor task;
+`supervisor_main()` calls `supervisor_poll()` -> `dosvm_client_poll()` ->
+`dosvm_disk_poll()` -> `dosvm_disk_poll_one()`. The pending flag is checked
+with interrupts disabled before the supervisor blocks, so a notification
+before or during that transition is retained. The VM's `file_pause()` calls
+`task_sleep_ms(1)`, which blocks that task and schedules another runnable task.
+
+Admission in `dfv2_ifs.request()` calls `write_ready` before dispatch and before
+any VFS writer turn or provider gate. `retry_write()` also calls it only after
+the native operation has unwound. Neither path holds `save_view_busy`: the
+unified adapter sets that flag for mount/unmount, not ordinary IFS requests.
+The supervisor can therefore take the private writer turn, repair a complete
+FAT publication, freeze under the provider gate, release the turn and gate,
+and write back the frozen batch while admission waits. The original bounded
+request and snapshot consistency rules remain unchanged.
+
+One correction to the amendment's causal description: in this checkout,
+`core/task.c:sched_tick()` calls `dosvm_tick()` from the global PIT top half,
+which iterates all started VMs. It does not execute on a VM-specific timer
+thread. Idle notification therefore also runs while the VM task sleeps or
+halts, independently of guest PIT interrupt delivery. Written-file close and
+explicit commit call the storage path directly; neither needs a timer wake.
+The capacity kick is still appropriate: capacity admission should not depend
+on a future PIT notification. The regression deliberately removes all PIT
+notifications to qualify that stronger requirement.
+
+Decision: retain the lead's capacity kick, correct its timer comment, and
+add a two-thread H57 regression whose supervisor is dispatched only by
+`proc_notify()` while the VM thread is parked in its request pause. Remove
+only that kick in a paired negative control using a host linker wrapper.
+No journal, public ABI, quota or memory-limit changes are required.
+
+## Two-thread regression
+
+H57 still executes the pinned FreeDOS fork and CIUKIDF.SYS on libx86emu;
+INT 21h writes reach the actual redirector/DFV2 IFS, VM provider, journal,
+outer FAT/VFS and cache. The cache uses the production 512 MiB profile
+(8 MiB initial cache). The ATA cost remains 8 ms per flush, 100 us per
+command and 33 MB/s transfer. This is a host model, not image timing.
+
+The new mode keeps the guest on the calling thread and creates a separate
+supervisor pthread. At `request.pause`, the VM parks on a condition variable
+and the supervisor consumes a pending production `proc_notify()` before
+calling the production `dosvm_disk_poll_one()`. With no notification there
+is no poll. This models a single CPU's task handoff without allowing unrelated
+parallel FAT mutations. Wall time advances without a PIT tick; a counter
+asserts that no timer admission function is called. Neither post-request
+dispatch nor the guest's synthetic overdue-timer control port wakes this
+worker. The supervisor prefix and kernel task wake/block implementation were
+reviewed in source, rather than replaced by a second kernel scheduler in H57.
+
+A host-only linker wrapper suppresses `proc_notify()` in the paired negative
+control. Since this mode has no PIT calls, this removes exactly the capacity
+kick; it does not alter production code, capacity, request budgets or data.
+Both controls attempt the same 6 MiB file without an intermediate close.
+
+| DOS write bytes | Kick | Live file bytes | Pending maximum | Supervisor runs | Outer barriers | ATA model us | Longest request us |
+| ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | off | 1,570,816 | 3,073 | 0 | 0 | 0 | 30,000,000 |
+| 2,048 | on | 6,291,456 | 3,075 | 4 | 30 | 666,979 | 155,777 |
+| 32,768 | off | 1,572,864 | 3,077 | 0 | 0 | 0 | 30,000,000 |
+| 32,768 | on | 6,291,456 | 3,079 | 3 | 24 | 618,133 | 156,891 |
+
+With the kick suppressed, each case asserts exactly one failed IFS write
+and one critical error, `1109h` / `VFS_ETIMEOUT`, pressure at
+`SAVE_BUFFER_HIGH=3072`, zero ATA commands and zero supervisor notifications.
+The original commit frontier stays at 1,024 bytes. This is an expected guest
+failure used as the regression's negative control. With the kick enabled,
+every request completes below 2 s, close/replay gives all 6 MiB, the complete
+directory/chain census finds no cross-links or lost clusters, both FAT copies
+agree, the volume remains writable and every payload byte is verified.
+
+The existing five growing-file cases also complete their assertions: 12 MiB
+with 512 B, 2 KiB and 32 KiB writes, and two mid-file power cuts. The latter
+replay committed sizes 6,279,168 and 6,291,456 with consistent FATs and data.
+Existing persistent-save publication, mirror and overlap power-cut matrices
+remain functionally green. Normal dosvm tests also check the lazy idle
+deadline and a parked fullscreen VM through the production timer/poll path.
+
+## Verification limits
+
+The file API suite passes, including its i686 compile checks. Persistent
+saves, focused H57, DOS identity and normal dosvm complete their functional
+assertions but exit nonzero during default LeakSanitizer teardown because
+ptrace is unavailable. These are not clean suite passes. Fresh H57 `--deice`
+cannot execute Open Watcom (`wmake` receives SIGSYS); matching existing fork
+artifacts are checked against all current source hashes and binary hashes
+before supplemental performance and De-ICE replays. The independent De-ICE
+sequence and seven original-installer cases complete their semantic checks.
+No sanitizer setting was weakened and no new fork qualification was issued.
+
+Exact commands, every nonzero result and outstanding lead verification are
+recorded in `build/codex/fx-dosperf5-report.md`. No QEMU, systemd scope, OS
+image build, staging, commit, merge or diary edit was performed.

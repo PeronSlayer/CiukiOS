@@ -243,10 +243,23 @@ static int current_media(const struct desk_autoplay *a)
 }
 static int input_owned(const struct desktop *d)
 {
-    if (d->focus>=0 || d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
+    /* Windows Shell 4.70+ asks the foreground app to cancel AutoRun;
+     * ordinary focus is not cancellation (Microsoft autoplay-reg). Files
+     * may stay open across eject/reinsert. Keep shell commands/dialogs and
+     * DOS input protected, without requiring every other window to close. */
+    if (d->focus>=0 && d->focus<DESK_CLIENTS &&
+        (d->clients[d->focus].internal || d->clients[d->focus].dosbox)) return 1;
+    if (d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
         d->sh.volume_open || d->sh.network_open || d->sh.media_open) return 1;
-    for (int k=0;k<DESK_CLIENTS;k++)
-        if (d->clients[k].awaiting_frame || d->clients[k].launch_frame_pending) return 1;
+    /* Match desk_cursor_update's bounded launch feedback. LOGON's Windows
+     * server can leave a transport awaiting its first window; a hidden
+     * window can retain a pending presentation. Neither owns input forever
+     * merely because that connection is still alive (fx-acc-autoplay). */
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->channel>=0 && (c->awaiting_frame || c->launch_frame_pending) &&
+            d->now_ns>=c->launched_ns && d->now_ns-c->launched_ns<5000000000ull) return 1;
+    }
     return 0;
 }
 static void remember(struct desktop *d)
@@ -359,8 +372,9 @@ void desk_autoplay_service(struct desktop *d)
     /* Media discovery can finish between menu/Run key edges. Opening a
      * prompt here would close the menu (desk_internal_open) and redirect the
      * rest of that command to AutoPlay or the previously focused DOS window.
-     * Keep arrivals queued until input returns to the desktop, including
-     * across a native client's asynchronous first frame. */
+     * Keep arrivals queued until that interaction ends, including across a
+     * native client's asynchronous first frame. Ordinary application focus
+     * can remain after it ends. */
     if (input_owned(d)) return;
     if (a->phase==AP_READY) {
         a->phase=AP_IDLE;

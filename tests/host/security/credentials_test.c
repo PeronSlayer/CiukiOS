@@ -686,12 +686,14 @@ static void test_amendment_launch(struct proc_thread *logon)
     int old_console=desk.child_console_fd;
     CHECK(!desktop_close(dp,old_console)); CHECK(safe_install(dp)==old_console);
     CHECK(!poll_call(logon,&desk) && desk.child_console_fd==-1);
-    /* Same-session children retain identity, never role/control/grant fds,
-     * even after the parent clears CLOEXEC on every description. */
+    /* fx-acc-dosfs: same-session children inherit the fresh user console as
+     * stdio, never role/control/grant fds, even with CLOEXEC cleared. */
     for (unsigned fd=0;fd<CIUKI_OPEN_MAX;fd++) dp->fds[fd].flags=0;
     struct process *descendant; CHECK(!proc_prepare(dp,&descendant));
     CHECK(!proc_inherit(descendant,dp,0,0) && !security_role(descendant));
-    for (unsigned fd=0;fd<CIUKI_OPEN_MAX;fd++) CHECK(!descendant->fds[fd].object);
+    for (unsigned fd=0;fd<3;fd++) CHECK(descendant->fds[fd].object==dp->fds[fd].object &&
+        descendant->fds[fd].object==dp->fds[0].object && !descendant->fds[fd].flags);
+    for (unsigned fd=3;fd<CIUKI_OPEN_MAX;fd++) CHECK(!descendant->fds[fd].object);
     proc_discard(descendant);
     for (uint32_t role=2;role<=3;role++) {
         struct process *trusted;role_fixture(role,&trusted);

@@ -86,6 +86,11 @@ struct fat_volume {
     _Alignas(8) uint64_t chain_stamp;
     enum fat_publication_stage publication_stage;
     bool publication_pending, write_through;
+    /* Logical FAT bypasses transaction images. Retain a mirror intent until
+     * every copy (including a split FAT12 entry) has been published. The
+     * writer turn serializes repair with mutations and durable commits. */
+    uint32_t mirror_cluster, mirror_value, mirror_generation;
+    bool mirror_pending;
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */
@@ -114,6 +119,11 @@ struct fat_volume {
      * unattached volumes leave it null and call the device directly. */
     int (*io_window)(void *ctx, struct fat_volume *, bool write, int (*call)(void *), void *arg);
     void *io_window_ctx;
+    /* A logical journal provider separates a C2 consistent point (flush)
+     * from explicit durability. Called after mirror repair under the turn,
+     * through the same reservation-free device window as ordinary I/O. */
+    int (*logical_commit)(void *);
+    void *logical_commit_ctx;
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -152,13 +162,17 @@ struct fat_transaction_args {
     struct fat_cursor *cursor;
     const char *name;
     const void *data;
+    /* Exclusive journal append: generate bytes from page-backed immutable
+     * records without a large contiguous allocation. Internal kernel API. */
+    void (*read_data)(void *,uint32_t,void *,unsigned);
+    void *read_data_ctx;
     size_t size, *done;
     uint64_t position;
     uint64_t sequence; /* caller's guarded snapshot, checked before planning */
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
     uint8_t attr;
-    bool flag;
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -242,6 +256,8 @@ int fat_census_start(struct fat_volume *v); /* read-only volumes: count free spa
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
 int fat_commit(struct fat_volume *);
+/* Complete C2/mirror repair, without the logical provider's durable commit. */
+int fat_consistent(struct fat_volume *);
 int fat_scan(struct fat_volume *); /* bounded read-only ownership scan */
 /* G29b: caller holds exclusive volume reservation. No open-file identities,
  * cwd or paging dependencies may exist during a move. Directories stay put.

@@ -206,6 +206,7 @@ typedef struct {
 #define HWND_BOTTOM ((HWND)(uintptr_t)1)
 #define HWND_TOPMOST ((HWND)(intptr_t)-1)
 #define HWND_NOTOPMOST ((HWND)(intptr_t)-2)
+#include "window_handles.h"
 #include "clipboard_formats.h"
 
 ATOM W32API RegisterClassA(const WNDCLASSA *);

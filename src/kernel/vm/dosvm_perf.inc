@@ -62,11 +62,26 @@ void dosvm_isr_end(struct dosvm *v, const struct dpmi_record *r)
     if (us > s->max_us) s->max_us = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
     if (ms > s->max_ms) s->max_ms = ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
 }
+static bool perf_guest_isr(const struct dosvm *v)
+{
+    if (v->irq.rm_active) return true;
+    /* Expiry permits VPICD recovery; it does not turn ISR execution into
+     * foreground CPU. Only returning/unwinding the record does that. */
+    for (unsigned i = 0; i < v->dpmi.depth; i++) {
+        const struct dpmi_record *r = &v->dpmi.rec[i];
+        if (r->flags & DPMI_RF_HWINT) return true;
+    }
+    return false;
+}
 static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
 {
     uint32_t flags = irq_save();
     uint64_t now = boundary ? dosvm_perf_stamp() : dosvm_perf_clock();
-    if (v->perf.phase == 1) v->perf.guest_cycles += now - v->perf.stamp;
+    if (v->perf.phase == 1) {
+        uint64_t cycles = now - v->perf.stamp;
+        v->perf.guest_cycles += cycles;
+        if (cycles && !perf_guest_isr(v)) v->pit.foreground_cycles += cycles;
+    }
     if (v->perf.phase == 2) {
         uint64_t cycles = now - v->perf.stamp;
         v->perf.monitor_cycles += cycles;
@@ -78,6 +93,13 @@ static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
 static void perf_phase(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, false); }
 /* An exit boundary stamp (dosvm_perf_stamp). */
 static void perf_boundary(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, true); }
+/* Include an open guest interval without closing/reclassifying accounting.
+ * Caller serializes this snapshot with the phase/task-switch boundaries. */
+uint64_t dosvm_guest_clock(const struct dosvm *v)
+{
+    return v->perf.guest_cycles +
+        (v->perf.phase == 1 ? dosvm_perf_stamp() - v->perf.stamp : 0);
+}
 static struct dosvm *perf_current;
 static void perf_switch(struct dosvm *next)
 {

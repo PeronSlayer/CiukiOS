@@ -123,7 +123,7 @@ static int checkpoint(void *arg,const char *name,int error)
     assert(c->stage_count<ARRAY_SIZE(c->stages)); c->stages[c->stage_count++]=name;
     return c->fail_step && !strcmp(c->fail_step,name) ? -EIO : 0;
 }
-static const struct supersavage_mode_io bus={{&card,input,output,memory_read,memory_write},mm_read,mm_write,delay,now,checkpoint};
+static const struct supersavage_mode_io bus={{&card,input,output,memory_read,memory_write,true},mm_read,mm_write,delay,now,checkpoint};
 static void fixture(void)
 {
     memset(&card,0,sizeof(card)); memset(&snapshot,0,sizeof(snapshot));

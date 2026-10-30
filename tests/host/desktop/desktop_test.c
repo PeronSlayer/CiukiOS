@@ -601,6 +601,65 @@ static void test_input(void)
     event(CIUKI_INPUT_RESYNC,0,0,0); pointer(5,5); event(CIUKI_INPUT_BUTTON,1,1,0);
     puts("PASS focus/input: set-1 A/E0/Pause, TEXT, routing, RESYNC releases, drag/close, empty desktop");
 }
+static struct ciuki_message drain_backlog[17];
+static unsigned drain_at, drain_count;
+static int drain_fd, drain_interrupt;
+static int receive_backlog(int fd, struct ciuki_message *m, uint32_t flags)
+{
+    assert(flags==DONTWAIT);
+    if (drain_interrupt) { errno=EINTR; return -1; }
+    if (fd==drain_fd && drain_at<drain_count) { *m=drain_backlog[drain_at++]; return 1; }
+    errno=EAGAIN; return -1;
+}
+static void test_ping_receive_budget(void)
+{
+    setup(640,480);
+    int target=client(10,11,100,80,0x123456);
+    int other=client(12,13,100,80,0x654321);
+    desk_heartbeat(&d,1000000000ull); flush_all();
+    struct desk_client *c=&d.clients[target];
+    assert(c->ping_pending && !c->ping_queued);
+    /* The client has answered. Sixteen earlier requests leave its PONG for
+     * the next bounded receive turn; another channel drains completely. */
+    drain_fd=c->channel; drain_at=0; drain_count=17; drain_interrupt=0;
+    for (unsigned n=0;n<16;n++) request(&drain_backlog[n],DESK_PING,8);
+    request(&drain_backlog[16],DESK_PONG,8);
+    desk_put32(drain_backlog[16].data+4,c->serial);
+    d.now_ns=6000000000ull;
+    desk_receive_turn(&d,target,receive_backlog);
+    desk_receive_turn(&d,other,receive_backlog);
+    assert(drain_at==16 && c->ping_pending);
+    desk_heartbeat(&d,6000000000ull);
+    assert(!c->unresponsive);
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==17 && !c->ping_pending && !c->unresponsive);
+    desk_heartbeat(&d,7000000000ull); flush_all();
+    assert(c->ping_pending && c->ping_sent_ns==7000000000ull);
+    d.now_ns=11999999999ull; desk_receive_turn(&d,target,receive_backlog);
+    desk_heartbeat(&d,11999999999ull); assert(!c->unresponsive);
+    d.now_ns=12000000000ull;
+    drain_interrupt=1; desk_receive_turn(&d,target,receive_backlog);
+    drain_interrupt=0; desk_receive_turn(&d,other,receive_backlog);
+    desk_heartbeat(&d,12000000000ull);
+    assert(!c->unresponsive); /* EINTR and another channel's EAGAIN prove nothing. */
+    d.now_ns=12000000000ull; desk_receive_turn(&d,target,receive_backlog);
+    desk_heartbeat(&d,12000000000ull); assert(c->unresponsive);
+    request(&drain_backlog[0],DESK_PONG,8); desk_put32(drain_backlog[0].data+4,c->serial);
+    drain_at=0; drain_count=1; desk_receive_turn(&d,target,receive_backlog);
+    assert(!c->unresponsive);
+    /* Even an empty read after this next deadline cannot validate a later
+     * budget-limited turn: a reply may arrive between the two turns. */
+    desk_heartbeat(&d,13000000000ull); flush_all();
+    d.now_ns=18000000000ull; desk_receive_turn(&d,target,receive_backlog);
+    for (unsigned n=0;n<16;n++) request(&drain_backlog[n],DESK_PING,8);
+    request(&drain_backlog[16],DESK_PONG,8);desk_put32(drain_backlog[16].data+4,c->serial);
+    drain_at=0;drain_count=17;d.now_ns=18100000000ull;
+    desk_receive_turn(&d,target,receive_backlog);desk_heartbeat(&d,d.now_ns);
+    assert(drain_at==16 && !c->unresponsive);
+    desk_receive_turn(&d,target,receive_backlog);assert(!c->ping_pending);
+    cleanup();
+    puts("PASS ping receive budget: queued PONG, channel isolation, EINTR, exact 5 s timeout and recovery");
+}
 static void test_lifecycle(void)
 {
     setup(640,480); int survivor=client(10,11,100,80,0x123456);
@@ -1627,7 +1686,7 @@ int main(void)
     test_creation_typeahead();
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
-    test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle();
+    test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_shell(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_terminal();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();

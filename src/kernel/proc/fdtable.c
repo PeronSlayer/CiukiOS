@@ -127,6 +127,8 @@ int file_description_close(struct file_description *d)
     if (audio_device_close) audio_device_close(d);
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);
+    /* No namespace/drive reservation while draining speculative transport. */
+    cache_stream_close(&d->lock_description.stream);
     if (d->node) {
         struct px_namespace *s = d->node->space;
         vfs_lock(s->vfs,0);
@@ -259,7 +261,9 @@ int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, i
     uint64_t magnitude = off < 0 ? (uint64_t)(-(off + 1)) + 1 : (uint64_t)off;
     if (off < 0 && magnitude > base) return -EINVAL;
     if (off >= 0 && magnitude > (uint64_t)INT64_MAX - base) return -EOVERFLOW;
-    d->position = off < 0 ? base - magnitude : base + magnitude;
+    uint64_t position=off < 0 ? base - magnitude : base + magnitude;
+    if (position!=d->position) cache_stream_cancel(&d->lock_description.stream);
+    d->position = position;
     *out = (int64_t)d->position;
     return 0;
 }
@@ -389,6 +393,7 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     }
     uint64_t position = positioned ? offset : write && (d->flags & O_APPEND) ? n->entry.size : d->position;
     if (write && (position > UINT32_MAX || bytes > UINT32_MAX - position)) return -EFBIG;
+    if (write) cache_stream_cancel(&d->lock_description.stream);
     /* DOS record locks are mandatory for native clients as well. Namespace
      * and this volume's reservation already protect the common node list. */
     bool private_read=!write && !n->ro && !n->space->vfs->active;
@@ -406,7 +411,7 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     int err = n->ro ? VFS_IO(d->node->space->vfs,fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
         write ? native_write_transaction(d,&position,positioned,buffer,bytes,done,section) :
                 vfs_read_identity_locked(n->space->vfs,d->identity,n->volume,&n->entry,
-                    &d->fat_cursor,&d->lock_description.io_active,&position,&d->position,positioned,
+                    &d->fat_cursor,&d->lock_description.stream,&d->lock_description.io_active,&position,&d->position,positioned,
                     section ? 0 : read_range,&read_check,buffer,bytes,done);
     /* A mandatory-lock denial is already in the caller's ABI. Preserve it
      * just as the reserved precheck does, before FAT's attribute mapping. */
@@ -450,6 +455,7 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
     if (allowed) return allowed;
     if (length > INT64_MAX) return -EINVAL;
     if (length > UINT32_MAX) return -EFBIG;
+    cache_stream_cancel(&d->lock_description.stream);
     struct fat_entry before = d->node->entry;
     uint64_t start=length<before.size ? length : before.size;
     int locked=px_description_range_locked(d,start,length<before.size ? before.size-length : length-before.size,true);
@@ -756,7 +762,7 @@ static int image_fat_read(struct image_source *src, uint32_t offset, uint32_t by
     struct image_range range = { n };
     uint64_t position = offset; size_t done = 0;
     int err = px_error(vfs_read_identity_locked(src->space->vfs, src->id, n->volume, &n->entry, &src->cursor,
-        &src->busy, &position, &position, true, image_range_check, &range, src->buffer, bytes, &done));
+        0, &src->busy, &position, &position, true, image_range_check, &range, src->buffer, bytes, &done));
     proc_launch_volume_read(bytes, done);
     if (!err && done) {
         uint32_t unit=(uint32_t)n->volume->spc*512;

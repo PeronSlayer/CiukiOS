@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../src/kernel/vm/dos_file_hook.h"
 #include "../../src/kernel/vm/dos_file_volume.h"
+#include "../../src/kernel/vm/dos_unified_ifs.h"
 #include "../../src/kernel/vm/dos_conformance_fixture.h"
 #include <assert.h>
 #include <stdio.h>
 #include <inttypes.h>
+#include "dos/native_rw_fault.inc"
 static unsigned checks;
 static unsigned allocation_calls,allocation_fail,allocations_live;
 void *__real_malloc(size_t);
@@ -32,6 +34,7 @@ static uint64_t callback_token;
 static uint32_t fail_lba;
 static unsigned fixture_generation=48, resident_allocations;
 static bool cancel_request;
+static bool provider_revoked;
 static bool stop_on_read;
 static unsigned io_calls,io_fault,io_stop,flush_fault;
 static bool io_tracking,transport_hold,legacy_volume_claim;
@@ -57,6 +60,7 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
+    if (provider_revoked) { writes++; return -FS_EACCES; }
     CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
@@ -68,10 +72,10 @@ static struct blkdev device={.read=block_read,.write=block_write,.flush=block_fl
 static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
     (void)arg; pins++;
     if (write && linear>=0xf0000 && linear<0x100000) return false;
-    return linear<sizeof(guest) && n<=sizeof(guest)-linear && !(linear<=0xf0000 && n>0xf0000-linear);
+    return linear<0x10fff0 && n<=0x10fff0-linear && !(linear<=0xf0000 && n>0xf0000-linear);
 }
-static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(buf,guest+linear,n); }
-static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(guest+linear,buf,n); }
+static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) ((uint8_t *)buf)[i]=guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]; }
+static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]=((const uint8_t *)buf)[i]; }
 static void memory_release(void *arg) { (void)arg; pins=0; }
 static uint64_t wall(void *arg) { (void)arg; return wall_time; }
 static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
@@ -113,6 +117,7 @@ static void setup(void) {
         OK(dos_file_register_device(&bridge,names[i],(struct dos_file_far){(uint16_t)(0x20*i),0x8700},i==3 ? 0x84 : 0x83));
     }
     OK(dos_file_register_dpb(&bridge,2,(struct dos_file_far){0,0x8800}));
+    OK(dos_file_register_dpb(&bridge,3,(struct dos_file_far){0x40,0x8800}));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_PSP_CREATE,0x2000,0,expanded(0x2000)));
     CHECK(guest[0x20018]==0 && guest[0x2001c]==4 && guest[0x2001d]==255);
     CHECK(fs_rd16(guest+0x20032)==20 && fs_rd16(guest+0x82004)==128);
@@ -372,6 +377,30 @@ static void device_tests(void) {
     f=frame(0x4402); f.bx=0; f=call(f); CHECK((f.flags&1) && f.ax==1);
     close_file(0); close_file(h);
     f=frame(0x4408); f.bx=3; f=call(f); CHECK(!(f.flags&1) && f.ax==1);
+    for (unsigned drive=3;drive<=4;drive++) {
+        f=frame(0x4409); f.bx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.dx&0x1000));
+        f=frame(0x440e); f.bx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.ax&255));
+        f=frame(0x3200); f.dx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.ax&255));
+        const uint8_t *dp=guest+((uint32_t)f.ds<<4)+f.bx;
+        CHECK(dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[4]==volume.spc-1 && dp[8]==volume.fats);
+        CHECK(fs_rd16(dp+6)==volume.reserved && fs_rd16(dp+0xb)==volume.data_sector);
+        CHECK(fs_rd16(dp+0xf)==volume.fat_sectors && dp[0x17]==0xf8);
+        CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+    }
+    f=call(frame(0x1f00)); CHECK(!(f.flags&1) && !(f.ax&255) && guest[((uint32_t)f.ds<<4)+f.bx]==2);
+    /* De-ICE selects C:, checks free space, builds its target from the
+     * current drive plus AH=47h, then creates and enters the directory. */
+    f=frame(0x0e00); f.dx=2; f=call(f); CHECK(!(f.flags&1));
+    f=call(frame(0x1900)); CHECK((f.ax&255)==2);
+    char destination[16]={(char)('A'+(f.ax&255)),':','\\',0};
+    f=frame(0x3600); f.dx=3; f=call(f); CHECK(f.ax!=0xffff && f.bx<=f.dx && f.cx==512);
+    f=frame(0x4700); f.dx=0; f.ds=0x6000; f.si=0x300; f=call(f); CHECK(!(f.flags&1));
+    CHECK(!guest[0x60300]); /* the returned root CWD has no prefix */
+    strcat(destination,"DOOMS"); CHECK(!strcmp(destination,"C:\\DOOMS"));
+    f=path_call(0x3900,destination); CHECK(!(f.flags&1));
+    f=path_call(0x3b00,destination); CHECK(!(f.flags&1));
+    f=path_call(0x3b00,"C:/"); CHECK(!(f.flags&1));
+    f=path_call(0x3a00,destination); CHECK(!(f.flags&1));
     f=path_call(0x3c00,"D:/DENIED.DAT"); CHECK((f.flags&1) && f.ax==5);
     f=frame(0x0e00); f.dx=3; f=call(f); CHECK(!(f.flags&1) && (f.ax&255)==4);
     f=call(frame(0x1900)); CHECK((f.ax&255)==3);
@@ -638,18 +667,256 @@ static void failure_and_cycle_tests(void) {
 #include "dos_file_h50_test.inc"
 #include "dos_file_continuation_test.inc"
 #include "dos_file_merge_test.inc"
+#include "dos_drive_control_test.inc"
+static int query_mount(void *arg,struct dfv2_ifs *s) {
+    (void)arg;
+    int e=dfv2_ifs_map(s,2,&table,2,false);
+    return e ? e : dfv2_ifs_map(s,3,&table,2,true);
+}
+static void expire_completed_read(struct vfs_table *t,size_t done) {
+    if (!done) return;
+    CHECK(t->request && t->request->deadline);
+    wall_time=t->request->deadline;
+    native_read_completed=0;
+}
+static void cancel_completed_read(struct vfs_table *t,size_t done) {
+    (void)t;
+    if (done) { cancel_request=true; native_read_completed=0; }
+}
+/* Archive-independent caller buffers: the installer uses FC98:1000h for a
+ * short read; larger transfers also cross between the IFS's 4 KiB chunks. */
+static void unified_buffer_tests(struct dfv2_backend *back) {
+    uint8_t *sft=guest+0x95000,*dta=guest+0x92000+DFV2_SDA_DTA;
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\BUFFER.BIN");
+    memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+2,2); fs_wr16(sft+0x31,0x2000);
+    struct dfv2_call k={.ax=0x1117,.es=0x9500}; struct dfv2_critical crit={0};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    uint8_t expected[9000];
+    for (unsigned i=0;i<sizeof(expected);i++) expected[i]=(uint8_t)(i*37u+11u);
+    memcpy(guest+0x5fc98,expected,sizeof(expected));
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(fs_rd32(sft+0x15)==sizeof(expected) && fs_rd32(sft+0x11)==sizeof(expected));
+    fs_wr32(sft+0x15,0);
+    memset(guest+0x6fc98,0xcc,sizeof(expected)+16); memset(guest+0x60000,0xa5,16);
+    fs_wr16(dta+2,0x6000);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(!memcmp(guest+0x6fc98,expected,sizeof(expected)));
+    for (unsigned i=0;i<16;i++) CHECK(guest[0x60000+i]==0xa5 && guest[0x6fc98+sizeof(expected)+i]==0xcc);
+    /* The exact failing short-read pattern, followed by EOF and a rejected
+     * range. Reject before moving the SFT/native position or touching data. */
+    fs_wr32(sft+0x15,1267); k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    fs_wr32(sft+0x15,0); memset(guest+0x6fc98,0xcc,4096);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==1267);
+    CHECK(!memcmp(guest+0x6fc98,expected,1267) && guest[0x6fc98+1267]==0xcc);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=64};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==1267 && fs_rd32(sft+0x11)==1267);
+    }
+    /* Last legal byte is inclusive: FFFF:FFF0 + 16 ends at 10FFEF.
+     * One extra byte must not call VFS or change any guest data or SFT. */
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        fs_wr32(sft+0x15,0); memset(guest+0x10ffe0,0x6d,17);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=16};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==16);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        if (!writing) CHECK(!memcmp(guest+0x10ffe0,expected,16));
+        uint8_t saved[17]; memcpy(saved,guest+0x10ffe0,sizeof(saved));
+        unsigned before_reads=native_read_calls,before_writes=native_write_calls;
+        struct dfv2_ifs *ifs=back->arg; struct fat_entry before_ent,after_ent;
+        uint64_t before_position,after_position;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&before_ent,&before_position));
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=17};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        CHECK(native_read_calls==before_reads && native_write_calls==before_writes && !memcmp(saved,guest+0x10ffe0,sizeof(saved)));
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&after_ent,&after_position));
+        CHECK(before_position==16 && after_position==before_position && after_ent.size==before_ent.size);
+    }
+    /* File writes read guest ROM + HMA (or low aliases). File reads into
+     * this crossing range are forbidden because the prefix is ROM. */
+    uint8_t low[16]; memcpy(low,guest,sizeof(low));
+    memset(guest+0xffff0,0x31,16); memset(guest+0x100000,0x72,16); memset(guest,0xb4,16);
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        bridge.a20=enabled; fs_wr16(dta,0); fs_wr16(dta+2,0xffff); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        fs_wr16(dta+2,0x6000); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        for (unsigned i=0;i<32;i++) CHECK(guest[0x60000+i]==(i<16 ? 0x31 : enabled ? 0x72 : 0xb4));
+    }
+    bridge.a20=true; memcpy(guest,low,sizeof(low));
+    /* Fault before any bytes and after exactly one real 4096-byte chunk.
+     * The guest/native positions, size, prefix and untouched tail agree. */
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    for (unsigned writing=0;writing<2;writing++) for (unsigned nth=1;nth<=2;nth++) {
+        fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        memcpy(guest+0x5fc98,expected,sizeof(expected));
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=writing ? 0 : sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        fs_wr32(sft+0x15,0);
+        if (!writing) memset(guest+0x5fc98,0xcc,sizeof(expected));
+        unsigned before=native_faults;
+        if (writing) native_write_fail=nth; else native_read_fail=nth;
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !crit.raise);
+        CHECK(native_faults==before+1 && !native_write_fail && !native_read_fail);
+        unsigned done=nth==1 ? 0 : 4096;
+        CHECK(nth==1 ? (k.flags&1) && k.ax==(writing ? 39 : 5) : !(k.flags&1) && k.cx==done);
+        CHECK(fs_rd32(sft+0x15)==done && fs_rd32(sft+0x11)==(writing ? done : sizeof(expected)));
+        struct fat_entry ent; uint64_t position;
+        struct dfv2_ifs *ifs=back->arg;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&ent,&position));
+        CHECK(position==done && ent.size==(writing ? done : sizeof(expected)));
+        if (!writing) {
+            CHECK(!memcmp(guest+0x5fc98,expected,done));
+            for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        } else if (done) {
+            fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+            k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+            CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==done);
+            CHECK(!memcmp(guest+0x5fc98,expected,done) && guest[0x5fc98+done]==0xcc);
+        }
+    }
+    puts("fx-d2adv2 IFS: PASS exact bound, one-byte overflow, A20 aliases, first/second native read/write faults");
+    /* A completed native chunk can cross the deadline while reacquiring
+     * namespace ownership. A reported byte must actually reach the guest,
+     * even when the next chunk is refused. Also cover a final short chunk. */
+    for (unsigned amount=12;amount<=8192;amount=8192) {
+        fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+        native_read_completed=expire_completed_read;
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=amount};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+        unsigned done=amount<4096 ? amount : 4096;
+        CHECK(k.cx==done && fs_rd32(sft+0x15)==done);
+        CHECK(!memcmp(guest+0x5fc98,expected,done));
+        for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        if (amount==8192) break;
+    }
+    puts("fx-quakepak IFS: PASS deadline after native completion copies exactly the reported prefix");
+    fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+    native_read_completed=cancel_completed_read;
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=12};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1));
+    CHECK(fs_rd32(sft+0x15)==0);
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+    cancel_request=false;
+    puts("fx-quakepak IFS: PASS cancellation after native completion leaves guest bytes and SFT unchanged");
+    k=(struct dfv2_call){.ax=0x1106,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");
+}
+static void unified_drive_tests(void) {
+    setup();
+    struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
+    struct dfv2_layout *l=&u.layout;
+    l->cds=(struct dos_file_far){0,0x9000}; l->cds_count=26; l->cds_stride=88;
+    l->sda=(struct dos_file_far){0,0x9200}; l->sda_bytes=0x78c;
+    l->sft_count=1; l->slot[0]=(struct dos_file_far){0,0x9500};
+    l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,0x9200};
+    l->drive_dpb=(struct dos_file_far){0,0x9300}; l->lol=(struct dos_file_far){0,0x9400};
+    memset(guest+0x90000,0,88*26); memset(guest+0x92000,0,0x78c);
+    memset(guest+0x93000,0,26*61); guest[0x92016]=2;
+    for (unsigned g=0;g<3;g+=2) {
+        uint8_t *c=guest+0x90000+88*g;
+        c[0]=(uint8_t)('A'+g); c[1]=':'; c[2]='\\'; fs_wr16(c+0x43,0x4000); fs_wr16(c+0x4f,2);
+        fs_wr16(c+0x47,g ? 0x8800 : 0x9700);
+    }
+    memset(guest+0x97000,0,61); guest[0x97017]=0xf0;
+    uint8_t floppy[61]; memcpy(floppy,guest+0x97000,61);
+    struct dfv2_ifs_host host={.mount=query_mount};
+    dfv2_ifs_init(&ifs,&u,&ops,&host,1,fixture_generation); dfv2_ifs_backend(&ifs,&back);
+    u.staged=l; CHECK(!back.prepare(back.arg,DFV2_EVENT_BIND,0x2000,0));
+    back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0;
+    CHECK(ifs.active && ifs.owned==12);
+    unified_buffer_tests(&back);
+    CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
+    CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
+    for (unsigned drive=3;drive<=4;drive++) {
+        const uint8_t *c=guest+0x90000+(drive-1)*88;
+        CHECK(fs_rd16(c+0x43)==0x4000 && c[0x51]==2);
+        static const uint16_t queries[]={0x4408,0x4409,0x440e,0x3200,0x1c00,0x3600,0x7302};
+        for (unsigned i=0;i<sizeof(queries)/sizeof(queries[0]);i++) {
+            struct dfv2_call k={.ax=queries[i],.bx=(uint16_t)drive,.dx=(uint16_t)drive,
+                .cx=63,.es=0x9600,.di=0,.flags=0x203};
+            struct dfv2_critical crit={0};
+            CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+            CHECK(ifs.request.deadline-ifs.started==DOS_FILE_BUDGET_US);
+            if (queries[i]==0x4408) CHECK(k.ax==1);
+            else if (queries[i]==0x4409) CHECK(!(k.dx&0x1000));
+            else if (queries[i]==0x440e) CHECK(!(k.ax&255));
+            else if (queries[i]==0x3200) {
+                uint8_t *dp=guest+((uint32_t)k.ds<<4)+k.bx;
+                CHECK(!(k.ax&255) && dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[0x17]==0xf8);
+                CHECK(dp[4]==volume.spc-1 && dp[8]==volume.fats && fs_rd16(dp+6)==volume.reserved);
+                CHECK(fs_rd16(dp+0xb)==volume.data_sector && fs_rd16(dp+0xf)==volume.fat_sectors);
+                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+                CHECK(fs_rd16(c+0x45)==k.bx && fs_rd16(c+0x47)==k.ds);
+            } else if (queries[i]==0x1c00) CHECK((k.ax&255)==volume.spc && k.cx==512 && guest[((uint32_t)k.ds<<4)+k.bx]==0xf8);
+            else if (queries[i]==0x3600) CHECK(k.ax==volume.spc && k.cx==512 && k.bx<=k.dx);
+            else CHECK(fs_rd16(guest+0x96000)==61 && fs_rd32(guest+0x96000+2+0x13)==0);
+        }
+    }
+    for (unsigned i=0;i<2;i++) {
+        struct dfv2_call k={.ax=i ? 0x1f00 : 0x1b00,.dx=26}; struct dfv2_critical crit={0};
+        CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE);
+        CHECK(i ? !(k.ax&255) : (k.ax&255)==volume.spc);
+        CHECK(guest[((uint32_t)k.ds<<4)+k.bx+(i ? 0x17 : 0)]==0xf8);
+    }
+    drive_control_tests(&back);
+    /* A: and unsupported character IOCTL subfunctions chain byte-for-byte. */
+    for (unsigned i=0;i<2;i++) {
+        struct dfv2_call k={.ax=i ? 0x440c : 0x4408,.bx=i ? 3 : 1,.flags=0x203},old=k;
+        struct dfv2_critical crit={0}; CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_CHAIN);
+        CHECK(!memcmp(&k,&old,sizeof(k)));
+    }
+    struct dfv2_call short_buffer={.ax=0x7302,.dx=3,.cx=62,.es=0x9600,.flags=0x202};
+    struct dfv2_critical buffer_crit={0};
+    CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&short_buffer,&buffer_crit)==DOS_FILE_DONE &&
+          (short_buffer.flags&1) && short_buffer.ax==24);
+    struct dfv2_call redirector_space={.ax=0x110c,.es=0x9000,.di=2*88};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&redirector_space,&buffer_crit)==DOS_FILE_DONE &&
+          !(redirector_space.flags&1) && (redirector_space.ax>>8)==0xf8 &&
+          (redirector_space.ax&255)==volume.spc && redirector_space.cx==512);
+    /* The same IFS mkdir used after De-ICE's legacy query sequence. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\DOOMS");
+    struct dfv2_call k={.ax=0x1103}; struct dfv2_critical crit={0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    struct fat_entry ent; OK(vfs_stat(&table,"C:/DOOMS",&ent)); CHECK(ent.attr&FAT_ATTR_DIR);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"D:\\DENIED"); k=(struct dfv2_call){.ax=0x1103};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+    ifs.view[3].generation^=1;
+    k=(struct dfv2_call){.ax=0x3200,.dx=4}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==21);
+    CHECK(crit.raise && (crit.ax&255)==3); /* stale D: reports D:, with the query budget */
+    ifs.view[3].generation^=1;
+    back.destroy(back.arg); teardown();
+    puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");
+}
 int main(int argc,char **argv) {
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
     if (!continuation) {
-        setup(); h50_nls(); h50_fcbs(); h50_internal(); teardown();
+        setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
     }
     provider_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
-    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); }
+    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests(); }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     return 0;
 }

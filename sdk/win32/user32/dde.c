@@ -8,6 +8,9 @@
 #define DMLERR_MEMORY_ERROR 0x4008u
 #define DMLERR_NO_CONV_ESTABLISHED 0x400au
 #define DMLERR_DLL_NOT_INITIALIZED 0x4003u
+#define DMLERR_REENTRANCY 0x400du
+#define DMLERR_EXECACKTIMEOUT 0x4005u
+#define DMLERR_DATAACKTIMEOUT 0x4002u
 #define DMLERR_SYS_ERROR 0x400fu
 #define APPCMD_CLIENTONLY 0x10u
 #define CP_WINANSI 1004u
@@ -34,7 +37,7 @@ static struct {
   uint8_t *data;
 } data_handles[DATA];
 static DWORD serial;
-static struct {DWORD instance,id;uintptr_t handle;} conversations[32];
+static struct {DWORD instance,id;uintptr_t handle;char topic[256];} conversations[32];
 static DWORD conv_serial;
 static UINT conv_index(uintptr_t h) {
   for(UINT i=0;i<32;i++)if(h && conversations[i].handle==h)return i;
@@ -100,6 +103,7 @@ BOOL W32API DdeUninitialize(DWORD id) {
   UINT i = instance_of(id);
   if (i == INSTANCES)
     return 0;
+  if(u32_thread()->dde_active)return fail(i,DMLERR_REENTRANCY);
   for(UINT k=0;k<32;k++)if(conversations[k].instance==id)DdeDisconnect(conversations[k].handle);
   for (UINT k = 0; k < DATA; k++)
     if (data_handles[k].instance == id) {
@@ -241,6 +245,7 @@ uintptr_t W32API DdeConnect(DWORD id, uintptr_t service, uintptr_t topic,
     if(conv_serial==0x0ffffffeu)break;
     conversations[k].handle=0x50000000u+(++conv_serial);
     conversations[k].instance=id;conversations[k].id=r.key;
+    u32_strcpy(conversations[k].topic,sizeof(conversations[k].topic),subject);
     return conversations[k].handle;
   }
   u32_progman_rpc(W32R_PROGMAN_CLOSE,r.key,"","",&r,0,0);
@@ -249,6 +254,7 @@ uintptr_t W32API DdeConnect(DWORD id, uintptr_t service, uintptr_t topic,
 BOOL W32API DdeDisconnect(uintptr_t conversation) {
   U32_GUARD;
   UINT k=conv_index(conversation);if(k==32)return 0;
+  if(u32_thread()->dde_active)return fail(instance_of(conversations[k].instance),DMLERR_REENTRANCY);
   struct w32r_reply r;
   u32_progman_rpc(W32R_PROGMAN_CLOSE,conversations[k].id,"","",&r,0,0);
   w32_fill(&conversations[k],0,sizeof(conversations[k]));return 1;
@@ -260,6 +266,7 @@ uintptr_t W32API DdeClientTransaction(void *data,DWORD bytes,uintptr_t conversat
   UINT k=conv_index(conversation);if(k==32)return 0;
   UINT i=instance_of(conversations[k].instance);
   if(i==INSTANCES)return 0;
+  if(u32_thread()->dde_active)return fail(i,DMLERR_REENTRANCY);
   if(instances[i].tid!=u32_tid() || timeout==0xffffffffu || !timeout ||
      (type!=0x4050u && type!=0x20b0u))return fail(i,DMLERR_INVALIDPARAMETER);
   struct w32r_reply r;DWORD e;
@@ -282,9 +289,9 @@ uintptr_t W32API DdeClientTransaction(void *data,DWORD bytes,uintptr_t conversat
     }
     char *utf8=u32_alloc(W32R_PATH);if(!utf8){u32_free(text);return fail(i,DMLERR_MEMORY_ERROR);}
     if(!u32_utf8(utf8,W32R_PATH,text)){u32_free(text);u32_free(utf8);return fail(i,DMLERR_INVALIDPARAMETER);}
-    e=u32_progman_rpc(W32R_PROGMAN_EXECUTE,conversations[k].id,utf8,"",&r,0,0);
+    e=u32_progman_rpc_wait(W32R_PROGMAN_EXECUTE,conversations[k].id,utf8,"",&r,0,0,timeout,conversations[k].topic);
     u32_free(text);u32_free(utf8);
-    if(e)return fail(i,0x400fu);
+    if(e)return fail(i,e==1460?DMLERR_EXECACKTIMEOUT:e==170?DMLERR_REENTRANCY:DMLERR_SYS_ERROR);
     if(result)*result=r.key;
     if(!(r.key&0x8000u))return fail(i,r.key&0x4000u?0x4001u:0x4009u);
     return 1;
@@ -292,12 +299,12 @@ uintptr_t W32API DdeClientTransaction(void *data,DWORD bytes,uintptr_t conversat
   if(!valid_string(item) || format!=1)return fail(i,DMLERR_INVALIDPARAMETER);
   char *out=u32_alloc(W32R_DATA);if(!out)return fail(i,DMLERR_MEMORY_ERROR);
   char name[1021];u32_utf8(name,sizeof(name),strings[item-0xc000u].text);
-  e=u32_progman_rpc(W32R_PROGMAN_REQUEST,conversations[k].id,"",name,&r,out,W32R_DATA);
+  e=u32_progman_rpc_wait(W32R_PROGMAN_REQUEST,conversations[k].id,"",name,&r,out,W32R_DATA,timeout,conversations[k].topic);
   uintptr_t h=0;
   if(!e && r.data_bytes && !out[r.data_bytes-1]){
     u32_progman_ansi(out);h=DdeCreateDataHandle(instances[i].id,out,w32_strlen(out)+1,0,item,1,0);
     if(result)*result=0x8000;
-  }else fail(i,e==2?0x4009u:0x400fu);
+  }else fail(i,e==1460?DMLERR_DATAACKTIMEOUT:e==170?DMLERR_REENTRANCY:e==2?0x4009u:DMLERR_SYS_ERROR);
   u32_free(out);return h;
 }
 static UINT data_index(uintptr_t h) {

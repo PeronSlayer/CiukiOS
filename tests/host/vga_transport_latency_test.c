@@ -37,7 +37,7 @@ static unsigned replay_transfer(bool cooperative,bool writing)
     bytes=peer_runs=0;ui.state=T_BLOCKED;
     rq_push(&hog);rq_push(&normal);schedule();CHECK(g_current==&hog);
     latency_switch_hook=dispatch_peer;
-    struct vga_hardware_bus bus={0,input,output,read_byte,write_byte};
+    struct vga_hardware_bus bus={0,input,output,read_byte,write_byte,false};
     if (!cooperative) kpreempt_hold();
     if (writing) vga_hardware_load(&image,&bus);
     else vga_hardware_capture(&image,&bus);

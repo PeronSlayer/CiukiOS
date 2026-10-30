@@ -3,6 +3,7 @@
  * libdisk seals the volume and publishes the canonical MBR LAST.
  * SPDX-License-Identifier: MIT */
 #include <ciuki/tzdata.h>
+#include <ciuki/abi.h>
 #include "internal.h"
 #include "../private/provision.h"
 #include <errno.h>
@@ -644,6 +645,21 @@ int setup_restart(enum setup_restart policy)
         e=io->media(io->ctx,false,&removed,&generation);
         if(e && policy!=SETUP_RESTART_FORCE)return -SETUP_ERR_MEDIA_REMOVED;
     }
-    e=io->restart(io->ctx);
-    return e ? -SETUP_ERR_INTERNAL : 0;
+    start=io->milliseconds(io->ctx);
+    for (unsigned attempt=1;;attempt++) {
+        e=io->restart(io->ctx);
+        if (!e) return 0;
+        int progress=io->power_query ? io->power_query(io->ctx) : -ENOSYS;
+        /* A returning restart may already have stopped storage/devices.
+         * Never retry it unless QUERY proves that no progress was made. */
+        if (e!=-EBUSY || progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN)) ||
+            attempt>=21 || io->milliseconds(io->ctx)-start>=5000) {
+            /* The transaction's callback context may have expired by now. */
+            T.error=(struct setup_error){.cls=SETUP_ERR_INTERNAL,.err=-e,
+                .phase=T.progress.phase,.attempt=attempt};
+            snprintf(T.error.path,sizeof(T.error.path),"restart");
+            return -SETUP_ERR_INTERNAL;
+        }
+        io->sleep_ms(io->ctx,250);
+    }
 }

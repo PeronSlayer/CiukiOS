@@ -253,8 +253,13 @@ static const char *layout_cases[]={"SDA field","LoL sfthead","LoL CDS","lastdriv
     "root not selected","root JFT count","root JFT pointer","root JFT index","no CLOCK$",
     "driver missing from chain","country 2","code page 850","short country record","upcase not idempotent",
     "filename upcase differs","DBCS not empty","terminators","kernel identity","text in HMA (DOS=HIGH)",
-    "text overlaps data","stale bind generation","driver fields changed","output bytes not zero"};
+    "text overlaps data","stale bind generation","driver fields changed","output bytes not zero",
+    "DPB count","DPB stride","DPB overlaps SDA","DPB overlaps CDS","DPB overlaps SFT",
+    "DPB overlaps NLS","DPB outside data","DPB null with dimensions"};
 static void layout_mutate(unsigned i) {
+    if (i>=29) {
+        wfar(LIN(0x7000,0xa8),DATA,0x1000); w16(LIN(0x7000,0xac),26); w16(LIN(0x7000,0xae),61);
+    }
     switch (i) {
     case 0: w16(LIN(0x7000,0x70),0x0331); break;
     case 1: wfar(LIN(DATA,0x26+4),DATA,0xd0); break;
@@ -285,6 +290,14 @@ static void layout_mutate(unsigned i) {
     case 26: w32(LIN(0x7000,0x0c),GEN+1); break;
     case 27: w16(LIN(0x7000,0x18),0x100); break;
     case 28: guest[LIN(0x7000,0xb0)]=1; break;
+    case 29: w16(LIN(0x7000,0xac),25); break;
+    case 30: w16(LIN(0x7000,0xae),33); break;
+    case 31: wfar(LIN(0x7000,0xa8),DATA,SDA); break;
+    case 32: wfar(LIN(0x7000,0xa8),CDSSEG,0); break;
+    case 33: wfar(LIN(0x7000,0xa8),DATA,0xcc); break;
+    case 34: wfar(LIN(0x7000,0xa8),DATA,0xb00); break;
+    case 35: wfar(LIN(0x7000,0xa8),DATA,0x1900); break;
+    case 36: wfar(LIN(0x7000,0xa8),0,0); break;
     }
 }
 static void layout_refusals(void) {
@@ -301,6 +314,12 @@ static void layout_refusals(void) {
         CHECK(ok);
     }
     printf("H56-02 layout: %s %u invalid final layouts fail with 87, only the call record written\n",verdict(),n);
+    fresh(); CHECK(do_register()==DFV2_RESUME);
+    uint32_t rec=LIN(0x7000,0); bind_record(rec,1);
+    wfar(rec+0xa8,DATA,0x1000); w16(rec+0xac,26); w16(rec+0xae,61);
+    prepare_call(DFV2_ROLE_EVENT,0,0,0,0); w16(LIN(DRV,CALL+0x20),0x7000); w16(LIN(DRV,CALL+0x1a),0);
+    struct dos_file_frame f=live(DFV2_ROLE_EVENT);
+    CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && U.bound && !out_cf() && U.layout.drive_dpb.off==0x1000);
 }
 
 static void frames(void) {

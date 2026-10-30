@@ -26,7 +26,8 @@ class ForkInputs(unittest.TestCase):
         self.assertEqual(set(added), {"ciuki/ciukidf.asm", "hdr/ciuki.h", "kernel/ciuki.c", "kernel/ciukinit.c"})
         self.assertEqual(set(data["changed"]), {
             "kernel/entry.asm", "kernel/fcbfns.c", "kernel/int2f.asm", "kernel/inthndlr.c", "kernel/main.c", "kernel/makefile",
-            "kernel/nls.c", "kernel/nls_hc.asm", "kernel/proto.h", "kernel/task.c"})
+            "kernel/nls.c", "kernel/nls_hc.asm", "kernel/proto.h", "kernel/task.c",
+            "hdr/cds.h", "kernel/dosfns.c", "kernel/fatfs.c", "kernel/newstuff.c", "kernel/ioctl.c"})
         for blob in added.values():
             self.assertIn(b"SPDX-License-Identifier: GPL-2.0-or-later", blob)
             self.assertIn(b"either version 2, or (at your option) any later version", blob)
@@ -125,6 +126,16 @@ class ForkInputs(unittest.TestCase):
         entry = fork.fork_sources()["kernel/entry.asm"].decode("latin-1").replace("\r\n", "\n")
         self.assertIn("                push    fs\n                push    gs\n", entry)
         self.assertIn("                pop     gs                      ; CiukiDOS fork: caller's FS/GS\n                pop     fs\n", entry)
+
+    def test_drive_controls_route_internal_ioctl_and_leave_lfn_upstream(self):
+        sources = fork.fork_sources()
+        ioctl = sources["kernel/ioctl.c"].decode("latin-1")
+        self.assertIn("r->AL == 0x0d || r->AL == 0x0e || r->AL == 0x11", ioctl)
+        self.assertIn("if (ciuki_direct(&ir))", ioctl)
+        dispatcher = sources["kernel/inthndlr.c"].decode("latin-1")
+        self.assertRegex(dispatcher, r"case 0x71:\s+lr.AL = 00;\s+goto error_carry;")
+        native = (ROOT / "src/kernel/vm/dos_unified_ifs.c").read_text()
+        self.assertIn("[0x69>>3]=1u<<(0x69&7)", native)
 
     def test_v1_discovery_and_rom_are_not_redefined(self):
         """DFV2 answers CX=2 only; v1 keeps CX=1 and its own descriptor."""

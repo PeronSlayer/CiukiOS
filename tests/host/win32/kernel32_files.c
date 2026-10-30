@@ -10,9 +10,12 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include "../t23_trial.h"
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)name;CHECK(why==W32_REFUSE_DRIVER&&error==5);}
 static struct w32_object *handles[64];
 static unsigned core_allocations;
+static bool probe_win32_allocs;
+static uint32_t relay_buffer_max;
 /* Hardware boundary only: retain the production Win32 handles, copied user
  * records, credentials and file descriptions for the COM transport check. */
 int com_control(unsigned,uint32_t,uint32_t,void *,unsigned,bool) __attribute__((weak));
@@ -29,6 +32,7 @@ int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsig
   return 0;
 }
 void *w32_alloc(uint32_t n) {
+  if(probe_win32_allocs) {CHECK(n<=BLKDEV_READ_BYTES);if(n>relay_buffer_max)relay_buffer_max=n;}
   void *p = calloc(1, n);
   if (p)
     core_allocations++;
@@ -250,6 +254,61 @@ static struct ciuki_w32_file_info handle_info(uint32_t h) {
   CHECK(!ua_read(client->memory, &info, USER2, sizeof(info)));
   return info;
 }
+/* fx-q3resp: large sequential ReadFile through the production Win32 relay,
+ * POSIX description, FAT and adaptive shared cache. Transport costs use the
+ * T23 alpha trial's worst 106 ms command, without a guest or real sleep. */
+static unsigned sequential_commands, sequential_model_ms;
+static bool sequential_probe;
+static int (*sequential_disk_read)(struct blkdev *,uint64_t,uint32_t,void *);
+static int sequential_read_probe(struct blkdev *dev,uint64_t lba,uint32_t n,void *buf) {
+  if (sequential_probe) {
+    CHECK(!vfs.active && !(vfs.reserved&vfs_drive_mask(2)));
+    CHECK(n<=BLKDEV_READ_SECTORS);
+    sequential_commands++;sequential_model_ms+=T23A_SERVICE_MS;
+  }
+  return sequential_disk_read(dev,lba,n,buf);
+}
+static void sequential_win32_reads(void) {
+  enum { block=65536, bytes=2*1024*1024 };
+  static uint8_t data[block], result[block];
+  for(unsigned i=0;i<block;i++)data[i]=(uint8_t)(i*37u+(i>>9));
+  int fd=file_open(client,"/WINDOWS/SEQUENTIAL.BIN",O_CREAT|O_RDWR,0666);CHECK(fd>=0);
+  for(unsigned i=0;i<bytes/block;i++) CHECK(io(fd,data,block,true,false,0)==block);
+  CHECK(!file_close(client,fd) && !cache_barrier(&cache,&disk[0].dev));
+  CHECK(!cache_adaptive_enable(&cache,28672));
+  struct ciuki_w32_file_args a=open_request("C:\\WINDOWS\\SEQUENTIAL.BIN",0x80000000u,7,3);
+  CHECK(!a.error);uint32_t h=a.result;
+  struct file_description *d=handles[h/4]->u.file.description;
+  struct ciuki_mmap_args map={.size=sizeof(map),.length=2*block,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
+  uint32_t user=(uint32_t)ua_mmap(client->memory,&map);CHECK((int32_t)user>0);
+  cache_invalidate(&cache,&disk[0].dev,false);
+  sequential_disk_read=disk[0].dev.read;disk[0].dev.read=sequential_read_probe;sequential_probe=true;
+  probe_win32_allocs=true;
+  uint64_t useful=cache.prefetch_useful, prefetch=cache.prefetch_commands;
+  for(unsigned pos=0;pos<bytes;pos+=block) {
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=block};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==block);
+    CHECK(!d->win32_relay_active && !ua_read(client->memory,result,user,block));
+    CHECK(!memcmp(data,result,block) && d->position==pos+block);
+    while(cache_prefetch_tick(&cache)) {}
+  }
+  CHECK(d->lock_description.stream.cache==&cache);
+  CHECK(cache.prefetch_useful>useful && cache.prefetch_commands>prefetch);
+  CHECK(d->lock_description.stream.window_bytes<=CACHE_PREFETCH_MAX && sequential_commands);
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=block};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && !a.result);
+  /* Seek cancels old speculation; a two-chunk ReadFile still completes its
+   * full requested count and leaves one shared synchronous position. */
+  a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error);
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=2*block};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==2*block && d->position==2*block);
+  uint64_t hits=cache.prefetch_useful-useful, commands=cache.prefetch_commands-prefetch;
+  close_handle(h);CHECK(!cache.streams);probe_win32_allocs=false;CHECK(relay_buffer_max==block);sequential_probe=false;disk[0].dev.read=sequential_disk_read;
+  CHECK(!ua_munmap(client->memory,user,2*block));
+  printf("PASS fx-q3resp sequential Win32 bytes=%u block=%u data_io_drive_holds=0 commands=%u modeled_io_ms=%u service_ms=%u prefetch_commands=%llu useful_bytes=%llu final_close_streams=0 relay_buffer_max=%u\n",
+      bytes,block,sequential_commands,sequential_model_ms,T23A_SERVICE_MS,(unsigned long long)commands,(unsigned long long)hits,relay_buffer_max);
+}
 static void amendment_file_identity(void) {
   const char *long_name = "C:\\WINDOWS\\Identity File.wav";
   struct ciuki_w32_file_args a = open_request(long_name, 0xc0000000u, 7, 1);
@@ -464,6 +523,7 @@ int main(int argc, char **argv) {
   empty_drives_by_identity();
   amendment_files();
   delete_attr_race();
+  sequential_win32_reads();
   struct ciuki_w32_file_args a =
       open_request("C:\\WINDOWS\\Long File.txt", 0xc0000000u, 1, 1);
   CHECK(!a.error && a.result);

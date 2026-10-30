@@ -1,0 +1,102 @@
+"""Private Windows Setup catalogue, derived from the actual payload manifest.
+
+No builds and no discovery of untracked files. The ISO's COMPONEN directory
+uses numbered 8.3 names because the installed OS mounts the ISO, not its
+El Torito FAT image. SPDX-License-Identifier: MIT
+"""
+import hashlib
+from pathlib import Path
+
+CATALOG = "/system/SETUP.LST"
+
+
+def matches(path, entry):
+    path, entry = path.casefold(), entry.casefold()
+    return path.startswith(entry) if entry.endswith("/") else path == entry
+
+
+def catalogue(config, payloads):
+    rows = config["optional_components"]
+    if len(rows) > 16 or len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("optional component count or duplicate id")
+    by_id = {r["id"]: r for r in rows}
+    def visit(ident, seen):
+        if ident not in by_id or ident in seen:
+            raise ValueError("missing or circular optional dependency: " + ident)
+        for dep in by_id[ident].get("requires", []):
+            visit(dep, seen | {ident})
+    for ident in by_id:
+        visit(ident, set())
+    files, selected = [], set()
+    for record in sorted(payloads, key=lambda r: r["path"].casefold()):
+        owners = [r for r in rows if any(matches(record["path"], p) for p in r["paths"])]
+        if len(owners) > 1:
+            raise ValueError("overlapping optional component: " + record["path"])
+        if not owners:
+            continue
+        row = owners[0]
+        selected.add(row["id"])
+        files.append((row["id"], f"F{len(files):07d}.BIN", record))
+    if len(files) > 16384:
+        raise ValueError("optional file count")
+    lines = ["CIUKICMP1"]
+    for row in rows:
+        if row["id"] in selected:
+            if (not row["id"] or len(row["id"]) >= 32 or len(row["title"]) >= 96 or
+                    len(row["description"]) >= 256 or any(c in "\r\n\t" for field in
+                    (row["id"], row["title"], row["description"]) for c in field)):
+                raise ValueError("invalid optional component metadata")
+            lines.append("\t".join(("C", row["id"], row["title"], row["description"])))
+    for row in rows:
+        if row["id"] not in selected:
+            continue
+        warning = row.get("warning", "")
+        if len(warning) >= 256 or any(c in warning for c in "\r\n\t"):
+            raise ValueError("invalid optional warning")
+        if warning:
+            lines.append("\t".join(("W", row["id"], warning)))
+        for dep in row.get("requires", []):
+            if dep not in selected:
+                raise ValueError("optional dependency has no payload: " + dep)
+            lines.append("\t".join(("D", row["id"], dep)))
+    for ident, source, record in files:
+        path = record["path"]
+        if not path.startswith("/") or any(c in path for c in "\r\n\t\\:") or any(p in ("", ".", "..") for p in path[1:].split("/")):
+            raise ValueError("unsafe optional payload path")
+        if (len(path) >= 250 or type(record["size"]) is not int or not 0 <= record["size"] <= 0xffffffff or
+                len(record["sha256"]) != 64 or any(c not in "0123456789abcdef" for c in record["sha256"])):
+            raise ValueError("invalid optional payload size, path length or digest")
+        lines.append("\t".join(("F", ident, source, str(record["size"]), record["sha256"], path)))
+    return ("\n".join(lines) + "\n").encode("ascii"), files
+
+
+def digest(source):
+    h = hashlib.sha256()
+    with Path(source).open("rb") as stream:
+        for block in iter(lambda: stream.read(65536), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def stage(config, sources, folder):
+    records = [{"path": p, "size": Path(s).stat().st_size,
+                "sha256": digest(s)} for p, s in sources.items() if any(
+                    matches(p, entry) for row in config["optional_components"] for entry in row["paths"])]
+    data, _ = catalogue(config, records)
+    folder.mkdir(parents=True, exist_ok=True)
+    output = folder / "SETUP.LST"
+    output.write_bytes(data)
+    sources[CATALOG] = output
+
+
+def stage_cd(config, records, sources, folder):
+    data, files = catalogue(config, records)
+    installed = Path(sources[CATALOG]).read_bytes()
+    if data != installed:
+        raise ValueError("Windows Setup catalogue differs from the built payload manifest")
+    target = folder / "COMPONEN"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SETUP.LST").write_bytes(data)
+    # Hard links in the staging tree avoid another local payload copy.
+    for _, name, record in files:
+        (target / name).hardlink_to(Path(sources[record["path"]]).resolve())

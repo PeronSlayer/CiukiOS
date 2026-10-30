@@ -2404,6 +2404,25 @@ retains its ownership across START/STOP until RELEASE or last close.
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
 #define AUDIO_MIDI_WRITE 0x4110u
+#define AUDIO_SET_PRODUCER_TARGET 0x4112u
+```
+
+declare this stream's refill target before producing
+
+Output frames after resampling, not source frames. A target must be more
+than one output period and fit the source ring at its configured rate.
+Omitted declarations retain the native 1792-frame target. The mixer enters
+behind below target - 256 and recovers at target. RESET retains the target;
+changing format restores the default and requires a new declaration.
+
+```c
+struct ciuki_audio_producer_target {
+    uint32_t version;
+    uint32_t size;
+    uint32_t output_frames;
+    uint32_t reserved;
+};
+
 #define CIUKI_MIDI_BYTES 128u
 ```
 
@@ -2576,9 +2595,9 @@ struct ciuki_audio_command {
 };
 ```
 
-f1-101: the mixer reports a native stream behind its target lead (more
-than one 256-frame period below ring_frames - period_frames, in output
-frames) and the scheduler raises the stream's writer and its refill-read
+f1-101: the mixer reports a native stream behind its declared target lead
+(default ring_frames - period_frames), more than one output period below it,
+and the scheduler raises the stream's writer and its refill-read
 thread above every ordinary level until the lead is refilled, within one
 CPU budget shared by all producers (20 % over any 100 ms). The record is a
 read-only observation; no flag of it can be set by the application.
@@ -3977,6 +3996,63 @@ char source[256];
 ```
 
 176: the folder holding the originals, a native path
+
+```c
+};
+```
+
+Administrator-only Windows Setup job. Only a file in the SYSTEM-sealed
+SETUP.LST is accepted. ADD reads source as the caller and checks the sealed
+size/hash; REMOVE preserves modified files. SYSTEM mutates the file and
+its removed-component verification bit in sealed SFC.CMP. No descriptor
+or general baseline-edit capability is returned.
+
+```c
+#define CIUKI_RECOVERY_COMPONENT 12u
+#define CIUKI_COMPONENT_VERSION 1u
+#define CIUKI_COMPONENT_REMOVE 0u
+#define CIUKI_COMPONENT_ADD 1u
+struct ciuki_component_job {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t action;
+```
+
+8
+
+```c
+uint32_t reserved;
+```
+
+12
+
+```c
+char component[32];
+```
+
+16: sealed catalogue group id
+
+```c
+char path[260];
+```
+
+48: sealed destination
+
+```c
+char source[256];
+```
+
+308: ADD original file, REMOVE empty
 
 ```c
 };
@@ -7302,6 +7378,15 @@ G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom)
 
 ```c
 #define DESK_V3_STYLES 31u
+```
+
+CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
+Extended payload = legacy payload followed by u32 version, u32 state.
+State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.
+The state is installed before CONFIGURE, records or activation.
+
+```c
+#define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
 #define DESK_V3_RELATIVE 4u
@@ -7438,6 +7523,15 @@ DESK_V3_CURSOR_FILE = 102
 
 G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
 flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.
+V3 optionally appends serial, part (0..3), and a quarter of the binary appearance.
+All parts share a serial; all-zero bytes select defaults.
+A key-0 query with DESK_INPUT_APPEARANCE opts the connection into this
+extension. Other V3 clients keep the original snapshot extent.
+The 352 appearance bytes use the canonical ap_encode layout:
+item colour/gradient/text u32 and size/font/points/style u8, followed by
+edge colours and dimensions (the canonical hex
+appearance value decoded to octets). All-zero bytes select defaults.
+The desktop publishes resident settings; message retrieval requires no disk.
 Reply uses the request/window identity of the request; unsolicited snapshots
 use request 0. Appended after main's existing clipboard and limits opcodes (80â€“82).
 
@@ -7445,6 +7539,9 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_VALUES 14u
+#define DESK_INPUT_APPEARANCE 4u
+#define DESK_APPEARANCE_PARTS 4u
+#define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_BLINK, DESK_INPUT_SWAP, DESK_INPUT_TRAILS, DESK_INPUT_WHEEL,
     DESK_INPUT_SCHEME, DESK_INPUT_MOUSE_SPEED, DESK_INPUT_DOUBLE_CLICK, DESK_INPUT_TOGGLE,
@@ -8011,6 +8108,9 @@ optional 84-byte FRAME
 
 ```c
 uint32_t input_settings[DESK_INPUT_VALUES];
+    uint8_t appearance[DESK_APPEARANCE_PART_BYTES];
+    uint32_t appearance_serial;
+    uint32_t appearance_part;
     uint64_t convert_ns,copy_ns,slot_ns,refresh_ns;
 ```
 
@@ -8846,7 +8946,10 @@ int ciuki_driver_pack(struct ciuki_driver_pack_job *job);
 System File Checker "Restore file" (administrators): source + path must be
 the baseline's original (EILSEQ otherwise, ENOENT: not in SFC.LST).
 
+Administrator-only sealed catalogue file and SFC verification job.
+
 ```c
+int ciuki_component_change(struct ciuki_component_job *job);
 int ciuki_sfc_restore(const char *path, const char *source);
 ```
 

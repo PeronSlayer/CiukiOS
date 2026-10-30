@@ -32,6 +32,21 @@ static void session_console_case(struct process *p, const char *who)
     CHECK((call(CIUKI_SYS_FCNTL, (uint32_t)k, F_GETFL, 0, 0, 0) & O_ACCMODE) == O_RDWR);
     CHECK(call(CIUKI_SYS_LSEEK64, (uint32_t)k, 0, 0, SEEK_SET, USER) == -ESPIPE);
     CHECK(!file_close(client, k));
+    /* With the safe console inheritable (SESSION_LAUNCH is qualified by
+     * secure_gate_test), an ordinary child's stderr reaches the actual
+     * devnodes.c envelope expected by acc-dos-games. */
+    struct process *app; CHECK(!proc_prepare(p, &app));
+    CHECK(!proc_inherit(app, p, 0, 0));
+    CHECK(app->fds[2].object == o && !app->fds[3].object);
+    static const char record[] = "dosbox: fullscreen auto vm=1 generation=9 usage=graphics graphics=1 result=refused error=0 continuation=windowed\n";
+    size_t done=0; unsigned serial_before=serial_count;
+    vfs_lock(&vfs, 0);
+    CHECK(!file_io_locked(file_fd(app, 2), (void *)record, sizeof(record)-1, true, false, 0, &done));
+    vfs_unlock(&vfs);
+    CHECK(done == sizeof(record)-1 && serial_count-serial_before == sizeof(record)-1+10);
+    CHECK(!memcmp(serial_bytes+serial_before, "[console] ", 10));
+    CHECK(!memcmp(serial_bytes+serial_before+10, record, sizeof(record)-1));
+    proc_discard(app);
     printf("H09 session console (%s): fds 0..3 one description, EOF reads, log writes, fixed access mode PASS\n", who);
 }
 

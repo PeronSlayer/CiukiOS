@@ -8,7 +8,11 @@ static uint8_t card_read(void *arg,unsigned a) { card_access();return cvga_read_
 static void card_write(void *arg,unsigned a,uint8_t b) { card_access();cvga_write_vram(arg,0xA0000+a,b); }
 static uint8_t card_in(void *arg,uint16_t p) { return cvga_read_port(arg,p,0); }
 static void card_out(void *arg,uint16_t p,uint8_t b) { cvga_write_port(arg,p,b); }
-static struct vga_hardware_bus card_bus={&fs_card,card_in,card_out,card_read,card_write};
+static struct vga_hardware_bus card_bus={&fs_card,card_in,card_out,card_read,card_write,true};
+/* QEMU's std VGA has no 3C3h handler and reads 00h (hw/display/vga.c). */
+static uint8_t qemu_in(void *arg,uint16_t p) { return p==0x3C3 ? 0 : cvga_read_port(arg,p,0); }
+static void qemu_out(void *arg,uint16_t p,uint8_t b) { if (p!=0x3C3) cvga_write_port(arg,p,b); }
+static struct vga_hardware_bus qemu_bus={&fs_card,qemu_in,qemu_out,card_read,card_write,false};
 static struct dosvm *fs_waiting_vm;
 static uint64_t fs_park_tick;
 static void delayed_fullscreen_park(void) {
@@ -58,6 +62,13 @@ static void test_fullscreen_transport(void)
         fs_card.gc[6]^=1;
         CHECK(vga_hardware_verify(&fs_saved,&card_bus)==4);
         fs_card.gc[6]^=1;
+        CHECK(!vga_hardware_verify(&fs_saved,&qemu_bus));   /* 3C3h readback is adapter-defined */
+        /* fx-acc4: a clock-select bit; bit 0 also moves the CRTC to 3B4h, so
+         * the CRTC readback differed too (verify returned 9, not 1). */
+        fs_card.misc^=0x04;
+        CHECK(vga_hardware_verify(&fs_saved,&qemu_bus)==1);
+        fs_card.misc^=0x04;
+        vga_hardware_load(&fs_saved,&qemu_bus);
         CHECK(!memcmp(fs_saved.plane,fs_card.plane,sizeof(fs_card.plane)));
         CHECK(!memcmp(fs_saved.seq,fs_card.seq,sizeof(fs_card.seq)));
         CHECK(!memcmp(fs_saved.gc,fs_card.gc,sizeof(fs_card.gc)));
@@ -66,7 +77,9 @@ static void test_fullscreen_transport(void)
         CHECK(!memcmp(fs_saved.dac,fs_card.dac,sizeof(fs_card.dac)));
         CHECK(!memcmp(fs_saved.latch,fs_card.latch,4));
         CHECK(fs_card.dac_component==2 && fs_card.dac_index==37);
-        vga_hardware_capture(&fs_captured,&card_bus);
+        cvga_init(&fs_captured);
+        vga_hardware_capture(&fs_captured,&qemu_bus);
+        CHECK(fs_captured.enable==fs_saved.enable && fs_card.enable==fs_saved.enable);
         CHECK(!memcmp(fs_saved.plane,fs_captured.plane,sizeof(fs_card.plane)));
         CHECK(!memcmp(fs_saved.plane,fs_card.plane,sizeof(fs_card.plane)));
         CHECK(!memcmp(fs_saved.seq,fs_captured.seq,sizeof(fs_card.seq)));
@@ -76,6 +89,28 @@ static void test_fullscreen_transport(void)
         CHECK(!memcmp(fs_saved.dac,fs_captured.dac,sizeof(fs_card.dac)));
         CHECK(fs_captured.seq_index==fs_saved.seq_index && fs_captured.gc_index==fs_saved.gc_index &&
               fs_captured.crtc_index==fs_saved.crtc_index && fs_captured.attr_index==fs_saved.attr_index);
+        cvga_geometry geometry;
+        CHECK(cvga_get_geometry(&fs_captured,&geometry) && !geometry.blank);
+        uint8_t captured_row[720],saved_row[720];
+        unsigned width=cvga_render_row8(&fs_saved,0,saved_row,sizeof(saved_row),0);
+        CHECK(width && cvga_render_row8(&fs_captured,0,captured_row,sizeof(captured_row),0)==width);
+        CHECK(!memcmp(captured_row,saved_row,width));
+        /* A real readable disabled bit is captured; an unavailable bit must
+         * preserve BOTH possible model values rather than forcing enabled. */
+        fs_card.enable=0;
+        vga_hardware_read_registers(&fs_captured,&card_bus,false);
+        CHECK(!fs_captured.enable);
+        vga_hardware_read_registers(&fs_captured,&qemu_bus,false);
+        CHECK(!fs_captured.enable);
+        fs_card.enable=1;
+        vga_hardware_read_registers(&fs_captured,&card_bus,false);
+        CHECK(fs_captured.enable==1);
+        if (modes[n]==0x13) {
+            uint8_t before=cvga_read_vram(&fs_saved,0xA0000);
+            CHECK(cvga_read_vram(&fs_captured,0xA0000)==before);
+            cvga_write_vram(&fs_captured,0xA0000,before^0xFF);
+            CHECK(cvga_read_vram(&fs_captured,0xA0000)==(uint8_t)(before^0xFF));
+        }
     }
     puts("PASS full-screen VGA transport: text 01/03, planar 12, chain-4 13; all registers, DAC and 256 KiB planes; load latches/partial DAC; non-destructive capture");
 }

@@ -231,8 +231,9 @@ class IconStoreTests(unittest.TestCase):
         games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)"\}', catalog)
         self.assertEqual(len(games), 5)  # Four existing demos plus Duke Nukem 3D
         self.assertEqual(set(games), {table["menu:game"]})
-        # fx-desk-arrange: a renamed desktop icon names its menu row; the default label is the last literal.
-        rows = dict(re.findall(r'item\(m,\s*(?:[^,"]*\?[^,"]*:\s*)?"([^"]+)",\s*"([a-z-]+)"', shell))
+        # Keep the final literal fallback for renamed desktop objects and
+        # quoted ternary labels such as Magnifier (on) / Magnifier.
+        rows = dict(re.findall(r'item\(m,\s*(?:[^,\n]+:\s*)?"([^"]+)",\s*"([a-z-]+)"', shell))
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).

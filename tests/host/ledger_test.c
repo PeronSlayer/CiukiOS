@@ -36,6 +36,10 @@ char __kernel_start[1],__kernel_end[1],__text_start[1],__rodata_end[1];
 static bool expected_panic;
 static jmp_buf panic_return;
 static unsigned mismatch_records, pressure_records, profile_records;
+static unsigned mem_records, mem_bytes;
+static unsigned lifecycle_records[4];
+static uint64_t lifecycle_last[4];
+static bool rate_replay;
 static unsigned context_records;
 static bool emit_profiles;
 static char context_record[256];
@@ -44,6 +48,15 @@ void klog(const char *fmt, ...)
 {
     char line[256]; va_list ap; va_start(ap,fmt);
     int n=vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); CHECK(n>=0 && n<255);
+    if (!strncmp(line,"[mem] ",6)) { mem_records++; mem_bytes+=(unsigned)n+2; }
+    if (rate_replay && strstr(line,"[mem] ledger profile=")) {
+        static const char *const profiles[]={"periodic","settled-desktop","audio-active","copy-active"};
+        char profile[32]; CHECK(sscanf(line,"[mem] ledger profile=%31s",profile)==1);
+        unsigned i=0; while (i<4 && strcmp(profile,profiles[i])) i++;
+        CHECK(i<4);
+        if (lifecycle_records[i]) CHECK(g_ticks-lifecycle_last[i]>=60000);
+        lifecycle_last[i]=g_ticks; lifecycle_records[i]++;
+    }
     if (emit_profiles && strstr(fmt,"[mem] ledger")) puts(line);
     if (strstr(fmt,"[mem] ledger mismatch")) mismatch_records++;
     else if (strstr(fmt,"[mem] pressure")) pressure_records++;
@@ -203,11 +216,52 @@ static void reporting_and_context(void)
     uint32_t normal=pmm_zone_free(ZONE_NORMAL), p=pmm_alloc_contig(normal);
     ledger_poll(6000); CHECK(pressure_records==1); ledger_poll(6500); CHECK(pressure_records==1);
     release_run(p,normal); ledger_poll(7000); CHECK(pressure_records==2);
-    ledger_poll(30000); CHECK(profile_records==before+3);
+    ledger_poll(30000); CHECK(profile_records==before+2);
+    ledger_poll(59999); CHECK(profile_records==before+2);
+    ledger_poll(60000); CHECK(profile_records==before+3);
     /* Corrupt a count, prove nonfatal protected mismatch, then restore. */
     ledger.value.zone[ZONE_NORMAL].free++;
     CHECK(!ledger_reconcile() && mismatch_records==1 && snapshot().mismatches==1);
     ledger.value.zone[ZONE_NORMAL].free--; CHECK(ledger_reconcile());
+}
+static void install_record_rate(void)
+{
+    fresh(128); g_ticks=0;
+    memset(lifecycle_records,0,sizeof(lifecycle_records));
+    memset(lifecycle_last,0,sizeof(lifecycle_last));
+    unsigned before=profile_records, lines=mem_records, bytes=mem_bytes;
+    rate_replay=true;
+    const char *desktop="[desktop] stage=first_frame_presented";
+    const char *copy="[files] job=copy start items=1";
+    for (unsigned tick=500;tick<=5400000;tick+=500) {
+        g_ticks=tick;
+        ledger_lifecycle(desktop,strlen(desktop));
+        ledger_lifecycle(copy,strlen(copy));
+        ledger_audio_active(true); ledger_audio_active(false);
+        ledger_poll(tick);
+    }
+    rate_replay=false;
+    CHECK(lifecycle_records[0]==90 && lifecycle_records[1]<=90 &&
+          lifecycle_records[2]==90 && lifecycle_records[3]==90);
+    CHECK(profile_records-before<=360);
+    CHECK(mem_records-lines<=360*(7+5*MM_OWNERS) && mem_bytes-bytes<1024*1024);
+    printf("serialcap ledger: guest_ms=5400000 periodic=%u desktop=%u audio=%u copy=%u lines=%u wire_bytes=%u PASS\n",
+           lifecycle_records[0],lifecycle_records[1],lifecycle_records[2],lifecycle_records[3],
+           mem_records-lines,mem_bytes-bytes);
+    /* A pending profile delayed by a busy worker retains its capture tick;
+     * its cooldown starts on publication, preventing a late double dump. */
+    fresh(128); g_ticks=0; ledger_audio_active(true);
+    uint32_t captured_free=ledger.profile[1].zone[ZONE_NORMAL].free;
+    uint32_t p=pmm_alloc();
+    g_ticks=60000; ledger_audio_active(false); ledger_audio_active(true);
+    CHECK(ledger.profile_tick[1]==0 && ledger.profile[1].zone[ZONE_NORMAL].free==captured_free);
+    ledger_poll(g_ticks);
+    before=profile_records;
+    g_ticks=60001; ledger_audio_active(false); ledger_audio_active(true); ledger_poll(g_ticks);
+    CHECK(profile_records==before);
+    g_ticks=120000; ledger_audio_active(false); ledger_audio_active(true); ledger_poll(g_ticks);
+    CHECK(profile_records==before+2); /* audio and periodic, both due */
+    pmm_free(p); CHECK(ledger_reconcile());
 }
 /* The same production paths must continue in the default build and fail only
  * with the explicit strict option. Catch each failure, including throttled
@@ -663,7 +717,7 @@ int main(int argc, char **argv)
         CHECK(!strcmp(argv[1],"--dosvm-profile")); emit_profiles=true;
         dosvm_profiles(argc,argv); free(ram); return 0;
     }
-    profiles(); memory_objects(); aliases_and_rollback(); pins(); scattered_pool(); reporting_and_context(); pinned_context();
+    profiles(); memory_objects(); aliases_and_rollback(); pins(); scattered_pool(); reporting_and_context(); install_record_rate(); pinned_context();
     struct mm_ledger maximum=snapshot();
     maximum.mappings=maximum.shared_mappings=maximum.pin_tokens=maximum.pinned_pages=UINT32_MAX;
     maximum.retired_pages=maximum.mismatches=maximum.double_unpins=maximum.bad_context=UINT32_MAX;

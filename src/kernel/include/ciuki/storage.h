@@ -141,7 +141,6 @@ struct ciuki_media_format;
 struct ciuki_floppy_image;
 typedef int (*storage_floppy_copy_fn)(void *, uint32_t offset, void *, uint32_t bytes, bool output);
 int storage_floppy_copy(struct storage *, struct ciuki_floppy_image *, storage_floppy_copy_fn, void *, bool write);
-int storage_floppy_image(struct storage *, struct ciuki_floppy_image *, void *, bool write);
 int storage_format_removable(struct storage *, struct ciuki_media_format *, bool execute);
 struct ciuki_media_defrag;
 int storage_defrag(struct storage *, struct ciuki_media_defrag *, bool step);

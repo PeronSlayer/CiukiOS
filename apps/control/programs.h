@@ -21,6 +21,8 @@ struct cp_program_store {
 };
 int cp_program_list(struct cp_program_store *,struct desk_uninstall_entry *,unsigned);
 int cp_program_remove(struct cp_program_store *,const struct desk_uninstall_entry *);
+int cp_program_shortcuts(struct cp_program_store *,const char *);
+int cp_program_restore_shortcut(struct cp_program_store *,const char *);
 void cp_program_record(struct cp_program_store *,const struct desk_uninstall_entry *,int);
 int cp_program_installer(const char *);
 int cp_program_contains(const char *,const char *);

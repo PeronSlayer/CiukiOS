@@ -190,20 +190,26 @@ int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now)
     if(!wr_load(s)){wr_destroy(s);return 0;}
     return 1;
 }
+/* fx-acc4: the lazily checkpointed window directory (directory.c) commits
+ * here in every mode, session_only too, so wr_exit, the orderly exit, a
+ * profile switch and RegFlushKey persist it; a directory failure does not
+ * stop the hive commits. */
 uint32_t wr_flush(struct wr_server *s)
 {
-    if(s->session_only)return 0;
+    uint32_t d = wr_directory_commit(s, 1);
+    if(s->session_only)return d;
     for (unsigned h = 0; h < 2; h++) { uint32_t e = wr_commit(s, h); if (e) return e; }
-    return 0;
+    return d;
 }
 uint32_t wr_tick(struct wr_server *s, uint64_t now)
 {
     s->now = now;
-    if(s->session_only)return 0;
+    uint32_t d = wr_directory_commit(s, 0); /* fx-acc4: after 2000 ms dirty, also in session_only */
+    if(s->session_only)return d;
     for (unsigned h = 0; h < 2; h++) if (s->hive[h].dirty && now >= s->hive[h].dirty_since && now - s->hive[h].dirty_since >= 2000) {
         uint32_t e = wr_commit(s, h); if (e) return e;
     }
-    return 0;
+    return d;
 }
 static void collect_deleted(struct wr_server *);
 uint32_t wr_exit(struct wr_server *s, uint32_t pid)
@@ -215,11 +221,14 @@ uint32_t wr_exit(struct wr_server *s, uint32_t pid)
      * ends the session: Windows proceeds once ExitWindowsEx has returned,
      * so s->session is deliberately not tied to the requester's lifetime. */
     for (unsigned i = 0; i < s->live_count; i++) if (s->live[i] == pid) { s->live[i] = s->live[--s->live_count]; break; }
+    /* fx-acc4: the directory removals first, so this exit's flush commits
+     * them with any pending window records: one checkpoint per exit. */
+    uint32_t d = s->directory&&!s->secured?wr_directory_exit(s, pid):0;
     uint32_t e = wr_flush(s);
     struct wr_handle **at = &s->handles;
     while (*at) { struct wr_handle *h = *at; if (h->pid == pid) { *at = h->next; free(h); } else at = &h->next; }
     collect_deleted(s);
-    uint32_t d = s->directory&&!s->secured?wr_directory_exit(s, pid):0; return e ? e : d;
+    return e ? e : d;
 }
 static int wr_administrator(const struct wr_server *s)
 {

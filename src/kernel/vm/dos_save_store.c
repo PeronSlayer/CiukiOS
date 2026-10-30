@@ -11,25 +11,28 @@
 #endif
 static int save_file_read(void *arg,uint32_t at,void *buf,unsigned n)
 {
-    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
-    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos);
-    if (!e) e=vfs_read(f->table,f->fd,buf,n,&done);
+    struct dos_save_file *f=arg; size_t done=0;
+    int e=vfs_journal_read(f->table,f->fd,&f->read_cursor,at,buf,n,&done);
     return e ? e : done==n ? 0 : -FS_EIO;
 }
 static int save_file_write(void *arg,uint32_t at,const void *buf,unsigned n)
 {
-    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
+    struct dos_save_file *f=arg; size_t done=0;
     if (!f->writable) return -FS_EROFS;
-    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos);
-    if (!e) e=vfs_write(f->table,f->fd,buf,n,&done);
+    int e=vfs_journal_write(f->table,f->fd,at,buf,n,&done);
     return e ? e : done==n ? 0 : -FS_EIO;
 }
 static int save_file_flush(void *arg)
 { struct dos_save_file *f=arg; return f->writable ? vfs_commit(f->table,f->fd) : 0; }
 static int save_file_resize(void *arg,uint32_t size)
-{ struct dos_save_file *f=arg; return f->writable ? vfs_truncate(f->table,f->fd,size) : 0; }
+{ struct dos_save_file *f=arg; f->read_cursor=(struct fat_cursor){0}; return f->writable ? vfs_pagefile_trim(f->table,f->fd,size) : 0; }
+static int save_file_append(struct dos_save *s,uint32_t at,unsigned n,
+                             void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    struct dos_save_file *f=s->io.arg;
+    return f->writable ? vfs_journal_append(f->table,f->fd,at,n,read_data,arg) : -FS_EROFS;
+}
 void dos_save_file_io(struct dos_save_file *f,struct dos_save_io *io)
-{ *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
+{ f->read_cursor=(struct fat_cursor){0}; *io=(struct dos_save_io){save_file_read,save_file_write,save_file_flush,save_file_resize,f}; }
 /* Every name below a root fits DOS_SAVE_PATH with this root bound. */
 #define SAVE_ROOT_MAX 96u
 static int save_root_valid(const char *root)
@@ -83,28 +86,33 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
         if (e) return e;
         if (budget==4095) return -FS_ELOOP;
     }
-    uint32_t size=0;
     e=vfs_stat(t,path,&entry);
-    if (!e) { if (entry.attr&FAT_ATTR_DIR) return -FS_EIO; size=entry.size; }
+    if (!e) { if (entry.attr&FAT_ATTR_DIR) return -FS_EIO; }
     else if (e!=-FS_ENOENT) return e;
     file->absent=e==-FS_ENOENT;
     file->writable=true;
-    file->fd=vfs_open(t,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    /* Preserve the sharing-specific error, rather than native open's EACCES.
+     * Mode 1 is explicit DOS deny-all on the same global VFS namespace. */
+    file->fd=vfs_open_claim(t,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0,1,0);
     if (file->fd==-FS_EROFS && !e) {
-        file->writable=false; file->fd=vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
+        file->writable=false; file->fd=vfs_open_claim(t,path,VFS_READ,VFS_DENY_WRITE,0,2,0);
     }
     if (file->fd<0) return file->fd;
     struct dos_save_io io; dos_save_file_io(file,&io);
-    e=dos_save_open(s,&io,id,size);
+    /* The path stat predates ownership: another writer may have committed
+     * and closed since then. Only the held handle gives the replay size. */
+    e=vfs_handle_stat(t,file->fd,&entry,0);
+    if (!e) e=dos_save_open(s,&io,id,entry.size);
     if (e==DOS_SAVE_MISMATCH) {
         int ce=vfs_close(t,file->fd); file->fd=-1; if (ce) return ce;
         e=save_archive(t,root,path,id->game); if (e) return e; (*archived)++;
         file->writable=true;
-        file->fd=vfs_open(t,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+        file->fd=vfs_open_claim(t,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0,1,0);
         if (file->fd<0) return file->fd;
         e=dos_save_open(s,&io,id,0);
     }
     if (!e && !file->writable) s->readonly=true;
+    if (!e) s->append=save_file_append;
     if (e) { dos_save_release(s); (void)vfs_close(t,file->fd); file->fd=-1; }
     return e;
 }

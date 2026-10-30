@@ -1,6 +1,7 @@
 /* Win32 CD Player offered by AutoPlay, through the public MCI interface.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/user32.h>
+#include <w32/kernel32.h>
 #include "../../sdk/win32/audio/mci.h"
 #include "cdplayer_model.h"
 extern char *W32API GetCommandLineA(void);
@@ -15,23 +16,75 @@ extern int W32API GetWindowTextA(HWND,char *,int);
 static HWND display,track_list,repeat_button,random_button,artist_edit,title_edit,name_edit;
 static char database_section[8192];
 static struct cdp_player cd;
+enum { IO_OPEN, IO_REFRESH, IO_COMMAND, IO_PLAY, IO_POSITION, IO_CLOSE };
+/* Only one device request at a time. The worker owns this snapshot until
+ * its handle signals; the UI never waits for a device or touches its data.
+ * Close hides the window immediately, cancels further queries, and closes
+ * the device on the worker before exiting (including analog playback). */
+static HANDLE io_thread;
+static struct {
+    HWND window;
+    struct cdp_player player;
+    unsigned operation,opened;
+    uint32_t error;
+    char open[32],command[64],position[64];
+} io;
+static unsigned opened,empty_ticks,advance_pending;
+static unsigned closing;
+static char open_command[32]="open cdaudio alias cd";
 static void db_get(void *ctx,const char *section,const char *key,char *out,unsigned cap)
 { (void)ctx; GetPrivateProfileStringA(section,key,"",out,cap,"C:\\System\\cdplayer.ini"); }
 static int db_put(void *ctx,const char *section,const char *text)
 { (void)ctx; return WritePrivateProfileSectionA(section,text,"C:\\System\\cdplayer.ini"); }
 static const struct cdp_database database={0,db_get,db_put};
 static uint32_t send(void *ctx,const char *s,char *out,uint32_t cap)
-{ return mciSendStringA(s,out,cap,(uintptr_t)ctx); }
+{
+    if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE) && io.operation!=IO_CLOSE) return MCIERR_DEVICE_NOT_READY;
+    return mciSendStringA(s,out,cap,(uintptr_t)ctx);
+}
 static void error(HWND h,uint32_t e)
 {
     if (e) { char text[160]; if (!mciGetErrorStringA(e,text,sizeof(text))) cdp_text(text,"The CD operation failed."); MessageBoxA(h,text,"CD Player",0x10); }
 }
-static void command(HWND h,const char *s) { error(h,send(h,s,0,0)); }
+static DWORD W32API device_work(void *unused)
+{
+    (void)unused;
+    if (io.operation==IO_CLOSE) {
+        (void)send(io.window,"close cd",0,0); io.opened=0; return 0;
+    }
+    if (io.operation==IO_OPEN) {
+        cdp_clear(&io.player);
+        io.error=send(io.window,io.open,0,0);
+        if (io.error) return 0;
+        io.opened=1;
+        io.error=send(io.window,"set cd time format tmsf",0,0);
+        if (io.error) return 0;
+    }
+    if (io.operation==IO_OPEN || io.operation==IO_REFRESH) {
+        io.error=cdp_load(&io.player);
+        if (!io.error) cdp_database_load(&io.player,&database);
+    } else if (io.operation==IO_COMMAND) io.error=send(io.window,io.command,0,0);
+    else if (io.operation==IO_PLAY) io.error=cdp_play(&io.player);
+    else io.error=send(io.window,"status cd position",io.position,sizeof(io.position));
+    if (io.error==MCIERR_DEVICE_NOT_READY) cdp_clear(&io.player);
+    return 0;
+}
+static int device_start(HWND h,unsigned operation,const char *command)
+{
+    if (io_thread) return 0;
+    io.window=h; io.player=cd; io.operation=operation; io.opened=opened; io.error=0; io.position[0]=0;
+    cdp_text(io.open,open_command);
+    cdp_text(io.command,command ? command : "");
+    io_thread=CreateThread(0,65536,device_work,0,0,0);
+    if (!io_thread) SetWindowTextA(display,"The CD worker could not be started.");
+    return io_thread!=0;
+}
+static void command(HWND h,const char *s) { (void)device_start(h,IO_COMMAND,s); }
 static void selection(void) {
     SendMessageA(track_list,0x186,cd.track ? cd.track-1 : (WPARAM)-1,0);
     SetWindowTextA(name_edit,cd.names[cd.track]);
 }
-static void play(HWND h) { error(h,cdp_play(&cd)); selection(); }
+static void play(HWND h) { if (cd.track) (void)device_start(h,IO_PLAY,0); selection(); }
 static void show_tracks(void)
 {
     SendMessageA(track_list,0x184,0,0); /* LB_RESETCONTENT */
@@ -42,14 +95,50 @@ static void show_tracks(void)
 }
 static void refresh(HWND h)
 {
-    uint32_t e=cdp_load(&cd);
-    if (!e) cdp_database_load(&cd,&database);
-    SetWindowTextA(artist_edit,cd.artist); SetWindowTextA(title_edit,cd.title);
-    show_tracks(); error(h,e);
+    (void)device_start(h,opened ? IO_REFRESH : IO_OPEN,0);
+}
+static void device_poll(HWND h,int query)
+{
+    if (!io_thread && __atomic_load_n(&closing,__ATOMIC_ACQUIRE)) {
+        if (opened) (void)device_start(h,IO_CLOSE,0);
+        else DestroyWindow(h);
+        return;
+    }
+    if (io_thread) {
+        if (WaitForSingleObject(io_thread,0)!=0) return;
+        CloseHandle(io_thread); io_thread=0;
+        cd=io.player; opened=io.opened;
+        if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) {
+            if (opened) (void)device_start(h,IO_CLOSE,0);
+            else DestroyWindow(h);
+            return;
+        }
+        if (io.operation==IO_OPEN || io.operation==IO_REFRESH || !cd.tracks) {
+            SetWindowTextA(artist_edit,cd.artist); SetWindowTextA(title_edit,cd.title); show_tracks();
+        }
+        if (io.error==MCIERR_DEVICE_NOT_READY || (!io.error && !cd.tracks)) SetWindowTextA(display,"No disc");
+        else if (io.error) {
+            /* Automatic open/refresh/poll failures never steal focus. */
+            if (io.operation==IO_PLAY || io.operation==IO_COMMAND) error(h,io.error);
+            else SetWindowTextA(display,"CD drive unavailable");
+        } else if (io.operation==IO_POSITION) {
+            char text[160]; char *s=cdp_track(cdp_text(text,"Track "),cd.track);
+            s=cdp_text(s,"    "); s=cdp_text(s,io.position); s=cdp_text(s," / ");
+            cdp_text(s,cd.length[cd.track]); SetWindowTextA(display,text);
+        } else SetWindowTextA(display,cd.track ? "Audio CD" : "No audio tracks");
+        if (!io.error && io.operation==IO_OPEN && cd.track) { play(h); return; }
+    }
+    if (advance_pending) { advance_pending=0; if (cdp_advance(&cd,1,1)) { play(h); return; } }
+    if (!query) return;
+    if (opened && cd.tracks) (void)device_start(h,IO_POSITION,0);
+    else if (++empty_ticks>=8) { empty_ticks=0; refresh(h); }
 }
 static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
 {
     if (msg==0x111) {
+        if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) return 0;
+        device_poll(h,0);
+        if (io_thread) return 0;
         switch (wp&0xffff) {
         case 1: play(h); break;
         case 2: command(h,"pause cd"); break;
@@ -80,19 +169,22 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
         return 0;
     }
     if (msg==MM_MCINOTIFY && wp==MCI_NOTIFY_SUCCESSFUL) {
-        if (cdp_advance(&cd,1,1)) play(h);
+        advance_pending=1;
         return 0;
     }
     if (msg==0x113) {
-        char position[64]={0},text[160];
-        if (!send(h,"status cd position",position,sizeof(position))) {
-            char *s=cdp_track(cdp_text(text,"Track "),cd.track);
-            s=cdp_text(s,"    "); s=cdp_text(s,position); s=cdp_text(s," / ");
-            cdp_text(s,cd.length[cd.track]); SetWindowTextA(display,text);
-        }
+        device_poll(h,1);
         return 0;
     }
-    if (msg==WM_CLOSE) { command(h,"close cd"); DestroyWindow(h); return 0; }
+    /* Closing never reports: a device already gone (media change, ejected
+     * drive) is no error for the user, as Windows CD Player exits silently.
+     * acc-accounts 2026-10-29: the late box took the focus from the next program. */
+    if (msg==WM_CLOSE) {
+        if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) return 0;
+        __atomic_store_n(&closing,1,__ATOMIC_RELEASE); ShowWindow(h,0);
+        device_poll(h,0);
+        return 0;
+    }
     if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcA(h,msg,wp,lp);
 }
@@ -104,12 +196,11 @@ void W32API entry(void)
     if (!RegisterClassA(&wc)) ExitProcess(1);
     HWND h=CreateWindowExA(0,wc.lpszClassName,"CD Player",0x00ca0000u,100,100,480,470,0,0,instance,0);
     if (!h) ExitProcess(1);
-    char open[]="open cdaudio!@0 alias cd";
+    /* Without --slot=N the first CD drive, as Windows CD Player opens; slot 0
+     * is not always a CD (acc-accounts 2026-10-29: the drive was slot 2 and
+     * "cdaudio!@0" failed with MCIERR_DEVICE_NOT_INSTALLED). */
     const char *s=GetCommandLineA();
-    for (;*s;s++) if (s[0]=='-' && s[1]=='-' && s[2]=='s' && s[3]=='l' && s[4]=='o' && s[5]=='t' && s[6]=='=' && s[7]>='0' && s[7]<='3') { open[14]=s[7]; break; }
-    uint32_t e=mciSendStringA(open,0,0,0);
-    if (e) { error(h,e); ExitProcess(e); }
-    command(h,"set cd time format tmsf");
+    for (;*s;s++) if (s[0]=='-' && s[1]=='-' && s[2]=='s' && s[3]=='l' && s[4]=='o' && s[5]=='t' && s[6]=='=' && s[7]>='0' && s[7]<='3') { cdp_text(open_command,"open cdaudio!@0 alias cd"); open_command[14]=s[7]; break; }
     cd.command=send; cd.ctx=h; cd.seed=1;
     display=CreateWindowExA(0,"STATIC","Audio CD",0x50000000u,12,12,448,24,h,0,instance,0);
     track_list=CreateWindowExA(0,"LISTBOX","",0x50a10001u,12,44,448,144,h,(HANDLE)(uintptr_t)8,instance,0);
@@ -126,7 +217,8 @@ void W32API entry(void)
         SendMessageA(*edits[i],0xc5,i==2 ? 31 : 63,0); /* EM_SETLIMITTEXT */
     }
     CreateWindowExA(0,"BUTTON","Save disc names",0x50010000u,272,376,178,26,h,(HANDLE)(uintptr_t)15,instance,0);
-    refresh(h); ShowWindow(h,1); SetTimer(h,1,250,0); if (cd.track) play(h);
+    SetWindowTextA(display,"Opening CD drive...");
+    ShowWindow(h,1); SetTimer(h,1,250,0); refresh(h);
     MSG m; while (GetMessageA(&m,0,0,0)>0) { TranslateMessage(&m); DispatchMessageA(&m); }
     ExitProcess(0);
 }

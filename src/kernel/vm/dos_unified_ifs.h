@@ -3,7 +3,7 @@
  * for the drives this VMM owns, over the production VFS. The fork keeps
  * FreeDOS's SFT/JFT/CDS/SDA bookkeeping; this file owns only the native
  * descriptions (one per SFT slot), search cursors and the activation
- * transaction that converts the owned CDS entries to IFS drives (C000h).
+ * transaction that publishes local CDS entries and query DPBs.
  * Decisions and sources: docs/validation/f3-57-unified-file-channel.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_DOS_UNIFIED_IFS_H
@@ -21,13 +21,13 @@
 #define DFV2_SDA_EXT_ACTION 0x2ddu
 #define DFV2_SDA_EXT_ATTR 0x2dfu
 #define DFV2_SDA_EXT_MODE 0x2e1u
-#define DFV2_CDS_IFS 0xc000u        /* CDSNETWDRV|CDSPHYSDRV: installable FS */
+#define DFV2_CDS_IFS 0x4000u        /* local physical identity; CDS +51h = 2 routes IFS */
 
 /* sec-k05: a host view (D:, E:) carries the VM identity's gate; the
  * private C: provider has none. */
 struct dfv2_ifs_view { struct vfs_table *table; uint8_t drive; bool readonly; uint32_t generation;
     const struct dos_host_gate *gate; };
-struct dfv2_ifs_file { bool used; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
+struct dfv2_ifs_file { bool used,dirty; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
     void *object; /* gated view: the authorized object, rechecked per transfer */ };
 struct dfv2_ifs_search { bool used; uint8_t guest; uint16_t psp; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
     void *directory; /* gated view: the held, authorized directory whose entries are filtered */ };
@@ -56,17 +56,23 @@ struct dfv2_ifs {
     struct dos_unified *unified;
     struct dos_file_ops ops;
     struct dfv2_ifs_host host;
+    int (*write_ready)(void *); /* journal capacity wait, before any VFS lock */
+    uint32_t (*write_progress)(void *,uint64_t *); /* sequence + completion in ops.wall clock */
     uint32_t vm,generation,stamp,nonce;
     struct dfv2_ifs_view view[26];
     uint32_t owned;               /* drives whose CDS this binding converted */
+    struct dos_file_far dpb_chain[26],disk_device;
+    unsigned dpb_count;
     bool mounted,active;
     struct dfv2_ifs_file file[DFV2_SFT_MAX];
     struct dfv2_ifs_search search[DFV2_IFS_SEARCHES];
     struct vfs_request request; struct vfs_wait_info wait; int cleanup_status;
-    struct { bool armed; struct dfv2_call call; uint64_t deadline; } retry;
-    uint64_t started;
+    struct { bool armed; struct dfv2_call call; uint64_t deadline,hard_deadline; } retry;
+    uint64_t started,progress_at;
+    uint32_t progress_seen;
     struct dfv2_ifs_stats stats;
     struct dfv2_ifs_failure failure[DFV2_IFS_FAILURES];   /* first stats.failed entries */
+    uint64_t failure_log_next; /* first eight failures, then at most one/second */
     const char *why;
     uint8_t io[4096];
 };

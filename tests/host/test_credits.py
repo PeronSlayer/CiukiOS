@@ -103,7 +103,7 @@ class CreditsTests(unittest.TestCase):
             "libjpeg-turbo": re.search(r"libjpeg-turbo-([0-9.]+?)\.tar", pin("config/netsurf.json", "libjpeg", "file")).group(1),
             "Expat": re.search(r"expat-([0-9.]+?)\.tar", pin("config/netsurf.json", "expat", "file")).group(1),
             "libwebp (decoder)": re.search(r"libwebp-([0-9.]+?)\.tar", pin("config/netsurf.json", "libwebp", "file")).group(1),
-            "Wine reused DLLs (16 PEs)": pin("config/wine-pin.json", "release"),
+            "Wine reused DLLs (21 PEs)": pin("config/wine-pin.json", "release"),
             "NSIS installer fixture": re.search(r"nsis-([0-9.]+)-src", pin("config/nsis.json", "source", "file")).group(1),
             "Tiny C Compiler": pin("third_party/tcc/UPSTREAM.json", "release"),
             "FreeDOS kernel (unified base)": pin("third_party/freedos/1.3/UPSTREAM.json", "kernel", "version"),
@@ -135,7 +135,7 @@ class CreditsTests(unittest.TestCase):
         self.assertIn("BSD-3-Clause", pin("src/kernel/net/lwip/import.json", "license"))
         self.assertIn("BSD-3-Clause", lic("lwIP"))
         self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE", (ROOT / "third_party/wine/COPYING.LIB").read_text().upper())
-        self.assertEqual(lic("Wine reused DLLs (16 PEs)"), "LGPL-2.1-or-later")
+        self.assertEqual(lic("Wine reused DLLs (21 PEs)"), "LGPL-2.1-or-later")
         self.assertIn("LGPL-2.1", (ROOT / "third_party/tcc/README.md").read_text())
         self.assertIn("GPL-2.0-or-later", pin("third_party/vsbhda/UPSTREAM.json", "license"))
         self.assertTrue(pin("third_party/wolf4sdl/UPSTREAM.json", "license").startswith("GPL-2.0-or-later"))
@@ -145,8 +145,13 @@ class CreditsTests(unittest.TestCase):
         self.assertIn("Public Domain", (ROOT / "assets/icons/README.md").read_text())
 
     def test_the_wine_dll_count_and_identity_are_current(self):
-        self.assertEqual(len(pin("config/wine-upper.json", "fit", "reused_dlls")), 16)
-        self.assertIn("sixteen reused Wine 10.0 PEs", pin("config/release-policy.json", "licensing"))
+        reused = pin("config/wine-upper.json", "fit", "reused_dlls")
+        expected = ["advpack.dll", "cabinet.dll", "combase.dll", "comctl32.dll", "comdlg32.dll", "coml2.dll",
+                    "dplay.dll", "dplayx.dll", "dpwsockx.dll", "msvcrt.dll", "ole32.dll", "oleaut32.dll",
+                    "oledlg.dll", "riched20.dll", "riched32.dll", "rpcrt4.dll", "setupapi.dll", "shcore.dll",
+                    "shell32.dll", "shlwapi.dll", "wininet.dll"]
+        self.assertEqual(reused, expected)
+        self.assertIn("twenty-one reused Wine 10.0 PEs", pin("config/release-policy.json", "licensing"))
 
     def test_identity_lines(self):
         text = (ROOT / "docs/credits.md").read_text()

@@ -54,7 +54,7 @@ static uint64_t native_now(void *arg)
 static int native_checkpoint(void *arg,const char *step,int result)
 { (void)arg; return display_fullscreen_checkpoint(step,result); }
 static const struct supersavage_mode_io io={
-    {0,native_in,native_out,native_read,native_write},
+    {0,native_in,native_out,native_read,native_write,true},
     native_read32,native_write32,native_delay,native_now,native_checkpoint
 };
 static bool extent(uint32_t start,uint32_t bytes)

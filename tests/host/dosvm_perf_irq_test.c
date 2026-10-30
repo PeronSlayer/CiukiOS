@@ -120,6 +120,7 @@ static void reset(void)
 static void seed(bool dense, unsigned phase)
 {
     reset(); vm.perf.phase=phase; vm.perf.stamp=fake_tsc;
+    fake_tsc++; /* snapshot a nonzero interval, including foreground work */
     vm.perf.guest_cycles=1000; vm.perf.monitor_cycles=2000;
     vm.video_frames=17; vm.perf.timer_cycles=30; vm.perf.audio_cycles=20;
     if (!dense) return;
@@ -261,7 +262,8 @@ int main(void)
             CHECK(copy_bytes>0 && copy_bytes<=sizeof(struct dosvm_perf_raw));
             CHECK(!clear_bytes && !divisions && cpu_flags==0x200);
             CHECK(vm.perf.sample_count==1 && vm.perf.active_interval==1);
-            CHECK(vm.perf.sample[0].guest_us==1000 && vm.perf.sample[0].monitor_us==2000);
+            CHECK(vm.perf.sample[0].guest_us==1000u+(phase==1) && vm.perf.sample[0].monitor_us==2000u+(phase==2));
+            CHECK(vm.pit.foreground_cycles==(phase==1));
             CHECK(vm.perf.sample[0].frames==17 && vm.perf.sample[0].timer_us==30);
             CHECK(vm.perf.sample[0].top_port[0].count==dense);
             CHECK(vm.perf.sample[0].top_vector[0].count==dense);

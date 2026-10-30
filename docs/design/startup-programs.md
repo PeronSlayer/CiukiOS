@@ -63,3 +63,40 @@ names, including `!` names; post-success deletion prefixes are not newly
 implemented here. Per-user Startup folders follow the future user-profile
 work (G32); the current HKCU remains w32srv's existing .DEFAULT profile.
 Runtime image/hardware validation belongs to the lead.
+
+## fx-acc-accounts: first-logon snapshot latency
+
+Microsoft's [CSIDL reference](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+specifies that CSIDL_STARTUP programs run whenever their user logs on and
+distinguishes CSIDL_COMMON_STARTUP for all users. The Windows 98 Resource Kit
+chapter 7 (`wrkc07_4.htm`, local read-only owner copy) identifies StartUp as a
+per-user profile folder; chapter 27 (`wrkc27_2.htm`) describes Startup-group
+items as automatically loaded programs. There is no first-logon exemption.
+
+The `7f8ea270` evidence reaches session 1 running (serial line 370), with a
+normal desktop in the failure capture, no Shift input in QMP and no startup
+failure record. The comparable `73db3513` boot emits its empty snapshot at
+line 1358, after readiness at line 363. The production desktop/REGISTRY/
+ACCOUNTS host harness reproduces an avoidable cost before folder enumeration:
+readiness and an empty registry snapshot require 44 registry RPCs and 152
+account RPCs. Even OPEN, CLOSE and INFO use BEGIN/PART/COMMIT/READ; each phase
+revalidates the peer through ACCOUNTS. This supports delayed enumeration,
+rather than an autologon policy exemption, as the cause to address; elapsed
+acceptance timing still needs the lead's rerun.
+
+Use the existing RB_WIN32 direct exchange for requests that fit its body and
+whose operation guarantees a fixed-size reply (OPEN, CREATE, CLOSE, SET,
+DELETE_KEY, DELETE_VALUE, INFO and FLUSH). Keep streaming for variable-size
+replies and large requests. The direct exchange still passes through the
+same broker dispatcher, current-account checks and durable flush; never
+retry a failed direct operation through streaming, since a mutation may
+already have happened. Do not change the per-logon gate, Shift/Safe Mode
+policy, All Users/personal folder merge or acceptance predicate.
+
+The same host reproduction with the direct control path uses 17 registry
+RPCs and 98 account RPCs for administrator, Standard and Guest. Restoring
+the original transport fails the new RPC-budget regression at 44/152.
+Large SET/QUERY streaming, machine-write refusal and a lost direct mutation
+reply without replay are exercised by the broker suite. The sandbox blocks
+LeakSanitizer's final process inspection; functional assertions complete,
+but the affected sanitizer commands cannot be recorded as green here.

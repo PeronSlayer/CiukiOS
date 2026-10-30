@@ -49,6 +49,8 @@ static struct task caller;
 struct task *g_current = &caller;
 uint32_t g_task_count, g_user_mappings;
 volatile uint64_t g_ticks;
+static unsigned lazy_notifications;
+void proc_notify(void) { lazy_notifications++; }
 volatile bool g_need_resched;
 struct ciuki_boot_info g_boot;
 static uint32_t read_cr3(void) { return cpu_cr3; }
@@ -364,7 +366,7 @@ static void run_worker(struct dosvm *v)
 
 /* File-backed fake VFS transport. Production overlay indexing remains real. */
 static struct storage store = {.ready=true};
-static struct { struct vfs_table *table; FILE *cow; bool base_open, cow_open, identity_open, unified_identity, floppy_open, floppy_writable; uint64_t floppy_pos, pos[2], base_bytes; char path[80]; void (*base_sector)(uint32_t, void *); } files[DOSVM_LIMIT];
+static struct { struct vfs_table *table; FILE *cow; bool base_open, cow_open, identity_open, unified_identity, floppy_open, floppy_writable, store; uint64_t floppy_pos, pos[2], base_bytes; char path[80]; void (*base_sector)(uint32_t, void *); } files[DOSVM_LIMIT];
 static struct vfs_table *floppy_image_owner;
 static uint8_t *floppy_image_bytes;
 static uint32_t floppy_image_size=1440u*1024;
@@ -386,8 +388,18 @@ int vfs_table_init(struct vfs *vfs, struct vfs_table *table, unsigned drive)
     for (unsigned i=0;i<DOSVM_LIMIT;i++) if (!files[i].table) { memset(&files[i],0,sizeof(files[i])); files[i].table=table; tables++; return 0; }
     return -ENOSPC;
 }
+/* fx-dosc: a closed desktop C: journal stays on the volume; the transport
+ * records its size and forgets its backing file with the table. */
+static unsigned desktop_kept; static long desktop_kept_bytes;
 void vfs_table_destroy(struct vfs_table *table)
-{ unsigned i=file_slot(table); CHECK(!files[i].cow && !files[i].base_open && !files[i].cow_open && !files[i].identity_open); files[i].table=0; tables--; }
+{
+    unsigned i=file_slot(table);
+    if (files[i].store && files[i].cow && !files[i].cow_open) {
+        CHECK(fseek(files[i].cow,0,SEEK_END)==0); desktop_kept_bytes=ftell(files[i].cow); desktop_kept++;
+        CHECK(fclose(files[i].cow)==0 && unlink(files[i].path)==0); files[i].cow=0; files[i].store=false; scratch--;
+    }
+    CHECK(!files[i].cow && !files[i].base_open && !files[i].cow_open && !files[i].identity_open); files[i].table=0; tables--;
+}
 /* f3-06: the canonical payload or a further workload base image. The fake
  * workload disk is drive D: and exists only while workload_disk is set; the
  * bundled games disk (owner decision 2026-10-12) is C:\\GAMES\\CIUKIGAM.IMG,
@@ -590,6 +602,12 @@ void rec_diag(const char *probe, const char *fmt, ...)
 }
 #include "../../src/kernel/vm/dosvm_pic.c"
 #include "../../src/kernel/vm/v86.c"
+/* Native controller-cache boundary: these monitor replays have no device.
+ * Real HID/analog attachment and RC durations live in joystick/run.sh. */
+void joystick_snapshot(const struct joystick_route *r, int32_t axes[4], uint8_t *mask, uint8_t *buttons)
+{ (void)r; memset(axes, 0, 4 * sizeof(*axes)); *mask = *buttons = 0; }
+#include "../../src/kernel/drivers/joystick_virtual.c"
+#include "../../src/kernel/vm/dosvm_joystick.c"
 #include "dosvm_work.inc"
 static void *creation_cost_clear(void *p, int value, size_t n)
 { creation_cost_charge(n * 8000 / PAGE_SIZE); return memset(p, value, n); }
@@ -612,12 +630,51 @@ static void creation_cost_store(cvga_state *v, uint32_t at, uint8_t byte)
  * storage has a production FAT/VFS harness in dos/persistent_saves_test.c;
  * here exercise the supported read-only system-volume launch path. */
 void fs_service(void) { }
+/* fx-dosc: a user window's desktop C: (namespace 0) in its own profile. The
+ * transport chooses the answer: held by another window (the default, so every
+ * older window case keeps its transient overlay), absent on a read-only
+ * system volume, or a fresh production journal on the fake .COW file, with
+ * desktop_spread rows replayed one per index page (a long-used C:). */
+enum { DESKTOP_IN_USE, DESKTOP_READ_ONLY, DESKTOP_FRESH, DESKTOP_RO_JOURNAL, DESKTOP_REFUSED, DESKTOP_BUSY };
+static unsigned desktop_store=DESKTOP_IN_USE, desktop_opens, desktop_spread;
+static char desktop_path[DOS_SAVE_PATH];
+static int desktop_read(void *arg,uint32_t at,void *out,unsigned n)
+{
+    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
+    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos); if (!e) e=vfs_read(f->table,f->fd,out,n,&done);
+    return e ? e : done==n ? 0 : -FS_EIO;
+}
+static int desktop_write(void *arg,uint32_t at,const void *in,unsigned n)
+{
+    struct dos_save_file *f=arg; uint64_t pos; size_t done=0;
+    int e=vfs_seek(f->table,f->fd,at,VFS_SEEK_SET,&pos); if (!e) e=vfs_write(f->table,f->fd,in,n,&done);
+    return e ? e : done==n ? 0 : -FS_EIO;
+}
+static int desktop_flush(void *arg) { struct dos_save_file *f=arg; return vfs_commit(f->table,f->fd); }
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {
-    (void)s; *archived=0; f->fd=-1; f->absent=true;
-    CHECK(!strcmp(root,DOS_SAVE_ROOT)); /* internal/bootstrap identities: machine namespace */
+    *archived=0; f->fd=-1; f->absent=true;
     snprintf(path,DOS_SAVE_PATH,"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
+    if (id->game==DOS_SAVE_DESKTOP) {
+        CHECK(id->kernel==2 && (!strncmp(root,"C:\\Windows\\Profiles\\",20) || !strcmp(root,DOS_SAVE_ROOT)));
+        desktop_opens++; snprintf(desktop_path,sizeof(desktop_path),"%s",path);
+        if (desktop_store==DESKTOP_IN_USE) return -VFS_ESHARE; /* explicit VFS sharing conflict */
+        if (desktop_store==DESKTOP_RO_JOURNAL || desktop_store==DESKTOP_REFUSED) return -FS_EACCES;
+        if (desktop_store==DESKTOP_BUSY) return -FS_EBUSY;
+        if (desktop_store==DESKTOP_READ_ONLY) return -FS_EROFS;
+        f->fd=vfs_open(f->table,path,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+        if (f->fd<0) return f->fd;
+        files[file_slot(f->table)].store=true; f->writable=true;
+        struct dos_save_io io={desktop_read,desktop_write,desktop_flush,0,f};
+        int e=dos_save_open(s,&io,id,0);
+        uint8_t sector[512]; memset(sector,0x6b,sizeof(sector));
+        for (unsigned i=0;!e && i<desktop_spread;i++) e=dos_save_write(s,i*1024u,sector);
+        if (!e && desktop_spread) e=dos_save_commit(s,true);
+        if (e) { dos_save_release(s); (void)vfs_close(f->table,f->fd); f->fd=-1; }
+        return e;
+    }
+    (void)s; CHECK(!strcmp(root,DOS_SAVE_ROOT)); /* internal/bootstrap identities: machine namespace */
     return -FS_EROFS;
 }
 /* sec-k05: the scratch and title directories exist in this transport; the
@@ -651,7 +708,7 @@ void vfs_unlock(struct vfs *v) { (void)v; CHECK(false); }
 #include "../../src/kernel/vm/dosvm_ems.c"
 /* f3-02 production VGA adapter and native window boundary; fakes and cases
  * in dosvm_video_test.inc. The font table is generated from the asset the
- * kernel's font.asm includes (scripts/test/host_kernel_tests.sh). */
+ * VM ROM includes (scripts/test/host_kernel_tests.sh). */
 #include "dosvm_font.inc"
 #include "../../src/kernel/vm/dosvm_vga.c"
 #include "../../src/kernel/vm/dosvm_vga_vbe.c"
@@ -704,7 +761,7 @@ int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,cons
 static unsigned vm_owned_pages(const struct dosvm *v)
 {
     return DOSVM_PAGES + v->memory.pool.resident + v->memory.pool.dir_pages + v->as.tables + 1 +
-           v->audio.q.page_count + v->read_pages + v->save.index_pages;
+           v->audio.q.page_count + v->read_pages + v->save.index_pages + v->save.buffer_pages;
 }
 static struct dosvm *create(void)
 { struct dosvm *v; struct dosvm_config c={.commitment=DOSVM_LOW_CAP}; CHECK(dosvm_create(&c,&v)==0 && v); CHECK(v->info.state==DOSVM_CREATING && v->info.resident<=DOSVM_LOW_CAP); return v; }
@@ -759,6 +816,27 @@ static void test_memory_disk(void)
     CHECK(dosvm_write(a,0xBFFF0,bytes,32)==-EFAULT); CHECK(dosvm_read(a,0xBFFF0,got,16)==0 && got[0]==0x20 && got[1]==0x07); /* f3-02: cleared mode 3 text cell through the VGA model */
     uint32_t x=0x12345678,y=0; CHECK(dosvm_write(a,0,&x,4)==0 && dosvm_set_a20(a,false)==0);
     CHECK(dosvm_read(a,0x100000,&y,4)==0 && y==x); CHECK(dosvm_set_a20(a,true)==0 && dosvm_read(a,0x100000,&y,4)==0 && !y);
+    /* fx-d2adv2: same 32-byte read spans ROM/HMA with A20 on and
+     * ROM/low-memory with A20 off, using production mappings/copies. */
+    uint8_t saved_low[16],saved_hma[16],rom[16],cross[32];
+    CHECK(!dosvm_read(a,0,saved_low,16) && !dosvm_read(a,0x100000,saved_hma,16));
+    CHECK(!dosvm_read(a,0xffff0,rom,16));
+    memset(bytes,0x39,16); CHECK(!dosvm_write(a,0,bytes,16));
+    memset(bytes,0xc6,16); CHECK(!dosvm_write(a,0x100000,bytes,16));
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        CHECK(!dosvm_set_a20(a,enabled));
+        CHECK(!dosvm_read(a,0xffff0,cross,sizeof(cross)) && !memcmp(cross,rom,16));
+        for (unsigned i=16;i<32;i++) CHECK(cross[i]==(enabled ? 0xc6 : 0x39));
+        CHECK(dosvm_write(a,0xffff0,bytes,32)==-EFAULT);
+        CHECK(!dosvm_read(a,0xffff0,got,32) && !memcmp(got,cross,32));
+        CHECK(dosvm_range(a,0x10ffe0,16,true) && !dosvm_range(a,0x10ffe0,17,true));
+        memset(bytes,0x5a,17); CHECK(!dosvm_write(a,0x10ffe0,bytes,16));
+        CHECK(dosvm_write(a,0x10ffe0,bytes,17)==-EFAULT);
+        CHECK(!dosvm_read(a,0x10ffe0,got,16) && !memcmp(got,bytes,16));
+    }
+    CHECK(!dosvm_write(a,0,saved_low,16) && !dosvm_write(a,0x100000,saved_hma,16));
+    memset(bytes,0x7b,sizeof(bytes));
+    puts("fx-d2adv2 dosvm: PASS A20 crossing, ROM permissions, exact upper bound");
     CHECK(dosvm_disk_write(a,77,bytes)==0 && dosvm_disk_read(a,77,got)==0 && !memcmp(bytes,got,512));
     CHECK(dosvm_disk_read(b,77,got)==0 && memcmp(bytes,got,512));
     memset(bytes,0x42,512); CHECK(dosvm_disk_write(a,77,bytes)==0 && a->sector_count==1);
@@ -1053,6 +1131,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_wait_present_test.inc"
 #include "dosvm_floppy_test.inc"
 #include "dosvm_identity_test.inc" /* sec-k05: VM identity, INT 13h private provider */
+#include "dosvm_desktop_c_test.inc" /* fx-dosc: the desktop DOS Box C: persists */
 #include "dosvm_uart_test.inc"
 #include "dosvm_fx4_test.inc"
 #include "dosvm_fx16_test.inc"     /* fx-16: T23 trial e831e685 replays */
@@ -1061,6 +1140,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_gameport_test.inc"
 #include "dosvm_doomfs2_test.inc" /* fx-doomfs2: full-screen sound load */
 #ifndef T23_HEAD_BASELINE
 #include "dosvm_t23dosperf_test.inc" /* t23-dosperf: trial c42f556e DOS window lag */
@@ -1080,6 +1160,7 @@ static void test_t23dosperf(void) {}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE
     if (getenv("CIUKI_VM_DOSWIN3")) { test_doswin3(); free(ram); fflush(stdout); return 0; }
@@ -1095,7 +1176,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SAVE_TEST")) {
-        test_persistent_provider(); test_client_boundary();
+        test_persistent_provider(); test_lazy_provider(); test_client_boundary();
         free(ram); fflush(stdout); return 0;
     }
     if(getenv("CIUKI_VM_FLOPPY")){
@@ -1109,6 +1190,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_GAMEPORT")) { test_gameport(); printf("fx-gameport checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMWIN")) { test_doomwin(); printf("fx-doomwin checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
@@ -1125,7 +1207,7 @@ int main(void)
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_PROGRAMS")){test_client_boundary();fflush(stdout);free(ram);return 0;}
-    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_IDENTITY")) { test_vm_identity(); test_desktop_c(); test_lazy_provider(); test_client_boundary(); printf("H06 VM identity checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
     if(getenv("CIUKI_VM_KERNEL_CHOICE")){
         test_kernel_choice();test_client_boundary();
         printf("H55-04 native selector/overlay tests: PASS (%u checks)\n",checks);
@@ -1133,11 +1215,11 @@ int main(void)
     }
     test_serial_uart(); test_d48_bios_and_export();
     test_disk_cache(); test_disk_provider_deadline(); test_disk_cache_sizing(); test_default_disk_admission(); test_disk_latency(); test_zone_memory();
-    test_persistent_provider();
+    test_persistent_provider(); test_lazy_provider();
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
     test_video();
     test_programmatic_clipboard();
     test_wait_present();
@@ -1160,6 +1242,7 @@ int main(void)
     test_speed();
     test_cost_bursts();
     test_fx27();
+    test_gameport();
     test_doomfs2();
     test_t23dosperf();
 #ifndef FX_DOSWIN3_BASELINE

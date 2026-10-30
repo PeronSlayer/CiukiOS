@@ -1,6 +1,11 @@
 #include <ciuki/system_settings.h>
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "cache.h"
+static void read_hit(void)
+{
+    const struct vfs_request *r=fs_request_current();
+    if(r && r->read_evidence && r->read_evidence->hits<UINT32_MAX)r->read_evidence->hits++;
+}
 static unsigned cache_dirty_age(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
@@ -101,7 +106,7 @@ static bool current(struct cache_device *s, struct blkdev *d, uint32_t epoch, ui
         d->media_generation==generation && !d->quarantined;
 }
 static int remember(struct block_cache *c, struct blkdev *d, int e) {
-    if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED) return e;
+    if (!fs_error_device(e)) return e;
     struct cache_device *s=device(c,d);
     if (s && e && !s->error) s->error=e;
     return e;
@@ -442,7 +447,7 @@ retry:
     struct cache_block *b=find(c,d,lba);
     if (b) {
         if (b->busy && !(read && readable_busy(b))) { if (issued && read) *issued=true; e=wait_block(c,b); if (e) return e; goto retry; }
-        c->hits++; if (read) c->demand_hits++;
+        c->hits++; if (read) { c->demand_hits++; read_hit(); }
         prefetch_finish(c,b,read); touch_demand(c,b,read && background_io(),false); *out=b; return 0;
     }
     int blocked=-FS_ENOMEM; bool pending=false; struct cache_block *dirty=0;
@@ -1050,7 +1055,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *b=find(c,d,lba+i);
         if (b && b->busy && !readable_busy(b)) { e=wait_block(c,b); if (e) break; b=find(c,d,lba+i); }
         if (b) {
-            prefetch_finish(c,b,true); c->demand_hits++;
+            prefetch_finish(c,b,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,b->data,ss);
             hits[i/32]|=1u<<(i%32); c->hits++; touch_demand(c,b,background,false);
         } else {
@@ -1068,7 +1073,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *existing=find(c,d,lba+i);
         if (existing) {
             if (existing->busy && !readable_busy(existing)) { e=wait_block(c,existing); continue; }
-            prefetch_finish(c,existing,true); c->demand_hits++;
+            prefetch_finish(c,existing,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,existing->data,ss); i++; continue;
         }
         struct cache_fill *fill=filling(c,d,lba+i);
@@ -1511,7 +1516,7 @@ static void completion_record(struct cache_device *s, struct cache_completion *o
     if (out) *out=(struct cache_completion){.accepted=s->accepted,.durable=s->durable,
         .group=s->frontier,.buffered_completions=s->buffered_completions,
         .durable_completions=s->durable_completions,.generation=s->generation,
-        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->durable<s->accepted};
+        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->barrier_pending || s->durable<s->accepted};
 }
 static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
@@ -1528,6 +1533,7 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     completion_record(s,out);
     int e=0;
     while (s->dirty_bytes) {
+        if ((e=fs_request_check())) break;
         uint32_t flushed=0; e=write_batch(c,d,&flushed); if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
         if (!flushed) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
@@ -1536,11 +1542,17 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     }
     if (!e) e=flush_device(c,d);
     if (current(s,d,epoch,generation)) {
-        if (!e) { s->durable=version; s->durable_completions++; }
-        else s->durability_lost=true;
+        if (!e) { s->durable=version; s->durable_completions++; s->barrier_pending=false; }
+        else if (fs_error_device(e)) s->durability_lost=true;
+        else {
+            /* Even a timeout after the last data write owes a device flush.
+             * Dirty bytes alone cannot represent that debt to the writer. */
+            s->barrier_pending=true; s->requested=true;
+            schedule_writeback(c,fs_now_ms()); kick_writer(c);
+        }
         s->barrier_active=false; completion_record(s,out);
     } else { e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; } }
-    fs_event_wake(&c->changed); return e;
+    fs_event_wake(&c->changed); return e ? e : fs_request_check();
 }
 int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     if (out) memset(out,0,sizeof(*out));
@@ -1605,7 +1617,12 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     for (unsigned i=0;i<CACHE_DEVICES;i++) {
         struct blkdev *d=c->devices[i].dev; if (!d) continue;
         struct cache_device *s=&c->devices[i];
-        if (s->error || !s->dirty_bytes) continue;
+        if (s->error || (!s->dirty_bytes && !s->barrier_pending)) continue;
+        if (s->barrier_pending) {
+            if (s->barrier_active) continue;
+            int e=barrier(c,d,0); if (e && !result) result=e;
+            continue;
+        }
         bool due=s->requested || s->dirty_bytes>=c->dirty_budget || (uint32_t)(now-s->oldest)>=cache_dirty_age();
         if (due) {
             s->requested=false;
@@ -1615,7 +1632,10 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         }
     }
     __atomic_store_n(&c->writeback_pending,false,__ATOMIC_RELEASE);
-    for (unsigned i=0;i<CACHE_DEVICES;i++) c->devices[i].oldest=now;
+    for (unsigned i=0;i<CACHE_DEVICES;i++) {
+        c->devices[i].oldest=now;
+        if (c->devices[i].barrier_pending && !c->devices[i].error) schedule_writeback(c,now);
+    }
     unsigned work=0; struct cache_scan scan={0};
     for (;;) {
         scan_service(&work);

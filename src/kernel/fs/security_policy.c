@@ -39,7 +39,10 @@ static bool node_named(const struct policy_volume *v,uint16_t trie,const char *c
 }
 static bool boot_input(const struct policy_volume *v,const struct policy_label *p,const char *name)
 {
-    if (node_named(v,p->trie,"System",0)) return path_equal(name,"HWPROF.CFG");
+    if (node_named(v,p->trie,"System",0)) return path_equal(name,"HWPROF.CFG") ||
+        /* Fixed Windows Setup recovery/staging names, like boot inputs:
+         * only SYSTEM may create, replace or remove these trust records. */
+        path_equal(name,"SFC.PND") || path_equal(name,"SFC.PNT") || path_equal(name,"SFC.CPN");
     if (!node_named(v,p->trie,"Settings","System")) return false;
     return path_equal(name,"performance.cfg") || path_equal(name,"hwprofiles.cfg") || path_equal(name,"ipx.cfg") ||
            path_wildcard("accel*.cfg",name) || (display_attempt_file && display_attempt_file(name)) ||
@@ -112,6 +115,7 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         /* sec-sysvc: System File Checker's baseline, the trust input of the
          * SYSTEM restore service; only the image builder writes it. */
         {"/System/SFC.LST",POLICY_SEALED},
+        {"/System/SETUP.LST",POLICY_SEALED},{"/System/SFC.CMP",POLICY_SEALED},
         /* sec-sysvc2: Registry Checker's backups, the trust input of the
          * registry broker's restore (XP keeps System Restore's data in the
          * SYSTEM-only System Volume Information). */

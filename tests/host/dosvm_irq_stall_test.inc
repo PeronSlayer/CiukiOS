@@ -222,10 +222,9 @@ static void test_irq_trace_latency(void)
           v->monitor.pic[0].isr == 1 && v->deferred_trace.count == 1);
     diag_time_hook = 0;
     cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-    /* fx-dospic: the completed handler releases one tick already paced
-     * during the UART flush. Further owed ticks still wait half a period. */
-    CHECK(v->monitor.stats.delivered[0] == 3 && v->dpmi.depth == 1 && cur.tf.eip == 0x700);
-    cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
+    /* fx-gameport: completion restarts catch-up pacing. Diagnostics drain
+     * now, while the PIT debt waits for a later virtual-clock boundary. */
+    CHECK(v->monitor.stats.delivered[0] == 2 && !v->dpmi.depth && v->pit.owed);
     CHECK(!v->dpmi.depth && !v->deferred_trace.count && !v->monitor.pic[0].isr);
     /* Quiet boots allocate no queue entries. */
     g_boot.flags = 0; before = records;

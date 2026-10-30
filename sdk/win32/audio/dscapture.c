@@ -459,6 +459,9 @@ int32_t W32API CiukiCaptureEnumerate(void *callback, void *context,
 }
 /* Worker owns audio guard; all COM methods use that same guard. No queued
  * pointers or callbacks, and no DLL callback survives final Release. */
+uint32_t wa_capture_wait(void) {
+  return dc_active && dc_active->running ? 5 : UINT32_MAX;
+}
 void wa_capture_tick(void) {
   struct dc_buffer *b = dc_active;
   if (!b || !b->running)

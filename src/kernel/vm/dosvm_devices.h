@@ -2,7 +2,6 @@
 #ifndef CIUKI_DOSVM_DEVICES_H
 #define CIUKI_DOSVM_DEVICES_H
 #include <ciuki/dosvm.h>
-#define DOSVM_PIT_CATCHUP 64u
 #define DOSVM_KBD_BYTES 1152u /* legacy cvgp capacity: all held-key releases fit */
 /* INT 33h callback continuation F000:1020 (INT FD; HLT). F000:1000-1011 is the
  * f3-03 EMS entry and its EMMXXXX0 name: sharing 1000h sent every callback
@@ -14,19 +13,19 @@ struct dosvm_pit_channel {
     uint8_t access, mode, write_phase, read_phase, latch_phase, write_byte, status;
     bool latched, status_latched, null_count, bcd, gate, running, out, load;
 };
-/* fx-16/fx-dospic: IRQ0 edges that found its handler still running, IRQ0
- * still requested (or arrived together in one advance) are owed and
- * re-raised once the guest has finished the
- * previous one, at most one per half timer period (VPICD IRET/timeout
- * guard plus paced reinjection). At most DOSVM_PIT_OWED_MAX ticks are owed;
- * beyond, the guest is slower than its own timer and the edge is dropped
- * (counted). */
-#define DOSVM_PIT_OWED_MAX 4u
+/* At most two pending edges, including PIC IRR. Architectural HLT may
+ * wait for a future edge; an off-CPU runnable VM cannot earn that wakeup. */
+#define DOSVM_PIT_OWED_MAX 2u
+#define DOSVM_PIT_HZ 1193182u
 struct dosvm_pit {
     struct dosvm_pit_channel channel[3];
     uint8_t speaker;
     uint32_t owed, owed_max;
-    uint64_t edges, dropped_ticks, clocks, reinjected, lost_edges, irq0_clock;
+    uint64_t edges, dropped_ticks, clocks, reinjected, lost_edges, irq0_clock; /* dropped_ticks: retained legacy statistic */
+    uint64_t foreground_cycles, irq0_guest;
+    uint64_t guest_at, cycle_fraction, us, halt_tick, halt_edges;
+    uint32_t clock_fraction;
+    bool irq0_paced, halted;
 };
 struct dosvm_kbd {
     uint8_t bytes[DOSVM_KBD_BYTES], held[64];
@@ -57,6 +56,10 @@ int dosvm_joystick_bios(struct dosvm *, struct v86_frame *) __attribute__((weak)
 void dosvm_pit_init(struct dosvm *);
 int dosvm_pit_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 void dosvm_pit_advance(struct dosvm *, uint64_t host_ticks);
+void dosvm_pit_complete(struct dosvm *);
+void dosvm_pit_sync(struct dosvm *);
+void dosvm_pit_halt(struct dosvm *, bool);
+uint64_t dosvm_guest_clock(const struct dosvm *);
 void dosvm_kbd_init(struct dosvm *);
 int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);

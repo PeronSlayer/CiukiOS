@@ -24,7 +24,7 @@ struct wr_handle {
 struct wr_hive { uint64_t sequence, dirty_since; unsigned slot, dirty; size_t text; };
 /* I/O is injectable to fault the exact production write/fsync stages.
  * read: 0 absent, 1 present, -1 I/O error; caller frees returned bytes.
- * write: opens/truncates only the inactive slot; patch changes its marker.
+ * write: opens/truncates only the inactive slot; patch changes its marker or extends the cache-only directory journal.
  * fsync must flush data AND metadata. Diagnostics contain no private data. */
 struct wr_io {
     void *opaque;
@@ -115,12 +115,18 @@ void wr_directory_free(struct wr_server *);
 uint32_t wr_directory_call(struct wr_server *, uint32_t, const struct w32r_request *,
                            const char *, const void *, struct w32r_reply *, uint8_t *);
 uint32_t wr_directory_exit(struct wr_server *, uint32_t);
+/* fx-acc4: lazy window-record checkpoint. force commits a dirty directory now
+ * (wr_flush); otherwise only once dirty for 2000 ms (wr_tick), and a failure
+ * then retries 2000 ms later. The deadline is UINT64_MAX when clean. */
+uint32_t wr_directory_commit(struct wr_server *, int force);
+uint64_t wr_directory_deadline(struct wr_server *);
 uint32_t wr_reconcile(struct wr_server *, int (*alive)(void *, uint32_t), void *);
 uint32_t wr_new_id(struct wr_server *);
 void wr_posix_io(struct wr_io *, const char *directory);
 /* Per authenticated channel. A malformed fragment discards only its request. */
 struct wr_session {
-    uint32_t pid, id, total, received;
+    uint32_t pid, id, total, received, caller_tid, op;
+    uint64_t started; /* first request fragment, for end-to-end server attribution */
     uint8_t *input, *output;
     size_t output_bytes;
 };

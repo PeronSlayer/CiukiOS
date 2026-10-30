@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 struct boundary {
     struct rb_identity peer[3];int live[3];unsigned refs[3];
     char *roots[2];size_t lengths[2];unsigned writes,reads;
@@ -19,6 +20,8 @@ struct boundary {
 };
 static struct boundary f;
 static struct rb_broker broker;
+static unsigned wire_calls, direct_calls;
+static int lose_direct_reply;
 static int role(void *p){(void)p;return 0;}
 static int inspect(void *p,uintptr_t lease,struct rb_identity *out){struct boundary *b=p;if(!lease||lease>3||!b->live[lease-1])return -ESRCH;*out=b->peer[lease-1];return 0;}
 static int retain(void *p,uintptr_t l){struct boundary *b=p;if(!l||l>3||!b->live[l-1])return -ESRCH;b->refs[l-1]++;return 0;}
@@ -28,8 +31,11 @@ static int storage_read(void *p,unsigned root,char **out,size_t *n){struct bound
 static int storage_write(void *p,unsigned root,const char *v,size_t n,uint64_t expected){struct boundary *b=p;struct rt *old=reg_parse(root==1?"System":"Programs",b->roots[root-1],b->lengths[root-1]);assert(old);int e=old->generation==expected?0:-EAGAIN;reg_tree_free(old);if(e)return e;char *data=malloc(n);assert(data);memcpy(data,v,n);free(b->roots[root-1]);b->roots[root-1]=data;b->lengths[root-1]=n;b->writes++;return 0;}
 void reg_remote_close(struct reg_remote *r){if(r->fd>=0)rb_disconnect(&broker,(unsigned)r->fd);r->fd=-1;}
 int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *p,size_t n,void *out,size_t cap,size_t *used){
+    wire_calls++;if(op==RB_WIN32)direct_calls++;
     if(r->fd<0){unsigned slot;int e=rb_connect(&broker,1,&slot);if(e)return reg_fail(-e);r->fd=(int)slot;}
-    int e=rb_exchange(&broker,(unsigned)r->fd,op,p,n,out,cap,used);return e?reg_fail(-e):0;
+    int e=rb_exchange(&broker,(unsigned)r->fd,op,p,n,out,cap,used);
+    if(!e&&op==RB_WIN32&&lose_direct_reply){lose_direct_reply=0;return reg_fail(EIO);}
+    return e?reg_fail(-e):0;
 }
 /* No machine file read/write is reachable through libreg in this build. */
 int reg_file_read(const char *p,char **out,size_t *n){
@@ -76,13 +82,15 @@ static void native_cases(void){
     reg_remote_close(&stale);reg_tree_free(candidate);
     puts("H07 native: no backing access, rights, generation, staged >8192 root, revoke, cleanup PASS");
 }
-static unsigned hive_writes;
+static unsigned hive_writes;static int hive_fail;
+static volatile sig_atomic_t stop_requested;
+static void stop_signal(int signal_number){(void)signal_number;stop_requested=1;}
 static struct {char path[160];uint8_t *bytes;size_t size;} hive_files[8];
 static unsigned hive_file(const char *name,int create){for(unsigned i=0;i<8;i++)if(!strcmp(hive_files[i].path,name))return i;
     if(create)for(unsigned i=0;i<8;i++)if(!hive_files[i].path[0]){assert(strlen(name)<160);strcpy(hive_files[i].path,name);return i;}return 8;}
 static int hive_read(void *p,const char *name,uint8_t **out,size_t *n){(void)p;unsigned i=hive_file(name,0);if(i==8)return 0;
     *n=hive_files[i].size;*out=malloc(*n);assert(*out);memcpy(*out,hive_files[i].bytes,*n);return 1;}
-static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;
+static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;if(hive_fail)return -EIO;
     assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45));
     unsigned i=hive_file(name,1);assert(i<8);uint8_t *copy=malloc(n);assert(copy);memcpy(copy,v,n);free(hive_files[i].bytes);
     hive_files[i].bytes=copy;hive_files[i].size=n;hive_writes++;return 0;}
@@ -98,6 +106,47 @@ static struct w32r_reply w32_call(unsigned slot,unsigned op,uint32_t key,const c
     memcpy(in,&request,sizeof(request));memcpy(in+sizeof(request),path,strlen(path)+1);if(bytes)memcpy(in+n-bytes,data,bytes);
     size_t used=0;int e=rb_exchange(&broker,slot,RB_WIN32,in,n,out,sizeof(out),&used);free(in);assert(!e&&used>=sizeof(struct w32r_reply));
     struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));return reply;
+}
+static int transport_call(struct reg_remote *link,unsigned op,uint32_t key,const char *path,
+                          const void *data,unsigned bytes,uint8_t *out,size_t *used)
+{
+    size_t p=strlen(path)+1,n=sizeof(struct w32r_request)+p+1+bytes;
+    uint8_t *in=calloc(1,n);assert(in);
+    struct w32r_request q={.version=1,.op=op,.key=key,.path_bytes=(uint32_t)p,.name_bytes=1,
+        .type=bytes?3:0,.data_bytes=bytes};
+    if(op==W32R_CREATE)q.access=0xf003f;
+    memcpy(in,&q,sizeof(q));memcpy(in+sizeof(q),path,p);if(bytes)memcpy(in+n-bytes,data,bytes);
+    int e=reg_remote_win32(link,in,n,out,W32R_MAX,used);free(in);return e;
+}
+static void transport_cases(unsigned slot)
+{
+    struct reg_remote link={.fd=(int)slot};size_t used=0;
+    uint8_t *out=malloc(W32R_MAX),*data=malloc(9000);assert(out&&data);memset(data,0x5a,9000);
+    unsigned before=wire_calls,direct=direct_calls;
+    assert(!transport_call(&link,W32R_CREATE,W32R_HKCU,"Transport",NULL,0,out,&used));
+    struct w32r_reply r;memcpy(&r,out,sizeof(r));assert(used==sizeof(r)&&!r.error);uint32_t key=r.key;
+    assert(wire_calls==before+1&&direct_calls==direct+1);
+    /* Large SET and QUERY retain streaming and their complete data. */
+    before=direct_calls;unsigned calls=wire_calls;
+    assert(!transport_call(&link,W32R_SET,key,"",data,9000,out,&used));
+    memcpy(&r,out,sizeof(r));assert(!r.error&&direct_calls==before&&wire_calls>calls+1);
+    assert(!transport_call(&link,W32R_QUERY,key,"",NULL,0,out,&used));
+    memcpy(&r,out,sizeof(r));assert(!r.error&&r.data_bytes==9000&&used==sizeof(r)+9000);
+    assert(!memcmp(out+sizeof(r),data,9000)&&direct_calls==before);
+    /* The direct route preserves machine write refusals. */
+    f.peer[0].groups[0]=545;before=hive_writes;calls=wire_calls;
+    assert(!transport_call(&link,W32R_CREATE,W32R_HKLM,"StillForbidden",NULL,0,out,&used));
+    memcpy(&r,out,sizeof(r));assert(r.error==5&&hive_writes==before&&wire_calls==calls+1);
+    f.peer[0].groups[0]=544;
+    /* Losing the reply after a small SET commits must not replay the SET
+     * through BEGIN/PART/COMMIT. The failed link is retired. */
+    lose_direct_reply=1;calls=wire_calls;
+    assert(transport_call(&link,W32R_SET,key,"",data,1,out,&used)==-1&&errno==EIO);
+    assert(link.fd==-1&&wire_calls==calls+1&&!lose_direct_reply);
+    struct wr_key *changed=wr_walk(broker.win32,1,"S-1-5-21-1-2-3-1000\\Transport");
+    assert(changed&&changed->values&&changed->values->bytes==1&&changed->values->data[0]==0x5a);
+    free(out);free(data);
+    puts("H07 transport: direct controls, large SET/QUERY streaming, denied machine write, lost mutation reply without replay PASS");
 }
 static void win32_cases(void)
 {
@@ -136,7 +185,35 @@ static void win32_cases(void)
     r=w32_call(slot,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1001",0x20019,NULL,0);assert(!r.error);
     r=w32_call(slot,W32R_DELETE_KEY,W32R_HKU,s.user_branch,0,NULL,0);assert(r.error==5);
     r=w32_call(slot,W32R_CREATE,W32R_HKLM,"Allowed",0xf003f,NULL,0);assert(!r.error);
-    rb_disconnect(&broker,slot);rb_destroy(&broker);wr_destroy(&s);
+    /* fx-acc4: a Win32 write leaves the hive dirty. rb_tick commits it after
+     * 2000 ms outside any request, W32R_FLUSH and a closing link at once; a
+     * commit outside the broker's scopes is still refused. */
+    uint32_t allowed=r.key;assert(!rb_flush(&broker)&&!s.hive[0].dirty&&!s.hive[1].dirty);
+    assert(!rb_tick(&broker,10000));unsigned lazy=hive_writes;
+    r=w32_call(slot,W32R_SET,allowed,"",0,"lazy",5);assert(!r.error&&hive_writes==lazy&&s.hive[0].dirty);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"later",6);assert(!r.error&&hive_writes==lazy);
+    assert(wr_tick(&s,13000)==1016&&s.hive[0].dirty&&hive_writes==lazy);
+    assert(!rb_tick(&broker,11999)&&hive_writes==lazy&&s.hive[0].dirty);
+    assert(!rb_tick(&broker,12000)&&hive_writes==lazy+1&&!s.hive[0].dirty);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"flush",6);assert(!r.error&&hive_writes==lazy+1);
+    r=w32_call(slot,W32R_FLUSH,W32R_HKLM,"",0,NULL,0);assert(!r.error&&hive_writes==lazy+2&&!s.hive[0].dirty);
+    unsigned closing;assert(!rb_connect(&broker,1,&closing));
+    r=w32_call(closing,W32R_CREATE,W32R_HKLM,"Allowed\\Exit",0xf003f,NULL,0);assert(!r.error&&hive_writes==lazy+2&&s.hive[0].dirty);
+    rb_disconnect(&broker,closing);assert(hive_writes==lazy+3&&!s.hive[0].dirty);
+    puts("H07 fx-acc4: Win32 writes commit lazily (2000 ms tick), on W32R_FLUSH and on a link's exit, never per request PASS");
+    /* SIGTERM is a request to stop, never permission to lose dirty hives. */
+    signal(SIGTERM,stop_signal);raise(SIGTERM);assert(stop_requested);
+    r=w32_call(slot,W32R_SET,allowed,"",0,"stop",5);assert(!r.error&&s.hive[0].dirty);
+    struct rb_stop stop={0};hive_fail=1;before=hive_writes;
+    assert(!rb_stop_step(&broker,&stop,20000)&&stop.error==1016&&s.hive[0].dirty);
+    assert(!rb_stop_step(&broker,&stop,20999)&&hive_writes==before);
+    for(uint64_t now=21000;now<25000;now+=1000)assert(!rb_stop_step(&broker,&stop,now)&&s.hive[0].dirty);
+    assert(rb_stop_step(&broker,&stop,25000)==-1&&s.hive[0].dirty);
+    hive_fail=0;assert(!rb_stop_step(&broker,&stop,25999));
+    assert(rb_stop_step(&broker,&stop,26000)==1&&!s.hive[0].dirty);
+    broker.faulted=1;assert(rb_flush(&broker)==1016);broker.faulted=0;
+    puts("H07 SIGTERM: bounded stop retries, persistent failure preserves dirty state, later recovery permits teardown PASS");
+    transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");
 }

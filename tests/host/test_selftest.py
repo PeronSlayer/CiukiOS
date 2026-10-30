@@ -91,7 +91,7 @@ class SelftestTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in log['checks']], [row[1] for row in check_table()])
         status, text = self.cli(self.dir / 'T23.LOG', self.dir / 't23-serial.txt')
         self.assertEqual(status, 0)
-        self.assertIn('Result: 33 passed, 0 failed, 1 skipped of 34 checks in 30.0 s (complete)', text)
+        self.assertIn('Result: 33 passed, 0 failed, 1 skipped of 34 checks in 37.2 s (complete)', text)
         self.assertIn('SKIP optical.disc (no_disc)', text)
 
     def test_bare_machine_report(self):
@@ -180,6 +180,11 @@ class SelftestTests(unittest.TestCase):
             with self.subTest(serial=name):
                 with self.assertRaises(report.ReportError):
                     report.parse_serial(data)
+        # A SKIP reason carried by its part=2 continuation (acc-selftest 2026-10-29,
+        # power.thinkpad_ec on QEMU) is a reason; a SKIP with none anywhere is not.
+        skip = begin + prefix % 2 + b'DATA check=a.b status=skip ms=0 vendor=QEMU\n'
+        self.assertFalse(report.parse_serial(skip + prefix % 3 + b'DATA check=a.b part=2 reason=not_a_thinkpad\n')['problems'])
+        self.assertIn('SKIP a.b has no reason', report.parse_serial(skip + prefix % 3 + b'DATA check=a.b part=2 x=1\n')['problems'])
 
     def test_serial_capture_with_two_runs(self):
         first = (self.dir / 'serial.txt').read_bytes()

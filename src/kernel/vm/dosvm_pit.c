@@ -1,6 +1,7 @@
 /* Migrated latch/access machinery from src/vm/guest_peripherals.c; modes and
  * gates follow Intel 8254. See f3-acceptance.md. GPL-2.0-only. */
 #include <ciuki/kernel.h>
+#include <ciuki/timing.h>
 #include "dosvm_internal.h"
 
 static uint32_t pit_modulus(const struct dosvm_pit_channel *c) { return c->bcd ? 10000u : 65536u; }
@@ -60,6 +61,7 @@ static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 void dosvm_pit_init(struct dosvm *v)
 {
     memset(&v->pit, 0, sizeof(v->pit));
+    v->pit.guest_at = dosvm_guest_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
         c->reload = c->pending = 65536; c->access = 3;
@@ -71,6 +73,7 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
 {
     (void)arg;
     if (width != 1) return -V86_EPERM;
+    dosvm_pit_sync(v);
     uint8_t b = *value;
     if (port == 0x61) {
         if (write) {
@@ -125,7 +128,7 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     if (!e) c->write_phase = 0;
     return e;
 }
-static uint32_t pit_advance_channel(struct dosvm_pit_channel *c, uint32_t clocks)
+static uint64_t pit_advance_channel(struct dosvm_pit_channel *c, uint64_t clocks)
 {
     if (!clocks || !c->running) return 0;
     if (!c->gate && (c->mode == 0 || c->mode == 4)) return 0;
@@ -135,7 +138,7 @@ static uint32_t pit_advance_channel(struct dosvm_pit_channel *c, uint32_t clocks
         if (!--clocks) return 0; /* count transfer uses one CLK */
     }
     if (!c->reload) return 0;
-    unsigned edges = 0;
+    uint64_t edges = 0;
     if (c->mode == 2 || c->mode == 3) {
         /* A pending periodic count takes effect at the next reload/half cycle. */
         if (c->null_count) {
@@ -150,7 +153,7 @@ static uint32_t pit_advance_channel(struct dosvm_pit_channel *c, uint32_t clocks
                 c->phase = low_half ? (c->reload + 1) / 2 : 0;
             }
         }
-        uint32_t total = c->phase + clocks;
+        uint64_t total = c->phase + clocks;
         if (total < c->reload) c->phase = total;
         else {
             edges += total / c->reload;
@@ -159,32 +162,40 @@ static uint32_t pit_advance_channel(struct dosvm_pit_channel *c, uint32_t clocks
         c->out = c->mode == 2 ? c->phase != c->reload - 1 : c->phase < (c->reload + 1) / 2;
     } else {
         uint32_t old = c->phase;
-        c->phase += clocks;
+        uint64_t phase = old + clocks;
         if (c->mode == 0 || c->mode == 1) {
-            if (old < c->reload && c->phase >= c->reload) { c->out = true; edges = 1; }
+            if (old < c->reload && phase >= c->reload) { c->out = true; edges = 1; }
         } else { /* modes 4/5: one-clock low strobe then a rising edge */
-            c->out = c->phase != c->reload;
-            if (old <= c->reload && c->phase > c->reload) edges = 1;
+            c->out = phase != c->reload;
+            if (old <= c->reload && phase > c->reload) edges = 1;
         }
-        if (c->phase > c->reload + pit_modulus(c)) c->phase = c->reload + 1 +
-            (c->phase - c->reload - 1) % pit_modulus(c);
+        if (phase > c->reload + pit_modulus(c)) phase = c->reload + 1 +
+            (phase - c->reload - 1) % pit_modulus(c);
+        c->phase = phase;
     }
     return edges;
 }
-/* fx-16: an 8259A latches one request per line, so an edge that arrives
- * while IRQ0 is still requested (not yet acknowledged), or a second edge
- * of one late clock turn, used to vanish. On hardware the CPU takes IRQ0
- * within microseconds; here the VM may be off the CPU or inside a monitor
- * service for several PIT periods (T23 trial e831e685: cadence_clock
- * gap_max_ms 8-9 against DMX's 7.1 ms period, the VM descheduled
- * 44-382 ms per 5 s), and every lost edge is a lost DOOM/DMX tick: game
- * time and music tempo slip, then jump. Like KVM's i8254 in its default
- * reinject mode (linux arch/x86/kvm/i8254.c: pending ticks, injected
- * again after the ack), the edge is owed and re-raised at a later turn,
- * paced (below); DOSBox needs none of this because its PIT events are
- * placed in emulated time (hardware/timer.cpp PIT0_Event). A masked IRQ0
- * latches as before and owes nothing. */
-static void pit_irq0(struct dosvm *v, uint32_t edges)
+void dosvm_pit_complete(struct dosvm *v)
+{
+    v->pit.irq0_clock = v->pit.clocks;
+    v->pit.irq0_guest = v->pit.foreground_cycles;
+    v->pit.irq0_paced = true;
+}
+/* IRQ0 completion leaves foreground time before another handler. HLT is
+ * different from descheduling: a genuinely future edge can wake it even
+ * though no more guest instructions retire. Old debt alone cannot do so. */
+static bool pit_foreground_ready(const struct dosvm *v, uint32_t half)
+{
+    if (!v->pit.irq0_paced) return true;
+    if (v->pit.halted && v->pit.edges > v->pit.halt_edges) return true;
+    if (!g_tsc_per_ms) return v->pit.clocks - v->pit.irq0_clock >= half;
+    uint64_t budget = g_tsc_per_ms / 10u; /* at most 100 us */
+    uint64_t period_budget = g_tsc_per_ms * half * 1000u / DOSVM_PIT_HZ;
+    if (period_budget < budget) budget = period_budget;
+    if (!budget) budget = 1;
+    return v->pit.foreground_cycles - v->pit.irq0_guest >= budget;
+}
+static void pit_irq0(struct dosvm *v, uint64_t edges)
 {
     uint32_t flags = irq_save();
     bool masked = v->monitor.pic[0].imr & 1u;
@@ -192,39 +203,83 @@ static void pit_irq0(struct dosvm *v, uint32_t edges)
     bool in_service = v->monitor.pic[0].isr & 1u;
     bool held = dosvm_irq_held(v, 0);
     irq_restore(flags);
-    if (masked) {
-        v->pit.owed = 0;
-        if (edges) { dosvm_irq_raise(v->info.key, 0); v->pit.irq0_clock = v->pit.clocks; }
-        return;
-    }
-    uint32_t owed = v->pit.owed + edges;
+    uint64_t owed = v->pit.owed + edges;
     if (!owed) return;
-    /* fx-dospic: new AND owed edges wait for the handler's IRET/timeout,
-     * independently of DMX's early EOI. An owed edge additionally waits
-     * for EOI and half a period, as before. See fx-dospic.md. */
-    uint32_t half = v->pit.channel[0].reload / 2u;
+    /* New edges cannot bypass completion pacing. At most two pending
+     * edges survive, including a request already latched in the PIC. */
+    uint32_t half = (v->pit.channel[0].reload + 1u) / 2u; /* at least one CLK */
     bool paced = edges || (!in_service && v->pit.clocks - v->pit.irq0_clock >= half);
-    if (!held && !requested && paced) {
-        dosvm_irq_raise(v->info.key, 0);
-        v->pit.irq0_clock = v->pit.clocks;
+    if (!v->fullscreen_parked && !masked && !held && !requested && paced && pit_foreground_ready(v, half)) {
+        /* PIT requests never enter generic irq.owed, including masked
+         * edges and early EOI. This is their only route into PIC IRR. */
+        v86_irq_raise(&v->monitor, 0);
+        dosvm_idle_wake(v);
+        dosvm_pit_complete(v); /* consume the allowance even across timeout */
+        v->pit.halt_edges = v->pit.edges;
         if (!edges) v->pit.reinjected++;
         owed--;
     }
-    if (owed > DOSVM_PIT_OWED_MAX) { v->pit.lost_edges += owed - DOSVM_PIT_OWED_MAX; owed = DOSVM_PIT_OWED_MAX; }
+    uint32_t limit = DOSVM_PIT_OWED_MAX - !!(v->monitor.pic[0].irr & 1u);
+    if (owed > limit) { v->pit.lost_edges += owed - limit; owed = limit; }
     if (owed > v->pit.owed_max) v->pit.owed_max = owed;
     v->pit.owed = owed;
 }
-void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
+static void pit_advance_us(struct dosvm *v, uint64_t us)
 {
-    /* The VM return boundary may also drain owed edges with ticks=0. Keep
-     * it atomic with the independent VM clock task's count/queue update. */
     uint32_t flags = irq_save();
-    if (ticks > DOSVM_PIT_CATCHUP) { v->pit.dropped_ticks += ticks - DOSVM_PIT_CATCHUP; ticks = DOSVM_PIT_CATCHUP; }
-    uint32_t clocks = (uint32_t)ticks * 1193u;
+    uint64_t fraction = us % 1000000u * DOSVM_PIT_HZ + v->pit.clock_fraction;
+    uint64_t clocks = us / 1000000u * DOSVM_PIT_HZ + fraction / 1000000u;
+    v->pit.clock_fraction = fraction % 1000000u;
+    v->pit.us += us;
+    uint64_t old = v->pit.clocks;
     v->pit.clocks += clocks;
     for (unsigned i = 0; i < 3; i++) {
-        uint32_t edges = pit_advance_channel(&v->pit.channel[i], clocks);
-        if (!i) { v->pit.edges += edges; pit_irq0(v, edges); }
+        uint64_t edges = pit_advance_channel(&v->pit.channel[i], clocks);
+        if (!i) {
+            const struct dosvm_pit_channel *c = &v->pit.channel[0];
+            /* With the BIOS divisor, follow actual OUT wraps, including
+             * the one-CLK load delay. Custom divisors retain the BIOS
+             * oscillator's 65536-clock rate independently of INT 8. */
+            v->bios_guest_pending += c->reload == 65536u &&
+                (c->mode == 2 || c->mode == 3) ? edges : v->pit.clocks / 65536u - old / 65536u;
+            v->pit.edges += edges; pit_irq0(v, edges);
+        }
+    }
+    if (clocks) dosvm_bios_clock(v);
+    irq_restore(flags);
+}
+void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
+{
+    pit_advance_us(v, ticks * 1000u);
+}
+void dosvm_pit_sync(struct dosvm *v)
+{
+    if (!g_tsc_per_ms) return;
+    uint32_t flags = irq_save();
+    uint64_t guest = dosvm_guest_clock(v), cycles = guest - v->pit.guest_at;
+    v->pit.guest_at = guest;
+    if (!cycles && (!v->pit.halted || g_ticks == v->pit.halt_tick)) {
+        irq_restore(flags); return;
+    }
+    uint64_t us = 0;
+    if (!v->fullscreen_parked) {
+        uint64_t fraction = cycles % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
+        us = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms;
+        v->pit.cycle_fraction = fraction % g_tsc_per_ms;
+        if (v->pit.halted) us += (g_ticks - v->pit.halt_tick) * 1000u;
+    }
+    v->pit.halt_tick = g_ticks;
+    if (us) pit_advance_us(v, us);
+    irq_restore(flags);
+}
+void dosvm_pit_halt(struct dosvm *v, bool halted)
+{
+    uint32_t flags = irq_save();
+    dosvm_pit_sync(v);
+    if (halted != v->pit.halted) {
+        v->pit.halted = halted;
+        v->pit.halt_tick = g_ticks;
+        v->pit.halt_edges = v->pit.edges;
     }
     irq_restore(flags);
 }

@@ -282,13 +282,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_INPUT_SETTINGS:
         if (!client || n!=12 || m->fd_count) return 0;
         p->index=desk_get32(b);p->values[0]=desk_get32(b+4);p->flags=desk_get32(b+8);
-        if(p->index>DESK_INPUT_VALUES || p->flags>3) return 0;
+        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE)) ||
+            ((p->flags&DESK_INPUT_APPEARANCE) && (p->index || p->values[0]))) return 0;
         expected=12;break;
     case DESK_INPUT_STATE:
-        if (client || n!=DESK_INPUT_VALUES*4+8 || m->fd_count) return 0;
+        if (client || (n!=DESK_INPUT_VALUES*4+8 && n!=DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) || m->fd_count) return 0;
         for(unsigned k=0;k<DESK_INPUT_VALUES;k++) p->input_settings[k]=desk_get32(b+k*4);
         p->index=desk_get32(b+DESK_INPUT_VALUES*4);p->flags=desk_get32(b+DESK_INPUT_VALUES*4+4);
-        expected=DESK_INPUT_VALUES*4+8;break;
+        if(n!=DESK_INPUT_VALUES*4+8) {
+            const uint8_t *a=b+DESK_INPUT_VALUES*4+8;
+            p->appearance_serial=desk_get32(a);p->appearance_part=desk_get32(a+4);
+            if(!p->appearance_serial || p->appearance_part>=DESK_APPEARANCE_PARTS) return 0;
+            memcpy(p->appearance,a+8,DESK_APPEARANCE_PART_BYTES);
+        }
+        expected=n;break;
     case DESK_V3_TRAY_ICON:
         if (!client || n<20) return 0;
         p->flags=desk_get32(b); p->index=desk_get32(b+4);
@@ -345,9 +352,14 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->x=(int32_t)desk_get32(b+12); p->y=(int32_t)desk_get32(b+16);
         p->width=desk_get32(b+20); p->height=desk_get32(b+24); p->scale=desk_get32(b+28);
         p->count=desk_get32(b+32);
-        if (p->count>DESK_TITLE_MAX || n!=36+p->count || !desk_utf8_valid(b+36,p->count) ||
+        if (p->count>DESK_TITLE_MAX || (n!=36+p->count && n!=44+p->count) || !desk_utf8_valid(b+36,p->count) ||
             (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
             (!!p->owner != !!p->owner_generation) || ((p->style&DESK_V3_MODAL) && !p->owner)) return 0;
+        if (n==44+p->count) {
+            if (desk_get32(b+36+p->count)!=DESK_V3_CREATE_STATE_VERSION) return 0;
+            p->flags=desk_get32(b+40+p->count);
+            if (p->flags>3) return 0;
+        }
         memcpy(p->title,b+36,p->count); fd=1; expected=n; break;
     case DESK_V3_PLACE:
         if (!client || n!=28) return 0;

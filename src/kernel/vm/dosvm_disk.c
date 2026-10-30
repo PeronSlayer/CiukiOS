@@ -5,10 +5,14 @@
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
 #include "dosvm_internal.h"
+#include "dos_storage_request.h"
+#include "dos_file_volume.h"
 /* fx-4b background verifier (dosvm_image.c); weak for the harnesses that
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
 #pragma weak dosvm_image_publish
+extern void proc_notify(void);
+#pragma weak proc_notify
 
 /* f3-06: base names a read-only image of the same private geometry (a
  * local workload disk built by scripts/test/dos_fixtures.py, or the bundled
@@ -395,8 +399,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
                 dosvm_image_publish(&v->disk_table, &version, v->base_sha256);
         }
     }
-    if (v->game && !strncmp(base,DOSVM_DEFAULT_BASE,sizeof(DOSVM_DEFAULT_BASE))) {
-        *step = "game-data";
+    /* fx-dosc: a user's desktop DOS Box (no Games-menu title) keeps its C:
+     * across sessions, as a Windows 98 MS-DOS Prompt writes the real disk:
+     * the same journal, namespace DOS_SAVE_DESKTOP under PROFILE(uid).
+     * Kernel-internal VMs (probes, conformance) stay transient. */
+    bool desktop = !v->game && v->kernel==2 && !v->identity.system;
+    if ((v->game || desktop) && !strncmp(base,DOSVM_DEFAULT_BASE,sizeof(DOSVM_DEFAULT_BASE))) {
+        *step = desktop ? "desktop-c" : "game-data";
         v->persistent=true;
         v->save.alloc=save_index_alloc; v->save.release=save_index_release; v->save.memory=v;
         v->save_file.table=&v->disk_table;
@@ -415,14 +424,29 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         if (archived) klog("[dosvm] game-data game=%u action=archive reason=identity-mismatch count=%u base=%s error=%d",
                           v->game,archived,v->base_sha256,e);
         if (e==-FS_EROFS && v->save_file.fd<0 && v->save_file.absent) return 0;
-        if (e) return e;
-        v->overlay=v->save_file.fd; v->overlay_open=true;
-        v->sector_count=v->save.rows;
-        if (v->save.recovered_bytes || !v->save.sealed)
-            klog("[dosvm] game-data game=%u reason=forced-session-end lost_bytes=%u committed_bytes=%u volatile_loss=unknown",
-                 v->game,v->save.recovered_bytes,v->save.committed);
-        *step = "none";
-        return 0;
+        /* fx-dosc: one writer per namespace (the journal is opened deny-all).
+         * Another desktop window of the same user, while the first holds it,
+         * keeps the transient overlay below; it never reads the held journal. */
+        if (desktop && (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) && v->save_file.fd<0) {
+            klog("[dosvm] desktop-c vm=%u generation=%u action=transient reason=in-use error=%d",
+                 v->info.key.id,v->info.key.generation,e);
+            v->persistent=false;
+        } else {
+            /* Preserve the native errno for title-window launch refusals. */
+            if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) e=-FS_EACCES;
+            if (e) return e;
+            dos_save_buffer_enable(&v->save);
+            v->overlay=v->save_file.fd; v->overlay_open=true;
+            v->sector_count=v->save.rows;
+            if (v->save.recovered_bytes || !v->save.sealed)
+                klog("[dosvm] game-data game=%u reason=forced-session-end lost_bytes=%u committed_bytes=%u volatile_loss=unknown",
+                     v->game,v->save.recovered_bytes,v->save.committed);
+            if (desktop) klog("[dosvm] desktop-c vm=%u generation=%u action=open rows=%u bytes=%u quota=%u writable=%u",
+                              v->info.key.id,v->info.key.generation,v->save.rows,v->save.committed,v->save.quota,
+                              v->save_file.writable && !v->save.readonly);
+            *step = "none";
+            return 0;
+        }
     }
     *step = "overlay";
     /* sec-k05: a transient overlay lives with the owner's private data. */
@@ -432,7 +456,10 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
     if (e) return e;
     int written = ksnprintf(v->overlay_path, sizeof(v->overlay_path), "%s\\VM%08x.COW",
               scratch, v->info.key.generation);
-    if (v->game || v->kernel)
+    /* fx-dosc: only a title's transient file carries a G<title>K name; a
+     * desktop or internal one must never match the desktop namespace
+     * pattern G0K*.COW, which archives every other name it finds. */
+    if (v->game)
         written = ksnprintf(v->overlay_path,sizeof(v->overlay_path),"%s\\G%uK%u%sV%08x.COW",
                   scratch,v->game,v->kernel,v->base_sha256,v->info.key.generation);
     if (written < 0 || (unsigned)written >= sizeof(v->overlay_path)) return -FS_ENAMETOOLONG;
@@ -449,6 +476,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
 
 
 static bool disk_gate_free(void *arg) { return !*(bool *)arg; }
+static bool disk_gate_try(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    bool taken=!v->disk_busy;
+    if (taken) v->disk_busy=true;
+    irq_restore(flags); return taken;
+}
 static void disk_gate_take(struct dosvm *v)
 {
     /* Test-and-set under a critical section: the worker and the controller
@@ -460,7 +494,7 @@ static void disk_gate_take(struct dosvm *v)
         kwait_wait_until(&v->disk_wait, disk_gate_free, &v->disk_busy, deadline_after_ms(1000));
     }
 }
-/* f1-83 calldown context supplies the original DOS deadline. */
+/* f1-83 calldown context supplies the file or dedicated commit deadline. */
 static int disk_gate_request(struct dosvm *v)
 {
     const struct vfs_request *r=fs_request_current();
@@ -477,6 +511,162 @@ static int disk_gate_request(struct dosvm *v)
 static void disk_gate_drop(struct dosvm *v) { v->disk_busy = false; kwait_wake_all(&v->disk_wait); }
 int dosvm_disk_gate_enter(struct dosvm *v) { return disk_gate_request(v); }
 void dosvm_disk_gate_leave(struct dosvm *v) { disk_gate_drop(v); }
+bool dosvm_disk_view_enter(struct dosvm *v)
+{
+    uint32_t flags=irq_save(); bool nested=v->save_view_busy; v->save_view_busy=true; irq_restore(flags);
+    /* Never hold a provider/volume gate while joining an earlier flush. */
+    while (v->save_lazy_busy) task_sleep_ms(1);
+    return nested;
+}
+void dosvm_disk_view_leave(struct dosvm *v,bool nested)
+{
+    uint32_t flags=irq_save(); v->save_view_busy=nested; irq_restore(flags);
+}
+enum save_defer { SAVE_DEFER_CAPACITY, SAVE_DEFER_PUBLICATION, SAVE_DEFER_IDLE };
+static void save_deferred(struct dosvm *v,enum save_defer reason)
+{
+    uint32_t flags=irq_save();
+    bool log=g_ticks>=v->save_defer_next[reason];
+    if (log) v->save_defer_next[reason]=g_ticks+1000u;
+    irq_restore(flags);
+    if (log) {
+        static const char *const names[]={"capacity","unfinished-publication","idle-deadline"};
+        klog("[dosvm] lazy-defer vm=%u generation=%u reason=%s committed_bytes=%u pending=%u",
+             v->info.key.id,v->info.key.generation,names[reason],v->save.committed,v->save.pending);
+    }
+}
+/* Called under the provider gate after durable retirement, never on an
+ * empty/failed poll. Use the IFS clock itself, not g_ticks' different epoch. */
+static void disk_progress_record(void *arg)
+{
+    struct dosvm *v=arg;
+    uint32_t sequence=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
+    if (sequence==v->save_progress_sequence) return;
+    uint64_t completed=v->save_progress_clock ? v->save_progress_clock(v) : (uint64_t)fs_now_ms()*1000u;
+    uint32_t flags=irq_save();
+    v->save_progress_time=completed; v->save_progress_sequence=sequence;
+    irq_restore(flags);
+}
+uint32_t dosvm_disk_write_progress(struct dosvm *v,uint64_t *completed)
+{
+    uint32_t flags=irq_save(),sequence=v->save_progress_sequence;
+    *completed=v->save_progress_time;
+    irq_restore(flags); return sequence;
+}
+int dosvm_disk_write_ready(struct dosvm *v)
+{
+    /* Called before the IFS takes any volume/description/turn. The lazy
+     * writer must be able to acquire that turn while we wait for capacity. */
+    const struct vfs_request *r=fs_request_current();
+    uint64_t begin=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+    uint64_t advanced=begin;
+    uint32_t progress=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
+    while (dos_save_buffer_pressure(&v->save)) {
+        int e=fs_request_check(); if (e) return e;
+        if (v->save.full) return -FS_ENOSPC;
+        if (v->save.failed) return -FS_EIO;
+        uint64_t now=r ? r->now(r->arg) : (uint64_t)fs_now_ms()*1000u;
+        uint32_t current=__atomic_load_n(&v->save.progress,__ATOMIC_ACQUIRE);
+        if (current!=progress) { progress=current; advanced=now; }
+        if (now-advanced>=DOS_FILE_WRITE_BUDGET_US || now-begin>=DOS_FILE_WRITE_LIMIT_US) return -VFS_ETIMEOUT;
+        save_deferred(v,SAVE_DEFER_CAPACITY);
+        /* Wake the supervisor directly before sleeping for capacity. Do not
+         * rely on a later PIT notification to drain this buffer. The global
+         * scheduler tick also serves idle and halted VMs independently. */
+        uint32_t flags=irq_save(); v->save_lazy_next=g_ticks;
+        bool kick=!v->save_lazy_busy && !v->save_lazy_notified;
+        if (kick) v->save_lazy_notified=true;
+        irq_restore(flags);
+        if (kick && proc_notify) proc_notify();
+        /* We own no private turn, reservation or provider gate here. A
+         * supervisor may be delayed in unrelated work; the throttled writer
+         * can capture and drain the same complete-publication snapshot.
+         * poll_one atomically claims save_lazy_busy, so an existing worker
+         * retains its immutable batch and we only wait for its retirement. */
+        dosvm_disk_poll_one(v);
+        e=fs_request_check(); if (e) return e;
+        if (r) r->pause(r->arg); else task_sleep_ms(1);
+    }
+    return 0;
+}
+/* The PIT only notifies. The supervisor, or a throttled writer outside its
+ * file operation, owns capture/writeback. Admission uses this same claim. */
+void dosvm_disk_poll_one(struct dosvm *v)
+{
+    uint32_t flags=irq_save();
+    /* A notification means the supervisor must re-evaluate this VM, not
+     * that its old idle deadline still holds. A write may have postponed
+     * it after the PIT wake. Consume the notification even when not due,
+     * so the next deadline/capacity kick can wake the supervisor again. */
+    bool notified=v->save_lazy_notified;
+    v->save_lazy_notified=false;
+    bool due=v->started && v->persistent && v->overlay_open &&
+        v->save_file.writable && !v->save.failed && !v->save_discarding &&
+        !v->save_view_busy && !v->save_lazy_busy && g_ticks>=v->save_lazy_next;
+    /* Logical FAT writes go straight to the provider, not a dirty cache.
+     * With no provider operation in flight, these flags prove there is no
+     * work as of this instant. Observe them without a preemption point;
+     * a later write rearms the deadline. Never suppress repair or retries. */
+    bool clean=!v->disk_busy && !v->save.pending && !v->save.writing && !v->save_flush_debt &&
+        (!v->file_volume || (!v->file_volume->fat.publication_pending && !v->file_volume->fat.mirror_pending));
+    if (due && clean) {
+        v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+        due=false;
+    }
+    if (due) {
+        v->save_lazy_busy=true;
+        v->save_lazy_next=g_ticks+DOSVM_SAVE_INTERVAL_MS;
+    }
+    irq_restore(flags);
+    if (!due) {
+        if (notified && v->save.pending)
+            save_deferred(v,v->save_view_busy ? SAVE_DEFER_PUBLICATION : SAVE_DEFER_IDLE);
+        return;
+    }
+    uint32_t started=g_ticks;
+    /* Optional diagnostics must never extend the assisting DOS request's
+     * deadline or cancellation wait. Retirement below remains mandatory. */
+    bool sampled=disk_gate_try(v);
+    unsigned before=0,frozen=0;
+    uint32_t committed=0,drained=0,io_ms=0;
+    if (sampled) {
+        before=v->save.pending; frozen=dos_save_frozen_sectors(&v->save);
+        committed=v->save.committed; drained=v->save.committed_sectors; io_ms=v->save_writeback_ms;
+        disk_gate_drop(v);
+    }
+    int e=dosvm_disk_flush(v);
+    v->save_flush_debt=e!=0;
+    /* Diagnosis of the real-image capacity stall: one record per second
+     * per VM naming each lazy run's duration and what it drained. */
+    if (sampled && g_ticks-v->save_lazy_logged>=1000 && disk_gate_try(v)) {
+        v->save_lazy_logged=g_ticks;
+        unsigned after=v->save.pending,after_frozen=dos_save_frozen_sectors(&v->save);
+        uint32_t frontier=v->save.committed,sectors=v->save.committed_sectors-drained;
+        uint32_t io_elapsed=v->save_writeback_ms-io_ms;
+        disk_gate_drop(v);
+        klog("[dosvm] lazy-run vm=%u generation=%u ms=%u io_ms=%u result=%d pending=%u->%u active=%u->%u frozen=%u->%u drained=%u advanced_bytes=%u committed_bytes=%u",
+             v->info.key.id,v->info.key.generation,(unsigned)(g_ticks-started),io_elapsed,e,before,
+             after,before-frozen,after-after_frozen,frozen,after_frozen,sectors,frontier-committed,frontier);
+    }
+    if (e) {
+        if (v->file_volume && (v->file_volume->fat.publication_pending || v->file_volume->fat.mirror_pending))
+            save_deferred(v,SAVE_DEFER_PUBLICATION);
+        if (fs_error_device(e) || v->save.failed) v->info.data_loss=true;
+        klog("[dosvm] lazy-commit vm=%u generation=%u error=%d committed_bytes=%u pending=%u",
+             v->info.key.id,v->info.key.generation,e,v->save.committed,v->save.pending);
+    }
+    v->save_lazy_busy=false;
+}
+void dosvm_disk_tick_one(struct dosvm *v)
+{
+    if (v->persistent && v->overlay_open && v->save_file.writable &&
+        !v->save_discarding && !v->save.failed && !v->save_view_busy &&
+        !v->save_lazy_busy && !v->save_lazy_notified &&
+        g_ticks>=v->save_lazy_next && proc_notify) {
+        v->save_lazy_notified=true;
+        proc_notify();
+    }
+}
 static void disk_access(struct dosvm *v, uint32_t lba)
 {
     uint32_t flags = irq_save();
@@ -626,9 +816,25 @@ static int disk_write_locked(struct dosvm *v, uint32_t lba, const void *sector)
         int e=dos_save_write(&v->save,lba,sector);
         if (e==-FS_ENOSPC) klog("[dosvm] game-data game=%u reason=game-data-full quota=%u bytes=%u action=read-only",
                               v->game,v->save.quota,v->save.end);
-        if (!e) { v->info.dirty=true; v->sector_count=v->save.rows; }
+        if (!e) {
+            v->info.dirty=true; v->sector_count=v->save.rows;
+            if (v->save.buffering) {
+                uint32_t flags=irq_save();
+                /* Pressure is runnable work even while a file stays open
+                 * and writes keep postponing the ordinary idle deadline. */
+                v->save_lazy_next=g_ticks+(dos_save_buffer_pressure(&v->save) ? 0 : DOSVM_SAVE_INTERVAL_MS);
+                irq_restore(flags);
+            }
+        }
         unsigned slot=read_find(v,lba);
-        if (slot<v->read_capacity) v->read_cache[slot].count=0;
+        if (slot<v->read_capacity) {
+            /* Keep the other 127 sectors resident. Invalidating the block
+             * on every successful FAT/directory write made its next read
+             * replay all older journal records through the outer FAT. */
+            if (e) v->read_cache[slot].count=0;
+            else memcpy((uint8_t *)P2V(v->read_cache[slot].phys)+
+                (lba-v->read_cache[slot].lba)*512u,sector,512);
+        }
         return e;
     }
     unsigned i;
@@ -692,6 +898,7 @@ int dosvm_disk_write(struct dosvm *v, uint32_t lba, const void *sector)
  * the mount adapter or introducing another resident cache. */
 static int provider_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buffer)
 {
+    FS_WORK(FS_WORK_PROVIDER,true,count);
     int e=blkdev_range(dev,lba,count); if (e) return e;
     struct dosvm *v=dev->ctx; int admission=disk_gate_request(v); if (admission) return admission;
     for (uint32_t i=0;!e && i<count;i++) e=disk_read_locked(v,(uint32_t)lba+i,(uint8_t *)buffer+i*512u);
@@ -707,14 +914,70 @@ static int provider_write(struct blkdev *dev,uint64_t lba,uint32_t count,const v
 static int provider_flush(struct blkdev *dev)
 {
     struct dosvm *v=dev->ctx; int admission=disk_gate_request(v); if (admission) return admission;
-    int e=v->overlay_open ? (v->persistent ? (v->save_discarding ? 0 : dos_save_commit(&v->save,false)) : vfs_commit(&v->disk_table,v->overlay)) : 0;
+    /* C2 only: every record is owned by the journal, but a publication
+     * boundary is not a request to make the entire session durable. */
+    int e=v->overlay_open && !v->persistent ? vfs_commit(&v->disk_table,v->overlay) : 0;
     disk_gate_drop(v); return e;
+}
+static int provider_commit(void *arg)
+{
+    struct dosvm *v=arg; int e;
+    /* Explicit commit joins a lazy snapshot, without keeping its provider
+     * gate. The caller still owns the private writer turn for its new tail. */
+    for (;;) {
+        e=disk_gate_request(v); if (e) return e;
+        if (!v->save.writing) break;
+        disk_gate_drop(v);
+        if ((e=fs_request_check())) return e;
+        const struct vfs_request *r=fs_request_current();
+        if (r) r->pause(r->arg); else task_sleep_ms(1);
+    }
+    e=v->overlay_open ? (v->persistent ? (v->save_discarding ? 0 : dos_save_commit(&v->save,false)) :
+        vfs_commit(&v->disk_table,v->overlay)) : 0;
+    disk_gate_drop(v); return e;
+}
+static int provider_snapshot(void *arg)
+{
+    struct dosvm *v=arg; int e=disk_gate_request(v); if (e) return e;
+    e=v->save_discarding ? 1 : dos_save_freeze(&v->save,false);
+    if (!e && !v->save.writing) e=1; /* clean: no ownership to drain */
+    disk_gate_drop(v); return e;
+}
+static int provider_writeback(void *arg)
+{
+    struct dosvm *v=arg;
+    uint32_t started=g_ticks;
+    int e=dos_save_writeback(&v->save);
+    /* Retirement is mandatory even if the request expired during I/O. */
+    disk_gate_take(v); e=dos_save_retire(&v->save,e);
+    v->save_writeback_ms+=(uint32_t)g_ticks-started;
+    disk_gate_drop(v);
+    return e;
+}
+void dosvm_disk_bind_volume(struct dosvm *v,struct dos_file_volume *volume)
+{
+    volume->fat.logical_commit=provider_commit;
+    volume->fat.logical_commit_ctx=v;
+    if (v->persistent && v->save.buffering) {
+        volume->snapshot=provider_snapshot; volume->writeback=provider_writeback;
+        volume->snapshot_ctx=v;
+    }
 }
 void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
 {
+    v->save.progressed=disk_progress_record; v->save.progress_arg=v;
     *provider=(struct blkdev){.read=provider_read,.write=provider_write,.flush=provider_flush,
         .capacity=DOSVM_SECTORS,.sector_size=512,.media_generation=v->info.key.generation,
         .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true,.ctx=v};
+}
+int dosvm_disk_flush(struct dosvm *v)
+{
+    /* Use FAT's normal volume flush and admission before committing the
+     * provider. Before activation BIOS writes have no native FAT mount. */
+    if (v->file_volume) return dosvm_file_flush ? dosvm_file_flush(v) : -ENOSYS;
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    int e=provider_commit(v);
+    dos_storage_leave(&scope); return e;
 }
 
 int dosvm_disk_close(struct dosvm *v, bool forced)
@@ -723,8 +986,8 @@ int dosvm_disk_close(struct dosvm *v, bool forced)
     int error = 0, e;
     if (v->overlay_open) {
         if (v->persistent) {
-            if (!forced && v->save_file.writable) error=dos_save_commit(&v->save,true);
-            if (forced || error) {
+            if (!forced && !v->save_discarding && v->save_file.writable) error=dos_save_commit(&v->save,true);
+            if (forced || v->save_discarding || error) {
                 v->info.data_loss=v->save.pending!=0 || v->save.failed;
                 klog("[dosvm] game-data game=%u reason=forced-session-end lost_records=%u committed_bytes=%u error=%d volatile_loss=unknown",
                      v->game,v->save.pending,v->save.committed,error);

@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "title": "quake",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-A.md",
+  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.BAT",
+      "instruction": "Run from its own directory: C:\\MEDIA\\QUAKE\\INSTALL.BAT",
+      "source_line": 104,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\QUAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Step 1 \u2014 DEICE.EXE Execution:",
+      "instruction": "- **Step 1 \u2014 DEICE.EXE Execution:**",
+      "source_line": 107,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Keys: Automatic.",
+      "instruction": "- Keys: Automatic.",
+      "source_line": 110,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Step 2 \u2014 RESOURCE.EXE Unpack:",
+      "instruction": "- **Step 2 \u2014 RESOURCE.EXE Unpack:**",
+      "source_line": 112,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret` at path prompt if required.",
+      "instruction": "- Keys: Press `ret` at path prompt if required.",
+      "source_line": 115,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Step 3 \u2014 Post-Install Pause and Game Launch:",
+      "instruction": "- **Step 3 \u2014 Post-Install Pause and Game Launch:**",
+      "source_line": 117,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Keys: Press `ret` (or space) to clear `pause`.",
+      "instruction": "- Keys: Press `ret` (or space) to clear `pause`.",
+      "source_line": 119,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "QUAKE.EXE started by the installer",
+      "instruction": "Playbook line 120: - `INSTALL.BAT` invokes `quake` (`QUAKE.EXE`).",
+      "source_line": 123,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\QUAKE from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\QUAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

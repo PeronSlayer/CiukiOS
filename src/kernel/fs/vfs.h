@@ -119,7 +119,9 @@ struct vfs_hold_info {
     struct fs_task_identity task;
     char op[12];
     char site[12];
+    uint32_t read_bytes,cache_hits; /* hits attributed to this caller and hold segment */
     uint32_t started;
+    bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
 #define VFS_ATTR_OPERATION 1u
@@ -211,6 +213,11 @@ struct vfs {
     char holder; /* atomic diagnostic snapshot of namespace owner's drive */
     struct vfs_hold_info holds[26], namespace_owner;
     uint32_t diagnostic_waiters[26]; /* existing namespace lock, no new lock */
+    struct vfs_hold_info read_report; /* completed reader, emitted on the next unlock */
+    uint32_t read_report_ms,read_report_drive;
+    bool read_report_valid;
+    uint32_t hold_log_time;
+    bool hold_log_valid;
     struct vfs_pending_waits diagnostic_pending; /* namespace owner's values */
     struct vfs_contention_budget diagnostic_budget[27]; /* identity_lock; '-' is 26 */
     unsigned default_drive; /* operation's legacy path-resolution snapshot */
@@ -302,9 +309,10 @@ bool vfs_startup_wait(struct vfs *);
 void vfs_startup_settle(struct vfs *,uint32_t quiet_ms,uint32_t max_ms);
 void vfs_site_locked(struct vfs *,const char *site);
 /* Namespace held, no volume reservation on entry/return. A private FAT view
- * and the reader reference protect an immutable open chain during transport. */
+ * and the reader reference protect an immutable open chain during transport.
+ * A non-null stream trains shared-cache read-ahead under that same reference. */
 int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
-    const struct fat_entry *,struct fat_cursor *,bool *,uint64_t *,const uint64_t *,bool,
+    const struct fat_entry *,struct fat_cursor *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */
@@ -486,6 +494,19 @@ int vfs_flush_drive(struct vfs_table *,unsigned drive);
 int vfs_log_reserve(struct vfs_table *, int, uint32_t capacity);
 int vfs_log_write(struct vfs_table *, int, const void *, size_t, uint32_t logical_size, size_t *done);
 int vfs_log_publish(struct vfs_table *, int, bool finish);
+/* Internal immutable journal: exclusive read/write handle, aligned writes.
+ * Zero-extend in bounded chunks, then buffer owned DATA only. The journal
+ * must explicitly commit data before its marker, and commit the marker.
+ * The on-disk EOF may include zero capacity; replay trims the unused tail. */
+int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
+/* Kernel journal owner only: positioned read of an immutable prefix while
+ * the same deny-all description appends. Caller excludes truncation and
+ * prefix rewrites. No shared description cursor or durability wait. */
+int vfs_journal_read(struct vfs_table *,int,struct fat_cursor *,uint32_t,void *,size_t,size_t *);
+/* Append an immutable page-backed journal batch through ordinary ordered C2
+ * publication. The reader is nonblocking; deny-all read/write handle only. */
+int vfs_journal_append(struct vfs_table *,int,uint32_t,unsigned,
+                       void (*)(void *,uint32_t,void *,unsigned),void *);
 int vfs_log_rotate(struct vfs_table *, const char *current, const char *previous,
                    const char *oldest, uint32_t capacity);
 /* f0-49 pagefile, exclusive VFS_DENY_ALL read/write handle only. extend and
@@ -500,6 +521,8 @@ struct vfs_pagefile_run { uint64_t lba; uint32_t sectors; };
  * any error. A zero cursor is empty. */
 struct vfs_pagefile_cursor { uint64_t generation; uint32_t first, cluster, index; };
 int vfs_pagefile_extend(struct vfs_table *, int, uint32_t size);
+/* Also used by the immutable journal to trim a validated aligned tail
+ * without relocating its potentially multi-MiB committed prefix. */
 int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);
 int vfs_pagefile_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint32_t index,
                      uint32_t count, struct vfs_pagefile_run *, unsigned max, unsigned *used,

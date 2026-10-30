@@ -11,12 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
 struct file {char name[160];uint8_t *data;size_t n;};
-struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs;};
+struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs;};
 static struct file *file(struct disk *d,const char *name)
 {
     struct file *empty=NULL;for(unsigned i=0;i<16;i++){if(!strcmp(d->f[i].name,name))return &d->f[i];if(!d->f[i].name[0])empty=&d->f[i];}
@@ -36,15 +37,16 @@ static int read_memory(void *o,const char *name,uint8_t **out,size_t *n)
 }
 static int write_memory(void *o,const char *name,const void *data,size_t n)
 {
-    struct disk *d=o;int fail=++d->event==d->fail;struct file *f=file(d,name);free(f->data);if(fail&&n>d->cut)n=d->cut;
+    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);free(f->data);if(fail&&n>d->cut)n=d->cut;
     f->data=malloc(n?n:1);CHECK(f->data);if(n)memcpy(f->data,data,n);f->n=n;return fail?-1:0;
 }
 static int patch_memory(void *o,const char *name,size_t off,const void *data,size_t n)
 {
     struct disk *d=o;struct file *f=file(d,name);int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
-    CHECK(off+n<=f->n);if(n)memcpy(f->data+off,data,n);return fail?-1:0;
+    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD"));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
+    if(n)memcpy(f->data+off,data,n);return fail?-1:0;
 }
-static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;return ++d->event==d->fail?-1:0;}
+static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;d->syncs++;return ++d->event==d->fail?-1:0;}
 static void log_memory(void *o,const char *n){CHECK(!strncmp(n,"[win32] registry",16));((struct disk *)o)->logs++;}
 static struct wr_io io(struct disk *d){return (struct wr_io){d,read_memory,write_memory,patch_memory,sync_memory,log_memory};}
 static struct wr_server *current;
@@ -184,11 +186,11 @@ static void faults(void)
      * Files are allowed to expose unsynced prefixes, the pessimistic model. */
     for(size_t cut=0;cut<=bytes;cut++){
         struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
-        d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
+        CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
         k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
     }
     for(int stage=2;stage<=4;stage++)for(size_t cut=0;cut<=4;cut++){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));d.event=0;d.fail=stage;d.cut=cut;
+        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
         CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));
         CHECK(!memcmp(result+40,"old",3)||!memcmp(result+40,"new",3));wr_destroy(&s);clear(&d);
     }
@@ -211,7 +213,8 @@ static void lifecycle(void)
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","atom",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,1)&&r.key!=atom);uint32_t local=r.key;
     CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Title",0,NULL,0,123));uint32_t window=r.key;
-    uint32_t old=k;wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
+    /* fx-acc4: an orderly restart flushes the lazily checkpointed window first. */
+    uint32_t old=k;CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","ATOM",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,window,"","",0,NULL,0,0)&&r.key==window);
     CHECK(rpc(&s,20,W32R_WINDOW_FREE,window,"","",0,NULL,0,0)==5);
@@ -291,7 +294,7 @@ static void reconciliation(void)
     CHECK(!rpc(&s,20,W32R_WINDOW_ALLOC,0,"","Live owner",0,NULL,0,321));uint32_t live=r.key;
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Local dead",0,NULL,0,1));uint32_t atom=r.key;
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Global survives",0,NULL,0,0));uint32_t global=r.key;
-    wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
     CHECK(rpc(&s,20,W32R_WINDOW_GET,dead,"","",0,NULL,0,0)==1400);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,live,"","",0,NULL,0,0));
     CHECK(rpc(&s,10,W32R_ATOM_NAME,atom,"","",0,NULL,0,1)==6);
@@ -301,7 +304,7 @@ static void reconciliation(void)
      * program's HWND and local atom keep their values across that restart,
      * while a cold boot's reset (wr_clients_reset) removes them. */
     CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Live local",0,NULL,0,1));uint32_t live_atom=r.key;
-    wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,live,"","",0,NULL,0,0));
     CHECK(!rpc(&s,20,W32R_ATOM_NAME,live_atom,"","",0,NULL,0,1));
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Live local",0,NULL,0,1)&&r.key==live_atom);
@@ -325,6 +328,7 @@ static void batch_reconciliation(void)
         /* PROGMAN conversations and HWNDs share this reserved ID allocator. */
         uint32_t conversation=wr_new_id(&s);CHECK(conversation);
         uint32_t reserved=s.reserved_id,old_id=s.next_id;
+        CHECK(!wr_flush(&s)); /* fx-acc4: all 100 objects reach the disk (orderly) */
         wr_destroy(&s);start(&s,&d);CHECK(s.next_id==reserved);
         d.event=0;CHECK(wr_reconcile(&s,unknown,NULL)==1016 && !d.event);
         /* One save = inactive-slot write, sync, marker patch, sync. */
@@ -351,6 +355,190 @@ static void batch_reconciliation(void)
         wr_destroy(&s);clear(&d);
     }
     puts("PASS stale batch: 50 owners/100 objects, one write + patch + two syncs, globals/counters preserved, four commit failures");
+}
+/* fx-acc4: window records are checkpointed lazily (Windows 98 keeps window
+ * state in memory only); atoms and the HWND reservation stay synchronous. */
+static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *title)
+{
+    CHECK(!rpc(s,10,W32R_WINDOW_ALLOC,0,"","Control",0,NULL,0,7));uint32_t h=r.key;
+    uint8_t set[24+W32R_NAME];struct w32r_window v={h,10,7,parent,0,0};size_t n=strlen(title)+1;
+    memcpy(set,&v,24);memcpy(set+24,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(24+n),0));
+    return h;
+}
+static void atom_process_crash(const char *path)
+{
+    int fds[2];CHECK(!pipe(fds));pid_t child=fork();CHECK(child>=0);
+    if(!child){
+        close(fds[0]);struct wr_io disk;wr_posix_io(&disk,path);struct wr_server s;CHECK(wr_init(&s,&disk,0));
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Process crash atom",0,NULL,0,0));
+        uint32_t issued[2]={r.key,wr_new_id(&s)};CHECK(issued[1]);transfer(fds[1],issued,sizeof(issued),1);
+        raise(SIGKILL);_exit(99); /* no wr_flush, destroy or exit handlers */
+    }
+    close(fds[1]);uint32_t issued[2];transfer(fds[0],issued,sizeof(issued),0);close(fds[0]);
+    int status;CHECK(waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL);
+    struct wr_io disk;wr_posix_io(&disk,path);struct wr_server s;CHECK(wr_init(&s,&disk,0));
+    CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Process crash atom",0,NULL,0,0)&&r.key==issued[0]);
+    CHECK(!rpc(&s,20,W32R_ATOM_DELETE,issued[0],"","",0,NULL,0,0));
+    CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","After process crash",0,NULL,0,0)&&r.key>issued[0]);
+    CHECK(wr_new_id(&s)>issued[1]);wr_destroy(&s);
+    puts("PASS fx-q3resp atom process crash: SIGKILL after cache write, restart finds atom, deleted atom and HWND IDs never reused");
+}
+static void atom_journal(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    unsigned syncs=d.syncs,writes=d.whole_directory_writes;uint32_t ids[1000];
+    for(unsigned i=0;i<1000;i++){
+        char name[32];snprintf(name,sizeof(name),"journal-%u",i);
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"",name,0,NULL,0,0));ids[i]=r.key;
+    }
+    CHECK(d.syncs==syncs && d.whole_directory_writes==writes && d.event==1000);
+    CHECK(wr_deadline(&s)==2000);
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-0",0,NULL,0,0) && r.key==ids[0]);
+    CHECK(!rpc(&s,10,W32R_ATOM_DELETE,ids[0],"","",0,NULL,0,0)); /* refcount remains 1 */
+    CHECK(!rpc(&s,10,W32R_ATOM_DELETE,ids[1],"","",0,NULL,0,0));
+    uint32_t reserved_id=wr_new_id(&s);CHECK(reserved_id && d.syncs==syncs && d.whole_directory_writes==writes);
+    wr_destroy(&s);start(&s,&d); /* crash: no flush/checkpoint */
+    for(unsigned i=0;i<1000;i++){
+        char name[32];snprintf(name,sizeof(name),"journal-%u",i);
+        CHECK(rpc(&s,10,W32R_ATOM_FIND,0,"",name,0,NULL,0,0)==(i==1?6u:0u));
+        if(i!=1)CHECK(r.key==ids[i]);
+    }
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-after-crash",0,NULL,0,0) && r.key>ids[999]);
+    CHECK(wr_new_id(&s)>reserved_id);
+    CHECK(!wr_tick(&s,1999) && d.syncs==syncs && d.whole_directory_writes==writes);
+    CHECK(!wr_tick(&s,2000) && d.whole_directory_writes==writes+1);
+    /* Every failed checkpoint stage may leave a valid newer slot. Subsequent
+     * deltas must still replay above that sequence, not disappear behind it. */
+    for(unsigned phase=1;phase<=4;phase++){
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-0",0,NULL,0,0));
+        d.event=0;d.fail=(int)phase;d.cut=0;CHECK(wr_flush(&s)==1016);d.fail=0;
+        char name[32];snprintf(name,sizeof(name),"after-failed-save-%u",phase);
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"",name,0,NULL,0,0));uint32_t id=r.key;
+        wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"",name,0,NULL,0,0)&&r.key==id);
+    }
+    /* No valid checkpoint exists if the FIRST checkpoint tears. A complete
+     * base-zero journal must still recover all acknowledged atoms. */
+    for(unsigned phase=1;phase<=4;phase++){
+        struct disk fresh={0};struct wr_server first;start(&first,&fresh);
+        CHECK(!rpc(&first,10,W32R_ATOM_ADD,0,"","Before first checkpoint",0,NULL,0,0));uint32_t before=r.key;
+        fresh.event=0;fresh.fail=(int)phase;fresh.cut=0;CHECK(wr_flush(&first)==1016);fresh.fail=0;
+        CHECK(!rpc(&first,10,W32R_ATOM_ADD,0,"","After first checkpoint failure",0,NULL,0,0));uint32_t after=r.key;
+        wr_destroy(&first);start(&first,&fresh);
+        CHECK(!rpc(&first,10,W32R_ATOM_FIND,0,"","Before first checkpoint",0,NULL,0,0)&&r.key==before);
+        CHECK(!rpc(&first,10,W32R_ATOM_FIND,0,"","After first checkpoint failure",0,NULL,0,0)&&r.key==after);
+        wr_destroy(&first);clear(&fresh);
+    }
+    /* Torn unacknowledged append; retry with a shorter record, then restart. */
+    d.event=0;d.fail=1;d.cut=20;
+    CHECK(rpc(&s,10,W32R_ATOM_ADD,0,"","unpublished-long-atom-name",0,NULL,0,0)==1016);
+    d.fail=0;CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","short",0,NULL,0,0));uint32_t short_id=r.key;
+    wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","short",0,NULL,0,0)&&r.key==short_id);
+    CHECK(rpc(&s,10,W32R_ATOM_FIND,0,"","unpublished-long-atom-name",0,NULL,0,0)==6);
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-q3resp atoms: 1000 adds, zero barriers/directory copies; process-crash IDs/refcounts/deletion/reservation; checkpoint failures and torn tail");
+}
+static void directory_boundary(void);
+static void lazy_directory(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy class",0,NULL,0,1));uint32_t atom=r.key;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy global",0,NULL,0,0));uint32_t global=r.key;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Dialog",0,NULL,0,7));uint32_t dialog=r.key; /* reserves 1024 HWNDs */
+    CHECK(!wr_flush(&s)&&wr_deadline(&s)==UINT64_MAX);uint32_t reserved=s.reserved_id;
+    /* (1) A wizard page: 20 controls created and titled, one destroyed, no write. */
+    d.event=0;s.now=1000;uint32_t controls[20];
+    for(unsigned i=0;i<20;i++){controls[i]=lazy_window(&s,dialog,"Next >");s.now+=50;}
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,controls[19],"","",0,NULL,0,0));
+    CHECK(d.event==0&&wr_deadline(&s)==3000); /* no SERVICE.CRS (nor hive) write */
+    /* (2) One commit for the whole burst, at 2000 ms after the first change. */
+    CHECK(!wr_tick(&s,2999)&&d.event==0);
+    CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    CHECK(!wr_tick(&s,9000)&&d.event==4);
+    /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
+    uint32_t retried=lazy_window(&s,dialog,"Retry");
+    d.event=0;d.fail=1;unsigned logs=d.logs;
+    CHECK(wr_tick(&s,11000)==1016&&d.logs==logs+1&&wr_deadline(&s)==13000);
+    d.fail=0;d.event=0;CHECK(!wr_tick(&s,12999)&&d.event==0);
+    CHECK(!wr_tick(&s,13000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    /* Atom deltas do not checkpoint pending windows. */
+    uint32_t carried=lazy_window(&s,dialog,"Carried");d.event=0;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy second",0,NULL,0,1)&&d.event==1&&wr_deadline(&s)==15000);
+    CHECK(!wr_tick(&s,15000)&&wr_deadline(&s)==UINT64_MAX);
+    /* (3) A crash (no flush) loses only the unflushed window records. */
+    uint32_t lost=lazy_window(&s,dialog,"Lost");
+    uint8_t set[24+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0};memcpy(set,&v,24);memcpy(set+24,"Changed",8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,32,0));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,lost,"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,controls[0],"","",0,NULL,0,0)&&!strcmp((const char *)result+40+24,"Next >"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,carried,"","",0,NULL,0,0)&&!rpc(&s,10,W32R_WINDOW_GET,retried,"","",0,NULL,0,0));
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,controls[19],"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)&&r.key==atom);
+    CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Lazy global",0,NULL,0,0)&&r.key==global);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","After crash",0,NULL,0,7)&&r.key>lost&&r.key>=reserved);
+    uint32_t after=r.key;CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy third",0,NULL,0,1)&&r.key>atom+1);
+    /* (4) wr_flush commits at once. */
+    uint32_t flushed=lazy_window(&s,after,"Flushed");d.event=0;
+    CHECK(!wr_flush(&s)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));
+    /* Exit: windows removed first, the client's local atom deletion commits them. */
+    d.event=0;CHECK(!wr_exit(&s,10)&&wr_deadline(&s)==UINT64_MAX&&d.event>=4);
+    wr_destroy(&s);start(&s,&d);CHECK(rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+    wr_destroy(&s);clear(&d);
+    /* A session-only server (the per-user w32srv) ticks and flushes it too. */
+    start(&s,&d);s.session_only=1;s.now=100;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Session",0,NULL,0,7));uint32_t session=r.key;
+    CHECK(!wr_flush(&s));uint32_t later=lazy_window(&s,session,"Later");d.event=0;
+    CHECK(wr_deadline(&s)==2100&&!wr_tick(&s,2099)&&d.event==0&&!wr_tick(&s,2100)&&d.event==4);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,later,"","",0,NULL,0,0));
+    wr_destroy(&s);clear(&d);
+    directory_boundary();
+    puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit at 2000 ms, retry at the interval, atoms and reservation cache-journaled, crash loses only unflushed records, no HWND reuse");
+}
+/* UTF-8 titles of an exact byte length, within 255 Unicode scalars. */
+static void sized_title(char *title,size_t n)
+{
+    size_t at=0;while(n-at>=4){memcpy(title+at,"\xf0\x9f\x90\xb6",4);at+=4;}
+    if(n-at==3){memcpy(title+at,"\xe2\x82\xac",3);at+=3;}
+    else if(n-at==2){memcpy(title+at,"\xc2\xa3",2);at+=2;}
+    else if(n-at==1)title[at++]='x';
+    title[n]=0;
+}
+static void directory_boundary(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    char title[W32R_NAME];sized_title(title,1020);
+    size_t bytes=56;
+    while(W32R_TEXT-bytes>=1049+29){
+        CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));bytes+=1049;
+    }
+    /* Leave exactly one empty record's worth, then allocate up to the limit. */
+    size_t tail=W32R_TEXT-bytes-29;
+    sized_title(title,tail-29);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7));uint32_t empty=r.key;
+    uint32_t next=s.next_id;
+    CHECK(rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7)==8&&s.next_id==next);
+    CHECK(!wr_flush(&s)); /* A refused ALLOC leaves a flushable checkpoint. */
+    uint8_t set[26];struct w32r_window v={empty,10,7,0,0,0};memcpy(set,&v,24);memcpy(set+24,"x",2);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[64]==0);
+    CHECK(!wr_flush(&s)); /* A refused SET leaves the old record intact. */
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8); /* parsed byte count */
+    /* Shrink another record by one byte, then SET exactly to the boundary. */
+    CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,1));
+    uint32_t other=r.key;struct w32r_window w;memcpy(&w,result+40,24);
+    size_t len=strlen((char *)result+64);CHECK(len>4);
+    uint8_t smaller[24+W32R_NAME];memcpy(smaller,&w,24);sized_title((char *)smaller+24,len-1);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,other,"","",0,smaller,(uint32_t)(24+len),0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0));
+    CHECK(!wr_flush(&s));
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,empty,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","x",0,NULL,0,7));
+    CHECK(!wr_flush(&s));wr_destroy(&s);clear(&d);
+    puts("PASS directory serialized boundary: exact ALLOC/SET limit, refusals publish nothing, flush/reload/shrink/free preserve accounting");
 }
 static void concurrent(void)
 {
@@ -819,6 +1007,6 @@ int main(int argc,char **argv)
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

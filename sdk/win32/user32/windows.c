@@ -198,7 +198,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     u32_fail(1407);
     return 0;
   }
-  if ((style & WS_CHILD) && !u32_window(parent)) {
+  if ((style & WS_CHILD) && parent != HWND_MESSAGE && !u32_window(parent)) {
     u32_fail(1400);
     return 0;
   }
@@ -259,7 +259,8 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->creating = 1;
   w->z = ++zserial;
   w->rect = (RECT){x, y, x + width, y + height};
-  if (style & WS_CHILD)
+  if ((style & WS_CHILD) || parent == HWND_MESSAGE ||
+      (u32_window(parent) && !u32_root(u32_window(parent))))
     w->parent = parent;
   else
     w->owner = parent;
@@ -299,7 +300,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
       goto fail_hooked;
   }
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
-  if (!(style & WS_CHILD) && !u32_create_wire(w))
+  if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
     goto fail_live;
@@ -1458,7 +1459,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
   if (parent == U32_DESKTOP)
     parent = 0;
   struct u32_window *w = u32_window(h);
-  if (!w || (parent && !u32_window(parent)) || h == parent ||
+  if (!w || (parent && parent != HWND_MESSAGE && !u32_window(parent)) || h == parent ||
       IsChild(h, parent)) {
     u32_fail(87);
     return 0;
@@ -1466,6 +1467,11 @@ HWND W32API SetParent(HWND h, HWND parent) {
   HWND old = w->parent;
   BOOL was_top = !w->parent;
   if (was_top && parent) {
+    /* The old activation cannot survive removal from the desktop. */
+    struct u32_thread *t = u32_thread();
+    if (t && t->focus && u32_root(u32_window(t->focus)) == w) SetFocus(0);
+    if (t && t->active == h) SetActiveWindow(0);
+    if (u32_window(h) != w) return old; /* a focus callback may destroy it */
     u32_destroy_paint(w);
     /* q3exec3: as in u32_destroy, nothing names the old wire id after its
      * DESK_CLOSE (no queued frame update, no PING answer). */
@@ -1478,6 +1484,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->closing = 0;
   }
   w->parent = parent;
+  if (parent == HWND_MESSAGE) w->owner = 0;
   if (!parent && !was_top && !u32_create_wire(w)) {
     w->parent = old;
     return 0;
@@ -1787,7 +1794,7 @@ static UINT list(HWND p, HWND out[U32_WINDOWS], BOOL descendants) {
   UINT n = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
-    if (w->handle && (descendants ? IsChild(p, w->handle) : w->parent == p))
+    if (w->handle && u32_root(w) && (descendants ? IsChild(p, w->handle) : w->parent == p))
       out[n++] = w->handle;
   }
   for (UINT i = 0; i < n; i++)

@@ -20,6 +20,72 @@ It is also run by `scripts/test/host_kernel_tests.sh`. The printed H49 labels
 describe the cases actually exercised; the f3-49 report distinguishes these
 from the full acceptance matrix and personality/controller integration.
 
+H57 always runs an independently written De-ICE drive/path sequence. To
+also execute the original DOOM, Heretic and Quake installers from available
+SHA-pinned archives (no implicit downloads), run:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
+```
+
+The optional replay checks both default and edited destinations, hashes the
+copied payload, and reproduces the missing-parent error when text is appended
+to the prefilled path. Its logs contain every INT 21h/2Fh entry and return,
+path arguments, keyboard input, and the raw bytes of the input line. Fixture
+BIOS keyboard, cursor, retrace and timer responses are enabled by `--keys`;
+they are deterministic input support, not hardware timing evidence.
+
+If the sandbox cannot execute Open Watcom, the supplemental command
+`nice -n 19 python3 -B tests/host/dos/deice.py --fork-build /path/to/fork-a`
+checks a pre-existing fork's full source/manifest and binary hashes, compiles
+the current native adapter, and runs the independent and original cases.
+It does not publish `fork-qualified.json` or replace full H57 qualification.
+Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
+
+H57 also runs `h57/pakread.asm`: the Quake open/length/header/directory
+sequence with byte verification across 16 MiB, 32 MiB and the 54 MiB file
+end, alone and after three child sessions that evict the resident VM cache.
+It uses the production provider over fragmented outer FAT32. Two additional
+cases expire the clock only after a native header/directory chunk completes;
+the reported count must still match the bytes copied to the guest. Two
+physical-placement cases put the exact 18,276,119-byte
+pak after a 34 MiB file, with its directory near the base's physical end.
+For a hash-checked supplemental replay with an existing matching fork, run:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a --dpmi
+```
+
+The second command exercises the production VM's DPMI 0300h translation
+with its existing host-file base transport. Neither command publishes a
+qualification record. See [fx-quakepak](../../../docs/validation/fx-quakepak.md).
+
+H57 also always runs an independent Descent II file-buffer sequence: a
+1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
+then 9,000-byte reads/writes across the segment and native chunk boundaries.
+It also checks the exact 0x10FFEF upper bound, one-byte overflow, A20 HMA/low
+aliases, and first/second native read/write failures. Fault port EBh values
+40h/41h inject EACCES on native read 1/2; 42h/43h inject ENOSPC on write 1/2.
+Earlier chunks use real VFS/FAT. A20 port 92h changes the host fixture's
+memory alias, with production mapping coverage in `dosvm_test.c`.
+See [fx-d2adv2](../../../docs/validation/fx-d2adv2.md).
+The optional original Descent II installer runs from the pinned local archive:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice --descent2
+```
+
+It installs into `C:\GAME\DESCENT2`, stops at the success prompt before
+launching SETUP, verifies the copied control file and both bound executables,
+and logs every INT 21h/2Fh entry/return and returned read bytes. The input
+stop is explicit in the trace; it does not simulate completion of SETUP.
+Linked worktrees may read the same pinned archive from the primary checkout’s
+ignored cache. The supplemental command
+`nice -n 19 python3 -B tests/host/dos/descent2.py --fork-build /path/to/fork-a`
+checks the cached fork’s hashes and runs both sequences with the current IFS;
+it never publishes qualification. See [fx-d2adv](../../../docs/validation/fx-d2adv.md).
+
 DOS Box memory (what a real-mode program started at the DOS Box prompt sees:
 XMS through INT 2Fh, the MCB chain with the UMBs DOS=UMB links and SHARE
 loaded high, FreeCOM's XMS swap, HMA, EMS by both LIM EMS 4.0 tests including
@@ -331,6 +397,33 @@ explicit isolated-fixture policy). f3-57 supplies the live VFS backend
 and decisions: `docs/validation/f3-56-unified-binding.md`.
 
 ## Unified CiukiDOS local IFS (f3-57)
+
+The suite also runs `h57/growing.asm` through the real FreeDOS-fork
+1109h/DFV2 path over the persistent journal provider and the production
+per-VM PIT/supervisor scheduling functions. A delayed supervisor dispatch
+after a new write postpones the idle deadline reproduces the fx-dosperf
+amendment 3 lost wakeup. Tests keep a 12 MiB file open for 512-byte, 2 KiB
+and 32 KiB writes, then replay normal closes and mid-file power cuts with
+a complete FAT chain census and data verification. The cache uses the
+512 MiB profile's production initial sizing; ATA flushes cost 8 ms.
+
+The performance fixture includes the production 64 KiB VM read-cache refill
+and journal merge over a fragmented outer FAT32 file. `H57 WRITE` records
+logical metadata/provider/index/chain work and host thread CPU at each file
+offset; `H57 COMMIT` records batch work, transport model time and host CPU.
+Assertions compare 64 KiB and 10 MiB write costs and bound requests/commits
+to two model seconds. Notification-suppressed cases now qualify writer-assisted
+draining. Hard-cap cases bypass watermark admission until the provider really
+rejects a sector at 3520 pending records, assert that native ownership is
+released before waiting, and finish/replay 6 MiB without supervisor service.
+
+For a focused rerun after a successful fork build, use
+`nice -n 19 bash tests/host/dos/run_unified_file.sh --dosperf-only`.
+`--fork-artifacts=/absolute/path/to/fork-a` accepts existing artifacts only
+after checking every current pinned source hash and both binary hashes;
+this mode does not write a fork qualification record or claim a fresh build.
+`--reproduce` selects the two 4 MiB/2 KiB–32 KiB cases used before the fix.
+Leak detection stays at the runner's default in every mode.
 
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh

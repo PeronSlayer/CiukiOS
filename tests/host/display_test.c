@@ -205,13 +205,21 @@ void kwait_wake_all(struct kwait *q) {
 #endif
 }
 bool deadline_passed(uint64_t d) { return g_ticks - d < (UINT64_C(1) << 63); }
+/* fx-acc4: the full-screen entry may wait (bounded) for a desktop present
+ * in flight; present_sleeps counts those 1 ms waits and busy_sleeps ends the
+ * modelled present after that many. Any other sleep is still a test bug. */
+static unsigned present_sleeps, busy_sleeps, present_step;
+static const unsigned irregular_steps[]={3,17,90,4,136};
+static bool present_wait;
 void task_sleep_ms(uint32_t ms) {
 #ifdef DISPLAY_WORKER_SCHEDULING
     extern void scheduling_sleep(uint32_t);
-    scheduling_sleep(ms);
-#else
-    (void)ms; assert(0);
+    if (!present_wait) { scheduling_sleep(ms); return; }
 #endif
+    assert(present_wait && ms == 1);
+    g_ticks += present_step==UINT32_MAX ? irregular_steps[present_sleeps%5] : present_step ? present_step : ms;
+    present_sleeps++;
+    if (busy_sleeps && !--busy_sleeps) busy = false;
 }
 static unsigned workers_created, workers_started;
 struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return &timer; }
@@ -642,7 +650,23 @@ static void fullscreen_tests(void)
     assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && switches==1);
     fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=fail_restore=true;
     assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && !fbdev_get()->mapped);
-    fixture(); busy=true; assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !suspended);
+    /* fx-acc4: a desktop present still in flight after 250 ms refuses as before
+     * (one 1 ms wait per check); one that ends meanwhile is waited for. */
+    fixture(); busy=true; present_wait=true; present_sleeps=0;
+    assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !suspended && present_sleeps==250);
+    fixture(); busy=true; busy_sleeps=3; present_sleeps=0;
+    assert(!display_fullscreen_begin(3) && suspended && fullscreen_display && present_sleeps==3);
+    assert(!display_fullscreen_end() && !suspended);
+    /* An oversleep must consume elapsed time, not 250 scheduler turns. */
+    fixture();busy=true;present_step=300;present_sleeps=0;
+    uint64_t began=g_ticks;
+    assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && present_sleeps==1 && g_ticks-began==300);
+    fixture();busy=true;present_step=UINT32_MAX;present_sleeps=0;began=g_ticks;
+    assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && present_sleeps==5 && g_ticks-began==250);
+    fixture();busy=true;busy_sleeps=3;present_sleeps=0;
+    assert(!display_fullscreen_begin(3) && present_sleeps==3);
+    assert(!display_fullscreen_end());
+    present_wait=false;busy_sleeps=present_step=0;
     puts("PASS full-screen lease: accelerator stop, grant suspend, LFB revoke, firmware save, restore/remap/repaint, rollback and failed restore");
 }
 /* f3-21: the worker that polls queued DOS full-screen requests must exist

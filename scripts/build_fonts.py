@@ -183,6 +183,12 @@ def licences(record):
     lines += ['', '-' * 72, 'SIL Open Font License, Version 1.1', '-' * 72, ofl.strip(), '',
               '-' * 72, 'DejaVu Sans: Bitstream Vera Fonts licence and DejaVu changes', '-' * 72,
               (UP / 'dejavu/LICENSE').read_text().strip(), '']
+    lines += ['', 'DOS VM CP437 (8x8, 8x14, 8x16)',
+              'FreeDOS CPIDOS v3.0, Copyright (C) 2002-2011 Henrique Peron.',
+              'Licence: GPL-2.0-or-later. Native hand-drawn bitmaps, no ROM extraction.',
+              'Source: upstream/freedos/EGA.CPI; generator: scripts/build_cp437.py.',
+              (UP / 'freedos/README.TXT').read_text().strip(),
+              (UP / 'freedos/COPYING.TXT').read_text().strip(), '']
     text = '\r\n'.join(line.rstrip() for line in '\n'.join(lines).splitlines()) + '\r\n'
     (BASE / 'LICENSES.TXT').write_bytes(text.encode('ascii', 'replace'))
 
@@ -213,7 +219,8 @@ def build():
                 'dejavu_release': 'https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip',
                 'dejavu_zip_sha256': '7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a',
                 'sources': {str(p.relative_to(BASE)): sha(p) for p in sources},
-                'fonts': record}
+                'fonts': record,
+                'dos_cp437': json.loads((UP / 'freedos/UPSTREAM.json').read_text())}
     (BASE / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(f'[fonts] {len(built)} fonts in {OUT}')
 

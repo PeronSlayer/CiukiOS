@@ -733,7 +733,7 @@ int main(int argc, char **argv)
             int n = dos_clip_recv(&m);
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) { drained = errno == EAGAIN; break; }
             if (n <= 0) { running = 0; break; }               /* desktop gone */
-            struct desk_packet packet;
+            static struct desk_packet packet;   /* main is not reentrant; off the 4 KiB frame */
             int valid = m.sender_pid && (!server || server == m.sender_pid) &&
                         m.data[0] == DESK_SHELL_VERSION && desk_parse(&m, 0, NULL, &packet);
             for (unsigned i = 0; i < m.fd_count && i < CIUKI_MESSAGE_FD_MAX; i++) close(m.fds[i]);
@@ -816,7 +816,7 @@ int main(int argc, char **argv)
                     }
                     if (dos_clip_marking() && !window.properties && !window.font_menu &&
                         (packet.opcode==DESK_KEY || window.mouse_y>=DOSBOX_TOOLBAR)) {
-                        struct desk_packet selection=packet;
+                        static struct desk_packet selection; selection=packet;
                         if (selection.event.type==CIUKI_INPUT_MOTION) {
                             selection.event.value=db_source_x(&window,selection.event.value);
                             selection.event.value2=db_source_y(&window,selection.event.value2);
@@ -935,8 +935,12 @@ int main(int argc, char **argv)
             }
         }
         if ((c.changed&CIUKI_DOSVM_SAVE_FULL) && !save_full_seen) {
-            save_full_seen=1; fullscreen_title="Game data is full";
-            snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties.");
+            save_full_seen=1;
+            /* fx-dosc: a window without a Games title holds the user's own
+             * persistent C: (256 MiB journal), not a title's game data. */
+            fullscreen_title=game ? "Game data is full" : "Drive C: is full";
+            if (game) snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties.");
+            else snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled.");
             fullscreen_notice_until=now_ms()+8000; notice_painted=0;
             fs_auto.stopped=1;            /* the notice stays readable in the window */
             if (fullscreen) {

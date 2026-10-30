@@ -1,0 +1,594 @@
+{
+  "schema_version": 1,
+  "title": "shadowwarrior",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 12,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\SW\\INSTALL.EXE",
+      "source_line": 21,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\SW"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
+      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 25,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or any key) to proceed.",
+      "instruction": "- Action / Keys: Press `Enter` (or any key) to proceed.",
+      "source_line": 33,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
+      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 34,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter`.",
+      "instruction": "- Action / Keys: Press `Enter`.",
+      "source_line": 40,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
+      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
+      "source_line": 41,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\SW`, press `Enter`.",
+      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\SW`, press `Enter`.",
+      "source_line": 44,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\SW"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
+      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 45,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Action: Installer renames `SWSW12.SHR` to `SWSW12.EXE`, self-extracts files into `C:\\GAME\\SW`.",
+      "instruction": "- Action: Installer renames `SWSW12.SHR` to `SWSW12.EXE`, self-extracts files into `C:\\GAME\\SW`.",
+      "source_line": 46,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-10",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "source_line": 53,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-11",
+      "group": "original-installer",
+      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
+      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 54,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-12",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press any key to exit to DOS. Installer executes `rename $sourcedir$\\swsw12.exe swsw12.shr` and terminates cleanly.",
+      "instruction": "- Action / Keys: Press any key to exit to DOS. Installer executes `rename $sourcedir$\\swsw12.exe swsw12.shr` and terminates cleanly.",
+      "source_line": 64,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\SW\\SETUP.EXE",
+      "source_line": 66,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\SW"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Main Menu: Navigate down to `Sound Setup` (\"Setup sound and music for Shadow Warrior\"), press `Enter`.",
+      "instruction": "1. Main Menu: Navigate down to `Sound Setup` (\"Setup sound and music for Shadow Warrior\"), press `Enter`.",
+      "source_line": 69,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Sound Setup Menu:",
+      "instruction": "2. Sound Setup Menu:",
+      "source_line": 70,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Select `FX Device`: choose `Sound Blaster 16 or AWE32` [strings: `SETMAIN.EXE`].",
+      "instruction": "- Select `FX Device`: choose `Sound Blaster 16 or AWE32` [strings: `SETMAIN.EXE`].",
+      "source_line": 71,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Select `Sound Blaster Address`: choose `0x220` (\"Set Sound Blaster Port Address to 0x220\").",
+      "instruction": "- Select `Sound Blaster Address`: choose `0x220` (\"Set Sound Blaster Port Address to 0x220\").",
+      "source_line": 72,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Select `Sound Blaster Type`: choose `Sound Blaster 16 or AWE32`.",
+      "instruction": "- Select `Sound Blaster Type`: choose `Sound Blaster 16 or AWE32`.",
+      "source_line": 73,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Select `Interrupt`: choose `IRQ 5` (\"Your Sound Blaster is set to Interrupt 5\").",
+      "instruction": "- Select `Interrupt`: choose `IRQ 5` (\"Your Sound Blaster is set to Interrupt 5\").",
+      "source_line": 74,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Select `8-bit DMA`: choose `DMA 1`.",
+      "instruction": "- Select `8-bit DMA`: choose `DMA 1`.",
+      "source_line": 75,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Select `16-bit DMA`: choose `DMA 5`.",
+      "instruction": "- Select `16-bit DMA`: choose `DMA 5`.",
+      "source_line": 76,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Select `Music Device`: choose `Sound Blaster` / `AdLib` (OPL FM synthesis; target in `games20.json`) or `General Midi` at port `0x330`.",
+      "instruction": "- Select `Music Device`: choose `Sound Blaster` / `AdLib` (OPL FM synthesis; target in `games20.json`) or `General Midi` at port `0x330`.",
+      "source_line": 77,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Press `Esc` to return to Main Menu.",
+      "instruction": "- Press `Esc` to return to Main Menu.",
+      "source_line": 78,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Exit & Save:",
+      "instruction": "3. Exit & Save:",
+      "source_line": 79,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Navigate to `Save and launch Shadow Warrior` (or `Save and exit`): prompt `Save Settings before exiting?` -> select `Save current setup and exit setup program` (or press `Y`).",
+      "instruction": "- Navigate to `Save and launch Shadow Warrior` (or `Save and exit`): prompt `Save Settings before exiting?` -> select `Save current setup and exit setup program` (or press `Y`).",
+      "source_line": 80,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\SW from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 12,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\SW"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

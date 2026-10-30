@@ -14,7 +14,6 @@
 #define VIDEO_BANK 6u      /* war2vbe: 64 KiB of the VBE buffer (window A) */
 static void video_direct(struct dosvm *, bool port_timed);
 static void video_collect(struct dosvm *, bool planes);
-extern const uint8_t font_cfn_regular[]; /* 95 widths, then 95 x 16 u16 rows */
 
 static bool vram(uint32_t address) { return address >= 0xA0000 && address < 0xC0000; }
 
@@ -526,7 +525,7 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     /* The complete guest buffer is checked before any register or VRAM change. */
     if (bytes && (bytes > 65536 || offset > 65536 - bytes || f->es > 0xFFFF ||
         !dosvm_range(v, (f->es << 4) + offset, bytes, output))) return -EFAULT;
-    if (hardware_mode && !linear_mode) dosvm_fullscreen_model_begin(v);
+    if (hardware_mode && !linear_mode) { v->fullscreen_transfer_ax = (uint16_t)ax; dosvm_fullscreen_model_begin(v); }
     cvbios_regs r = {f->tf.eax, f->tf.ebx, f->tf.ecx, f->tf.edx,
                      f->tf.esi, f->tf.edi, f->tf.ebp, (uint16_t)f->es, (uint16_t)f->ds};
     v->video_bus_fault = false;
@@ -565,77 +564,14 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     return 0;
 }
 
-/* ---- Synthetic ROM fonts ----
- * Deterministic conversion of the kernel's Inconsolata 8x16 console bitmap
- * (OFL-1.1, assets/fonts/LICENSES.TXT) for printable ASCII. CP437 accented
- * letters use their unaccented base letter; box-drawing, shade and block
- * characters are drawn geometrically below. Other codes show '?'. 8x14 and
- * 8x8 tables sample the 16 source rows. No firmware font is copied. */
-static const char cp437_base[] = /* 80h-A5h */
-    "CueaaaaceeeiiiAAE??ooouuyOU?????aiounN";
-/* CP437 B3h-DAh: up<<6 | down<<4 | left<<2 | right; 1 single, 2 double. */
-static const uint8_t box_lines[] = {
-    0x50, 0x54, 0x58, 0xA4, 0x24, 0x18, 0xA8, 0xA0, 0x28, 0x88, 0x84, 0x48, 0x14, /* B3-BF */
-    0x41, 0x45, 0x15, 0x51, 0x05, 0x55, 0x52, 0xA1, 0x82, 0x22, 0x8A, 0x2A, 0xA2, /* C0-CC */
-    0x0A, 0xAA, 0x4A, 0x85, 0x1A, 0x25, 0x81, 0x42, 0x12, 0x21, 0xA5, 0x5A, 0x44, /* CD-D9 */
-    0x11,                                                                         /* DA */
-};
-static uint8_t box_row(unsigned lines, unsigned y, unsigned height)
-{
-    unsigned up = lines >> 6, down = (lines >> 4) & 3, left = (lines >> 2) & 3, right = lines & 3;
-    unsigned mid = height / 2 - 1;
-    bool hdouble = left == 2 || right == 2, vdouble = up == 2 || down == 2;
-    uint8_t bits = 0;
-    if (hdouble && vdouble) {
-        /* Two tracks per arm: columns 1-2/5-6, rows mid-2/mid. Each track
-         * stops at the perpendicular track that closes its corner. */
-        unsigned upper = mid - 2, lower = mid;
-        if (up && y <= (left ? upper : lower)) bits |= 0x60;
-        if (up && y <= (right ? upper : lower)) bits |= 0x06;
-        if (down && y >= (left ? lower : upper)) bits |= 0x60;
-        if (down && y >= (right ? lower : upper)) bits |= 0x06;
-        if (y == upper || y == lower) {
-            bool blocked = y == upper ? up : down;
-            if (left) bits |= blocked ? 0xE0 : 0xFE;
-            if (right) bits |= blocked ? 0x07 : 0x7F;
-        }
-        return bits;
-    }
-    /* Vertical strokes reach the cell edges and cover the horizontal band. */
-    unsigned top = hdouble ? mid - 2 : mid;
-    if ((up && y <= mid) || (down && y >= top) || (up && down))
-        bits |= (up == 2 || down == 2) ? 0x66 : 0x18;
-    bool row = (hdouble && (y == mid - 2 || y == mid)) || (!hdouble && y == mid);
-    if (row && left) bits |= vdouble ? 0xFE : 0xF8;
-    if (row && right) bits |= vdouble ? 0x7F : 0x1F;
-    return bits;
-}
+/* Complete native CP437 bitmaps; shared by the presenter and BIOS ROM loads.
+ * Provenance and BIOS contract: docs/design/dos-cp437-fonts.md. */
+#include "cp437_font.inc"
 static uint8_t glyph_row(unsigned c, unsigned y, unsigned height)
 {
-    if (c >= 0xB3 && c <= 0xDA) return box_row(box_lines[c - 0xB3], y, height);
-    switch (c) {
-    case 0x00: case 0x20: case 0xFF: return 0;
-    case 0xB0: return (y & 1) ? 0x22 : 0x88;
-    case 0xB1: return (y & 1) ? 0x55 : 0xAA;
-    case 0xB2: return (y & 1) ? 0xDD : 0x77;
-    case 0xDB: return 0xFF;
-    case 0xDC: return y >= height / 2 ? 0xFF : 0;
-    case 0xDD: return 0xF0;
-    case 0xDE: return 0x0F;
-    case 0xDF: return y < height / 2 ? 0xFF : 0;
-    case 0xFE: return y >= height * 5 / 16 && y < height * 11 / 16 ? 0x3C : 0;
-    case 0xF9: case 0xFA: return y >= height / 2 - 1 && y <= height / 2 ? 0x18 : 0;
-    default: break;
-    }
-    unsigned ascii = c >= 0x80 && c <= 0xA5 ? (unsigned char)cp437_base[c - 0x80] : c;
-    unsigned glyph = ascii >= 32 && ascii <= 126 ? ascii - 32 : '?' - 32;
-    /* High byte of the little-endian row word: pixels 0-7, MSB leftmost.
-     * Shorter cells OR the source rows they cover, keeping one-pixel strokes. */
-    unsigned first = y * 16 / height, end = (y + 1) * 16 / height;
-    uint8_t bits = 0;
-    for (unsigned source = first; source < end || source == first; source++)
-        bits |= font_cfn_regular[95 + (glyph * 16 + source) * 2 + 1];
-    return bits;
+    if (height == 8) return cp437_8x8[c][y];
+    if (height == 14) return cp437_8x14[c][y];
+    return cp437_8x16[c][y];
 }
 
 void cvbios_init_point(const cvbios *b)
@@ -668,6 +604,10 @@ int dosvm_vga_init(struct dosvm *v)
     v->video_bios.font[CVBIOS_FONT_8X8] = 0xF0003000;
     v->video_bios.font[CVBIOS_FONT_8X8_HIGH] = 0xF0003400;
     v->video_bios.font[CVBIOS_FONT_8X14] = 0xF0004000;
+    video_write(v, 0x1F * 4, 0x00);
+    video_write(v, 0x1F * 4 + 1, 0x34);
+    video_write(v, 0x1F * 4 + 2, 0x00);
+    video_write(v, 0x1F * 4 + 3, 0xF0);
     dosvm_vbe_init(v);
     struct v86_frame f = {0}; f.tf.eax = 3;
     int e = dosvm_vga_bios(v, &f);

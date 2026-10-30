@@ -41,7 +41,7 @@
   "components": [
     {"id": "system", "title": "CiukiOS system (kernel, loader, native programs, desktop, libdeskui, SDK runtime)", "class": "copyleft",
      "licence": "GPL-2.0-only (kernel SPDX identifiers); MIT (SDK runtime, apps/build tooling); bundled permissive notices in \\system\\licenses",
-     "paths": ["/system/VMM.ELF", "/system/BOOT.CFG", "/system/RELEASE.JSON", "/System/BUILD.TXT", "/System/SFC.LST", "/System/printspool", "/Programs/", "/Documents/", "/System/Registry/", "/System/Security/Registry/Machine/", "/System/hwids/", "/System/Services/",
+     "paths": ["/system/VMM.ELF", "/system/BOOT.CFG", "/system/RELEASE.JSON", "/System/BUILD.TXT", "/system/SETUP.LST", "/System/SFC.LST", "/System/printspool", "/Programs/", "/Documents/", "/System/Registry/", "/System/Security/Registry/Machine/", "/System/hwids/", "/System/Services/",
                "/System/cache/", "/System/fonts/", "/system/assets/", "/system/icons/", "/system/fonts/", "/system/sounds/", "/system/cursors/", "/system/wallpapers/",
                "/system/licenses/", "/system/tests/", "/WINDOWS/FONTS/", "/WINDOWS/USER.CRG.0", "/WINDOWS/SYSTEM.CRG.0"],
      "archives": ["CIUKIOS.ZIP"], "licence_files": ["LICENSE", "sdk/LICENSE"], "decision": "plan 10, row System"},
@@ -122,5 +122,120 @@
     {"id": "lwip", "title": "lwIP 2.2.1 (in VMM.ELF)", "class": "free", "licence": "BSD-3-Clause",
      "paths": ["/system/licenses/lwip-*"], "archives": ["CIUKIOS.ZIP"], "licence_files": ["docs/licenses/lwip-2.2.1-BSD-3-Clause.txt"],
      "decision": "plan 10, permissive row; the imported source is src/kernel/net/lwip in CIUKIOS.ZIP"}
+  ],
+  "optional_components": [
+    {
+      "id": "games-native",
+      "title": "Games",
+      "description": "FreeCell, Hearts, Minesweeper and Solitaire. Bundled DOS titles remain managed by Install/Uninstall.",
+      "paths": [
+        "/Programs/freecell",
+        "/Programs/hearts",
+        "/Programs/mines",
+        "/Programs/solitaire"
+      ]
+    },
+    {
+      "id": "accessories",
+      "title": "Accessories",
+      "description": "Calculator, Character Map, Clock, Paint and WordPad.",
+      "paths": [
+        "/Programs/calc",
+        "/Programs/charmap",
+        "/Programs/clock",
+        "/Programs/paint",
+        "/Programs/wordpad"
+      ]
+    },
+    {
+      "id": "network-client",
+      "title": "Network client",
+      "description": "NetSurf web browser and its installed resources. Kernel networking remains available.",
+      "paths": [
+        "/Programs/netsurf",
+        "/system/netsurf/"
+      ]
+    },
+    {
+      "id": "multimedia",
+      "title": "Multimedia samples",
+      "description": "Graphics Demo, Ciuki Demo, Sound Recorder and installed sample media.",
+      "paths": [
+        "/Programs/gfxdemo",
+        "/Programs/demo",
+        "/Programs/recorder",
+        "/Documents/Music/"
+      ]
+    },
+    {
+      "id": "developer",
+      "title": "Developer tools",
+      "description": "Tiny C Compiler, CiukIDE, Lua, SDK headers, libraries and samples.",
+      "paths": [
+        "/Programs/tcc",
+        "/Programs/ciukide",
+        "/Programs/lua",
+        "/Programs/hello",
+        "/Programs/libc_smoke",
+        "/System/sdk/"
+      ]
+    },
+    {
+      "id": "windows",
+      "title": "Windows application support",
+      "description": "Wine-derived Windows libraries, the Windows server and CD Player. Windows applications require this component.",
+      "warning": "Windows applications will be unavailable. Remove Windows application support?",
+      "paths": [
+        "/System/Win32/",
+        "/WINDOWS/CDPLAYER.EXE"
+      ]
+    },
+    {
+      "id": "dos",
+      "title": "DOS application support",
+      "description": "DOS Box and the unified CiukiDOS disk, including the bundled DOS games. Individual games remain managed by Install/Uninstall.",
+      "warning": "DOS applications and bundled DOS games will be unavailable. Remove DOS application support?",
+      "paths": [
+        "/Programs/dosbox",
+        "/system/dos/UNIFIED.IMG",
+        "/system/dos/UNIFIED.SHA",
+        "/system/dos/DOSBOOT.IMG",
+        "/system/dos/D48PLAN.TXT"
+      ]
+    },
+    {
+      "id": "dos-reference",
+      "title": "DOS conformance reference",
+      "description": "FreeDOS reference disk for the DOS conformance battery. Requires DOS application support.",
+      "requires": [
+        "dos"
+      ],
+      "paths": [
+        "/system/dos/FREEDOS.IMG",
+        "/system/dos/FREEDOS.SHA"
+      ]
+    },
+    {
+      "id": "radeon-firmware",
+      "title": "Radeon 3D firmware",
+      "description": "R100/R200 command processor firmware. Removing it disables hardware command-processor acceleration. Licence notices are retained.",
+      "warning": "Radeon command-processor acceleration will be unavailable. Remove its firmware?",
+      "paths": [
+        "/System/firmware/R100_cp.bin",
+        "/System/firmware/R200_cp.bin"
+      ]
+    },
+    {
+      "id": "q3a-demo",
+      "title": "Quake III Arena demo installer",
+      "description": "The bundled Windows demo installer and its desktop links. Installed games remain managed by Install/Uninstall.",
+      "requires": [
+        "windows"
+      ],
+      "paths": [
+        "/Programs/Installers/Quake III Arena Demo/",
+        "/Documents/Desktop/Quake III Arena Demo/"
+      ]
+    }
   ]
 }

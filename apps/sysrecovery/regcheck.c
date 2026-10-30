@@ -667,7 +667,6 @@ void rc_wire_get(struct rc_backup *b, const uint8_t in[RC_WIRE])
 #if RC_REMOTE
 /* One request to the registry broker: a 32-byte header (version 1, then
  * op-specific words) and an optional tail; errno comes back as -errno. */
-static struct reg_remote broker = { .fd = -1 };
 static int ask(unsigned op, const void *tail, size_t tail_bytes, uint8_t *out, size_t cap, size_t *used)
 {
     uint8_t in[32 + 64];
@@ -675,7 +674,13 @@ static int ask(unsigned op, const void *tail, size_t tail_bytes, uint8_t *out, s
     memset(in, 0, 32); wr32(in, 1);
     if (tail_bytes) memcpy(in + 32, tail, tail_bytes);
     size_t got = 0;
-    if (reg_registry_rpc(&broker, op, in, 32 + tail_bytes, out, cap, &got)) return -(errno ? errno : EIO);
+    /* A checker operation owns its endpoint. A startup daily backup must
+     * not leave a cached lease for a later manual/self-test backup, across
+     * service replacement or cancellation. Never replay an uncertain write. */
+    struct reg_remote broker = { .fd = -1 };
+    int error=reg_registry_rpc(&broker, op, in, 32 + tail_bytes, out, cap, &got) ? -(errno ? errno : EIO) : 0;
+    reg_remote_close(&broker);
+    if (error) return error;
     if (got < 32 || rd32(out) != 1) return -EIO;
     if (used) *used = got;
     return 0;

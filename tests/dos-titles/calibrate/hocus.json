@@ -1,0 +1,496 @@
+{
+  "schema_version": 1,
+  "title": "hocus",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
+      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "Run from its own directory: C:\\MEDIA\\HOCUS\\INSTALL.EXE",
+      "source_line": 459,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
+      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 463,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or any key).",
+      "instruction": "- Action / Keys: Press `Enter` (or any key).",
+      "source_line": 471,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
+      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 472,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter`.",
+      "instruction": "- Action / Keys: Press `Enter`.",
+      "source_line": 478,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
+      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
+      "source_line": 479,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\HOCUS`, press `Enter`.",
+      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\HOCUS`, press `Enter`.",
+      "source_line": 482,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
+      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 483,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Action: Renames `hpsw11.shr` to `hpsw11.exe`, self-extracts into destination, renames back.",
+      "instruction": "- Action: Renames `hpsw11.shr` to `hpsw11.exe`, self-extracts into destination, renames back.",
+      "source_line": 484,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-10",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
+      "source_line": 491,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-11",
+      "group": "original-installer",
+      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
+      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
+      "source_line": 492,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-12",
+      "group": "original-installer",
+      "screen": "Action / Keys: Press any key to exit to DOS.",
+      "instruction": "- Action / Keys: Press any key to exit to DOS.",
+      "source_line": 500,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "Run from its own directory: C:\\GAME\\HOCUS\\SETUP.EXE",
+      "source_line": 502,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        },
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 6,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Main Menu:",
+      "instruction": "1. Main Menu:",
+      "source_line": 505,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Select `Select Music Card`: choose `AdLib` (or `Sound Blaster` / `General MIDI`).",
+      "instruction": "- Select `Select Music Card`: choose `AdLib` (or `Sound Blaster` / `General MIDI`).",
+      "source_line": 506,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Select `Select Sound FX Card`: choose `Sound Blaster`.",
+      "instruction": "- Select `Select Sound FX Card`: choose `Sound Blaster`.",
+      "source_line": 507,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Select `Voices`: choose `Three` (or four).",
+      "instruction": "- Select `Voices`: choose `Three` (or four).",
+      "source_line": 508,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Select `Select Controller`: choose `Keyboard`.",
+      "instruction": "- Select `Select Controller`: choose `Keyboard`.",
+      "source_line": 509,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Select `Save Settings & Exit`.",
+      "instruction": "- Select `Save Settings & Exit`.",
+      "source_line": 510,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Hardware parameters (Port 220h, IRQ 5, DMA 1) are read directly from the `BLASTER` environment variable by `HOCUS.EXE` (`Missing Sound Blaster address in BLASTER evironment variable`).",
+      "instruction": "2. Hardware parameters (Port 220h, IRQ 5, DMA 1) are read directly from the `BLASTER` environment variable by `HOCUS.EXE` (`Missing Sound Blaster address in BLASTER evironment variable`).",
+      "source_line": 511,
+      "actions": [],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "Natural return to the DOS prompt; the installed tree listed",
+      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\HOCUS from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    }
+  ]
+}

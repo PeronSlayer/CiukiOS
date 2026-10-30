@@ -257,16 +257,22 @@ static bool desktop_ready(void)
     if (display_selftest_info) display_selftest_info(&d);
     return supervisor_desktop_pid() && d.desktop_frames > 0;
 }
+/* The trusted logon screen draws first; the display and DOS checks need the
+ * logon session's desktop, which owns the display after the logon (autologon
+ * on a first boot). Without a session the display transactions are skipped. */
+static bool session_display(void) { return grants_display_pid() != 0; }
 CHECK(check_desktop)
 {
     UNUSED;
     uint64_t t0 = now();
     bool ok = wait_for(desktop_ready, until, 200);
+    uint64_t t1 = now();
+    bool session = ok && wait_for(session_display, until, 200);
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
-    selftest_figures(r, "pid=%u frames=%u wait_ms=%llu deaths=%u restarts=%u",
-                     supervisor_desktop_pid(), d.desktop_frames, (unsigned long long)(now() - t0),
-                     supervisor_desktop_deaths(), supervisor_desktop_restarts());
+    selftest_figures(r, "pid=%u frames=%u wait_ms=%llu deaths=%u restarts=%u session=%u session_ms=%llu",
+                     supervisor_desktop_pid(), d.desktop_frames, (unsigned long long)(t1 - t0),
+                     supervisor_desktop_deaths(), supervisor_desktop_restarts(), session, (unsigned long long)(now() - t1));
     if (ok) pass(r); else fail(r, supervisor_desktop_pid() ? "no_frame" : "no_desktop");
 }
 static bool desktop_up(void) { return supervisor_desktop_pid() != 0; }
@@ -377,7 +383,8 @@ CHECK(check_2d)
     selftest_detail(c->id, "%s", ops);
     const char *disabled = 0;
     if (display_accel_disabled(&disabled)) skip(r, "disabled");
-    else if (info.kind == CIUKI_ENGINE_NONE) skip(r, "no_driver");
+    else if (info.kind == CIUKI_ENGINE_NONE || (info.kind == CIUKI_ENGINE_SOFTWARE && !memcmp(why, "no_driver", 10)))
+        skip(r, "no_driver");   /* no native 2D driver for this adapter: the software DIB engine draws */
     else if (info.quarantined) fail(r, "quarantined");
     else if (!info.ready) fail(r, "not_ready");
     else if (!info.native_used) fail(r, "unused");
@@ -396,6 +403,7 @@ static void fullscreen_check(uint16_t mode, uint64_t until, struct selftest_resu
 {
     selftest_figures(r, "mode=0x%x", mode);
     if (!desktop_up()) { skip(r, "no_desktop"); return; }
+    if (!session_display()) { skip(r, "no_session"); return; }
     if (mode > 0x7F && !display_fullscreen_supported(mode)) { skip(r, "unsupported"); return; }
     (void)wait_for(repainted, until, 8000);
     const struct fb_device original = *fbdev_get();

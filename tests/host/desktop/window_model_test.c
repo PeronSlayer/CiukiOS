@@ -224,7 +224,7 @@ static int v3_any(void)
     for (int k=0;k<DESK_CLIENTS;k++) if (v3_live() && d.clients[k].v3_peer==(unsigned)v3_root+1 && d.clients[k].window) list[n++]=k;
     return n ? list[rnd((unsigned)n)] : -1;
 }
-static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, unsigned h)
+static int wm_v3_window_state(unsigned style, int owner, int x, int y, unsigned w, unsigned h, int state)
 {
     if (!v3_live()) { v3_peer(take_fd()); memset(v3_generations,0,sizeof(v3_generations)); }
     unsigned id=1; while (id<=DESK_CLIENTS && v3_slot(id)>=0) id++;
@@ -232,16 +232,22 @@ static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, uns
     if (id>DESK_CLIENTS || used>=DESK_CLIENTS-DESK_SYSTEM_SLOTS || fds_left()<8) return -1;   /* the program quota (desk_slot_available) */
     unsigned gen=++v3_generations[id];
     int fd=take_fd(); fake_surface(fd,w,h,0);
-    struct ciuki_message m; v3msg(&m,DESK_CREATE_WINDOW,40,id,gen); m.fd_count=1; m.fds[0]=fd;
+    struct ciuki_message m; v3msg(&m,DESK_CREATE_WINDOW,state<0 ? 40 : 48,id,gen); m.fd_count=1; m.fds[0]=fd;
     desk_put32(m.data+16,style); desk_put32(m.data+20,owner>=0 ? d.clients[owner].v3_id : 0);
     desk_put32(m.data+24,owner>=0 ? d.clients[owner].v3_generation : 0);
     desk_put32(m.data+28,(uint32_t)x); desk_put32(m.data+32,(uint32_t)y);
     desk_put32(m.data+36,w); desk_put32(m.data+40,h); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Wine",4);
+    if (state>=0) {
+        desk_put32(m.data+56,DESK_V3_CREATE_STATE_VERSION);
+        desk_put32(m.data+60,(unsigned)state);
+    }
     if (desk_v3_receive(&d,v3_root,&m)) return -1;   /* the desktop closed the refused surface (close_attachments) */
     int i=v3_slot(id); assert(i>=0); fill_pattern(i,id*0x070707u+gen);
     any_damage(i,0,0,w,h);
     return i;
 }
+static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, unsigned h)
+{ return wm_v3_window_state(style,owner,x,y,w,h,-1); }
 static void wm_v3_create(void)
 {
     unsigned style=rnd(4)==0 ? DESK_V3_POPUP : rnd(4)==0 ? DESK_V3_TOOL : DESK_V3_OVERLAPPED;
@@ -867,6 +873,30 @@ static void row_create(unsigned m)
     tap(DU_KEY_ESC); step("menu closed");
     wm_end();
 }
+static void row_hidden_create(unsigned m)
+{
+    row_name="hidden creation"; wm_begin(m,1);
+    struct fake_app *a=app_open("files",300,200,60,60); step("visible foreground");
+    int hidden=wm_v3_window_state(DESK_V3_OVERLAPPED,-1,100,90,160,100,2);
+    assert(hidden>=0 && d.clients[hidden].minimized==2 && d.focus==a->slot);
+    assert(!desk_task_visible(&d.clients[hidden])); step("created atomically hidden");
+    turn(2000000000ull); assert(d.focus==a->slot); step("delay without focus change");
+    wm_v3_activate(hidden,1);
+    assert(d.clients[hidden].minimized==2 && d.focus==a->slot);
+    step("activation does not show hidden window");
+    key(0x38,1); tap(DU_KEY_TAB);
+    for (int k=0;k<d.sh.switch_count;k++) assert(d.sh.switch_list[k]!=hidden);
+    tap(DU_KEY_ESC); key(0x38,0); step("Alt+Tab excludes hidden window");
+    wm_v3_place_at(hidden,100,90,160,100,0);
+    assert(!d.clients[hidden].minimized && d.focus==a->slot && desk_task_visible(&d.clients[hidden]));
+    step("show without activation");
+    wm_v3_activate(hidden,1); assert(d.focus==hidden); step("shown window activated");
+    wm_v3_close(hidden); assert(d.focus==a->slot); step("foreground restored after close");
+    int minimized=wm_v3_window_state(DESK_V3_OVERLAPPED,-1,100,90,160,100,1);
+    assert(minimized>=0 && d.clients[minimized].minimized==1 && d.focus==a->slot);
+    assert(desk_task_visible(&d.clients[minimized])); step("initially minimized window");
+    wm_end();
+}
 static void row_stretched(unsigned m)
 {
     /* Maximise before the client re-lays out: the old backing is stretched
@@ -957,7 +987,9 @@ static void row_show_hide(unsigned m)
     int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,120,90,260,170); assert(v>=0); step("v3 window over a native one");
     struct desk_box f=d.clients[v].frame;
     wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,2); assert(d.clients[v].minimized==2); step("SW_HIDE");
-    wm_v3_activate(v,1); assert(!d.clients[v].minimized); step("activated again (SetForegroundWindow on a hidden window)");
+    wm_v3_activate(v,1); assert(d.clients[v].minimized==2); step("activation keeps hidden window hidden");
+    wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,0);
+    wm_v3_activate(v,1); assert(!d.clients[v].minimized); step("SW_SHOW then activation");
     wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,1); step("SW_MINIMIZE");
     wm_v3_activate(v,1); step("restored by activation");
     wm_v3_place_at(v,f.x+40,f.y+20,d.clients[v].info.width,d.clients[v].info.height,0); step("SetWindowPos move");
@@ -965,7 +997,8 @@ static void row_show_hide(unsigned m)
     struct desk_box fa=d.clients[a->slot].frame; click(fa.x+fa.w/2,fa.y+8,CIUKI_BUTTON_LEFT); assert(d.focus==a->slot); step("a normal window activated under it");
     struct desk_box pf=d.clients[palette].frame;
     wm_v3_place_at(palette,pf.x,pf.y,d.clients[palette].info.width,d.clients[palette].info.height,2); step("palette hidden (SW_HIDE)");
-    wm_v3_activate(palette,1); assert(!d.clients[palette].minimized && d.focus==palette); step("palette shown by activation, still the highest window");
+    wm_v3_place_at(palette,pf.x,pf.y,d.clients[palette].info.width,d.clients[palette].info.height,0);
+    wm_v3_activate(palette,1); assert(!d.clients[palette].minimized && d.focus==palette); step("palette explicitly shown and activated, still the highest window");
     int popup=wm_v3_window(DESK_V3_POPUP|DESK_V3_TOPMOST,v,f.x+30,f.y+60,120,80); assert(popup>=0); step("owned popup (menu)");
     wm_v3_close(popup); step("popup destroyed: saved bits restored by repaint");
     wm_end();
@@ -3114,7 +3147,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_g27b_serial, row_protected_saver, row_resume_password,
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
-    row_logon_locks /* sec-user-04 */, row_drag_layout_chords};
+    row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).

@@ -148,6 +148,7 @@ void dosvm_client_poll(void)
             b->busy = false;
         }
     }
+    dosvm_disk_poll();
 }
 
 unsigned dosvm_session_revoke(uint32_t session)

@@ -156,7 +156,11 @@ for raw in stream:
             screen=scenario['screens'][min(shots,len(scenario['screens'])-1)]
         else:
             screen=scenario.get('screen') or scenario.get('desktop_screens',{}).get('after' if scenario.get('received_input') else 'before')
-        Path(request['arguments']['filename']).write_bytes(Path(screen).read_bytes() if screen else b'P6\n1 1\n255\n\x00\x00\x00')
+        frame=Path(screen).read_bytes() if screen else b'P6\n1 1\n255\n\x00\x00\x00'
+        # QAPI screendump format (QEMU 7.1+): PPM by default; fx-calibrate-tool
+        # asks for PNG captures (a signature and the frame digest stand in).
+        if request['arguments'].get('format')=='png':frame=b'\x89PNG\r\n\x1a\n'+hashlib.sha256(frame).digest()
+        Path(request['arguments']['filename']).write_bytes(frame)
     conn.sendall(json.dumps({'return':reply,'id':request['id']}).encode()+b'\n')
     if cmd in ('cont','system_reset'):
         if cmd=='system_reset':

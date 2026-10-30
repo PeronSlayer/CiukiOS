@@ -190,6 +190,7 @@ struct dosvm {
      * DPMI already owns records; V86 owns the exact reflected IRET frame. */
     struct {
         struct { uint64_t tick; uint16_t ss, sp; bool active; } rm[16];
+        uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
     } irq;
     struct v86_frame frame;  /* working copy of the trapped frame (f3-04) */
@@ -217,6 +218,7 @@ struct dosvm {
     int32_t input_x, input_y;
     bool pointer_known, mouse_captured;
     bool fullscreen, fullscreen_hold, fullscreen_parked, fullscreen_pause, fullscreen_model;
+    uint16_t fullscreen_transfer_ax; /* fx-acc4: INT 10h AX of the last full-screen BIOS transfer (0: kernel copy) */
     uint64_t fullscreen_park_tick; /* frozen IRQ-guard clock while parked */
     bool fullscreen_suspended;
     bool window_marking;
@@ -274,11 +276,25 @@ struct dosvm {
      * have lower addresses than this slot, which the address-ordered mutex
      * rule forbids; nobody takes this gate while holding those mutexes. */
     bool disk_busy; struct kwait disk_wait;
+    /* fx-dosc-commit: supervisor task owns lazy I/O; PIT only notifies it.
+     * Teardown waits for busy before unmounting the private FAT view. */
+    uint64_t save_lazy_next;
+    uint64_t save_defer_next[3]; /* capacity, unfinished publication, idle deadline */
+    bool save_lazy_notified, save_lazy_busy, save_flush_debt;
+    bool save_view_busy; /* mount/unmount has not published a stable FAT view */
+    uint32_t save_lazy_logged; /* g_ticks of the last lazy-run record */
+    uint32_t save_writeback_ms; /* cumulative snapshot I/O + retirement time */
+    uint64_t (*save_progress_clock)(void *); /* same epoch as the unified IFS wall clock */
+    uint64_t save_progress_time;
+    uint32_t save_progress_sequence;
     uint64_t boot_deadline, input_since, ticks, timer_cycles, clock_ms, record_window;
     uint64_t parked_ms;              /* fx-16: virtual time discarded while parked */
     int64_t time_offset;             /* G1: DOS TIME/DATE set inside this VM, seconds */
     uint8_t cmos_index;              /* G1: last port 70h index (clock registers) */
     uint32_t bios_ticks, record_lines;
+    uint64_t bios_tick_at;
+    uint32_t bios_fraction; /* wall oscillator numerator, denominator 1000 */
+    uint64_t bios_wall_clocks, bios_guest_pending, bios_elapsed_ticks;
     bool started, a20, table_ready, base_open, overlay_open, overlay_created;
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
@@ -554,6 +570,7 @@ int dosvm_file_destroy(struct dosvm *) __attribute__((weak));
 void dosvm_file_dump(struct dosvm *) __attribute__((weak));
 void dosvm_file_deadline(struct dosvm *) __attribute__((weak));
 int dosvm_file_disk(struct dosvm *,uint32_t,void *,bool) __attribute__((weak));
+int dosvm_file_flush(struct dosvm *) __attribute__((weak));
 /* f3-61: kernel=unified binding evidence (vm-game probe); false without one. */
 struct dosvm_unified_info {
     bool active; uint32_t owned, requests, opens, closes, reads, failed, critical, expired, refusals, held, start;
@@ -573,6 +590,16 @@ int dosvm_cdaudio_reflect(struct dosvm *,struct v86_frame *,uint16_t image) __at
 int dosvm_cdaudio_open(struct dosvm *) __attribute__((weak));
 void dosvm_cdaudio_close(struct dosvm *) __attribute__((weak));
 void dosvm_disk_provider_init(struct dosvm *,struct blkdev *);
+#define DOSVM_SAVE_INTERVAL_MS 3000u
+int dosvm_disk_flush(struct dosvm *);
+void dosvm_disk_bind_volume(struct dosvm *,struct dos_file_volume *);
+int dosvm_disk_write_ready(struct dosvm *);
+uint32_t dosvm_disk_write_progress(struct dosvm *,uint64_t *);
+bool dosvm_disk_view_enter(struct dosvm *);
+void dosvm_disk_view_leave(struct dosvm *,bool);
+void dosvm_disk_poll(void);
+void dosvm_disk_poll_one(struct dosvm *);
+void dosvm_disk_tick_one(struct dosvm *);
 int dosvm_disk_gate_enter(struct dosvm *);
 void dosvm_disk_gate_leave(struct dosvm *);
 void dosvm_file_rom_init(struct dosvm *) __attribute__((weak));
@@ -605,6 +632,7 @@ uint64_t dosvm_perf_task_clock(void);
 void dosvm_vif_restore(struct dosvm *, bool, enum dosvm_if_path);
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
+void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
@@ -690,6 +718,7 @@ int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
 int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);
+void dosvm_bios_clock(struct dosvm *);
 int dosvm_io(void *, uint16_t, unsigned, bool, uint32_t *);
 bool dosvm_io_hot(struct dosvm *,uint16_t,unsigned,bool,uint32_t *,int *);
 void dosvm_putchar(struct dosvm *, uint8_t, uint8_t);

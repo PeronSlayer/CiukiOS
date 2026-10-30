@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_file_volume.h"
+#include "dos_storage_request.h"
 #include <ciuki/vfs_hooks.h>
 int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,struct blkdev *provider,bool writable) {
     if (!provider || !provider->logical || provider->sector_size!=512) return -FS_EINVAL;
@@ -12,16 +13,48 @@ int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,str
     if (e) { (void)dos_file_volume_close(v); return e; }
     v->table_ready=true; return 0;
 }
+int dos_file_volume_flush(struct dos_file_volume *v) {
+    if (!v->mounted) return -FS_EINVAL;
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
+    bool captured=false;
+    int e=vfs_admit(&v->space,1u<<2,&scope.request);
+    if (!e) {
+        /* Logical FAT drops admission around each provider call. Only the
+         * writer turn spans both mirror writes. Its wait drops reservations
+         * before sleeping; acquire it before the provider disk gate. */
+        uint32_t turn=0;
+        e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
+        if (!e && (!(v->space.active&(1u<<2)) || v->space.volumes[2]!=&v->fat)) e=-FS_EIO;
+        if (!e && !v->fat.readonly) {
+            if (v->snapshot) {
+                e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_consistent(&v->fat));
+                if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,v->snapshot(v->snapshot_ctx));
+                captured=!e;
+                if (e==1) e=0; /* clean provider, no snapshot */
+            } else e=vfs_fat_transaction_locked(&v->space,&v->fat,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+        }
+        if (captured) v->space.transaction_users[2]++;
+        vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+    }
+    if (captured) {
+        e=v->writeback(v->snapshot_ctx);
+        vfs_lock(&v->space,0); v->space.transaction_users[2]--;
+        fs_event_wake(&v->space.volume_changed); vfs_unlock(&v->space);
+    }
+    dos_storage_leave(&scope); return e;
+}
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
+    struct dos_storage_scope scope; dos_storage_enter(&scope,0);
     if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
     int e=vfs_detach(&v->space,2);
+    dos_storage_leave(&scope);
     if (e) return e;
     vfs_destroy(&v->space); v->mounted=false; return 0;
 }
-int dos_file_volume_discard(struct dos_file_volume *v) {
+static int volume_discard(struct dos_file_volume *v,bool failed) {
     if (!v->mounted) return 0;
-    if (v->table_ready || !v->provider->logical || !v->fat.readonly) return -FS_EBUSY;
+    if (v->table_ready || !v->provider->logical || (failed && !v->fat.readonly)) return -FS_EBUSY;
     struct vfs *space=&v->space; vfs_lock(space,0);
     int e=0;
     if (px_volume_busy && px_volume_busy(space,&v->fat)) e=-FS_EBUSY;
@@ -37,6 +70,7 @@ int dos_file_volume_discard(struct dos_file_volume *v) {
         /* Only this VM's logical cache identity can be forgotten. Its outer
          * physical volumes/cache errors remain owned by native storage. */
         cache_invalidate(v->fat.cache,v->provider,true);
+        fat_census_end(&v->fat);
         vfs_identity_expire(space,&v->fat);
         v->fat.identity_changed=0; v->fat.identity_ctx=0;
         v->fat.io_window=0; v->fat.io_window_ctx=0;
@@ -46,6 +80,13 @@ int dos_file_volume_discard(struct dos_file_volume *v) {
     vfs_unlock(space);
     if (!e) { vfs_destroy(space); v->mounted=false; }
     return e;
+}
+int dos_file_volume_discard(struct dos_file_volume *v) { return volume_discard(v,true); }
+int dos_file_volume_abandon(struct dos_file_volume *v) {
+    if (!v->mounted) return 0;
+    if (!v->provider->logical) return -FS_EBUSY;
+    if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
+    return volume_discard(v,false);
 }
 struct raw_sector { struct blkdev *provider; uint32_t lba; void *sector; bool write; };
 static int raw_sector(void *arg) {
@@ -64,8 +105,11 @@ static int volume_raw(struct dos_file_volume *v,uint32_t lba,void *sector,bool w
     else if (write && (e=vfs_turn_take_locked(&v->space,1u<<2,&turn))) { }
     else if (!(v->space.active&(1u<<2)) || v->space.volumes[2]!=&v->fat) e=-FS_EIO;
     else {
+        /* A BIOS write cannot overtake a native FAT mirror repair either. */
+        if (write && v->fat.mirror_pending)
+            e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_consistent(&v->fat));
         struct raw_sector call={v->provider,lba,sector,write};
-        e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,vfs_io_window_call(&v->space,&v->fat,write,raw_sector,&call));
+        if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,vfs_io_window_call(&v->space,&v->fat,write,raw_sector,&call));
     }
     if (!e && write) {
         /* FAT has no private chain cache. Refresh live metadata with its own

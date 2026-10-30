@@ -26,6 +26,7 @@ class SystemServicesTests(unittest.TestCase):
         env = dict(os.environ, TMPDIR=str(OUT))
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
         sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
+                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
@@ -33,7 +34,7 @@ class SystemServicesTests(unittest.TestCase):
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *OWNER]
         program = OUT / 'system_services'
-        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',

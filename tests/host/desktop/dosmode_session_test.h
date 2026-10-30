@@ -97,7 +97,12 @@ static void test_dos_mode_session(void)
     assert(d->power.state==DESK_POWER_CLOSING && d->power.action==DESK_ACTION_DOSMODE && strstr(d->power.text,"CiukiDOS mode"));
     assert(es_last(a,DESK_END_SESSION).focused==1);
     assert(desk_task_launch(d,"dosbox",NULL)==-EBUSY);                  /* nothing starts while it closes */
+    d->session_flush=es_flush;es_flush_calls=0;es_flush_error=-EIO;
     shutdown_reap(402,0); shutdown_at(5000000000ull);
+    assert(es_flush_calls==1 && !dm_spawns && !shutdown_calls &&
+           d->power.state==DESK_POWER_RETRY);
+    es_flush_error=0;shutdown_at(d->power.next_try);
+    assert(es_flush_calls==2);
     assert(!d->power.state && dm_spawns==1 && d->dosmode.state==DESK_DOSMODE_ACTIVE && d->dosmode.client);
     assert(!strcmp(dm_args[0],"--dos-mode") && !strcmp(dm_args[1],"--name=CiukiDOS Mode") && !dm_args[2][0]);
     assert(!shutdown_calls && !shutdown_prepares && !es_logoffs && !dm_locks);
