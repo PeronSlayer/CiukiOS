@@ -565,7 +565,7 @@
 @@ -80,0 +82,19 @@
 +  /* INT 2Fh/122Bh enters here without the INT 21h direct hook. Use the
 +     same owned-drive query path; the native floppy still chains. */
-+  if (r->AL == 8 || r->AL == 9 || r->AL == 0x0e)
++  if (r->AL == 8 || r->AL == 9 || r->AL == 0x0d || r->AL == 0x0e || r->AL == 0x11)
 +  {
 +    iregs ir;
 +    fmemcpy(&ir, r, sizeof(lregs) - 4);

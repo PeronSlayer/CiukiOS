@@ -159,6 +159,32 @@ static void vm_start(struct actor *owner)
         if (v->type==32) CHECK(fs_rd16(b+0xf)==0 && fs_rd16(b+0x25)==v->fsinfo && fs_rd16(b+0x27)==v->backup);
         k=(struct dfv2_call){.ax=0x4409,.bx=(uint16_t)(g+1)};
         CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.dx&0x1000) && (k.dx&0x200));
+        /* Amendment 1: actual FAT32 D: and removable E: BPBs and IDs,
+         * over the original gates, without metadata mutation authority. */
+        uint8_t *packet=guest+lin(DATA_SEG,0);
+        memset(packet,0xa5,96); packet[0]=0;
+        k=(struct dfv2_call){.ax=0x440d,.bx=(uint16_t)(g+1),.cx=v->type==32 ? 0x4860 : 0x0860,.ds=DATA_SEG};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        CHECK(fs_rd16(packet+7)==512 && packet[9]==v->spc && packet[12]==v->fats && packet[17]==v->media);
+        CHECK(fs_rd16(packet+10)==v->reserved && fs_rd16(packet+13)==v->root_entries);
+        CHECK(fs_rd16(packet+2)==((g==4) ? 0 : 1));
+        if (v->type==32) {
+            CHECK(fs_rd16(packet+18)==0 && fs_rd32(packet+32)==v->fat_sectors && fs_rd32(packet+40)==v->root);
+            CHECK(fs_rd16(packet+44)==v->fsinfo && fs_rd16(packet+46)==v->backup);
+            CHECK(packet[92]==0xa5);
+            for (unsigned i=60;i<92;i++) CHECK(!packet[i]);
+        } else CHECK(packet[32]==0xa5);
+        memset(packet,0,25);
+        k=(struct dfv2_call){.ax=0x440d,.bx=(uint16_t)(g+1),.cx=0x0866,.ds=DATA_SEG};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        CHECK(fs_rd32(packet+2)==v->volume_serial && !memcmp(packet+17,v->type==32 ? "FAT32   " : "FAT16   ",8));
+        uint8_t id[25]; memcpy(id,packet,25); memset(packet,0,25);
+        k.ax=0x6900; k.cx=0x1234;
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==0x1234);
+        CHECK(!memcmp(id,packet,25));
+        k.ax=0x6901;
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+        CHECK(!memcmp(id,packet,25));
     }
 }
 static void vm_stop(void)
@@ -378,6 +404,7 @@ static void test_removable_view(void)
      * (user-security-kernel.md rule table, "Unmanaged removable"; the k03
      * resolver's unmanaged_check). The live session reads; the read-only
      * provider still never writes. */
+    unsigned saved_flags=vfs.drive_flags[3]; vfs.drive_flags[3]|=VFS_DRIVE_REMOVABLE;
     e_present=true; logon(&bob,&BOB,2); c_format(); vm_start(&bob);
     CHECK(!dos_open("E:\\SHORT.BIN",1) && !dos_read(1,4,text) && !ifs(0x1106,0,0,1));
     CHECK(!dos_list("E:\\*.*",names,sizeof(names)) && strstr(names,"SHORT.BIN"));
@@ -395,7 +422,7 @@ static void test_removable_view(void)
     logon(&guest_actor,&GUEST,4); c_format(); vm_start(&guest_actor);
     CHECK(!dos_open("E:\\SHORT.BIN",1) && !ifs(0x1106,0,0,1) && dos_create("E:\\GUEST.TXT",2)==5);
     vm_stop(); logoff(&guest_actor);
-    vfs_lock(&vfs,0); policy_unbind_locked(&vfs,3); vfs_unlock(&vfs); free(removable); e_present=false;
+    vfs_lock(&vfs,0); policy_unbind_locked(&vfs,3); vfs_unlock(&vfs); free(removable); e_present=false; vfs.drive_flags[3]=saved_flags;
     puts("H06 E: view: PASS (unbound removable readable by the live session, bound removable read for Standard/Guest, read-only provider never widened)");
 }
 

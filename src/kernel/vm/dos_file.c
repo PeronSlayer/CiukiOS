@@ -452,7 +452,7 @@ bool dos_file_serves(unsigned vector,uint16_t ax) {
     if (ah==0x6c) return ax==0x6c00;
     return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32 || ah==0x2f || ah==0x36 ||
         (ah>=0x39 && ah<=0x47) || ah==0x4e || ah==0x4f || ah==0x56 || ah==0x57 || ah==0x59 ||
-        ah==0x5a || ah==0x5b || ah==0x5c || ah==0x60 || ah==0x67 || ah==0x68 || ah==0x6c;
+        ah==0x5a || ah==0x5b || ah==0x5c || ah==0x60 || ah==0x67 || ah==0x68 || ah==0x69 || ah==0x6c;
 }
 static int route(struct dos_file *d,const char *path,struct vfs_table **table,char native[FS_PATH_BYTES],unsigned *guest,bool write) {
     unsigned g=d->drive; const char *s=path;
@@ -601,6 +601,25 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         write_guest(d,(struct dos_file_far){0x32,p->psp},b,6); return 0;
     }
     if (ah==0x4e || ah==0x4f) return search(d,p,f,ah==0x4e);
+    if (ah==0x69 || (ah==0x44 && (al==0xd || al==0x11))) {
+        unsigned category=ah==0x69 ? 8 : f->cx>>8;
+        unsigned minor=ah==0x69 ? (al ? 0x46 : 0x66) : f->cx&255;
+        /* Physical lock/unlock use BH for the drive, BL for the level. */
+        unsigned drive=ah==0x44 && (minor==0x4b || minor==0x6b) ? f->bx>>8 : f->bx&255;
+        g=drive ? drive-1 : d->drive;
+        if (g>=26 || !d->view[g].table) return BAD_DRIVE;
+        if (ah==0x69 && (al>1 || f->bx>>8)) return -FS_EOPNOTSUPP;
+        unsigned n=dos_drive_packet_bytes(category,minor);
+        if (ah==0x44 && al==0x11) return n ? 0 : -FS_EOPNOTSUPP;
+        if (!n) return dos_drive_control_error(category,minor);
+        struct dos_file_far packet={f->dx,f->ds}; uint8_t b[92]={0};
+        if (!check(d,packet,n,true) || !check(d,packet,minor==0x60 ? 1 : 2,false)) return BAD_POINTER;
+        read_guest(d,packet,b,minor==0x60 ? 1 : 2);
+        t=d->view[g].table; t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
+        e=dos_drive_packet(t,d->view[g].drive,d->view[g].generation,category,minor,b);
+        if (!e) write_guest(d,packet,b,n);
+        return e;
+    }
     if (ah==0x36 || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32) {
         g=ah==0x1b || ah==0x1f || !(f->dx&255) ? d->drive : (f->dx&255)-1;
         if (g>=26 || !d->view[g].table) { f->ax=ah==0x36 ? 65535 : (uint16_t)((f->ax&0xff00)|255); return 0; }
@@ -886,7 +905,7 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
         if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) output.ax=5;
         bool critical=e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EAGAIN || e==-FS_ENXIO || e==-FS_EROFS || e==-VFS_ETIMEOUT ||
             (e==-VFS_ELOCK && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40));
-        bool no_critical=(f->ax==0x6c00 && (f->bx&0x2000));
+        bool no_critical=(f->ax==0x6c00 && (f->bx&0x2000)) || (f->ax>>8)==0x69;
         unsigned ah=f->ax>>8;
         if ((ah==0x3f || ah==0x40 || ah==0x68 || ah==0x57) && f->bx<p->count && p->handles[f->bx]!=255)
             no_critical|=(d->sft[p->handles[f->bx]].mode&0x2000)!=0;
@@ -936,6 +955,12 @@ enum dos_file_result dos_file_dispatch(struct dos_file *d,struct dos_file_frame 
     /* Device transfers enter the guest driver in the original interrupt frame. */
     struct dos_file_process *p=process(d,d->selected);
     bool chain=!dos_file_serves(vector,f->ax);
+    if (vector==0x21 && ((f->ax>>8)==0x69 || f->ax==0x440d || f->ax==0x4411)) {
+        unsigned minor=f->cx&255;
+        unsigned drive=f->ax==0x440d && (minor==0x4b || minor==0x6b) ? f->bx>>8 : f->bx&255;
+        unsigned g=drive ? drive-1 : d->drive;
+        if (g<26 && !d->view[g].table) chain=true; /* real guest floppy */
+    }
     if (vector==0x21 && (f->ax>>8)==0x59 && f->bx) chain=true;
     if (!chain && p && vector==0x21 && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40)) {
         struct dos_file_description *s=get_handle(d,p,f->bx); if (s && s->kind!=DOS_FILE_REGULAR && s->kind!=DOS_FILE_NUL) chain=true;

@@ -666,6 +666,7 @@ static void failure_and_cycle_tests(void) {
 #include "dos_file_h50_test.inc"
 #include "dos_file_continuation_test.inc"
 #include "dos_file_merge_test.inc"
+#include "dos_drive_control_test.inc"
 static int query_mount(void *arg,struct dfv2_ifs *s) {
     (void)arg;
     int e=dfv2_ifs_map(s,2,&table,2,false);
@@ -726,9 +727,10 @@ static void unified_drive_tests(void) {
         CHECK(i ? !(k.ax&255) : (k.ax&255)==volume.spc);
         CHECK(guest[((uint32_t)k.ds<<4)+k.bx+(i ? 0x17 : 0)]==0xf8);
     }
-    /* A: and unsupported IOCTL subfunctions chain byte-for-byte. */
+    drive_control_tests(&back);
+    /* A: and unsupported character IOCTL subfunctions chain byte-for-byte. */
     for (unsigned i=0;i<2;i++) {
-        struct dfv2_call k={.ax=i ? 0x440d : 0x4408,.bx=i ? 3 : 1,.flags=0x203},old=k;
+        struct dfv2_call k={.ax=i ? 0x440c : 0x4408,.bx=i ? 3 : 1,.flags=0x203},old=k;
         struct dfv2_critical crit={0}; CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_CHAIN);
         CHECK(!memcmp(&k,&old,sizeof(k)));
     }
@@ -759,7 +761,7 @@ int main(int argc,char **argv) {
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
     if (!continuation) {
-        setup(); h50_nls(); h50_fcbs(); h50_internal(); teardown();
+        setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
     }

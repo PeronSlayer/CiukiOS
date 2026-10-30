@@ -332,15 +332,30 @@ static int refresh_dpb(struct dfv2_ifs *s,unsigned g,bool scan) {
  * floppy and unbound kernel retain the upstream dispatcher and driver. */
 static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
     unsigned ah=k->ax>>8,al=k->ax&255,g;
-    if (ah!=0x1b && ah!=0x1c && ah!=0x1f && ah!=0x32 && ah!=0x36 && ah!=0x44 && ah!=0x73) return IFS_CHAIN;
-    if (ah==0x44 && al!=8 && al!=9 && al!=0xe) return IFS_CHAIN;
+    if (ah!=0x1b && ah!=0x1c && ah!=0x1f && ah!=0x32 && ah!=0x36 && ah!=0x44 && ah!=0x69 && ah!=0x73) return IFS_CHAIN;
+    if (ah==0x44 && al!=8 && al!=9 && al!=0xd && al!=0xe && al!=0x11) return IFS_CHAIN;
     if (ah==0x73 && al!=2) return IFS_CHAIN;
     uint8_t current;
     if (!grd(s,layout(s)->field[DFV2_DRIVE],&current,1)) return IFS_BAD_POINTER;
-    unsigned drive=ah==0x44 ? k->bx&255 : k->dx&255;
+    unsigned drive=ah==0x44 || ah==0x69 ? k->bx&255 : k->dx&255;
+    if (ah==0x44 && al==0xd && ((k->cx&255)==0x4b || (k->cx&255)==0x6b)) drive=k->bx>>8;
     g=ah==0x1b || ah==0x1f || !drive ? current : drive-1;
     if (g>=26 || !(s->owned&(1u<<g))) return IFS_CHAIN;
     int e=view_live(s,g); if (e) return e;
+    if (ah==0x69 || (ah==0x44 && (al==0xd || al==0x11))) {
+        unsigned category=ah==0x69 ? 8 : k->cx>>8;
+        unsigned minor=ah==0x69 ? (al ? 0x46 : 0x66) : k->cx&255;
+        if (ah==0x69 && (al>1 || k->bx>>8)) return -FS_EOPNOTSUPP;
+        unsigned n=dos_drive_packet_bytes(category,minor);
+        if (ah==0x44 && al==0x11) return n ? 0 : -FS_EOPNOTSUPP;
+        if (!n) return dos_drive_control_error(category,minor);
+        struct dos_file_far packet=at(k->ds,k->dx); uint8_t b[92]={0};
+        if (n>65536u-packet.off || !s->ops.check(s->ops.arg,lin(packet),n,true) ||
+            !grd(s,packet,b,minor==0x60 ? 1 : 2)) return IFS_BAD_POINTER;
+        struct vfs_table *t=use(s,s->view[g].table,0);
+        e=dos_drive_packet(t,s->view[g].drive,s->view[g].generation,category,minor,b);
+        return e ? e : gwr(s,packet,b,n) ? 0 : IFS_BAD_POINTER;
+    }
     if (ah==0x44) {
         if (al==8) k->ax=(s->view[g].table->vfs->drive_flags[s->view[g].drive]&VFS_DRIVE_REMOVABLE) ? 0 : 1;
         else if (al==9) { k->ax=0x300; k->dx=0x200; } /* local; direct sector I/O prohibited */
@@ -651,7 +666,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     s->stats.failed++;
     /* DOS critical-error producers (f3-49 DF5 set): genuine INT 24h through
      * the kernel unless the open mode asked for none (O_NOCRIT, 6Ch bit 13). */
-    bool nocrit=false;
+    bool nocrit=direct && (original.ax>>8)==0x69;
     if (!direct && (sub==0x08 || sub==0x09 || sub==0x0a || sub==0x06 || sub==0x07 || sub==0x21)) {
         int i=slot(s,k->es,k->di); struct sft f;
         if (i>=0 && sft_read(s,(unsigned)i,&f)) nocrit=(u16(f.b+2)&O_NOCRIT)!=0;
@@ -663,7 +678,9 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         unsigned g=2; char native[FS_PATH_BYTES]; struct sft f; int i=slot(s,k->es,k->di);
         if (direct) {
             uint8_t current=2; (void)grd(s,layout(s)->field[DFV2_DRIVE],&current,1);
-            unsigned ah=original.ax>>8,drive=ah==0x44 ? original.bx&255 : original.dx&255;
+            unsigned ah=original.ax>>8,drive=ah==0x44 || ah==0x69 ? original.bx&255 : original.dx&255;
+            if (ah==0x44 && (original.ax&255)==0xd && ((original.cx&255)==0x4b || (original.cx&255)==0x6b))
+                drive=original.bx>>8;
             g=ah==0x1b || ah==0x1f || !drive ? current : drive-1;
         } else if (i>=0 && sft_read(s,(unsigned)i,&f) && (u16(f.b+5)&SFT_FSHARED)) g=u16(f.b+5)&0x3f;
         else { unsigned pg=2; int pe=path(s,DFV2_SDA_FN1,native,&pg); if (pe!=IFS_CHAIN && pe!=IFS_BAD_POINTER) g=pg; }
@@ -787,6 +804,6 @@ void dfv2_ifs_backend(struct dfv2_ifs *s,struct dfv2_backend *b) {
     static const uint8_t claims[32]={
         [0x1b>>3]=(1u<<(0x1b&7))|(1u<<(0x1c&7))|(1u<<(0x1f&7)),
         [0x32>>3]=(1u<<(0x32&7))|(1u<<(0x36&7)),
-        [0x44>>3]=1u<<(0x44&7),[0x73>>3]=1u<<(0x73&7)};
+        [0x44>>3]=1u<<(0x44&7),[0x69>>3]=1u<<(0x69&7),[0x73>>3]=1u<<(0x73&7)};
     *b=(struct dfv2_backend){prepare,commit,request,complete,destroy,claims,s};
 }

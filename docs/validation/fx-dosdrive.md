@@ -113,18 +113,25 @@ the table. It does not claim that the full Windows 98 LFN API exists.
 | 21h/4409h | DX=0200h: local, direct I/O prohibited | Same; read-only enforced separately | Original device attributes; bit 12 clear |
 | 21h/440Eh | AL=0, one logical assignment | AL=0 | Original driver mapping (including A:/B: aliases) |
 | 21h/4400h, 440Ah (file handle) | Local result; internal IFS/SFT transport flag masked | Same for authorized open files | Original SFT/device behavior |
-| 21h/440Dh, 4411h (generic device queries) | Upstream unsupported-drive/function result; no raw driver binding | Same; cannot reach a host block driver | Original physical driver's supported subfunctions |
+| 21h/440Dh, CL=60h (CH=08h/48h) | Fixed-device attributes, exact mounted FAT BPB; 48h extended packet for FAT32 | Same, with actual FAT32 view BPB | Original driver BPB/default/current behavior |
+| 21h/440Dh, CL=66h | Mounted serial, 11-byte label, FAT type | Same query on protected volume | Original media-ID/device errors |
+| 21h/440Dh, CL=46h; 21h/6901h | CF=1, AX=5: existing DOS metadata-write policy grants no setter; packet/media unchanged | CF=1, AX=5; packet/media unchanged | Original upstream serial setter |
+| 21h/440Dh, CL=67h | Access flag 1 (readable) | Access flag 1; read-only still enforced | Original driver's access flag |
+| 21h/440Dh, CL=48h/68h | CF=1, AX=1: fixed disk has no media lock or floppy-media sensing | Same for fixed D: | Original driver's supported media functions |
+| 21h/440Dh, CL=4Ah/6Ah, 4Bh/6Bh | CF=1, AX=5: no direct-access lock/unlock authority; physical selectors use BH | Same; no host physical lock | Original upstream driver/lock result |
+| 21h/440Dh, CL=41h/61h (and 40h/42h/47h/62h) | CF=1, AX=5; buffer/media unchanged | Same, no host track access | Original driver controls |
+| 21h/4411h | Queries 60h/66h/67h advertised; other functions unsupported | Same supported query family | Original physical driver capability query |
 | 21h/47h | Native CDS path, without drive or initial slash | Native CDS path of protected view | Original CDS path/media behavior |
 | 21h/52h, 2Fh/1217h | Physical/local CDS 4000h, IFS byte 2; query DPB in LoL chain | Same local flags and view DPB | Original physical CDS/DPB; chain link retained |
 | 21h/5F02h, 5F05h; 2Fh/111Eh, 111Fh | Not a network assignment | Not a network assignment | Not a network assignment |
 | 21h/60h, 2Fh/1123h | Native local canonical path; 1123h chains as before | Local canonical path; IFS path access remains gated | Original canonicalization |
-| 21h/6900h (volume ID) | Existing K2043 unsupported-function result on IFS | Same existing unsupported-function result | Original block IOCTL 0866h |
-| 21h/71A0h (LFN volume info) | K2043 unsupported LFN result | Same | Same |
+| 21h/6900h (volume ID) | Same 25-byte ID as 440Dh/0866h; BH=0, AL=0; errors returned without INT 24h | Same, read-only | Original block IOCTL 0866h |
+| 21h/71A0h (LFN volume info) | Upstream CF=1, AX=7100h, buffers unchanged; no 71xxh API | Same | Same |
 | 21h/7302h | Extended DPB copy; CX<63 -> DOS 24; SI signature controls pointer fields | Same, with protected view geometry | Original K2043 extended DPB |
 | 21h/7303h | Existing K2043 extended-space path over 110Ch, spc masked to AL | Same; read-only policy unchanged | Original K2043 extended-space path |
 | 2Fh/1100h | Original network-redirector installation result, unchanged | Same | Same |
 | 2Fh/110Ch | AL=spc, AH=F8h, BX=total, CX=512, DX=free | View geometry/media, no write authority | Unowned call chains unchanged |
-| 2Fh/122Bh, BP=4408h/4409h/440Eh | Same local query as 21h, on a DOS internal stack | Same local query | Original driver path |
+| 2Fh/122Bh, BP=4408h/4409h/440Dh/440Eh/4411h | Same local query/control policy as 21h, on a DOS internal stack | Same local query/control policy | Original driver path |
 | Other 2Fh/11xxh and 12xxh queries | Original chaining/services; no network assignment introduced | Same; existing object-gated file calls retained | Original services |
 
 For a unified removable view E:, local identity is the same, 4408h reflects
@@ -134,10 +141,10 @@ non-FAT read-only provider has no native FAT geometry: its compatibility
 DPB has zero clusters and the existing zero-free-space result. No FAT
 format or writable disk is implied for a CD/ISO provider.
 
-Mutating drive controls are not queries: JOIN/SUBST, volume-ID changes,
-format/parameter writes and 7304h remain upstream/unsupported for managed
-views. INT 25h/26h and 7305h retain the sec-k05 failure paths with unchanged
-buffers. BIOS INT 13h remains confined to the VM's private provider.
+JOIN/SUBST and 7304h remain upstream/unsupported for managed views.
+The generic mutating controls listed above now fail explicitly with access
+denied; this never binds an IFS view to a physical block driver.
+INT 25h/26h and 7305h retain the sec-k05 failure paths with unchanged buffers. BIOS INT 13h remains confined to the VM's private provider.
 
 Host coverage includes the production file API and live native IFS over
 FAT/VFS, all named direct queries, a directory-creation sequence, DPB/CDS/
@@ -145,6 +152,64 @@ LoL links, real FAT32 D: geometry, protected D:/E: object gates, unknown
 and floppy call chaining, 110Ch media, and 7302h buffer validation. The
 assembly H57 suite adds real-dispatcher queries and the De-ICE sequence;
 it assembles, but its new execution is blocked by the sandbox's Open
-Watcom failure. The original-installers' question-mark defect is not yet
-causally closed. See `build/codex/fx-dosdrive-report.md` for exact commands,
+Watcom failure. Amendment 1 adds media/control packets and the internal
+122Bh route to that guest suite; those guest cases also await execution.
+The original-installers' question-mark defect is not yet causally closed. See `build/codex/fx-dosdrive-report.md` for exact commands,
 non-zero results and remaining qualification work.
+
+## Amendment 1: block controls and media identification
+
+Research checked on 2026-10-30 before implementation:
+[RBIL generic block IOCTL](https://fd.lod.bz/rbil/interrup/dos_kernel/21440d.html)
+defines categories 08h/48h, the BPB packets, media-ID and access packets.
+[AH=69h](https://fd.lod.bz/rbil/interrup/dos_kernel/2169.html) uses the
+same 25-byte media-ID record; BH must be zero and errors return without
+INT 24h. [71A0h](https://fd.lod.bz/rbil/interrup/dos_kernel/2171a0.html)
+returns CF=1/AX=7100h when the LFN API is absent.
+The pinned FreeDOS K2043 `kernel/inthndlr.c`, `kernel/ioctl.c` and
+`kernel/dsk.c` were read from the SHA-verified archive, including the fork.
+Upstream reference: [K2043 dispatcher](https://github.com/FDOS/kernel/blob/ke2043/kernel/inthndlr.c)
+and [block driver](https://github.com/FDOS/kernel/blob/ke2043/kernel/dsk.c).
+The fork has no 71xxh implementation: its WITHFAT32 dispatcher returns
+7100h with carry. Native VFAT support and FreeDOS's separate 74xxh helper
+API do not implement the Windows DOS-box LFN API. Leave 71A0h upstream.
+
+48h locks removable media and 68h senses floppy media type; neither is a
+Windows volume lock. The actual pairs are
+[4Ah/6Ah logical](https://fd.lod.bz/rbil/interrup/dos_kernel/21440dcx084a.html)
+and [4Bh/6Bh physical](https://www.delorie.com/djgpp/doc/rbinter/id/10/29.html).
+Physical lock/unlock select the drive in BH, logical locks in BL.
+Managed views cannot grant exclusive direct access: these lock/unlock
+requests return access denied, without changing state; track reads/writes
+also return access denied. Fixed views have no removable-media lock or
+floppy-media-type facility (48h/68h return invalid function).
+INT 25h/26h and 7305h retain their existing sec-k05 refusals.
+
+Device parameters use the mounted volume's boot BPB (25 bytes in category
+08h, 53 in FAT32 category 48h), with local device attributes. Queries
+serialize with the native VFS and validate the mapped generation.
+Both media-ID entry points use the mounted serial, padded label (NO NAME
+when absent), and FAT12/FAT16/FAT32 type. Non-FAT providers do not fabricate
+a FAT BPB or ID. The access flag means readable, including protected D:.
+Existing DOS file/FCB paths deny volume-label writes; serial changes have
+no authorized DOS mutation service. Therefore both SET media-ID entry
+points return access denied on C: as well as D:, without inspecting or
+modifying their packets. Native privileged label controls remain separate.
+The existing Windows 98 Resource Kit local text, `wrkc28_5.htm` and
+`wrkc29_2.htm`, confirms that IFS Manager selects local and remote providers;
+no private book text is copied here.
+
+Amendment 1 host verification covers both production adapters on C:/D:,
+all listed controls, exact packet bounds and BPB bytes, default-drive
+selection, invalid input/guest memory, zero-write refusals, native label
+changes/removal, stale-generation AH=69h without INT 24h, and byte-exact
+chaining for every new family on the real guest floppy. The security
+fixture also exercises the actual FAT32 D: and removable FAT16 E: BPBs and
+media-ID consistency. Its E: fixture explicitly publishes the removable
+flag. Capability queries advertise the packet family; querying a non-FAT
+BPB/ID or a FAT32-category BPB on FAT12/16 still returns invalid function.
+The fork's internal IOCTL route now includes 440Dh and 4411h; patch and
+postimage SHA-256 pins and the source licence ledger were refreshed.
+See `build/codex/fx-dosdrive2-report.md` for exact commands, failures and
+remaining qualification. Host functional assertions are distinct from a
+successful sanitizer process exit; blocked runs are not green suites.

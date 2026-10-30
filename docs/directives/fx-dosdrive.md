@@ -53,3 +53,28 @@ A program that refuses or misreads network drives therefore treats C: like DOS o
   - the dosvm section of `scripts/test/host_kernel_tests.sh`.
 - Report every non-zero exit with its first failing assertion. Never call a failure a sanitizer limitation unless all functional assertions completed.
 - Write the report to `build/codex/fx-dosdrive-report.md`.
+
+## Amendment 1 (2026-10-30 03:17, lead): the remaining drive-query families
+
+Implementer: Codex `gpt-6.1-sol`, effort `high`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-dosdrive2`, branch `wt/fx-dosdrive2` from `wt/integ11b` (`0271366f9`). That base contains fx-dosdrive, fx-dosperf and fx-gameport.
+
+The report asked whether "every drive query" also covers the families it left unsupported. Decision: yes, for what a Windows 98 DOS box offers on a local FAT disk. Installers and copy tools use them to check the target and identify media.
+
+1. **Generic block IOCTL 440Dh**, at least:
+   - CL=60h, get device parameters (a fixed disk BPB consistent with the volume);
+   - CL=66h, get media ID (serial, label, FAT type);
+   - CL=46h, set media ID: refused on D:; on C:, only as the existing label and serial rules allow;
+   - CL=67h, get access flag;
+   - the 48h/68h lock/unlock family where Windows 98 requires it for direct disk access. Direct sector access itself (CL=41h/61h, INT 25h/26h on C:) stays refused, as Windows 98 refuses it without a volume lock; record the answer.
+2. **AH=69h**, get and set disk serial number, consistent with 440Dh CL=66h.
+3. **LFN.** Check whether CiukiDOS implements the Windows 98 long-file-name API in DOS boxes (INT 21h 71xxh). If it does, add 71A0h (get volume information: FAT, case-preserving, LFN, maximum lengths). If it does not, record that 71A0h is answered "not supported" exactly as MS-DOS 7 without LFN support does, and leave the LFN API to its own directive.
+4. **Audit table.** Update the audit table in `docs/validation/fx-dosdrive.md` for C:, D: and the floppy.
+
+**Tests:** each new query on C:, D: and the floppy.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the file API, unified fork, persistent saves, desktop C:, DOS identity and dosvm-section tests, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-dosdrive2-report.md`.
