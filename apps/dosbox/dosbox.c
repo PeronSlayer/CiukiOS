@@ -517,7 +517,7 @@ int main(int argc, char **argv)
             int n = dos_clip_recv(&m);
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) { drained = errno == EAGAIN; break; }
             if (n <= 0) { running = 0; break; }               /* desktop gone */
-            struct desk_packet packet;
+            static struct desk_packet packet;   /* main is not reentrant; off the 4 KiB frame */
             int valid = m.sender_pid && (!server || server == m.sender_pid) &&
                         m.data[0] == DESK_SHELL_VERSION && desk_parse(&m, 0, NULL, &packet);
             for (unsigned i = 0; i < m.fd_count && i < CIUKI_MESSAGE_FD_MAX; i++) close(m.fds[i]);
@@ -590,7 +590,7 @@ int main(int argc, char **argv)
                     }
                     if (dos_clip_marking() && !window.properties && !window.font_menu &&
                         (packet.opcode==DESK_KEY || window.mouse_y>=DOSBOX_TOOLBAR)) {
-                        struct desk_packet selection=packet;
+                        static struct desk_packet selection; selection=packet;
                         if (selection.event.type==CIUKI_INPUT_MOTION) {
                             selection.event.value=db_source_x(&window,selection.event.value);
                             selection.event.value2=db_source_y(&window,selection.event.value2);
