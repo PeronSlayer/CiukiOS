@@ -2019,16 +2019,25 @@ static struct fat_volume read_view(const struct fat_volume *v) {
         .root_entries=v->root_entries,.type=v->type,.spc=v->spc,.fats=v->fats,
         .media=v->media,.active_fat=v->active_fat,.mounted=true};
 }
+static uint64_t read_evidence_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
+static void read_evidence_pause(void *arg) {
+    (void)arg;
+#ifdef FS_HOST
+    struct timespec delay={0,1000000}; nanosleep(&delay,0);
+#else
+    task_sleep_ms(1);
+#endif
+}
 int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
     const struct fat_entry *entry,struct fat_cursor *cursor,struct cache_stream *stream,bool *busy,uint64_t *pos,const uint64_t *current,
     bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
     const struct vfs_request *original=fs_request_current();
     struct fs_read_evidence evidence_read={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
-    struct vfs_request request;
+    struct vfs_request request=original ? *original : (struct vfs_request){
+        .deadline=UINT64_MAX,.now=read_evidence_now,.pause=read_evidence_pause};
     struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
-    /* fs_request_enter accepts NULL and still pairs with leave. */
-    if(original){request=*original;request.read_evidence=&evidence_read;}
-    fs_request_enter(&scope,original?&request:NULL);
+    if (!request.read_evidence) request.read_evidence=&evidence_read;
+    fs_request_enter(&scope,&request);
     uint32_t saved=v->active,mask=0; unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; mask=1u<<d; break; }
     if (!mask || !vfs_identity_live(v,id)) return -FS_EIO;

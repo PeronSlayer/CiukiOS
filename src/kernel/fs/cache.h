@@ -69,6 +69,7 @@ struct cache_device {
     uint32_t generation;
     bool barrier_active, durability_lost, barrier_pending;
     bool requested;
+    uint32_t diagnostic_start, diagnostic_count;
 };
 /* Stack-owned transport reservation; owner waits for joined readers before
  * returning. Covers uncached sectors when a run exceeds the cache capacity. */

@@ -81,13 +81,16 @@ static void interrupted_flush(int error,bool already_durable) {
     uint8_t bytes[512]={0x68}; CHECK(!cache_write(&cache,&dev,100,bytes));
     flush_error=0;
     if (already_durable) CHECK(!cache_barrier(&cache,&dev));
-    struct vfs_request request={.deadline=now+2000000,.now=clock_now,.cancelled=request_stopped,.pause=pause_request};
+    struct fs_flush_evidence flushed={0};
+    struct vfs_request request={.deadline=now+2000000,.now=clock_now,.cancelled=request_stopped,.pause=pause_request,.flush_evidence=&flushed};
     stopped=false; flush_error=error;
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
     struct cache_completion completion;
     int e=cache_barrier_record(&cache,&dev,&completion);
     if (e!=(error ? error : -VFS_ETIMEOUT)) fprintf(stderr,"delayed flush injected=%d result=%d\n",error,e);
     CHECK(e==(error ? error : -VFS_ETIMEOUT));
+    CHECK(flushed.bytes==(already_durable ? 0u : 512u));
+    CHECK(flushed.ms==((!error || error==-VFS_ETIMEOUT || fs_error_device(error))?3000u:0u));
     struct cache_device *state=&cache.devices[0];
     CHECK(!state->barrier_active);
     CHECK(state->durability_lost==fs_error_device(error));
