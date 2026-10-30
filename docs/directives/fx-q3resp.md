@@ -54,3 +54,37 @@ Windows 98 considers a window hung when its thread has not retrieved messages fo
 - Never commit or stage. Never run QEMU, `systemd-run` or image builds.
 - Run the storage, cache, VFS and FAT host suites (sections of `scripts/test/host_kernel_tests.sh`), the w32srv and desktop ping tests, and `discover -s tests/host -p test_kernel_latency.py`, sequentially with `nice -n 19`.
 - Write the report to `build/codex/fx-q3resp-report.md`.
+
+## Amendment 1 (2026-10-30 01:38, lead): the remaining installer waits
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`, in the same worktree, after the lead commits the first round.
+
+The report (`build/codex/fx-q3resp-report.md`, "Decisions needed") names two synchronous waits: atom saves and the PROGMAN DDE exchange. During the 800–1069 s phase, the VISE installer creates its Start-menu group and items (the `Setup`, `Extras`, `Help` and `Quake_3_Arena_Demo` windows) through DDE to Program Manager. Every DDE topic and item name is a global atom. The lead decides as follows.
+
+1. **Atoms survive a server crash without disk barriers.**
+   - Windows 98 keeps the global atom table in memory only: atoms do not survive a restart. The CiukiOS guarantee in `docs/design/execution-abi.md` ("a w32srv crash never loses an atom, and an issued atom id is never reused") concerns the w32srv **process**, not a power cut.
+   - A plain write into the VFS cache survives a process crash. Therefore:
+     - an atom or reservation change is written without a barrier or `fsync`, and only the changed state is written (an append-only record or the changed page), never the whole directory per atom;
+     - the directory checkpoint keeps its lazy 2 s rule;
+     - durability on a power cut is not required for atoms.
+   - Update the paragraph in `execution-abi.md`, citing the Windows 98 atom-table behaviour (Microsoft's GlobalAddAtom documentation).
+   - **Tests:**
+     - a w32srv crash after an atom add, then a restart: the atom is found and its id is never reused;
+     - an atom add issues no barrier;
+     - 1,000 atom adds cost no whole-directory writes.
+2. **Synchronous DDE runs a modal loop, as DDEML documents.**
+   - While the client waits in a synchronous `DdeClientTransaction` (and in the PROGMAN exchange path), the thread keeps dispatching sent messages and the posted messages of its own windows. A ping is therefore answered, and the installer is never reported not responding while Program Manager works.
+   - Keep the transaction timeout.
+   - A second synchronous transaction started from inside the modal loop fails with `DMLERR_REENTRANCY`, as Microsoft documents.
+   - Keep transaction ordering.
+   - **Tests:** a slow PROGMAN service with pings during the wait, reentrancy refused, the timeout, and message ordering.
+3. **Attribution records.** These let the lead attribute any remaining gap in `acc-quake3`. Rate-limit each kind to one record per second.
+   - `[w32srv] slow-rpc op=<name> ms=<n> pid=<p> tid=<t>` for any w32srv request that takes more than 250 ms;
+   - `[dde] wait topic=<name> ms=<n> result=<r>` for synchronous DDE waits over 250 ms;
+   - the read size and cache hits on the existing `vfs_hold` record.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the w32srv, registry, user32, DDE and shell (PROGMAN) host tests, `test_server_turns` and `test_kernel_latency`, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Append to `build/codex/fx-q3resp-report.md`.
