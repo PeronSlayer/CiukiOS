@@ -102,3 +102,31 @@ Research Windows 98's VTD and VPICD timer virtualization (DDK documentation, Res
 - Run the dosvm section, kernel audio (`tests/host/audio/run.sh`), the joystick tests and `discover -s tests/host -p test_kernel_latency.py`, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-gameport3-report.md`.
+
+## Amendment 3 (2026-10-30 09:35, lead): from the Codex review of `2bb414bc8`
+
+Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Urgent:** amendment 2 is in integration 11b and in image `90e64163…`.
+- **Worktree:** `/home/peronslayer/Desktop/CiukiOS-wt-fx-gameport4`, branch `wt/fx-gameport4` from `wt/integ11b` (`98c90ca7b`).
+- **Review:** `build/lead-scratch/fx-gameport3-review-0850.md` on the lead's tree. It is quoted here.
+
+1. **P1: foreground pacing can permanently block a halted VM.**
+   - **Where:** `src/kernel/vm/dosvm_pit.c:183` and `dosvm.c:1460`. After IRQ0 completes, a guest that executes HLT before earning its foreground allowance cannot earn the rest while halted. PIT edges coalesce, but none reaches PIC IRR, and monitor wakeups run no guest instructions, so a timer-driven HLT loop stops receiving ticks. This affects V86 and protected-mode delivery.
+   - **Required:** distinguish architectural HLT from descheduling and parking. A future timer deadline must wake a halted guest without replaying the backlog.
+   - **Tests:** repeated IRQ0 → IRET → HLT with a calibrated TSC, in all six delivery routes.
+2. **P2: PIT timing does not follow VM execution, and BIOS/PIT phase drifts.**
+   - **Where:** `dosvm.c:2183`, `dosvm_pit.c:231`, `dosvm_bios.c:237`.
+   - **The problem:** every descheduled millisecond still generates 1193 PIT clocks, and only IRQ assertion waits for foreground execution. Port 40h counts and INT 8 callbacks therefore show different effective rates under contention. The BDA advances at 0x1800B0 per day while the PIT advances at 1193000/65536 periods per second, about 10 periods apart after an hour, so combined timestamps can go backwards.
+   - **Required:** one coherent guest timer timeline for edges and readback, as DOSBox Staging's `timer.cpp` has. Keep the BIOS/PIT phase correspondence. Apply wall-time compensation separately. Keep host PCM pacing independent.
+   - **Tests:** mixed INT 8 and count-latch measurements, including the SB/OPL timing users, across slowdown and descheduling.
+3. **P2: a masked IRQ0 bypasses the pacing gate.**
+   - **Where:** `dosvm_pit.c:201` and `dosvm_irq.inc:65`. A masked edge calls `dosvm_irq_raise`, which stores it in the generic `irq.owed`. `dosvm_irq_release` then moves it to PIC IRR without checking the foreground allowance.
+   - **Required:** route PIT-originated deferred requests through one bounded, paced queue, including across mask transitions.
+   - **Tests:** this sequence in every delivery mode.
+
+Also add a multi-VM fairness test: two VMs with timer-heavy guests.
+
+**Rules:**
+- Do not commit or stage. Never run QEMU, `systemd-run` or image builds.
+- Run the dosvm section, kernel audio, joystick and kernel latency tests, sequentially with `nice -n 19`.
+- Report every non-zero exit with its first failing assertion.
+- Write the report to `build/codex/fx-gameport4-report.md`.
