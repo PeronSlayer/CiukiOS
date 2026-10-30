@@ -284,7 +284,8 @@ struct dosvm {
     uint8_t cmos_index;              /* G1: last port 70h index (clock registers) */
     uint32_t bios_ticks, record_lines;
     uint64_t bios_tick_at;
-    uint32_t bios_fraction;
+    uint32_t bios_fraction; /* wall oscillator numerator, denominator 1000 */
+    uint64_t bios_wall_clocks, bios_guest_pending, bios_elapsed_ticks;
     bool started, a20, table_ready, base_open, overlay_open, overlay_created;
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];

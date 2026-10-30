@@ -150,7 +150,7 @@ static void test_menu_pm_devices(void)
         /* Standard DPMI disable: no client IRQ, but DMA/PIT must progress. */
         int31(v, 0x0900); CHECK(!v->monitor.vif);
         ms(100);
-        CHECK(v->pit.channel[0].reload == 8522 && v->pit.edges == 13);
+        CHECK(v->pit.channel[0].reload == 8522 && v->pit.edges == 14);
         CHECK(!v->monitor.stats.delivered[0] && !v->monitor.stats.delivered[1] && !v->monitor.stats.delivered[7]);
         CHECK(v->audio.sb.units >= 1024 && v->audio.sb.units <= 1103 && v->audio.sb.boundaries >= 4);
         CHECK(v->audio.dma.ch[1].count == 4095 - v->audio.sb.units && v->kbd.count == 2);

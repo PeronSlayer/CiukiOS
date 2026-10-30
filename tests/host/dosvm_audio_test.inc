@@ -644,7 +644,7 @@ static void test_audio_clock_lifetime(void)
     CHECK(!dosvm_clock_turn(old.id - 1, &generation));
     CHECK(next->ticks == tick && !next->audio.clock && !next->clock_ms && !next->pit.clocks);
     dosvm_tick(); dosvm_clock_service();
-    CHECK(next->audio.clock == 3 * DOSVM_AUDIO_PER_MS && next->pit.clocks == 3 * 1193);
+    CHECK(next->audio.clock == 3 * DOSVM_AUDIO_PER_MS && next->pit.clocks == 3 * 1193182u / 1000u);
     destroy(next, true); empty();
     puts("f0-46/fx-9 VM clock: full device ring cannot delay it, stopped/reused generation rejection, catch-up in bounded turns PASS");
 }
