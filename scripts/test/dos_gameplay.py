@@ -24,17 +24,29 @@ ARTIFACTS = {'checkpoint.ppm', 'checkpoint.png', 'checkpoint.log'}
 
 
 def validate_steps(value, title):
-    cal.require(isinstance(value, dict) and set(value) == {'schema_version', 'title', 'profile', 'enter', 'play', 'quit', 'region', 'verified'},
-                'gameplay step file fields')
+    fields = {'schema_version', 'title', 'profile', 'enter', 'play', 'quit', 'region', 'verified'}
+    cal.require(isinstance(value, dict) and fields <= set(value) <= fields | {'start'}, 'gameplay step file fields')
     cal.require(type(value['schema_version']) is int and value['schema_version'] == 1 and value['title'] == title['id']
                 and value['profile'] == cal.PROFILE, 'gameplay step identity')
-    for phase in ('enter', 'play', 'quit'):
+    for phase in phases(value):
         games.validate_inputs(value[phase])
     region = value['region']
     cal.require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region)
                 and min(region[2:]) > 0, 'gameplay checkpoint region')
     cal.require(type(value['verified']) is bool, 'gameplay verified boolean')
     return value
+
+
+def phases(value):
+    """The input phases a step file or title carries; `start` only when present (an absent
+    `start` keeps the step identity and the generated case of a title unchanged)."""
+    return (('start',) if 'start' in value else ()) + ('enter', 'play', 'quit')
+
+
+def with_inputs(title, value):
+    """The title with the step file's input phases; a `start` the step file does not have is dropped."""
+    title = {k: v for k, v in title.items() if k != 'start'}
+    return {**title, **{p: value[p] for p in phases(value)}}
 
 
 def load_steps(identity, root=games.ROOT):
@@ -49,7 +61,7 @@ def steps_identity(value):
 def recipe(value, replace=False, root=games.ROOT):
     title, _ = games.title_for(value['title'], root)
     validate_steps(value, title)
-    title = {**title, **{p: value[p] for p in ('enter', 'play', 'quit')}}
+    title = with_inputs(title, value)
     case = games.acceptance_case(title)
     del case['dos_game']
     case.update(id='explore-gameplay-' + title['id'], title=title['name'] + ' gameplay exploration', blocking=False)
@@ -173,7 +185,7 @@ def promote(identity, reviewer, root=games.ROOT):
          'when': cal.utc_now(), 'run_id': report['run_id'], 'steps_identity': report['steps_identity'], 'captures': report['captures'],
          'single': checkpoint, 'host': None, 'join': None}
     games.validate_calibration(c)
-    title.update(calibration=c, **{p: value[p] for p in ('enter', 'play', 'quit')})
+    title = {**with_inputs(title, value), 'calibration': c}
     path = cal.local(root, games.CATALOG)
     data = json.loads(path.read_text())
     data['titles'] = [title if t['id'] == identity else t for t in data['titles']]
@@ -197,7 +209,7 @@ def dispatch(args, root=games.ROOT):
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             cal.write_json(path, {'schema_version': 1, 'title': args.title, 'profile': cal.PROFILE,
-                                  **{p: title[p] for p in ('enter', 'play', 'quit')},
+                                  **{p: title[p] for p in phases(title)},
                                   'region': [0, 32, 640, 336], 'verified': False})
         print('Gameplay step file (never overwritten):', path)
         return 0

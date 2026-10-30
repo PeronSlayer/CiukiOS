@@ -1561,6 +1561,35 @@ class GameplayTests(Base):
         with self.assertRaises(ValueError):
             gameplay.validate_steps({**self.value, 'play': [wait(3)]}, title)
 
+    def test_start_phase_grammar_identity_and_order(self):
+        title, _ = games.title_for('heretic', self.root)
+        base = gameplay.steps_identity(self.value)
+        self.assertNotIn('start', self.value)
+        self.assertEqual(gameplay.steps_identity({**self.value}), base)          # absent start: identity unchanged
+        started = {**self.value, 'start': [{'wait': 6}, 'ret']}
+        gameplay.validate_steps(started, title)
+        self.assertNotEqual(gameplay.steps_identity(started), base)              # start counts in the identity
+        self.assertNotEqual(gameplay.steps_identity({**started, 'start': [{'wait': 7}, 'ret']}),
+                            gameplay.steps_identity(started))
+        for bad in ([], [{'wait': 6}], ['ret'] * 65, [{'wait': 0}, 'ret'], ['nope']):
+            with self.subTest(start=bad), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'start': bad}, title)
+        with self.assertRaises(ValueError):
+            gameplay.validate_steps({**self.value, 'begin': ['ret']}, title)
+        case = gameplay.recipe(started, root=self.root)
+        gameplay.validate_case(case, self.root)
+        names = [st.get('name') for st in case['steps']]
+        self.assertEqual(names[names.index('vm'):names.index('vm') + 3], ['vm', 'start-game', 'graphics'])
+        plain = gameplay.recipe(self.value, root=self.root)
+        self.assertNotIn('start-game', [st.get('name') for st in plain['steps']])
+        # A start the catalog carries but the step file does not is dropped from the exploration.
+        data = json.loads((self.root / games.CATALOG).read_text())
+        for t in data['titles']:
+            if t['id'] == 'heretic':
+                t['start'] = ['ret']
+        (self.root / games.CATALOG).write_text(json.dumps(data))
+        self.assertEqual(gameplay.recipe(self.value, root=self.root)['steps'], plain['steps'])
+
     def test_exploration_with_waits_sleeps_without_pressing_keys(self):
         self.value['enter'] = [{'wait': 3}, 'esc', {'wait': 2.5}, 'ret', 'ret', 'ret']
         cal.write_json(self.path, self.value)

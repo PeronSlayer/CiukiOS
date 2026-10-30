@@ -27,6 +27,9 @@ CACHE = 'build/downloads/dos-titles'
 MAX_BYTES = 96 * 1024**2
 MAX_FILES = 2048
 TITLE_KEYS = {'id', 'name', 'target', 'executable', 'genre', 'coverage_targets', 'audio', 'enter', 'play', 'quit', 'lan', 'calibration', 'installed', 'terms_reviewed', 'music'}
+# Optional: input sent while the game still waits in text mode, before it switches to graphics
+# (Hexen demo's DOS/4GW "Press any key to continue", the Keen engine's "Ready - Press a Key").
+OPTIONAL_TITLE_KEYS = {'start'}
 
 
 def require(ok, message):
@@ -41,7 +44,7 @@ def load(root=ROOT):
     require(isinstance(data, dict) and isinstance(pins, dict) and set(data) == set(pins) == {'schema_version', 'titles'}, 'manifest fields')
     require(type(data['schema_version']) is int and data['schema_version'] == pins['schema_version'] == 1, 'schema version')
     require(isinstance(data['titles'], list) and isinstance(pins['titles'], list), 'title lists')
-    require(all(isinstance(t, dict) and set(t) == TITLE_KEYS for t in data['titles']), 'title fields')
+    require(all(isinstance(t, dict) and TITLE_KEYS <= set(t) <= TITLE_KEYS | OPTIONAL_TITLE_KEYS for t in data['titles']), 'title fields')
     require(len(data['titles']) == len(pins['titles']) == 20, 'exactly twenty titles')
     ids = [t['id'] for t in data['titles']]
     require(len(set(ids)) == 20 and set(ids) == {p['id'] for p in pins['titles']}, 'title/pin census')
@@ -55,6 +58,8 @@ def load(root=ROOT):
         require(title['music'] in ('digital', 'opl', 'general-midi'), 'music source')
         for phase in ('enter', 'play', 'quit'):
             validate_inputs(title[phase])
+        if 'start' in title:
+            validate_inputs(title['start'])
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -205,6 +210,17 @@ def validate_inputs(inputs):
         require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
                 'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
     require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
+
+
+def start_step(title):
+    """The optional `start` phase (lead 2026-10-30): some games wait for a key in text mode before
+    they switch to graphics (Hexen demo: DOS/4GW "4 Level Demo Version. Press any key to
+    continue."; Keen 4 and Bio Menace: the detection screen's "Ready - Press a Key"). Its input
+    goes to the DOS Box window right after the VM is created and before the graphics wait;
+    a title without `start` keeps its case unchanged."""
+    if not title.get('start'):
+        return []
+    return [{'name': 'start-game', 'check': 'gameplay', 'actions': input_actions(title['start'])}]
 
 
 def input_actions(inputs):
@@ -734,6 +750,7 @@ def acceptance_case(title, role='single'):
          'note': 'Start > Programs > Games > Trial ' + title['name'] + '; the only Trial entry in this private overlay'},
         {'name': 'vm', 'check': 'menu', 'timeout': 240,
          'wait': r'^\[launch-stage\] name=dosbox pid=(?P<game_pid>\d+) stage=vm-create window=' + re.escape(title['name']) + '$'},
+        *start_step(title),
         {'name': 'graphics', 'check': 'fullscreen', 'timeout': 900,
          'wait': r'^\[dosvm\] fullscreen_request vm=(?P<game_vm>\d+) generation=(?P<game_gen>\d+) mode=\d+$'},
         {'name': 'fullscreen', 'check': 'fullscreen', 'timeout': 120,

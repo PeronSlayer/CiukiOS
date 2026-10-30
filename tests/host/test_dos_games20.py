@@ -155,6 +155,45 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '1..64 key chords'):
                 games.load(root)
 
+    def test_start_phase_runs_between_vm_and_graphics_and_absent_start_changes_nothing(self):
+        # Lead 2026-10-30: some games wait for a key in text mode before switching to graphics
+        # (Hexen demo's DOS/4GW banner, Keen 4 and Bio Menace's "Ready - Press a Key").
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        titles, _ = games.load()
+        self.assertFalse(any('start' in t for t in titles))
+        # Cases without start stay byte-identical: the whole suite regenerates to the committed file.
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            suite = Path(tmp) / 'acc-t23.json'; suite.write_bytes((ROOT / 'tests/suites/acc-t23.json').read_bytes())
+            games.write_cases(suite, titles)
+            self.assertEqual(suite.read_bytes(), (ROOT / 'tests/suites/acc-t23.json').read_bytes())
+        for title in titles:
+            for role in ('single', 'host', 'join'):
+                names = [st.get('name') for st in games.acceptance_case(title, role)['steps']]
+                self.assertNotIn('start-game', names)
+        title = next(t for t in titles if t['id'] == 'keen4')
+        started = {**title, 'start': [{'wait': 8}, 'ret', {'wait': 2}]}
+        for role in ('single', 'host', 'join'):
+            case = games.acceptance_case(started, role)
+            names = [st.get('name') for st in case['steps']]
+            at = names.index('start-game')
+            self.assertEqual(names[at - 1:at + 2], ['vm', 'start-game', 'graphics'])
+            self.assertEqual(case['steps'][at], {'name': 'start-game', 'check': 'gameplay',
+                                                 'actions': [{'sleep': 8}, {'keys': ['ret'], **held}, {'sleep': 2}]})
+            plain = games.acceptance_case(title, role)
+            self.assertEqual([st for st in case['steps'] if st.get('name') != 'start-game'], plain['steps'])
+            for st in case['steps']:
+                for action in st.get('actions', []):
+                    acceptance.validate_action(action, 'start fixture')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for bad in ([], [{'wait': 5}], ['no-such-key'], ['ret'] * 65):
+                broken = {**title, 'start': bad}
+                save_title(root, broken)
+                with self.subTest(start=bad), self.assertRaises(ValueError):
+                    games.load(root)
+            save_title(root, started)
+            self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
+
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
         plan = {'comparison': {'config': ['GAME.CFG'], 'installer_only': ['SETUP.LOG', 'NEW.LOG'], 'reference_only': []}}

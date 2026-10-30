@@ -619,6 +619,18 @@ Region and promotion:
 - `promote --gameplay` recorded run `bada9ea1` with region hash `fbf1f92f…`.
   `acc-dos-wolf3d` is now runnable on that image.
 
+**Gameplay `start` phase** (lead 2026-10-30). The Hexen demo, Keen 4 and Bio
+Menace wait in text mode for a key before graphics:
+- Hexen demo: DOS/4GW, then "Hexen: Beyond Heretic, 4 Level Demo Version, Press any key to continue."
+- Keen 4 and Bio Menace: the detection screen's "Ready - Press a Key".
+
+The recipe sent input only after the switch to graphics, so the first
+explorations (`ac17ae76` for Hexen, `64fd8171` for Keen 4) waited 900 s at
+`graphics`. Launch arguments such as id's `NOWAIT` would change how the
+original binary runs, and G20RUN.BAT cannot send keys. The optional `start`
+phase (`docs/validation/fx-calibrate-tool.md`) sends these keys between `vm`
+and `graphics`.
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |
