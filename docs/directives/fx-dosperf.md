@@ -303,3 +303,7 @@ Implementer: Codex `gpt-6.1-sol`, effort `xhigh`. **Critical path.**
 - Run the persistent saves test, H57 (`--deice`, `--dosperf-only`), the file API, the DOS identity test, the dosvm section and `scripts/test/host_fs_tests.sh`, sequentially with `nice -n 19`.
 - Report every non-zero exit with its first failing assertion.
 - Write the report to `build/codex/fx-dosperf7-report.md`.
+
+**Amendment 6, addendum (2026-10-30 09:34).** duke3d run `5bca5584` on the same image hits the same deadline after 7.2 MB, while copying DN3DSW13.SHR to C:\MEDIA. Two of its records look inconsistent; explain them and fix them if they are defects:
+- `lazy-run ms=11598 pending=0->0 committed_bytes=7237120`: an 11.6 s commit that reports nothing pending, yet commits 3.6 MB. It is probably a frozen batch that the pending counter no longer shows.
+- An earlier lazy run of 2 s left `pending` stuck at 11.
