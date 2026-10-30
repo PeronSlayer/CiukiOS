@@ -877,12 +877,15 @@ bool dosvm_audio_midi_registers(struct dosvm_key key,uint8_t regs[512],uint64_t 
 
 /* f4-13: recording does no formatting or output and is safe in the device
  * timer/guest IRQ. Discovery has a lifetime budget; DMA blocks cannot turn
- * verbose mode into a print on every guest interrupt. */
+ * verbose mode into a print on every guest interrupt. Ordinary boots keep
+ * only the first play, independently of a physical consumer's attachment. */
 void dosvm_audio_record(struct dosvm *v, unsigned kind, uint32_t a, uint32_t b, uint32_t c)
 {
-    if (!(g_boot.flags & CBI_F_VERBOSE) || !kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
+    if (!kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
+    bool verbose = g_boot.flags & CBI_F_VERBOSE;
+    if (!verbose && kind != DOSVM_AUDIO_PLAY) return;
     uint32_t f = irq_save();
-    if (v->audio.diag.used[kind] < 4) {
+    if (v->audio.diag.used[kind] < (verbose ? 4u : 1u)) {
         v->audio.diag.used[kind]++;
         if (v->audio.diag.count == ARRAY_SIZE(v->audio.diag.event)) v->audio.diag.dropped++;
         else {
@@ -935,7 +938,10 @@ static int sb_level_db(uint32_t peak)
 void dosvm_audio_log(struct dosvm *v)
 {
     if (v->info.state >= DOSVM_STOPPING) return;
-    if (!(g_boot.flags & CBI_F_VERBOSE) && !v->audio.diag.cadence_pending) return;
+    bool verbose = g_boot.flags & CBI_F_VERBOSE;
+    if (!verbose && v->audio.diag.attachment && !v->audio.diag.count &&
+        (v->audio.diag.opl_activity || !v->audio.opl_key_writes) &&
+        !v->audio.diag.cadence_pending) return;
     for (unsigned i = 0; i < v->dpmi.depth; i++)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return;
     /* One short line per 100 ms, physical IF enabled, outside the complete
@@ -990,10 +996,9 @@ void dosvm_audio_log(struct dosvm *v)
                  d.drop_lead, d.drop_lead_min, d.drop_lead_max);
         return;
     }
-    if (!(g_boot.flags & CBI_F_VERBOSE)) { irq_restore(f); return; }
     /* One record per unserviced line episode, ahead of queued discovery and
      * periodic rows. Drain only outside the guest's complete IRQ chain. */
-    if (v->audio.diag.irq_wait.pending) {
+    if (verbose && v->audio.diag.irq_wait.pending) {
         uint64_t age = v->audio.diag.irq_wait.age;
         unsigned irq = v->audio.diag.irq_wait.irq;
         unsigned isr = v->audio.diag.irq_wait.isr, irr = v->audio.diag.irq_wait.irr;
@@ -1014,7 +1019,7 @@ void dosvm_audio_log(struct dosvm *v)
         v->audio.diag.count--;
     }
     /* Continuous block/IRQ traffic must not starve periodic evidence. */
-    if (!kind && v->audio.diag.attachment && v->audio.diag.environment &&
+    if (verbose && !kind && v->audio.diag.attachment && v->audio.diag.environment &&
         (!(g_boot.flags & CBI_F_DIAG_VERBOSE) ||
          (!v->audio.diag.periodic && !v->audio.diag.summary_pending &&
           now < v->audio.diag.next_level && now < v->audio.diag.next_summary)) && v->audio.diag.state_count) {
@@ -1047,6 +1052,7 @@ void dosvm_audio_log(struct dosvm *v)
         klog("[vm-audio] vm=%u gen=%u opl_writes=%llu key_writes=%llu",id,v->info.key.generation,
              (unsigned long long)v->audio.opl_writes,(unsigned long long)v->audio.opl_key_writes);
     }
+    else if (!verbose) return;
     else if (!v->audio.diag.midi_activity && v->audio.midi.age) {
         v->audio.diag.midi_activity = true;
         klog("[vm-audio] vm=%u gen=%u midi_bytes=%u note_ons=%u",id,v->info.key.generation,

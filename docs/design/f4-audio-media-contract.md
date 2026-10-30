@@ -401,6 +401,44 @@ qualified path. A later acceleration directive must satisfy the device contract.
 
 ## DOS VM audio path
 
+**[fx-audioevid]** Every boot records these bounded VM-lifetime discovery
+lines through the safe VM worker, with the existing spelling and field order:
+
+```text
+[vm-audio] vm=<id> gen=<generation> attach=<result> base=220 irq=7 dma=1,5 dsp=4.05
+[vm-audio] vm=<id> play_dma=<channel> hz=<rate> units=<DSP sample units>
+[vm-audio] vm=<id> gen=<generation> opl_writes=<count> key_writes=<count>
+```
+
+Emit attach once (including a negative backend-attachment error), the first
+DSP play once, and OPL activity once after musical register activity; timer
+probing alone is insufficient. The play snapshot is captured at `sb_begin`,
+before later effects can replace its rate or units. `play_dma` is the virtual
+8237 channel (normally 1 or 5), not the sample bit depth. The Creative
+[hardware guide](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/SoundBlaster.pdf),
+§§3-4, 3-25–3-28 and chapter 6, distinguishes programmed rate, DSP sample
+units and DMA byte/word counts; retain those existing meanings. Keep the
+existing `dosvm_opl.c` musical-activity counter rather than treating timer
+probing as music. The guide defines device behavior; the bounded log policy
+is the CiukiOS contract.
+
+The acceptance `digital` step in `scripts/test/dos_games.py` uses the exact
+play line, a positive rate and unit count, and channel 1 or 5. Gameplay
+calibration consuming that case uses the same evidence. Attach and play show
+backend-attachment status and DSP programming, respectively; neither alone
+proves audible physical output. Keep the play format stable.
+
+In ordinary boots, only the first play enters the discovery queue; reset,
+version, DMA and state snapshots remain verbose-only. Drain discovery after
+the attach line even if the physical consumer could not attach. No ordinary
+sound effect can refill this queue after the first play, and DSP reset or
+consumer detach/reattach must not renew the lifetime budget. Verbose boots
+retain four discovery records per kind, the existing bounded state queue,
+first MIDI activity, environment and diagnostic records. Existing cadence
+records keep their independent policy. Formatting/output remains outside
+device/timer paths and complete guest IRQ chains, with physical IF enabled
+and the existing 100 ms worker throttle.
+
 **[F4]** Consume the per-VM DSP/mixer/DMA and OPL state delivered by f3-05;
 never forward SB/OPL ports or guest DMA to hardware. F3 remains responsible
 for device discovery and its command matrix. F4 MUST connect every advertised
