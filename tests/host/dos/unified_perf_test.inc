@@ -406,7 +406,9 @@ static void perf_finish(void) {
             struct dos_save *s=durability_provider_save();
             /* Real ENOSPC may publish a completed prefix as a short write. */
             assert(stopped==1 && IFS.stats.failed<=1 && s->full && !s->failed && !s->readonly);
-            assert(available<(uint64_t)dos_save_frozen_sectors(s)*1024u+512u);
+            /* Admission now refuses the next slice before mutation. The
+             * remaining free clusters are promises for acknowledged data. */
+            assert(available<=(uint64_t)perf_fat.capacity_reserved*cb+65536u);
             uint32_t frontier=s->committed;
             PERF_OK(vfs_delete(&perf_table,"C:\\FRAG.BIN"));
             PERF_OK(dos_file_volume_flush(&CVOL));
@@ -419,8 +421,8 @@ static void perf_finish(void) {
     }
     assert(perf_commit_max<=2000000);
     if (perf_hard_cap) {
-        assert(perf_cap_hits && perf_cap_drains+(perf_exhaust ? 1u : 0u)==perf_cap_hits &&
-               perf_cap_pending==3520 && (!IFS.stats.failed || perf_exhaust));
+        assert(perf_cap_hits && perf_cap_drains==perf_cap_hits &&
+               perf_cap_pending>=3072 && perf_cap_pending<=3520 && (!IFS.stats.failed || perf_exhaust));
         printf("H57 CAPACITY hits=%u drained=%u hard_cap=%u supervisor_runs=%u ownership=released\n",
             perf_cap_hits,perf_cap_drains,perf_cap_pending,durability_provider_runs());
     }

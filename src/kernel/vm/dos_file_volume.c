@@ -43,11 +43,71 @@ int dos_file_volume_flush(struct dos_file_volume *v) {
     }
     dos_storage_leave(&scope); return e;
 }
+/* A private close must prove that retiring its table will leave no foreign
+ * owner before unmounting FAT. Namespace/turn held; the guest is quiescent. */
+static int close_owned(struct dos_file_volume *v) {
+    struct vfs *s=&v->space;
+    if (s->transaction_users[2]) return -FS_EBUSY;
+    for (unsigned i=0;i<VFS_TABLES;i++) if (s->tables[i] && s->tables[i]!=&v->table) return -FS_EBUSY;
+    if (px_volume_busy && px_volume_busy(s,&v->fat)) return -FS_EBUSY;
+    for (unsigned i=0;i<VFS_NODES;i++) {
+        struct vfs_node *n=&s->nodes[i];
+        if (!n->refs || n->volume!=&v->fat) continue;
+        unsigned owned=0;
+        for (unsigned h=0;h<VFS_HANDLES;h++) {
+            struct vfs_description *d=v->table.handles[h];
+            if (!d || d->node!=n) continue;
+            unsigned slots=0; bool first=true;
+            for (unsigned j=0;j<VFS_HANDLES;j++) if (v->table.handles[j]==d) {
+                slots++; if (j<h) first=false;
+            }
+            if (slots!=d->refs || d->io_active) return -FS_EBUSY;
+            if (first) owned++;
+        }
+        if (owned!=n->refs || n->pins) return -FS_EBUSY;
+    }
+    int e=0; fs_lock_take(&s->identity_lock);
+    for (unsigned i=0;i<VFS_IDENTITIES;i++) {
+        struct vfs_file_identity *id=&s->identities[i];
+        if (id->volume!=&v->fat) continue;
+        unsigned owned=0;
+        for (unsigned j=0;j<VFS_NODES;j++) if (s->nodes[j].refs && s->nodes[j].identity==id) owned++;
+        if (id->refs!=owned || id->pages) { e=-FS_EBUSY; break; }
+    }
+    fs_lock_drop(&s->identity_lock); return e;
+}
+int dos_file_volume_quiesce(struct dos_file_volume *v) {
+    if (!v->mounted || !v->fat.mounted) return 0;
+    struct dos_storage_scope scope;
+    /* The stopped guest's last IFS request is expired/cancelled. Teardown
+     * owns a new storage request, including pending-shrink handle calls. */
+    if (v->table_ready) dos_storage_table_enter(&scope,&v->table,0);
+    else dos_storage_enter(&scope,0);
+    /* Keep every description, including its shrink cursor, until all
+     * errorable publication and unmount I/O has completed. */
+    if (v->table_ready) for (unsigned h=0;h<VFS_HANDLES;h++) {
+        struct vfs_description *d=v->table.handles[h];
+        if (d && d->node->shrink.phase) {
+            int e=vfs_commit(&v->table,(int)h);
+            if (e) { dos_storage_leave(&scope); return e; }
+        }
+    }
+    int e=vfs_admit(&v->space,1u<<2,&scope.request);
+    if (!e) {
+        uint32_t turn=0;
+        e=vfs_turn_take_locked(&v->space,1u<<2,&turn);
+        if (!e) e=close_owned(v);
+        if (!e) e=VFS_IO_MODE(&v->space,VFS_WINDOW_FREE,fat_unmount(&v->fat));
+        vfs_turn_drop_locked(&v->space,turn); vfs_unlock(&v->space);
+    }
+    dos_storage_leave(&scope); return e;
+}
 int dos_file_volume_close(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
+    int e=dos_file_volume_quiesce(v); if (e) return e;
     struct dos_storage_scope scope; dos_storage_enter(&scope,0);
     if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
-    int e=vfs_detach(&v->space,2);
+    e=vfs_detach(&v->space,2);
     dos_storage_leave(&scope);
     if (e) return e;
     vfs_destroy(&v->space); v->mounted=false; return 0;
@@ -81,7 +141,14 @@ static int volume_discard(struct dos_file_volume *v,bool failed) {
     if (!e) { vfs_destroy(space); v->mounted=false; }
     return e;
 }
-int dos_file_volume_discard(struct dos_file_volume *v) { return volume_discard(v,true); }
+int dos_file_volume_discard(struct dos_file_volume *v) {
+    if (!v->mounted) return 0;
+    if (!v->provider->logical || !v->fat.readonly) return -FS_EBUSY;
+    /* Device failure is the explicit non-retryable retirement path. An
+     * orderly close now retains this table until its caller chooses it. */
+    if (v->table_ready) { vfs_table_destroy(&v->table); v->table_ready=false; }
+    return volume_discard(v,true);
+}
 int dos_file_volume_abandon(struct dos_file_volume *v) {
     if (!v->mounted) return 0;
     if (!v->provider->logical) return -FS_EBUSY;

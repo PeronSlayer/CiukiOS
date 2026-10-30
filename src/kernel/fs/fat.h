@@ -45,6 +45,8 @@ struct fat_cursor {
  * stale link. Without it each slot resolved its cluster from the chain
  * start, O(slots x clusters) per directory scan. Volatile, never on disk. */
 struct fat_dir_hint { uint64_t sequence; uint32_t generation, first, index, cluster; bool valid; };
+/* Private logical DOS truncation; retained by the owning VFS node. */
+struct fat_shrink { uint32_t size, last, tail, next; unsigned phase; };
 struct fat_entry {
     char name[FS_NAME_BYTES], alias[40];
     uint32_t parent, index, first, size, lfn_index;
@@ -72,6 +74,7 @@ struct fat_volume {
     uint64_t start, sectors;
     uint32_t reserved, fat_sectors, root_sector, data_sector, clusters, root, root_entries;
     uint32_t free_clusters, next_free, ro_reasons, lost_clusters;
+    uint32_t capacity_reserved; /* journal promises plus unpublished allocation claims */
     uint32_t volume_serial;
     char volume_label[12];
     uint16_t fsinfo, backup; uint8_t type, spc, fats, media, active_fat;
@@ -111,6 +114,10 @@ struct fat_volume {
      * writer turn serializes repair with mutations and durable commits. */
     uint32_t mirror_cluster, mirror_value, mirror_generation;
     bool mirror_pending;
+    /* Reclamation owns its cluster until mirror repair, accounting and the
+     * owning shrink cursor have advanced together under the writer turn. */
+    struct fat_shrink *reclaim_shrink;
+    unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */
@@ -144,6 +151,7 @@ struct fat_volume {
      * through the same reservation-free device window as ordinary I/O. */
     int (*logical_commit)(void *);
     void *logical_commit_ctx;
+    int (*logical_admit)(void *,unsigned); /* whole publication; 0 spends unmount reserve */
 };
 /* The caller pins borrowed identities before releasing its namespace turn.
  * enter takes a fresh short turn; leave releases it. All cold planning,
@@ -191,9 +199,10 @@ struct fat_transaction_args {
     uint64_t sequence; /* caller's guarded snapshot, checked before planning */
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
+    uint32_t *capacity_claim; /* exclusive journal's unconsumed cluster promises */
     uint16_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
-    bool flag; /* PUBLISH: finish; LOG_WRITE: buffered DATA; TRUNCATE: replace attributes */
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -339,6 +348,7 @@ int fat_write(struct fat_volume *, struct fat_entry *, uint64_t position, const 
 int fat_write_cursor(struct fat_volume *, struct fat_entry *, struct fat_cursor *,
                      uint64_t position, const void *, size_t, size_t *done);
 int fat_truncate(struct fat_volume *, struct fat_entry *, uint64_t size);
+int fat_dos_shrink(struct fat_volume *,struct fat_entry *,struct fat_shrink *,uint32_t);
 /* f0-49 pagefile growth: zero-filled in-place extension to size bytes via the
  * append publication order; live clusters are never relocated. */
 int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);

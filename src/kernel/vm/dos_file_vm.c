@@ -186,9 +186,6 @@ static struct blkdev *unified_source(struct unified_runtime *r) {
 static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     struct dosvm *v=arg; struct unified_runtime *r=(struct unified_runtime *)v->unified; (void)s;
     bool view=dosvm_disk_view_enter(v);
-    if (v->file_volume==&r->volume) v->file_volume=0;
-    if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
-    if (r->removable_open) { (void)dos_file_volume_close(&r->removable); r->removable_open=false; }
     if (r->volume_open) {
         /* A forced close preserves only the COW's committed frontier. The
          * owner's subject may already be revoked: do not try to publish a
@@ -196,11 +193,24 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
         int e=v->save_discarding ? dos_file_volume_abandon(&r->volume) : dos_file_volume_close(&r->volume);
         if (e) {
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
-            if (fs_error_device(e)) (void)dos_file_volume_discard(&r->volume);
-            else (void)dos_file_volume_abandon(&r->volume);
+            if (!v->save_discarding && !fs_error_device(e)) { dosvm_disk_view_leave(v,view); return; }
+            int retired=fs_error_device(e) ? dos_file_volume_discard(&r->volume) : dos_file_volume_abandon(&r->volume);
+            if (retired) { dosvm_disk_view_leave(v,view); return; }
         }
         r->volume_open=false;
     }
+    if (v->file_volume==&r->volume) v->file_volume=0;
+    if (r->removable_open) {
+        int e=v->save_discarding ? dos_file_volume_abandon(&r->removable) : dos_file_volume_close(&r->removable);
+        if (e) {
+            if (!v->info.cleanup_error) v->info.cleanup_error=e;
+            if (!v->save_discarding && !fs_error_device(e)) { dosvm_disk_view_leave(v,view); return; }
+            int retired=fs_error_device(e) ? dos_file_volume_discard(&r->removable) : dos_file_volume_abandon(&r->removable);
+            if (retired) { dosvm_disk_view_leave(v,view); return; }
+        }
+        r->removable_open=false;
+    }
+    if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
     dosvm_disk_view_leave(v,view);
 }
 static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
@@ -236,7 +246,7 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
                 e=gate ? dfv2_ifs_map_host(s,4,&r->native,i,gate) : dfv2_ifs_map(s,4,&r->native,i,true); break;
             }
     }
-    if (e) { unified_unmount(v,s); return e; }
+    if (e) { v->save_discarding=true; unified_unmount(v,s); return e; }
     v->file_volume=&r->volume;
     return 0;
 }
@@ -266,11 +276,25 @@ static int unified_create(struct dosvm *v) {
     v->unified=&r->unified; v->unified_phys=phys; v->unified_bytes=bytes; v->info.resident+=bytes;
     return 0;
 }
-static void unified_release(struct dosvm *v) {
-    if (!v->unified) return;
-    dos_unified_destroy(v->unified);       /* closes descriptions, then unmounts */
+static int unified_release(struct dosvm *v) {
+    if (!v->unified) return 0;
+    struct unified_runtime *r=(struct unified_runtime *)v->unified;
+    if (!v->save_discarding) {
+        bool view=dosvm_disk_view_enter(v);
+        int e=r->volume_open ? dos_file_volume_quiesce(&r->volume) : 0;
+        if (!e && r->removable_open) e=dos_file_volume_quiesce(&r->removable);
+        dosvm_disk_view_leave(v,view);
+        /* Retry owns exactly the same runtime, descriptions and mount.
+         * Only an explicit forced close or a device failure may abandon. */
+        if (e && !fs_error_device(e)) return e;
+        if (e && !v->info.cleanup_error) v->info.cleanup_error=e;
+    }
+    if (v->unified->dead) unified_unmount(v,&r->ifs); /* finish a retained final retirement */
+    else dos_unified_destroy(v->unified); /* closes descriptions, then unmounts */
+    if (r->volume_open || r->removable_open) return v->info.cleanup_error ? v->info.cleanup_error : -FS_EBUSY;
     for (unsigned i=0;i<v->unified_bytes/PAGE_SIZE;i++) mm_free(v->unified_phys+i*PAGE_SIZE,MM_VM_PRIVATE);
     v->info.resident-=v->unified_bytes; v->unified=0; v->unified_phys=v->unified_bytes=0;
+    return 0;
 }
 static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector) {
     struct dos_file_frame r=unpack(f);
@@ -501,7 +525,8 @@ int dosvm_file_flush(struct dosvm *v) {
     return dos_file_volume_flush(v->file_volume);
 }
 int dosvm_file_destroy(struct dosvm *v) {
-    unified_release(v);
+    int unified_error=unified_release(v);
+    if (unified_error) return unified_error;
     if (v->files) {
         dos_file_cancel(v->files);
         dosvm_file_dump(v);
@@ -513,6 +538,9 @@ int dosvm_file_destroy(struct dosvm *v) {
     if (v->file_volume) {
         int e=v->save_discarding ? dos_file_volume_abandon(v->file_volume) : dos_file_volume_close(v->file_volume);
         if (e) {
+            /* An orderly admission/cancellation failure retains the mount
+             * and its acknowledged journal records for the next close. */
+            if (!v->save_discarding && !fs_error_device(e)) return e;
             if (!v->info.cleanup_error) v->info.cleanup_error=e;
             /* The worker is joined. Media failure uses failed-mount discard;
              * an interrupted wait or revoked subject uses private abandon,

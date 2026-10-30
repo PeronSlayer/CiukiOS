@@ -1055,6 +1055,8 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
         /* Retain the slots until final-close callbacks finish their I/O. */
         if (d->node->refs==1) {
             if (px_legacy_closed) e=px_legacy_closed(v,d->node);
+            if (d->node->volume && d->node->generation==v->generation[d->node->drive])
+                d->node->volume->capacity_reserved-=d->node->journal_reserved;
             vfs_identity_put(v,d->node->identity);
             memset(d->node,0,sizeof(*d->node));
         } else d->node->refs--;
@@ -2326,8 +2328,21 @@ void vfs_release_lock_owner(struct vfs *v, struct vfs_lock_owner owner) {
 void vfs_release_owner(struct vfs *v,uint64_t owner) {
     vfs_release_lock_owner(v,(struct vfs_lock_owner){VFS_OWNER_NATIVE,owner});
 }
+static int finish_shrink_locked(struct vfs_table *t,struct vfs_description *d) {
+    if (!d || !d->node->shrink.phase) return 0;
+    uint32_t turn=0; int e=0;
+    if (!vfs_turn_held_locked(t->vfs,1u<<d->node->drive))
+        e=vfs_turn_take_locked(t->vfs,1u<<d->node->drive,&turn);
+    if (!e) e=VFS_IO_MODE(t->vfs,VFS_WINDOW_FREE,fat_dos_shrink(d->node->volume,&d->node->entry,
+        &d->node->shrink,d->node->shrink.size));
+    vfs_turn_drop_locked(t->vfs,turn); return e;
+}
 int vfs_close(struct vfs_table *t, int h) {
-    int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"close"); int e=get(t,h) ? 0 : -FS_EBADF; if (!e) e=close_handle(t,(unsigned)h); vfs_unlock(t->vfs); return e;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    operation_tag(t->vfs,"close"); struct vfs_description *d=get(t,h);
+    int e=d ? finish_shrink_locked(t,d) : -FS_EBADF;
+    if (!e) e=close_handle(t,(unsigned)h);
+    vfs_unlock(t->vfs); return e;
 }
 int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {
     if (src->vfs!=dst->vfs || target< -1 || target>=(int)VFS_HANDLES) return -FS_EINVAL;
@@ -2445,13 +2460,16 @@ int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *don
     else if (d->position>UINT32_MAX || n>UINT32_MAX-d->position) e=-FS_EFBIG;
     else if ((e=table_range_check(t,d->node,d,d->position,n,true))) { }
     else if (d->node->log_capacity) e=-FS_EBUSY;
+    else if ((e=finish_shrink_locked(t,d))) { }
     else {
         cache_stream_cancel(&d->stream);
         struct fat_entry before=d->node->entry;
         e=0;
         /* A write slice is one in-flight claim set (256 clusters); a gap
          * before the position is extended in 128 KiB steps first. */
-        size_t limit=(size_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS, extend=limit<131072 ? limit : 131072;
+        size_t limit=(size_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
+        if (d->node->volume->logical_admit && limit>131072) limit=131072;
+        size_t extend=limit<131072 ? limit : 131072;
         while (n && d->position>=(uint64_t)d->node->entry.size+limit && !e) {
             uint64_t end=(uint64_t)d->node->entry.size+extend;
             if (end>d->position) end=d->position;
@@ -2505,6 +2523,7 @@ static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
         !(d->access&VFS_WRITE) || (t->subject && !(d->granted&POLICY_WRITE)) ? -FS_EACCES : 0;
     if (d && d->node->ro && !e) e=-FS_EROFS;
     if (d && d->node->log_capacity && !e) e=-FS_EBUSY;
+    if (!e) e=finish_shrink_locked(t,d);
     if (!e) {
         uint64_t old=d->node->entry.size,start=size<old ? size : old;
         e=table_range_check(t,d->node,d,start,size<old ? old-size : size-old,true);
@@ -2527,6 +2546,8 @@ static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
                 e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
                     .op=FAT_TX_RESERVE,.entry=&d->node->entry,.capacity=(uint32_t)end});
             }
+        } else if (dos && d->node->volume->dev->logical && size<d->node->entry.size) {
+            e=VFS_IO_MODE(t->vfs,VFS_WINDOW_FREE,fat_dos_shrink(d->node->volume,&d->node->entry,&d->node->shrink,(uint32_t)size));
         } else if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     }
@@ -2536,7 +2557,9 @@ int vfs_truncate(struct vfs_table *t, int h, uint64_t size) { return resize_file
 int vfs_dos_resize(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,true); }
 int vfs_commit(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit"); struct vfs_description *d=get(t,h);
-    int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT}); vfs_unlock(t->vfs); return e;
+    int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : finish_shrink_locked(t,d);
+    if (!e && !d->node->ro) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+    vfs_unlock(t->vfs); return e;
 }
 int vfs_completion(struct vfs_table *t, int h, struct cache_completion *out) {
     if (!out) return -FS_EINVAL;
@@ -2645,6 +2668,35 @@ int vfs_journal_read(struct vfs_table *t,int h,struct fat_cursor *cursor,uint32_
     (void)release_description(v,d);
     fs_event_wake(&v->volume_changed); vfs_unlock(v); return e;
 }
+int vfs_journal_reserve(struct vfs_table *t,int h,uint32_t end) {
+    int e=table_live(t); if (e) return e;
+    uint32_t turn; e=handle_lock_writer(t,h,&turn); if (e) return e;
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || d->node->volume->readonly) e=-FS_EROFS;
+    else if (d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity || d->node->volume->dev->logical) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    else if (!(e=table_range_check(t,d->node,d,0,end,true))) {
+        struct fat_volume *vol=d->node->volume;
+        uint32_t cb=(uint32_t)vol->spc*512;
+        uint32_t live=((uint64_t)d->node->entry.size+cb-1)/cb;
+        uint32_t limit=d->node->journal_limit>live ? d->node->journal_limit : live;
+        uint32_t want=((uint64_t)end+cb-1)/cb;
+        uint32_t extra=want>limit ? want-limit : 0;
+        /* In-flight allocators are charged here too, before their FAT
+         * images become visible. The short namespace turn owns all charges. */
+        uint32_t available=vol->free_clusters>vol->capacity_reserved ? vol->free_clusters-vol->capacity_reserved : 0;
+        if (extra>available) e=-FS_ENOSPC;
+        else {
+            vol->capacity_reserved+=extra; d->node->journal_reserved+=extra;
+            d->node->journal_limit=want>limit ? want : limit;
+        }
+    }
+    writer_unlock(t->vfs,turn); return e;
+}
 int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size_t n,size_t *done) {
     if (!done) return -FS_EINVAL;
     *done=0;
@@ -2667,11 +2719,13 @@ int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size
         uint32_t end=at+(uint32_t)n;
         if (end>d->node->entry.size) {
             uint32_t capacity=end<=UINT32_MAX-65535u ? (end+65535u)&~65535u : end;
+            if (d->node->journal_limit && capacity>(uint64_t)d->node->journal_limit*d->node->volume->spc*512u)
+                capacity=end;
             e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
-                .op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=capacity});
+                .op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=capacity,.capacity_claim=&d->node->journal_reserved});
             /* A nearly full disk can still have room for the actual record. */
             if (e==-FS_ENOSPC && capacity!=end) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,
-                (struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=end});
+                (struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=end,.capacity_claim=&d->node->journal_reserved});
         }
         if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
             .op=FAT_TX_LOG_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,
@@ -2711,7 +2765,8 @@ int vfs_journal_append(struct vfs_table *t,int h,uint32_t at,unsigned n,
             struct journal_reader reader={read_data,arg,sent};
             e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
                 .op=FAT_TX_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,.position=at+sent,
-                .size=step,.done=&done,.read_data=journal_read,.read_data_ctx=&reader});
+                .size=step,.done=&done,.read_data=journal_read,.read_data_ctx=&reader,
+                .capacity_claim=&d->node->journal_reserved});
             if (!e && done!=step) e=-FS_EIO;
             sent+=(unsigned)done;
         }

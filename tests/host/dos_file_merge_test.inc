@@ -40,7 +40,7 @@ static void merged_discard_identity_tests(void) {
     OK(vfs_page_get(&private.space,identity,0,&page));
     uint8_t data[512]={0x84}; size_t done=99; fail_write=1;
     CHECK(vfs_write(&private.table,h,data,sizeof(data),&done)==-FS_EIO && !done && private.fat.readonly);
-    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && !private.table_ready && private.mounted);
+    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && private.table_ready && private.mounted && private.table.handles[h]);
     unsigned io=reads+writes+barriers;
     CHECK(dos_file_volume_discard(&private)==-FS_EBUSY && private.mounted);
     vfs_page_put(&private.space,page); /* identity reference alone blocks discard */

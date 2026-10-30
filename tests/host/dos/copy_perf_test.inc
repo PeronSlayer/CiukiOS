@@ -40,9 +40,19 @@ static void *copy_lazy(void *arg) {
 static int copy_timeout_after=-1;
 static int copy_fill_after=-1;
 static unsigned copy_capacity_errors;
+static int copy_slice_room=-1;
 int __real_vfs_write(struct vfs_table *,int,const void *,size_t,size_t *);
 int __wrap_vfs_write(struct vfs_table *t,int h,const void *data,size_t n,size_t *done) {
     bool filled=false;
+    bool slice=copy_slice_room>=0;
+    unsigned slice_pending=0;
+    if (slice) {
+        struct dos_save *s=durability_provider_save();
+        uint8_t sector[512]={0x37}; unsigned at=16000;
+        while (s->pending<3520u-(unsigned)copy_slice_room)
+            OK(commit_volume->provider->write(commit_volume->provider,at++,1,sector));
+        slice_pending=s->pending; copy_slice_room=-1;
+    }
     if (copy_fill_after==0) {
         copy_fill_after=-1; filled=true;
         struct blkdev *p=commit_volume->provider;
@@ -56,6 +66,10 @@ int __wrap_vfs_write(struct vfs_table *t,int h,const void *data,size_t n,size_t 
     }
     if (copy_timeout_after>0) copy_timeout_after--;
     int e=__real_vfs_write(t,h,data,n,done);
+    if (slice) {
+        assert(e==-FS_EAGAIN && !*done && durability_provider_save()->pending==slice_pending);
+        copy_capacity_errors++;
+    }
     if (filled) { assert(e==-FS_EAGAIN); copy_capacity_errors++; }
     return e;
 }
