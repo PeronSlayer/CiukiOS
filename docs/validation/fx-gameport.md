@@ -96,3 +96,87 @@ These measure production C paths with fake trap transport on this host;
 CPU ring transitions, real IRET, QEMU and hardware costs are excluded.
 Exact commands, results, sanitizer limitations and before/after figures are
 recorded in the worktree's `build/codex/fx-gameport-report.md`.
+
+## Amendment 1: startup timer calibration
+
+The pinned load module was recovered again from the verified archive because
+round 1's extracted bytes had been removed. Its length and SHA-256 match the
+221856-byte module recorded above. Disassembly of 1A4C0h–1A5A0h and its
+sound-service callees does **not** place the captured CS:IP there: 1A4C9h is
+an ADD inside the normal ISR, whose register-saving entry is 1A494h.
+The calibration ISR is instead at 19E29h, offset 0049h in segment 19DEh.
+Its relocatable DS immediate is 288Fh. With module base 11B3h, both the
+captured CS=2B91h and DS=3A42h agree exactly. The directive's conditional
+module-base inference of linear 11490h is therefore superseded.
+
+The captured 0070h is the calibration ISR's IRET (module 19E50h); 00A0h is
+the foreground OR/JNZ memory loop (19E80h), not an ISR instruction. The
+foreground stores FFFFh into DS:D3B8h and waits for zero. The ISR saves CX
+at DS:D24Eh, increments D3B8h, sends EOI, restores registers and returns.
+It has no calls, device-status polling or CX countdown. After seeing zero,
+the foreground counts down CX until bit 0 becomes set by the next tick.
+It repeats ten times. This matches the released
+[Keen Dreams sound manager](https://github.com/keendreams/keen/blob/master/id_sd.c),
+`SDL_TimingService` and `SDL_InitDelay`. D3B4h/D3B6h belong to the later
+normal game-clock ISR and are not incremented during this calibration.
+The observed DS is correct; CX=FFFFh and SI=DI=0 fit the first alignment
+wait. The samples show foreground execution and completed IRETs, not proof
+of recursive ISR entry.
+
+The later ISR calls the PC-speaker service (19F59h), AdLib effects service
+(1A1FAh), and, in its fast branch, music service (1A284h), plus optional
+guest hook and old BIOS-vector calls. Those routines access 61h/42h/43h
+and fixed sequences of 388h status reads around 389h writes. They do not
+provide the captured wait. OPL status, BLASTER A220 I7 D1 and DSP readiness
+are not inputs to the calibration's memory test.
+
+On a PC, the [Intel 8254 mode-3 counter](https://www.scs.stanford.edu/10wi-cs140/pintos/specs/8254.pdf)
+generates periodic edges and the [8259A](https://pdos.csail.mit.edu/6.828/2010/readings/hardware/8259A.pdf)
+retains requests in IRR/ISR, without a multi-tick software backlog. A short
+ISR at the programmed divisor 04A9h leaves foreground time between ticks.
+[DOSBox Staging's PIT0_Event](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/timer.cpp)
+schedules the next edge in emulated time; its
+[PIC model](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/pic.cpp)
+latches requests. CiukiOS's host-time catch-up queue differs: when monitor
+service lasts a timer period, the old half-period test, measured from IRQ
+assertion, is already satisfied at IRET. Every return can immediately
+dispatch another owed tick; the foreground never observes the zero wrap.
+This is starvation by sequential handlers, even with the existing same-IRQ
+nesting guard. It is a reproducible host mechanism; the lead must establish
+its effect on the complete game with QEMU.
+
+Implementation decision: restart the existing half-period catch-up pace
+when a tracked IRQ0 handler completes. Apply it to real-mode returns and
+protected-mode/reflected returns, including exact-context resynchronization.
+Round the interval up to a whole PIT clock so divisor 1 cannot turn it into
+an immediate catch-up chain.
+Keep new PIT edges, counter/latch state, PIC priority/EOI, other IRQs, the
+four-tick backlog and the timeout policy. This is a virtual-timer scheduling
+policy, not an extra 8259A register behavior. The
+[Microsoft enhanced-mode DDK](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+describes separate EOI and IRET callbacks and timer flow control; it does
+not specify this half-period policy. No NTVDM inference is used.
+
+Cosmo's aggregate PIC/PIT exit counts alone do not identify its wait or
+establish this cause. Its precise calibration sequence and complete startup
+time remain lead-owned runtime checks.
+
+The independent C regression models the two foreground memory waits and
+the calibration ISR's increment, with production PIT/PIC, EOI, IRET and
+DPMI reflection. It does not execute extracted game instructions or measure
+native CPU speed. It runs ten calibrations in all six delivery modes with
+0/1/2/8 ms ISR stalls, at divisor 1193 and the minimum divisor 1. The original
+production sources fail the first 1 ms stall: IRET immediately delivers
+another IRQ0. With completion pacing, each case observes zero and then the
+next tick, finishing ten waits in 21/41/61/181 ms at divisor 1193, or
+20/40/60/180 ms at divisor 1. The 140 Hz, five-second early-EOI regression
+still delivers all 704 edges with zero lost ticks and a maximum two-tick
+backlog in the 5/8/11/20 ms stall envelopes. Exact protected-mode context
+returns also honor the catch-up delay; a new PIT edge keeps its cadence.
+
+The complete DOS host harness reaches 62809384 checks. Sanitized acceptance
+remains incomplete because LeakSanitizer cannot inspect processes in this
+sandbox; leak detection was not disabled. Exact commands, every nonzero
+exit, additional audio/latency results and remaining runtime work are in
+`build/codex/fx-gameport2-report.md`. No QEMU or image-build evidence is
+claimed for this amendment.

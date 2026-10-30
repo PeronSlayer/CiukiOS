@@ -197,8 +197,9 @@ static void pit_irq0(struct dosvm *v, uint32_t edges)
     if (!owed) return;
     /* fx-dospic: new AND owed edges wait for the handler's IRET/timeout,
      * independently of DMX's early EOI. An owed edge additionally waits
-     * for EOI and half a period, as before. See fx-dospic.md. */
-    uint32_t half = v->pit.channel[0].reload / 2u;
+     * for EOI and half a period since assertion or handler completion,
+     * whichever is later. See fx-dospic.md and fx-gameport.md. */
+    uint32_t half = (v->pit.channel[0].reload + 1u) / 2u; /* at least one CLK */
     bool paced = edges || (!in_service && v->pit.clocks - v->pit.irq0_clock >= half);
     if (!held && !requested && paced) {
         dosvm_irq_raise(v->info.key, 0);

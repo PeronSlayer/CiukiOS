@@ -35,8 +35,22 @@ static void dosvm_rm_irq_return(struct dosvm *v, uint16_t ss, uint16_t sp)
 {
     uint32_t flags = irq_save();
     for (unsigned irq = 0; irq < 16; irq++)
-        if (v->irq.rm[irq].active && v->irq.rm[irq].ss == ss && v->irq.rm[irq].sp == sp)
+        if (v->irq.rm[irq].active && v->irq.rm[irq].ss == ss && v->irq.rm[irq].sp == sp) {
             v->irq.rm[irq].active = false;
+            if (!irq) v->pit.irq0_clock = v->pit.clocks;
+        }
+    irq_restore(flags);
+}
+
+/* Completion restarts catch-up pacing, rather than immediately chaining
+ * another overdue PIT tick into a slow ISR's IRET. Keep timeout accounting
+ * separate: expiry alone is not proof of return. See fx-gameport.md. */
+void dosvm_irq_complete(struct dosvm *v, const struct dpmi_record *r)
+{
+    dosvm_isr_end(v, r);
+    if (!(r->flags & DPMI_RF_HWINT) || !r->isr_measured || r->isr_irq) return;
+    uint32_t flags = irq_save();
+    v->pit.irq0_clock = v->pit.clocks;
     irq_restore(flags);
 }
 
@@ -56,8 +70,8 @@ void dosvm_irq_release(struct dosvm *v)
             dosvm_idle_wake(v);
         }
     }
-    /* A return may release an already paced tick at this very boundary.
-     * With no elapsed clocks this cannot create a new PIT edge. */
+    /* Owed ticks wait half a period after IRQ0 completion. With no elapsed
+     * clocks this cannot create a new PIT edge or an immediate ISR chain. */
     if (v->pit.owed && !dosvm_irq_held(v, 0)) dosvm_pit_advance(v, 0);
     irq_restore(flags);
 }

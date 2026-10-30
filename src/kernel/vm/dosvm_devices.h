@@ -17,8 +17,9 @@ struct dosvm_pit_channel {
 /* fx-16/fx-dospic: IRQ0 edges that found its handler still running, IRQ0
  * still requested (or arrived together in one advance) are owed and
  * re-raised once the guest has finished the
- * previous one, at most one per half timer period (VPICD IRET/timeout
- * guard plus paced reinjection). At most DOSVM_PIT_OWED_MAX ticks are owed;
+ * previous one. Catch-up waits half a timer period after completion, so
+ * slow handlers leave foreground time (VPICD IRET/timeout guard plus
+ * paced reinjection). At most DOSVM_PIT_OWED_MAX ticks are owed;
  * beyond, the guest is slower than its own timer and the edge is dropped
  * (counted). */
 #define DOSVM_PIT_OWED_MAX 4u
@@ -26,7 +27,7 @@ struct dosvm_pit {
     struct dosvm_pit_channel channel[3];
     uint8_t speaker;
     uint32_t owed, owed_max;
-    uint64_t edges, dropped_ticks, clocks, reinjected, lost_edges, irq0_clock;
+    uint64_t edges, dropped_ticks, clocks, reinjected, lost_edges, irq0_clock; /* last assertion/completion */
 };
 struct dosvm_kbd {
     uint8_t bytes[DOSVM_KBD_BYTES], held[64];

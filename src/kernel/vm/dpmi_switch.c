@@ -459,7 +459,7 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
         return -EFAULT;
     struct v86_frame result = *f;
     bool result_vif = v->monitor.vif;
-    dosvm_isr_end(v, &rec);
+    dosvm_irq_complete(v, &rec);
     pop_record(v);
     dpmi_set_pm(v, rec.saved_pm);
     *f = rec.saved;
