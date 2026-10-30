@@ -53,7 +53,7 @@ def load(root=ROOT):
         require(title['audio'] in ('digital', 'opl', 'both'), 'audible title required')
         require(title['music'] in ('digital', 'opl', 'general-midi'), 'music source')
         for phase in ('enter', 'play', 'quit'):
-            validate_keys(title[phase])
+            validate_inputs(title[phase])
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -190,6 +190,34 @@ def validate_keys(keys):
     require(isinstance(keys, list) and 1 <= len(keys) <= 64, '1..64 key chords')
     for key in keys:
         acceptance.chord(key)
+
+
+def validate_inputs(inputs):
+    """One game input phase (enter, play, quit): 1..64 key chords, optionally
+    separated by timed pauses {"wait": seconds} that press no key. A screen
+    fade or load is a timing fact, not a key event (Wolf3D drops keys pressed
+    while it fades: IN_StartAck clears them), so the 64 limit counts keys only."""
+    require(isinstance(inputs, list), 'game input list')
+    waits = [item for item in inputs if isinstance(item, dict)]
+    validate_keys([item for item in inputs if not isinstance(item, dict)])
+    for item in waits:
+        require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
+                'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
+    require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
+
+
+def input_actions(inputs):
+    """Acceptance actions for a validated input phase: each key held GAME_HOLD s
+    with GAME_PAUSE s after it; a wait is a sleep that adds to that pause."""
+    actions = []
+    for item in inputs:
+        if isinstance(item, dict):
+            actions.append({'sleep': item['wait']})
+        elif actions and 'keys' in actions[-1]:
+            actions[-1]['keys'].append(item)
+        else:
+            actions.append({'keys': [item], 'pause': GAME_PAUSE, 'hold': GAME_HOLD})
+    return actions
 
 
 def validate_files(files):
@@ -679,6 +707,9 @@ def fetch(title, pin, root=ROOT, lead_pin=False):
 
 
 GAME_HOLD = 0.2   # seconds a game key stays down (acceptance KEY_HOLD is 0.06)
+GAME_PAUSE = 1    # seconds after each game key
+MAX_WAIT = 120    # one timed pause with no key
+MAX_WAITS = 600   # all timed pauses of one input phase
 
 
 def acceptance_case(title, role='single'):
@@ -709,7 +740,8 @@ def acceptance_case(title, role='single'):
         # DOS games poll their key state once per frame (Wolf3D's menu reads Keyboard[], not a
         # key buffer): a 60 ms press is missed under TCG (wolf3d gameplay c7bd00bf, 67674443:
         # one of five ups registered). Held 0.2 s, as the installer calibrations do.
-        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': [{'keys': title['enter'], 'pause': 1, 'hold': GAME_HOLD}]},
+        # Screen fades and loads are timed waits in the input list, not padding keys.
+        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': input_actions(title['enter'])},
     ]
     if title['audio'] in ('digital', 'both'):
         steps.append({'name': 'digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
@@ -727,8 +759,8 @@ def acceptance_case(title, role='single'):
     steps += [
         {'name': 'gameplay', 'check': 'gameplay', 'settle': 10, 'screen': {'desktop': False},
          'note': 'precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role'},
-        {'name': 'play', 'check': 'gameplay', 'actions': [{'keys': title['play'], 'pause': 1, 'hold': GAME_HOLD}, {'sleep': 30}]},
-        {'name': 'quit', 'check': 'exit', 'actions': [{'keys': title['quit'], 'pause': 1, 'hold': GAME_HOLD}]},
+        {'name': 'play', 'check': 'gameplay', 'actions': input_actions(title['play']) + [{'sleep': 30}]},
+        {'name': 'quit', 'check': 'exit', 'actions': input_actions(title['quit'])},
         {'name': 'returned', 'check': 'exit', 'timeout': 120,
          'wait': r'^\[console\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$'},
         {'name': 'cleanup', 'check': 'cleanup', 'timeout': 120,
@@ -737,8 +769,9 @@ def acceptance_case(title, role='single'):
     ]
     if title['coverage_targets']['mouse']:
         step = next(s for s in steps if s.get('name') == 'play')
-        step['actions'].insert(1, {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1})
-        step['actions'].insert(2, {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1})
+        at = len(step['actions']) - 1   # after the play inputs, before the 30 s of play
+        step['actions'].insert(at, {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1})
+        step['actions'].insert(at + 1, {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1})
     base['steps'] = steps
     return base
 

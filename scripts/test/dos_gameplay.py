@@ -29,7 +29,7 @@ def validate_steps(value, title):
     cal.require(type(value['schema_version']) is int and value['schema_version'] == 1 and value['title'] == title['id']
                 and value['profile'] == cal.PROFILE, 'gameplay step identity')
     for phase in ('enter', 'play', 'quit'):
-        games.validate_keys(value[phase])
+        games.validate_inputs(value[phase])
     region = value['region']
     cal.require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region)
                 and min(region[2:]) > 0, 'gameplay checkpoint region')

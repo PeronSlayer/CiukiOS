@@ -212,6 +212,32 @@ choose an identifying, deterministic portion of the first in-game screen that
 fits the actual full-screen geometry. Fixed pacing is the acceptance recipe's
 own pacing (enter settle 5 s, checkpoint settle 10 s, play 30 s).
 
+### Timed waits in game input (lead decision 2026-10-30 09:35)
+
+Each key in `enter`, `play` and `quit` is held 0.2 s (`GAME_HOLD`), with 1 s
+(`GAME_PAUSE`) after it. A game drops keys pressed while it fades or loads
+a screen. Wolf3D's `IN_StartAck` clears them, and each transition takes 3-5 s
+with six guests (calibration wolf3d sound-setup-4..6). The gameplay run
+ff89e80b on image 90e64163 sent one key every 1.2 s and reached the menu on
+the fourth `up`. An input list may therefore hold timed pauses with no key:
+
+```json
+"enter": [{"wait": 5}, "ret", {"wait": 7}, "ret", {"wait": 8}, "up", "ret"]
+```
+
+A wait is `{"wait": seconds}`, with 0 < seconds <= 120. Each phase allows at
+most 600 s of waits in total and still needs 1..64 key chords; the 64 limit
+counts keys only. `dos_games.input_actions` turns the list into acceptance
+actions: consecutive keys become one `keys` action and each wait becomes a
+`sleep` that adds to the 1 s after the previous key. Key-only lists produce
+exactly the actions they produced before waits existed. Padding keys (keys
+assumed to be harmless on some screens) are not used, because they tie the
+route to engine details. The same grammar applies to the promoted phases in
+`games20.json`. IPX `host_input`/`join_input` stay key-only. Host tests:
+`GameplayTests.test_waits_are_timed_pauses_and_the_key_limit_counts_keys_only`,
+`test_exploration_with_waits_sleeps_without_pressing_keys`, and
+`CatalogTests.test_timed_waits_in_title_inputs_are_sleeps_and_mouse_stays_before_play`.
+
 Exploration stages the pinned installed tree and the temporary Games shortcut,
 then executes the complete single-player acceptance recipe, including actual
 fullscreen, digital/OPL/MIDI observations, play, natural return, VM cleanup and

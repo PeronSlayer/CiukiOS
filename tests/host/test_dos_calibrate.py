@@ -1500,6 +1500,47 @@ class GameplayTests(Base):
         self.assertEqual(cal.main(['review', '--gameplay', '--title', 'heretic'], self.root), 0)
         self.assertTrue((self.root / gameplay.OUTPUT / 'heretic/review.html').is_file())
 
+    def test_waits_are_timed_pauses_and_the_key_limit_counts_keys_only(self):
+        # Lead 2026-10-30 09:35: a fade or load is a timed pause with no key, never padding keys.
+        wait = lambda seconds: {'wait': seconds}
+        title, _ = games.title_for('heretic', self.root)
+        held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
+        self.value['enter'] = [wait(5), 'esc', wait(2.5), 'ret', 'ret', wait(8), 'ret']
+        self.value['quit'] = ['y', wait(2), 'y']
+        case = gameplay.recipe(self.value, root=self.root)
+        gameplay.validate_case(case, self.root)
+        steps = {s.get('name'): s for s in case['steps']}
+        self.assertEqual(steps['enter-game']['actions'], [
+            {'sleep': 5}, {'keys': ['esc'], **held}, {'sleep': 2.5}, {'keys': ['ret', 'ret'], **held},
+            {'sleep': 8}, {'keys': ['ret'], **held}])
+        self.assertEqual(steps['quit']['actions'], [{'keys': ['y'], **held}, {'sleep': 2}, {'keys': ['y'], **held}])
+        identity = gameplay.steps_identity(self.value)
+        self.assertNotEqual(identity, gameplay.steps_identity({**self.value, 'enter': [wait(6), *self.value['enter'][1:]]}))
+        # 64 keys with waits between them are valid; a 65th key is refused whatever the waits.
+        gameplay.validate_steps({**self.value, 'enter': ['up'] * 32 + [wait(1)] + ['down'] * 32}, title)
+        gameplay.validate_steps({**self.value, 'enter': [wait(120)] * 5 + ['ret']}, title)
+        refused = [['up'] * 33 + [wait(1)] + ['down'] * 32,          # 65 keys
+                   [wait(5)],                                      # no key at all
+                   [wait(0), 'ret'], [wait(-1), 'ret'], [wait(121), 'ret'],
+                   [wait(True), 'ret'], [wait('5'), 'ret'], [wait(float('nan')), 'ret'], [wait(float('inf')), 'ret'],
+                   [{'wait': 5, 'keys': 'x'}, 'ret'], [{'sleep': 5}, 'ret'], [{}, 'ret'],
+                   [wait(120)] * 5 + [wait(1), 'ret'],              # 601 s of waits in one phase
+                   ['ret', wait(1), 'no-such-key']]
+        for enter in refused:
+            with self.subTest(enter=enter), self.assertRaises(ValueError):
+                gameplay.validate_steps({**self.value, 'enter': enter}, title)
+        with self.assertRaises(ValueError):
+            gameplay.validate_steps({**self.value, 'play': [wait(3)]}, title)
+
+    def test_exploration_with_waits_sleeps_without_pressing_keys(self):
+        self.value['enter'] = [{'wait': 3}, 'esc', {'wait': 2.5}, 'ret', 'ret', 'ret']
+        cal.write_json(self.path, self.value)
+        _, report = self.exploration()
+        self.assertTrue(report['complete'])
+        enter = next(s for s in report['acceptance']['steps'] if s['name'] == 'enter-game')
+        self.assertEqual([x['sleep'] for x in enter['stimuli'] if 'sleep' in x], [3, 2.5])
+        self.assertEqual([x['keys'] for x in enter['stimuli'] if 'keys' in x], ['esc', 'ret', 'ret', 'ret'])
+
     def test_refuses_changed_steps_changed_captures_and_incomplete_exploration(self):
         _, report = self.exploration()
         self.value.update(verified=True)
