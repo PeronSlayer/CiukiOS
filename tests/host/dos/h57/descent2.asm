@@ -190,6 +190,7 @@ start:
     mov ah,0x3e
     int 0x21
     EXPECT jnc,35
+    call advanced_buffers
     push cs
     pop ds
     mov si,success
@@ -227,3 +228,5 @@ failure db 'H57 descent2-buffer-sequence FAIL (CPU stop is assertion number)',10
 payload times 1267 db 0
 times 512 db 0
 stack_top:
+
+%include "tests/host/dos/h57/linear_buffers.inc"

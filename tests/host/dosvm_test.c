@@ -816,6 +816,27 @@ static void test_memory_disk(void)
     CHECK(dosvm_write(a,0xBFFF0,bytes,32)==-EFAULT); CHECK(dosvm_read(a,0xBFFF0,got,16)==0 && got[0]==0x20 && got[1]==0x07); /* f3-02: cleared mode 3 text cell through the VGA model */
     uint32_t x=0x12345678,y=0; CHECK(dosvm_write(a,0,&x,4)==0 && dosvm_set_a20(a,false)==0);
     CHECK(dosvm_read(a,0x100000,&y,4)==0 && y==x); CHECK(dosvm_set_a20(a,true)==0 && dosvm_read(a,0x100000,&y,4)==0 && !y);
+    /* fx-d2adv2: same 32-byte read spans ROM/HMA with A20 on and
+     * ROM/low-memory with A20 off, using production mappings/copies. */
+    uint8_t saved_low[16],saved_hma[16],rom[16],cross[32];
+    CHECK(!dosvm_read(a,0,saved_low,16) && !dosvm_read(a,0x100000,saved_hma,16));
+    CHECK(!dosvm_read(a,0xffff0,rom,16));
+    memset(bytes,0x39,16); CHECK(!dosvm_write(a,0,bytes,16));
+    memset(bytes,0xc6,16); CHECK(!dosvm_write(a,0x100000,bytes,16));
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        CHECK(!dosvm_set_a20(a,enabled));
+        CHECK(!dosvm_read(a,0xffff0,cross,sizeof(cross)) && !memcmp(cross,rom,16));
+        for (unsigned i=16;i<32;i++) CHECK(cross[i]==(enabled ? 0xc6 : 0x39));
+        CHECK(dosvm_write(a,0xffff0,bytes,32)==-EFAULT);
+        CHECK(!dosvm_read(a,0xffff0,got,32) && !memcmp(got,cross,32));
+        CHECK(dosvm_range(a,0x10ffe0,16,true) && !dosvm_range(a,0x10ffe0,17,true));
+        memset(bytes,0x5a,17); CHECK(!dosvm_write(a,0x10ffe0,bytes,16));
+        CHECK(dosvm_write(a,0x10ffe0,bytes,17)==-EFAULT);
+        CHECK(!dosvm_read(a,0x10ffe0,got,16) && !memcmp(got,bytes,16));
+    }
+    CHECK(!dosvm_write(a,0,saved_low,16) && !dosvm_write(a,0x100000,saved_hma,16));
+    memset(bytes,0x7b,sizeof(bytes));
+    puts("fx-d2adv2 dosvm: PASS A20 crossing, ROM permissions, exact upper bound");
     CHECK(dosvm_disk_write(a,77,bytes)==0 && dosvm_disk_read(a,77,got)==0 && !memcmp(bytes,got,512));
     CHECK(dosvm_disk_read(b,77,got)==0 && memcmp(bytes,got,512));
     memset(bytes,0x42,512); CHECK(dosvm_disk_write(a,77,bytes)==0 && a->sector_count==1);

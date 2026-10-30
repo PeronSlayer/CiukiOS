@@ -6,6 +6,7 @@ mkdir -p build/host/dos
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
+    -Wl,--wrap=vfs_read,--wrap=vfs_write \
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=aligned_alloc,--wrap=free \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/path.c \
     src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \

@@ -45,6 +45,12 @@ Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice
 H57 also always runs an independent Descent II file-buffer sequence: a
 1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
 then 9,000-byte reads/writes across the segment and native chunk boundaries.
+It also checks the exact 0x10FFEF upper bound, one-byte overflow, A20 HMA/low
+aliases, and first/second native read/write failures. Fault port EBh values
+40h/41h inject EACCES on native read 1/2; 42h/43h inject ENOSPC on write 1/2.
+Earlier chunks use real VFS/FAT. A20 port 92h changes the host fixture's
+memory alias, with production mapping coverage in `dosvm_test.c`.
+See [fx-d2adv2](../../../docs/validation/fx-d2adv2.md).
 The optional original Descent II installer runs from the pinned local archive:
 
 ```sh
