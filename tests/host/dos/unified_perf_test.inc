@@ -31,6 +31,23 @@ static unsigned perf_pakread_late,perf_pakread_expired;
 static uint64_t pakread_chain_before,pakread_fat_before;
 static uint64_t pakread_chain_max,pakread_fat_max;
 static unsigned pakread_blocks;
+static uint64_t pakread_requests,pakread_steps,pakread_steps_max;
+static bool pakread_hot,pakread_exact,pakread_measure;
+static uint64_t pakread_hot_requests,pakread_hot_steps,pakread_hot_max;
+static unsigned pakread_hot_windows;
+/* Count the actual fork's IFS requests, including nested physical BASE.IMG
+ * reads. Inner VFS evidence is returned to its enclosing read once. */
+void fs_read_observer(const struct fs_read_evidence *e) {
+    const struct vfs_request *r=fs_request_current();
+    if (!perf_pakread || !IFS.active || (r && r->read_evidence)) return;
+    pakread_requests++; pakread_steps+=e->chain_steps;
+    if (e->chain_steps>pakread_steps_max) pakread_steps_max=e->chain_steps;
+    if (pakread_hot) {
+        pakread_hot_requests++; pakread_hot_steps+=e->chain_steps;
+        if (e->chain_steps>pakread_hot_max) pakread_hot_max=e->chain_steps;
+        if (pakread_exact && !pakread_measure) assert(e->chain_steps<=64);
+    }
+}
 static bool perf_threaded,perf_no_kick;
 static bool perf_hard_cap,perf_cap_wait;
 static bool perf_slow,perf_stall,perf_stalled;
@@ -440,6 +457,15 @@ static void perf_cleanup(void) {
         if (perf_pakread) printf("H57 PAKREAD late=%u expired=%u base_blocks=%u max_chain=%llu max_fat=%llu\n",
             perf_pakread_late,perf_pakread_expired,pakread_blocks,
             (unsigned long long)pakread_chain_max,(unsigned long long)pakread_fat_max);
+        if (perf_pakread) printf("H57 CHAINCACHE requests=%llu steps=%llu max_steps=%llu backing=interleaved-clusters\n",
+            (unsigned long long)pakread_requests,(unsigned long long)pakread_steps,
+            (unsigned long long)pakread_steps_max);
+        if (perf_pakread) {
+            printf("H57 CHAINCACHE hot_windows=%u hot_requests=%llu hot_steps=%llu hot_max=%llu exact=%u\n",
+                pakread_hot_windows,(unsigned long long)pakread_hot_requests,
+                (unsigned long long)pakread_hot_steps,(unsigned long long)pakread_hot_max,pakread_exact);
+            assert(!pakread_hot && pakread_hot_windows==4 && pakread_hot_requests>=960);
+        }
         free(perf_disk); return;
     }
     unsigned pages=512u*1024*1024/4096;

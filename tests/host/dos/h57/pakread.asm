@@ -170,6 +170,34 @@ contents:
     mov dword [position], DIR_OFFSET
     mov word [amount], DIR_BYTES
     call read_pattern
+    ; fx-chaincache: Quake visits random lumps after the tail directory.
+    ; Exercise every retained SFT through real INT 21h calls, including
+    ; backward seeks and tiny reads, with the same byte oracle as above.
+    mov byte [stage], 10
+    mov al, 0f8h                    ; host counter: random-read window begins
+    out 0e9h, al
+    mov dword [random_seed], 1996h
+    mov word [random_left], 240
+.lumps:
+    mov eax, [random_seed]
+    imul eax, eax, 1664525
+    add eax, 1013904223
+    mov [random_seed], eax
+    xor edx, edx
+    mov ecx, FILE_SIZE-16384-12
+    div ecx
+    add edx, 12                     ; exclude the synthetic PACK header
+    mov [position], edx
+    mov bx, [random_left]
+    and bx, 3
+    shl bx, 1
+    mov ax, [lump_sizes+bx]
+    mov [amount], ax
+    call read_pattern
+    dec word [random_left]
+    jnz .lumps
+    mov al, 0f9h
+    out 0e9h, al
     mov byte [stage], 5
     mov dword [position], 16*1024*1024-19
     mov word [amount], 8192
@@ -311,6 +339,9 @@ stage db 0
 handle dw 0
 position dd 0
 amount dw 0
+random_seed dd 0
+random_left dw 0
+lump_sizes dw 28,512,4096,16384
 rseg dw 0
 pm db 0
 entry dd 0

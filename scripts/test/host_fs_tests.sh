@@ -22,6 +22,11 @@ if [[ ${1:-} == --owner-policy ]]; then
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
     exit 0
 fi
+if [[ ${1:-} == --chaincache ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/chaincache.py --evidence "${@:2}"
+    exit 0
+fi
 # The RAM logger's production pacing/retention model uses this runner's
 # standard filesystem sanitizer policy; no disk/image fixture is needed.
 if [[ ${1:-} == --bootlog ]]; then
@@ -537,6 +542,10 @@ rm -f build/host/fs/cursor32.img
 
 }
 host_run_group cluster-cursor group_cluster_cursor
+group_chaincache() {
+python3 -B tests/host/fs/chaincache.py
+}
+host_run_group chaincache group_chaincache
 group_registry_commit() {
 # w32srv registry directory commit (apps/w32srv/directory.c over posix_io.c)
 # replayed on the production FAT32/VFS with the guest's 4 KiB clusters and an

@@ -25,9 +25,18 @@ enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_
  * the target is at or after it, else from sf_firclus). It is a hint, valid
  * only while the entry still names the same first cluster and chain
  * generation; volatile, never encoded on disk. A zero cursor is empty. */
-/* run0 (fx-16): clusters 0..run0-1 of the chain are first..first+run0-1,
- * learned by a read walk under this chain generation (0 = not known). */
-struct fat_cursor { uint64_t generation; uint32_t first, index, cluster, run0; };
+/* fx-chaincache: eight verified constant-stride runs per open file, most recent
+ * first. count includes the first cluster. The generation also retires these
+ * runs; no allocation, on-disk metadata or independent write state. */
+#define FAT_CURSOR_RUNS 8u
+/* Entries retain only a write position; read runs belong to open objects. */
+struct fat_write_cursor { uint64_t generation; uint32_t first, index, cluster; };
+struct fat_cursor_run { uint32_t index, cluster, count; int32_t stride; };
+struct fat_cursor {
+    uint64_t generation;
+    uint32_t first, index, cluster;
+    struct fat_cursor_run runs[FAT_CURSOR_RUNS];
+};
 /* f1-93b: a directory walk position, the (cluster index -> cluster) pair of
  * a directory chain, carried across directory steps (a readdir cursor, a
  * resumed lookup). Valid only while the volume's mutation_sequence and
@@ -54,7 +63,7 @@ struct fat_entry {
              * taken under another stamp are never followed. Not encoded on disk. */
             uint64_t chain_generation;
             /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
-            struct fat_cursor write_cursor;
+            struct fat_write_cursor write_cursor;
         };
     };
 };

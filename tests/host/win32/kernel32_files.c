@@ -474,6 +474,9 @@ static void amendment_files(void) {
   close_handle(h);
   puts("PASS amendment common owner locks shared high ranges delete sharing pending-close protected-handle rename");
 }
+#ifdef CHAINCACHE_PATHS
+#define main kernel32_fixture_main
+#endif
 int main(int argc, char **argv) {
   CHECK(argc == 3);
   ram = calloc(HOST_PAGES, PAGE_SIZE);
@@ -701,3 +704,7 @@ int main(int argc, char **argv) {
        "directories find");
   return 0;
 }
+
+#ifdef CHAINCACHE_PATHS
+#undef main
+#endif

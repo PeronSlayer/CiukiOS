@@ -24,7 +24,7 @@ void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
 enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VFS_WAIT_TRANSPORT,VFS_WAIT_CACHE };
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
-struct fs_read_evidence { uint32_t bytes,hits; };
+struct fs_read_evidence { uint32_t bytes,hits,chain_steps; };
 struct fs_flush_evidence { uint64_t bytes; uint32_t ms; };
 struct vfs_request {
     void *arg; uint64_t deadline;
@@ -62,6 +62,24 @@ struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const s
 void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
 void fs_request_leave(struct fs_request_scope *);
 const struct vfs_request *fs_request_current(void);
+/* One actual FAT link decode, including resident hits and backing-file I/O.
+ * Nested reads return their work to the enclosing read at scope retirement. */
+static inline void fs_read_chain_step(void) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) r->read_evidence->chain_steps++;
+}
+static inline void fs_read_evidence_finish(struct fs_read_evidence *e) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) {
+        struct fs_read_evidence *parent=r->read_evidence;
+        parent->chain_steps+=e->chain_steps;
+        parent->hits=e->hits>UINT32_MAX-parent->hits ? UINT32_MAX : parent->hits+e->hits;
+    }
+#ifdef FS_HOST
+    void fs_read_observer(const struct fs_read_evidence *) __attribute__((weak));
+    if (fs_read_observer) fs_read_observer(e);
+#endif
+}
 /* Opaque identity of the calling task (pthread on the host). Used only to
  * recognise the owner of an f1-89 writer turn; never dereferenced. */
 uintptr_t fs_task_token(void);
