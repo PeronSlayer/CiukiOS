@@ -33,7 +33,7 @@ static void m_release(void *a) { (void)a; }
 static const struct dos_file_ops OPS={.check=m_check,.read=m_read,.write=m_write,.release=m_release};
 
 /* ---- fixture backend: one live reference per published transition ---- */
-static struct { unsigned fail_event,fail_at,seen[9],prepared,committed,destroyed; int live; enum dos_file_result answer; unsigned completes; } B;
+static struct { unsigned fail_event,fail_at,seen[9],prepared,committed,destroyed; int live; enum dos_file_result answer; unsigned completes; bool raise; } B;
 static int b_prepare(void *a,unsigned e,uint16_t psp,uint16_t parent) {
     (void)a; (void)psp; (void)parent; B.seen[e]++;
     if (e==B.fail_event && B.seen[e]==B.fail_at) return 8;
@@ -48,6 +48,7 @@ static enum dos_file_result b_request(void *a,unsigned role,struct dfv2_call *k,
     (void)a; (void)role;
     if (B.answer==DOS_FILE_DONE) { k->ax=0x1234; k->flags&=~1u; }
     if (B.answer==DOS_FILE_PENDING) *c=(struct dfv2_critical){0x1a02,0x0c,0,0,false};
+    if (B.raise) *c=(struct dfv2_critical){0x1902,0x0a,0,0,true};
     return B.answer;
 }
 static enum dos_file_result b_complete(void *a,unsigned reply,struct dfv2_call *k) {
@@ -620,16 +621,39 @@ static void caller_frames(void) {
             CHECK(writes==1 && writes_lo[0]==c+0xe && writes_hi[0]==c+0x24);
             CHECK(!memcmp(guest+ir,snap_guest+ir,24));
             CHECK(U.serial==serial);
-        } else CHECK(r==DFV2_REFUSED && unchanged() && writes==0);
+        } else {
+            if (r!=DFV2_REFUSED || !unchanged() || writes)
+                fprintf(stderr,"H56 caller frame case=%u outcome=%u writes=%u reason=%s\n",i,r,writes,U.why ? U.why : "none");
+            CHECK(r==DFV2_REFUSED && unchanged() && writes==0);
+        }
     }
     printf("H56 caller frames: %s direct LFN/drive calls in conventional/published UMB memory; "
            "unpublished, bounds, wrap, VGA/ROM/EMS, register/FLAGS mismatch and unreadable frames refused\n",verdict());
 }
 
+static void direct_critical(void) {
+    fresh(); CHECK(do_register()==DFV2_RESUME && do_final()==DFV2_RESUME && U.bound);
+    uint32_t ir=LIN(0x3000,0xfe8),c=LIN(DRV,CALL);
+    const uint16_t regs[12]={0x716c,0x42,0,0x12,0x100,0x200,0x3456,0x3000,0x3000,0x100,0x4000,0x3203};
+    for (unsigned i=0;i<12;i++) w16(ir+2*i,regs[i]);
+    for (unsigned retry=0;retry<2;retry++) {
+        prepare_call(DFV2_ROLE_DIRECT,regs[0],regs[1],regs[2],regs[3]);
+        w16(c+0x10,regs[11]);
+        for (unsigned i=4;i<9;i++) w16(c+0x12+2*i,regs[i]);
+        w16(c+0x24,0x3000); w16(c+0x26,0xfe8); w16(c+0x2a,(uint16_t)retry);
+        B.answer=DOS_FILE_DONE; B.raise=!retry; snapshot(); struct dos_file_frame f=live(DFV2_ROLE_DIRECT);
+        CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && !memcmp(guest+ir,snap_guest+ir,24));
+        CHECK(status()==(retry ? DFV2_STATUS_DONE : DFV2_STATUS_CRITICAL));
+        CHECK(out_ax()==(retry ? 0x1234 : 0x1902));
+        CHECK(r16(c+0x14)==0x42 && r16(c+0x24)==0x3000 && r16(c+0x26)==0xfe8);
+    }
+    CHECK(U.stats.critical==1 && U.stats.retries==1);
+    printf("H56 direct critical: %s CRITICAL/Retry, original 716Ch registers and caller frame preserved\n",verdict());
+}
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames();
+    rom_and_discovery(); negotiation(); layout_refusals(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

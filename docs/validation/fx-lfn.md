@@ -83,6 +83,44 @@ the DOS serial field. The [upstream NTFS boot layout](https://github.com/torvald
 places the 64-bit volume serial at 48h. The [Microsoft CP437 mapping](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/CP437.TXT)
 is the OEM conversion oracle.
 
+## Amendment 4 boundary corrections
+
+The pinned [Microsoft CP437 map](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/CP437.TXT)
+applies to ordinary redirector paths and SFT/DTA aliases as well as 71xxh.
+Decode FN1/FN2 before native lookup; encode native alias code points before
+constructing guest 8.3 fields. The CDS remains the same OEM short path.
+
+[716Ch](https://fd.lod.bz/rbil/interrup/dos_kernel/21716c.html) action 12h
+creates a missing file (CX=2) or replaces an existing file (CX=3). Creation
+must not run the replacement transaction against its newly set read-only
+attribute. Bit 13 suppresses INT 24h; with it clear, both DIRECT and LOCAL
+driver calls can return CRITICAL. The direct driver keeps its original iregs
+untouched across the kernel's INT 2Fh/1206h callback and rebuilds Retry from
+that frame. Nested AH=59h calls may overwrite the shared driver call record.
+
+Handled LFN errors publish the code, class, action and locus into the existing
+SDA before returning, because the direct hook precedes FreeDOS's error
+epilogue. [AH=59h](https://fd.lod.bz/rbil/interrup/dos_kernel/2159_bx0000.html)
+then reads the same extended cause, including sharing errors. Missing
+directories in 713Ah/713Bh use path-not-found (3), consistent with the
+[ordinary CHDIR contract](https://fd.lod.bz/rbil/interrup/dos_kernel/213b.html).
+An ordinary FindFirst cannot evict a live explicit LFN search and must release
+its newly retained directory when that bank is full.
+
+Read-only provider nodes carry UTC FILETIMEs. NTFS reads authoritative
+$STANDARD_INFORMATION creation/modification/access fields, as laid out in
+[upstream ntfs3](https://github.com/torvalds/linux/blob/master/fs/ntfs3/ntfs.h)
+at offsets 00h/08h/18h; index copies are not authoritative. CDFS uses the
+recording time and signed 15-minute UTC offset from
+[ECMA-119, second edition, 9.1.5](https://ecma-international.org/wp-content/uploads/ECMA-119_2nd_edition_december_1987.pdf).
+Zero/invalid optional ISO dates remain unavailable. VFS projects supplied
+times into its local FAT calendar for DOS-format handle, find and path
+metadata, with out-of-range dates saturated to 1980..2107. DOS-format times
+retain two-second write-time resolution and date-only access. Native entries
+also retain the provider's original UTC values so 71A6h and FILETIME-format
+714Eh preserve the full precision and range without a packed-DOS round trip.
+These structures are internal provider interfaces; no syscall or SDK ABI changes.
+
 ## Service matrix
 
 | INT 21h service | Native IFS behavior |

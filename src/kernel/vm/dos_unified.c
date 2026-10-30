@@ -420,7 +420,7 @@ enum dfv2_outcome dos_unified_gate(struct dos_unified *d,const struct dos_file_f
     REFUSE(k.generation==d->generation,"stale call generation");
     REFUSE(d->serial!=UINT32_MAX && k.serial==d->serial+1,"call serial");
     REFUSE(k.role==role,"call role differs from gate");
-    REFUSE(!k.retry || role==DFV2_ROLE_LOCAL,"retry word outside the local role");
+    REFUSE(!k.retry || role!=DFV2_ROLE_EVENT,"retry word in the event role");
     if (role==DFV2_ROLE_EVENT) {
         REFUSE(!k.frame_ss && !k.frame_sp && !k.arg,"event frame fields");
         REFUSE(k.ax==DFV2_EVENT_BIND ? !d->bound : d->bound,"bind state");
@@ -460,7 +460,7 @@ enum dfv2_outcome dos_unified_gate(struct dos_unified *d,const struct dos_file_f
             d->memory.release(d->memory.arg); return DFV2_SUSPEND;
         }
         if (r==DOS_FILE_CHAIN) { k=in; status=DFV2_STATUS_CHAIN; }
-        else if (d->critical.raise && role==DFV2_ROLE_LOCAL) {
+        else if (d->critical.raise) {
             const struct dfv2_critical *c=&d->critical;
             k=in; k.ax=c->ax; k.di=c->di; k.bp=c->bp; k.si=c->si;
             status=DFV2_STATUS_CRITICAL; d->stats.critical++;

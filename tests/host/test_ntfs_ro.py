@@ -18,7 +18,8 @@ SPEC=importlib.util.spec_from_file_location("ntfs_fixtures",ROOT/"scripts/test/n
 FIX=importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
 
 class Node(C.Structure):
-    _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32)]
+    _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
+              ("create_time",C.c_uint64),("access_time",C.c_uint64),("write_time",C.c_uint64)]
 class Entry(C.Structure):
     _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
               ("name_space",C.c_uint32),("name",C.c_char*1021)]
@@ -150,9 +151,11 @@ class NtfsReadOnly(unittest.TestCase):
     def test_clean_resident_unicode_alias_and_case(self):
         self.verify_fixture("clean")
         v=self.volume("clean"); root=v.root()
+        self.assertEqual((root.create_time,root.access_time,root.write_time),(FIX.EPOCH,)*3)
         err,a=v.lookup(root,"LONGFI~1.TXT"); self.assertEqual(err,0)
         err,b=v.lookup(root,"long FILENAME with SPACES.TXT"); self.assertEqual(err,0)
         self.assertEqual(a.reference,b.reference)
+        self.assertEqual((a.create_time,a.access_time,a.write_time),(FIX.EPOCH,)*3)
         err,n=v.lookup(root,"CAFFÈ-犬-😀.TXT"); self.assertEqual(err,0)
         self.assertEqual(v.hash(n),self.fixtures["clean"]["files"]["/caffè-犬-😀.txt"])
         for name,error in (("resident.txt:stream",-95),("bad/part",-22),("",-22),("no-file",-2)):

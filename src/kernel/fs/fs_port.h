@@ -359,6 +359,9 @@ typedef bool (*fs_calendar_clock)(uint16_t *date, uint16_t *time, uint8_t *tenth
 void fs_set_calendar_clock(fs_calendar_clock);
 void fs_set_timestamp_clock(fs_calendar_clock);
 void fs_timestamp(uint16_t *date, uint16_t *time, uint8_t *tenths);
+/* UTC provider FILETIME -> local FAT calendar, saturating outside 1980..2107.
+ * A missing (zero) provider time stays unavailable. */
+void fs_filetime_dos(uint64_t, uint16_t *date, uint16_t *time, uint8_t *tenths);
 /* Read-only MC146818 boundary. begin/end serialize a single sample, never
  * the timeout; read must not acknowledge register C or write CMOS data. */
 struct fs_rtc_ops {

@@ -913,6 +913,12 @@ static void ro_entry(const struct fs_ro_node *n, struct fat_entry *out)
 {
     memset(out, 0, sizeof(*out)); memcpy(out->name, n->name, sizeof(out->name));
     memcpy(out->alias, n->alias, sizeof(out->alias)); out->size = (uint32_t)n->size; out->attr = n->attr;
+    out->provider_times=true;
+    out->create_filetime=n->create_time; out->access_filetime=n->access_time; out->write_filetime=n->write_time;
+    uint16_t time; uint8_t tenths;
+    fs_filetime_dos(n->create_time,&out->times.create_date,&out->times.create_time,&out->times.create_tenths);
+    fs_filetime_dos(n->access_time,&out->times.access_date,&time,&tenths);
+    fs_filetime_dos(n->write_time,&out->times.write_date,&out->times.write_time,&tenths);
 }
 static int ro_open(struct vfs_table *t, const char *path, unsigned flags, unsigned deny, unsigned mode, unsigned *status)
 {
@@ -1816,7 +1822,7 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
     }
     if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; node->entry=ent; node->log_capacity=0; }
     if (!node->identity && (e=vfs_identity_get(v,vol,&node->entry,&node->identity))) goto undo;
-    if (flags&VFS_TRUNCATE) {
+    if (!create && (flags&VFS_TRUNCATE)) {
         struct fat_entry before=node->entry;
         e=table_range_check(t,node,d,0,before.size,true); if (e) goto undo;
         e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&node->entry,.flag=lfn,.attr=attr});

@@ -41,14 +41,22 @@ struct fat_entry {
     uint32_t parent, index, first, size, lfn_index;
     uint64_t identity; /* volatile VFS file identity; never encoded on disk */
     uint8_t lfn_count, attr;
+    bool provider_times; /* selects the read-only metadata arm below */
     struct fat_times times;
-    /* f3-51c: volume-unique stamp of the cluster chain this copy names,
-     * assigned when the entry is decoded or created and on every FAT
-     * mutation of its chain (link, relocation, truncate, release). Cursors
-     * taken under another stamp are never followed. Not encoded on disk. */
-    uint64_t chain_generation;
-    /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
-    struct fat_cursor write_cursor;
+    union {
+        /* Read-only providers have no FAT chain or write cursor. Keep their
+         * UTC metadata here without growing the bounded FAT transaction head. */
+        struct { uint64_t create_filetime, access_filetime, write_filetime; };
+        struct {
+            /* f3-51c: volume-unique stamp of the cluster chain this copy names,
+             * assigned when the entry is decoded or created and on every FAT
+             * mutation of its chain (link, relocation, truncate, release). Cursors
+             * taken under another stamp are never followed. Not encoded on disk. */
+            uint64_t chain_generation;
+            /* Caller-serialized write cursor; not encoded on disk. Reset on COW. */
+            struct fat_cursor write_cursor;
+        };
+    };
 };
 struct fat_volume {
     struct block_cache *cache; struct blkdev *dev;

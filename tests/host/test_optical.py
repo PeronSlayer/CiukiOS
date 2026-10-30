@@ -201,6 +201,25 @@ class OpticalHarness(unittest.TestCase):
 
 
 class RootRecords(OpticalHarness):
+    def test_recording_timestamp_reaches_native_stat_and_handle(self):
+        a=root_record_fixture(self.directory)
+        p=Path(a['path']); original=p.read_bytes()
+        # 2000-01-02 04:04:06 at UTC+01:00 -> 03:04:06 UTC. Also cover
+        # negative offsets and an unspecified/invalid optional calendar.
+        for date,expected in ((bytes([100,1,2,4,4,6,4]),125912558460000000),
+                              (bytes([100,1,2,2,4,6,252]),125912558460000000),
+                              (bytes(7),0),(bytes([100,2,30,4,4,6,0]),0)):
+            data=bytearray(original)
+            for descriptor in descriptors(data):
+                if data[descriptor] in (1,2):
+                    for record in directory_records(data,descriptor): data[record+18:record+25]=date
+            p.write_bytes(data)
+            output=self.check_image(a)
+            stamps=[line.split('\t') for line in output.splitlines() if line.startswith('T\t')]
+            self.assertTrue(stamps)
+            for stamp in stamps:
+                self.assertEqual(tuple(map(int,stamp[2:])),(expected,0x2822 if expected else 0,0x1883 if expected else 0))
+
     def test_reserved_directory_flags_are_diagnostic(self):
         for joliet in (False,True):
             a=root_record_fixture(self.directory,(),joliet)

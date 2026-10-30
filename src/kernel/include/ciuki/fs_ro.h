@@ -41,6 +41,8 @@
 struct fs_ro_cursor { uint64_t opaque[4]; };
 struct fs_ro_node {
     uint64_t id, parent, size;
+    /* Provider UTC FILETIMEs; zero means unavailable. Internal VFS metadata. */
+    uint64_t create_time, access_time, write_time;
     uint8_t attr;
     char name[FS_NAME_BYTES], alias[40];
     int32_t status; /* 0 or negative FS_E*: lookup fails with it (see above) */

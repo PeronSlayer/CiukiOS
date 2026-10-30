@@ -219,6 +219,10 @@ static void lfn_times(uint8_t *b,const struct fat_entry *e,bool dos) {
     lfn_stamp(b,e->times.create_date,e->times.create_time,e->times.create_tenths,dos);
     lfn_stamp(b+8,e->times.access_date,0,0,dos);
     lfn_stamp(b+16,e->times.write_date,e->times.write_time,0,dos);
+    if (!dos && e->provider_times) {
+        const uint64_t ft[]={e->create_filetime,e->access_filetime,e->write_filetime};
+        for (unsigned i=0;i<3;i++) if (ft[i]) { w32(b+8*i,(uint32_t)ft[i]); w32(b+8*i+4,(uint32_t)(ft[i]>>32)); }
+    }
 }
 static int lfn_jft(struct dfv2_ifs *s,uint16_t psp,struct dos_file_far *jft,unsigned *count) {
     uint8_t b[6]; if (!psp || !grd(s,at(psp,0x32),b,6)) return IFS_BAD_POINTER;
@@ -588,7 +592,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         return gwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0x3b) {
-        if ((e=lfn_resolve(s,g,name,true))) return e;
+        if ((e=lfn_resolve(s,g,name,true))) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
         if (name[3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
         e=lfn_oem(s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
         /* The ordinary DOS API keeps the same CDS and can immediately use
@@ -599,7 +603,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (s->view[g].readonly) return -FS_EACCES;
     if (sub==0x39) { e=vfs_mkdir(t,name,0); return e==-FS_EEXIST ? -FS_EACCES : path_error(t,name,e); }
     if (sub==0x3a) {
-        if ((e=lfn_resolve(s,g,name,true))) return e;
+        if ((e=lfn_resolve(s,g,name,true))) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
         if (cds_current(s,g,s->lfn.resolved)) return IFS_CURRENT_DIRECTORY;
         e=vfs_rmdir(t,name); return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
     }

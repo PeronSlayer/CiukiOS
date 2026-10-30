@@ -17,6 +17,7 @@ org 0x100
 %endmacro
 start:
     mov sp, stack_top
+    call amendment4
     mov si, nul_name
     mov bx, 0x42
     xor cx, cx
@@ -250,6 +251,193 @@ start:
     out 0xea, al
     jmp $
 
+amendment4:
+    ; OEM aliases returned by 7160h and stored by 713Bh must work with
+    ; FreeCOM's ordinary short-name fallback through the fork redirector.
+    mov dx, accent_dir
+    DOS 0x7139
+    EXPECT jnc
+    mov si, accent_file
+    call create
+    mov si, accent_file
+    mov di, buffer
+    mov cx, 1
+    DOS 0x7160
+    EXPECT jnc
+    mov dx, buffer
+    DOS 0x3d00
+    EXPECT jnc
+    mov bx, ax
+    DOS 0x3e00
+    EXPECT jnc
+    mov dx, accent_dir
+    DOS 0x713b
+    EXPECT jnc
+    mov dx, accent_alias
+    DOS 0x3d00
+    EXPECT jnc
+    mov bx, ax
+    DOS 0x3e00
+    EXPECT jnc
+    mov dx, root
+    DOS 0x713b
+    EXPECT jnc
+    ; Action 12h creates a missing read-only file and reports creation.
+    mov si, action12
+    mov bx, 0x42
+    mov cx, 1
+    mov dx, 0x12
+    DOS 0x716c
+    EXPECT jnc
+    cmp cx, 2
+    EXPECT je
+    mov bx, ax
+    DOS 0x3e00
+    EXPECT jnc
+    ; AH=59h reads fresh SDA code/class/action/locus after direct failures.
+    mov dx, missing_dir
+    DOS 0x713a
+    EXPECT jc
+    cmp ax, 3
+    EXPECT je
+    call path_error59
+    mov dx, missing_dir
+    DOS 0x713b
+    EXPECT jc
+    cmp ax, 3
+    EXPECT je
+    call path_error59
+    ; Driver INT 24h with a nested AH=59h and Retry of the same caller.
+    mov si, critical_file
+    call create
+    DOS 0x3524
+    mov [old24], bx
+    mov [old24+2], es
+    mov dx, critical24
+    DOS 0x2524
+    mov al, 0x11
+    out 0xeb, al
+    mov si, critical_file
+    mov bx, 0x40
+    xor cx, cx
+    mov dx, 1
+    mov di, 0x1234
+    mov bp, 0x5678
+    DOS 0x716c
+    EXPECT jnc
+    cmp cx, 1
+    EXPECT je
+    cmp si, critical_file
+    EXPECT je
+    cmp dx, 1
+    EXPECT je
+    cmp di, 0x1234
+    EXPECT je
+    cmp bp, 0x5678
+    EXPECT je
+    cmp byte [critical_count], 1
+    EXPECT je
+    cmp byte [critical_bad], 0
+    EXPECT je
+    mov bx, ax
+    DOS 0x3e00
+    EXPECT jnc
+    ; Bit 13 set: return the storage error without a second INT 24h.
+    mov al, 0x1f
+    out 0xeb, al
+    mov si, critical_file
+    mov bx, 0x2040
+    xor cx, cx
+    mov dx, 1
+    DOS 0x716c
+    EXPECT jc
+    cmp ax, 30
+    EXPECT je
+    cmp byte [critical_count], 1
+    EXPECT je
+    xor al, al
+    out 0xeb, al
+    xor bx, bx
+    DOS 0x5900
+    EXPECT jnc
+    cmp ax, 30
+    EXPECT je
+    cmp bx, 0x0501
+    EXPECT je
+    cmp ch, 2
+    EXPECT je
+    ; Persistent failure with Fail selected also preserves the caller.
+    mov byte [critical_reply], 3
+    mov al, 0x1f
+    out 0xeb, al
+    mov si, critical_file
+    mov bx, 0x40
+    xor cx, cx
+    mov dx, 1
+    DOS 0x716c
+    EXPECT jc
+    cmp ax, 83
+    EXPECT je
+    cmp byte [critical_count], 2
+    EXPECT je
+    cmp byte [critical_bad], 0
+    EXPECT je
+    xor al, al
+    out 0xeb, al
+    push ds
+    lds dx, [old24]
+    DOS 0x2524
+    pop ds
+    push cs
+    pop es
+    ret
+path_error59:
+    xor bx, bx
+    DOS 0x5900
+    EXPECT jnc
+    cmp ax, 3
+    EXPECT je
+    cmp bx, 0x0803
+    EXPECT je
+    cmp ch, 2
+    EXPECT je
+    ret
+critical24:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    push es
+    push cs
+    pop ds
+    inc byte [critical_count]
+    xor bx, bx
+    mov ax, 0x5900
+    int 0x21
+    cmp ax, 30
+    jne .bad
+    cmp bx, 0x0501
+    jne .bad
+    cmp ch, 2
+    je .done
+.bad:
+    mov byte [critical_bad], 1
+.done:
+    pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    mov al, [cs:critical_reply]
+    iret
 create:
     mov bx, 0x42
     mov cx, 0x20
@@ -356,6 +544,16 @@ subst_short db 'X:\MIXEDF~1.TXT',0
 subst_long db 'X:\..\Mixed File Beta.txt',0
 subst_expected db 'X:\Mixed File Beta.txt',0
 payload db 'LFN'
+accent_dir db 'C:\',0x90,'cole Folder',0
+accent_file db 'C:\',0x90,'cole Folder\Caf',0x82,' File.txt',0
+accent_alias db 'CAF',0x90,'FI~1.TXT',0
+action12 db 'C:\Read Only Action Twelve.txt',0
+missing_dir db 'C:\No Such Directory',0
+critical_file db 'C:\Critical File.txt',0
+old24 dd 0
+critical_count db 0
+critical_bad db 0
+critical_reply db 1
 step dw 0
 result dw 0
 handle dw 0

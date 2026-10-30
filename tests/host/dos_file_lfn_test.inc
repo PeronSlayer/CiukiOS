@@ -31,7 +31,8 @@ static int lfn_ro_root(struct fs_ro_volume *v,struct fs_ro_node *n) {
 static int lfn_ro_metadata(struct fs_ro_volume *v,uint64_t id,struct fs_ro_node *n) {
     if (id==1) return lfn_ro_root(v,n);
     if (id!=101 && id!=202) return -FS_ENOENT;
-    *n=(struct fs_ro_node){.id=id,.parent=1,.attr=1,.size=3};
+    *n=(struct fs_ro_node){.id=id,.parent=1,.attr=1,.size=3,
+        .create_time=125912558440000000ULL,.access_time=125912558470000000ULL,.write_time=125912558461234567ULL};
     strcpy(n->name,id==101 ? "First.txt" : "Second.txt"); return 0;
 }
 static int lfn_ro_next(struct fs_ro_volume *v,uint64_t id,struct fs_ro_cursor *c,struct fs_ro_node *n) {
@@ -138,11 +139,19 @@ static void lfn_amendment_tests(struct dfv2_backend *b) {
         k=lfn_call(b,0x716c,0x40,0,0x11,0); CHECK(!(k.flags&1) && k.cx==1);
         k=lfn_call(b,0x71a6,0,0,0x100,0); CHECK(!(k.flags&1));
         CHECK(fs_rd32(input+0x11c)==(0x11223344u^0x55667788u));
+        CHECK((fs_rd32(input+0x104)|(uint64_t)fs_rd32(input+0x108)<<32)==125912558440000000ULL);
+        CHECK((fs_rd32(input+0x10c)|(uint64_t)fs_rd32(input+0x110)<<32)==125912558470000000ULL);
+        CHECK((fs_rd32(input+0x114)|(uint64_t)fs_rd32(input+0x118)<<32)==125912558461234567ULL);
         CHECK(!fs_rd32(input+0x12c) && fs_rd32(input+0x130)==(i==1 ? 202u : 101u)); lfn_close(b);
+        k=lfn_call(b,0x7143,4,0,0,0); CHECK(!(k.flags&1) && k.di==0x2822 && k.cx==0x1883);
     }
     strcpy((char *)input,"D:\\*"); k=lfn_call(b,0x714e,0,8,0,1); CHECK(!(k.flags&1));
+    CHECK(fs_rd32(output+20)==0x28221883);
     uint16_t search=k.ax; k=lfn_call(b,0x714f,search,0,0,1); CHECK(!(k.flags&1));
     k=lfn_call(b,0x714f,search,0,0,1); CHECK((k.flags&1) && k.ax==18);
+    k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
+    k=lfn_call(b,0x714e,0,8,0,0); CHECK(!(k.flags&1)); search=k.ax;
+    CHECK((fs_rd32(output+20)|(uint64_t)fs_rd32(output+24)<<32)==125912558461234567ULL);
     k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
     k=lfn_call(b,0x714e,0,0x0808,0,1); CHECK((k.flags&1) && k.ax==18);
     ifs->view[3]=saved; OK(vfs_detach(&space,4));
@@ -170,9 +179,11 @@ static void lfn_failure_tests(struct dfv2_backend *b) {
         strcpy((char *)guest+0x99000,"C:\\OTHER.TXT");
         struct dfv2_call k=lfn_call(b,functions[i],functions[i]==0x716c ? 0x40 : 0,
             functions[i]==0x7160 ? 2 : 0,si ? 1 : 0,si || functions[i]==0x7141 ? 0 : functions[i]==0x714e ? 1 : 0x80);
-        if (!(k.flags&1) || k.ax!=(functions[i]==0x714e ? 18 : 2))
+        unsigned expected_error=functions[i]==0x714e ? 18 : functions[i]==0x713a || functions[i]==0x713b ? 3 : 2;
+        if (!(k.flags&1) || k.ax!=expected_error)
             fprintf(stderr,"LFN failure fixture fn=%04x flags=%04x error=%u\n",functions[i],k.flags,k.ax);
-        CHECK((k.flags&1) && k.ax==(functions[i]==0x714e ? 18 : 2));
+        CHECK((k.flags&1) && k.ax==expected_error);
+        CHECK(fs_rd16(guest+0x92004)==expected_error && guest[0x92007]==8 && guest[0x92006]==3 && guest[0x92003]==2);
         CHECK(ifs->stats.failed==i+1 && ifs->failure[i].fn==functions[i] && ifs->failure[i].error==k.ax);
         CHECK(!strcmp(ifs->failure[i].name,"NOFILE.TXT"));
         char expected[64]; snprintf(expected,sizeof(expected),"[dosvm] ifs-fail fn=%04x ",functions[i]);
@@ -212,6 +223,82 @@ static void lfn_failure_tests(struct dfv2_backend *b) {
     strcpy((char *)guest+0x98000,"C:\\EVIDENCE.TXT"); k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
     memcpy(ifs->failure,saved,sizeof(saved)); ifs->stats.failed=failed; ifs->failure_log_next=next;
     puts("fx-lfn Amendment 2: PASS original function/error/name, DS:SI/DS:DX, JFT/SFT/search, early readonly rejection, bounded table/log rate, long leaf and unreadable/nameless requests");
+}
+static unsigned lfn_gate_holds;
+static int lfn_gate_check(const struct dos_host_gate *g,struct vfs_table *t,const char *p,unsigned access) {
+    (void)g; (void)access; struct fat_entry ent; return vfs_stat(t,p,&ent);
+}
+static int lfn_gate_retain(const struct dos_host_gate *g,struct vfs_table *t,const char *p,unsigned access,int h,void **object) {
+    (void)h; int e=lfn_gate_check(g,t,p,access); if (e) return e;
+    *object=malloc(1); CHECK(*object); lfn_gate_holds++; return 0;
+}
+static int lfn_gate_child(const struct dos_host_gate *g,struct vfs_table *t,void *object,const char *p,unsigned access) {
+    (void)g; (void)t; (void)p; (void)access; CHECK(object && lfn_gate_holds); return 0;
+}
+static int lfn_gate_recheck(const struct dos_host_gate *g,struct vfs_table *t,void *object,unsigned access) {
+    return lfn_gate_child(g,t,object,"",access);
+}
+static void lfn_gate_release(const struct dos_host_gate *g,struct vfs_table *t,void *object) {
+    (void)g; (void)t; CHECK(object && lfn_gate_holds); lfn_gate_holds--; free(object);
+}
+static const struct dos_host_gate lfn_test_gate={lfn_gate_check,lfn_gate_retain,lfn_gate_child,lfn_gate_recheck,lfn_gate_release,0};
+static void lfn_round5_tests(struct dfv2_backend *b) {
+    struct dfv2_ifs *ifs=b->arg; uint8_t *input=guest+0x98000,*output=guest+0x99000;
+    struct dfv2_call k; struct dfv2_critical c={0}; struct fat_entry ent;
+    /* #1: both directions of the ordinary OEM boundary, including SFT/DTA. */
+    OK(vfs_mkdir(&native_table,"C:/École Folder",0));
+    lfn_native_file("C:/École Folder/Café File.txt","OEM");
+    strcpy((char *)input,"C:\\\x90" "cole Folder\\Caf\x82 File.txt");
+    k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\\x90" "COLEF~1\\CAF\x90" "FI~1.TXT"));
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,(char *)output);
+    fs_wr16(guest+0x95000+2,0x40);
+    k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(guest+0x95020,"CAF\x90" "FI~1TXT",11)); lfn_close(b);
+    strcpy((char *)input,"C:\\\x90" "cole Folder"); k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    char *cds=(char *)guest+0x90000+2*88;
+    snprintf((char *)guest+0x92000+DFV2_SDA_FN1,128,"%s\\CAF\x90" "FI~1.TXT",cds);
+    k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1)); lfn_close(b);
+    fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+    guest[0x92000+DFV2_SDA_ATTR]=0;
+    k=(struct dfv2_call){.ax=0x111b};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(input+0x315,"CAF\x90" "FI~1TXT",11));
+    strcpy((char *)input,"C:\\"); k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
+    /* #2: newly created RO file succeeds; existing RO file stays intact. */
+    strcpy((char *)input,"C:\\Read Only Action Twelve.txt");
+    k=lfn_call(b,0x716c,0x42,1,0x12,0); CHECK(!(k.flags&1) && k.cx==2); lfn_close(b);
+    OK(vfs_stat(&native_table,(char *)input,&ent)); CHECK(ent.attr==0x21 && !ent.size);
+    k=lfn_call(b,0x716c,0x42,0,0x12,0); CHECK((k.flags&1) && k.ax==5);
+    /* #3/#4: bit 13 suppresses INT 24h; clear permits a single original retry. */
+    ifs->write_ready=lfn_admission_error;
+    strcpy((char *)input,"C:\\Critical Open.txt");
+    k=lfn_call(b,0x716c,0x2042,0,0x12,0); CHECK((k.flags&1) && k.ax==29);
+    CHECK(fs_rd16(guest+0x92004)==29 && guest[0x92007]==5 && guest[0x92006]==1 && guest[0x92003]==2);
+    struct dfv2_call original={.ax=0x716c,.bx=0x42,.dx=0x12,.ds=0x9800,.flags=0x203}; k=original;
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&k,&c)==DOS_FILE_DONE && c.raise && (c.ax&255)==2);
+    ifs->write_ready=0; k=original; k.retry=1; c=(struct dfv2_critical){0};
+    CHECK(b->request(b->arg,DFV2_ROLE_DIRECT,&k,&c)==DOS_FILE_DONE && !(k.flags&1) && k.cx==2 && !c.raise); lfn_close(b);
+    /* #6: a successful gated ordinary enumeration cannot evict LFN handles. */
+    const struct dos_host_gate *saved_gate=ifs->view[3].gate; ifs->view[3].gate=&lfn_test_gate;
+    strcpy((char *)input,"D:\\*"); uint16_t handles[DFV2_IFS_SEARCHES];
+    /* Retire earlier ordinary searches first. */
+    k=(struct dfv2_call){.ax=0x1122,.ds=0x2000}; CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_CHAIN);
+    for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) {
+        k=lfn_call(b,0x714e,0,0x16,0,1); CHECK(!(k.flags&1)); handles[i]=k.ax;
+    }
+    CHECK(lfn_gate_holds==DFV2_IFS_SEARCHES);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"D:\\*.*"); guest[0x92000+DFV2_SDA_ATTR]=0x16;
+    for (unsigned i=0;i<3;i++) {
+        k=(struct dfv2_call){.ax=0x111b};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && (k.flags&1) && k.ax==4);
+        CHECK(lfn_gate_holds==DFV2_IFS_SEARCHES);
+    }
+    for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) { k=lfn_call(b,0x71a1,handles[i],0,0,0); CHECK(!(k.flags&1)); }
+    CHECK(!lfn_gate_holds); ifs->view[3].gate=saved_gate;
+    puts("fx-lfn Amendment 4: PASS OEM SFN/SFT/DTA, action 12 creation, no-critical flag/retry, SDA extended errors and gated full-search cleanup");
 }
 static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     uint8_t *input=guest+0x98000,*output=guest+0x99000,*psp=guest+0x20000;
@@ -365,5 +452,6 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     fs_wr16(dh+4,0x8804); k=lfn_call(b,0x716c,0x42,0,0x10,0); CHECK((k.flags&1) && k.ax==0x7100 && psp[0x18]==255);
     u->layout.nul=nul;
     lfn_amendment_tests(b);
+    lfn_round5_tests(b);
     puts("fx-lfn native: PASS create/ordinary I/O/alias collision/find/rename/truename/delete, CDS, metadata, FILETIME, D: and pointers");
 }
