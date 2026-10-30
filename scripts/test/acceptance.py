@@ -72,7 +72,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'blocking', '_run_id', '_prune_keep', 'dos_game', 'guests', '_lan', 'lan_fixture', 'selftest'}
+             'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'selftest'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -459,6 +459,20 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(devices, dict) and set(devices) <= {'optical', 'network'}, 'devices: optical, network')
     refuse(devices.get('optical') in (None, 'empty'), 'devices.optical is "empty" (media come from steps)')
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'dos_install' in case:
+        try:
+            spec = case['dos_install']
+            refuse(isinstance(spec, dict) and isinstance(spec.get('title'), str), 'dos_install title')
+            title, _ = dos_games.title_for(spec['title'], root)
+            recipe = dos_games.installation_case(title, dos_games.installation_plans(root)[title['id']])
+            refuse('dos_install' in recipe and {k: v for k, v in case.items() if k not in ('_run_id', '_prune_keep')} == recipe,
+                   'DOS installer case must use the complete promoted recipe (dos_games.py write-cases)')
+            import dos_calibrate
+            reviewed = dos_calibrate.installation_steps(spec)
+            dos_calibrate.validate(reviewed, dos_games.installation_plans(root)[title['id']])
+            refuse(dos_calibrate.steps_identity(reviewed) == spec['steps_identity'], 'promoted installer step identity mismatch')
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            raise res.Refusal(str(error)) from error
     if 'dos_game' in case:
         spec = case['dos_game']
         refuse(isinstance(spec, dict) and set(spec) == {'title', 'role'} and spec['role'] in ('single', 'host', 'join'), 'dos_game title/role')

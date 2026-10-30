@@ -966,7 +966,10 @@ class SelftestAcceptanceTests(Base):
         self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
         suite = runner.load_suite('acc-t23')['cases']
         extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        self.assertEqual(7200 * 4 + 2400 * len(extra) - sum(c['timeout'] for c in suite), 60)
+        # Promoted installers retain the reviewed explorer's 7200 s deadline;
+        # their individual settle budgets exceed the old 2400 s placeholder.
+        allowance = sum(7200 if 'dos_install' in c else 2400 for c in extra)
+        self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
         spec = self.definition()['selftest']
@@ -1230,8 +1233,12 @@ class SuiteTests(unittest.TestCase):
                     steps = acceptance.expand_steps(c['steps'])
                     if c['id'].startswith('acc-install-'):
                         self.assertTrue(steps)
-                        self.assertEqual(c['pending']['directive'], 'fx-games20c')
-                        self.assertEqual(c['pending']['requires'], [])
+                        if 'dos_install' in c:
+                            self.assertNotIn('pending', c)
+                            self.assertTrue(c['dos_install']['steps'])
+                        else:
+                            self.assertEqual(c['pending']['directive'], 'fx-games20c')
+                            self.assertEqual(c['pending']['requires'], [])
                     else:
                         self.assertEqual(bool(steps), not c.get('pending'))
                     if steps:
@@ -1251,8 +1258,8 @@ class SuiteTests(unittest.TestCase):
                     self.assertEqual(c['device_exceptions'], {'network': 'i82559er'})
         # fx-games20 adds twenty independent games and their bounded LAN pairs.
         extra = [c for c in self.suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        self.assertTrue(all(c['timeout'] <= 2400 for c in extra))
-        self.assertLessEqual(total, 7200 * 4 + 2400 * len(extra))
+        self.assertTrue(all(c['timeout'] <= (7200 if 'dos_install' in c else 2400) for c in extra))
+        self.assertLessEqual(total, 7200 * 4 + sum(7200 if 'dos_install' in c else 2400 for c in extra))
 
     def test_no_site_host_names_in_tracked_files(self):
         # The owner's site list is private: snapshots are served by number.

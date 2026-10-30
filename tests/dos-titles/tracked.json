@@ -2982,7 +2982,7 @@
           "Proposed inputs and checkpoints require lead calibration; no compatibility claim yet."
         ]
       },
-      "executable": "DESCENT.EXE",
+      "executable": "DCNTSHR.EXE",
       "args": [],
       "checkpoints": [
         {

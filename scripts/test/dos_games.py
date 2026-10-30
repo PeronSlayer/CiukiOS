@@ -53,7 +53,7 @@ def load(root=ROOT):
         require(title['audio'] in ('digital', 'opl', 'both'), 'audible title required')
         require(title['music'] in ('digital', 'opl', 'general-midi'), 'music source')
         for phase in ('enter', 'play', 'quit'):
-            validate_keys(title[phase])
+            validate_inputs(title[phase])
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -125,7 +125,7 @@ def check_installation_plans(data, titles):
         require(isinstance(plan, dict) and set(plan) == {'id', 'target', 'media', 'extract', 'sources', 'steps', 'comparison'}, 'install plan fields')
         require(plan['id'] not in plans, 'duplicate install plan')
         title = next((t for t in titles if t['id'] == plan['id']), None)
-        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and plan['media'] == 'C:\\MEDIA\\' + title['target'], 'install destination/media')
+        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and plan['media'] == 'D:\\SYSTEM\\MEDIA\\' + title['target'], 'install destination/media')
         recipe = plan['extract']
         if recipe is None:
             require(plan['id'] in ('descent', 'descent2'), 'only SOW titles lack extraction')
@@ -160,7 +160,7 @@ def check_installation_plans(data, titles):
             require(set(step) == {'name', 'command', 'status', 'screen', 'goal'} | ({'calibration'} if calibrated else set()), 'install step fields')
             require(all(isinstance(step[k], str) and step[k].strip() for k in ('screen', 'goal')), 'calibration screen/goal')
             if step['command'] is not None:
-                require(isinstance(step['command'], str) and step['command'].startswith(('C:\\MEDIA\\' + title['target'] + '\\', plan['target'] + '\\')), 'install command directory')
+                require(isinstance(step['command'], str) and step['command'].startswith((plan['media'] + '\\', plan['target'] + '\\')), 'install command directory')
                 dos_titles.dos_path(step['command'][3:].replace('\\', '/'))
             if calibrated:
                 validate_install_calibration(step['calibration'])
@@ -179,8 +179,7 @@ def check_installation_plans(data, titles):
 
 def validate_install_calibration(calibration):
     """A promoted calibration (schema owned by dos_calibrate.py); keys only.
-    It records the reviewed installer input; it never certifies gameplay or
-    unblocks the separate acc-install-ID case by itself."""
+    It records reviewed installer input, independently of gameplay."""
     import dos_calibrate
     dos_calibrate.validate_promoted(calibration)
 
@@ -191,6 +190,34 @@ def validate_keys(keys):
     require(isinstance(keys, list) and 1 <= len(keys) <= 64, '1..64 key chords')
     for key in keys:
         acceptance.chord(key)
+
+
+def validate_inputs(inputs):
+    """One game input phase (enter, play, quit): 1..64 key chords, optionally
+    separated by timed pauses {"wait": seconds} that press no key. A screen
+    fade or load is a timing fact, not a key event (Wolf3D drops keys pressed
+    while it fades: IN_StartAck clears them), so the 64 limit counts keys only."""
+    require(isinstance(inputs, list), 'game input list')
+    waits = [item for item in inputs if isinstance(item, dict)]
+    validate_keys([item for item in inputs if not isinstance(item, dict)])
+    for item in waits:
+        require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
+                'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
+    require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
+
+
+def input_actions(inputs):
+    """Acceptance actions for a validated input phase: each key held GAME_HOLD s
+    with GAME_PAUSE s after it; a wait is a sleep that adds to that pause."""
+    actions = []
+    for item in inputs:
+        if isinstance(item, dict):
+            actions.append({'sleep': item['wait']})
+        elif actions and 'keys' in actions[-1]:
+            actions[-1]['keys'].append(item)
+        else:
+            actions.append({'keys': [item], 'pause': GAME_PAUSE, 'hold': GAME_HOLD})
+    return actions
 
 
 def validate_files(files):
@@ -206,7 +233,12 @@ def validate_files(files):
 
 
 def validate_calibration(c):
-    require(isinstance(c, dict) and set(c) == {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}, 'calibration fields')
+    fields = {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}
+    provenance = {'run_id', 'when', 'steps_identity', 'captures'}
+    require(isinstance(c, dict) and set(c) in (fields, fields | provenance), 'calibration fields')
+    if 'run_id' in c:
+        import dos_gameplay
+        dos_gameplay.validate_provenance(c)
     require(isinstance(c['image_sha256'], str) and dos_titles.SHA.fullmatch(c['image_sha256']) and c['profile'] == 'qemu-t23' and isinstance(c['reviewer'], str) and c['reviewer'].strip(), 'calibration identity/reviewer')
     for role in ('single', 'host', 'join'):
         if c[role] is None:
@@ -274,20 +306,51 @@ def precheck(spec, root=ROOT, image_sha256=None):
     return title, pin, files
 
 
+# Gameplay staging (lead decision 2026-10-30, option A of fx-acccases follow-up): the
+# pinned installed tree lies read-only on D: (the system view, as fx-calstage stages
+# installer media); G20RUN.BAT copies it to the user's C:\\GAME\\<DIR> through DOS, so the
+# kernel writes the desktop C: journal over the untouched (possibly cut) base, then runs
+# the game. See docs/validation/fx-calibrate-tool.md "Gameplay staging".
+MEDIA = '/SYSTEM/MEDIA/'
+
+
+def media_dos(title):
+    return 'D:' + (MEDIA + title['target']).replace('/', '\\')
+
+
 def shortcut(title, role):
     # CiukiOS CIUKLNK3 (apps/desktop/shell_link.h), not MS-SHLLINK.
     # Each private overlay has one "Trial" entry, with a unique mnemonic.
+    # apps/dosbox/autorun.h types a drive-qualified program as "D:", "CD <dir>", "<file>".
     args = '"--name=' + title['name'] + '" ' + ('--network=ipx ' if role != 'single' else '')
-    args += '"\\GAME\\' + title['target'] + '\\G20RUN.BAT"'
+    args += '"' + media_dos(title) + '\\G20RUN.BAT"'
     fields = ['Trial ' + title['name'], '/Programs/dosbox', args, '', '']
     parts = [f.encode('utf-8') for f in fields]
     return b'CIUKLNK3' + struct.pack('<7Ii', 1, 0, *(len(p) for p in parts), 0) + b''.join(parts)
 
 
-def batch(title, role):
+def batch(title, role, files=()):
+    """G20RUN.BAT on D:: create C:\\GAME\\<DIR> (and its subdirectories), copy every pinned
+    file from the read-only media to it, then start the game from C:. Exact names from
+    the pins, one COPY per file (no wildcards, no XCOPY in the DOS base)."""
     args = '' if role == 'single' else title['lan'][role + '_args']
     executable = title['executable'] if role == 'single' else title['lan'][role + '_executable']
-    return ('@ECHO OFF\r\nC:\r\nCD \\GAME\\' + title['target'] + '\r\n' + executable + (' ' + args if args else '') + '\r\n').encode('ascii')
+    target = 'C:\\GAME\\' + title['target']
+    folders = {'C:\\GAME', target}
+    for name in files:
+        parent = Path(name).parent
+        while str(parent) != '.':
+            folders.add(target + '\\' + str(parent).replace('/', '\\')); parent = parent.parent
+    lines = ['@ECHO OFF', 'C:']
+    lines += ['IF NOT EXIST ' + f + '\\NUL MD ' + f for f in sorted(folders, key=lambda f: (f.count('\\'), f))]
+    source = media_dos(title)
+    for name in sorted(files):
+        dos = name.replace('/', '\\')
+        line = 'COPY /B ' + source + '\\' + dos + ' ' + target + '\\' + dos + ' > NUL'
+        require(len(line) <= 120, 'copy line exceeds the DOS command tail: ' + name)
+        lines.append(line)
+    lines += ['CD \\GAME\\' + title['target'], executable + (' ' + args if args else '')]
+    return ('\r\n'.join(lines) + '\r\n').encode('ascii')
 
 
 def partition(image):
@@ -494,31 +557,120 @@ def copy_files(volume, files, scratch, cancel_event=None):
     return records
 
 
-def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None):
-    """Lead runtime only: no whole-image copy, no rebuild, no canonical write."""
-    title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
+def stage_install_media(host, title, pin, plan, members, image, overlay, directory, root=ROOT):
+    """Original installer media in read-only DOS D:, never in the DOS base.
+
+    See docs/validation/fx-calstage.md for drive and credential-policy evidence.
+    Both the archive members and the existing base identity are read back.
+    """
+    from win32_inventory import FatVolume
     directory = dos_fixtures.check_output(directory, root)
-    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
+    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2',
+            'stage into the run overlay only')
+    direct = plan['steps'][1]['name'] == 'direct-zip'
+    require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
+    folder = '/SYSTEM/MEDIA/' + title['target']
+    files = {folder + '/' + name: data for name, data in members.items()}
+    if direct:
+        require('CALCOPY.BAT' not in members, 'reserved direct ZIP copy batch name')
+        target = plan['target']
+        parents = {'C:\\GAME', target}
+        for name in members:
+            path = Path(name).parent
+            while str(path) != '.':
+                parents.add(target + '\\' + str(path).replace('/', '\\'))
+                path = path.parent
+        commands = ['@ECHO OFF']
+        commands += ['IF NOT EXIST ' + path + '\\NUL MD ' + path
+                     for path in sorted(parents, key=lambda p: (p.count('\\'), p))]
+        commands += ['COPY /B ' + plan['media'] + '\\' + name.replace('/', '\\') + ' ' +
+                     target + '\\' + name.replace('/', '\\') for name in sorted(members)]
+        files[folder + '/CALCOPY.BAT'] = ('\r\n'.join(commands) + '\r\n').encode('ascii')
     offset, size = partition(image)
     with host.export_writable(overlay, directory, offset, size) as volume:
-        inner_offset, inner_size = nested_extent(volume)
-    nested = {'/GAME/' + title['target'] + '/' + path: source for path, source in files.items()}
-    require('G20RUN.BAT' not in files, 'reserved fixture batch name')
-    nested['/GAME/' + title['target'] + '/G20RUN.BAT'] = batch(title, spec['role'])
-    with host.export_writable(overlay, directory, offset + inner_offset, inner_size) as volume:
-        records = copy_files(volume, nested, directory, cancel_event)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
-    with host.export_writable(overlay, directory, offset, size) as volume:
+        with open(volume, 'rb') as stream:
+            existing = FatVolume(stream).walk()
+        require(('C:' + folder.replace('/', '\\')).upper() not in existing,
+                plan['media'] + ' already exists in the system volume of the canonical image')
         base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        outer = {'/SYSTEM/DOS/UNIFIED.SHA': (base_sha + '\n').encode(),
-                 '/Windows/Start Menu/Programs/Games/Trial.lnk': shortcut(title, spec['role'])}
-        if identity is not None:
-            require(isinstance(identity, bytes) and len(identity) == 16 and any(identity), 'LAN host identity')
-            outer['/System/NETID.BIN'] = identity
-        records += copy_files(volume, outer, directory, cancel_event)
+        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+                (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
+        records = copy_files(volume, files, directory)
         dos_fixtures.run(['fsck.fat', '-n', volume])
-    return {'title': title['id'], 'role': spec['role'], 'archive_sha256': pin['sha256'],
+    return {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
+            'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha,
+            'redistribution': 'private-test-only', 'files': records}
+
+
+def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None, *, calibrating=False):
+    """Lead runtime only: no whole-image copy, no rebuild, no canonical write."""
+    if calibrating:
+        require(spec == {'title': spec.get('title'), 'role': 'single'}, 'single gameplay exploration only')
+        title, pin = title_for(spec['title'], root)
+        files = payload(title, pin, root)
+    else:
+        title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
+    directory = dos_fixtures.check_output(directory, root)
+    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
+    require('G20RUN.BAT' not in files, 'reserved fixture batch name')
+    folder = MEDIA + title['target']
+    staged = {folder + '/' + path: source for path, source in files.items()}
+    staged[folder + '/G20RUN.BAT'] = batch(title, spec['role'], files)
+    staged['/Windows/Start Menu/Programs/Games/Trial.lnk'] = shortcut(title, spec['role'])
+    if identity is not None:
+        require(isinstance(identity, bytes) and len(identity) == 16 and any(identity), 'LAN host identity')
+        staged['/System/NETID.BIN'] = identity
+    offset, size = partition(image)
+    from win32_inventory import FatVolume
+    with host.export_writable(overlay, directory, offset, size) as volume:
+        with open(volume, 'rb') as stream:
+            require(('C:' + folder.replace('/', '\\')).upper() not in FatVolume(stream).walk(),
+                    media_dos(title) + ' already exists in the system volume of the canonical image')
+        # The base and its sidecar are only read: the DOS Box's C: writes go to the
+        # desktop journal (fx-dosc); a cut base (fx-calstage) stays as shipped.
+        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
+        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+                (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
+        records = copy_files(volume, staged, directory, cancel_event)
+        dos_fixtures.run(['fsck.fat', '-n', volume])
+    return {'title': title['id'], 'role': spec['role'], 'archive_sha256': pin['sha256'], 'media': media_dos(title),
             'base_sha256': base_sha, 'redistribution': 'private-test-only', 'files': records}
+
+
+def verify_copied(host, image, overlay, directory, spec, root=ROOT):
+    """After the verified teardown: the pinned tree that G20RUN.BAT copied must be
+    in the desktop C: journal (desktop_c over the base, as dos_calibrate's
+    extract_installed reads it). Byte-identical except the files the plan's
+    comparison names as configuration or installer output (the game may rewrite
+    them); files the game added are reported. Raises ValueError on a missing or
+    changed file, or without a journal."""
+    from win32_inventory import FatVolume
+    title, _ = title_for(spec['title'], root)
+    plan = installation_plans(root)[title['id']]
+    mutable = set(plan['comparison']['config']) | set(plan['comparison']['installer_only'])
+    offset, size = partition(image)
+    with host.export_readonly(overlay, directory, offset, size) as view:
+        with open(view, 'rb') as stream:
+            found = desktop_c(stream)
+            require(found is not None, 'no desktop C: journal: G20RUN.BAT never wrote C:')
+            disk, part_offset, facts = found
+            volume = FatVolume(disk, part_offset)
+            entries = volume.walk()
+            prefix = 'C:\\GAME\\' + title['target'] + '\\'
+            present = {key[len(prefix):].replace('\\', '/'): record for key, record in entries.items()
+                       if key.startswith(prefix) and not record['directory']}
+            missing, changed, rewritten = [], [], []
+            for row in title['installed']['files']:
+                record = present.get(row['path'].upper())
+                if record is None:
+                    missing.append(row['path']); continue
+                if hashlib.sha256(volume.content(record)).hexdigest() != row['sha256']:
+                    (rewritten if row['path'] in mutable else changed).append(row['path'])
+    pinned = {row['path'].upper() for row in title['installed']['files']}
+    added = sorted(path for path in present if path not in pinned)
+    require(not missing and not changed, 'installed tree on C: differs from the pins: missing %s, changed %s' % (missing, changed))
+    return {'title': title['id'], 'files': len(pinned), 'rewritten_config': sorted(rewritten), 'added': added,
+            'journal': facts['journal'], 'committed': facts['committed'], 'sealed': facts['sealed']}
 
 
 def fetch(title, pin, root=ROOT, lead_pin=False):
@@ -554,6 +706,12 @@ def fetch(title, pin, root=ROOT, lead_pin=False):
     return {'id': title['id'], 'size': total, 'sha256': digest, 'path': str(target)}
 
 
+GAME_HOLD = 0.2   # seconds a game key stays down (acceptance KEY_HOLD is 0.06)
+GAME_PAUSE = 1    # seconds after each game key
+MAX_WAIT = 120    # one timed pause with no key
+MAX_WAITS = 600   # all timed pauses of one input phase
+
+
 def acceptance_case(title, role='single'):
     """One menu launch and natural return; no kill can substitute for quitting."""
     ident = title['id']
@@ -579,7 +737,11 @@ def acceptance_case(title, role='single'):
          'wait': r'^\[dosvm\] fullscreen_request vm=(?P<game_vm>\d+) generation=(?P<game_gen>\d+) mode=\d+$'},
         {'name': 'fullscreen', 'check': 'fullscreen', 'timeout': 120,
          'wait': r'^\[dosvm\] fullscreen=1 vm=<<game_vm>> generation=<<game_gen>> mode=\d+$'},
-        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': [{'keys': title['enter'], 'pause': 1}]},
+        # DOS games poll their key state once per frame (Wolf3D's menu reads Keyboard[], not a
+        # key buffer): a 60 ms press is missed under TCG (wolf3d gameplay c7bd00bf, 67674443:
+        # one of five ups registered). Held 0.2 s, as the installer calibrations do.
+        # Screen fades and loads are timed waits in the input list, not padding keys.
+        {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': input_actions(title['enter'])},
     ]
     if title['audio'] in ('digital', 'both'):
         steps.append({'name': 'digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
@@ -597,8 +759,8 @@ def acceptance_case(title, role='single'):
     steps += [
         {'name': 'gameplay', 'check': 'gameplay', 'settle': 10, 'screen': {'desktop': False},
          'note': 'precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role'},
-        {'name': 'play', 'check': 'gameplay', 'actions': [{'keys': title['play'], 'pause': 1}, {'sleep': 30}]},
-        {'name': 'quit', 'check': 'exit', 'actions': [{'keys': title['quit'], 'pause': 1}]},
+        {'name': 'play', 'check': 'gameplay', 'actions': input_actions(title['play']) + [{'sleep': 30}]},
+        {'name': 'quit', 'check': 'exit', 'actions': input_actions(title['quit'])},
         {'name': 'returned', 'check': 'exit', 'timeout': 120,
          'wait': r'^\[console\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$'},
         {'name': 'cleanup', 'check': 'cleanup', 'timeout': 120,
@@ -607,14 +769,39 @@ def acceptance_case(title, role='single'):
     ]
     if title['coverage_targets']['mouse']:
         step = next(s for s in steps if s.get('name') == 'play')
-        step['actions'].insert(1, {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1})
-        step['actions'].insert(2, {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1})
+        at = len(step['actions']) - 1   # after the play inputs, before the 30 s of play
+        step['actions'].insert(at, {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1})
+        step['actions'].insert(at + 1, {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1})
     base['steps'] = steps
     return base
 
 
+def compare_pinned(title, plan, actual):
+    """Compare a replay to the installed pin with exact-name policy exceptions."""
+    validate_files(actual)
+    expected = {r['path']: r for r in title['installed']['files']}
+    found = {r['path']: r for r in actual}
+    policy = plan['comparison']
+    errors = {'missing': sorted(expected.keys() - found.keys()),
+              'unexpected': sorted(found.keys() - expected.keys() - set(policy['installer_only'])),
+              'changed': sorted(n for n in expected.keys() & found.keys()
+                                if expected[n] != found[n] and n not in policy['config'])}
+    return {'status': 'FAIL' if any(errors.values()) else 'PASS', 'errors': errors, 'policy': policy}
+
+
 def installation_case(title, plan):
-    """A reviewable, blocked case until the lead resolves the named screens."""
+    """Replay promoted inputs; unresolved titles retain their blocking proposal."""
+    if all(p['status'] == 'calibrated' for p in plan['steps']):
+        import dos_calibrate as cal
+        phases = [p['calibration'] for p in plan['steps']]
+        identity = ('image_sha256', 'profile', 'run_id', 'steps_identity')
+        require(all(all(p[k] == phases[0][k] for k in identity) for p in phases), 'install promotions must belong to one run')
+        reviewed = [{**{k: row[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': phase['name']}
+                    for phase in plan['steps'] for row in phase['calibration']['steps']]
+        case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed))
+        case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True)
+        case['dos_install'] = {'title': title['id'], **{k: phases[0][k] for k in identity}, 'steps': reviewed}
+        return case
     citations = '; '.join(s['member'] + ' SHA-256 ' + s['sha256'] for s in plan['sources'])
     steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 15}]
     for proposed in plan['steps']:
@@ -686,7 +873,8 @@ def main(argv=None, root=ROOT):
     if args.action == 'write-cases':
         path = root / 'tests/suites/acc-t23.json'
         write_cases(path, titles, root)
-        print('Wrote twenty gameplay cases, IPX pairs and twenty pending original-install/sound cases'); return 0
+        promoted = sum(all(s['status'] == 'calibrated' for s in p['steps']) for p in installation_plans(root).values())
+        print('Wrote twenty gameplay cases, IPX pairs and twenty original-install/sound cases (%d promoted)' % promoted); return 0
     if args.action != 'validate':
         require(args.title is not None, 'explicit --title required')
         title, pin = title_for(args.title, root)

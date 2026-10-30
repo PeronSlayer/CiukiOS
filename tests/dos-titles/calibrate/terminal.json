@@ -8,12 +8,28 @@
     {
       "name": "desktop-dosvm-1",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt, BLASTER for this VM",
-      "instruction": "install20 desktop-dosvm goal: Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 693,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
       "source_line": 693,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
         },
         {
           "keys": [
@@ -22,8 +38,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -33,9 +49,109 @@
     {
       "name": "original-installer-1",
       "group": "original-installer",
-      "screen": "Start INSTALL.EXE",
-      "instruction": "Run from its own directory: C:\\MEDIA\\TV\\INSTALL.EXE",
-      "source_line": 702,
+      "screen": "MD C:\\MEDIA",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "MD C:\\MEDIA\\TV",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA\\TV"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "COPY D:\\SYSTEM\\MEDIA\\TV\\*.* C:\\MEDIA\\TV",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "COPY D:\\SYSTEM\\MEDIA\\TV\\*.* C:\\MEDIA\\TV"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "CD C:\\MEDIA\\TV",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
       "actions": [
         {
           "text": "CD C:\\MEDIA\\TV"
@@ -44,7 +160,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
         {
           "text": "INSTALL.EXE"
         },
@@ -55,102 +188,10 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-2",
-      "group": "original-installer",
-      "screen": "Welcome / Title Screen [strings: `INSTALL.EXE`]",
-      "instruction": "1. **Welcome / Title Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 706,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-3",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or any key).",
-      "instruction": "- Action / Keys: Press `Enter` (or any key).",
-      "source_line": 715,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-4",
-      "group": "original-installer",
-      "screen": "Group Selection Screen [strings: `INSTALL.EXE`]",
-      "instruction": "2. **Group Selection Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 716,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-5",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter`.",
-      "instruction": "- Action / Keys: Press `Enter`.",
-      "source_line": 722,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-6",
-      "group": "original-installer",
-      "screen": "Destination Directory Prompt [strings: `INSTALL.EXE`]",
-      "instruction": "3. **Destination Directory Prompt** [strings: `INSTALL.EXE`]",
-      "source_line": 723,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -158,9 +199,53 @@
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Action / Keys: Backspace default, type `C:\\GAME\\TV`, press `Enter`.",
-      "instruction": "- Action / Keys: Backspace default, type `C:\\GAME\\TV`, press `Enter`.",
-      "source_line": 726,
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\TV entered: extraction (web-page popup), then \"Thanks for installing ...\"",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
+      "source_line": 693,
       "actions": [
         {
           "keys": [
@@ -222,42 +307,10 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
         "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Extraction Progress Screen [strings: `INSTALL.EXE`]",
-      "instruction": "4. **Extraction Progress Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 727,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-9",
-      "group": "original-installer",
-      "screen": "Action: Renames `tv12s.shr` to `tv12s.exe`, self-extracts, renames back.",
-      "instruction": "- Action: Renames `tv12s.shr` to `tv12s.exe`, self-extracts, renames back.",
-      "source_line": 728,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -265,9 +318,9 @@
     {
       "name": "original-installer-10",
       "group": "original-installer",
-      "screen": "Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "instruction": "- Action / Keys: Press `Enter` (or wait for auto-advance).",
-      "source_line": 735,
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\TV current)",
+      "instruction": "Keys: ret",
+      "source_line": 693,
       "actions": [
         {
           "keys": [
@@ -276,46 +329,8 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-11",
-      "group": "original-installer",
-      "screen": "Completion Screen [strings: `INSTALL.EXE`]",
-      "instruction": "5. **Completion Screen** [strings: `INSTALL.EXE`]",
-      "source_line": 736,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-12",
-      "group": "original-installer",
-      "screen": "Action / Keys: Press any key to exit to DOS.",
-      "instruction": "- Action / Keys: Press any key to exit to DOS.",
-      "source_line": 746,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
         "changed": true
       },
@@ -325,9 +340,34 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Start SETUP.EXE",
-      "instruction": "Run from its own directory: C:\\GAME\\TV\\SETUP.EXE",
-      "source_line": 748,
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\TV",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
       "actions": [
         {
           "text": "CD C:\\GAME\\TV"
@@ -336,7 +376,24 @@
           "keys": [
             "ret"
           ]
-        },
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
         {
           "text": "SETUP.EXE"
         },
@@ -347,36 +404,20 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 6,
-        "timeout": 300,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
         "changed": true
       },
       "expectation": null,
       "verified": false
     },
     {
-      "name": "sound-setup-2",
+      "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Main Menu (\"TV Shareware Setup\"):",
-      "instruction": "1. Main Menu (\"TV Shareware Setup\"):",
-      "source_line": 751,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-3",
-      "group": "sound-setup",
-      "screen": "Select `Sound Setup` (\"Setup sound and music for TV\"), press `Enter`.",
-      "instruction": "- Select `Sound Setup` (\"Setup sound and music for TV\"), press `Enter`.",
-      "source_line": 752,
+      "screen": "Exploration: ret",
+      "instruction": "Keys: ret",
+      "source_line": 693,
       "actions": [
         {
           "keys": [
@@ -394,113 +435,11 @@
       "verified": false
     },
     {
-      "name": "sound-setup-4",
-      "group": "sound-setup",
-      "screen": "Inside `SETD.EXE`:",
-      "instruction": "2. Inside `SETD.EXE`:",
-      "source_line": 754,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Select sound card: choose `Creative Labs Sound Blaster 16` (`SB16.COM`).",
-      "instruction": "- Select sound card: choose `Creative Labs Sound Blaster 16` (`SB16.COM`).",
-      "source_line": 755,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-6",
-      "group": "sound-setup",
-      "screen": "Test sound: plays `SETD.SND` twice (\"Playing sound effect 2 times\", \"Did the sound play ok? (y/n)\" -> press `y`).",
-      "instruction": "- Test sound: plays `SETD.SND` twice (\"Playing sound effect 2 times\", \"Did the sound play ok? (y/n)\" -> press `y`).",
-      "source_line": 757,
-      "actions": [
-        {
-          "keys": [
-            "y"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-7",
-      "group": "sound-setup",
-      "screen": "Inside `SETUP.EXE` Music Configuration:",
-      "instruction": "3. Inside `SETUP.EXE` Music Configuration:",
-      "source_line": 759,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-8",
-      "group": "sound-setup",
-      "screen": "Select `MusicDevice`: choose `Sound Blaster` / `AdLib` (OPL FM music; target in `games20.json`) or `General MIDI` on port `0x330`.",
-      "instruction": "- Select `MusicDevice`: choose `Sound Blaster` / `AdLib` (OPL FM music; target in `games20.json`) or `General MIDI` on port `0x330`.",
-      "source_line": 760,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
-      "group": "sound-setup",
-      "screen": "Exit & Save:",
-      "instruction": "4. Exit & Save:",
-      "source_line": 762,
-      "actions": [],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": false
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-10",
-      "group": "sound-setup",
-      "screen": "Select `Save and launch TV` (or press `Esc` -> prompt `Save Settings before exiting?` -> select `Yes: Save current setup and exit setup program`).",
-      "instruction": "- Select `Save and launch TV` (or press `Esc` -> prompt `Save Settings before exiting?` -> select `Yes: Save current setup and exit setup program`).",
-      "source_line": 763,
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 693,
       "actions": [
         {
           "keys": [
@@ -518,10 +457,104 @@
       "verified": false
     },
     {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Exploration: esc",
+      "instruction": "Keys: esc",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Exploration: y",
+      "instruction": "Keys: y",
+      "source_line": 693,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
       "name": "installed-return-1",
       "group": "installed-return",
-      "screen": "Natural return to the DOS prompt; the installed tree listed",
-      "instruction": "install20 installed-return goal: Record zero/natural installer and setup termination, capture C:\\GAME\\TV from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\TV: the installed tree listed",
+      "instruction": "install20 installed-return goal",
       "source_line": 693,
       "actions": [
         {
@@ -534,9 +567,34 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
+        "kind": "idle",
+        "seconds": 3,
         "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 693,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
         "changed": true
       },
       "expectation": null,

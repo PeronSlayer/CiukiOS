@@ -5,10 +5,27 @@ Directive: `docs/directives/fx-calibrate-tool.md`. Tool:
 `review`, `promote`), step files `tests/dos-titles/calibrate/<id>.json`, host
 tests `tests/host/test_dos_calibrate.py`. It turns steps 3–5 of
 `docs/validation/fx-games20.md` into one unattended QEMU run per title plus a
-review. Captures are proposals for the lead, never acceptance evidence; the
-`acc-install-<id>` cases stay blocked.
+review. Captures are proposals for the lead, never acceptance evidence. After
+all phases are promoted, `write-cases` produces a runnable `acc-install-<id>`;
+unpromoted titles remain blocking pending cases.
 
 ## Sources and decisions
+
+fx-acccases repository check: installer promotions already contain executable
+keys, settles and expectations, but `installation_case()` still emits a pending
+case. Gameplay has only a manual manifest-edit procedure. Reuse the installer
+session for strict acceptance replay, including the same media staging and
+`desktop_c()` extraction after clean teardown; compare that tree to the installed
+pin, allowing content changes only for named `config` files and extra files only
+for named `installer_only` files. Missing pinned files still fail. Record the
+promotion's image as provenance; a later image must run and face the comparison.
+Gameplay exploration will use the existing complete Games-menu acceptance
+recipe, replacing only the checkpoint assertion with a capture for review.
+The QEMU QAPI, FUSE export documentation and Microsoft FAT specification linked
+below were rechecked for these paths. The local Windows 98 Resource Kit chapter
+25 (`build/rskt/wrkc25_3.htm`, “Running Games” and “Understanding the Apps.inf
+File”) supports retaining the per-program full-screen behavior and orderly
+return. No device, filesystem or DOS architecture change is needed.
 
 * [QEMU QAPI `qapi/ui.json`](https://github.com/qemu/qemu/blob/master/qapi/ui.json):
   `screendump` takes `format` (`ImageFormat`: `ppm`, `png`; since 7.1, default
@@ -98,11 +115,32 @@ versus the desktop VM's IRQ7 (`fx-games20.md`).
 
 Settles: `text` (the expectation appears in a text record frame), `quiet`
 (for `seconds` the screen stays one state, or toggles between two states, a
-blinking cursor; sampled once per second), `timeout` (a fixed wait); `changed`
+blinking cursor; sampled once per second), `timeout` (a fixed wait), `idle`
+(the guest waits for input again and the screen is quiet for `seconds`: the
+last two `[dosvm] perf vm= gen=` records of this VM since the settle began show
+DOS idle interrupts, INT 16h keyboard waits or an interruptible HLT,
+`idle_2f/idle_28/idle_16/idle_hlt` of `src/kernel/vm/dosvm_perf.inc`; a blocked
+copy or extraction shows none. Added 2026-10-30 because copy and extraction
+time depends on the write path and on the host load, so no fixed quiet window
+is safe); `changed`
 first waits for a state outside the previous step's final states; `timeout`
 bounds every settle. An unmatched settle is recorded and the run continues.
 A failed boot, a forbidden line, an unexpected reset or a QEMU exit stays
 fatal (the acceptance bootstrap); a stopped DOS VM ends the steps.
+
+**Orderly close** (lead, 2026-10-29). The desktop C: journal is sealed when the
+DOS Box closes in order (fx-dosc): `dosvm_disk_close` commits it between the
+VM's `[dosvm] lifecycle stage=stop … reason=` and `stage=cleanup … result=
+data_loss=` records (`src/kernel/vm/dosvm.c`). A step file therefore ends with a
+step whose actions are exactly `{"text": "EXIT"}, {"keys": ["ret"]}`. Only that
+final step may stop the VM, and only after its keys were sent. It ignores its
+quiet settle and waits up to its `timeout` for both records: `matched` when the
+stop reason is 0 (`DOSVM_EXIT`, `src/kernel/include/ciuki/dosvm.h`) and the
+cleanup reports `result=0 data_loss=0`; `unmatched` on any other stop reason, a
+failed or lossy cleanup, or the timeout. The run is then complete,
+`run.json` records `vm_closed` (both lines) with `vm_stopped: null`, and
+`promote` accepts it. A stop at any earlier step, or before the EXIT keys were
+sent, still ends the exploration incomplete (`vm_stopped`, steps `not_run`).
 
 ## Lead procedure for one title (from the main checkout)
 
@@ -127,3 +165,142 @@ fatal (the acceptance bootstrap); a stopped DOS VM ends the steps.
    captures, non-PNG frames, a missing or changed installed tree, and any phase
    already calibrated (a calibration is never overwritten). Then
    `dos_games.py pin-installed`, `compare-installed` and `write-cases`.
+
+## Promoted installation acceptance (fx-acccases)
+
+`dos_games.py write-cases` embeds the reviewed actions, settles and expectations
+of every phase, in order, in `dos_install.steps`. All phases must come from the
+same image/run/step identity. The generated bootstrap opens the same desktop
+DOS Box; staging calls the same `dos_calibrate.stage` function. Original media
+remain at `D:\SYSTEM\MEDIA`; any `C:\MEDIA` copy is executed by the reviewed
+steps themselves. The acceptance validator refuses edited or shortened recipes.
+
+The session fails on an unmatched settle, incomplete replay, unexpected VM
+stop, or missing orderly EXIT/cleanup. After verified teardown it reads
+`desktop_c()` and extracts to this run's `installed-tree/`, preserving the
+lead's cached installed tree. It compares every path/size/hash to the pin:
+missing files always fail, named `config` files may differ, and only named
+`installer_only` additions are allowed. `reference_only` describes absent
+archive files and does not exempt missing installed pins. Results record the
+promotion's image/run and this run's actual image independently. A newer image
+runs these checks; image mismatch does not block installer replay.
+Promoted cases retain the explorer's 7200 s session deadline. Their reviewed
+worst-case budgets (including boot and input) are 5932.91 s for Wolf3D,
+6651.19 s for Keen 4 and 5073.63 s for Jazz; the earlier pending-case 2400 s
+placeholder would truncate valid reviewed settles. Other DOS cases keep their
+2400 s limit, and host suite-budget checks account for the three promoted cases.
+
+## Single-player gameplay calibration (fx-acccases)
+
+Gameplay previously required hand-editing `games20.json`. Use the same CLI
+with `--gameplay`:
+
+```sh
+python3 -B scripts/test/dos_calibrate.py generate --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py validate --gameplay
+python3 -B scripts/test/dos_calibrate.py explore --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py review --gameplay --title keen4
+python3 -B scripts/test/dos_calibrate.py promote --gameplay --title keen4 --reviewer NAME
+python3 -B scripts/test/dos_games.py write-cases
+```
+
+Generation never overwrites `tests/dos-titles/gameplay/<id>.json`. The draft
+contains `enter`, `play`, `quit` key arrays from the catalog, a proposed pixel
+`region: [x,y,width,height]`, `profile: qemu-t23`, and `verified: false`. Edit
+the keys and region before exploring. The default region is only a proposal;
+choose an identifying, deterministic portion of the first in-game screen that
+fits the actual full-screen geometry. Fixed pacing is the acceptance recipe's
+own pacing (enter settle 5 s, checkpoint settle 10 s, play 30 s).
+
+### Timed waits in game input (lead decision 2026-10-30 09:35)
+
+Each key in `enter`, `play` and `quit` is held 0.2 s (`GAME_HOLD`), with 1 s
+(`GAME_PAUSE`) after it. A game drops keys pressed while it fades or loads
+a screen. Wolf3D's `IN_StartAck` clears them, and each transition takes 3-5 s
+with six guests (calibration wolf3d sound-setup-4..6). The gameplay run
+ff89e80b on image 90e64163 sent one key every 1.2 s and reached the menu on
+the fourth `up`. An input list may therefore hold timed pauses with no key:
+
+```json
+"enter": [{"wait": 5}, "ret", {"wait": 7}, "ret", {"wait": 8}, "up", "ret"]
+```
+
+A wait is `{"wait": seconds}`, with 0 < seconds <= 120. Each phase allows at
+most 600 s of waits in total and still needs 1..64 key chords; the 64 limit
+counts keys only. `dos_games.input_actions` turns the list into acceptance
+actions: consecutive keys become one `keys` action and each wait becomes a
+`sleep` that adds to the 1 s after the previous key. Key-only lists produce
+exactly the actions they produced before waits existed. Padding keys (keys
+assumed to be harmless on some screens) are not used, because they tie the
+route to engine details. The same grammar applies to the promoted phases in
+`games20.json`. IPX `host_input`/`join_input` stay key-only. Host tests:
+`GameplayTests.test_waits_are_timed_pauses_and_the_key_limit_counts_keys_only`,
+`test_exploration_with_waits_sleeps_without_pressing_keys`, and
+`CatalogTests.test_timed_waits_in_title_inputs_are_sleeps_and_mouse_stays_before_play`.
+
+Exploration stages the pinned installed tree and the temporary Games shortcut,
+then executes the complete single-player acceptance recipe, including actual
+fullscreen, digital/OPL/MIDI observations, play, natural return, VM cleanup and
+desktop. At the gameplay checkpoint it captures pixels instead of asserting an
+unreviewed hash. `build/calibration/gameplay/<id>/` contains `checkpoint.ppm`
+(the exact hashed pixels), `checkpoint.png` (explicit QAPI PNG), serial excerpt,
+`run.json` and the generated `review.html`. `--replace` and `--image PATH`
+work as for installer exploration. An exploration always reports NOT_RUN,
+never an acceptance pass. Failed checks prevent promotion.
+
+Review the first in-game checkpoint, input and all acceptance checks, then set
+`verified: true` in the step file and promote. Promotion refuses changed input,
+changed region/captures/installed pins, incomplete or unclean runs, and existing
+calibrations. It atomically copies the keys and `calibration` (reviewer, date
+from `date -u`, image, profile, run ID, step identity, capture hashes and `single`
+region/hash) into `games20.json`. `acc-dos-<id>` then uses that checkpoint;
+gameplay checkpoints remain specific to their calibrated image. No checkpoint
+is invented by a host test. IPX host/join calibration remains a separate lead
+procedure; this single-player tool leaves those roles null.
+
+### Gameplay staging on cut images (lead decision 2026-10-30, option A)
+
+Images since fx-calstage ship a cut DOS base: on image 67674443
+`SYSTEM\DOS\UNIFIED.IMG` is 54,607,872 bytes while its MBR declares a FAT16
+partition at LBA 63 of 262,081 sectors (134,217,728 bytes); the VM reads zeros
+past the file. The former `dos_games.stage()` wrote the installed tree into that
+nested FAT16 and refused the geometry ("nested partition bounds", wolf3d
+gameplay run 3483eeca), so neither the gameplay exploration nor the `acc-dos-*`
+cases could run.
+
+`stage()` now stages the pinned installed tree read-only at
+`D:\SYSTEM\MEDIA\<DIR>` (the system view, as fx-calstage stages installer
+media) with a generated `G20RUN.BAT` there: it creates `C:\GAME\<DIR>` and its
+subdirectories, copies every pinned file with one `COPY /B` line each (exact
+names, no wildcards; the DOS base has no XCOPY), changes to `C:\GAME\<DIR>` and
+starts the game. The Games-menu link starts `D:\SYSTEM\MEDIA\<DIR>\G20RUN.BAT`
+(apps/dosbox/autorun.h types it as `D:`, `CD …`, `G20RUN.BAT`). The base and
+`UNIFIED.SHA` are only read. The copy runs in the DOS Box, so the kernel writes
+the desktop C: journal over the untouched base, as for a user's installed game.
+After the verified teardown, `run.py` calls `dos_games.verify_copied()`: the
+journal (read with `desktop_c`, as `extract_installed` does) must hold every
+pinned file byte for byte, except the plan's `config`/`installer_only` names,
+which the game may rewrite; files the game adds are reported
+(`result['dos_game_tree']`, and the gameplay report's `tree`). A missing
+journal, a missing or a changed file fails the run. Host evidence:
+`CutBaseGameplayStagingTests` in `tests/host/test_dos_calibrate.py` (the real
+cut geometry, journals written by the production `dos_save.c`).
+
+Rejected:
+
+- B, a journal pre-staged in the profile before boot: the desktop DOS Box's
+  journal lives under `C:\Windows\Profiles\u000003e8\Settings\DOS`, and the
+  canonical image holds only an empty `PROFILES`. The account service
+  provisions the profile at first boot of every run (`[owner] store open …
+  fresh=1 profiles=0`, `[accounts] first boot: provisioning seed promoted`);
+  `dos_identity_prepare` creates only below a provisioned profile, and the
+  owner service stages a fresh profile tree that refuses existing entries
+  (apps/accounts/owner_kernel.c `stage_fresh`). A pre-created profile would
+  collide with provisioning or need a product hook.
+- C, growing `UNIFIED.IMG` in the overlay and writing the nested FAT16: it
+  changes the shipped base (and its sidecar) and needs the outer file to stay
+  contiguous; excluded by the lead.
+
+Cost: the copy runs in every gameplay run (wolf3d 1.3 MB, keen4 0.8 MB, jazz
+3.3 MB). Titles whose copy hits an open write defect (Quake's 18 MB PAK0) wait
+for fx-dosperf amendment 6.

@@ -11,7 +11,7 @@ session of docs/validation/fx-games20.md (steps 3-5):
   explore   the lead's QEMU run: the acceptance runner (run.py) on the
             canonical image, qemu-t23, a qcow2 overlay under build/test-runs/
             and the runner's capped scope; the pinned archive members staged
-            at C:\\MEDIA\\<DIR>; a desktop DOS Box opened through Run; per step
+            at D:\\SYSTEM\\MEDIA\\<DIR>; a desktop DOS Box opened through Run; per step
             the keys/text through QMP, a settle (text match, quiet period or
             timeout; an unmatched settle is recorded, never fatal) and
             build/calibration/<id>/<nn>-<step>.{txt,png,log}; after the
@@ -59,9 +59,10 @@ PLAYBOOKS = ('docs/validation/fx-games20-playbook-A.md', 'docs/validation/fx-gam
 NAME = re.compile(r'[a-z0-9-]{1,48}')
 STEP_KEYS = {'name', 'group', 'screen', 'instruction', 'source_line', 'actions', 'settle', 'expectation', 'verified'}
 SETTLE_KEYS = {'kind', 'seconds', 'timeout', 'changed'}
-SETTLE_KINDS = ('text', 'quiet', 'timeout')
+SETTLE_KINDS = ('text', 'quiet', 'timeout', 'idle')
 ACTION_KEYS = {'keys', 'text', 'pause', 'hold'}
-PASSING = ('matched', 'quiet', 'elapsed')   # an `unmatched` or `not_run` step is never promoted
+PASSING = ('matched', 'quiet', 'elapsed', 'idle')   # an `unmatched` or `not_run` step is never promoted
+IDLE_RECORDS = 2        # consecutive perf records of a guest waiting for input (an `idle` settle)
 MAX_STEPS = 160
 MAX_ACTIONS = 32
 MAX_SETTLE = 1800
@@ -83,7 +84,18 @@ TEXT_MISSING = ('[DOS text buffer not captured: this image emits no [dos-calibra
 TEXT_RECORD = re.compile(r'^(?:\[user \d+\] )?\[dos-calibrate\] vm=(\d+) gen=(\d+) frame=(\d+) (.*)$')
 # Existing kernel records (src/kernel/vm/dosvm_vga.c, dosvm.c).
 VIDEO_RECORD = re.compile(r'^\[dosvm-window\] video vm=(\d+) gen=(\d+) vbe=([0-9a-f]+) width=(\d+) height=(\d+) text=([01])$')
+# The VM's periodic counters (src/kernel/vm/dosvm_perf.inc perf_periodic, every DOSVM_SERIAL_INTERVAL):
+# idle_2f/idle_28 count the DOS idle interrupts of a prompt waiting for a line, idle_16 the
+# INT 16h keyboard waits and no-key polls, idle_hlt a HLT with interrupts enabled (dosvm.c idle_wait).
+PERF_RECORD = re.compile(r'^\[dosvm\] perf vm=(\d+) gen=(\d+) .* idle_2f=(\d+) idle_28=(\d+) idle_16=(\d+) idle_hlt=(\d+)$')
 LIFECYCLE = re.compile(r'^\[dosvm\] lifecycle stage=(stop|cleanup) vm=(\d+) generation=(\d+) ')
+STOP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=stop vm=(\d+) generation=(\d+) reason=(\d+) ')
+CLEANUP_RECORD = re.compile(r'^\[dosvm\] lifecycle stage=cleanup vm=(\d+) generation=(\d+) result=(-?\d+) data_loss=(\d+) ')
+DOSVM_EXIT = 0          # enum dosvm_reason (src/kernel/include/ciuki/dosvm.h): the guest left COMMAND.COM
+# The orderly close (lead 2026-10-29): a final step that types EXIT closes the
+# DOS Box; dosvm_disk_close seals the desktop C: journal between the stop and
+# the cleanup record (src/kernel/vm/dosvm.c), so the step waits for both.
+CLOSE_ACTIONS = ({'text': 'EXIT'}, {'keys': ['ret']})
 # CP437 0x01-0x1F and 0x7F are glyphs on a VGA text screen, not controls.
 CP437_LOW = ' ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼'
 
@@ -190,6 +202,16 @@ def validate(value, plan):
     return value
 
 
+def closes(steps, index):
+    """The final step that types EXIT: an orderly DOS Box close, whose VM stop
+    is expected (any other stop ends the exploration as before)."""
+    if index != len(steps) - 1:
+        return False
+    actions = [{**a, 'keys': [a['keys']] if isinstance(a.get('keys'), str) else a['keys']} if 'keys' in a else a
+               for a in steps[index]['actions']]
+    return actions == list(CLOSE_ACTIONS)
+
+
 def steps_identity(value):
     """What a run executes (prose, source lines and verified flags excluded):
     marking a step verified after the review keeps the run's identity."""
@@ -292,7 +314,8 @@ def draft(identity, plan, source, content, heading, body):
                 elif command:
                     folder = command.rsplit('\\', 1)[0]
                     add(group, 'Start ' + program, 'Run from its own directory: ' + command, number,
-                        [{'text': 'CD ' + folder}, {'keys': ['ret']}, {'text': program}, {'keys': ['ret']}], 'command')
+                        [{'text': folder[:2]}, {'keys': ['ret']}, {'text': 'CD ' + folder},
+                         {'keys': ['ret']}, {'text': program}, {'keys': ['ret']}], 'command')
             continue
         if group is None or not stripped:
             continue
@@ -307,7 +330,8 @@ def draft(identity, plan, source, content, heading, body):
             add(group, label(stripped), stripped, number, [], 'look')
     if not grouped[install]:
         add(install, phases[install]['screen'], 'install20 %s goal: %s' % (install, phases[install]['goal']), heading,
-            [{'text': 'DIR /W ' + target}, {'keys': ['ret']}], 'keys')
+            [{'text': plan['media'] + '\\CALCOPY.BAT'}, {'keys': ['ret']},
+             {'text': 'DIR /W ' + target}, {'keys': ['ret']}], 'keys')
     if not grouped['sound-setup']:
         add('sound-setup', phases['sound-setup']['screen'], 'install20 sound-setup goal: ' + phases['sound-setup']['goal'], heading, [], 'look')
     add('installed-return', 'Natural return to the DOS prompt; the installed tree listed',
@@ -403,6 +427,18 @@ class VideoWatch:
             self.latest = {'vbe': match[3], 'width': int(match[4]), 'height': int(match[5]), 'text': match[6] == '1'}
 
 
+class IdleWatch:
+    """Whether the guest waited for input in each perf record of this VM: a
+    blocked copy or extraction has none, a prompt or an installer menu has some."""
+    def __init__(self):
+        self.records = []
+
+    def feed(self, line, identity):
+        match = PERF_RECORD.match(line)
+        if match and identity is not None and (int(match[1]), int(match[2])) == tuple(identity):
+            self.records.append(any(int(match[i]) for i in range(3, 7)))
+
+
 def quiet(samples, now, seconds):
     """Quiet: for `seconds` the screen stayed one state, or toggled between two
     states with at least two transitions (a blinking cursor or attribute).
@@ -421,12 +457,13 @@ def quiet(samples, now, seconds):
 class Settle:
     """One step's settle. `changed` waits first for a state outside the
     previous step's final states (blink-tolerant), then for the condition."""
-    def __init__(self, step, now, baseline=()):
+    def __init__(self, step, now, baseline=(), idle_from=0):
         self.spec = step['settle']; self.expectation = step['expectation']; self.start = now
         self.baseline = set(baseline) if self.spec['changed'] else set()
         self.changed = not self.baseline; self.samples = []
+        self.idle_from = idle_from      # perf records before the settle started are not evidence
 
-    def poll(self, now, text, sample=None):
+    def poll(self, now, text, sample=None, idle=None):
         if sample is not None:
             self.samples.append((now, sample))
             if sample not in self.baseline:
@@ -441,6 +478,12 @@ class Settle:
             return 'quiet'
         if kind == 'timeout' and now - self.start >= self.spec['seconds']:
             return 'elapsed'
+        if kind == 'idle' and self.changed and idle is not None:
+            # The guest waits for input again (the last records since the settle
+            # began) and the screen stayed quiet: a copy or extraction ended.
+            fresh = idle.records[self.idle_from:]
+            if len(fresh) >= IDLE_RECORDS and all(fresh[-IDLE_RECORDS:]) and quiet(self.samples, now, self.spec['seconds']):
+                return 'idle'
         if now - self.start >= self.spec['timeout']:
             return 'unmatched'
         return None
@@ -507,6 +550,8 @@ class Session:
         self.screens = []; self.failed = None; self.done = False; self.abandoned = None
         self.phase = 'boot'; self.index = 0; self.ctx = {}; self.rows = []; self.baseline = set()
         self.frames = TextFrames(); self.video = VideoWatch(); self.vm = None; self.vm_stopped = None; self.scanned = 0
+        self.vm_stop = None; self.vm_cleanup = None; self.closed = None   # the orderly close of the final EXIT step
+        self.idle = IdleWatch()
         self.pid = None; self.focus = None
         self.overlay = None; self.staged = None; self.prepared = False
         self.output = local(self.root, OUTPUT + '/' + self.identity)
@@ -562,10 +607,13 @@ class Session:
             self.failed = str(failure)
             return
         self._observe()
-        if self.vm_stopped and self.phase != 'settle':
-            self.done = True
-            return
         step = self.value['steps'][self.index]
+        closing = closes(self.value['steps'], self.index)
+        if self.vm_stopped and self.phase != 'settle':
+            # Only the final EXIT step may stop the VM, once all its keys were sent.
+            if not (closing and self.phase == 'actions' and not self.ctx['queue']):
+                self.done = True
+                return
         if self.phase == 'start':
             self.boot.state.append({'name': step['name'], 'check': 'calibrate', 'status': 'pending', 'required': False})
             self.boot.index = len(self.boot.state) - 1
@@ -578,19 +626,24 @@ class Session:
             if ctx['queue']:
                 ctx['due'] = now + self.boot._perform(ctx['queue'].pop(0), qmp, now)
                 return
-            ctx['settle'] = Settle(step, now, self.baseline); ctx['next_sample'] = now
+            ctx['settle'] = Settle(step, now, self.baseline, len(self.idle.records)); ctx['next_sample'] = now
             self.phase = 'settle'
         text = self.frames.latest
-        sample = None
-        if now >= ctx['next_sample']:
-            ctx['next_sample'] = now + SAMPLE_PERIOD
-            sample = ('text', text) if text is not None else self._frame(qmp)
-        status = ctx['settle'].poll(now, text, sample)
-        if status is None and self.vm_stopped:
-            status = 'unmatched'
+        if closing:
+            status = self._close_status(now)
+        else:
+            sample = None
+            if now >= ctx['next_sample']:
+                ctx['next_sample'] = now + SAMPLE_PERIOD
+                sample = ('text', text) if text is not None else self._frame(qmp)
+            status = ctx['settle'].poll(now, text, sample, self.idle)
+            if status is None and self.vm_stopped:
+                status = 'unmatched'
         if status is None:
             return
         self._capture(step, status, now, qmp)
+        if closing:
+            self.rows[-1]['close'] = {'stop': (self.vm_stop or {}).get('line'), 'cleanup': (self.vm_cleanup or {}).get('line')}
         self.baseline = ctx['settle'].final_states(now)
         self.index += 1; self.phase = 'start'
         if self.index == len(self.value['steps']):
@@ -601,13 +654,36 @@ class Session:
         for row in lines[self.scanned:]:
             self.frames.feed(row['text'], self.vm)
             self.video.feed(row['text'], self.vm)
+            self.idle.feed(row['text'], self.vm)
             focus = acceptance.FOCUS_RECORD.match(row['text'])
             if focus:
                 self.focus = {'dos_box': int(focus['pid']) == self.pid, 'record': row['text'][:160]}
             match = LIFECYCLE.match(row['text'])
             if match and (int(match[2]), int(match[3])) == self.vm and self.vm_stopped is None:
                 self.vm_stopped = row['text'][:200]
+            stop = STOP_RECORD.match(row['text'])
+            if stop and (int(stop[1]), int(stop[2])) == self.vm and self.vm_stop is None:
+                self.vm_stop = {'reason': int(stop[3]), 'line': row['text'][:200]}
+            cleanup = CLEANUP_RECORD.match(row['text'])
+            if cleanup and (int(cleanup[1]), int(cleanup[2])) == self.vm and self.vm_cleanup is None:
+                self.vm_cleanup = {'result': int(cleanup[3]), 'data_loss': int(cleanup[4]), 'line': row['text'][:200]}
         self.scanned = len(lines)
+
+    def _close_status(self, now):
+        """The final EXIT step: matched once the VM stopped by its own exit and
+        its cleanup reports no error and no data loss (the journal sealed);
+        unmatched on another stop reason, a failed cleanup, or the timeout."""
+        stop, cleanup = self.vm_stop, self.vm_cleanup
+        if stop is not None and stop['reason'] != DOSVM_EXIT:
+            return 'unmatched'
+        if cleanup is not None:
+            if stop is not None and cleanup['result'] == 0 and cleanup['data_loss'] == 0:
+                self.closed = {'stop': stop['line'], 'cleanup': cleanup['line']}
+                return 'matched'
+            return 'unmatched'
+        if now - self.ctx['settle'].start >= self.value['steps'][self.index]['settle']['timeout']:
+            return 'unmatched'
+        return None
 
     def _frame(self, qmp):
         state = self.boot._pace_hash(qmp, None)
@@ -638,7 +714,7 @@ class Session:
         self.boot.state[self.boot.index].update(status='pass' if status in PASSING else 'fail')
         self.rows.append(row)
 
-    def finish(self, result, disk=None):
+    def finish(self, result, disk=None, selftest=None):
         """After the verified teardown: the installed tree, run.json, and an
         outcome that can never pass a gate (not_run, as a calibration)."""
         title, _ = games.title_for(self.identity, self.root)
@@ -648,12 +724,14 @@ class Session:
                              'reason': ('DOS VM stopped: ' + self.vm_stopped) if self.vm_stopped else (self.failed or self.abandoned or result['reason'])}
                             for s in self.value['steps'] if s['name'] not in captured]
         clean = bool(result.get('cleanup', {}).get('clean'))
+        # An orderly close of the final EXIT step is the expected end, not a stop.
+        stopped = None if self.closed else self.vm_stopped
         report = {'schema_version': 1, 'kind': 'dos-installer-exploration', 'title': self.identity, 'profile': PROFILE,
                   'run_id': result['run_id'], 'run_directory': str(self.directory), 'image_sha256': result['image']['sha256'],
                   'steps_identity': steps_identity(self.value), 'text_records': self.spec['text_records'],
-                  'vm': list(self.vm) if self.vm else None, 'vm_stopped': self.vm_stopped,
+                  'vm': list(self.vm) if self.vm else None, 'vm_stopped': stopped, 'vm_closed': self.closed,
                   'text_frames': self.frames.frames, 'text_frames_damaged': self.frames.damaged,
-                  'steps': rows, 'complete': len(self.rows) == len(self.value['steps']) and not self.vm_stopped,
+                  'steps': rows, 'complete': len(self.rows) == len(self.value['steps']) and not stopped,
                   'runner': {'outcome': result['outcome'], 'reason': result['reason'], 'clean': clean},
                   'error': self.failed or self.abandoned,
                   'staged': {k: v for k, v in (self.staged or {}).items() if k != 'files'} or None,
@@ -692,37 +770,11 @@ def next_commands(identity, archive_dir=None):
 # ---- staging and the installed tree ---------------------------------------------------------
 
 def stage(host, spec, image, overlay, directory, root=ROOT):
-    """Before the guest starts: the unchanged outer archive members at
-    C:\\MEDIA\\<DIR> (Hexen and Jazz, the two direct-ZIP editions, also at
-    C:\\GAME\\<DIR>, G20-1) in this run's overlay only, then the nested
-    image's identity sidecar. No whole-image copy, no canonical write."""
+    """Stage the original archive through the shared read-only D: route."""
     title, pin = games.title_for(spec['title'], root)
     plan = games.installation_plans(root)[title['id']]
-    directory = dos_fixtures.check_output(directory, root)
-    require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'stage into the run overlay only')
     members = extract.zip_members(extract.archive_path(title, pin, root, spec['archive_dir']))
-    direct = plan['steps'][1]['name'] == 'direct-zip'
-    require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
-    folders = ['MEDIA/' + title['target']] + (['GAME/' + title['target']] if direct else [])
-    files = {'/' + folder + '/' + name: data for folder in folders for name, data in members.items()}
-    offset, size = games.partition(image)
-    with host.export_writable(overlay, directory, offset, size) as volume:
-        inner_offset, inner_size = games.nested_extent(volume)
-    with host.export_writable(overlay, directory, offset + inner_offset, inner_size) as volume:
-        with open(volume, 'rb') as stream:
-            existing = FatVolume(stream).walk()
-        for folder in ('MEDIA/' + title['target'], 'GAME/' + title['target']):
-            require(('C:\\' + folder.replace('/', '\\')).upper() not in existing,
-                    'C:\\' + folder.replace('/', '\\') + ' already exists in the DOS volume of the canonical image')
-        records = games.copy_files(volume, files, directory)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
-    with host.export_writable(overlay, directory, offset, size) as volume:
-        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        records += games.copy_files(volume, {'/SYSTEM/DOS/UNIFIED.SHA': (base_sha + '\n').encode()}, directory)
-        dos_fixtures.run(['fsck.fat', '-n', volume])
-    return {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
-            'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha, 'redistribution': 'private-test-only',
-            'files': records}
+    return games.stage_install_media(host, title, pin, plan, members, image, overlay, directory, root)
 
 
 def read_tree(volume, target):
@@ -770,19 +822,18 @@ def write_tree(files, directories, destination):
         shutil.rmtree(partial, ignore_errors=True)
 
 
-def extract_installed(host, image, overlay, directory, title, plan, root, staged):
+def extract_installed(host, image, overlay, directory, title, plan, root, staged, destination=None):
     """After the teardown: copy C:\\GAME\\<DIR> out of the overlay with the
     runner's FAT reader (read-only FUSE slice, win32_inventory.FatVolume).
     fx-dosc: the desktop DOS Box's C: is UNIFIED.IMG plus the committed
-    records of its journal in the user's profile (dos_games.desktop_c); an
-    image without that journal is read from UNIFIED.IMG as before.
+    records of its journal in the user's profile (dos_games.desktop_c).
+    A missing journal fails explicitly; there is no base-only fallback.
     A tree the guest never wrote (only staged bytes) is refused."""
-    destination = local(root, title['installed']['directory'])
+    destination = local(root, title['installed']['directory']) if destination is None else local(root, str(Path(destination).relative_to(root)))
     require(not destination.exists(), str(destination) + ' exists')
     offset, size = games.partition(image)
     desktop = None
     with host.export_readonly(overlay, directory, offset, size) as view:
-        inner_offset, _ = games.nested_extent(view)
         with open(view, 'rb') as stream:
             found = games.desktop_c(stream, staged.get('base_sha256'))
             journal = found[2]['journal'].upper() if found else None
@@ -796,7 +847,7 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
                     disk, part_offset, desktop = found
                     files, directories = read_tree(FatVolume(disk, part_offset), plan['target'])
                 else:
-                    files, directories = read_tree(FatVolume(stream, inner_offset), plan['target'])
+                    raise ValueError('no desktop C: journal for the verified base; no DOS Box persisted C: writes')
             except ValueError as error:
                 where = ('; the desktop C: journal %s (%d committed bytes) does not hold it' % (desktop['journal'], desktop['committed'])
                          if desktop else '; no desktop C: journal in a profile (an image before fx-dosc, or no DOS Box wrote C:)')
@@ -812,6 +863,66 @@ def extract_installed(host, image, overlay, directory, title, plan, root, staged
     return {'destination': str(destination), 'files': extract.records(files), 'directories': sorted(directories),
             'guest_written': written, 'staged_unchanged': sorted(set(before) - set(written)),
             'transient_overlays': len(transient), 'desktop_c': desktop}
+
+
+def installation_steps(spec):
+    """Adapt immutable promoted input to the explorer's shared step engine."""
+    return {'schema_version': 1, 'title': spec['title'], 'profile': PROFILE,
+            'source': PLAYBOOKS[0], 'source_sha256': spec['steps_identity'],
+            'steps': [{**s, 'screen': s['name'], 'instruction': 'Reviewed installer input',
+                       'source_line': i + 1, 'verified': True} for i, s in enumerate(spec['steps'])]}
+
+
+class InstallSession(Session):
+    """Strict acceptance replay of a promoted installer; no cache-tree writes."""
+    def __init__(self, case, run_id, directory, root=ROOT, **kwargs):
+        spec = case['dos_install']
+        adapted = {k: v for k, v in case.items() if k != 'dos_install'}
+        adapted['_dos_calibrate'] = {'title': spec['title'], 'steps': installation_steps(spec),
+                                     'archive_dir': None, 'text_records': any(s['expectation'] for s in spec['steps']), 'replace': False}
+        super().__init__(adapted, run_id, directory, root, **kwargs)
+        self.promotion = {k: v for k, v in spec.items() if k != 'steps'}
+        self.output = self.directory / 'installer'
+
+    def precheck(self):
+        title, pin = games.title_for(self.identity, self.root)
+        validate(self.value, games.installation_plans(self.root)[self.identity])
+        require(title['terms_reviewed'] and title['installed']['files'], 'installer terms and installed pin required')
+        extract.archive_path(title, pin, self.root, None)
+        self.boot.precheck()
+        self.output.mkdir()
+        self.prepared = True
+
+    def finish(self, result, disk=None, selftest=None):
+        title, _ = games.title_for(self.identity, self.root)
+        plan = games.installation_plans(self.root)[self.identity]
+        report = {'promotion': self.promotion, 'image_sha256': result['image']['sha256'],
+                  'steps': self.rows, 'vm_closed': self.closed, 'extraction': None, 'comparison': None}
+        captured = {r['name'] for r in self.rows}
+        for state in self.boot.state:
+            if state['name'] in captured:
+                state.update(required=True, check=next(r['group'] for r in self.rows if r['name'] == state['name']))
+        for step in self.value['steps']:
+            if step['name'] not in captured:
+                self.boot.state.append({'name': step['name'], 'check': step['group'], 'status': 'not_run', 'required': True})
+        if result['outcome'] == 'pass':
+            try:
+                require(self.done and len(self.rows) == len(self.value['steps']) and not self.failed and not self.abandoned,
+                        'installer replay did not complete')
+                require(all(r['result'] in PASSING for r in self.rows), 'installer step settle or expectation unmatched')
+                require(self.closed is not None, 'installer DOS Box did not close cleanly via EXIT')
+                require(result.get('cleanup', {}).get('clean'), 'QEMU must stop cleanly before extracting the tree')
+                require(dos_fixtures.sha(self.image) == result['image']['sha256'], 'canonical image changed during installer replay')
+                report['extraction'] = extract_installed(self.host, self.image, self.overlay, self.directory, title, plan,
+                                                        self.root, self.staged, self.directory / 'installed-tree')
+                report['comparison'] = games.compare_pinned(title, plan, report['extraction']['files'])
+                require(report['comparison']['status'] == 'PASS', 'installed tree differs from the pin: ' + canonical(report['comparison']['errors']))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                result.update(outcome='fail', reason=str(error))
+        self.boot.failed = self.failed or self.abandoned
+        self.boot.finish(result, disk, selftest)
+        result['dos_installation'] = report
+        return report
 
 
 # ---- review and promote -----------------------------------------------------------------------
@@ -879,6 +990,7 @@ def review(identity, root=ROOT):
                         if report['text_records'] else 'not captured by this image (PNG only)'),
                        ('Runner', '%s: %s' % (report['runner']['outcome'], report['runner']['reason'])),
                        ('Stopped', report.get('error') or report.get('vm_stopped') or 'no'),
+                       ('Closed', (report.get('vm_closed') or {}).get('cleanup') or 'no orderly close (final EXIT step)'),
                        ('Installed tree', ('%d files, %d written by the guest: %s' % (len(report['installed']), len(extraction['guest_written']),
                                                                                         extraction['destination']))
                         if report['installed'] else 'not copied: ' + str(extraction.get('error'))),
@@ -904,6 +1016,8 @@ def review(identity, root=ROOT):
             e(keys_text(row['actions'])), e(row['settle']['kind']), row['settle']['seconds'], row['settle']['timeout'],
             ', after a change' if row['settle']['changed'] else '',
             e(', expecting "%s"' % row['expectation']) if row['expectation'] else '', row['elapsed']))
+        if row.get('close'):
+            parts.append('<p class="muted">DOS Box close: %s; %s</p>' % (e(str(row['close']['stop'])), e(str(row['close']['cleanup']))))
         if row.get('focus') and not row['focus']['dos_box']:
             parts.append('<p class="error">The keyboard focus left the DOS Box: %s</p>' % e(row['focus']['record']))
         if row.get('video'):
@@ -998,13 +1112,19 @@ def promote(identity, reviewer, root=ROOT):
 # ---- the lead's QEMU run -----------------------------------------------------------------------
 
 def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=False, image=None):
-    import run as runner
     root = Path(root).resolve()
     value = load_steps(identity, root)
     case = bootstrap(identity, text_records)
     case['_dos_calibrate'] = {'title': identity, 'steps': value, 'archive_dir': str(Path(archive_dir).resolve()) if archive_dir else None,
                               'text_records': bool(text_records), 'replace': bool(replace)}
     validate_case(case, root)
+    return run_exploration(case, root, image)
+
+
+def run_exploration(case, root=ROOT, image=None):
+    """Shared runner/resource path for installer and gameplay exploration."""
+    import run as runner
+    root = Path(root).resolve()
     profile = runner.load(root / 'tests/profiles' / (PROFILE + '.json'))
     toolchain = json.loads((root / 'config/toolchain.json').read_text())
     require(profile['machine'] == toolchain['qemu_machine'] and profile['accelerator'] == 'tcg', 'the pinned qemu-t23 TCG profile')
@@ -1014,12 +1134,17 @@ def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=F
     require(executable is not None, 'qemu-system-i386 unavailable')
     firmware = runner.find_firmware(executable)
     with ExitStack() as locks:
-        # One QEMU at a time: every runner slot, and no foreign QEMU.
-        for path in res.slot_paths(res.common_lock(root), res.SLOT_MAX):
-            locks.enter_context(res.ExclusiveLock(path))
-        require(res.qemu_count() == 0, 'another QEMU is running')
+        # Owner decision 2026-10-29: calibrations run in parallel while the
+        # host has memory; each run holds one runner slot (CIUKI_RUNNER_SLOTS).
+        locks.enter_context(res.SlotLock(res.common_lock(root)))
         result, directory = runner.run_case(root, SUITE, case, profile, image, executable, firmware)
-    return summarize(identity, result, directory)
+    if '_dos_gameplay' in case:
+        report = result.get('dos_gameplay_calibration', {})
+        print('%s: %s' % (result['outcome'].upper(), result['reason']))
+        print('Run directory:', directory)
+        print('Review: python3 -B scripts/test/dos_calibrate.py review --gameplay --title ' + case['_dos_gameplay']['title'])
+        return 0 if report.get('complete') else 1
+    return summarize(case['_dos_calibrate']['title'], result, directory)
 
 
 def summarize(identity, result, directory):
@@ -1044,6 +1169,7 @@ def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('generate', 'validate', 'explore', 'review', 'promote'))
     parser.add_argument('--title')
+    parser.add_argument('--gameplay', action='store_true', help='single-player input/checkpoint calibration using the complete Games acceptance path')
     parser.add_argument('--archive-dir', type=Path, help='explore: read-only pinned archive cache (default build/downloads/dos-titles)')
     parser.add_argument('--image', type=Path, help='explore: another canonical image (default build/f0/ciukios.img)')
     parser.add_argument('--text-records', action='store_true', help='explore: the image emits [dos-calibrate] text records')
@@ -1054,6 +1180,9 @@ def main(argv=None, root=ROOT):
     require(args.action in ('generate', 'explore', 'review', 'promote') or args.title is None, 'validate checks every title')
     require(args.action == 'explore' or not (args.archive_dir or args.image or args.text_records or args.replace), 'explore options')
     require(args.action == 'promote' or args.reviewer is None, '--reviewer is a promote option')
+    if args.gameplay:
+        import dos_gameplay
+        return dos_gameplay.dispatch(args, root)
     if args.action == 'generate':
         drafts = generate(root)
         selected = [args.title] if args.title else sorted(drafts)
