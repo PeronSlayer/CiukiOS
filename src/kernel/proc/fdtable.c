@@ -358,6 +358,14 @@ static int read_range(void *arg,uint64_t position,size_t bytes)
     struct read_range_check *check=arg;
     return check->error=px_description_range_locked(check->description,position,bytes,false);
 }
+/* fx-chainwalk: the furthest file cluster index a cursor has verified. */
+static uint32_t cursor_reach(const struct fat_cursor *c)
+{
+    uint32_t reach=c->index;
+    for (unsigned i=0;i<FAT_CURSOR_RUNS;i++)
+        if (c->runs[i].count && c->runs[i].index+c->runs[i].count-1>reach) reach=c->runs[i].index+c->runs[i].count-1;
+    return reach;
+}
 static int description_io_locked(struct file_description *d, void *buffer, size_t bytes, bool write,
                     bool positioned, uint64_t offset, size_t *done, bool section)
 {
@@ -408,6 +416,9 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     }
     struct fat_entry before = n->entry;
     struct read_range_check read_check={d,0};
+    /* fx-chainwalk: never while another thread reads this description unlocked. */
+    bool share=!write && n->volume && !n->ro;
+    if (share && n->runs && !d->lock_description.io_active) fat_cursor_share(n->volume,&n->entry,&d->fat_cursor,n->runs);
     int err = n->ro ? VFS_IO(d->node->space->vfs,fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
         write ? native_write_transaction(d,&position,positioned,buffer,bytes,done,section) :
                 vfs_read_identity_locked(n->space->vfs,d->identity,n->volume,&n->entry,
@@ -416,6 +427,9 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     /* A mandatory-lock denial is already in the caller's ABI. Preserve it
      * just as the reserved precheck does, before FAT's attribute mapping. */
     if (read_check.error) return read_check.error;
+    if (share && !d->lock_description.io_active && (n->runs || cursor_reach(&d->fat_cursor)>=FAT_SHARE_CLUSTERS) &&
+        (n->runs || (n->runs=kzalloc(sizeof(*n->runs)))))
+        fat_cursor_share(n->volume,&n->entry,n->runs,&d->fat_cursor);
     if(write && *done && w32_file_changed)w32_file_changed(n,position,buffer,(uint32_t)*done);
     if (!write) proc_launch_volume_read((uint32_t)bytes, *done);
     /* fat_write reports the committed count even if the later FSInfo hint

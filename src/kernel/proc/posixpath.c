@@ -176,7 +176,7 @@ static void node_forget(struct px_node *n)
         while (*at && *at != n) at = &(*at)->next;
         if (*at) *at = n->next;
         struct px_node *parent = n->parent;
-        kfree(n); n = parent;
+        kfree(n->runs); kfree(n); n = parent;
     }
 }
 static bool entry_same(const struct fat_entry *a, const struct fat_entry *b)
@@ -314,7 +314,7 @@ void files_detach(struct vfs *v)
     while (s->nodes) {
         struct px_node *n = s->nodes; s->nodes = n->next;
         if (n->refs) panic("files: pinned namespace at detach");
-        kfree(n);
+        kfree(n->runs); kfree(n);
     }
     kfree(s);
 }

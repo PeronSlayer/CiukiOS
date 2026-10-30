@@ -15,6 +15,13 @@ struct px_node {
     struct fs_ro_volume *ro;
     uint64_t ro_id, ro_size;
     struct fat_entry entry;
+    /* fx-chainwalk: FAT runs learned by every description of this identity,
+     * under the namespace lock. A reader that opens per access (the Quake III
+     * Demo setup reading its archive) otherwise walked the chain from its
+     * first cluster on every read. The chain generation retires them.
+     * Allocated only for a chain learned past FX_CHAINWALK_SHARE clusters,
+     * freed with the node; a pointer keeps the node in its kheap class. */
+    struct fat_cursor *runs;
     struct vfs_node *legacy;
     struct ciuki_timespec ctime;
     uint64_t ino;
