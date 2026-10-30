@@ -55,3 +55,19 @@ The calibration ran on the Beta image `bfb587cd…`. The `[dpmi]`, `irq_wait`, `
 - Never commit or stage; never copy game bytes into tracked files. No QEMU, `systemd-run` or image builds.
 - Never call a failure a sanitizer limitation unless every functional assertion completed.
 - Write the report to `build/codex/fx-dpmiconf-report.md`. The lead reruns the titles on QEMU.
+
+## Amendment 1 (2026-10-30 17:56, lead): Descent's lock with a negative length
+
+Descent shareware 1.4 (DOS/4GW, HMI SOS) on `bfb587cd…`, run `0f71f17d` (records in `build/codex/evidence/0f71f17d-dpmi-irq.log`), still prints "SOUND: Error locking midi callback function!". The failing call:
+
+```
+[dpmi] fail vm=1 fn=0600 bx=00000021 cx=0000169c … si=0000ffff di=0000fffc error=0600 check=range page=00211000 state=resident
+```
+
+- **The call.** Base 0021169Ch, size FFFFFFFCh (−4), likely `end_func - start_func` with the end symbol linked before the start.
+- **Wrapped arithmetic.** With 32-bit wraparound, base + size − 1 = 00211697h, inside the same page. A host that computes the page range modulo 2³² locks one page and succeeds.
+- **Windows 98.** Descent runs in a Windows 98 DOS box, so the Windows host must not fail it.
+- **What to do.** Research what the Windows VMM DPMI host, CWSDPMI and DOS/4GW's own host do with such a length (wraparound, clamp, or zero-length success), record the sources, and make 0600h/0601h match. The same rule applies to 0601h, 0602h and 0603h.
+- **Probe.** Add Descent's exact call to the probe.
+
+Also expected in every run: 0A00h and 0506h return "unsupported". Confirm that Windows 98 also does not support them, or implement them where Windows does: 0506h/0507h are DPMI 1.0 page attributes, and 0A00h is the vendor API entry. Unsupported must use the documented error code.
