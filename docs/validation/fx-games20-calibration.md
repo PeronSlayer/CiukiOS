@@ -589,6 +589,36 @@ recorded here. The lead is told afterwards.
   checks the formula and the total against the real per-case bounds.
   `acc-dos-*` and LAN cases stay at most 2,400 s.
 
+**Gameplay: Wolfenstein 3-D promoted on 3a7c03d8** (reviewer Lead; the lead
+extended the standing rule to gameplay on 2026-10-30).
+
+Earlier runs (`ff89e80b`, `c3b1d35b`, `df0a1a68`) and their causes:
+- `c63a425b`, a diagnosis with a screendump after each key, showed every key
+  reaches the fullscreen game; the earlier key-loss reading was wrong. The
+  menu opens on New Game because Wolf3D's `ReadConfig` sets
+  `MainItems.curpos=0` whenever `CONFIG.WL1` exists, and the staged pin
+  contains it. The route was corrected accordingly.
+- The digital-sound step could not pass before fx-audioevid. `[vm-audio]`
+  attach and play records were printed only on `CBI_F_VERBOSE` boots.
+
+Runs `7b9a714f` and `bada9ea1`:
+- Every acceptance step passes: VM, fullscreen mode 13h, enter (timed waits,
+  then New Game, episode, skill), digital
+  `[vm-audio] vm=1 play_dma=1 hz=7042 units=3605`, OPL
+  `opl_writes=422 key_writes=1`, gameplay checkpoint, play, quit (F10, Y),
+  `returned early=0`, `cleanup data_loss=0`, desktop.
+- The 13 pinned files are byte-identical in the sealed desktop C: journal.
+
+Region and promotion:
+- Checkpoint region `[18,328,246,64]` is the status bar's FLOOR / SCORE /
+  LIVES block (1 / 0 / 3).
+- The 3D view depends on timing (the guard, the shot). BJ's face animates.
+  AMMO depends on how many shots the held fire key gives. All three are left
+  out.
+- The region's pixels are identical in both runs.
+- `promote --gameplay` recorded run `bada9ea1` with region hash `fbf1f92f…`.
+  `acc-dos-wolf3d` is now runnable on that image.
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |

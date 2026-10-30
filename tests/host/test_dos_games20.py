@@ -132,9 +132,10 @@ class CatalogTests(unittest.TestCase):
             root = catalog_root(tmp)
             title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')
             self.assertTrue(title['coverage_targets']['mouse'])
-            # Key-only inputs build exactly the actions they built before waits existed.
-            steps = {s.get('name'): s for s in games.acceptance_case(title)['steps']}
-            self.assertEqual(steps['enter-game']['actions'], [{'keys': title['enter'], **held}])
+            # Key-only inputs build exactly the actions they built before waits existed
+            # (an explicit key-only list: the promoted wolf3d route itself has waits).
+            steps = {s.get('name'): s for s in games.acceptance_case({**title, 'enter': ['ret', 'up', 'ret']})['steps']}
+            self.assertEqual(steps['enter-game']['actions'], [{'keys': ['ret', 'up', 'ret'], **held}])
             title.update(enter=[{'wait': 4}, 'ret', {'wait': 6}, 'up', 'ret'], play=['up', {'wait': 3}, 'ctrl'])
             save_title(root, title)
             title = next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')

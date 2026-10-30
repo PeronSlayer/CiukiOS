@@ -3654,11 +3654,71 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 5
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 7
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 7
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
+      },
+      {
+       "keys": [
+        "ctrl"
        ],
        "pause": 1,
        "hold": 0.2
@@ -3726,7 +3786,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,

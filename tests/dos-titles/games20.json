@@ -228,10 +228,34 @@
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 7
+        },
         "ret",
-        "ret"
+        {
+          "wait": 7
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 12
+        },
+        "ctrl"
       ],
       "play": [
         "up",
@@ -239,10 +263,36 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T15:11:10Z",
+        "run_id": "bada9ea1",
+        "steps_identity": "9abae4cc3001edb056830add47687be8008bb08376b9d9882da741cb4c3d712d",
+        "captures": {
+          "checkpoint.log": "6f8d7b18af21637981fb367f06842de2e16277fb3d27eef096b3f66eecfc63a8",
+          "checkpoint.png": "b21874e3bba9589aaeba63cd52fbfb9a42f9fd3409795a7879d10999f0c4dcfc",
+          "checkpoint.ppm": "33b0b97aed5ce69f561f6f3220721498d382499301773ce1ed0f67dc9595cfd3"
+        },
+        "single": {
+          "region": [
+            18,
+            328,
+            246,
+            64
+          ],
+          "sha256": "fbf1f92faf88e749b4f996c37b2ef54c8b0b789616822a5a84cace0e8acff198"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/wolf3d-installed",
         "files": [
