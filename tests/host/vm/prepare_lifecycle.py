@@ -19,12 +19,22 @@ source = (root / "src/kernel/drivers/ac97.c").read_text()
 helpers = source[source.index("static unsigned ac97_offset("):source.index("static void raw_wr(")]
 cursor = source[source.index("int ac97_observe("):source.index("int ac97_publish(")]
 (out / "dosvm_audio_cursor.inc").write_text(helpers + cursor)
-# f3-02: the exact bytes src/kernel/arch/font.asm includes (offset 64,
-# 95 widths + 95 glyphs x 16 u16 rows), for the VM's synthetic ROM fonts.
-font = (root / "assets/fonts/native/INCONSOL.CFN").read_bytes()[64:64 + 95 + 95 * 32]
-assert len(font) == 95 + 95 * 32
-rows = ",\n".join(", ".join(str(b) for b in font[i:i + 24]) for i in range(0, len(font), 24))
-(out / "dosvm_font.inc").write_text("const uint8_t font_cfn_regular[%d] = {\n%s\n};\n" % (len(font), rows))
+# Ensure generated runtime tables cannot silently drift from their source.
+subprocess.run([sys.executable, str(root / "scripts/build_cp437.py"), "--check"], check=True)
+# Independent CPI fixture: CP437 is the first entry of the hash-pinned EGA.CPI.
+# Fixed offsets below are checked against its native font record headers.
+import hashlib
+import struct
+font = (root / "assets/fonts/upstream/freedos/EGA.CPI").read_bytes()
+assert hashlib.sha256(font).hexdigest() == "a162b31df52b233e29079093baa9933a2283bda22df9b786660a436cd950fe51"
+assert struct.unpack_from("<H", font, 41)[0] == 437
+fixture = ""
+for height, start in ((16, 65), (14, 4167), (8, 7757)):
+    assert struct.unpack_from("<BBBBH", font, start - 6) == (height, 8, 0, 0, 256)
+    bitmap = font[start:start + 256 * height]
+    fixture += "static const uint8_t expected_cp437_%d[] = {" % height
+    fixture += ",".join(str(b) for b in bitmap) + "};\n"
+(out / "dosvm_font.inc").write_text(fixture)
 # F3-25: execute the exact DOS MZ relocation validator, without assembling
 # a kernel or an image. The harness supplies ES:0 through the private disk.
 source = (root / "src/boot/floppy_stage1.asm").read_text()

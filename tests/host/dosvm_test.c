@@ -708,7 +708,7 @@ void vfs_unlock(struct vfs *v) { (void)v; CHECK(false); }
 #include "../../src/kernel/vm/dosvm_ems.c"
 /* f3-02 production VGA adapter and native window boundary; fakes and cases
  * in dosvm_video_test.inc. The font table is generated from the asset the
- * kernel's font.asm includes (scripts/test/host_kernel_tests.sh). */
+ * VM ROM includes (scripts/test/host_kernel_tests.sh). */
 #include "dosvm_font.inc"
 #include "../../src/kernel/vm/dosvm_vga.c"
 #include "../../src/kernel/vm/dosvm_vga_vbe.c"
@@ -1138,6 +1138,7 @@ static void test_t23dosperf(void) {}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE
     if (getenv("CIUKI_VM_DOSWIN3")) { test_doswin3(); free(ram); fflush(stdout); return 0; }
