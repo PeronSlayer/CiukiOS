@@ -36,6 +36,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | PCI ID Repository | 2026.10.01 | GPL-2.0-or-later | `docs/licenses/hwids-NOTICES.txt` | image |
 | USB ID Repository (hwdata) | 2026.06.26 | GPL-2.0-or-later | `docs/licenses/hwids-NOTICES.txt` | image |
 | Radeon MMIO 2D register port | Linux 6.12, ATI 6.14.6 | GPL-2.0 and MIT | `docs/licenses/radeon2d-NOTICES.txt` | image |
+| Radeon CP firmware | linux-fw 505662b1 | MIT | `third_party/firmware/radeon/LICENSE` | image |
 | X.Org nv 2D engine (integrating) | 0b6619fe | MIT-style | `docs/licenses/nv2d-NOTICES.txt` | integrating |
 | NVIDIA PIO FIFO table (integrating) | Linux v6.12 | NVIDIA permissive | `docs/licenses/nv2d-NOTICES.txt` | integrating |
 | Intel 2D: Haiku and Intel | r1beta5 / Linux v6.7 | MIT | `docs/licenses/intel2d-NOTICES.txt` | image |
@@ -75,7 +76,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 
 | Component | Version / pin | Licence | Notice | Status |
 | --- | --- | --- | --- | --- |
-| Wine reused DLLs (16 PEs) | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
+| Wine reused DLLs (21 PEs) | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
 | musl C library parts in Wine | see notice | MIT | `third_party/wine/musl-COPYRIGHT.txt` | image |
 | NSIS installer fixture | 2.51 | zlib/libpng | `third_party/nsis/COPYING` | build only |
 
@@ -134,6 +135,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Tango Icon Theme | 0.8.90 | Public Domain | `assets/icons/README.md` | image |
 | Ciuki portrait | approved asset | Project asset, not PD | `assets/brand/ciuki-logo.png` | image |
 | Ciuki cursor artwork | f2-99 | GPL-2.0 | `assets/cursors/README.md` | image |
+| FreeDOS CPIDOS CP437 font | 3.0 | GPL-2.0-or-later | `assets/fonts/upstream/freedos/COPYING.TXT` | integrating |
 
 ## Notes
 
@@ -148,6 +150,9 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - The Ciuki portrait is a separate project asset, not part of Tango's Public Domain release, and must not be redrawn or replaced. Tango authors and the source archive hash are in `assets/icons/README.md` and `assets/icons/CREDITS.TXT`.
 - The Ciuki cursor SVGs and generated rasters are original project artwork drawn by OpenAI Codex for CiukiOS (2026-10-22), GPL-2.0. No Apple artwork is included. The inactive DMZ-White (CC BY-SA 3.0, Novell) and Hackneyed (MIT, Richard Ferreira) notices remain in `assets/cursors/` with their retained material.
 - The Wine DLLs are LGPL-2.1-or-later; corresponding source and the written offer are `third_party/wine/SOURCE-OFFER.txt`. A release must carry them before publication resumes.
+- The 21 reused Wine 10.0 PEs pinned by `config/wine-upper.json` are `advpack.dll`, `cabinet.dll`, `combase.dll`, `comctl32.dll`, `comdlg32.dll`, `coml2.dll`, `dplay.dll`, `dplayx.dll`, `dpwsockx.dll`, `msvcrt.dll`, `ole32.dll`, `oleaut32.dll`, `oledlg.dll`, `riched20.dll`, `riched32.dll`, `rpcrt4.dll`, `setupapi.dll`, `shcore.dll`, `shell32.dll`, `shlwapi.dll` and `wininet.dll`. Their upstream source is the Wine 10.0 commit recorded in `config/wine-pin.json` (`https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/`).
+- Radeon R100/R200 CP firmware files `R100_cp.bin` and `R200_cp.bin` come from linux-firmware commit `505662b1f08ba6b5ecdc46da61bf5b30c8592698` (`https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/radeon`); `third_party/firmware/radeon/WHENCE` and `LICENSE` retain the upstream MIT notice and AMD copyright. The current driver does not load or execute this firmware.
+- The DOS CP437 font is FreeDOS CPIDOS v3.0, copyright Henrique Peron, GPL-2.0-or-later, from [`dosbox-staging`'s retained EGA.CPI](https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI); its pin and licence are recorded in `assets/fonts/upstream/freedos/UPSTREAM.json` and `COPYING.TXT`.
 - Game data are not part of the engines' licences: only public shareware packages are pre-installed, with their own terms (`third_party/games/*/UPSTREAM.json`).
 - `src/kernel/drivers/maestro.c` adapts Linux `sound/pci/es1968.c` (v6.12) and `sound/oss/maestro.c` (v2.6.18), by Matze Braun, Takashi Iwai, Alan Cox, Thomas Sailer and Zach Brown; exact origin links and retained notices are in `docs/licenses/maestro-NOTICES.txt`.
 - The Microsoft and vendor driver collections under `third_party/drivers` are research references, are not installed and are not redistributed.
