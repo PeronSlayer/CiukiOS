@@ -702,7 +702,7 @@
       "name": "installed-return-1",
       "group": "installed-return",
       "screen": "C:",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "instruction": "Fixed wait: the screen keeps blinking text after the game",
       "source_line": 531,
       "actions": [
         {
@@ -715,10 +715,10 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 240,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 20,
+        "timeout": 20,
+        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -727,7 +727,7 @@
       "name": "installed-return-2",
       "group": "installed-return",
       "screen": "CD \\",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "instruction": "Fixed wait: the screen keeps blinking text after the game",
       "source_line": 531,
       "actions": [
         {
@@ -740,10 +740,10 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 240,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 20,
+        "timeout": 20,
+        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -752,7 +752,7 @@
       "name": "installed-return-3",
       "group": "installed-return",
       "screen": "DIR /W C:\\GAME\\BIOMEN: the installed tree listed",
-      "instruction": "install20 installed-return goal",
+      "instruction": "Fixed wait: the screen keeps blinking text after the game",
       "source_line": 531,
       "actions": [
         {
@@ -765,10 +765,10 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 240,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 20,
+        "timeout": 20,
+        "changed": false
       },
       "expectation": null,
       "verified": false

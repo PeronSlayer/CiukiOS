@@ -294,6 +294,39 @@ detection screen filled in ("Ready - Press a Key", Standard 350 KB, Extended
 64 KB, Total 414 KB) and INT 8 moved to 2b92:06B4. The start therefore depends
 on host load (the lead's fx-gameport amendment 2 bounds the IRQ0 backlog).
 
+## Round 5: image 598f8e16 (fx-dosperf amendment 3, fx-dosdrive amendment 2, fx-cp437), 2026-10-30
+
+Image `598f8e160d12cd090856ad0511fa6fa5c4157818769b58e7592ffe36a4ffea24`.
+Runs from 06:28. The large-file titles were stopped at the lead's request once
+the write fault was seen again (06:45); the small titles ran to the end.
+
+| Title | Run | Result |
+| --- | --- | --- |
+| wolf3d, keen4, jazz | `7d1732bb`, `d08fa6a9`, `03e14cd3` | complete, orderly close, every settle passing; the trees match the committed pins (`games20.json` `installed.files`) exactly |
+| biomenace | `bad32bdb` (with five other guests) | the game started (detection with real figures, "Ready - Press a Key", menus, quit); tree 14/14 + `CONFIG.BM1`; two post-exit settles unmatched (blinking order-screen text keeps the screen from reading quiet; the next file uses fixed 20 s waits for those three commands) |
+| cosmo | `d7d48ff4` | tree 5/5 + `COSMO1.SVT`; waiting 20 s at the title, then B, Esc and Q, still did not leave the attract loop (credits, demo levels) |
+| hexen | `78417db1` | `ifs-fail fn=1109 err=-205 name=HEXEN.WAD`; no `lazy-defer` record in the log |
+| duke2 | `41b3d6b4` | `lazy-defer reason=capacity committed_bytes=2659840 pending=3125`, then `ifs-fail … NUKEM2.CMP`; NUKEM2.CMP cut again at exactly 1,597,208 bytes |
+| duke3d | `d7433cd0` | the 5.8 MB COPY fails as before |
+| descent2, doom, heretic, quake, shadowwarrior | stopped | pre-fault screens only |
+
+**Write fault, cause** (lead, 06:45): the only notification of the lazy-commit
+supervisor came from the VM's own PIT tick on the VM's thread, which is the
+thread waiting in `dosvm_disk_write_ready`; the capacity wait therefore never
+drained on a real image (the host harness polled externally). The fix makes the
+capacity loop notify the supervisor and wait up to the write budget.
+
+**Bio Menace capture under load** (`12-sound-setup-3.hmp.txt`): the 16 bytes at
+2b92:0049 are an ISR prologue, `50 53 51 52 06 1E 56 57 55 BD 43 3A 8E DD 8B EC`
+(push ax, bx, cx, dx, es, ds, si, di, bp; mov bp,3A43h; mov ds,bp; mov bp,sp):
+DS 3A43h is the ISR's own data segment. DS:D3B8h read 0000 and DS:D24Eh FFFF
+three times, 2 s apart, after the game had started. The hang is intermittent
+under load (hung in `df8dfdf1`, started in `e6b94535` alone and in `bad32bdb`
+with five guests).
+
+**Font** (fx-cp437): the detection screen's check marks and De-ICE's input
+marker now render as CP437 glyphs.
+
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 
 | Title | Status | Files | Steps verified | Notes |
