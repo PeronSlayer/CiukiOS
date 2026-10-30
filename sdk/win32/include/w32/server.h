@@ -166,6 +166,8 @@ struct w32r_window { uint32_t hwnd, pid, tid, parent, class_atom, flags; };
 #define W32R_BEGIN 1u
 #define W32R_WRITE 2u
 #define W32R_READ 3u
+/* Optional diagnostic prelude: offset is the caller TID, never authority. */
+#define W32R_CALLER 4u
 struct w32r_packet {
     uint32_t version, id, kind, total, offset, error;
     uint8_t bytes[232];

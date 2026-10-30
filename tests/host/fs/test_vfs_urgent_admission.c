@@ -149,7 +149,7 @@ int main(void) {
             struct fs_request_scope scope;
             struct vfs_request reading=reader; reading.task.id=17;
             fs_request_enter(&scope,&reading); vfs_lock(&space,0);
-            reader_begin(&space,&active,2,&busy); vfs_unlock(&space); fs_request_leave(&scope);
+            reader_begin(&space,&active,2,&busy,512); vfs_unlock(&space); fs_request_leave(&scope);
         } else if (wait_mode==2) {
             ticket.ticket[2]=space.serving[2]; space.next[2]++; space.waiters=&ticket;
         } else if (wait_mode==4) {
@@ -162,7 +162,7 @@ int main(void) {
                 .operation="read",.task={.name="kernel",.id=41}};
             fs_request_enter(&outer,&owner); vfs_lock(&space,0);
             assert(space.namespace_owner.attribution==VFS_ATTR_COMPLETE && !strcmp(space.namespace_owner.site,"writer"));
-            fs_request_enter(&inner,&siteless); reader_begin(&space,&active,2,&busy); fs_request_leave(&inner);
+            fs_request_enter(&inner,&siteless); reader_begin(&space,&active,2,&busy,512); fs_request_leave(&inner);
             assert(active.owner.task.id==41 && !strcmp(active.owner.op,"read") && !strcmp(active.owner.site,"vfs") &&
                 active.owner.attribution==VFS_ATTR_OPERATION && !meaningful_owner(&active.owner));
             vfs_unlock(&space); fs_request_leave(&outer);

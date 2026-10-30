@@ -1,6 +1,11 @@
 #include <ciuki/system_settings.h>
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "cache.h"
+static void read_hit(void)
+{
+    const struct vfs_request *r=fs_request_current();
+    if(r && r->read_evidence && r->read_evidence->hits<UINT32_MAX)r->read_evidence->hits++;
+}
 static unsigned cache_dirty_age(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
@@ -442,7 +447,7 @@ retry:
     struct cache_block *b=find(c,d,lba);
     if (b) {
         if (b->busy && !(read && readable_busy(b))) { if (issued && read) *issued=true; e=wait_block(c,b); if (e) return e; goto retry; }
-        c->hits++; if (read) c->demand_hits++;
+        c->hits++; if (read) { c->demand_hits++; read_hit(); }
         prefetch_finish(c,b,read); touch_demand(c,b,read && background_io(),false); *out=b; return 0;
     }
     int blocked=-FS_ENOMEM; bool pending=false; struct cache_block *dirty=0;
@@ -1050,7 +1055,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *b=find(c,d,lba+i);
         if (b && b->busy && !readable_busy(b)) { e=wait_block(c,b); if (e) break; b=find(c,d,lba+i); }
         if (b) {
-            prefetch_finish(c,b,true); c->demand_hits++;
+            prefetch_finish(c,b,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,b->data,ss);
             hits[i/32]|=1u<<(i%32); c->hits++; touch_demand(c,b,background,false);
         } else {
@@ -1068,7 +1073,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *existing=find(c,d,lba+i);
         if (existing) {
             if (existing->busy && !readable_busy(existing)) { e=wait_block(c,existing); continue; }
-            prefetch_finish(c,existing,true); c->demand_hits++;
+            prefetch_finish(c,existing,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,existing->data,ss); i++; continue;
         }
         struct cache_fill *fill=filling(c,d,lba+i);

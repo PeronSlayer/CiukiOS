@@ -49,6 +49,27 @@ Research and implementation started 2026-10-30 (local clock checked with
 
 ## Baseline evidence (read-only)
 
+Amendment 1 research (2026-10-30, `date -Is` checked): Microsoft's
+[GlobalAddAtom](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globaladdatoma)
+describes reference-counted strings in memory, including survival of a client's
+exit. It does not promise persistence over a reboot. The lead's Windows 98
+lifetime decision therefore permits cache-only writes for w32srv crash recovery.
+Use a bounded, checksummed delta journal for atoms and ID reservations; the
+existing two-second directory checkpoint compacts it. An atom operation never
+forces a checkpoint or a barrier, including when the journal is full (fail
+without publishing the mutation and retry after the scheduled checkpoint).
+
+[DdeClientTransaction](https://learn.microsoft.com/en-us/windows/win32/api/ddeml/nf-ddeml-ddeclienttransaction)
+requires a modal event loop and disallows a second synchronous transaction in
+the same task. The existing client ignores its timeout and calls a blocking
+RPC. Replace that wait with nonblocking packet progress and an owning-thread
+message pump. Keep a timed-out transport request until it can be drained before
+the next request, preserving service order without replaying mutations.
+[Microsoft's DDE protocol](https://learn.microsoft.com/en-us/windows/win32/dataxchg/about-dynamic-data-exchange#dynamic-data-exchange-message-flow)
+also requires per-conversation order. Reject nested synchronous DDE with
+`DMLERR_REENTRANCY`; nested ordinary RPC on the occupied service link must fail
+busy rather than corrupting the transaction or deadlocking the modal loop.
+
 Run `fe0671c0`, integration 11b, image SHA-256
 `4b48ebd66a986de3dfece2bfea70ecc814c130900f1d181f721cbd7e51da7895`.
 Read `serial.log` (5049 lines) and `result.json` under
@@ -250,3 +271,84 @@ copy, and no leak-detection setting was disabled to turn a failure green.
 The remaining installer/service/DDE and game attribution items above remain
 open for the lead, followed by the canonical build and `acc-quake3` gate.
 
+## Amendment 1 implementation (2026-10-30)
+
+This section supersedes the round-one atom/DDE blockers above. The first-round
+read and appearance changes remain committed and are not reimplemented here.
+
+| Cause / contract | Amendment implementation | Host regression |
+| --- | --- | --- |
+| Whole-directory atom saves and drive barriers | `SERVICE.CRD` stores a changed atom or ID reservation in a checksummed, monotonic delta. No sync; no unrelated window state in a delta. | 1,000 adds: 1,000 cache writes, zero directory copies and zero barriers. SIGKILL after the POSIX cache write; restart finds the atom and skips issued atom/HWND IDs. |
+| Crash during checkpoint or journal append | A checkpoint consumes a sequence even if its last sync fails. Later deltas are newer than every possible valid checkpoint. A zero tail sentinel prevents reuse of stale suffix records after a shorter retry. A checkpoint-base field allows recovery when even the first checkpoint tears. | All four checkpoint failure stages followed by acknowledged adds and restart; refcount/delete recovery; torn append followed by a shorter retry. |
+| Synchronous PROGMAN wait | Private builtin modal transport uses nonblocking send/receive. USER dispatches sent messages and FIFO posted messages for its own windows, with desktop pings serviced on the owner thread. Thread messages and WM_QUIT remain queued. | Slow service, six pongs in 600 ms, foreign-thread sent notification, posted order and an untouched thread message. |
+| Nested transaction / timeout | The owning USER task rejects nested synchronous DDE, including other DDEML instances, with `DMLERR_REENTRANCY`. Timeout keeps detached transport-owned buffers; the next request drains the old exchange before sending a new one. | Execute/data deadlines and errors, nested refusal, send backpressure, ordered continuation after timeout, no ambiguous mutation replay, safe reconnect only before a mutation was sent. |
+
+The journal is bounded at 4 MiB and compacts at the existing lazy checkpoint.
+If it fills before that checkpoint, mutation fails without a barrier or ID
+publication. A scheduled/explicit checkpoint, orderly flush or startup batch
+reconciliation can still write a full directory; an individual add/delete or
+ID reservation cannot force one. Cache-only durability is limited to the
+w32srv process lifetime, as decided in amendment 1. No new memory-limit or
+cache-policy setting was introduced.
+
+[Microsoft DdeGetLastError](https://learn.microsoft.com/en-us/windows/win32/api/ddeml/nf-ddeml-ddegetlasterror)
+specifies `DMLERR_REENTRANCY` (0x400d), execute timeout (0x4005) and data timeout
+(0x4002). These are now distinguished by the facade. Modal message filtering
+uses the existing kernel window-list selector, preserving cross-window FIFO
+without consuming thread messages. An ordinary nested RPC or GUI peer requesting the same occupied modal
+w32srv channel returns busy (170); it cannot interleave fragments or wait
+recursively on itself. Lock acquisition uses try-enter so a peer holding USER
+cannot deadlock against the modal pump reacquiring USER. Local USER operations and message/ping delivery
+continue. This is a material compatibility limit for a window procedure that
+requires another service operation during a DDE modal callback.
+
+### Attribution
+
+- `[w32srv] slow-rpc op=<name> ms=<n> pid=<p> tid=<t>` measures time from the first request
+  fragment through dispatch (and any individual slow packet turn), strictly over 250 ms, at most one record per second.
+  PID comes from the accepted endpoint. The optional `W32R_CALLER=4` prelude
+  carries the sending Win32 thread ID from its TEB; it is diagnostic data,
+  never authorization. Older/native clients without a prelude report TID 0.
+- `[dde] wait topic=<name> ms=<n> result=<r>` measures a synchronous PROGMAN
+  exchange, strictly over 250 ms, at most once per second. Result is the
+  transport/service error or ACK/data result; topics are sanitized and capped
+  so the record fits the existing 240-byte DEBUG_WRITE limit.
+- The existing `[storage] vfs_hold` record now includes `read_bytes`,
+  `cache_hits` and `scope`. Hits count demand cache-sector hits of this caller,
+  including nested synchronous calldowns; they are not a global-cache delta.
+  `scope=drive` measures a drive reservation; `scope=file` measures a private
+  file read that holds no drive reservation. File and drive records share the
+  one-per-second serial limit. Existing two-second contention summaries and
+  the observer's drive-hold measurements retain their separate meanings.
+
+`W32R_CALLER` is covered by the ABI literal oracle; existing message and request
+sizes are unchanged. The private modal builtin export is added to ntdll's
+import libraries. No code was vendored, and no new panic path was added.
+The lead must rerun `acc-quake3`; host evidence cannot classify the remaining
+baseline gaps or establish a new hardware/image timing result.
+
+### Amendment host verification
+
+| Check | Final result |
+| --- | --- |
+| Full storage/cache/VFS/FAT runner | PASS, exit 0; includes 82 kernel translation units, all 3,220 converter cuts and artifact budget. |
+| w32srv wire/stack helpers | PASS, 2 tests. |
+| Registry/atoms | 20 of 21 green; atom journal/SIGKILL/refcount/reservation/checkpoint failures pass. Direct connection transport reaches PASS, then enabled LSan fails under sandbox ptrace. |
+| USER | Production USER/GL, DDEML/raw PROGMAN modal regressions and PE32 link checks pass; 1 of 5 cases blocked at icon-parser LSan teardown. |
+| DDE packet transport / shell / service turns / main loop | All functional assertions reach PASS; leak-enabled runner exits remain non-zero under ptrace. |
+| Dialog upper USER/DDEML, VISE and modal keyboard | PASS, 3 tests. |
+| Kernel latency | PASS, all 15 after fixing both rate-limit/wrap assertions; an initial ASan linker relocation did not recur on the unchanged compiler/sanitizer policy. |
+| ABI | i686 oracle compiles, all 3,478 contract checks pass; native m32 denied (-31), fallback enabled LSan blocked under ptrace. |
+| API reference generation/check | PASS, both exit 0. |
+
+Exact commands, every non-zero exit/first failing assertion, intermediate
+failures and evidence paths are appended to
+`build/codex/fx-q3resp-report.md`. The lead must review the occupied-channel
+busy behavior described above and rerun `acc-quake3` on its integrated image.
+
+Final diagnostic review also verifies that nine private-file reads cannot
+consume the drive-hold observer budget or inflate the drive maximum: a later
+175 ms reservation reports 175 ms despite 900 ms file-read samples. The final
+15-test latency rerun and a fresh 82-unit target compile pass after this
+accounting separation. The full filesystem runner passed before that final
+diagnostic-only adjustment; I/O and admission behavior did not change.

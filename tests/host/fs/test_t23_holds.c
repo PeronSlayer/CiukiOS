@@ -158,6 +158,7 @@ void vfs_wait_observer(char drive,uint32_t ms,char holder,const char *reason,con
 }
 void vfs_hold_observer(char drive,uint32_t ms,const struct vfs_hold_info *owner,uint32_t waiters) {
     (void)drive; (void)waiters;
+    if(owner->file_read){assert(owner->read_bytes && !namespace_depth && !volume_depth);return;}
     if (atomic_load(&concurrent)) { fprintf(stderr,"F1-93 vfs_hold drive=%c ms=%u op=%s site=%s waiters=%u\n",drive,ms,owner->op,owner->site,waiters); return; }
     assert(!namespace_depth && !volume_depth && owner->op[0] && owner->site[0]);
     assert(strcmp(owner->op,"other")); holds++; if (ms>max_guard) max_guard=ms;
