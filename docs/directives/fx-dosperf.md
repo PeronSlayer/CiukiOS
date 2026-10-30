@@ -120,3 +120,10 @@ Same implementer and worktree as amendment 1. The worktree already holds a parti
 2. **Log the IFS failure table.** `dos_unified_ifs.c` records `s->failure[]` (function, error, name) but never logs it. Add a rate-limited `[dosvm] ifs-fail fn=… err=… name=…` record so that future failures are named on the serial log.
 
 **Rules:** as amendment 1.
+
+**Amendment 2, addendum (2026-10-30 03:41).** duke2 run `203d69a0` on the same image fails in the same way when it writes in small chunks.
+- PKSFX self-extraction writes `NUKEM2.CMP` (1,597,208 bytes) in small chunks after two other files, and gets INT 24h "write fault".
+- About 255 ATA commands go out in 64 s.
+- A single 1 MB `COPY` works.
+
+So the failure depends on the accumulated dirty data or elapsed time, not on the size of one request. The 12 MB test must also run with small writes (512 B to 4 KiB, PKSFX/PKUNZIP-style), with several files in sequence.
