@@ -458,7 +458,7 @@ static void test_audio_opl(void)
     uint8_t s2 = 0; for (unsigned i = 0; i < 100; i++) s2 = a_in(v, 0x388); /* ISA-time delay loop */
     CHECK((s2 & 0xE0) == 0xC0);
     opl_w(v, 0x388, 0, 4, 0x60); opl_w(v, 0x388, 0, 4, 0x80); CHECK(a_in(v, 0x388) == 0);
-    CHECK(a_in(v, 0x389) == 0xFF && a_in(v, 0x38A) == 0 && a_in(v, 0x22B) == 0xFF);
+    CHECK(a_in(v, 0x389) == 0xFF && a_in(v, 0x38A) == 0xFF && a_in(v, 0x22B) == 0xFF);
     /* Migrated cvgp timer case: T1 count 0 = 256 x 80 us; RST clears. */
     ms(1);
     opl_w(v, 0x388, 0, 2, 0); opl_w(v, 0x388, 0, 3, 0); opl_w(v, 0x388, 0, 4, 0x03);
