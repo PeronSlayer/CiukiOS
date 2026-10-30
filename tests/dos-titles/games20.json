@@ -389,7 +389,7 @@
       "id": "descent",
       "name": "Descent",
       "target": "DESCENT",
-      "executable": "DESCENT.EXE",
+      "executable": "DCNTSHR.EXE",
       "genre": "six-axis shooter",
       "coverage_targets": {
         "video": [

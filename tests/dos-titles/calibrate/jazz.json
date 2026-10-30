@@ -49,7 +49,7 @@
     {
       "name": "direct-zip-1",
       "group": "direct-zip",
-      "screen": "CALCOPY.BAT copies the original members to C:\\GAME\\JAZZ",
+      "screen": "CALCOPY.BAT copies the 78 original members to C:\\GAME\\JAZZ",
       "instruction": "Generated copy batch (fx-calstage); the step ends when the prompt waits again",
       "source_line": 789,
       "actions": [
@@ -149,8 +149,8 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start SETUP.EXE",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "screen": "SETUP.EXE: Jazz Jackrabbit Setup, Select Sound Card highlighted",
+      "instruction": "Run the setup program",
       "source_line": 789,
       "actions": [
         {
@@ -163,9 +163,9 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
@@ -174,7 +174,7 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Select Sound Card: the card list (No Sound Card highlighted)",
       "instruction": "Keys: ret",
       "source_line": 789,
       "actions": [
@@ -196,14 +196,18 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Cursor down x4: Sound Blaster 16 (Stereo)",
+      "instruction": "Keys: down x4",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "esc"
-          ]
+            "down",
+            "down",
+            "down",
+            "down"
+          ],
+          "pause": 0.6
         }
       ],
       "settle": {
@@ -218,13 +222,13 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Enter on Sound Blaster 16: \"BLASTER settings are ok. Accept them?\" (Yes)",
+      "instruction": "Keys: ret",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "down"
+            "ret"
           ]
         }
       ],
@@ -240,7 +244,7 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Yes: Select Playback Quality (High Quality highlighted)",
       "instruction": "Keys: ret",
       "source_line": 789,
       "actions": [
@@ -262,13 +266,13 @@
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Enter keeps High Quality: the main menu",
+      "instruction": "Keys: ret",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
@@ -284,14 +288,16 @@
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Cursor down x2: Exit and Save",
+      "instruction": "Keys: down x2",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "esc"
-          ]
+            "down",
+            "down"
+          ],
+          "pause": 0.6
         }
       ],
       "settle": {
@@ -306,20 +312,20 @@
     {
       "name": "sound-setup-10",
       "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
+      "screen": "Exit and Save: back to DOS",
+      "instruction": "Keys: ret",
       "source_line": 789,
       "actions": [
         {
           "keys": [
-            "y"
+            "ret"
           ]
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,

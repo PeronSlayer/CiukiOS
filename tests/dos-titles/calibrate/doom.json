@@ -3,7 +3,7 @@
   "title": "doom",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
@@ -49,6 +49,31 @@
     {
       "name": "original-installer-1",
       "group": "original-installer",
+      "screen": "MD C:\\GAME",
+      "instruction": "De-ICE creates only the last directory level (INT 21h AH=39h is not recursive)",
+      "source_line": 12,
+      "actions": [
+        {
+          "text": "MD C:\\GAME"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
       "screen": "D:",
       "instruction": "One command per step; the step ends when the prompt waits again",
       "source_line": 12,
@@ -72,7 +97,7 @@
       "verified": false
     },
     {
-      "name": "original-installer-2",
+      "name": "original-installer-3",
       "group": "original-installer",
       "screen": "CD D:\\SYSTEM\\MEDIA\\DOOM",
       "instruction": "One command per step; the step ends when the prompt waits again",
@@ -97,7 +122,7 @@
       "verified": false
     },
     {
-      "name": "original-installer-3",
+      "name": "original-installer-4",
       "group": "original-installer",
       "screen": "Start INSTALL.BAT",
       "instruction": "One command per step; the step ends when the prompt waits again",
@@ -122,10 +147,10 @@
       "verified": false
     },
     {
-      "name": "original-installer-4",
+      "name": "original-installer-5",
       "group": "original-installer",
-      "screen": "Drive C (uppercase; lowercase gives \"?\\\" and an invalid directory): \"Enter directory name to copy into.\"",
-      "instruction": "Keys: shift+c",
+      "screen": "Drive C: \"Enter directory name to copy into.\" prefilled with \\DOOMS",
+      "instruction": "Keys: shift+c (one letter, no Enter)",
       "source_line": 12,
       "actions": [
         {
@@ -142,53 +167,14 @@
       "verified": false
     },
     {
-      "name": "original-installer-5",
+      "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Directory \\GAME\\DOOM entered: \"That directory does not exist! Create it?\"",
-      "instruction": "Clear the default .DAT path, type the target without the drive, Enter",
+      "screen": "Prefilled \\DOOMS erased (6 Backspaces), \\GAME\\DOOM typed: \"That directory does not exist! Create it?\"",
+      "instruction": "Erase the prefilled field one character at a time, type the target without the drive, Enter",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "end"
-          ]
-        },
-        {
-          "keys": [
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
-            "backspace",
             "backspace",
             "backspace",
             "backspace",
@@ -196,7 +182,7 @@
             "backspace",
             "backspace"
           ],
-          "pause": 0.05
+          "pause": 0.4
         },
         {
           "text": "\\GAME\\DOOM"
@@ -217,7 +203,7 @@
       "verified": false
     },
     {
-      "name": "original-installer-6",
+      "name": "original-installer-7",
       "group": "original-installer",
       "screen": "Y: De-ICE copies the parts, the batch runs the self-extractor and its next program",
       "instruction": "Keys: shift+y",
@@ -261,13 +247,13 @@
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): esc",
-      "instruction": "Keys: esc",
+      "screen": "Exploration (SETUP started by the batch): ret",
+      "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
@@ -283,13 +269,13 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): down",
-      "instruction": "Keys: down",
+      "screen": "Exploration (SETUP started by the batch): ret",
+      "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "down"
+            "ret"
           ]
         }
       ],
@@ -327,13 +313,13 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration (SETUP started by the batch): esc",
-      "instruction": "Keys: esc",
+      "screen": "Exploration (SETUP started by the batch): ret",
+      "instruction": "Keys: ret",
       "source_line": 12,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],

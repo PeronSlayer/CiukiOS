@@ -3,7 +3,7 @@
   "title": "keen4",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -141,7 +141,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -163,12 +163,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\KEEN4 entered: extraction runs, then the web-page popup",
+      "screen": "Destination C:\\GAME\\KEEN4 entered: extraction (web-page popup), then \"Thanks for installing ...\"",
       "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 291,
       "actions": [
@@ -238,12 +238,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Popup dismissed: the last screen",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\KEEN4 current)",
       "instruction": "Keys: ret",
       "source_line": 291,
       "actions": [
@@ -260,29 +260,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: the DOS prompt",
-      "instruction": "Keys: ret",
-      "source_line": 291,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
@@ -307,7 +285,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
@@ -332,13 +310,13 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start KEEN4E.EXE",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "screen": "Start KEEN4E.EXE: its first screen",
+      "instruction": "Run the game from its directory",
       "source_line": 291,
       "actions": [
         {
@@ -351,25 +329,27 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "\"Ready - Press a Key\" dismissed: id intro",
       "instruction": "Keys: ret",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -379,19 +359,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Intro dismissed: title",
       "instruction": "Keys: ret",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -401,19 +383,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Esc at the title: Main Menu, cursor on New Game",
       "instruction": "Keys: esc",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -423,85 +407,47 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Cursor down x3: Configure",
+      "instruction": "Keys: down x3",
       "source_line": 291,
       "actions": [
         {
           "keys": [
+            "down",
+            "down",
             "down"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
-      "source_line": 291,
-      "actions": [
-        {
-          "keys": [
-            "down"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
-      "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
-      "source_line": 291,
-      "actions": [
-        {
-          "keys": [
-            "down"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-10",
-      "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Configure Menu: cursor on Sound",
       "instruction": "Keys: ret",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -509,6 +455,54 @@
         "seconds": 5,
         "timeout": 120,
         "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Sound Effects menu: the cursor on the current choice (AdLib/SoundBlaster)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter selects AdLib/SoundBlaster (the menu stays open)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -516,14 +510,16 @@
     {
       "name": "sound-setup-11",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Esc back to the Configure Menu (cursor on Sound)",
       "instruction": "Keys: esc",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -533,19 +529,93 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Cursor down: Music",
+      "instruction": "Keys: down",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Music menu: the cursor on the current choice",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Enter selects the current music choice (AdLib/SoundBlaster, the menu stays open)",
+      "instruction": "Keys: ret",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Esc back to the Configure Menu",
       "instruction": "Keys: esc",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -555,19 +625,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-13",
+      "name": "sound-setup-16",
       "group": "sound-setup",
-      "screen": "Exploration: q",
-      "instruction": "Keys: q",
+      "screen": "Esc back to the Main Menu",
+      "instruction": "Keys: esc",
       "source_line": 291,
       "actions": [
         {
           "keys": [
-            "q"
-          ]
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -577,29 +649,54 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
-      "name": "sound-setup-14",
+      "name": "sound-setup-17",
       "group": "sound-setup",
-      "screen": "Exploration: y",
+      "screen": "Esc at the Main Menu: \"Really quit? Press Y to quit\"",
+      "instruction": "Keys: esc",
+      "source_line": 291,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Y: Keen writes CONFIG.CK4 and returns to DOS",
       "instruction": "Keys: y",
       "source_line": 291,
       "actions": [
         {
           "keys": [
             "y"
-          ]
+          ],
+          "hold": 0.2
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -624,7 +721,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -649,7 +746,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -674,7 +771,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -699,7 +796,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

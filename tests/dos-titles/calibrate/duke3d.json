@@ -3,7 +3,7 @@
   "title": "duke3d",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
@@ -243,7 +243,7 @@
     {
       "name": "original-installer-9",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\DUKE3D entered: extraction runs, then the web-page popup",
+      "screen": "Destination C:\\GAME\\DUKE3D entered: extraction (web-page popup), then \"Thanks for installing ...\"",
       "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 349,
       "actions": [
@@ -318,29 +318,7 @@
     {
       "name": "original-installer-10",
       "group": "original-installer",
-      "screen": "Popup dismissed: the last screen",
-      "instruction": "Keys: ret",
-      "source_line": 349,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-11",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: the DOS prompt",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\DUKE3D current)",
       "instruction": "Keys: ret",
       "source_line": 349,
       "actions": [

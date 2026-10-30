@@ -3,7 +3,7 @@
   "title": "descent",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
@@ -265,7 +265,7 @@
     {
       "name": "sound-setup-1",
       "group": "sound-setup",
-      "screen": "Any key: SETUP starts (main menu)",
+      "screen": "Any key: SETUP starts (Main Menu, Auto Detect highlighted)",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -276,8 +276,8 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -287,7 +287,7 @@
     {
       "name": "sound-setup-2",
       "group": "sound-setup",
-      "screen": "Main menu: highlight on Change Digital Sound Card",
+      "screen": "Down: Change Digital Sound Card",
       "instruction": "Keys: down",
       "source_line": 581,
       "actions": [
@@ -298,8 +298,8 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -309,7 +309,7 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Select Sound Card list",
+      "screen": "Select Sound Card list (None highlighted)",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
@@ -320,8 +320,8 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -331,19 +331,30 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "List: one down",
-      "instruction": "Keys: down",
+      "screen": "Down x11: Sound Blaster 16/AWE32",
+      "instruction": "Keys: down x11",
       "source_line": 581,
       "actions": [
         {
           "keys": [
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
             "down"
-          ]
+          ],
+          "pause": 0.4
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -353,19 +364,19 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "List: back up",
-      "instruction": "Keys: up",
+      "screen": "Enter: Sound Blaster 16 parameter screen 1 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
+      "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
         {
           "keys": [
-            "up"
+            "ret"
           ]
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -375,19 +386,19 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Esc back to the main menu",
-      "instruction": "Keys: esc",
+      "screen": "Enter: Sound Blaster 16 parameter screen 2 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
+      "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [
         {
           "keys": [
-            "esc"
+            "ret"
           ]
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -397,7 +408,51 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Main menu: Change Music Card",
+      "screen": "Enter: Sound Blaster 16 parameter screen 3 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
+      "instruction": "Keys: ret",
+      "source_line": 581,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Enter: Sound Blaster 16 parameter screen 4 (port, IRQ, DMA expected; IRQ 7 to be chosen once seen)",
+      "instruction": "Keys: ret",
+      "source_line": 581,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Down: Change Music Card expected",
       "instruction": "Keys: down",
       "source_line": 581,
       "actions": [
@@ -408,8 +463,8 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -417,7 +472,7 @@
       "verified": false
     },
     {
-      "name": "sound-setup-8",
+      "name": "sound-setup-10",
       "group": "sound-setup",
       "screen": "Select Music Card list",
       "instruction": "Keys: ret",
@@ -430,52 +485,8 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-9",
-      "group": "sound-setup",
-      "screen": "Esc back to the main menu",
-      "instruction": "Keys: esc",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-10",
-      "group": "sound-setup",
-      "screen": "Esc from the main menu: Save changes?",
-      "instruction": "Keys: esc",
-      "source_line": 581,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
+        "kind": "quiet",
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -485,7 +496,51 @@
     {
       "name": "sound-setup-11",
       "group": "sound-setup",
-      "screen": "Save changes? answered (Enter on the default)",
+      "screen": "Esc back to the Main Menu",
+      "instruction": "Keys: esc",
+      "source_line": 581,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Esc from the Main Menu: Save changes?",
+      "instruction": "Keys: esc",
+      "source_line": 581,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Save changes? Yes: back to DOS",
       "instruction": "Keys: ret",
       "source_line": 581,
       "actions": [

@@ -3,7 +3,7 @@
   "title": "wolf3d",
   "profile": "qemu-t23",
   "source": "docs/validation/fx-games20-playbook-A.md",
-  "source_sha256": "e6f3e6100210923178d3119c3853f3909ddda2d09fecf3871dcffcd44739c615",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
   "steps": [
     {
       "name": "desktop-dosvm-1",
@@ -19,7 +19,7 @@
         "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "desktop-dosvm-2",
@@ -44,7 +44,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-1",
@@ -69,7 +69,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-2",
@@ -94,7 +94,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-3",
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-4",
@@ -141,7 +141,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-5",
@@ -163,12 +163,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\WOLF3D entered: extraction runs, then the web-page popup",
+      "screen": "Destination C:\\GAME\\WOLF3D entered: extraction (web-page popup), then \"Thanks for installing ...\"",
       "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 155,
       "actions": [
@@ -238,12 +238,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Popup dismissed: the last screen",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\WOLF3D current)",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
@@ -260,29 +260,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: the DOS prompt",
-      "instruction": "Keys: ret",
-      "source_line": 155,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-1",
@@ -307,7 +285,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
@@ -332,13 +310,13 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start WOLF3D.EXE",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "screen": "Start WOLF3D.EXE: its first screen",
+      "instruction": "Run the game from its directory",
       "source_line": 155,
       "actions": [
         {
@@ -351,25 +329,27 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Signon (\"Press a key\") dismissed: PG-13 screen",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -379,19 +359,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "PG-13 dismissed: title screen",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -401,19 +383,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Title dismissed: Options menu, cursor on Read This!",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -423,41 +407,48 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Cursor up to Sound (Change View, Load Game, Control, Sound)",
+      "instruction": "Keys: up x4",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "down"
-          ]
+            "up",
+            "up",
+            "up",
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Sound menu: Sound Effects / Digitized Sound / Music selections (AdLib, Sound Blaster)",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -467,19 +458,21 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Esc back to Options (cursor on Sound)",
       "instruction": "Keys: esc",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -489,41 +482,51 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-10",
       "group": "sound-setup",
-      "screen": "Exploration: up",
-      "instruction": "Keys: up",
+      "screen": "Cursor down to Quit (7 items)",
+      "instruction": "Keys: down x7",
       "source_line": 155,
       "actions": [
         {
           "keys": [
-            "up"
-          ]
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down",
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-11",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Quit selected: \"Are you sure you want to quit?\"",
       "instruction": "Keys: ret",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -533,29 +536,30 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Exploration: y",
+      "screen": "Y: Wolfenstein writes CONFIG.WL1 and returns to DOS (order screen)",
       "instruction": "Keys: y",
       "source_line": 155,
       "actions": [
         {
           "keys": [
             "y"
-          ]
+          ],
+          "hold": 0.2
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -580,7 +584,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -605,7 +609,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -630,7 +634,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -655,7 +659,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

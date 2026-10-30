@@ -34,17 +34,27 @@ are left to the lead.
    runs the first overflows the 15-key BIOS keyboard buffer: `MD C:\MEDIA` +
    `MD C:\MEDIA\DUKE2` + `COPY …` typed in one step reached the shell as
    `MD C:\MEDIA\DUKCOPY D:\…` ("Syntax error", duke2 second run, step 02).
-   Commands that write (MD, COPY, batch copies) are separate steps with a quiet
-   settle; the large COPY uses a 30 s quiet window (the screen is static while one
-   big file is copied).
+   On d12a0978 the same happened to `C:` + `CD \MEDIA\DUKE2` (arrived as
+   `CD \MEDIA\DU`) and to the very first command right after the DOS Box opened
+   (duke3d: `SET BLASTER-A22MD C:\MEDIA`). Every command is now its own step;
+   each step file starts with a no-input step that waits for the prompt, and
+   commands, installer prompts, copies and extraction use the tool's `idle`
+   settle (2026-10-30): the step ends only when the VM's `[dosvm] perf` records
+   show the guest waiting for input again (idle_28/2f at the prompt, idle_16 for
+   an INT 16h key wait) and the screen is quiet. During duke2's copy the records
+   read `exits=0 busy_pm≈500 idle_28=0`; at the prompt `idle_28≈34`. Game
+   screens, with their own keyboard handlers, keep `quiet` settles.
 3. **Descent and Descent II** (Parallax INSTALL.EXE): the directory field
    follows a fixed `C:\` prefix (default `GAMES\DESCENT`, `GAMES\D2DEMO`); typing
    the full target produced `C:\C:\GAME\DESCENT` and `C:\C\GAME\DESCENT2`. The
    steps type `GAME\<DIR>` only; then "Create it?" Yes, "Install …" menu, extraction.
 4. **De-ICE (doom, heretic, quake INSTALL.BAT)**: "Which drive to install to?"
-   takes one letter without Enter; then the directory field (default from the
-   .DAT `PATH=`), then "That directory does not exist! Create it? Press 'Y' …".
-   The lead batch stopped at that prompt (no `y`).
+   takes one letter without Enter; then "Enter directory name to copy into."
+   (default from the .DAT `PATH=`), then "That directory does not exist! Create
+   it? Press 'Y' …". The lead batch stopped at that prompt (no `y`). On
+   d12a0978 a lowercase `c` gave `?\DOOMS` / `?\HERETIC`, and after `y` "That
+   directory is invalid!" (doom `9cfea55f`, heretic `ab6605cf`, steps 03–05);
+   the steps now type `C` and `Y` (shift).
 5. **BLASTER.** The desktop DOS VM emulates the factory SB16
    `A220 I7 D1 H5` (`src/kernel/vm/dosvm_audio_state.h`, `DOSVM_SB_IRQ 7`); the
    drafts' `I5` is replaced by `SET BLASTER=A220 I7 D1 H5 P330 T6`, and sound
@@ -57,7 +67,7 @@ are left to the lead.
    `not_run`. The tool now waits for the cleanup record on that final step
    (`docs/validation/fx-calibrate-tool.md`, "Orderly close").
 
-## Product defect: a slow DOS write revokes the C: write gate
+## Round 1 product defect (image 89c2f278…): a slow DOS write revokes the C: write gate
 
 The installers cannot finish on this image. Any DOS write larger than a few
 KiB to the desktop DOS Box's C: fails in the guest with FreeCOM "Unable to
@@ -97,6 +107,140 @@ fix):
 - `src/kernel/vm/dos_save.c` `save_io()` and `dos_save_commit()` call
   `save_failed()` on any write or flush error, so the journal stays failed
   (`s->failed` → EIO) for the rest of the session.
+
+## Round 2: image d12a0978 (fx-wgate, fx-dosc-commit), 2026-10-30
+
+Image `d12a0978…` (integration 11b rebuilt from `b04923b1b`). No `readonly`
+record appeared in any run: request deadlines no longer revoke the write gate,
+and journals are committed lazily and sealed at an orderly close. The tool's
+orderly EXIT close matched on every run whose DOS prompt was reached again
+(`[dosvm] lifecycle stage=stop … reason=0`, `stage=cleanup … result=0
+data_loss=0`).
+
+**Installed trees** (copied from the desktop C: journal; compared in memory
+with the host reference payload of the pinned archive; nothing pinned):
+
+| Title | Run | Tree | Notes |
+| --- | --- | --- | --- |
+| wolf3d | `f70f483a` | 12/12 reference files identical | DCL extraction step 297 s |
+| biomenace | `1bfc8803` | 14/14 identical | extraction 219 s; the game hangs at start (below) |
+| cosmo | `fd1d9e62` | 5/5 identical + `COSMO1.SVT` (game) | extraction 441 s |
+| hexen | `aeab093d` | 10/11 identical + `HEXEN.CFG` (SETUP); `HEXEN.WAD` missing | the 10.6 MB COPY short write |
+| keen4 | `258c8542`, `537e509a` | 7/7 identical | extraction 167 s; detection, intro, title, Main Menu, Configure and Sound Effects menus work |
+| jazz | `8cc75434` | 78/78 identical | CALCOPY 895 s for 3.3 MB (no member above about 230 KB, so no short write) |
+
+**Product defect: a large DOS write ends short after 30 s.** FreeCOM `COPY` of
+a 1.0–1.4 MB file to C: fails with "Unable to write to file …; probably disc
+full? (N bytes required)" (duke2 `267fc4e8`, blakestone `0a94c57c`, alone:
+duke2 at 01:42–01:44; hexen's 10,644,136-byte HEXEN.WAD). During the solo copy
+the VM stays inside the write for about 45 s (14 perf records with `exits=0
+busy_pm≈500 idle_28=0`), and the ATA counter rises by about 6,700 commands.
+`dos_unified_ifs.c` `do_rw()` returns the partial count when a write request
+ends after part of the data (`DOS_FILE_WRITE_BUDGET_US` 30 s), and FreeCOM
+reports a short write as disc full. Lazy commits also time out under load
+(`[dosvm] lazy-commit … error=-205`, VFS_ETIMEOUT). Small installer writes
+complete, but slowly: wolf3d's 1.3 MB took 297 s, cosmo's 2 MB 441 s, and
+descent2 reached about 50 % of its extraction in 1200 s with 6 guests. The
+lead's directive fx-dosperf (Windows 98 write-behind) owns the fix; the nine
+ZIP-SFX titles wait for it.
+
+**Product defect: De-ICE cannot use C:.** De-ICE 1.2 (doom, heretic) and 1.4
+(quake) accept the drive letter `C` but show the target as `?\DOOMS` /
+`?\HERETIC` / `?\QUAKE_SW` and, after `Y`, "That directory is invalid!"
+(doom `5dda323c`, heretic `71ed1bd7`, quake `265ea246`; also with the uppercase key).
+`TRUENAME C:\`, `TRUENAME C:\GAME` and `TRUENAME D:\SYSTEM\MEDIA\DOOM`
+return the normal paths in the same session (doom steps 03–05), so INT 21h
+AH=60h is not the cause. De-ICE uses another drive query that the redirected C:
+answers unlike a local drive (candidates: AH=32h/1Ch drive parameters, IOCTL
+4408h/4409h).
+
+**Observation: Bio Menace hangs at its start.** BMENACE1.EXE shows its
+detection screen ("Initializing...Please Wait" blinking; memory fields stay
+`xxxxx`) for more than 15 minutes; keys have no effect. The VM reads port 201h
+(the game port) about 10,000 times per perf record. With no joystick the
+virtual port keeps the axis bits at 1, as real hardware does. Commander Keen 4
+starts normally on the same image (detection with real figures, "Ready - Press
+a Key", intro, title, Main Menu).
+
+**Observation: Cosmo starts slowly.** COSMO1.EXE shows a black 320×200 window
+for about 8 minutes (port 20h and timer exits dominate, 74 % busy), then runs
+normally (intro, title, credits, demo playback).
+
+**Step-file findings of this round:** the De-ICE drive key is typed as `C`;
+every command is its own step after a prompt-ready wait; installer prompts,
+commands, copies and extraction use `idle`; the Apogee installers show their
+web-page popup during the extraction and end at "Thanks for installing …",
+so one Enter returns to DOS (the installer leaves `C:\GAME\<DIR>` current).
+Keen 4: Esc at the title opens the Main Menu on New Game, down ×3 reaches
+Configure, the Sound Effects menu opens on the current choice
+(AdLib/SoundBlaster), Enter selects and the submenu stays open (Esc returns),
+Esc at the Main Menu asks "Really quit? Press Y". Wolf3D's Sound menu shows the
+detected defaults (AdLib/Sound Blaster effects, Sound Blaster digitized sound,
+AdLib/Sound Blaster music); its menus poll the key state per frame, and 60 ms
+presses were missed (Esc ignored, two of seven downs lost), so game keys are
+now held 0.2 s, 0.8 s apart. Jazz SETUP: Select Sound Card / Instructions /
+Exit and Save; the card list No Sound Card, Gravis Ultrasound, Pro Audio
+Spectrum, Sound Blaster (Mono), Sound Blaster 16, Sound Blaster Clone, Sound
+Blaster Pro, Exit. Cosmo: Enter steps through the Apogee screen, "A game by",
+the title, credits and the demo; no main menu was reached yet.
+Hexen SETUP's first run asks Controller Type (Keyboard only), Select Music Card
+(Sound Blaster preselected), Select Sound FX Device (Sound Blaster
+preselected), then shows the Main Menu. Wolfenstein's Options menu opens on
+Read This!; the calibrated route is up ×4 to Sound, Enter, Esc, down ×7 to
+Quit, Enter, Y.
+
+## Round 3: image a41f1240 (fx-dosperf, fx-dosdrive, fx-gameport), 2026-10-30
+
+Image `a41f1240974764a2e6b9fd86556f248eae84cbcd30e8e038ce8e07406f0a9b05`
+(integration 11b with fx-dosperf, fx-dosdrive, fx-gameport, fx-wgate
+amendments 2 and 3 and fx-q3resp round 1; lead smoke green). Runs from 03:27,
+six guests at a time. The nine ZIP-SFX titles other than duke2 were not run on
+this image (lead decision after the duke2 result).
+
+| Title | Run | Installed tree (in-memory comparison with the reference) | Calibration state |
+| --- | --- | --- | --- |
+| wolf3d | `d96b7e55` | 12/12 identical + `CONFIG.WL1` (game) | complete; orderly close; all 25 steps verified |
+| keen4 | `66f56443` | 7/7 identical + `CONFIG.CK4` (game) | complete; orderly close; all 31 steps verified (two `unmatched` settles on Enter keeping a selection: next run uses settles without `changed`) |
+| biomenace | `30969291` | 14/14 identical (lazy commit; no orderly close) | the game still hangs at start (below) |
+| cosmo | `bfbae853` | 5/5 identical + `COSMO1.SVT` | the game starts after about 5 min (8 min before); no menu reached with Enter or Q at the title |
+| jazz | `0cbeb033` | 76/78 identical + `SOUNDCRD.INF`; `MDRV004D.MUS`, `MDRV005D.MUS` changed by SETUP | SETUP route: Select Sound Card, down ×4 to Sound Blaster 16, "BLASTER settings are ok. Accept them?" Yes (A220 I7 D1 H5 accepted), Playback Quality High; the run's route had one Enter too many and never reached Exit and Save |
+| hexen | `44918bb0` | 10/11 identical; `HEXEN.WAD` missing | INT 24h write fault on the 10.6 MB COPY (below) |
+| duke2 | `203d69a0` | 2/10 identical, `NUKEM2.CMP` an exact 1,597,208-byte prefix of 3,075,327 | the C:\MEDIA copy works (1 MB in 34 s); PKSFX write fault (below) |
+| doom, heretic, quake | `8e60e3df`, `3bed6989`, `c0ad55ea` | none | De-ICE still shows `?\DOOMS` / `?\HERETIC` / `?\QUAKE_SW`, "That directory is invalid!" |
+| descent | `a3acc74c` | not copied: the catalog named `DESCENT.EXE`; DIR shows 16 files, 6,587,115 bytes, with `DCNTSHR.EXE` | installer complete ("Installation successful. Press any key to enter setup utility."); HMI SETUP Main Menu, card list (Sound Blaster 16/AWE32 at down ×11) and music list seen; orderly close. The shareware 1.4 executable is `DCNTSHR.EXE` (`DESCENT.BAT` runs it); `games20.json`, `tracked.json` and playbook A corrected |
+| descent2 | `26c804ea` | none | "Error reading descent2.adv. Press any key to continue.", then "Installation failed." after about 5 min of extraction (ATA 8140 → 18450); no serial record |
+
+**Product defect: INT 24h write fault on long writes to C:.** With fx-dosperf a
+1 MB COPY completes (duke2: about 450 ATA commands, 34 s for the step), but
+writes that accumulate further end in "Error writing to drive C: DOS area: write
+fault (A)bort, (R)etry, (F)ail?": hexen's `COPY /B` of HEXEN.WAD (10,644,136
+bytes) after about 44 s of busy VM time with only about 520 ATA commands, and
+PKSFX inflating duke2's NUKEM2.CMP after 1,597,208 bytes (the file in the
+journal is an exact prefix). No serial record names the error; every file
+written before the fault is byte-identical. The lead's directive fx-dosperf
+amendment 2 owns the fix.
+
+**De-ICE: a step-file error, not a drive defect** (lead and fx-deice,
+2026-10-30 04:03). The `?` is De-ICE's input marker, character 10h (►), which
+the DOS window's font draws as `?`. The directory field is prefilled with the
+.DAT `PATH=` (`\DOOMS`, `\HERETIC`, `\QUAKE_SW`) and typed text is appended, so
+the field became `\DOOMS\GAME\DOOM`; INT 21h AH=39h then failed with error 3
+(MKDIR is not recursive) and De-ICE reported "That directory is invalid!". The
+step files now create `C:\GAME` first, erase the prefilled field with exactly as
+many Backspaces as it has characters (no End), type the target, Enter, then
+`Y`. The round-2 "De-ICE cannot use C:" reading above is superseded; the font
+glyph is a separate fix.
+
+**Bio Menace capture** (diagnosis wrapper, step after BMENACE1.EXE, about 2 min
+into the hang, `build/calibration/biomenace/12-sound-setup-3.hmp.txt`): all ten
+`info registers` samples in V86 (EFLAGS 00020202, IF=1, CR3 052c2000), CS:IP
+2b91:00A0 nine times and 2b91:0070 once; DS 3a42, ES 0070. INT 8 vector
+(0:0020h) 2b91:0049. The words at DS:D3B4h/D3B6h read `0000 0000` at 03:33:44
+and at 03:33:49 (both reads bracketed by dumps with the VM's CR3). The step's
+perf records show port 201h read 10,004 times in one record, then timer=1576
+and port 20h (EOI) 1799 in the next. The CPU therefore runs in the code
+segment that holds the INT 8 handler while the clock words do not move. With
+fx-gameport the game still hangs at "Initializing...Please Wait".
 
 ## Per-title status (image 89c2f278…, before fx-wgate and fx-dosc-commit)
 

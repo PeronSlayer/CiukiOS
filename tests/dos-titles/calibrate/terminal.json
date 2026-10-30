@@ -243,7 +243,7 @@
     {
       "name": "original-installer-9",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\TV entered: extraction runs, then the web-page popup",
+      "screen": "Destination C:\\GAME\\TV entered: extraction (web-page popup), then \"Thanks for installing ...\"",
       "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 693,
       "actions": [
@@ -318,29 +318,7 @@
     {
       "name": "original-installer-10",
       "group": "original-installer",
-      "screen": "Popup dismissed: the last screen",
-      "instruction": "Keys: ret",
-      "source_line": 693,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-11",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: the DOS prompt",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\TV current)",
       "instruction": "Keys: ret",
       "source_line": 693,
       "actions": [

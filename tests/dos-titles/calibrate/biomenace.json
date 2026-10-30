@@ -168,7 +168,7 @@
     {
       "name": "original-installer-6",
       "group": "original-installer",
-      "screen": "Destination C:\\GAME\\BIOMEN entered: extraction runs, then the web-page popup",
+      "screen": "Destination C:\\GAME\\BIOMEN entered: extraction (web-page popup), then \"Thanks for installing ...\"",
       "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
       "source_line": 531,
       "actions": [
@@ -243,29 +243,7 @@
     {
       "name": "original-installer-7",
       "group": "original-installer",
-      "screen": "Popup dismissed: the last screen",
-      "instruction": "Keys: ret",
-      "source_line": 531,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "original-installer-8",
-      "group": "original-installer",
-      "screen": "Last screen dismissed: the DOS prompt",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\BIOMEN current)",
       "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
@@ -337,8 +315,8 @@
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
-      "screen": "Start BMENACE1.EXE",
-      "instruction": "One command per step; the step ends when the prompt waits again",
+      "screen": "Start BMENACE1.EXE: its first screen",
+      "instruction": "Run the game from its directory",
       "source_line": 531,
       "actions": [
         {
@@ -351,9 +329,9 @@
         }
       ],
       "settle": {
-        "kind": "idle",
-        "seconds": 3,
-        "timeout": 120,
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
@@ -362,20 +340,22 @@
     {
       "name": "sound-setup-4",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Detection screen (\"Press a key\" expected after Initializing)",
       "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 5,
-        "timeout": 120,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
@@ -384,14 +364,16 @@
     {
       "name": "sound-setup-5",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Intro dismissed: title",
       "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -406,14 +388,16 @@
     {
       "name": "sound-setup-6",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Esc at the title: Main Menu expected",
       "instruction": "Keys: esc",
       "source_line": 531,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -428,19 +412,23 @@
     {
       "name": "sound-setup-7",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Cursor down x3: Configure expected",
+      "instruction": "Keys: down x3",
       "source_line": 531,
       "actions": [
         {
           "keys": [
+            "down",
+            "down",
             "down"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
-        "seconds": 5,
+        "seconds": 4,
         "timeout": 120,
         "changed": true
       },
@@ -450,14 +438,16 @@
     {
       "name": "sound-setup-8",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Configure menu: Sound expected",
+      "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
-            "down"
-          ]
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -472,14 +462,16 @@
     {
       "name": "sound-setup-9",
       "group": "sound-setup",
-      "screen": "Exploration: down",
-      "instruction": "Keys: down",
+      "screen": "Sound Effects menu: the current choice",
+      "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
-            "down"
-          ]
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -494,21 +486,23 @@
     {
       "name": "sound-setup-10",
       "group": "sound-setup",
-      "screen": "Exploration: ret",
+      "screen": "Enter selects (the menu stays open)",
       "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
             "ret"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 5,
         "timeout": 120,
-        "changed": true
+        "changed": false
       },
       "expectation": null,
       "verified": false
@@ -516,14 +510,16 @@
     {
       "name": "sound-setup-11",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
+      "screen": "Esc back to Configure",
       "instruction": "Keys: esc",
       "source_line": 531,
       "actions": [
         {
           "keys": [
             "esc"
-          ]
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -538,14 +534,16 @@
     {
       "name": "sound-setup-12",
       "group": "sound-setup",
-      "screen": "Exploration: esc",
-      "instruction": "Keys: esc",
+      "screen": "Cursor down: Music",
+      "instruction": "Keys: down",
       "source_line": 531,
       "actions": [
         {
           "keys": [
-            "esc"
-          ]
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -560,14 +558,16 @@
     {
       "name": "sound-setup-13",
       "group": "sound-setup",
-      "screen": "Exploration: q",
-      "instruction": "Keys: q",
+      "screen": "Music menu: the current choice",
+      "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
-            "q"
-          ]
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
@@ -582,20 +582,117 @@
     {
       "name": "sound-setup-14",
       "group": "sound-setup",
-      "screen": "Exploration: y",
-      "instruction": "Keys: y",
+      "screen": "Enter selects (the menu stays open)",
+      "instruction": "Keys: ret",
       "source_line": 531,
       "actions": [
         {
           "keys": [
-            "y"
-          ]
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
         }
       ],
       "settle": {
         "kind": "quiet",
         "seconds": 5,
         "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Esc back to Configure",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Esc back to the Main Menu",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Esc at the Main Menu: quit prompt expected",
+      "instruction": "Keys: esc",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Y: Bio Menace returns to DOS",
+      "instruction": "Keys: y",
+      "source_line": 531,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ],
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
         "changed": true
       },
       "expectation": null,
