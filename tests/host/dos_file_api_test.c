@@ -673,6 +673,16 @@ static int query_mount(void *arg,struct dfv2_ifs *s) {
     int e=dfv2_ifs_map(s,2,&table,2,false);
     return e ? e : dfv2_ifs_map(s,3,&table,2,true);
 }
+static void expire_completed_read(struct vfs_table *t,size_t done) {
+    if (!done) return;
+    CHECK(t->request && t->request->deadline);
+    wall_time=t->request->deadline;
+    native_read_completed=0;
+}
+static void cancel_completed_read(struct vfs_table *t,size_t done) {
+    (void)t;
+    if (done) { cancel_request=true; native_read_completed=0; }
+}
 /* Archive-independent caller buffers: the installer uses FC98:1000h for a
  * short read; larger transfers also cross between the IFS's 4 KiB chunks. */
 static void unified_buffer_tests(struct dfv2_backend *back) {
@@ -781,6 +791,29 @@ static void unified_buffer_tests(struct dfv2_backend *back) {
         }
     }
     puts("fx-d2adv2 IFS: PASS exact bound, one-byte overflow, A20 aliases, first/second native read/write faults");
+    /* A completed native chunk can cross the deadline while reacquiring
+     * namespace ownership. A reported byte must actually reach the guest,
+     * even when the next chunk is refused. Also cover a final short chunk. */
+    for (unsigned amount=12;amount<=8192;amount=8192) {
+        fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+        native_read_completed=expire_completed_read;
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=amount};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+        unsigned done=amount<4096 ? amount : 4096;
+        CHECK(k.cx==done && fs_rd32(sft+0x15)==done);
+        CHECK(!memcmp(guest+0x5fc98,expected,done));
+        for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        if (amount==8192) break;
+    }
+    puts("fx-quakepak IFS: PASS deadline after native completion copies exactly the reported prefix");
+    fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+    native_read_completed=cancel_completed_read;
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=12};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1));
+    CHECK(fs_rd32(sft+0x15)==0);
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+    cancel_request=false;
+    puts("fx-quakepak IFS: PASS cancellation after native completion leaves guest bytes and SFT unchanged");
     k=(struct dfv2_call){.ax=0x1106,.es=0x9500};
     CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
     puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");

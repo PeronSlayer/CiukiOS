@@ -283,7 +283,12 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
         size_t n=want-total,done=0; if (n>sizeof(s->io)) n=sizeof(s->io);
         if (writing) { s->ops.read(s->ops.arg,buffer+(uint32_t)total,s->io,n); e=vfs_write(r->table,r->handle,s->io,n,&done); }
         else { e=vfs_read(r->table,r->handle,s->io,n,&done);
-            if (done && !vfs_request_check(&s->request)) s->ops.write(s->ops.arg,buffer+(uint32_t)total,s->io,done); }
+            /* A deadline can expire during a completed read (including
+             * namespace reacquisition). Publish its bytes before counting
+             * them; the next iteration still enforces the same deadline.
+             * Cancellation, unlike elapsed time, forbids guest writes. */
+            if (done && cancelled(s)) { done=0; e=-VFS_ECANCELLED; }
+            if (done) s->ops.write(s->ops.arg,buffer+(uint32_t)total,s->io,done); }
         total+=done;
         if (writing && retry_write(s,r,&e,pos+(uint32_t)total)) continue;
         if (done<n) break;
@@ -292,6 +297,7 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     /* Admission/deadline failures are retryable, not disk-full short writes.
      * Keep the original SFT position: Retry replays the same byte range. */
     if (writing && e && e!=-FS_ENOSPC && !fs_error_device(e)) return e;
+    if (!writing && e==-VFS_ECANCELLED) return e;
     /* A completed prefix is a short transfer, including reads whose next
      * native chunk failed. Publish its position/count instead of replaying
      * already delivered bytes. Zero progress still returns the error. */
