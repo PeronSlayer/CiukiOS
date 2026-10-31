@@ -527,13 +527,14 @@ static void text(struct du_canvas *c, int font, int x, int y, const char *s, uin
 static void centred(struct du_canvas *c, int font, int cx, int y, const char *s, uint32_t ink)
 { text(c,font,cx-du_text_width_font(font,s)/2,y,s,ink); }
 /* Word wrap within width; returns the next y. */
-static int paragraph(struct du_canvas *c, int x, int y, int w, const char *s, uint32_t ink)
+int lui_paragraph(struct du_canvas *c, int x, int y, int w, const char *s, uint32_t ink)
 {
     char line[160]; int line_h=desk_font_line(DESK_FONT_UI)+3;
     while (*s) {
         size_t n=0, fit=0;
-        while (s[n] && n<sizeof(line)-1) {
-            if (s[n]==' ' || !s[n+1]) {
+        /* fx-logonfs: '\n' is a hard line break, never a glyph. */
+        while (s[n] && s[n]!='\n' && n<sizeof(line)-1) {
+            if (s[n]==' ' || !s[n+1] || s[n+1]=='\n') {
                 size_t end=s[n]==' ' ? n : n+1;
                 memcpy(line,s,end); line[end]=0;
                 if (du_text_width_font(DESK_FONT_UI,line)>w && fit) break;
@@ -545,6 +546,7 @@ static int paragraph(struct du_canvas *c, int x, int y, int w, const char *s, ui
         memcpy(line,s,fit); line[fit]=0;
         text(c,DESK_FONT_UI,x,y,line,ink); y+=line_h;
         s+=fit; while (*s==' ') s++;
+        if (*s=='\n') s++;
     }
     return y;
 }
@@ -708,7 +710,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     }
     if (head) text(c,DESK_FONT_TITLE,RIGHT_X,90,head,WHITE);
     int y=114;
-    if (body) y=paragraph(c,RIGHT_X,y,RIGHT_W,body,SOFT);
+    if (body) y=lui_paragraph(c,RIGHT_X,y,RIGHT_W,body,SOFT);
     if (mode==LGN_MODE_WELCOME && u->view==LUI_VIEW_TYPED && u->view!=LUI_VIEW_CONFIRM_POWER) {
         text(c,DESK_FONT_UI,RIGHT_X,134,"User name:",WHITE);
         text(c,DESK_FONT_UI,RIGHT_X,190,"Password:",WHITE);
@@ -750,13 +752,13 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         } else button(c,it,f);
     }
     /* sec-user-04: the taller forms keep their status under the portrait. */
-    if (u->status[0] && (u->view==LUI_VIEW_OVERRIDE || mode==LGN_MODE_ENROLL)) paragraph(c,24,326,252,u->status,WARN);
-    else if (u->status[0]) paragraph(c,RIGHT_X,y>290 ? y+8 : 300,RIGHT_W,u->status,WARN);
+    if (u->status[0] && (u->view==LUI_VIEW_OVERRIDE || mode==LGN_MODE_ENROLL)) lui_paragraph(c,24,326,252,u->status,WARN);
+    else if (u->status[0]) lui_paragraph(c,RIGHT_X,y>290 ? y+8 : 300,RIGHT_W,u->status,WARN);
     if (u->state_valid && (u->state.flags&LGN_STATE_SAFE)) {
         text(c,DESK_FONT_BOLD,8,8,"Safe Mode",WHITE); text(c,DESK_FONT_BOLD,LUI_W-8-du_text_width_font(DESK_FONT_BOLD,"Safe Mode"),8,"Safe Mode",WHITE);
     }
     /* Arrow pointer. */
-    for (int j=0;j<12;j++) for (int i=0;i<=j/2;i++) {
+    for (int j=0;j<12 && !u->host_pointer;j++) for (int i=0;i<=j/2;i++) {
         int px=u->mouse_x+i, py=u->mouse_y+j;
         if (px>=0 && py>=0 && px<LUI_W && py<LUI_H) c->pixels[py*c->width+px]=(!i || i==j/2 || j==11) ? 0 : WHITE;
     }

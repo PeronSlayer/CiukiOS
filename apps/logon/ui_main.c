@@ -75,19 +75,67 @@ static int surface_open(void)
     N.pixels=p; N.width=fb.width; N.height=fb.height;
     return 0;
 }
+/* fx-logonfs: the logon, log-off and shutdown screens fill the display, as
+ * Windows XP's Welcome screen does. The 640x480 design keeps its layout; its
+ * bands are pinned to the top and bottom edges at full width (left half of a
+ * band row to the left edge, right half to the right edge, so "Turn Off
+ * Computer" and "Safe Mode" sit in the corners), and the content rows are
+ * centred in between. Screen and design coordinates map both ways here. */
+static int content_top(void) { return LUI_TOP + ((int)N.height - LUI_TOP - (LUI_H - LUI_BOTTOM) - (LUI_BOTTOM - LUI_TOP)) / 2; }
+static int design_row(int y)
+{
+    if (y < LUI_TOP) return y;
+    if (y >= (int)N.height - (LUI_H - LUI_BOTTOM)) return y - ((int)N.height - LUI_H);
+    int dy = y - content_top() + LUI_TOP;
+    return dy >= LUI_TOP && dy < LUI_BOTTOM ? dy : -1;
+}
+static int design_col(int dy, int x)
+{
+    if (dy < LUI_TOP || dy >= LUI_BOTTOM) {
+        if (x < LUI_W / 2) return x;
+        if (x >= (int)N.width - LUI_W / 2) return x - ((int)N.width - LUI_W);
+        return -1;
+    }
+    int dx = x - ((int)N.width - LUI_W) / 2;
+    return dx >= 0 && dx < LUI_W ? dx : -1;
+}
+static void pointer(void)
+{
+    for (int j=0;j<12;j++) for (int i=0;i<=j/2;i++) {
+        int px=N.mouse_x+i, py=N.mouse_y+j;
+        if (px>=0 && py>=0 && px<(int)N.width && py<(int)N.height)
+            N.pixels[(size_t)py*N.width+px]=(!i || i==j/2 || j==11) ? 0 : 0xffffffu;
+    }
+}
 static int present(void)
 {
     if (surface_open()) return -EAGAIN;
     struct du_canvas c={design,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-    lui_paint(&ui,&c);
-    unsigned ox=(N.width-LUI_W)/2, oy=(N.height-LUI_H)/2;
-    for (unsigned y=0;y<N.height;y++) {
-        uint32_t *row=N.pixels+(size_t)y*N.width;
-        if (y<oy || y>=oy+LUI_H) { for (unsigned x=0;x<N.width;x++) row[x]=LUI_BACKGROUND; continue; }
-        for (unsigned x=0;x<ox;x++) row[x]=LUI_BACKGROUND;
-        memcpy(row+ox,design+(size_t)(y-oy)*LUI_W,LUI_W*4);
-        for (unsigned x=ox+LUI_W;x<N.width;x++) row[x]=LUI_BACKGROUND;
+    ui.host_pointer=1;
+    if (N.mouse_x<0 || N.mouse_x>=(int)N.width || N.mouse_y>=(int)N.height) {
+        N.mouse_x=(int)N.width/2; N.mouse_y=(int)N.height/2;
+        int dy=design_row(N.mouse_y), dx=dy<0 ? -1 : design_col(dy,N.mouse_x);
+        ui.mouse_x=dx<0 ? -1000 : dx; ui.mouse_y=dx<0 ? -1000 : dy;
     }
+    lui_paint(&ui,&c);
+    int ox=((int)N.width-LUI_W)/2;
+    for (int y=0;y<(int)N.height;y++) {
+        uint32_t *row=N.pixels+(size_t)y*N.width;
+        int dy=design_row(y);
+        if (dy<0) { for (unsigned x=0;x<N.width;x++) row[x]=LUI_BACKGROUND; continue; }
+        const uint32_t *src=design+(size_t)dy*LUI_W;
+        if (dy<LUI_TOP || dy>=LUI_BOTTOM) {
+            int half=LUI_W/2, right=(int)N.width-half;
+            memcpy(row,src,(size_t)half*4);
+            for (int x=half;x<right;x++) row[x]=src[half];
+            memcpy(row+right,src+half,(size_t)half*4);
+            continue;
+        }
+        for (int x=0;x<ox;x++) row[x]=src[0];
+        memcpy(row+ox,src,LUI_W*4);
+        for (int x=ox+LUI_W;x<(int)N.width;x++) row[x]=src[LUI_W-1];
+    }
+    pointer();
     struct ciuki_rect r={.src_x=0,.src_y=0,.dst_x=0,.dst_y=0,.width=N.width,.height=N.height};
     return ciuki_present(N.display,N.surface,&r) ? -errno : 0;
 }
@@ -132,7 +180,7 @@ int main(void)
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
     lgn_client_init(&auth_link,&lgn_client_ciuki,LGN_SERVICE_AUTH,LGN_ROLE_ACCOUNT);
     lui_init(&ui,&host,portrait,machine_layout());
-    N.mouse_x=LUI_W/2; N.mouse_y=LUI_H/2;
+    N.mouse_x=N.mouse_y=-1;   /* fx-logonfs: centred on the first screen */
     lgn_log_ciuki("[logon-ui] trusted logon screen starting");
     int owed=1;
     for (;;) {
@@ -141,12 +189,18 @@ int main(void)
         for (int i=0;i<n;i++) {
             struct ciuki_input_event e=events[i];
             if (e.type==CIUKI_INPUT_MOTION) {
+                /* fx-logonfs: the pointer moves over the whole screen; the
+                 * design sees its mapped position, or none over the gaps. */
+                int w=N.pixels ? (int)N.width : LUI_W, h=N.pixels ? (int)N.height : LUI_H;
+                if (N.mouse_x<0) { N.mouse_x=w/2; N.mouse_y=h/2; }
                 N.mouse_x+=e.value; N.mouse_y+=e.value2;
                 if (N.mouse_x<0) N.mouse_x=0;
-                if (N.mouse_x>=LUI_W) N.mouse_x=LUI_W-1;
+                if (N.mouse_x>=w) N.mouse_x=w-1;
                 if (N.mouse_y<0) N.mouse_y=0;
-                if (N.mouse_y>=LUI_H) N.mouse_y=LUI_H-1;
-                e.value=N.mouse_x; e.value2=N.mouse_y;
+                if (N.mouse_y>=h) N.mouse_y=h-1;
+                int dy=N.pixels ? design_row(N.mouse_y) : N.mouse_y;
+                int dx=dy<0 ? -1 : N.pixels ? design_col(dy,N.mouse_x) : N.mouse_x;
+                e.value=dx<0 ? -1000 : dx; e.value2=dx<0 ? -1000 : dy;
             }
             if (e.type==CIUKI_INPUT_RESYNC || e.type==CIUKI_INPUT_ATTENTION) owed=1;
             lui_input(&ui,&e);
