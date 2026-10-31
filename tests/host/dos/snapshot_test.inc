@@ -195,6 +195,48 @@ static void snapshot_cached_capacity_test(void) {
     commit_abandon(); snapshot_cached=false;
     puts("PASS cached capacity overlap: 3520 frozen + 1 repair sector, ordinary EAGAIN, cache invalidation/refill, retirement/retry and replay verified");
 }
+/* fx-copyrace3: the lead's hypothesis. A batch's commit marker carries the
+ * committed frontier and hash captured when it froze (dos_save_writeback's
+ * previous/prefix). If a synchronous commit, a second capture or a capacity
+ * drain could advance them before that batch retires, replay would stop at
+ * the next marker. Fill the shared capacity, stop the full batch's writeback
+ * at its first physical write, try all three plus a rejected write from the
+ * foreground, then retire, retry, commit, cut power and require the replay
+ * to validate the whole committed journal. */
+static void snapshot_commit_during_writeback_test(void) {
+    snapshot_setup(); snapshot_io=0;
+    struct dos_save *s=durability_provider_save();
+    struct blkdev *p=commit_volume->provider;
+    unsigned row=8000; int e;
+    while (!(e=p->write(p,row++,1,snapshot_old))) { }            /* capacity rejection */
+    assert(e==-FS_EAGAIN && s->pending==3520);
+    snapshot_io=snapshot_probe; snapshot_events=0; snapshot_block=1;
+    pthread_t worker; assert(!pthread_create(&worker,0,snapshot_flush,commit_volume));
+    pthread_mutex_lock(&snapshot_lock);
+    struct timespec until; clock_gettime(CLOCK_REALTIME,&until); until.tv_sec+=10;
+    while (!snapshot_paused) assert(!pthread_cond_timedwait(&snapshot_event,&snapshot_lock,&until));
+    pthread_mutex_unlock(&snapshot_lock);
+    assert(s->writing && dos_save_frozen_sectors(s)==3520);
+    uint32_t committed=s->committed,end=s->end; struct sha256_ctx hash=s->hash;
+    assert(dos_save_commit(s,false)==-FS_EAGAIN);                 /* synchronous commit */
+    assert(dos_save_freeze(s,false)==-FS_EAGAIN);                 /* second capture */
+    assert(dos_file_volume_flush(commit_volume)==-FS_EAGAIN);     /* lazy drain */
+    assert(p->write(p,7003,1,snapshot_later)==-FS_EAGAIN);        /* shared capacity */
+    assert(s->committed==committed && s->end==end && !memcmp(&s->hash,&hash,sizeof(hash)));
+    pthread_mutex_lock(&snapshot_lock); snapshot_resume=true;
+    pthread_cond_broadcast(&snapshot_event); pthread_mutex_unlock(&snapshot_lock);
+    assert(!pthread_join(worker,0)); OK(snapshot_result); snapshot_io=0;
+    assert(!s->frozen && s->committed>committed && !s->pending);
+    OK(p->write(p,7003,1,snapshot_later));                       /* retry after retirement */
+    OK(p->write(p,row-1,1,snapshot_old));
+    OK(dos_file_volume_flush(commit_volume)); assert(!s->pending);
+    commit_abandon(); commit_reopen();                           /* asserts a whole replay */
+    uint8_t got[512]; p=commit_volume->provider;
+    OK(p->read(p,7003,1,got)); assert(!memcmp(got,snapshot_later,512));
+    for (unsigned lba=8000;lba<row;lba++) { OK(p->read(p,lba,1,got)); assert(!memcmp(got,snapshot_old,512)); }
+    commit_abandon();
+    puts("PASS commit during writeback: synchronous commit, second capture, lazy drain and a capacity-rejected write leave the frozen batch's frontier and hash; every committed byte replays");
+}
 static void snapshot_tests(void) {
     snapshot_reader_order_test();
     unsigned events=snapshot_overlap(1);
@@ -272,4 +314,5 @@ static void snapshot_tests(void) {
     snapshot_cached=false;
     printf("PASS cached idle overlap: committed/frozen/active reads and overwrite at all %u stopped physical writes/barriers; newer batch replays\n",events);
     snapshot_cached_capacity_test();
+    snapshot_commit_during_writeback_test();
 }

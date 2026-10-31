@@ -521,8 +521,12 @@ These lines tell the three failure classes apart:
 - **Changed committed bytes.** The run aborts with `H57 JOURNAL changed`,
   naming the first offset. A single changed bit is a memory fault outside
   the program.
-- **Unchanged journal that validates short.** A journal-format or replay
-  defect.
+- **Unchanged journal that validates short.** fx-copyrace3: the harness
+  writes the committed bytes back and replays them again from a fresh
+  provider, printing `H57 REPLAY retry first= second= class=`.
+  - `class=transient`: the same bytes replay whole the second time, so the
+    first replay read something other than the journal.
+  - `class=deterministic`: a journal-format or replay defect.
 - **Full replay, wrong file data.** An inner FAT/IFS defect.
 
 `run_persistent_saves.sh --snapshot` also forces cached foreground reads and
