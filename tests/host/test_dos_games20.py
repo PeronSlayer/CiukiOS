@@ -109,7 +109,7 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake'):
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake', 'wacky'):
                 self.assertTrue(case['pending']['blocking'])
                 continue
             self.assertNotIn('pending', case)
@@ -172,7 +172,7 @@ class CatalogTests(unittest.TestCase):
             for role in ('single', 'host', 'join'):
                 names = [st.get('name') for st in games.acceptance_case(title, role)['steps']]
                 self.assertEqual('start-game' in names, 'start' in title)
-        title = next(t for t in titles if t['id'] == 'keen4')
+        title = next(t for t in titles if t['id'] == 'wolf3d')
         self.assertNotIn('start', title)
         started = {**title, 'start': [{'wait': 8}, 'ret', {'wait': 2}]}
         for role in ('single', 'host', 'join'):
@@ -195,7 +195,7 @@ class CatalogTests(unittest.TestCase):
                 with self.subTest(start=bad), self.assertRaises(ValueError):
                     games.load(root)
             save_title(root, started)
-            self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
+            self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'wolf3d')['start'], started['start'])
 
     def test_cd_audio_music_needs_a_note_and_keeps_the_effects_check(self):
         # Lead 2026-10-30: Quake's music is red-book CD audio and the shareware edition carries no

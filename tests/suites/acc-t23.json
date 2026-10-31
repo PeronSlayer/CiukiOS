@@ -4131,6 +4131,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Commander\\ Keen\\ 4$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 45
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -4148,13 +4167,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 6
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
       }
      ]
     },
@@ -4197,8 +4250,26 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -20220,17 +20291,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Wacky Wheels original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -20239,26 +20309,910 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: WWSW11.SHR!WWHELP.EXE SHA-256 f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903; INSTALL.EXE SHA-256 64b40d1e363df6f5f5e60fb7d3ea1593a259ce7075c141c1cbe66bba8adf2ed4"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WACKY; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WACKY as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\WACKY\\INSTALL.EXE Sources: WWSW11.SHR!WWHELP.EXE SHA-256 f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903; INSTALL.EXE SHA-256 64b40d1e363df6f5f5e60fb7d3ea1593a259ce7075c141c1cbe66bba8adf2ed4"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\WACKY\\SETUP.EXE Sources: WWSW11.SHR!WWHELP.EXE SHA-256 f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903; INSTALL.EXE SHA-256 64b40d1e363df6f5f5e60fb7d3ea1593a259ce7075c141c1cbe66bba8adf2ed4"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\WACKY from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: WWSW11.SHR!WWHELP.EXE SHA-256 f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903; INSTALL.EXE SHA-256 64b40d1e363df6f5f5e60fb7d3ea1593a259ce7075c141c1cbe66bba8adf2ed4"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "wacky",
+    "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+    "profile": "qemu-t23",
+    "run_id": "f9f9dd9c",
+    "steps_identity": "fb937bd4a5e96f70539160b68fe60e4ccce4808a7f569e6b7f6ed165bdafd51d",
+    "measured_seconds": 457,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\WACKY\\*.* C:\\MEDIA\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 400,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 30,
+       "timeout": 30,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-21",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-22",
+      "actions": [
+       {
+        "keys": [
+         "up"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-23",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-24",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-25",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\WACKY"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-cosmo",
