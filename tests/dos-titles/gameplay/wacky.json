@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "title": "wacky",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 30
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "esc",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 40
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 5
+    },
+    "y",
+    {
+      "wait": 10
+    },
+    "esc",
+    {
+      "wait": 5
+    },
+    "y",
+    {
+      "wait": 10
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "y",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    0,
+    32,
+    640,
+    336
+  ],
+  "verified": false
+}

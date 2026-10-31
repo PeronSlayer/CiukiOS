@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "title": "duke3d",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 25
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 90
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 90
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "up",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    32,
+    352,
+    416,
+    46
+  ],
+  "verified": true
+}

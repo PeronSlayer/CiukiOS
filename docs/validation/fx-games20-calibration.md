@@ -1021,8 +1021,203 @@ and promoted again on the replay run.
 | keen4 | `d6a2b9b1` | `e98e5c1a…` |
 
 Wolf3D's replay `c9707f7c` failed its `digital` step: no `play_dma` before the
-120 s deadline, while OPL played (`opl_writes=422`). A diagnosis run with
-per-key dumps follows, and Wolf3D stays bound to 3a7c03d8 until then.
+120 s deadline, while OPL played (`opl_writes=422`).
+- The per-key dumps of `cac01b3d` show the cause. 12 s after the skill choice
+  the screen was still black ("Get Psyched" and the level load), so the route's
+  last `ctrl` fired into the load and no shot played. The level then showed
+  ammo 8, unfired.
+- The enter route now waits 30 s before the shot. That changes the steps
+  identity, so Wolf3D was promoted again rather than rebound.
+- Runs `e807310e` and `a4c54958` (847d5a3b) pass every step, digital
+  `play_dma=1 hz=7042 units=3605`, with the region `[18,328,246,64]` identical
+  in both and equal to the earlier hash `fbf1f92f…`. Recorded: `a4c54958`.
+- A third run (`197628a3`) was lost to a runner EAGAIN at 10:15, which also
+  hit two other runs (`08bc7a99`, `0f840261`). The cause is a transient
+  EAGAIN on the QMP socket; the fix is fx-qmpeagain.
+
+**Duke Nukem 3D gameplay promoted on 847d5a3b** (standing rule, reviewer
+Lead). fx-irqstack removed the IRQ7 handler fault.
+
+Route:
+- Enter: `w25, ret, w5, ret, w5, ret` goes through the 3D Realms logo and the
+  title. Then the attract demo loads (about 90 s), and its main menu appears
+  over it.
+- `w90, ret, w5, ret, w5, ret` selects New Game, the episode and the skill,
+  then `w90` covers the E1L1 load (rooftop).
+- Play: `up, ctrl`.
+- Quit: Esc opens the menu; Up wraps to Quit Game; Enter shows "Are you sure
+  you want to quit? (Y/N)"; Y; then two shareware screens, each closed with
+  Enter.
+
+Pair `0e0d0b98` / `543c37ed`:
+- Every step passes: fullscreen 13h, digital `play_dma=1 hz=11000`, OPL
+  `opl_writes=262 key_writes=4`, quit, `data_loss=0`.
+- The tree: 18 files; `DUKE3D.CFG` is rewritten on quit (config).
+- The region `[32,352,416,46]` (HEALTH 100, ARMOR 0 and the weapons panel)
+  is identical in both runs (`4ee9c12c…`). The 3D view and the ammo are left
+  out. Recorded: `543c37ed`.
+
+Another run, `5dd86ddd`, left the level after a debug trap in Duke's own code:
+
+    [dpmi] exception vm=1 client=1 n=01 … cs=01f7 eip=0027624c … depth=0 irq=-1 … code=595b8bc0c38d
+
+Duke's error exit followed (000Bh, 0001h). The VMM's debug exits (`db=`) and
+CLI learning were active, so this looks like a host single-step leaking to the
+client as #DB. It was reported to the lead. The case keeps the defect visible:
+an acc-t23 run that hits it fails.
+
+**Shadow Warrior gameplay** (847d5a3b). fx-irqstack removed the fault, and SW
+now plays: Enter The Wang, then a skill, then the level.
+- Its quit needs one more Enter, on the TEN ad screen.
+- The pair `ca6455cb` / `dd98f83b` passes every step, but the region hashes
+  differ (`3fa57632…`, `2f97c63b…`). An enemy hits the player before the
+  checkpoint, and the whole palette, HUD included, carries a red damage tint
+  that depends on timing (health 069 against 092).
+- The in-game menu restores the normal palette and pauses the game. The route
+  therefore ends `enter` with Esc, so the checkpoint is taken under the menu,
+  with the region kept on the weapons panel `[184,340,190,38]` (health is left
+  out). `play` starts with Esc to resume.
+- This route is recorded in the step file and runs on the next image.
+
+**Terminal Velocity** (847d5a3b, keys delivered). Runs `3adab425` and
+`4deea5f4` map the whole route:
+- The briefing pages lead to the launch: Esc launches at the end of the
+  briefing, and an extra Esc's "Return to Menu?" is closed with N.
+- Flight follows.
+- Quit:
+  - Esc opens "Return to Menu (Y/N)"; Y returns to the Main Menu about 20-40 s
+    later.
+  - Down x5 reaches Quit; Enter opens "Quit Game" with No/Yes and No
+    highlighted (Y does nothing there).
+  - Down, then Enter, quits.
+- The final route is recorded and runs on the next image.
+
+**Beta image ee36794b (beta-img5, build ad1c9de0d).** This image adds
+fx-modex, fx-tfleak, fx-copyrace round 3, w32write, the 120 ms key hold,
+egablank, mpudiag, dpmi21, irqstack, cdslash and mpuack.
+
+Rebinding (each run passes every step, with the promoted `steps_identity`
+and region hash unchanged; reviewer Lead):
+
+| Title | Run | Region hash |
+| --- | --- | --- |
+| doom | `6ad4208a` | `9fa02bf0…` |
+| heretic | `858b5656` | `8dd2ff15…` |
+| blakestone | `2d6269b9` | `2af31ec7…` |
+| hexen | `fce8287f` | `b89eda36…` |
+| keen4 | `b0e3a444` | `e98e5c1a…` |
+| descent | `fa1a100b` | `df831705…` |
+| quake | `ce52890d` | `ba80b1f4…` |
+| biomenace | `991990aa` | `7af18418…` |
+| wolf3d | `48fb6010` | `fbf1f92f…` |
+| duke3d | `36e55de8` | `4ee9c12c…` |
+
+Duke3D: a second run, `25ece0bf`, is also clean. With fx-tfleak there is no
+`[dpmi] exception n=01` in either run. `cadence_clock` reports `tf_loose`
+rising to about 2,480 with `tf_claimed=0` throughout.
+
+Host faults (this workstation's RAM flips bits under load; lead
+2026-10-31). Each was rerun once after evicting the image's page cache
+(`posix_fadvise DONTNEED`):
+- `342cb232` (biomenace) and `76a2bde5` (wolf3d): every guest step passed,
+  then the host tree check reported "UNIFIED.SHA does not match base bytes".
+  - Re-reading `C:\SYSTEM\DOS\UNIFIED.IMG` from each overlay gave
+    `a55b979a…` once and the canonical `a4e3a592…` once, in a different read
+    order for each run.
+  - Four later reads were all canonical, chunk by chunk.
+  - So a cached page of the image was flipped while it stayed resident.
+- `a4f8d4cb` (quake): `[dosvm] create refused stage=disk error=-5 …
+  step=base-sidecar`. The guest read the same flipped base.
+- `17d4edfd` (jazz): `JAZZ.EXE` returned at once after nine RTM loader
+  exceptions; the rerun `53daf74a` ran the game. Isolated, rerun passed.
+
+New gameplay promotions on ee36794b (standing rule, reviewer Lead):
+- **Cosmo**:
+  - With the 120 ms hold, both in-game Q presses are taken.
+  - fx-egablank: no placeholder frames.
+  - Pair `ccd22b74` / `3e5120fd`: OPL `opl_writes=649`, HUD region
+    `[0,306,640,86]` identical (`87c46fc6…`). Recorded `3e5120fd`.
+- **Terminal Velocity**:
+  - Route:
+    - begin: the briefing pages, Esc x4 (one launches), N.
+    - quit: Esc, Y; after 40 s the Main Menu; Down x5 to Quit; Enter; Down
+      to Yes; Enter.
+  - Pair `168411a0` / `262d61f9`: menu-digital and menu music, digital
+    `play_dma=1 hz=11025`. Region `[204,6,140,44]` (weapon PAC and ammo inf)
+    identical (`a58838b5…`). `VOX.INI` added. Recorded `262d61f9`.
+- **Rise of the Triad**:
+  - Enter goes through the Apogee logo and the title, then NEW GAME,
+    Taradino Cassatt, and difficulty "I'm in my element: lead". A 60 s wait
+    covers "The Hunt Begins" and the level load.
+  - Quit: Esc, Up to QUIT, Enter, then Y on the trap-door dialog, and Enter
+    on the order screen.
+  - Pair `0e6b1302` / `d93330b3`: digital `hz=11000`, OPL
+    `opl_writes=99`. Region `[0,2,172,26]` (the score digits) identical
+    (`474699d0…`). The level timer and the 3D view are left out. Recorded
+    `d93330b3`.
+- **Duke Nukem II**:
+  - Route: the existing enter route, then the first level ("Welcome to Duke
+    Nukem II!").
+  - Quit: Q, Y, then Enter on the high scores, Q and Y at the main menu.
+  - Pair `6f9336ce` / `a0723457`: fullscreen 13h (fx-fsframe holds),
+    digital `hz=5000`, OPL `opl_writes=662`. Region `[16,338,512,58]` (score,
+    weapon and health bar) identical (`9ec13e28…`). `NUKEM2.-GT` rewritten
+    and `NUKEM2.-V1` added (save and state files). Recorded `a0723457`.
+  - A third run, `bcf627bc`, never launched the game. See the desktop
+    launcher note below.
+- **Hocus Pocus**: fx-hocusvga and fx-modex give a correct picture.
+  - Enter: the Apogee logo, the main menu, Begin a new game, Time Tripping,
+    Moderate, then level 1 with the "Collect all of the Magic Crystals" hint.
+  - Quit:
+    - Esc opens the game menu; Q selects "Quit to Main Menu"; Enter; Y at
+      "Quit game?".
+    - After 10 s, Q selects "Quit - return to DOS"; Enter; Y.
+    - A Q pressed during the 6 s transition was lost in `dffad6d4`, so the
+      route now waits 10 s.
+  - Pair `d61c9a00` / `6719d1be`: digital `play_dma=5 hz=10000`, OPL
+    `opl_writes=1332`. Region `[104,100,420,118]` (the hint dialog, static
+    until the first key) identical (`1d5092e5…`). Recorded `6719d1be`.
+- **Shadow Warrior**:
+  - fx-irqstack removed the IRQ7 fault.
+  - The in-game menu freezes the damage tint rather than resetting it: pair
+    `bc135c8f` / `07c6a65e` had health 075/070 and differing hashes. The
+    route therefore opens the menu (Esc) 38 s after the skill choice, before
+    the first enemy hit, so health is 100 and there is no tint.
+  - `play` resumes with Esc. Quit: Esc, Up to Quit, Enter, Y, then Enter on
+    the two shareware screens.
+  - Pair `7c142910` / `ec056be3`: digital `hz=11000`, OPL `opl_writes=208`,
+    `SW.CFG` rewritten. Region `[184,340,190,38]` (weapons panel)
+    identical (`06d7ad97…`, also in diagnosis `61ee82ca`). Recorded
+    `ec056be3`.
+
+Still parked or in progress:
+- **Jazz Jackrabbit**: fx-dpmi21 and fx-modex together give a correct
+  picture.
+  - Route: GAMEPLAY OPTIONS needs Up to DONE and Enter; Esc skips the intro
+    to the main menu; then New Game, difficulty and episode.
+  - "Loading Diamondus Level One" takes more than 40 s, then "Now
+    approaching Diamondus" and the level (`53daf74a`).
+  - Parked on an intermittent start failure: in three of seven runs
+    (`17d4edfd`, `a99e03ba`, `78cd2fa9`) Borland RTM loads segments on demand
+    through nine `[dpmi] exception n=0b` (segment not present). After the
+    ninth, on selector 026C at 00B7:362A (`les bx,[bp-0Ah]`), `JAZZ.EXE`
+    returns before any key and without a `[dpmi] fail` record. The passing
+    runs went on through more such faults.
+- **Wacky Wheels gameplay**: mapped up to the race-type list (Bronze, Silver
+  or Gold Wheels Race), after the vehicle and engine class. Its key-state
+  menus make the route long; not calibrated yet.
+- **Raptor**: parked (keyboard path, int9=0). **Descent II**: parked
+  (fx-mpurec).
+
+Desktop launcher, two runs (`bcf627bc` duke2, `0f667006` hocus, both on
+ee36794b):
+- The Start-menu launch keys (Ctrl+Esc, P, G, Enter, T, Enter) left the menu
+  on Programs > StartUp (Empty), so the game was never launched.
+- In both runs the first-launch image verification shows `pauses=833` (one
+  per block) and `ms≈85,000`. Passing runs show about 110-126 pauses and
+  57-61 s.
+- The desktop input path looks starved or misrouted while the verifier
+  pauses for pending input. Both reruns passed.
 
 The installed-tree pins of all 19 then-pinned titles match file by file (size
 and SHA-256, no missing or extra file) in both caches: dos-cal's and the copy

@@ -222,8 +222,12 @@ class CatalogTests(unittest.TestCase):
         # must play it at the main menu, continuously, before any action; `begin` then enters the game.
         held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
         titles, _ = games.load()
-        self.assertFalse(any('begin' in t for t in titles))
+        # Only Terminal Velocity carries a begin phase (promoted on ee36794b); no other case
+        # has the menu-music steps.
+        self.assertEqual([t['id'] for t in titles if 'begin' in t], ['terminal'])
         for title in titles:
+            if 'begin' in title:
+                continue
             self.assertFalse([st for st in games.acceptance_case(title)['steps']
                               if st.get('name') in ('menu-digital', 'menu-music-1', 'menu-music-2', 'begin-game')])
         title = next(t for t in titles if t['id'] == 'terminal')

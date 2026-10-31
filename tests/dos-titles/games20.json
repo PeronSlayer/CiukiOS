@@ -61,16 +61,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:07:43Z",
-        "run_id": "cb22ca33",
+        "when": "2026-10-31T13:56:46Z",
+        "run_id": "6ad4208a",
         "steps_identity": "caa780d10dc2c0705a028c827a902579111a97c6f9c32f2261f876ed4bdcf64c",
         "captures": {
-          "checkpoint.log": "f8ca884f5c2060c44bec34ffdd496240e1a17198aa5481f8078b55b1f3c1a036",
-          "checkpoint.png": "fe91d6c17bb47cd9b8947ed2fa658397c93975c5d232cb6c4879066d93b693ef",
-          "checkpoint.ppm": "e1194c8b0e5f728b630c698bbf344b5e48d28b4bba32a05144670e799d399c45"
+          "checkpoint.log": "ecc9625402dfff1e259b945b92a09f6fe60bc0b28ef4e7e2443ab7b5e16c3681",
+          "checkpoint.png": "c4ecfcffecfe2f9d5a0dfb843084526156d49e3c1ff9959d3113e631ed42b762",
+          "checkpoint.ppm": "18baa757016d86acdc11c2e6286a47fa968b15578679d1fc477c8e1dc92e3279"
         },
         "single": {
           "region": [
@@ -257,16 +257,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:14:59Z",
-        "run_id": "e203ea8c",
+        "when": "2026-10-31T14:31:38Z",
+        "run_id": "ce52890d",
         "steps_identity": "a141f424f587fa1c8de0ffb9c6c013f9b80c0ee774cbc63f49ca95476259f67e",
         "captures": {
-          "checkpoint.log": "edbbf47b7d2f7cfed0d16460324759875da15ceaaee00decf4c58cc90215d15f",
-          "checkpoint.png": "c161dcaec29698f1880d7122d3cdc10ba2944a1625aae4cebf83a5d6c91aa9c4",
-          "checkpoint.ppm": "c36ef1fafe9a0469dc6a3111180a8ada219cce9facce3608fae8c443eca1b016"
+          "checkpoint.log": "3d32040d324ae65d66c789ddf53f1df182c7db5bfcef9ac19e23a8d8d4892161",
+          "checkpoint.png": "af36743a4af658b2d9e5f4b71a3edb22704f85d0a49b12e91dfcb1bd3c4c9c37",
+          "checkpoint.ppm": "5f2e45c6e45f5191e90bc7c89284e72f04ab4dfeca24cf731cce856617a0501e"
         },
         "single": {
           "region": [
@@ -418,7 +418,7 @@
         },
         "ret",
         {
-          "wait": 12
+          "wait": 30
         },
         "ctrl"
       ],
@@ -435,16 +435,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-30T15:11:10Z",
-        "run_id": "bada9ea1",
-        "steps_identity": "9abae4cc3001edb056830add47687be8008bb08376b9d9882da741cb4c3d712d",
+        "when": "2026-10-31T14:36:37Z",
+        "run_id": "48fb6010",
+        "steps_identity": "ed15362e88c05baa2aa6a62066b2c25e6a31f6b67cb1cc14212451393c00386a",
         "captures": {
-          "checkpoint.log": "6f8d7b18af21637981fb367f06842de2e16277fb3d27eef096b3f66eecfc63a8",
-          "checkpoint.png": "b21874e3bba9589aaeba63cd52fbfb9a42f9fd3409795a7879d10999f0c4dcfc",
-          "checkpoint.ppm": "33b0b97aed5ce69f561f6f3220721498d382499301773ce1ed0f67dc9595cfd3"
+          "checkpoint.log": "cd317f8178582c882a76073df7fd6f76a9844c82ad517fbf3ce8e74dba55fec4",
+          "checkpoint.png": "8f9299d17ffc3a3f91134afec2c0df3433a21404e6ed14fe15e5e10e78d030e7",
+          "checkpoint.ppm": "eba1116c865ca8f085b129c466f9c166667ae59ec519ef4942bfd738a8039c75"
         },
         "single": {
           "region": [
@@ -550,10 +550,29 @@
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 30
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 60
+        }
       ],
       "play": [
         "up",
@@ -561,9 +580,25 @@
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "up",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -573,7 +608,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T17:21:32Z",
+        "run_id": "d93330b3",
+        "steps_identity": "a1765f36e470cfab38a2d73d934a0b6bf3f0b23754d74fe576305567caefe7f1",
+        "captures": {
+          "checkpoint.log": "e80848601391b819fed3fa67d368814b40db1d1b7fbefb4e01ee77be6b27b5df",
+          "checkpoint.png": "6aa90fe58c647b4a72eee4b02f3c68912aa8685a36cd08d431c9400761686d6b",
+          "checkpoint.ppm": "ccc9245a3677be1514111924207906d555e9469cfc2cc01fc619f2bb1e8c44c0"
+        },
+        "single": {
+          "region": [
+            0,
+            2,
+            172,
+            26
+          ],
+          "sha256": "474699d0739f1ab4aaa259479725235ee823c25fa5ce4c40f403c35d537ce235"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/rott-installed",
         "files": [
@@ -748,14 +806,14 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:20:11Z",
-        "run_id": "d6a2b9b1",
+        "when": "2026-10-31T14:06:44Z",
+        "run_id": "b0e3a444",
         "steps_identity": "43fc2d91d62902828ba6cfd85ed61170ea23858f27d1be0804872500168a3895",
         "captures": {
-          "checkpoint.log": "b484d518c5200260b9d43e9f9130e1a890b947fe1681fd6ba8c312ac9eb99479",
+          "checkpoint.log": "a134499e93925c052eb0fa8b801e82dfb13d289d4010dd2e1290a42604df9e0a",
           "checkpoint.png": "d21009e977d0b64d08b8900ba7cc6fb8508584c541cbb5a7f548a90b43513129",
           "checkpoint.ppm": "e4ba392920d4af12fa918239198aea6585519cff6098942d82dcaa86a391ab7f"
         },
@@ -849,10 +907,33 @@
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 90
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 90
+        }
       ],
       "play": [
         "up",
@@ -860,9 +941,29 @@
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "up",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -872,7 +973,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T14:15:26Z",
+        "run_id": "36e55de8",
+        "steps_identity": "a850d7240690d7667a452c61bdf612274a2d7bf135fc1247a07138f939734479",
+        "captures": {
+          "checkpoint.log": "32c6333e9e8850ef1b98b276cf80540dac588a194d7511110dfb247e44b19caa",
+          "checkpoint.png": "d7159744b6b7d5315815074416d03f3e960ce5c9d0c4de373dbb7aa5148e4f7a",
+          "checkpoint.ppm": "cfd93088da2c6c1653ce97fb354c3fc4ae8fccd1dfeb8d84e3433b06c36a29b3"
+        },
+        "single": {
+          "region": [
+            32,
+            352,
+            416,
+            46
+          ],
+          "sha256": "4ee9c12c9b6517116538b74a1079caa4c2d3fae18d243e0b9355c31dc07606f6"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/duke3d-installed",
         "files": [
@@ -1031,14 +1155,14 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:07:43Z",
-        "run_id": "ca238f99",
+        "when": "2026-10-31T13:56:46Z",
+        "run_id": "858b5656",
         "steps_identity": "7b339ec3504cf7bdd45638776434e8738619096931b4162cab5df3be8e21bb2b",
         "captures": {
-          "checkpoint.log": "c1e657492b2c91294312255d1e0a7bb7d50b6fdd193a03093e698337c40760fc",
+          "checkpoint.log": "63f19785f6648e2f02a0919d425318cf72baec66e1ae686bb734d06525f154d2",
           "checkpoint.png": "1a89142f217bc0564d99a08031a9b789c04aa30af81219bb3d824c1361d2af68",
           "checkpoint.ppm": "a29a8ab769fb31e508a8cb5ad50a1da044cd677c422543dbf6599a939c37b524"
         },
@@ -1237,14 +1361,14 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:14:59Z",
-        "run_id": "bc727e60",
+        "when": "2026-10-31T14:01:58Z",
+        "run_id": "fce8287f",
         "steps_identity": "15461fbcfddde788333707d40274d4bcf8cb5c7d95b43191c0832a15e4223f26",
         "captures": {
-          "checkpoint.log": "f7dd15c8b9f74e97c080a3affdff29a911e08e3486dd54650128d26d58a04566",
+          "checkpoint.log": "4e12d024c053246fb020aeb30dbfdf40e62fefd93d87f1b597fdc80941f8b5e1",
           "checkpoint.png": "8e64a5672cb48b2e95c48df18cf9df9e2df9383be669458dedd6707cd45f16cd",
           "checkpoint.ppm": "a8249eaf180bbf7c8837f58c3ac233fc9a66129553cd088299529eee408f64d9"
         },
@@ -1419,16 +1543,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:20:11Z",
-        "run_id": "ebc3da4f",
+        "when": "2026-10-31T14:07:58Z",
+        "run_id": "fa1a100b",
         "steps_identity": "3146c6d59764352e1b0fc67bd20d77638bff312b480b6579ae4ff3498625cbce",
         "captures": {
-          "checkpoint.log": "e62b53094fbd545409d7647d298c212131d000e2f95130d60b4997c8c1bf29f8",
-          "checkpoint.png": "9b2ccaa26bfa8b9ddff62d97f956b18dd21d7db48a37f7fb9d002fd52ba98593",
-          "checkpoint.ppm": "0836e7e55ce8ed88ce05cd44c977160fd54d85e9dbd962261cc8f44575f5ed7a"
+          "checkpoint.log": "a06c5ed069e416c5d1738d42014e019cae28ebbef63b61f5f6ad463945b9b73d",
+          "checkpoint.png": "78d09e60b523150b2f13b895ac92d6d31c1a3b3a8301d5727c5b2761008e22c9",
+          "checkpoint.ppm": "6f2c9c0779135dc0c6d731c2f1e90ab48676c6d0e5854e4f1993c38b441cd920"
         },
         "single": {
           "region": [
@@ -1735,20 +1859,70 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 30
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 20
+        },
+        {
+          "wait": 18
+        },
+        "esc",
+        {
+          "wait": 4
+        }
       ],
       "play": [
+        "esc",
+        {
+          "wait": 2
+        },
         "up",
         "ctrl"
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "up",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -1758,7 +1932,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T17:42:16Z",
+        "run_id": "ec056be3",
+        "steps_identity": "6885af344be3feb98fae976e2a641f385aebc4870be13681cee97c9cdc7b6607",
+        "captures": {
+          "checkpoint.log": "bf4ef9ab29702b8ff5ed8d905ce698ae9ed5fc3425f4bc8ed2e47c399f18eeff",
+          "checkpoint.png": "eb5ce55b106715193efe51b284c0e920be0e89e550a47aa75ca5296109240785",
+          "checkpoint.ppm": "4b60004dc7e303c0079ab234ec8febacbac930e9868fa082da58436c1e77d546"
+        },
+        "single": {
+          "region": [
+            184,
+            340,
+            190,
+            38
+          ],
+          "sha256": "06d7ad97cc7a2a82458994f96daf8008b776cdc337436bb6cc79e119a8876aab"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/shadowwarrior-installed",
         "files": [
@@ -1940,21 +2137,77 @@
       },
       "audio": "opl",
       "enter": [
+        {
+          "wait": 15
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 15
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "b",
+        {
+          "wait": 100
+        },
+        {
+          "wait": 30
+        }
       ],
       "play": [
         "up",
         "ctrl"
       ],
       "quit": [
-        "esc",
         "q",
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "q",
+        {
+          "wait": 3
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T16:36:51Z",
+        "run_id": "3e5120fd",
+        "steps_identity": "299864e1638a52c664baeb0f8e36cccbbb78309b8d962fec830a227418997baa",
+        "captures": {
+          "checkpoint.log": "5379b275fd823305c8500124700fb3de91d6a9101623890a7c8bcbade4103ca0",
+          "checkpoint.png": "d8a42910c0c2204a670bd07cfcb6be09fb8894ee78151f643e8a71bbcb5efcc9",
+          "checkpoint.ppm": "3ec2563a098946ca9a41015e7cd0d589eb90165e06f2a928881f80d5d2f0526c"
+        },
+        "single": {
+          "region": [
+            0,
+            306,
+            640,
+            86
+          ],
+          "sha256": "87c46fc6b282babf9ebd6e2576de143d61cd3dab6d41851a1c18f0fdb44488ff"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/cosmo-installed",
         "files": [
@@ -2012,21 +2265,85 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 60
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "s",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
         "ctrl"
       ],
       "quit": [
-        "esc",
         "q",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 12
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "q",
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T17:38:40Z",
+        "run_id": "a0723457",
+        "steps_identity": "54729972b1d549c958880653d515c6e4c8d0c221b36ba274df5b4b62accf0ad0",
+        "captures": {
+          "checkpoint.log": "8659cbfd04e2f02020f26753070d5dca6d155bc447eaa613b3a4447116a8851c",
+          "checkpoint.png": "c39f55f366f6ada1ecddbea2a19a34872fd517103be26972b668f4b4d21db779",
+          "checkpoint.ppm": "b910a2e79f81ac27ac66bbcbe1bdcb245f9b6844a3c03800115eb7dc6e41c000"
+        },
+        "single": {
+          "region": [
+            16,
+            338,
+            512,
+            58
+          ],
+          "sha256": "9ec13e28a5dbb6e0f23ddd74941bb27d91bf6705c9344b8f4a7d4b651f806a04"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/duke2-installed",
         "files": [
@@ -2198,9 +2515,29 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -2208,11 +2545,59 @@
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "q",
-        "y"
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "q",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 6
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T18:00:33Z",
+        "run_id": "6719d1be",
+        "steps_identity": "aed223b63d0193acaf9159a9c299a1c0e678ac90fb5ed23cbfada14a5f9305b6",
+        "captures": {
+          "checkpoint.log": "6ca586e3ea4477f92da4fed6747b25e5b80b86b0a0007e06de183a64a4fb324f",
+          "checkpoint.png": "8770f6471dd1cef75a20f0c0ccc8428f027109830204919a828cbc275573d105",
+          "checkpoint.ppm": "2650866429e7b68257071e59c7b42cbce88c20ca2ac234b5fd90e97f49af025b"
+        },
+        "single": {
+          "region": [
+            104,
+            100,
+            420,
+            118
+          ],
+          "sha256": "1d5092e52235761613c4fcf2a985e1e1ae0ba8ab57970b2a6b7326e039dc504e"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/hocus-installed",
         "files": [
@@ -2332,16 +2717,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:14:59Z",
-        "run_id": "a03040a1",
+        "when": "2026-10-31T14:32:00Z",
+        "run_id": "991990aa",
         "steps_identity": "ffb72585137ea2f6dcec009a27090157d408d5b91fb5da723f4051c4518efd1f",
         "captures": {
-          "checkpoint.log": "3cd704ca758ede81353995a70607f1a957c6b195bda719e850843c72b96c4c2b",
-          "checkpoint.png": "97fdd39ceeeb829ed88fbf40c7fe124d37bcb911aca2e0c6ac2c2efb1e5ea082",
-          "checkpoint.ppm": "76b315ed0d74c5af388bf29caed955747e51bc4ba9986d639579d2eb035f7d85"
+          "checkpoint.log": "5532f41189ccff2992f51fe1eacdd6365fa6bf7fe0d1b59fe09c9be694c4aa8d",
+          "checkpoint.png": "dd7c58c1edfef508a25ce3b411d2379379ea949e88beb25243c3a459d701449f",
+          "checkpoint.ppm": "5cba3b29a66f01d61083770ca5bdeacb748c87c47698b4e455443a164c0b295f"
         },
         "single": {
           "region": [
@@ -2532,16 +2917,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T08:07:44Z",
-        "run_id": "be4cc341",
+        "when": "2026-10-31T13:56:47Z",
+        "run_id": "2d6269b9",
         "steps_identity": "4241505401051e994b73b7aaaa180f9523503de20f442876f63f6de4e0e101ba",
         "captures": {
-          "checkpoint.log": "05abf5f5cf5bfc567436cedc7261ee6ddb4db8bc4af9aab26d5f17461441b5af",
-          "checkpoint.png": "f9120679148e9fd721e03741938e84d74502b57b5f685bc9745688d296857ff7",
-          "checkpoint.ppm": "a70245c5ecb152688bd0fc3910b177eee00c0766aab170dadcf3511455ec8919"
+          "checkpoint.log": "e63513fd1df8446fcbb0be3e7362f2eadcb95414e9860a050adf7656ca2ebca0",
+          "checkpoint.png": "f9b2b966c8504aa86d0d88b0bf20b04583356c55d8ec1c220f840c2a262fb0d8",
+          "checkpoint.ppm": "6423e4f698c96e8a3084936c61c0eda6d6336873f4fdca01e2c623c9007db8b9"
         },
         "single": {
           "region": [
@@ -2678,10 +3063,21 @@
       },
       "audio": "digital",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -2689,8 +3085,45 @@
       ],
       "quit": [
         "esc",
-        "q",
-        "y"
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 40
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "lan": {
         "host_args": null,
@@ -2700,7 +3133,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T16:36:51Z",
+        "run_id": "262d61f9",
+        "steps_identity": "3408ce8645496458772fe3273271662c7426c312aeb20b9681b36b5e6946aea8",
+        "captures": {
+          "checkpoint.log": "d18c7bae55f52ded87a7b06a92cc2a4c3122e7bd96e989d90ca18897f7c89dce",
+          "checkpoint.png": "4fa2cb04f2bd7d1c36443b0bdc363ed10047dee18640b17d6161235bbdf02b64",
+          "checkpoint.ppm": "2714b0822790a06b41d43d47a506b34614f1a5b1888a426325a1d480f4bcc4ce"
+        },
+        "single": {
+          "region": [
+            204,
+            6,
+            140,
+            44
+          ],
+          "sha256": "a58838b590fca72cd073cd31bfae939ea50df584082e832829c112c43bfcfb59"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/terminal-installed",
         "files": [
@@ -2897,7 +3353,65 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "digital"
+      "music": "digital",
+      "begin": [
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "n",
+        {
+          "wait": 45
+        }
+      ]
     },
     {
       "id": "jazz",
