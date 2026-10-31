@@ -70,7 +70,7 @@ static void admission_close_test(void) {
     fs_request_enter(&scope,&request); copy_commit_timeout=true;
     assert(durability_provider_orderly_close()==-VFS_ETIMEOUT); fs_request_leave(&scope);
     s=durability_provider_save(); assert(durability_provider_owned() && s->buffer && s->pending && !durability_provider_data_loss());
-    OK(dos_file_volume_abandon(commit_volume)); free(commit_volume); commit_volume=0;
+    OK(dos_file_volume_abandon(commit_volume)); assert(!p->fat_window); free(commit_volume); commit_volume=0;
     OK(durability_provider_orderly_close()); assert(!durability_provider_data_loss());
     durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
     puts("PASS retryable production close: timeout retains table, handles, batch and index; retry seals without data loss");

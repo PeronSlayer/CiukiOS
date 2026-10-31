@@ -523,6 +523,7 @@ static void provider_tests(void) {
     struct cache_stats before,after;
     OK(cache_init(&cache,65536)); cache_stats(&cache,&before);
     OK(dos_file_volume_open(&private,&cache,&device,true));
+    CHECK(device.fat_window && device.fat_window==private.fat_window); /* fx-fatwindow: the mount owns it */
     int h=vfs_open(&private.table,"C:/PROVIDER.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(h>=0);
     uint8_t bytes[512]; memset(bytes,0x37,sizeof(bytes)); size_t n; uint64_t position;
     OK(vfs_write(&private.table,h,bytes,sizeof(bytes),&n)); CHECK(n==512);
@@ -549,7 +550,7 @@ static void provider_tests(void) {
     OK(dos_file_volume_raw(&private,owning,bytes,false,0)); bytes[(entry.index%16)*32]='X';
     uint32_t generation=private.space.generation[2]; OK(dos_file_volume_raw(&private,owning,bytes,true,0));
     CHECK(private.space.generation[2]!=generation && vfs_read(&private.table,h,bytes,1,&n)==-FS_EIO);
-    OK(vfs_close(&private.table,h)); OK(dos_file_volume_close(&private));
+    OK(vfs_close(&private.table,h)); OK(dos_file_volume_close(&private)); CHECK(!device.fat_window);
     cache_stats(&cache,&after);
     CHECK(before.data_pages==after.data_pages && before.meta_pages==after.meta_pages && before.dirty_bytes==after.dirty_bytes);
     for (unsigned i=0;i<CACHE_DEVICES;i++) CHECK(!cache.devices[i].dev);
@@ -649,6 +650,7 @@ static void failure_and_cycle_tests(void) {
         if (!e) {
             e=dos_file_volume_open(&private,&cache,&device,true);
             if (!e) OK(dos_file_volume_close(&private));
+            CHECK(!device.fat_window); /* fx-fatwindow: a failed open detaches too */
             cache_destroy(&cache);
         }
         unsigned calls=allocation_calls; allocation_fail=0;

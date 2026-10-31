@@ -41,6 +41,13 @@ Decisions:
   of the 26 MB file at 2 KiB clusters, cold after a remount: 12,723 chain
   steps cost 12,723 FAT provider reads (2,099 model ms at 165 us each, the
   QEMU per-link figure) before, 50 reads (8 model ms) after.
+- fx-fatwindow (2026-10-31): embedding the window in every `struct blkdev`
+  (116 to 1,204 bytes on i686) grew the kernel BSS by 173 KiB and the image
+  panicked in `vmm_init()` ("no page for kernel table"). The device now
+  holds only a pointer and the write counter (124 bytes); the
+  `dos_file_volume` that mounts the logical provider allocates the window,
+  attaches it for the mount's lifetime and frees it when the mount ends.
+  Other logical providers read FAT directly, as before.
 - "Low disk space" in `f6cf25f5` was correct and concerns the desktop C:
   (the 511 MiB system volume), not the VM's C:. The image had 128.1 MiB free;
   the run staged SW's tree (about 28 MB) and the VM's C: journal grew to
