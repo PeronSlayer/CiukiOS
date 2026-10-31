@@ -461,10 +461,50 @@ static void perf_audit_dir(struct fat_volume *v,uint32_t dir,uint8_t *seen,unsig
     }
     assert(e==-FS_ENOENT);
 }
+/* fx-copyrace2: the journal bytes the run committed, read through the
+ * provider before the abandon and again from the outer disk before the
+ * replay. A replay that loses data then names its layer: committed bytes
+ * that changed between the run and the replay (lost durability, or memory
+ * corrupted outside the program: the run itself is deterministic), an
+ * unchanged journal that validates short (journal format), or a complete
+ * replay of a wrong inner state (inner FAT/IFS, e.g. a stale FAT window). */
+static uint8_t *perf_journal;
+static uint32_t perf_journal_bytes;
+static void perf_journal_keep(void) {
+    struct dos_save *s=durability_provider_save();
+    perf_journal_bytes=s->committed; free(perf_journal);
+    perf_journal=malloc(perf_journal_bytes ? perf_journal_bytes : 1); assert(perf_journal);
+    for (uint32_t at=0,n;at<perf_journal_bytes;at+=n) {
+        n=perf_journal_bytes-at>65536u ? 65536u : perf_journal_bytes-at;
+        PERF_OK(s->io.read(s->io.arg,at,perf_journal+at,n));
+    }
+}
+static void perf_journal_check(void) {
+    char path[DOS_SAVE_PATH];
+    snprintf(path,sizeof(path),"%s\\G%uK%u%s.COW",DOS_SAVE_ROOT,perf_id.game,perf_id.kernel,perf_id.base);
+    int h=vfs_open(&perf_table,path,VFS_READ,VFS_DENY_NONE,0); assert(h>=0);
+    uint8_t *disk=malloc(perf_journal_bytes ? perf_journal_bytes : 1); assert(disk);
+    size_t done=0; PERF_OK(__real_vfs_read(&perf_table,h,disk,perf_journal_bytes,&done)); PERF_OK(vfs_close(&perf_table,h));
+    unsigned bytes=0,bits=0; int64_t first=-1;
+    for (uint32_t i=0;i<done;i++) if (disk[i]!=perf_journal[i]) {
+        if (first<0) first=i;
+        bytes++; bits+=(unsigned)__builtin_popcount((unsigned)(disk[i]^perf_journal[i]));
+    }
+    if (first>=0)
+        fprintf(stderr,"H57 JOURNAL changed first_offset=%lld written=%02x replayed=%02x\n",(long long)first,perf_journal[first],disk[first]);
+    uint8_t digest[32]; sha256(perf_journal,perf_journal_bytes,digest);
+    printf("H57 JOURNAL committed=%u readable=%zu changed_bytes=%u changed_bits=%u sha256=",perf_journal_bytes,done,bytes,bits);
+    for (unsigned i=0;i<32;i++) printf("%02x",digest[i]);
+    putchar('\n'); fflush(stdout);
+    assert(done==perf_journal_bytes && !bytes); /* the replay input is what the run committed */
+    free(disk); free(perf_journal); perf_journal=0;
+}
 static void perf_cleanup(void) {
     /* No final journal commit on the cut: abandon the logical mount and
      * discard the outer cache, then replay the actually written prefix. */
-    perf_counting=false; durability_provider_close();
+    perf_counting=false;
+    if (stopped==0 && !perf_pakread) perf_journal_keep();
+    durability_provider_close();
     perf_delay();
     vfs_table_destroy(&perf_table); vfs_destroy(&perf_space); cache_destroy(&CACHE);
     if (stopped!=0 || perf_pakread) {
@@ -487,7 +527,10 @@ static void perf_cleanup(void) {
     PERF_OK(cache_init(&CACHE,cache_initial_bytes(pages,pages-4096,4096)));
     PERF_OK(fat_mount(&perf_fat,&CACHE,&perf_device,0,1048576,true));
     vfs_init(&perf_space); PERF_OK(vfs_attach(&perf_space,2,&perf_fat)); PERF_OK(vfs_table_init(&perf_space,&perf_table,2));
+    perf_journal_check();
     struct blkdev *view=perf_source();
+    printf("H57 REPLAY validated=%u committed=%u\n",durability_provider_save()->committed,perf_journal_bytes); fflush(stdout);
+    assert(durability_provider_save()->committed>=perf_journal_bytes); /* an unchanged journal replays every commit */
     PERF_OK(dos_file_volume_open(&CVOL,&CACHE,view,true)); durability_provider_bind(&CVOL);
     struct fat_entry entry; PERF_OK(vfs_stat(&CVOL.table,"C:\\GROW.DAT",&entry)); perf_committed_size=entry.size;
     assert(entry.size && entry.size<=perf_live_size);

@@ -51,3 +51,122 @@ remain nonzero. Full H57 qualification stops before H61, and the desktop-C
 class stops in setup; neither suite is green. The original corruption still
 has no reproduced offset/value or established cause. No production fix or
 acceptance closure is claimed; the Beta block remains.
+
+## Round 2 (2026-10-31): the lead's FAT-window hypothesis is refuted, and the recurrences are memory faults outside the program
+
+Tree: `wt/fx-copyrace2` at `b5ea9c8d1`, the Beta line with fx-irqstack.
+
+### The FAT-window hypothesis
+
+**Every provider writer advances `fat_seq`.** The writers of the logical
+provider are:
+- fat.c `writesec`, for FAT, mirror, directory and data sectors, which calls
+  `blkdev_fat_changed` after every logical write;
+- `provider_write` (dosvm_disk.c `disk_write_credit_locked`, which also
+  advances the counter);
+- guest INT 13h, through `dos_file_volume_raw` and then `blkdev_write` on the
+  same view, or through `dosvm_disk_write` outside the partition.
+
+The other paths leave the logical content unchanged, so they need no
+advance:
+- freeze, writeback and retire move records between the buffer, the frozen
+  batch and the committed journal;
+- replay runs at provider open, before the window is attached, and attaching
+  advances the counter.
+
+**The window's read check is a sequence lock.** A reader loads `fat_seq`,
+reads the provider, then stores the slot. Every writer completes its write
+before it advances the counter. A slot can therefore only match a sequence
+under which its bytes were current.
+
+**No stale hit in a full H57 run.** A scratch build checked every window hit
+against a fresh provider read:
+- the whole H57 `--deice` suite: 40 boots, 1,188,271 hits, 0 stale;
+- space-copy alone: 155,394 hits, 0 stale.
+
+**The lead's failure had a broken journal.** Its replay validated only
+57,568,256 of the 126,010,368 committed journal bytes
+(`committed=57568256`). The journal's own SHA-256 records stopped
+validating there. No inner FAT state can break the hash chain.
+
+### The recurrences are changed bytes in a deterministic run's journal
+
+**The run is deterministic.** In `--dosperf-space` the supervisor thread
+never runs: `supervisor_runs=0`, and notifications are suppressed. Time is
+`g_ticks`, and the image is identical between builds.
+- Three logs of the same run are byte-identical once the `cpu_us`
+  measurements are removed.
+- The harness's own space-copy log and a direct run's log are identical, and
+  so are the two binaries.
+- Over 200 runs, the replay input was identical every time: the SHA-256 of
+  the whole 512 MiB outer disk after the cache discard. All 200 replays
+  verified.
+
+**Neither recurrence reproduces on re-execution.**
+- Direct runs: 408, with 6 to 8 in parallel, some next to a RAM pattern
+  check.
+- Hashed runs: the 200 above.
+- Harness runs: 71, counting `--space-only` and `--deice` across the
+  irqstack, Beta and copyrace2 trees.
+- Sentinel runs under load: 96.
+
+None of these 775 runs failed. Both failures fell between 05:50 and 06:10.
+
+**One flipped bit reproduces both recurrences exactly.** A scratch build of
+the HEAD harness flips one bit of the committed journal on the outer disk
+after the run and before the replay.
+- **Flip at journal offset 57,568,868**, inside the batch after the
+  57,568,256 marker. The output is the lead's evidence byte for byte:
+  `H57 COPY mismatch offset=28708864 expected=5a actual=00 lba=56792
+  record=0 batch=0 journal_byte=ffffffff committed=57568256`, with zeros
+  from 28,708,864 to the end.
+- **Flip at offset 1,546**, in the first batch. The whole log is
+  byte-identical to the irqstack agent's failing log (`GROW.DAT` missing,
+  `vfs_stat ... = -2`), once `cpu_us` is removed.
+
+Before the replay starts, the failing log matches a passing run line for
+line: every write, commit, counter and the final `committed=126010368`. The
+committed journal therefore changed after the run had produced it
+correctly. A deterministic single-threaded computation cannot do that.
+
+**Host conditions.** The two recurrences, 05:53 and 06:08, fell in a window
+of heavy host load:
+- six QEMU calibrations were running;
+- the host swaps to zram with swappiness 150;
+- in the same window, a link of an unrelated, unchanged `dosvm_test` failed
+  with a corrupt relocation that never reproduced (six relinks);
+- at 06:38 a QEMU TCG process segfaulted;
+- the 2026-10-28 memory note recorded a 148 MB file that hashed differently
+  between reads under load.
+
+The original 2026-10-30 14:30 failure was also on a heavily loaded host.
+
+**Not found by user-space checks.** A RAM pattern check never found an
+error, alone or under load: 8 GiB × 30 passes, plus 6 to 9 GiB beside the
+replays. It cannot see every region or every condition.
+
+### Decision
+
+Kernel and storage code are not changed.
+
+The H57 harness gains a sentinel (`unified_perf_test.inc`). Every replayed
+run:
+- keeps the journal bytes it committed, as read through the provider before
+  the abandon;
+- compares them with the outer disk before the replay, and asserts that they
+  are unchanged;
+- prints `H57 JOURNAL ... sha256=` and asserts that the replay validates at
+  least every committed byte (`H57 REPLAY`).
+
+At the next recurrence, the sentinel names the class. A changed byte at a
+named offset, with a single changed bit, is a host memory fault. An
+unchanged journal that replays short is a journal defect. A complete replay
+with wrong data is an inner FAT/IFS defect.
+
+Injected single-bit flips abort the run with `H57 JOURNAL changed
+first_offset=...` before the replay.
+
+Remaining for the lead and owner: check the host's RAM stability
+offline, for example with memtest86+, with the memory profile as configured
+and under load. Until then, an H57 data-integrity failure that comes with
+`changed_bits=1` is host evidence, not a CiukiOS defect.

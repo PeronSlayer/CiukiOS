@@ -508,6 +508,23 @@ teardown. It does not advance the modeled clock or change any I/O result.
 A replay byte failure prints `H57 COPY mismatch` with the first file offset,
 expected/actual byte, logical LBA, indexed journal header offset, batch ordinal
 and the journal's byte before retaining the original assertion.
+fx-copyrace2: each replayed run first prints the journal it committed and
+what the replay found:
+- `H57 JOURNAL committed= ... changed_bytes= changed_bits= sha256=` compares
+  the bytes read through the provider before the abandon with the outer
+  disk's bytes before the replay. The run is deterministic, so the hash is
+  the same on every run of one tree.
+- `H57 REPLAY validated= committed=` reports how much of the journal the
+  replay validated.
+
+These lines tell the three failure classes apart:
+- **Changed committed bytes.** The run aborts with `H57 JOURNAL changed`,
+  naming the first offset. A single changed bit is a memory fault outside
+  the program.
+- **Unchanged journal that validates short.** A journal-format or replay
+  defect.
+- **Full replay, wrong file data.** An inner FAT/IFS defect.
+
 `run_persistent_saves.sh --snapshot` also forces cached foreground reads and
 overwrites at every stopped writeback write/barrier, and forces a shared-cap
 rejection with a repair-reserve overwrite, cache refill, retirement and retry.
