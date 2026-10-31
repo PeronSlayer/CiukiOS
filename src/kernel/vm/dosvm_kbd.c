@@ -11,7 +11,7 @@
  * INT 9 that reads it again, therefore sees the same byte; the queue never
  * hands it the next one. "Later" is the end of the IRQ 1 handler here (its
  * IRET, dosvm_kbd_settle), or at once when no handler is running. */
-static bool kbd_obf(const struct dosvm_kbd *k) { return k->count && !k->consumed; }
+static bool kbd_obf(const struct dosvm_kbd *k) { return k->count && !k->consumed && !k->hold_until; }
 static void kbd_signal(struct dosvm *v)
 {
     if (kbd_obf(&v->kbd) && (v->kbd.command & 1)) {
@@ -19,36 +19,103 @@ static void kbd_signal(struct dosvm *v)
         dosvm_irq_raise(v->info.key, 1);
     }
 }
+/* fx-keyhold: a key's make and break can reach the guest back to back when
+ * the VM did not run while the host key was down (descheduled, or IRQ 1
+ * deferred): Raptor (DOS/4GW, f3fbac42 run be88e53e) read 15h and 95h in
+ * one record interval and never saw Y at "Abort Mission?", because it polls
+ * its INT 9 key table once per frame. A break whose make the guest read less
+ * than DOSVM_KBD_HOLD_US of guest time ago therefore waits in the keyboard
+ * (no OBF, no IRQ 1) until the hold has elapsed; dosvm_kbd_clock releases it
+ * as the PIT timeline advances. Only a make that guest code read from port
+ * 60h (the game's own handler, or a poll) is paced: when only the ROM INT 9
+ * translated it, the key is a character in the BIOS buffer and nothing in
+ * the guest tracks its press, so DOS typing keeps its speed. 60 ms: at
+ * least one frame of a game paced
+ * by the 18.2 Hz BIOS tick (54.9 ms) and so of every faster loop (70 Hz VGA
+ * 14.3 ms, 35 Hz 28.6 ms); below the shortest typical human key hold (about
+ * 70-170 ms, BB-MAS keystroke data, arXiv 1912.02736) and far below the
+ * shortest typematic delay (250 ms, keyboard command F3h), so an ordinary
+ * press is never lengthened and a paced key never auto-repeats. Makes,
+ * typematic repeats and command replies are never held; a held sequence is
+ * the whole break (E0 included), and nothing behind it moves ahead. */
+static struct dosvm_kbd_down *kbd_down(struct dosvm_kbd *k, unsigned code)
+{
+    for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++)
+        if (k->down[i].code == code && (!code || !k->down[i].released)) return &k->down[i];
+    return 0;
+}
+static void kbd_pace(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    k->hold_until = 0;
+    if (!k->count || k->consumed) return;
+    for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++) {
+        const struct dosvm_kbd_down *d = &k->down[i];
+        if (!d->code || !d->released || d->break_seq != k->head_seq) continue;
+        uint32_t held = (uint32_t)v->pit.us - d->since;
+        if (d->made && d->guest && held < DOSVM_KBD_HOLD_US) {
+            k->hold_until = v->pit.us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
+        }
+        return;
+    }
+}
+static void kbd_unhold(struct dosvm *v)
+{
+    if (!v->kbd.hold_until) return;
+    v->kbd.hold_until = 0; v->kbd.obf_tick = g_ticks;
+    kbd_signal(v);
+}
+void dosvm_kbd_clock(struct dosvm *v)
+{
+    if (v->kbd.hold_until && v->pit.us >= v->kbd.hold_until) kbd_unhold(v);
+}
 static void kbd_advance(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
     if (!k->count) return;
-    k->head = (k->head + 1) % DOSVM_KBD_BYTES; k->count--;
+    k->head = (k->head + 1) % DOSVM_KBD_BYTES; k->count--; k->head_seq++;
     k->consumed = k->bios_seen = false; k->serial++;
     k->obf_tick = g_ticks;
+    kbd_pace(v);
     kbd_signal(v);
 }
 static bool kbd_queue(struct dosvm *v, const uint8_t *bytes, unsigned n)
 {
     struct dosvm_kbd *k = &v->kbd;
     if (n > DOSVM_KBD_BYTES - k->count) { k->overflows++; k->stats.drops += n; return false; }
-    if (!k->count) k->obf_tick = g_ticks;
+    bool empty = !k->count;
+    if (empty) k->obf_tick = g_ticks;
     for (unsigned i = 0; i < n; i++) k->bytes[(k->head + k->count++) % DOSVM_KBD_BYTES] = bytes[i];
     k->stats.queued += n;
+    if (empty) kbd_pace(v);
     kbd_signal(v);
     return true;
 }
-static uint8_t kbd_pop(struct dosvm *v)
+/* A command reply follows any held break at once: the guest is talking to
+ * the keyboard and waits for the reply. */
+static bool kbd_queue_reply(struct dosvm *v, const uint8_t *bytes, unsigned n)
+{
+    kbd_unhold(v);
+    return kbd_queue(v, bytes, n);
+}
+static uint8_t kbd_pop(struct dosvm *v, bool guest)
 {
     struct dosvm_kbd *k = &v->kbd;
     /* The 8042 data register keeps its last byte after OBF clears: a game
      * that polls port 60h outside IRQ1 for "key held" sees the last make
-     * code (Cosmo's title loop; QEMU hw/input/ps2.c ps2_read_data). */
-    if (!k->count) return k->last;
+     * code (Cosmo's title loop; QEMU hw/input/ps2.c ps2_read_data). A held
+     * break has not reached the controller yet. */
+    if (!k->count || k->hold_until) return k->last;
     uint8_t b = k->bytes[k->head];
     k->last = b;
     if (k->consumed) { k->stats.repeats++; return b; }
     k->consumed = true; k->reads++;
+    for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++) {
+        struct dosvm_kbd_down *d = &k->down[i];
+        if (!d->code) continue;
+        if (!d->made && d->make_seq == k->head_seq) { d->made = true; d->guest = guest; d->since = (uint32_t)v->pit.us; }
+        else if (d->released && d->break_seq == k->head_seq) d->code = 0;
+    }
     v->monitor.pic[0].irr &= ~2u;
     v->irq.owed &= ~2u;
     if (!dosvm_irq_held(v, 1)) kbd_advance(v);
@@ -58,7 +125,7 @@ void dosvm_kbd_settle(struct dosvm *v)
 {
     if (v->kbd.consumed && !dosvm_irq_held(v, 1)) kbd_advance(v);
 }
-static bool kbd_reply(struct dosvm *v, uint8_t b) { return kbd_queue(v, &b, 1); }
+static bool kbd_reply(struct dosvm *v, uint8_t b) { return kbd_queue_reply(v, &b, 1); }
 void dosvm_kbd_init(struct dosvm *v)
 {
     memset(&v->kbd, 0, sizeof(v->kbd));
@@ -68,6 +135,7 @@ void dosvm_kbd_init(struct dosvm *v)
 }
 static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
 {
+    struct dosvm_kbd *k = &v->kbd;
     uint8_t b[6]; unsigned n = 0;
     if (code == 0x200) {
         if (!down) return true;
@@ -81,7 +149,17 @@ static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
         if (code & 0x100) b[n++] = 0xE0;
         b[n++] = (code & 127) | (down ? 0 : 0x80);
     }
-    return kbd_queue(v, b, n);
+    /* fx-keyhold: register before queueing, so an empty queue paces the
+     * break it is given. A typematic repeat keeps the first make's slot. */
+    uint32_t first = k->head_seq + k->count;
+    struct dosvm_kbd_down *d = kbd_down(k, code), saved = {0};
+    if (d) saved = *d;
+    if (down && !d && (d = kbd_down(k, 0))) {
+        saved = *d; *d = (struct dosvm_kbd_down){.code = (uint16_t)code, .make_seq = first + n - 1};
+    } else if (!down && d) { d->released = true; d->break_seq = first; }
+    if (kbd_queue(v, b, n)) return true;
+    if (d) *d = saved;
+    return false;
 }
 bool dosvm_kbd_event(struct dosvm *v, unsigned code, int value)
 {
@@ -103,6 +181,7 @@ static void kbd_flush(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
     k->stats.flushed += k->count;
+    k->head_seq += k->count; k->hold_until = 0; memset(k->down, 0, sizeof(k->down));
     k->head = k->count = 0; k->consumed = k->bios_seen = false;
     v->monitor.pic[0].irr &= ~2u;
     v->irq.owed &= ~2u;
@@ -114,7 +193,10 @@ void dosvm_kbd_release(struct dosvm *v)
      * reset. Bytes the guest has not read stay queued and the held keys'
      * breaks follow them. Whole sequences fit even with all valid
      * ordinary/extended keys held; only if they would not, the unread
-     * input is given up (counted as drops). */
+     * input is given up (counted as drops). fx-keyhold: no break stays
+     * held across the change; the pending and synthesized breaks load in
+     * order. */
+    kbd_unhold(v); memset(v->kbd.down, 0, sizeof(v->kbd.down));
     unsigned need = 0;
     for (unsigned code = 1; code < 512; code++) if (v->kbd.held[code >> 3] & (1u << (code & 7)))
         need += code == 0x137 ? 4 : code & 0x100 ? 2 : 1;
@@ -132,7 +214,7 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     uint8_t b = *value;
     if (!write) {
         if (port == 0x64) { k->stats.reads64++; *value = (kbd_obf(k) ? 1 : 0) | 4 | (k->controller_pending ? 8 : 0); }
-        else { k->stats.reads60++; *value = kbd_pop(v); }
+        else { k->stats.reads60++; *value = kbd_pop(v, true); }
         return 0;
     }
     if (port == 0x64) {
@@ -163,7 +245,7 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
         if (cmd == 0xF0 && b && b != 1) return kbd_reply(v, 0xFE) ? 0 : -ENOSPC;
         uint8_t reply[] = {0xFA, 1};
         if (cmd == 0xED) k->leds = b & 7; /* no physical LEDs */
-        return kbd_queue(v, reply, cmd == 0xF0 && !b ? 2 : 1) ? 0 : -ENOSPC;
+        return kbd_queue_reply(v, reply, cmd == 0xF0 && !b ? 2 : 1) ? 0 : -ENOSPC;
     }
     uint8_t reply[3] = {0xFA,0xAB,0x83}; unsigned n = 1;
     switch (b) {
@@ -177,7 +259,7 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     case 0xFE: reply[0] = k->last; break;
     default: reply[0] = 0xFE; break;
     }
-    return kbd_queue(v, reply, n) ? 0 : -ENOSPC;
+    return kbd_queue_reply(v, reply, n) ? 0 : -ENOSPC;
 }
 /* IBM PC AT INT 16h words for the synthetic INT 9 translation (f3-02,
  * from the window adapter it replaces): letters, Shift/Caps/Ctrl/Alt,
@@ -269,9 +351,9 @@ int dosvm_kbd_bios(struct dosvm *v)
     /* The ROM INT 9 reads port 60h as a BIOS does: behind a game handler
      * that read the byte and chained here it sees that same byte, and it
      * never translates one byte twice. */
-    if (!k->count || k->bios_seen) return 0;
+    if (!k->count || k->bios_seen || k->hold_until) return 0;
     uint32_t serial = k->serial;
-    uint8_t b = kbd_pop(v); k->stats.bios++;
+    uint8_t b = kbd_pop(v, false); k->stats.bios++;
     if (k->serial == serial) k->bios_seen = true;
     if (b == 0xE0) { k->bios_prefix = 1; return 0; }
     if (b == 0xE1) { k->bios_prefix = 6; return 0; }
@@ -310,7 +392,8 @@ int dosvm_kbd_bios(struct dosvm *v)
  * host events, bytes queued, port 60h/64h reads (repeats: a re-read of
  * the byte a running IRQ 1 handler already took), INT 9
  * translations, IRQ 1 raised/delivered/completed (irq1=), the buffer and
- * PIC state. Drops count input given up (queue full, forced flush). */
+ * PIC state. Drops count input given up (queue full, forced flush); paced
+ * counts breaks fx-keyhold held for the minimum key-down time. */
 void dosvm_kbd_report(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
@@ -325,14 +408,14 @@ void dosvm_kbd_report(struct dosvm *v)
     /* Key traffic or an unread byte opens a record; polling reads alone
      * (a delay loop on 60h) are reported only beside them. */
     bool moved = now.events != last.events || now.queued != last.queued || now.drops != last.drops ||
-        now.flushed != last.flushed, stuck = pending && age >= 500;
+        now.flushed != last.flushed, stuck = pending && age >= 500 && !k->hold_until;
     if ((!moved && !stuck) || g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) { irq_restore(flags); return; }
     k->logged = now; k->log_tick = g_ticks;
     irq_restore(flags);
-    klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u",
+    klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u paced=%u",
         v->info.key.id, v->info.key.generation, now.events - last.events, now.queued - last.queued,
         now.reads60 - last.reads60, now.reads64 - last.reads64, now.repeats - last.repeats,
         now.bios - last.bios, now.raised - last.raised, now.delivered - last.delivered, now.eoi - last.eoi,
         pending, obf, consumed, (unsigned long long)age, data, held, irr, isr, imr, vif, pm,
-        now.drops - last.drops, now.flushed - last.flushed);
+        now.drops - last.drops, now.flushed - last.flushed, now.paced - last.paced);
 }

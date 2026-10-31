@@ -246,6 +246,7 @@ static void pit_advance_us(struct dosvm *v, uint64_t us)
         }
     }
     if (clocks) dosvm_bios_clock(v);
+    dosvm_kbd_clock(v); /* fx-keyhold: a paced break may load now */
     irq_restore(flags);
 }
 void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
