@@ -3,6 +3,10 @@
 #define CIUKI_DOSVM_DEVICES_H
 #include <ciuki/dosvm.h>
 #define DOSVM_KBD_BYTES 1152u /* legacy cvgp capacity: all held-key releases fit */
+/* fx-keyhold: minimum guest time a key reads as down (dosvm_kbd.c) and the
+ * keys tracked for it at once. */
+#define DOSVM_KBD_HOLD_US 60000u
+#define DOSVM_KBD_DOWN 8u
 /* INT 33h callback continuation F000:1020 (INT FD; HLT). F000:1000-1011 is the
  * f3-03 EMS entry and its EMMXXXX0 name: sharing 1000h sent every callback
  * RETF into the EMS service (f3-01 host finding, 2026-10-11). */
@@ -45,9 +49,19 @@ struct dosvm_kbd {
     bool consumed, bios_seen;
     uint32_t serial;
     struct dosvm_kbd_stats {
-        uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed;
+        uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed, paced;
     } stats, logged;
     uint64_t obf_tick, log_tick;
+    /* fx-keyhold: head_seq numbers the byte at the head of the queue. A key
+     * pressed on the host has a slot from its make until the guest reads its
+     * break: make_seq/break_seq locate the two in the queue, since is the
+     * guest time (PIT timeline, low 32 bits of us) the make was read, guest
+     * that guest code read it from port 60h (not only the ROM INT 9). While
+     * hold_until is set the break waits in the keyboard: no OBF, no IRQ 1,
+     * port 60h keeps its last byte. */
+    uint32_t head_seq;
+    uint64_t hold_until;
+    struct dosvm_kbd_down { uint16_t code; bool made, released, guest; uint32_t make_seq, break_seq, since; } down[DOSVM_KBD_DOWN];
 };
 struct dosvm_mouse {
     int32_t x, y, motion_x, motion_y, fraction_x, fraction_y, visible;
@@ -78,6 +92,7 @@ int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *)
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);
 void dosvm_kbd_release(struct dosvm *);
 void dosvm_kbd_settle(struct dosvm *);
+void dosvm_kbd_clock(struct dosvm *); /* fx-keyhold: guest time advanced (dosvm_pit.c) */
 void dosvm_kbd_report(struct dosvm *);
 int dosvm_kbd_bios(struct dosvm *);
 bool dosvm_kbd_irq_ready(const struct dosvm *);

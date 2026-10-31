@@ -1392,10 +1392,31 @@ static void if_cpu_descriptor(uint16_t sel, bool write, uint32_t desc[2])
 }
 static void if_cpu_unexpected(const char *why)
 { fprintf(stderr, "f3-15 CPU: %s\n", why); CHECK(false); }
+/* fx-irqstack: trap_return's IRET to the client (isr.asm). To a 16-bit SS
+ * the CPU loads SP only and ESP[31:16] keeps the ESP the IRET executed with
+ * (Intel's "Use of ESP in 16-bit code with 32-bit interrupt handlers"; QEMU
+ * helper_ret_protected SET_ESP; Linux espfix32): the worker's kernel stack,
+ * whose frame put f020 in Duke Nukem 3D's ESP=f0200760 (d2fd39d3), unless
+ * arch_espfix moved the IRET to the ESPFIX segment. FX_IRQSTACK_BASELINE
+ * models trap_return before fx-irqstack; before it this harness passed the
+ * frame's ESP through whole, the hardware behaviour no test saw. */
+#define IRET_FRAME_ESP 0xF0200FECu
+static uint32_t iret_user_esp(struct dosvm *v, const struct v86_frame *f)
+{
+    uint32_t d[2] = {0, 0}, esp = IRET_FRAME_ESP;
+    uint16_t ss = (uint16_t)f->tf.user_ss;
+    if (ss & 4) { CHECK((ss >> 3) < DPMI_LDT_ENTRIES); memcpy(d, v->dpmi.ldt[ss >> 3], 8); }
+    else dpmi_gdt_descriptor(v, ss, d);
+    uint32_t rights = d[1] & 0x00F0FF00u;
+#ifndef FX_IRQSTACK_BASELINE
+    arch_espfix(f->tf.cs, f->tf.eflags, rights, &esp);
+#endif
+    return rights & (1u << 22) ? f->tf.user_esp : (esp & 0xFFFF0000u) | (uint16_t)f->tf.user_esp;
+}
 static int if_cpu_run(struct dosvm *v, struct gcpu_event *ev)
 {
     struct gcpu_state s = {.eax=cur.tf.eax, .ebx=cur.tf.ebx, .ecx=cur.tf.ecx, .edx=cur.tf.edx,
-        .esi=cur.tf.esi, .edi=cur.tf.edi, .ebp=cur.tf.ebp, .esp=cur.tf.user_esp,
+        .esi=cur.tf.esi, .edi=cur.tf.edi, .ebp=cur.tf.ebp, .esp=iret_user_esp(v, &cur),
         .eip=cur.tf.eip, .eflags=cur.tf.eflags, .cs=cur.tf.cs, .ss=cur.tf.user_ss,
         .ds=cur.tf.ds, .es=cur.tf.es, .fs=cur.tf.fs, .gs=cur.tf.gs,
         .ldt_limit=DPMI_LDT_ENTRIES * 8 - 1, .pm=true};

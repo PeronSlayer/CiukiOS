@@ -302,6 +302,20 @@ execution. Callbacks use the specified IRET return; exception handlers use
 the specified far-return frame. Guest-edited return frames MUST be validated.
 ([DPMI 0.9, stacks and translation services](https://github.com/OpenRakis/Spice86/wiki/DPMI-0.9-Specs).)
 
+**[F3] fx-irqstack (2026-10-31, reviewed and accepted by the lead 2026-10-31).** A client may run on
+a 16-bit SS:
+- the host's locked stack of a 16-bit client;
+- a 0100h DOS-memory stack that a 32-bit ISR switches to, as the Apogee
+  Sound System does;
+- any stack chosen through raw switches.
+
+Every return from the host to such a stack MUST leave ESP[31:16]=0, the
+Windows 95/98 behaviour. It MUST NOT leave the high word of the kernel
+stack, which a plain IRET would leave there. `trap_return` implements
+this with the ESPFIX segment described in the execution-abi.md
+amendment. Host code reading a 16-bit stack uses SP. Evidence and tests:
+[fx-irqstack validation](../validation/fx-irqstack.md).
+
 **[F3]** Protected-mode CLI/STI and 090xh MUST share virtual IF. PUSHF can
 expose physical IF; POPF at IOPL=0 does not reliably trap or restore virtual
 IF. The monitor MUST NOT infer otherwise. Interrupt/exception return

@@ -26,6 +26,7 @@ static bool fault_pending;
  * the base only) and CPUID leaf 40000000h reports "TCGTCGTCGTCG". */
 static int tcg_mode = -1;
 static bool tcg(void) { if (tcg_mode < 0) tcg_mode = getenv("GUEST_TCG") != 0; return tcg_mode; }
+void gcpu_set_tcg(bool on) { tcg_mode = on; }   /* fx-irqstack: both models in one process */
 static void tcg_descriptor(uint32_t d[2])
 {
     bool data = (d[1] & 0x1800u) == 0x1000u, down = d[1] & 0x400u;
