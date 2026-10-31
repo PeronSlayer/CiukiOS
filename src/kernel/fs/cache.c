@@ -131,6 +131,8 @@ static void schedule_writeback(struct block_cache *c, uint32_t due) {
 static void request_writeback(struct block_cache *c, struct cache_device *s) {
     s->requested=true; schedule_writeback(c,fs_now_ms()); fs_event_wake(&c->changed);
 }
+static void lru_unlink(struct block_cache *, struct cache_block *);
+static void lru_newest(struct block_cache *, struct cache_block *);
 static void clean(struct block_cache *c, struct cache_block *b) {
     if (!b->dirty) return;
     /* Invalidation already removed the old generation's accounting. */
@@ -143,7 +145,7 @@ static void clean(struct block_cache *c, struct cache_block *b) {
             c->reserved_bytes+=b->sector_size;
         }
     }
-    b->dirty=false;
+    lru_unlink(c,b); b->dirty=false; lru_newest(c,b);
 }
 /* Local timed event wait: preserve the port's event sequence handshake, but
  * do not turn a missing writer into an unbounded reader allocation wait. */
@@ -300,33 +302,46 @@ static struct cache_block *first_block(struct block_cache *c) {
 static struct cache_block *next_block(struct block_cache *c, struct cache_block *b) {
     return b->next ? b->next : cls(b)==0 ? c->lru[1].oldest : 0;
 }
+/* fx-w32write: a slot is on its class's clean LRU or, while dirty, on the
+ * class's dirty list (Linux 2.4 buffer cache: BUF_CLEAN/BUF_DIRTY lists and
+ * refile_buffer). Unlink before the dirty flag changes, link after. */
+static struct cache_lru *lru_of(struct block_cache *c, const struct cache_block *b) {
+    return b->dirty ? &c->dirty_lru[cls(b)] : &c->lru[cls(b)];
+}
 static void lru_unlink(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     if (b->prev) b->prev->next=b->next; else l->oldest=b->next;
     if (b->next) b->next->prev=b->prev; else l->newest=b->prev;
     b->prev=b->next=0;
+    if (b->dirty) c->dirty_moves++;
 }
 static void lru_newest(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     b->prev=l->newest; b->next=0;
     if (l->newest) l->newest->next=b; else l->oldest=b;
     l->newest=b;
 }
 static void lru_oldest(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     b->next=l->oldest; b->prev=0;
     if (l->oldest) l->oldest->prev=b; else l->newest=b;
     l->oldest=b;
 }
+/* A dirty slot keeps its place (first dirtied) until it is cleaned; it then
+ * becomes the newest clean slot, as a refiled buffer. */
+static void mark_dirty(struct block_cache *c, struct cache_block *b) {
+    if (b->dirty) return;
+    lru_unlink(c,b); b->dirty=true; lru_newest(c,b);
+}
 static void touch(struct block_cache *c, struct cache_block *b) {
-    if (c->lru[cls(b)].newest==b) return;
+    if (b->dirty || c->lru[cls(b)].newest==b) return;
     lru_unlink(c,b); lru_newest(c,b);
 }
 /* fx-23 drop-behind: a background hit leaves the block where it is, a
  * background fill goes to the cold end (the first victim). */
 static void touch_demand(struct block_cache *c, struct cache_block *b, bool background, bool fill) {
     if (!background) { touch(c,b); return; }
-    if (fill) { lru_unlink(c,b); lru_oldest(c,b); c->background_fills++; }
+    if (fill && !b->dirty) { lru_unlink(c,b); lru_oldest(c,b); c->background_fills++; }
 }
 static void half_activate(struct block_cache *c, struct cache_page *pg, unsigned h, unsigned layout, bool oldest_end) {
     unsigned count=layout ? 1 : SLOTS_512, size=layout ? HALF : 512;
@@ -344,7 +359,7 @@ static void half_deactivate(struct block_cache *c, struct cache_page *pg, unsign
     unsigned layout=pg->layout[h], count=layout ? 1 : SLOTS_512;
     for (unsigned k=0;k<count;k++) {
         struct cache_block *b=&pg->b[h*SLOTS_512+k];
-        unhash(c,b); b->dirty=false; lru_unlink(c,b);
+        unhash(c,b); lru_unlink(c,b); b->dirty=false;
     }
     c->blocks-=count; c->slots[layout]-=count;
 }
@@ -452,8 +467,11 @@ retry:
     }
     int blocked=-FS_ENOMEM; bool pending=false; struct cache_block *dirty=0;
     unsigned work=0;
-    for (unsigned list=d->sector_size==2048 ? 1u : 0u; list<2 && !b; list++) {
-        for (struct cache_block *x=c->lru[list].oldest; x; x=x->next) {
+    /* Any clean slot first; only then the oldest healthy dirty one (fx-w32write:
+     * the dirty slots are on their own lists). */
+    for (unsigned dirt=0; dirt<2 && !b && !dirty; dirt++)
+    for (unsigned list=d->sector_size==2048 ? 1u : 0u; list<2 && !b && !dirty; list++) {
+        for (struct cache_block *x=(dirt ? c->dirty_lru : c->lru)[list].oldest; x; x=x->next) {
             /* The sleeping cache reservation stays held across service, so
              * LRU/hash nodes and this candidate retain their identity. */
             scan_service(&work);
@@ -461,7 +479,7 @@ retry:
             if (x->busy || x->waiters || x->pins || page_pinned(x->data)) { pending=true; continue; }
             struct cache_device *owner=x->dirty ? device(c,x->dev) : 0;
             if (!x->dirty) { b=x; break; }
-            if (owner && !owner->error) { if (!dirty) dirty=x; }
+            if (owner && !owner->error) { dirty=x; break; }
             else if (owner) blocked=owner->error;
         }
     }
@@ -1271,7 +1289,7 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
                 c->dirty_bytes+=b->sector_size; s->dirty_bytes+=b->sector_size;
                 schedule_writeback(c,b->since+cache_dirty_age());
             }
-            b->dirty=true;
+            mark_dirty(c,b);
         }
         s->accepted+=count; s->buffered_completions+=count;
         r->published=s->accepted; r->group=group; r->dependency=dependency;
@@ -1380,7 +1398,7 @@ retry_slot:
             s->dirty_bytes+=d->sector_size; c->dirty_bytes+=d->sector_size;
             schedule_writeback(c,b->since+cache_dirty_age());
         }
-        b->dirty=true;
+        mark_dirty(c,b);
         if (s->dirty_bytes>=c->dirty_budget) request_writeback(c,s);
     }
     fs_lock_drop(&c->lock); return e;
@@ -1417,33 +1435,30 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
     if (!blkdev_durable(d)) return remember(c,d,d->quarantined ? -FS_EQUARANTINED : -FS_EROFS);
     struct cache_block *blocks[CACHE_WRITEBACK_BLOCKS]; unsigned n=0;
     unsigned work=0;
-    struct cache_scan scan={0};
     c->batch_busy=true;
     unsigned limit=c->writeback_buffer ? c->writeback_pages*4096u/d->sector_size : 1;
     if (limit>CACHE_WRITEBACK_BLOCKS) limit=CACHE_WRITEBACK_BLOCKS;
-    /* Keep the short newest-first fast path used by FAT commits. If the
-     * scan is longer, switch to a stable descriptor cursor; no LRU cursor
-     * survives service. Selected slots are busy until transport/cancel. */
-    unsigned seen=0, probes=0;
-    for (unsigned list=0;list<2;list++)
-        for (struct cache_block *b=c->lru[list].newest;b;b=b->prev) {
-            if (++probes>32) goto long_scan;
-            if (b->dev==d && b->dirty && !b->invalid) seen+=b->sector_size;
+    /* fx-w32write: the dirty lists only, lowest LBAs first as before. The
+     * former 32-slot newest-first fast path fell back to a walk of every
+     * descriptor (57,288 slots in the trial cache) for each batch of at most
+     * 64 blocks: about two such walks per 64 KiB FAT write. The cache lock is
+     * a sleeping reservation held across service; a removal from a dirty list
+     * seen meanwhile restarts that list (selected slots are busy and are not
+     * taken twice). Slots dirtied after the walk began wait for the next
+     * batch. Selected slots are busy until transport/cancel. */
+    for (unsigned list=0;list<2;list++) {
+        uint32_t moves; struct cache_block *last;
+    restart:
+        moves=c->dirty_moves; last=c->dirty_lru[list].newest;
+        for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
+            if (s->epoch!=epoch || s->dev!=d || generation!=d->media_generation || s->error) goto cancelled;
+            c->writeback_visits++;
             select_dirty(c,d,b,blocks,&n,limit);
-            if (seen>=s->dirty_bytes) goto selected;
+            next=b==last ? 0 : b->next;
+            scan_service(&work);
+            if (c->dirty_moves!=moves) goto restart;
         }
-    goto selected;
-long_scan:
-    fs_service();
-    for (;;) {
-        scan_service(&work);
-        struct cache_block *b=scan_next(c,&scan); if (!b) break;
-        if (s->epoch!=epoch || s->dev!=d || generation!=d->media_generation || s->error) goto cancelled;
-        select_dirty(c,d,b,blocks,&n,limit);
-        /* New dirty entries behind this cursor are requested by the age
-         * pass; they cannot extend this finite batch's selection forever. */
     }
-selected:
     if (!n) { c->batch_busy=false; fs_event_wake(&c->changed); return 0; }
     for (unsigned i=0;i<n;i++) {
         if (blocks[i]->invalid || blocks[i]->generation!=generation) goto cancelled;
@@ -1663,14 +1678,23 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         c->devices[i].oldest=now;
         if (c->devices[i].barrier_pending && !c->devices[i].error) schedule_writeback(c,now);
     }
-    unsigned work=0; struct cache_scan scan={0};
-    for (;;) {
-        scan_service(&work);
-        struct cache_block *b=scan_next(c,&scan); if (!b) break;
-        struct cache_device *owner=b->dirty && !b->invalid ? device(c,b->dev) : 0;
-        if (owner && !owner->error) {
-            if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
-            schedule_writeback(c,owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age());
+    /* fx-w32write: the dirty lists, not every descriptor; restarted as in
+     * write_batch (recomputing a minimum twice is harmless). */
+    unsigned work=0;
+    for (unsigned list=0;list<2;list++) {
+        uint32_t moves; struct cache_block *last;
+    rescan:
+        moves=c->dirty_moves; last=c->dirty_lru[list].newest;
+        for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
+            c->writeback_visits++;
+            struct cache_device *owner=!b->invalid ? device(c,b->dev) : 0;
+            if (owner && !owner->error) {
+                if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
+                schedule_writeback(c,owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age());
+            }
+            next=b==last ? 0 : b->next;
+            scan_service(&work);
+            if (c->dirty_moves!=moves) goto rescan;
         }
     }
     uint32_t ms=fs_now_ms()-start; if (ms>c->max_flush_ms) c->max_flush_ms=ms;
@@ -1690,8 +1714,10 @@ uint32_t cache_dirty_bytes(struct block_cache *c, struct blkdev *d) {
 }
 void cache_invalidate(struct block_cache *c, struct blkdev *d, bool forget) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
-    unsigned work=0;
-    for (struct cache_block *b=first_block(c);b;b=next_block(c,b)) {
+    /* Every descriptor through the stable cursor: clean() moves a dirty slot
+     * to the clean LRU (fx-w32write), which a list cursor would follow. */
+    unsigned work=0; struct cache_scan scan={0};
+    for (struct cache_block *b;(b=scan_next(c,&scan));) {
         scan_service(&work);
         if (b->dev!=d) continue;
         if (b->busy || b->pins) {
