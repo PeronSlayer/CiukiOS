@@ -15,6 +15,7 @@ static void descriptor(uint16_t sel, bool write, uint32_t d[2])
 {
     (void)write; unsigned i=sel>>3; uint32_t base=i==16?0x1000:i==17?0x2000:0;
     d[0]=0xFFFFu | (base<<16); d[1]=(i==16?0xFA00u:0xF200u) | (big?0x400000u:0);
+    if (i==19) d[1]=0x7A00u | (big?0x400000u:0);   /* fx-dpmi21: a not-present code segment */
 }
 static void unexpected(const char *what) { fprintf(stderr,"CPU unexpected: %s\n",what); exit(1); }
 static void word(unsigned at, uint32_t v, unsigned width)
@@ -100,5 +101,25 @@ int main(void)
         CHECK(ev.fault==(form!=4) && ev.executed==executed && s.eip==pc);
         CHECK(!(s.eflags&0x10000) && !!(s.eflags&0x100)==(form==2 || form==4));
     }
-    gcpu_done(); printf("guest CPU debug: CPL3 POPF/IRET preserve IF/IOPL within slices, CLI/STI #GP, 16/32-bit TF, MOV/POP SS delay, PM/V86 execute faults, RF ownership PASS (%u checks)\n",checks); return 0;
+    /* fx-dpmi21 (Borland RTM in Jazz Jackrabbit): LAR with a memory operand
+     * (lar ax,[bp+4]; 32-bit code [ebp+4]) reads the selector from memory,
+     * and a RETF into a not-present segment raises #NP(selector) with ESP
+     * and the registers unchanged, so the #NP handler can restart it. */
+    for (unsigned bits=0;bits<2;bits++) {
+        big=bits!=0; unsigned w=big?4:2;
+        memset(memory,0,sizeof(memory));
+        struct gcpu_state s={.cs=0x87,.ss=0x8F,.ds=0x8F,.es=0x8F,.fs=0x8F,.gs=0x8F,
+            .esp=0x100,.ebp=0x40,.eax=0x12340000u,.eflags=0x202,.pm=true,.ldt_limit=159};
+        static const uint8_t code[]={0x0F,0x02,0x46,0x04,0xCB};
+        memcpy(memory+0x1000,code,sizeof(code));
+        if (big) memory[0x1002]=0x45;                 /* [ebp+4] */
+        word(0x2044,0x8F,2);                           /* the selector LAR reads */
+        word(0x2100,0x10,w); word(0x2100+w,0x9F,w);    /* RETF to 009F:0010, not present */
+        struct gcpu_event ev;
+        int rc=gcpu_run(&s,20,&ev);
+        CHECK(rc==GCPU_FAULT && ev.vector==11 && ev.err==0x9C && ev.fault && ev.executed==1);
+        CHECK(s.eip==4 && s.esp==0x100 && s.cs==0x87 && s.ebp==0x40 && (s.eflags&0x40));
+        CHECK(big ? s.eax==0x40F200u : s.eax==0x1234F200u);
+    }
+    gcpu_done(); printf("guest CPU debug: CPL3 POPF/IRET preserve IF/IOPL within slices, CLI/STI #GP, 16/32-bit TF, MOV/POP SS delay, PM/V86 execute faults, RF ownership, LAR m16 and restartable RETF #NP PASS (%u checks)\n",checks); return 0;
 }

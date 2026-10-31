@@ -278,9 +278,14 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
         if (ax == 0x1686) { dpmi_low(&f->tf.eax, 0); return 0; }
         if (ax == 0x168A) { msdos_discovery(v, f); return 0; }
         break;
-    case 0x21:
+    case 0x21: {
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);
+        /* fx-dpmi21: the advertised MS-DOS extensions translate pointers;
+         * register-only functions keep the plain reflection below. */
+        int e = dpmi_dos_int21(v, f);
+        if (e != -ENOSYS) return e;
         break;
+    }
     case 0x20: case 0x27:
         return dpmi_terminate_int(v, f, n, 0);
     default: break;

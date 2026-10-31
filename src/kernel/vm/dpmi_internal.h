@@ -35,6 +35,19 @@ struct dpmi_fail_log {
 #define DPMI_RSTACK_PAGES 2u
 #define DPMI_RSTACK_BYTES 0x2000u
 #define DPMI_RSTACK_LEVEL 0x200u
+/* fx-dpmi21: MS-DOS API translation buffer (TLB), UMA pages C2000h-C5FFFh
+ * below the real-mode stack (writable guest pages, outside the UMB arena
+ * and the EMS frame). One 128-byte DTA mirror per client, then a stack of
+ * per-call buffers that every record releases like the real-mode stack. */
+#define DPMI_TLB_SEG 0xC200u
+#define DPMI_TLB_PAGE 0xC2u
+#define DPMI_TLB_PAGES 4u
+#define DPMI_TLB_BYTES 0x4000u
+#define DPMI_TLB_DTA 0x80u
+#define DPMI_TLB_DATA (DPMI_TLB_DTA * DPMI_CLIENTS)
+#define DPMI_XMEM 16u                   /* INT 21h/48h blocks per client */
+_Static_assert(DPMI_TLB_PAGE + DPMI_TLB_PAGES == DPMI_RSTACK_PAGE, "TLB below the real-mode stack");
+_Static_assert(((uint32_t)DPMI_TLB_SEG << 4) == (uint32_t)DPMI_TLB_PAGE << 12, "TLB segment");
 
 /* LDT layout: client allocations from index 16 up, host entries at the top. */
 #define DPMI_IDX_CODE (DPMI_LDT_ENTRIES - 1u)
@@ -79,11 +92,23 @@ enum dpmi_op { DPMI_OP_ENTRY = 1, DPMI_OP_DOS_ALLOC, DPMI_OP_DOS_FREE, DPMI_OP_D
 #define DPMI_RF_IRET 1u                 /* REFLECT: emulate IRET from the PM stack on return */
 #define DPMI_RF_HWINT 2u                /* restore the interrupted frame completely */
 #define DPMI_RF_RESULTS 4u              /* PMINT from V86: copy registers back (INT 23h/24h) */
+#define DPMI_RF_XLAT 8u                 /* REFLECT: translated MS-DOS INT 21h (dpmi_dos.c) */
 /* Existing F3-44 ISR obligation bound; also used for V86 IRQ completion.
  * VPICD's configurable IRET timeout model, with our existing 50 ms policy. */
 #define DPMI_ISR_WAIT_MS 50u
 
 struct dpmi_vec { uint32_t off; uint16_t sel; };
+/* fx-dpmi21: what a translated INT 21h gives back once DOS returns. A
+ * buffer is a client linear range (validated when the call was issued)
+ * and its TLB copy; 09h/3Fh/40h keep their progress across chunks. */
+struct dpmi_xbuf { uint32_t lin; uint16_t tlb, size; uint8_t flags; };
+struct dpmi_xlat {
+    struct dpmi_xbuf out[2];
+    uint32_t lin, total, done;          /* 09h/3Fh/40h client range and progress */
+    uint16_t chunk, tlb;
+    uint8_t restore;                    /* registers given back their protected-mode values */
+    bool direct, last;
+};
 struct dpmi_record {
     uint8_t kind, client, vector, flags, op;
     bool saved_pm, vif;
@@ -99,10 +124,11 @@ struct dpmi_record {
     uint32_t decode_stack_linear, decode_ds_base;
     struct v86_frame saved;
     uint32_t lock_top;
-    uint16_t rstack_top;
+    uint16_t rstack_top, tlb_top;
     uint16_t sel;                       /* call structure / frame selector */
     uint32_t off;                       /* call structure / frame offset */
     uint32_t arg[4];
+    struct dpmi_xlat xlat;              /* DPMI_RF_XLAT only */
 };
 struct dpmi_callback { bool used; uint16_t sel, struct_sel; uint32_t off, struct_off; };
 /* 2026-10-25: a saved flags image the monitor planted TF in at a CLI
@@ -126,6 +152,12 @@ struct dpmi_client {
     unsigned depth_base;
     struct dpmi_vec saved_vec[256], saved_exc[32];
     struct dpmi_callback cb[DPMI_CALLBACKS];
+    /* fx-dpmi21: the protected-mode DTA (INT 21h/1Ah) and DOS memory
+     * blocks (48h) of this client; a DTA above 1 MiB is mirrored. */
+    bool dta_set, dta_mirror;
+    uint16_t dta_sel;
+    uint32_t dta_off;
+    struct dpmi_xmem { uint32_t handle; uint16_t sel, count, paras; } xmem[DPMI_XMEM];
 };
 struct dpmi_block { struct vm_block b; uint32_t handle; uint8_t owner; };
 struct dpmi_dos { uint16_t seg, paras, sel, count; uint8_t owner; };
@@ -208,7 +240,11 @@ struct dpmi {
     uint32_t shadow_steps;
     unsigned clients, depth;
     uint32_t lock_top, dr7, serial;
-    uint16_t rstack_top;
+    uint16_t rstack_top, tlb_top;
+    /* fx-dpmi21: translated INT 21h calls, refusals and their records
+     * (the first eight, then at most one per second). */
+    uint32_t xlat_calls, xlat_refused, xlat_records;
+    uint64_t xlat_record_tick;
     struct vm_block hstack;
     struct dpmi_vec vec[256], exc[32];
     struct dpmi_client client[DPMI_CLIENTS];
@@ -249,6 +285,8 @@ int dpmi_seg_data(struct dosvm *, uint8_t kind, uint8_t owner, uint32_t base, ui
 bool dpmi_code_selector(const struct dosvm *, uint16_t sel, uint32_t off);
 bool dpmi_frame_check(struct dosvm *, struct v86_frame *);
 int dpmi_ldt_service(struct dosvm *, struct v86_frame *, unsigned ax);
+uint16_t dpmi_segment_selector(struct dosvm *, uint16_t seg);   /* 0002h alias, 0 if none left */
+bool dpmi_selector_segment(const struct dosvm *, uint16_t sel, uint16_t *seg);
 void dpmi_zero_segments(struct dosvm *, struct v86_frame *, uint16_t sel);
 bool dpmi_client_ptr(struct dosvm *, struct v86_frame *, uint16_t sel, uint32_t off, uint32_t bytes, bool write, uint32_t *linear);
 uint32_t dpmi_off(const struct dosvm *, uint32_t reg);
@@ -287,6 +325,10 @@ int dpmi_stub_trap(struct dosvm *, struct v86_frame *, uint32_t offset);
 bool dpmi_handler_live(struct dosvm *, struct dpmi_vec);
 void dpmi_cli_sites_reset(struct dosvm *);  /* fx-16: client entry/exit */
 void dpmi_trace_irq_target(struct dosvm *, const struct v86_frame *, const char *, uint8_t, struct dpmi_vec);
+
+/* dpmi_dos.c (fx-dpmi21) */
+int dpmi_dos_int21(struct dosvm *, struct v86_frame *);
+int dpmi_dos_return(struct dosvm *, struct v86_frame *, const struct dpmi_record *, const struct v86_frame *result);
 
 /* dpmi.c */
 int dpmi_int31(struct dosvm *, struct v86_frame *);

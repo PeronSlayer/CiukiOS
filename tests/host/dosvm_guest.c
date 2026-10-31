@@ -537,6 +537,7 @@ static int guest_int10_traced(struct dosvm *v, struct v86_frame *f)
 #include "../../src/kernel/vm/dpmi_desc.c"
 #include "../../src/kernel/vm/dpmi_switch.c"
 #include "../../src/kernel/vm/dpmi_dispatch.c"
+#include "../../src/kernel/vm/dpmi_dos.c"
 #include "../../src/kernel/vm/dpmi.c"
 #ifdef CIUKI_DOSVM_FILE_CPU
 #include "../../src/kernel/vm/dos_file_vm.c"
@@ -1009,8 +1010,15 @@ static void i21_observe(const struct gcpu_event *ev)
             e.si = (uint16_t)r->saved.tf.esi; e.di = (uint16_t)r->saved.tf.edi; e.bp = (uint16_t)r->saved.tf.ebp;
             e.ds = (uint16_t)r->saved.ds; e.es = (uint16_t)r->saved.es; e.flags = (uint16_t)r->saved.tf.eflags;
             e.vector = r->vector;
+            if (r->flags & DPMI_RF_XLAT) {      /* fx-dpmi21: PM selectors; the path as DOS read it from the TLB */
+                struct i21_entry rm = e;
+                rm.ds = (uint16_t)cpu.ds; rm.dx = (uint16_t)cpu.tf.edx; rm.si = (uint16_t)cpu.tf.esi;
+                i21_path(&rm); memcpy(e.path, rm.path, sizeof(e.path));
+                e.ds = (uint16_t)r->saved.tf.ds; e.es = (uint16_t)r->saved.tf.es;
+            }
         }
-        i21_line(r->kind != DPMI_REC_REALCALL ? "reflect" : r->arg[0] == 0x0300 ? "dpmi0300" : r->arg[0] == 0x0301 ? "dpmi0301" : "dpmi0302", &e, cpu.tf.eax, cpu.tf.ebx, cpu.tf.ecx, cpu.tf.edx,
+        i21_line(r->kind != DPMI_REC_REALCALL ? (r->flags & DPMI_RF_XLAT ? "xlat" : "reflect") :
+                 r->arg[0] == 0x0300 ? "dpmi0300" : r->arg[0] == 0x0301 ? "dpmi0301" : "dpmi0302", &e, cpu.tf.eax, cpu.tf.ebx, cpu.tf.ecx, cpu.tf.edx,
                  cpu.tf.eflags);
     }
 }
@@ -2311,6 +2319,10 @@ int main(int argc, char **argv)
             fault_dump();
             screen();
             if (stopped()) failures++;
+            /* fx-dpmi21: a play that returned to the prompt may be followed
+             * by the next command in the same VM (Jazz Jackrabbit's SETUP.EXE
+             * writes SOUNDCRD.INF to the session's overlay, then JAZZ.EXE). */
+            if (returned && !stopped() && i + 3 < argc) continue;
             break;
         }
         /* GUEST_BUDGET (instructions per command): long workloads (f3-06 DOOM). */

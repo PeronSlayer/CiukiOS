@@ -17,6 +17,8 @@ static bool left;
 static unsigned dos_calls, dos_exits;
 static uint16_t dos_next, dos_blocks[8][2];
 static bool dos_fail;
+static uint16_t dos_psp = PSP_SEG;      /* fx-dpmi21: 50h/51h/62h */
+static bool dos_xlat_service(struct dosvm *v, uint8_t ah);  /* dosvm_dpmi21_test.inc */
 
 static void step(struct dosvm *v, unsigned vector, uint32_t err)
 {
@@ -88,7 +90,7 @@ static void dos_service(struct dosvm *v)
     bool carry = false;
     dos_calls++;
     switch (ah) {
-    case 0x62: cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | PSP_SEG; break;
+    case 0x62: cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | dos_psp; break;
     case 0x48: {
         uint16_t paras = (uint16_t)cur.tf.ebx;
         if (dos_fail || paras > 0x4000) { carry = true; cur.tf.eax = (cur.tf.eax & ~0xFFFFu) | 8; cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | 0x4000; break; }
@@ -108,7 +110,7 @@ static void dos_service(struct dosvm *v)
         break;
     }
     case 0x4C: case 0x00: case 0x31: dos_exits++; return;  /* never returns to the caller */
-    default: carry = true; break;
+    default: carry = !dos_xlat_service(v, ah); break;
     }
     /* DOS returns CF in the stacked FLAGS, then IRET (emulated by the monitor). */
     uint32_t flags_at = ((cur.tf.user_ss & 0xFFFFu) << 4) + (uint16_t)(cur.tf.user_esp + 4);
@@ -158,7 +160,7 @@ static struct dosvm *dpmi_vm_commitment(bool enabled, uint32_t commitment)
     CHECK(!dosvm_write(v, (PSP_SEG << 4) + 0x2C, &env, 2));
     uint8_t mcb[5] = {'M', 0x00, 0x10, 0x08, 0x00};      /* owner 1000h, 8 paragraphs */
     CHECK(!dosvm_write(v, (ENV_SEG - 1) << 4, mcb, 5));
-    memset(dos_blocks, 0, sizeof(dos_blocks)); dos_next = 0x6000; dos_fail = false;
+    memset(dos_blocks, 0, sizeof(dos_blocks)); dos_next = 0x6000; dos_fail = false; dos_psp = PSP_SEG;
     return v;
 }
 static struct dosvm *dpmi_vm(bool enabled)

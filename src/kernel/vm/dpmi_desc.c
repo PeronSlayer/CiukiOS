@@ -201,6 +201,30 @@ static int ldt_allocated(const struct dosvm *v, uint16_t sel)
     return (int)i;
 }
 
+/* 0002h: one shared, never-freed 64 KiB data selector per real-mode
+ * segment. fx-dpmi21: the MS-DOS translation returns DOS's segment results
+ * (InDOS, SDA, List of Lists, DPBs) through the same aliases, as HDPMI's
+ * segm2sel and DOSEMU's ConvertSegmentToDescriptor do. */
+uint16_t dpmi_segment_selector(struct dosvm *v, uint16_t seg)
+{
+    struct dpmi *d = &v->dpmi;
+    uint32_t base = (uint32_t)seg << 4;
+    for (unsigned j = DPMI_SPECIFIC; j < DPMI_LDT_ENTRIES; j++)
+        if (d->kind[j] == DPMI_ALIAS && dpmi_desc_base(d->ldt[j]) == base) return DPMI_SEL(j);
+    int i = dpmi_seg_data(v, DPMI_ALIAS, 0, base, 0xFFFF, false);
+    return i < 0 ? 0 : DPMI_SEL(i);
+}
+/* fx-dpmi21: the real-mode segment a data selector names, when its base is
+ * a paragraph DOS can address (PSP and environment selectors, 0002h and
+ * 0100h selectors, aliases of conventional memory). */
+bool dpmi_selector_segment(const struct dosvm *v, uint16_t sel, uint16_t *seg)
+{
+    struct dpmi_seg s;
+    if (!dpmi_seg(v, sel, &s) || !s.present || s.code || (s.base & 15u) || s.base > 0xFFFF0u) return false;
+    *seg = (uint16_t)(s.base >> 4);
+    return true;
+}
+
 /* Returns 0 success, 1 failure (CF, AX unchanged), <0 VM fault. */
 int dpmi_ldt_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
 {
@@ -220,13 +244,9 @@ int dpmi_ldt_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         dpmi_zero_segments(v, f, bx);
         return 0;
     case 0x0002: {
-        uint32_t base = (uint32_t)bx << 4;
-        for (unsigned j = DPMI_SPECIFIC; j < DPMI_LDT_ENTRIES; j++)
-            if (d->kind[j] == DPMI_ALIAS && dpmi_desc_base(d->ldt[j]) == base) {
-                dpmi_low(&f->tf.eax, DPMI_SEL(j)); return 0;
-            }
-        if ((i = dpmi_seg_data(v, DPMI_ALIAS, 0, base, 0xFFFF, false)) < 0) return 1;
-        dpmi_low(&f->tf.eax, DPMI_SEL(i));
+        uint16_t sel = dpmi_segment_selector(v, bx);
+        if (!sel) return 1;
+        dpmi_low(&f->tf.eax, sel);
         return 0;
     }
     case 0x0003: dpmi_low(&f->tf.eax, 8); return 0;

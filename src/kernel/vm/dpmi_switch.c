@@ -32,6 +32,7 @@ int dpmi_push_record(struct dosvm *v, const struct v86_frame *f, uint8_t kind, s
     r->decode_ds_base = d->decode_ds_base;
     r->lock_top = d->lock_top;
     r->rstack_top = d->rstack_top;
+    r->tlb_top = d->tlb_top;
     dpmi_lock_below(v, f);
     if (d->depth > d->stats.max_depth) d->stats.max_depth = d->depth;
     if (d->return_steps) { d->return_replan = true; dpmi_reload_debug(v); }
@@ -51,6 +52,7 @@ static void pop_record(struct dosvm *v)
     struct dpmi_record *r = &d->rec[d->depth - 1];
     d->lock_top = r->lock_top;
     d->rstack_top = r->rstack_top;
+    d->tlb_top = r->tlb_top;
     if (r->kind == DPMI_REC_CALLBACK) dpmi_free_ldt(v, DPMI_IDX_TEMP + d->depth - 1);
     d->depth--;
     if (d->return_steps) dpmi_reload_debug(v);
@@ -521,6 +523,12 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
         dpmi_carry(f, false);
         if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);
         return 0;
+    }
+    /* fx-dpmi21: a translated MS-DOS call copies its results back and may
+     * issue its next chunk; the observer sees each DOS return first. */
+    if (rec.flags & DPMI_RF_XLAT) {
+        if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);
+        return dpmi_dos_return(v, f, &rec, &result);
     }
     /* REFLECT: registers and arithmetic flags come back (0.9 section 3.2),
      * except for hardware interrupts, which restore the interrupted frame. */

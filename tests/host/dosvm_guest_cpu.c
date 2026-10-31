@@ -3,8 +3,8 @@
  * (Intel SDM Vol. 3): IOPL-sensitive and privileged instructions trap
  * before execution (#GP(0); INT n through DPL0 gates gives #GP(n*8+2);
  * INT3/INT 80h/ICEBP reach their gates), TF single-step after one
- * instruction with the MOV SS delay, and LAR/LSL/VERR/VERW, which libx86emu
- * lacks or fakes, plus ENTER with mixed operand and stack sizes. Evidence quality: an emulator, not hardware; QEMU and the
+ * instruction with the MOV SS delay, and LAR/LSL/VERR/VERW (register and
+ * memory operands), which libx86emu lacks or fakes, plus ENTER with mixed operand and stack sizes. Evidence quality: an emulator, not hardware; QEMU and the
  * laptops remain the acceptance authority. SPDX-License-Identifier: GPL-2.0-only */
 #include <stdbool.h>
 #include <stdio.h>
@@ -181,14 +181,20 @@ static bool visible(uint16_t sel, uint32_t d[2])
 }
 static void set_zf(bool on) { if (on) emu->x86.R_EFLG |= 0x40; else emu->x86.R_EFLG &= ~0x40u; }
 
-/* Emulate one descriptor instruction at the current EIP; returns length or 0. */
-static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
+static unsigned modrm_ea(uint32_t lin, bool a32, int seg_override, uint32_t *ea);
+/* Emulate one descriptor instruction at the current EIP; returns length or 0.
+ * fx-dpmi21: the selector may also come from memory (Borland RTM.EXE's
+ * lar ax,[bp+4] at 00B7:9316 in Jazz Jackrabbit's start-up). */
+static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32, bool a32, int seg_override)
 {
     uint8_t op2, modrm;
     if (!fetch(lin + prefix_len + 1, &op2) || !fetch(lin + prefix_len + 2, &modrm)) return 0;
-    if ((modrm >> 6) != 3) return 0;          /* memory forms are not used by the payloads */
-    unsigned reg = (modrm >> 3) & 7, rm = modrm & 7;
+    unsigned reg = (modrm >> 3) & 7, rm = modrm & 7, len = 1;
     uint16_t sel = (uint16_t)*reg32(rm);
+    if ((modrm >> 6) != 3) {
+        uint32_t ea;
+        if (!(len = modrm_ea(lin + prefix_len + 2, a32, seg_override, &ea)) || !ops->read(ea, &sel, 2)) return 0;
+    }
     uint32_t d[2];
     bool ok = visible(sel, d);
     uint8_t a = (uint8_t)(d[1] >> 8);
@@ -196,10 +202,10 @@ static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
         if (reg == 4) set_zf(ok && (!(a & 8) || (a & 2)));
         else if (reg == 5) set_zf(ok && !(a & 8) && (a & 2));
         else return 0;
-        return prefix_len + 3;
+        return prefix_len + 2 + len;
     }
     set_zf(ok);
-    if (!ok) return prefix_len + 3;
+    if (!ok) return prefix_len + 2 + len;
     uint32_t value;
     if (op2 == 0x03) {
         uint32_t raw = (d[0] & 0xFFFFu) | (d[1] & 0xF0000u);
@@ -208,7 +214,7 @@ static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
     uint32_t *dst = reg32(reg);
     if (op32) *dst = value;
     else *dst = (*dst & 0xFFFF0000u) | (uint16_t)value;
-    return prefix_len + 3;
+    return prefix_len + 2 + len;
 }
 
 /* Effective address of a ModRM memory operand (16- or 32-bit addressing),
@@ -388,7 +394,7 @@ static bool trap_check(struct gcpu_state *s)
         if (!fetch(lin + n + 1, &op2)) return false;
         if (op2 == 0x00 || op2 == 0x01) { if (!fetch(lin + n + 2, &modrm)) return false; }
         if ((op2 == 0x00 && ((modrm >> 3) & 7) >= 4) || op2 == 0x02 || op2 == 0x03) {
-            unsigned len = descriptor_insn(lin, n, op32);
+            unsigned len = descriptor_insn(lin, n, op32, a32, seg_override);
             if (!len) { event->vector = 6; event->err = 0; event->fault = true; return true; }
             emu->x86.R_EIP += len;
             event->vector = 0; event->executed_descriptor = true;
@@ -488,6 +494,10 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
         }
         bool ss_load = loads_ss(emu->x86.R_CS_BASE + emu->x86.R_EIP);
         uint32_t saved_eip = emu->x86.R_EIP;
+        struct i386_general_regs saved_gen = emu->x86.gen;
+        struct i386_special_regs saved_spc = emu->x86.spc;
+        sel_t saved_seg[8];
+        memcpy(saved_seg, emu->x86.seg, sizeof(saved_seg));
         uint32_t privileged_flags = emu->x86.R_EFLG & 0x3200u;
         bool rf_before = emu->x86.R_EFLG & 0x10000u;
         watch_hits = 0;
@@ -495,7 +505,17 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
         emu->x86.mode &= ~0x80u;               /* clear a previous stop */
         x86emu_run(emu, X86EMU_RUN_MAX_INSTR);
         if (fault_pending) {
-            emu->x86.R_EIP = saved_eip;        /* faults restart the instruction */
+            /* Faults restart the instruction. fx-dpmi21: a segment fault
+             * (#NP/#SS/#GP) also leaves every register as it was (Intel SDM
+             * Vol. 3A 6.5, faults are restartable); libx86emu has already
+             * popped for RETF/IRET/POP sreg or loaded LDS's register when
+             * the selector faults (Borland RTM's RETF into a not-present
+             * JAZZ.EXE segment, then retried with ESP 4 bytes too high). */
+            if (event->vector >= 11 && event->vector <= 13) {
+                emu->x86.gen = saved_gen; emu->x86.spc = saved_spc;
+                memcpy(emu->x86.seg, saved_seg, sizeof(saved_seg));
+            }
+            emu->x86.R_EIP = saved_eip;
             rc = GCPU_FAULT;
             break;
         }
