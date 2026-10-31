@@ -88,3 +88,17 @@ Both failures fell between 05:50 and 06:10, while six QEMU calibrations ran and 
   - a short replay of an unchanged journal means a journal bug;
   - wrong data after a full replay means a FAT/IFS bug.
 - The owner is advised to test this workstation's RAM offline (memtest86+).
+
+## Reopened again 2026-10-31 10:38 (lead): a short replay of an unchanged journal
+
+The H57 journal check caught a genuine durability failure in beta-img5's chain (`hard-cap-2048`), after the same code had passed in the batch worktree:
+- `H57 JOURNAL committed=12610560 ... changed_bytes=0`;
+- `H57 REPLAY validated=3594752`.
+
+The replay stops exactly at the committed frontier of a `lazy-defer reason=capacity` event. By the check's own classification, this is a journal or replay bug, not the host.
+
+**Consequence.** The 08:43 attribution of the two earlier recurrences to host memory is withdrawn until they are re-examined against this interleaving.
+
+**Hypothesis.** A frozen batch's CSCOM marker carries `previous` and a digest from freeze time, while a capacity drain or a synchronous commit advances the frontier before that batch is written and retired.
+
+The image is blocked again. The implementer is the same Claude agent.
