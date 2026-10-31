@@ -13127,23 +13127,35 @@
      "note": "the list cursor starts at item 0 (CiukiAdministrator); Down selects Guest"
     },
     {
-     "name": "guest-pw",
+     "name": "guest-selected",
+     "check": "guest",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[control\\] accounts select task=read uid=501 on=0 allowed=1$"
+    },
+    {
+     "name": "guest-pw-open",
      "check": "guest",
      "settle": 2,
      "actions": [
       {
-       "keys": [
-        "tab",
-        "tab",
-        "tab",
-        "tab"
-       ],
-       "pause": 0.4
-      },
-      {
-       "keys": "ret",
-       "pause": 2.5
-      },
+       "keys": "alt+p",
+       "pause": 1.0
+      }
+     ],
+     "note": "User Accounts: Reset the password, by its mnemonic (disabled buttons leave the Tab order, fx-accguest)"
+    },
+    {
+     "name": "guest-pw-form",
+     "check": "guest",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[control\\] accounts open task=password uid=501 on=0 allowed=1$",
+     "fail": "^\\[user \\d+\\] \\[control\\] accounts refused task=password "
+    },
+    {
+     "name": "guest-pw",
+     "check": "guest",
+     "settle": 1,
+     "actions": [
       {
        "text": "Guest-pass-2026"
       },
@@ -13158,7 +13170,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Reset the password"
+     "note": "the form focuses the new password; confirm, then Enter"
     },
     {
      "name": "guest-pw-done",
@@ -13173,25 +13185,29 @@
      "settle": 3,
      "actions": [
       {
-       "keys": [
-        "tab",
-        "tab",
-        "tab",
-        "tab",
-        "tab",
-        "tab"
-       ],
-       "pause": 0.4
-      },
-      {
-       "keys": "ret",
-       "pause": 2.5
-      },
+       "keys": "alt+o",
+       "pause": 1.0
+      }
+     ],
+     "note": "User Accounts: Turn on the account, by its mnemonic"
+    },
+    {
+     "name": "guest-on-form",
+     "check": "guest",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[control\\] accounts open task=enable uid=501 on=0 allowed=1$",
+     "fail": "^\\[user \\d+\\] \\[control\\] accounts refused task=enable "
+    },
+    {
+     "name": "guest-on-go",
+     "check": "guest",
+     "settle": 1,
+     "actions": [
       {
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Turn on the account"
+     "note": "the form focuses its OK button; Enter turns the account on"
     },
     {
      "name": "guest-on-done",

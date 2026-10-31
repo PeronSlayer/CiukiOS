@@ -123,6 +123,8 @@ struct cp_host {
     int (*accounts_begin)(void *,const struct cpa_request *);
     int (*accounts_poll)(void *,struct cpa_view *,int *);
     int (*self_admin)(void *);
+    /* fx-accguest: one short serial line ([control] accounts ...) per User Accounts step; NULL on host tests. */
+    void (*accounts_trace)(void *,const char *);
     /* --- end sec-user-04 --- */
     /* --- sec-k08 (lead decision U4-6): the machine's power buttons in a
      * LOGON session (apps/desktop/power_policy.h PP_MACHINE_FILE). load

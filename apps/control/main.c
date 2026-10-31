@@ -168,6 +168,7 @@ static int accounts_poll_io(void *ctx,struct cpa_view *v,int *e)
     raw_log(line);
     return 1;
 }
+static void accounts_trace_io(void *ctx,const char *line) { (void)ctx; raw_log(line); }
 static int self_admin(void *ctx)
 {
     uint32_t uid=0,groups[8]; unsigned n=0;
@@ -176,7 +177,7 @@ static int self_admin(void *ctx)
     return 0;
 }
 static void accounts_attach(struct cp_host *h)
-{ h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; }
+{ h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; h->accounts_trace=accounts_trace_io; }
 #ifdef __i386__
 /* sec-k08 (lead decision U4-6): the machine's power buttons, power.cfg. */
 static int power_machine_load(void *ctx,char *text,size_t cap,size_t *n)

@@ -84,11 +84,11 @@ static void scenario_control_panel(void)
     CHECK(note_is("The account was created.") && cpt_task() == 0 && cpt_find("Bob (Standard)") >= 0);
     CHECK(cpa_find(cpt_view(), 1001) && (cpa_find(cpt_view(), 1001)->flags & CPA_ENABLED));
     cpt_select_row((unsigned)cpt_find("Guest (Guest, off)"));
-    CHECK(!strcmp(cpt_text(CPT_LINE0), "Guest") && !strcmp(cpt_text(CPT_TASK0 + CPT_PASSWORD), "Reset the password"));
+    CHECK(!strcmp(cpt_text(CPT_LINE0), "Guest") && !strcmp(cpt_text(CPT_TASK0 + CPT_PASSWORD), "Reset the &password"));
     cpt_activate(CPT_TASK0 + CPT_PASSWORD); CHECK(cpt_task() == 1 + CPT_PASSWORD && !cpt_text(CPT_OLD));
     control_password(NULL, "guestpass1");
     CHECK(note_is("The password was changed.") && cpt_task() == 0);
-    CHECK(!strcmp(cpt_text(CPT_TASK0 + CPT_ENABLE), "Turn on the account"));
+    CHECK(!strcmp(cpt_text(CPT_TASK0 + CPT_ENABLE), "Turn &on the account"));
     cpt_activate(CPT_TASK0 + CPT_ENABLE); CHECK(cpt_task() == 1 + CPT_ENABLE);
     cpt_activate(CPT_GO); CHECK(cpt_busy());
     control_settle();
