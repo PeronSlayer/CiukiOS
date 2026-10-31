@@ -712,6 +712,11 @@ static void test_mpu_uart(void)
     a_out(v,0x331,0xff); CHECK(a_in(v,0x331)==0x3f && a_in(v,0x330)==0xfe);
     CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
     CHECK(!v->audio.mpu_uart && !w->audio.mpu_ack);
+    /* UART-only: data reaches MIDI out even before 3Fh (HMI, Descent II). */
+    a_out(v,0x330,0x91); a_out(v,0x330,64); a_out(v,0x330,90);
+    CHECK(v->audio.sb.midi_bytes==3 && v->audio.midi.age);
+    a_out(v,0x330,0x81); a_out(v,0x330,64); a_out(v,0x330,0);
+    a_out(v,0x331,0xff); CHECK(a_in(v,0x330)==0xfe);
     a_out(v,0x331,0x3f); CHECK(a_in(v,0x330)==0xfe && v->audio.mpu_uart);
     a_out(v,0x388,0x40); unsigned address=v->audio.opl.address;
     a_out(v,0x330,0x90); a_out(v,0x330,60);

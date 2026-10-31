@@ -204,6 +204,7 @@ static int activate(struct dosvm *v, bool bits32)
     for (unsigned i = 0; i < 32; i++) d->exc[i] = (struct dpmi_vec){DPMI_PM_EXC + i, DPMI_HOST_CS};
     d->lock_top = DPMI_HSTACK_BYTES;
     d->rstack_top = DPMI_RSTACK_BYTES;
+    d->tlb_top = DPMI_TLB_BYTES;
     d->rm_a20 = v->a20;
     if (g_current == v->task) arch_ldt_load(d->ldt, DPMI_LDT_ENTRIES);
     return 0;

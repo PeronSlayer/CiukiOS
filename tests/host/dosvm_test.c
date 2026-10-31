@@ -177,6 +177,7 @@ static unsigned perf_hot_records;
 static char dpmi_exception_log[256], dpmi_exit_log[256]; /* fx-dosvm-beta1 */
 static unsigned dpmi_exception_logs, dpmi_exit_logs;
 static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
+static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
 void klog_periodic(const char *fmt, ...)
 {
     char *line = 0;
@@ -217,6 +218,13 @@ void klog(const char *fmt, ...)
         int n = vsnprintf(dpmi_resident_log, sizeof(dpmi_resident_log), fmt, ap);
         va_end(ap);
         CHECK(n > 0 && n < (int)sizeof(dpmi_resident_log)); dpmi_resident_logs++;
+        return;
+    }
+    if (!strncmp(fmt, "[dpmi] dos_refused ", 19)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(dpmi_refused_log, sizeof(dpmi_refused_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(dpmi_refused_log)); dpmi_refused_logs++;
         return;
     }
     if (!strncmp(fmt, "[dpmi] fail ", 12)) {
@@ -816,6 +824,7 @@ int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,cons
 #include "../../src/kernel/vm/dpmi_desc.c"
 #include "../../src/kernel/vm/dpmi_switch.c"
 #include "../../src/kernel/vm/dpmi_dispatch.c"
+#include "../../src/kernel/vm/dpmi_dos.c"
 #include "../../src/kernel/vm/dpmi.c"
 #include "dosvm_paging_model.inc"
 
@@ -1190,6 +1199,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_video_test.inc"
 #include "dosvm_audio_test.inc"
 #include "dosvm_dpmi_test.inc"
+#include "dosvm_dpmi21_test.inc"
 #include "dosvm_dpmi_lock_test.inc"
 #include "dosvm_dpmi_memory_test.inc"
 #include "dosvm_timer_test.inc"
@@ -1263,6 +1273,7 @@ int main(void)
     if (getenv("CIUKI_VM_IRQCRASH")) { test_irqcrash(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQSTACK")) { test_irqstack(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1328,7 +1339,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dpmi21(""); test_dos_mouse();
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_memory();

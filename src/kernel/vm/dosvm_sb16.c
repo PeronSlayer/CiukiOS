@@ -600,7 +600,11 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
             midi_fm_reset(&a->midi,mpu_register,v); a->mpu_uart=false; a->mpu_ack=true;
         } else if (value==0x3f) { a->mpu_uart=true; a->mpu_ack=true; }
         /* No false intelligent-mode responses; only Reset and UART acknowledge. */
-    } else if (a->mpu_uart) {
+    } else {
+        /* A UART-only interface (the SB16's MPU-401 port; DOSBox mpu401=uart)
+         * passes every data byte to MIDI out whether or not 3Fh was sent.
+         * Descent II's HMI driver writes its notes without a prior 3Fh that
+         * reached us (run 880309cd: 0330h/0331h pairs, every note dropped). */
         a->sb.midi_bytes++; midi_fm_byte(&a->midi,value,mpu_register,v);
     }
     return 0xff;

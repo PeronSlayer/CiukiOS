@@ -775,12 +775,12 @@ static inline bool dosvm_vga_ports_modeled(const struct dosvm *v)
 { return !v->fullscreen || v->vbe_mode; }
 /* Low page protection: the VGA window A0000h-BFFFFh is supervisor-only so
  * every guest access faults into the f3-02 model; ROM/stub pages read-only;
- * DPMI real-mode host stack pages (C6000h-C7FFFh) writable. Shared by
- * creation and EMS teardown. */
+ * DPMI MS-DOS translation buffer and real-mode host stack pages
+ * (C2000h-C7FFFh, fx-dpmi21) writable. Shared by creation and EMS teardown. */
 static inline uint32_t dosvm_low_flags(unsigned page)
 {
     if (page >= 0xA0 && page < 0xC0) return PTE_W; /* guest #PF -> model */
-    if (page >= DPMI_RSTACK_PAGE && page < DPMI_RSTACK_PAGE + DPMI_RSTACK_PAGES) return PTE_U | PTE_W;
+    if (page >= DPMI_TLB_PAGE && page < DPMI_RSTACK_PAGE + DPMI_RSTACK_PAGES) return PTE_U | PTE_W;
     if ((page >= 0xC0 && page < 0xC9) || (page >= 0xF0 && page < 0x100)) return PTE_U;
     return PTE_U | PTE_W;
 }

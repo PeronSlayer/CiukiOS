@@ -184,6 +184,10 @@ Amendment accepted by the lead at the f3-04 merge (2026-10-11): within the
 `C0000–C7FFF` reservation, `C6000–C7FFF` is the DPMI host's real-mode
 stack (writable guest pages, `DPMI_RSTACK_PAGE`); `C8000–C8FFF` holds the
 read-only XMS entry stub, so UMB RAM starts at `C9000`.
+fx-dpmi21 amendment (2026-10-31): `C2000–C5FFF` is the DPMI host's MS-DOS
+translation buffer (writable guest pages, `DPMI_TLB_PAGE`, 16 KiB below the
+real-mode stack); `C0000–C1FFF` stays read-only. Neither area is UMB RAM or
+conventional memory, so no program loses memory to it.
 Conventional free memory MUST be measured after CIUKIDOS boot, not reported
 as an unconditional 640 KiB.
 
@@ -337,6 +341,18 @@ Reflection MUST preserve registers and honor the virtual PIC's in-service
 and EOI rules. DOS API pointer translation belongs to the
 extender/personality boundary, not an assumption that selectors are real
 segments. ([Open Watcom DPMI services](https://open-watcom.github.io/open-watcom-1.9/pguide.html).)
+fx-dpmi21 amendment (2026-10-31): the host advertises the MS-DOS extensions
+(INT 2Fh/168Ah `MS-DOS`, fx-dpmi16), so the host is that boundary for a
+client's protected-mode INT 21h, as Windows 98's DPMI host is. Pointer
+arguments reach DOS through the translation buffer (file buffers below
+1 MiB by their own segment), DOS segment and pointer results return as
+selectors, 25h/35h use the protected-mode vectors and 48h-4Ah client
+memory, 3Fh/40h take ECX/return EAX for 32-bit clients, and the calls the
+extension document lists as unsupported fail without reaching DOS
+(`[dpmi] dos_refused`). Register-only and unknown functions keep the default
+reflection, with DS=ES=0, never a selector as a segment. Function table,
+sources and decisions: `docs/validation/fx-dpmi21.md`
+([MS-DOS API Extensions for DPMI Hosts 0.04, sections 5-8](https://docs.pcjs.org/specs/dpmi/1991_03_11-MSDOS_DPMI_EXTENSIONS.pdf)).
 
 **[F3]** DOS/4GW MUST select Ciuki VMM as its host; no external HDPMI or
 VCPI installation is allowed. Unsupported extenders MUST receive truthful
