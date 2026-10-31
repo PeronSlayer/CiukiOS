@@ -1260,6 +1260,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
 #include "dosvm_egablank_test.inc"  /* fx-egablank: full-screen BIOS services keep the display */
+#include "dosvm_modex_test.inc"     /* fx-modex: Mode X scrolling, QEMU transfers, PM INT 10h pointers */
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_keyhold_test.inc"
@@ -1276,6 +1277,7 @@ int main(void)
         if (strcmp(only, "transport")) test_egablank();
         printf("fx-egablank checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_MODEX")) { test_modex(getenv("CIUKI_VM_MODEX")); printf("fx-modex checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0INT")) { test_irq0int(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_KBDLOSS")) { test_kbdloss(); free(ram); fflush(stdout); return 0; }
@@ -1357,6 +1359,7 @@ int main(void)
     test_video();
     test_hocusvga();
     test_egablank();
+    test_modex("");
     test_programmatic_clipboard();
     test_wait_present();
     test_vm_audio();
