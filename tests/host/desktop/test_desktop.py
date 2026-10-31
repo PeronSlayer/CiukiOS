@@ -789,7 +789,7 @@ class DesktopTests(unittest.TestCase):
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",
                                         *image.font_payloads()[0],
-                                        *image.firmware_payloads(),
+                                        *image.radeon_firmware_payloads(),  # desktop_payloads adds the Radeon CP firmware (D-F5)
                                         *(f"/system/fonts/{p.name}" for p in (ROOT / "assets/fonts/native").glob("*.CFN")),
                                         *(f"/system/icons/{name}" for name in build.ICON_FILES),
                                         "/system/icons/TANGO.TXT", "/system/icons/AUTHORS.TXT", "/system/icons/CREDITS.TXT",
