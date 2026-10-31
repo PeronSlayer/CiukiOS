@@ -1210,9 +1210,13 @@ CHECK(check_pointer)
  * path at twice the software cost (about 200 ms at 1024x768). */
 #define FRAME_MOVE_LIMIT_US 16667u     /* one 60 Hz frame: DESK_FRAME_NS */
 #define FRAME_FULL_NS_PER_PIXEL 500u   /* 393 ms at 1024x768 */
+/* Frame and idle figures are hardware thresholds; an emulator's timing
+ * (QEMU TCG in the acceptance suite) measures the host, not the machine. */
+static bool emulated(void) { return (g_boot.flags & CBI_F_SMBIOS_QEMU) != 0; }
 CHECK(check_frames)
 {
     UNUSED;
+    if (emulated()) { skip(r, "emulator"); return; }
     if (!desktop_up()) { skip(r, "no_desktop"); return; }
     if (!session_display()) { skip(r, "no_session"); return; }
     if (!selftest_request_figure || !selftest_figure) { skip(r, "not_built"); return; }
@@ -1439,6 +1443,7 @@ static bool log_drained(void)
 CHECK(check_idle)
 {
     UNUSED;
+    if (emulated()) { skip(r, "emulator"); return; }
     if (!cpu_totals_snapshot) { skip(r, "not_built"); return; }
     if (!desktop_up()) { skip(r, "no_desktop"); return; }
     /* The run's own records reach the disk first, then the desktop settles. */

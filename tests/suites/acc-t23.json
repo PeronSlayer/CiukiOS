@@ -12812,7 +12812,6 @@
      "check": "sectest-standard",
      "timeout": 240,
      "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stbob_pid>[1-9]\\d*) error=0 ",
       "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=\\S+ result=0 verdict=pass$",
       "^\\[console\\] sectest end role=standard checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
@@ -13218,7 +13217,6 @@
      "check": "guest",
      "timeout": 240,
      "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stguest_pid>[1-9]\\d*) error=0 ",
       "^\\[console\\] sectest begin version=1 uid=501 gid=\\d+ session=\\d+ groups=546 role=guest expect=guest profile=\\S+ result=0 verdict=pass$",
       "^\\[console\\] sectest end role=guest checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
@@ -13413,6 +13411,24 @@
     }
    ],
    "assertions": [
+    {
+     "name": "stbob-launched",
+     "check": "sectest-standard",
+     "from": "stbob-type",
+     "to": "stbob-done",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=[1-9]\\d* error=0 ",
+     "note": "The launch record may follow sectest's begin record (it is logged when the spawn completes), so it is checked over the step range, not in the ordered wait (acc-t23 run 92201630)."
+    },
+    {
+     "name": "stguest-launched",
+     "check": "sectest-guest",
+     "from": "stguest-type",
+     "to": "stguest-done",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=[1-9]\\d* error=0 ",
+     "note": "The launch record may follow sectest's begin record (it is logged when the spawn completes), so it is checked over the step range, not in the ordered wait (acc-t23 run 92201630)."
+    },
     {
      "name": "autologon-requested",
      "check": "autologon",
