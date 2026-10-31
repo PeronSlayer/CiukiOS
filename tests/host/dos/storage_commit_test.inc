@@ -57,7 +57,8 @@ static void commit_abandon(void) {
     commit_volume->table.request=0; commit_volume->fat.readonly=true;
     if (commit_volume->table_ready) vfs_table_destroy(&commit_volume->table);
     commit_volume->table_ready=false;
-    OK(dos_file_volume_discard(commit_volume)); free(commit_volume);
+    struct blkdev *mounted_dev=commit_volume->provider;
+    OK(dos_file_volume_discard(commit_volume)); assert(!mounted_dev->fat_window); free(commit_volume);
     durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
 }
 static void commit_reopen(void) {

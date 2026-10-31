@@ -2,15 +2,23 @@
 #include "dos_file_volume.h"
 #include "dos_storage_request.h"
 #include <ciuki/vfs_hooks.h>
+static void window_release(struct dos_file_volume *v) {
+    if (!v->fat_window) return;
+    blkdev_fat_window_detach(v->provider,v->fat_window);
+    fs_free(v->fat_window); v->fat_window=0;
+}
 int dos_file_volume_open(struct dos_file_volume *v,struct block_cache *cache,struct blkdev *provider,bool writable) {
     if (!provider || !provider->logical || provider->sector_size!=512) return -FS_EINVAL;
     memset(v,0,sizeof(*v)); v->provider=provider;
+    __atomic_store_n(&provider->fat_window,(struct blkdev_fat_window *)0,__ATOMIC_RELEASE); /* never a stale one */
+    if ((v->fat_window=fs_alloc(sizeof(*v->fat_window)))) blkdev_fat_window_attach(provider,v->fat_window);
     int e=fat_mount(&v->fat,cache,provider,0,provider->capacity,writable);
-    if (e) return e;
+    if (e) { window_release(v); return e; }
     vfs_init(&v->space); v->mounted=true;
     e=vfs_attach(&v->space,2,&v->fat);
     if (!e) e=vfs_table_init(&v->space,&v->table,2);
-    if (e) { (void)dos_file_volume_close(v); return e; }
+    /* The caller never sees this volume: even a failed close leaves it. */
+    if (e) { (void)dos_file_volume_close(v); window_release(v); return e; }
     v->table_ready=true; return 0;
 }
 static int volume_flush(struct dos_file_volume *v,bool *drained) {
@@ -136,7 +144,7 @@ int dos_file_volume_close(struct dos_file_volume *v) {
     e=vfs_detach(&v->space,2);
     dos_storage_leave(&scope);
     if (e) return e;
-    vfs_destroy(&v->space); v->mounted=false; return 0;
+    vfs_destroy(&v->space); v->mounted=false; window_release(v); return 0;
 }
 static int volume_discard(struct dos_file_volume *v,bool failed) {
     if (!v->mounted) return 0;
@@ -164,7 +172,7 @@ static int volume_discard(struct dos_file_volume *v,bool failed) {
         v->fat.mounted=false;
     }
     vfs_unlock(space);
-    if (!e) { vfs_destroy(space); v->mounted=false; }
+    if (!e) { vfs_destroy(space); v->mounted=false; window_release(v); }
     return e;
 }
 int dos_file_volume_discard(struct dos_file_volume *v) {

@@ -14,6 +14,12 @@ struct dos_file_volume {
     int (*writeback)(void *);
     void *snapshot_ctx;
     bool mounted,table_ready;
+    /* fx-fatwindow: this mount's FAT window (fx-dosvm-beta1). Allocated by
+     * open and attached to provider->fat_window; detached and freed exactly
+     * where the mount ends (close, discard, abandon, failed open), so a VM
+     * start/stop cannot leak it. Without memory the mount reads FAT through
+     * the provider. Device arrays carry only the pointer. */
+    struct blkdev_fat_window *fat_window;
 };
 int dos_file_volume_open(struct dos_file_volume *,struct block_cache *workspace,struct blkdev *logical_provider,bool writable);
 int dos_file_volume_close(struct dos_file_volume *);

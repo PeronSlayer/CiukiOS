@@ -351,9 +351,9 @@ static void lwin_put(struct blkdev_fat_window *w, uint64_t lba, uint32_t seq, ui
     __atomic_store_n(&slot->version,before+2,__ATOMIC_RELEASE);
 }
 static int logical_fat_read(struct fat_volume *v, uint64_t s, void *b) {
-    if (!lwin_sector(v,s)) return logical_device(v,BLK_READ,v->start+s,1,b);
-    struct blkdev_fat_window *w=&v->dev->fat_window;
-    uint32_t seq=__atomic_load_n(&w->seq,__ATOMIC_ACQUIRE), generation=v->dev->media_generation;
+    struct blkdev_fat_window *w=__atomic_load_n(&v->dev->fat_window,__ATOMIC_ACQUIRE);
+    if (!w || !lwin_sector(v,s)) return logical_device(v,BLK_READ,v->start+s,1,b);
+    uint32_t seq=__atomic_load_n(&v->dev->fat_seq,__ATOMIC_ACQUIRE), generation=v->dev->media_generation;
     if (lwin_get(w,v->start+s,seq,generation,b)) return 0;
     __atomic_add_fetch(&w->reads,1,__ATOMIC_RELAXED);
     int e=logical_device(v,BLK_READ,v->start+s,1,b);
@@ -2510,8 +2510,12 @@ static void mount_notice(struct fat_volume *v, const char *field, unsigned value
 static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, struct fat_prepare_cache *private) {
     memset(v,0,sizeof(*v)); v->cache=cache; v->dev=dev; v->start=start; v->sectors=sectors;
     /* fx-dosvm-beta1: a logical provider carries one mount; its FAT window
-     * starts empty whatever the device's previous owner left there. */
-    if (dev && dev->logical) { memset(dev->fat_window.slot,0,sizeof(dev->fat_window.slot)); blkdev_fat_changed(dev); }
+     * (fx-fatwindow: when its owner attached one) starts empty. */
+    if (dev && dev->logical) {
+        struct blkdev_fat_window *w=__atomic_load_n(&dev->fat_window,__ATOMIC_ACQUIRE);
+        if (w) memset(w->slot,0,sizeof(w->slot));
+        blkdev_fat_changed(dev);
+    }
     v->preparing=preparing; v->prepare_cache=private;
     if (!dev || dev->sector_size!=512 || !sectors || start>=dev->capacity || sectors>dev->capacity-start) return reject(v,"device/partition bounds");
     uint8_t b[512], other[512]; int e=readsec(v,0,b); if (e) return e;

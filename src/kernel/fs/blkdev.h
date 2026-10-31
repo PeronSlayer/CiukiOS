@@ -14,13 +14,19 @@ struct blkdev_stats {
     uint32_t service[4], service_max_ms;
 };
 /* fx-dosvm-beta1: FAT sectors fat.c read through a logical provider, which
- * has no block cache in front of FAT. Owned by fat.c, reset at its mount;
- * shared by the volume and its private reader views. seq counts writes
- * (fat.c's and the provider's own, blkdev_fat_changed); a slot is valid only
- * for the seq and media generation it was read under. */
+ * has no block cache in front of FAT; shared by the volume and its private
+ * reader views. The device's fat_seq counts writes (fat.c's and the
+ * provider's own, blkdev_fat_changed); a slot is valid only for the fat_seq
+ * and media generation it was read under.
+ * fx-fatwindow: the window is not part of the device (1,088 bytes in every
+ * blkdev grew the kernel BSS by 173 KiB: system_storage, USB hosts[], ATA
+ * channels[]). The owner of a logical mount attaches its own window for the
+ * mount's lifetime and detaches it before the storage goes away; production
+ * owner: struct dos_file_volume (open .. close/discard/abandon). Without a
+ * window fat.c reads FAT through the provider, as before fx-dosvm-beta1. */
 #define BLKDEV_FAT_WINDOW 2u
 struct blkdev_fat_slot { uint32_t version, seq, generation; bool valid; uint64_t lba; uint8_t data[512]; };
-struct blkdev_fat_window { uint32_t seq, next, hits, reads; struct blkdev_fat_slot slot[BLKDEV_FAT_WINDOW]; };
+struct blkdev_fat_window { uint32_t next, hits, reads; struct blkdev_fat_slot slot[BLKDEV_FAT_WINDOW]; };
 struct blkdev {
     /* One sector, bounded polling, no locks/allocation/scheduler. Optional
      * emergency crash recorder only; failure is never retried. */
@@ -56,9 +62,19 @@ struct blkdev {
      * retain value snapshots, never pointers to removable devices. */
     struct blkdev_stats stats;
     unsigned stats_unit; /* ATA master/slave; other single-device queues use 0 */
-    struct blkdev_fat_window fat_window;
+    struct blkdev_fat_window *fat_window; /* not owned; see blkdev_fat_window_attach */
+    uint32_t fat_seq;
 };
-static inline void blkdev_fat_changed(struct blkdev *d) { __atomic_add_fetch(&d->fat_window.seq,1,__ATOMIC_RELEASE); }
+static inline void blkdev_fat_changed(struct blkdev *d) { __atomic_add_fetch(&d->fat_seq,1,__ATOMIC_RELEASE); }
+/* Before the mount that uses it: a stale pointer left by an earlier owner is
+ * replaced, never followed. Detach only removes the caller's own window. */
+static inline void blkdev_fat_window_attach(struct blkdev *d, struct blkdev_fat_window *w) {
+    memset(w,0,sizeof(*w)); __atomic_store_n(&d->fat_window,w,__ATOMIC_RELEASE); blkdev_fat_changed(d);
+}
+static inline void blkdev_fat_window_detach(struct blkdev *d, struct blkdev_fat_window *w) {
+    struct blkdev_fat_window *expected=w;
+    (void)__atomic_compare_exchange_n(&d->fat_window,&expected,(struct blkdev_fat_window *)0,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
 static inline int blkdev_range(struct blkdev *d, uint64_t lba, uint32_t n) {
     if (!d || (d->sector_size != 512 && d->sector_size != 2048) || !n || lba >= d->capacity || n > d->capacity-lba) return -FS_EINVAL;
     return d->quarantined ? -FS_EQUARANTINED : 0;
