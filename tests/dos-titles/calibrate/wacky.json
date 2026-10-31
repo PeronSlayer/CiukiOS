@@ -360,7 +360,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-2",
@@ -385,13 +385,13 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-3",
       "group": "sound-setup",
       "screen": "Start SETUP.EXE: the setup menu (Controls highlighted)",
-      "instruction": "Run the setup program",
+      "instruction": "Run the setup program; fixed wait",
       "source_line": 108,
       "actions": [
         {
@@ -404,13 +404,13 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 30,
+        "timeout": 30,
+        "changed": false
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-4",
@@ -432,7 +432,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-5",
@@ -454,7 +454,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-6",
@@ -476,7 +476,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-7",
@@ -500,7 +500,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-8",
@@ -524,7 +524,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-9",
@@ -548,7 +548,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-10",
@@ -572,7 +572,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-11",
@@ -596,7 +596,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-12",
@@ -618,7 +618,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-13",
@@ -640,7 +640,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-14",
@@ -662,7 +662,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-15",
@@ -684,7 +684,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-16",
@@ -706,7 +706,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-17",
@@ -730,7 +730,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-18",
@@ -754,7 +754,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-19",
@@ -778,7 +778,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-20",
@@ -802,7 +802,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-21",
@@ -826,7 +826,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-22",
@@ -850,12 +850,12 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-23",
       "group": "sound-setup",
-      "screen": "Enter on SoundBlaster: \"Unknown Music error code. Press a key...\"",
+      "screen": "Enter on SoundBlaster: MUSIC/FX CONFIG (Sound fx device highlighted; SoundBlaster music selected)",
       "instruction": "Keys: ret",
       "source_line": 108,
       "actions": [
@@ -872,18 +872,18 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-24",
       "group": "sound-setup",
-      "screen": "Enter dismisses the error: \"Choose device for music\" (SoundBlaster highlighted)",
-      "instruction": "Keys: ret",
+      "screen": "Esc on MUSIC/FX CONFIG: the setup menu (Sound setup highlighted)",
+      "instruction": "Keys: esc",
       "source_line": 108,
       "actions": [
         {
           "keys": [
-            "ret"
+            "esc"
           ]
         }
       ],
@@ -894,124 +894,10 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "sound-setup-25",
-      "group": "sound-setup",
-      "screen": "Down 1/2",
-      "instruction": "Keys: down",
-      "source_line": 108,
-      "actions": [
-        {
-          "keys": [
-            "down"
-          ],
-          "pause": 0.6,
-          "hold": 0.2
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 3,
-        "timeout": 60,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-26",
-      "group": "sound-setup",
-      "screen": "Down 2/2: Adlib highlighted",
-      "instruction": "Keys: down",
-      "source_line": 108,
-      "actions": [
-        {
-          "keys": [
-            "down"
-          ],
-          "pause": 0.6,
-          "hold": 0.2
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 3,
-        "timeout": 60,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-27",
-      "group": "sound-setup",
-      "screen": "Enter on Adlib: the next screen (MUSIC/FX CONFIG, or an error)",
-      "instruction": "Keys: ret",
-      "source_line": 108,
-      "actions": [
-        {
-          "keys": [
-            "ret"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-28",
-      "group": "sound-setup",
-      "screen": "Exploration: esc (MUSIC/FX CONFIG or the setup menu expected)",
-      "instruction": "Keys: esc",
-      "source_line": 108,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-29",
-      "group": "sound-setup",
-      "screen": "Exploration: esc (the setup menu expected)",
-      "instruction": "Keys: esc",
-      "source_line": 108,
-      "actions": [
-        {
-          "keys": [
-            "esc"
-          ]
-        }
-      ],
-      "settle": {
-        "kind": "quiet",
-        "seconds": 4,
-        "timeout": 60,
-        "changed": true
-      },
-      "expectation": null,
-      "verified": false
-    },
-    {
-      "name": "sound-setup-30",
       "group": "sound-setup",
       "screen": "Esc at the setup menu: SETUP exits and reports the selected music and sound effects",
       "instruction": "Keys: esc",
@@ -1030,7 +916,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-1",
@@ -1055,7 +941,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-2",
@@ -1080,7 +966,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-3",
@@ -1105,7 +991,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     },
     {
       "name": "installed-return-4",
@@ -1130,7 +1016,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": false
+      "verified": true
     }
   ]
 }

@@ -109,7 +109,7 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake'):
+            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake', 'wacky'):
                 self.assertTrue(case['pending']['blocking'])
                 continue
             self.assertNotIn('pending', case)

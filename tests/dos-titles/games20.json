@@ -1710,7 +1710,48 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/wacky-installed",
-        "files": []
+        "files": [
+          {
+            "path": "MODEM.PCK",
+            "size": 5211,
+            "sha256": "d7abd6e673b4c5d780193f133219030f7a33301480ccb473e90b1b0af53fe5ba"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 391343,
+            "sha256": "b1b2f3051e9a52428dff58364e7246285d67eef8ede8d0c44b5454fd539273ef"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7440,
+            "sha256": "dd4c708ce870043f5de5941a525ec82ce01c54dee086791a9334fe058ce35340"
+          },
+          {
+            "path": "WACKY.CFG",
+            "size": 2778,
+            "sha256": "f5e889e4346b716208a4e9a39c2074eef0fcb275cd44405b6cbbefa0f96973d3"
+          },
+          {
+            "path": "WACKY.DAT",
+            "size": 4398948,
+            "sha256": "ae36b4204f1b44fbdb26294a45495e46616feffcb18e67d48de9324d76bed85f"
+          },
+          {
+            "path": "WW.EXE",
+            "size": 650437,
+            "sha256": "376260464dd60c1ac8ac1f88bb66f0e27b73458b855899e305518ea117a678bb"
+          },
+          {
+            "path": "WWHELP.EXE",
+            "size": 17801,
+            "sha256": "f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

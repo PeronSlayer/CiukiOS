@@ -863,7 +863,42 @@ gives the evidence run and its records:
     graphics".
   - The lead's rule: a DOS read must never fail into INT 24h because the host
     or the VM is slow.
-  - A quiet rerun follows.
+  - The quiet rerun `71d79b43` (no other exploration, only acc-t23) fails
+    the same way, so this is not load noise. The read before it held 923 ms
+    for `chain_steps=7242`. The failing 4-byte read of SW.GRP (26,056,769
+    bytes) held 2,002 ms for `chain_steps=12144 cache_hits=7241`, then
+    `err=-205`.
+  - Each seek-and-read walks the FAT chain from the first cluster, so the
+    cost grows with the file offset until the walk crosses the 2 s hold
+    limit.
+- rott (install, SNDSETUP): run `f874c4e0`, the same class as duke3d.
+  - The effects test plays (`play_dma=1 hz=11000 units=256`). Then come
+    `[dpmi] fail fn=000b bx=0` and `fn=0001 bx=0247`.
+  - After that, `irq_wait irq=7 isr=0080 depth=0` repeats 50 times, and the
+    screen after "8 bit mixing" never comes (steps 32-35 unmatched).
+
+**Wacky Wheels install promoted on 343a6682** (standing rule, reviewer Lead).
+fx-dpmiconf removed the DPMI 0601h refusal behind SETUP's "Unknown Music error
+code" (`451c839d`, bfb587cd). On 343a6682 there is no `[dpmi]` record besides
+the usual 0a00h and 0506h.
+
+Two route changes:
+- In `da19819f` the 4 s quiet settle on SETUP's start ended on the DOS/4GW
+  banner, so the Down was lost and Enter opened Controls. The start is now a
+  fixed 30 s wait.
+- Enter on SoundBlaster as music device now goes straight back to MUSIC/FX
+  CONFIG (`7552fb14`). The route then presses Esc to reach the setup menu and
+  Esc again to leave SETUP.
+
+The full route:
+- Sound fx device: SoundBlaster (Up 1/5 to 5/5), four voices, eight-bit
+  mixing.
+- Music device: SoundBlaster (Up 1/6 to 6/6 from Leave menu).
+- Then Esc, Esc.
+
+Exploration `f9f9dd9c`: 41/41 steps verified, 0 unmatched, measured 457 s
+(timeout 2,400 s). compare-installed PASS: 7 same + `WACKY.CFG` (written by
+SETUP).
 
 Bio Menace's quit (fx-biomquit) and the Hexen/TV/Duke3D first-frame window
 (fx-dosreveal) are fixed on 343a6682: Bio Menace `5c8a7080` and Hexen

@@ -8204,36 +8204,1136 @@
         {
           "name": "desktop-dosvm",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Desktop DOS VM launch and initial C: prompt",
-          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed."
+          "goal": "Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-31T02:22:49Z",
+            "profile": "qemu-t23",
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "f9f9dd9c",
+            "steps_identity": "fb937bd4a5e96f70539160b68fe60e4ccce4808a7f569e6b7f6ed165bdafd51d",
+            "measured_seconds": 457,
+            "steps": [
+              {
+                "name": "desktop-dosvm-1",
+                "actions": [],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9d8f6600a09d9fd1bbfeb22ac45ffb5b4f8644dcf99001306610e40ff7ed611c",
+                  "log": "eb6d146f299912634298f5303aea1926f108b90c7a9288b3f4f40764f431b0cb"
+                }
+              },
+              {
+                "name": "desktop-dosvm-2",
+                "actions": [
+                  {
+                    "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e7897ec6321f37c4f298370d8884803e3110b00c44d2e7161d3a09b792af4c45",
+                  "log": "08e650f256b7de75ba4bba51577a58a08b3018df1a3ca82fac82f824c59b4422"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "original-installer",
           "command": "D:\\SYSTEM\\MEDIA\\WACKY\\INSTALL.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch",
-          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WACKY; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WACKY as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally."
+          "goal": "Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\WACKY; run INSTALL.EXE to natural exit. Enter C:\\GAME\\WACKY as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-31T02:22:49Z",
+            "profile": "qemu-t23",
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "f9f9dd9c",
+            "steps_identity": "fb937bd4a5e96f70539160b68fe60e4ccce4808a7f569e6b7f6ed165bdafd51d",
+            "measured_seconds": 457,
+            "steps": [
+              {
+                "name": "original-installer-1",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "a4708c279b44ca07947ee085a223377a14184247d4116227476a75b96de34981",
+                  "log": "9fa80e20bbc94f6c6274fd2792942ad395907e16a8b1f6ea622853de03549641"
+                }
+              },
+              {
+                "name": "original-installer-2",
+                "actions": [
+                  {
+                    "text": "MD C:\\MEDIA\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "c40b537419c2100784549683243a41b1f4e14df977b67d4fe4d62a0991b7f115",
+                  "log": "660dabc808800f6a0f325af6dedc9e53ce02a6aeb533be7e475de6004eecc8f1"
+                }
+              },
+              {
+                "name": "original-installer-3",
+                "actions": [
+                  {
+                    "text": "COPY D:\\SYSTEM\\MEDIA\\WACKY\\*.* C:\\MEDIA\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 400,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "cbe4814e39f8f3ef58d9f9193d6f5aeab736ac8cbffaaa64b3a526dd709a91f8",
+                  "log": "fadd96c5d2d960310f9f7c5e40b8b1f672feba7f7b8ac4e036a308d1140683e2"
+                }
+              },
+              {
+                "name": "original-installer-4",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6833dd86c32ecbb45a13eef8435c455c29ebf4796b4159102f5bf6c99d3bcad9",
+                  "log": "d5ec38626662bf32d54b257d8931b056606e7faa626c380ab2ce797f61daafff"
+                }
+              },
+              {
+                "name": "original-installer-5",
+                "actions": [
+                  {
+                    "text": "CD C:\\MEDIA\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "76d3725c04f5d07b811a252268a99755a30e5769a3496ca5cf18ae05e2893367",
+                  "log": "3eeda112e6711c6a26619671d2386cecbd9e45a7c0de796c88bd69abc9ec1bb9"
+                }
+              },
+              {
+                "name": "original-installer-6",
+                "actions": [
+                  {
+                    "text": "INSTALL.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f35f2c623ed584053ffb118891d630a7f68500513d4a50b4649215fd7e6828a4",
+                  "log": "bc2f0cb0385f0a590eba0b73a8fe47c786d0ca1c99fbfdfa9747006bc92aad7f"
+                }
+              },
+              {
+                "name": "original-installer-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "793ca2356e1393dd99b1a28e82a5ee31aa741a86973b1f6290a6e3db79bbfd30",
+                  "log": "b6d2d7e2b526d3faac1f9b9d8ca777bb2d6555c44b45f837700c6d8007ec6ce0"
+                }
+              },
+              {
+                "name": "original-installer-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "daad48ec57d5e880bf2e88f46ee8dd71cd2fbd743d3cfbcca246e0d6ab5efaf1",
+                  "log": "306f2f1f51ae5d904bd657f72d8857e0e841584ebd1e1ed748dfb80dafccd122"
+                }
+              },
+              {
+                "name": "original-installer-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "end"
+                    ]
+                  },
+                  {
+                    "keys": [
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace",
+                      "backspace"
+                    ],
+                    "pause": 0.05
+                  },
+                  {
+                    "text": "C:\\GAME\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 1200,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "e6ae86021db9ec6a7b73243bf7ec48d975f21b22b245de0269f377f6874c2922",
+                  "log": "280c475747e31cb168a28a665dfea01e47651b6472c98aa9884ec1ac26ecf2f9"
+                }
+              },
+              {
+                "name": "original-installer-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "15b8563da59af36117f2b650378425cb301a770246a665e59769701731435028",
+                  "log": "20772048a9071333e2fc458bf782aa64a1acd27eb131a4ad4f50d9f9ad08d26a"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "sound-setup",
           "command": "C:\\GAME\\WACKY\\SETUP.EXE",
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "SETUP.EXE sound devices, music, port, IRQ, DMA, save and exit",
-          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens."
+          "goal": "Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-31T02:22:49Z",
+            "profile": "qemu-t23",
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "f9f9dd9c",
+            "steps_identity": "fb937bd4a5e96f70539160b68fe60e4ccce4808a7f569e6b7f6ed165bdafd51d",
+            "measured_seconds": 457,
+            "steps": [
+              {
+                "name": "sound-setup-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "d9f895bf102d09a83cbfc1860cfa2d5f6df374d3c4e9d9ec9729aad3c4d64db3",
+                  "log": "fefb1a9c5f4a07f71af0ffae61e7405606c4041818c4e09b9edd53ff52feabd7"
+                }
+              },
+              {
+                "name": "sound-setup-2",
+                "actions": [
+                  {
+                    "text": "CD C:\\GAME\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "7e827bf62e8e7ed95f9e94d37fc29c43d86e0e05b99abe1c2986de0a05b17b88",
+                  "log": "33104a45f382f20b8cfb35e5a8b0985802fff59aa1e40b0bf8017c63a3facaa0"
+                }
+              },
+              {
+                "name": "sound-setup-3",
+                "actions": [
+                  {
+                    "text": "SETUP.EXE"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "timeout",
+                  "seconds": 30,
+                  "timeout": 30,
+                  "changed": false
+                },
+                "expectation": null,
+                "result": "elapsed",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "8cdc5985bd382b44dbf4743848e1fcc30326d37944466e63b95377bc02619b9c",
+                  "log": "187064bc1279df1e0b60e247c2692e3edacdf1bab2c4518e064266e4131423e2"
+                }
+              },
+              {
+                "name": "sound-setup-4",
+                "actions": [
+                  {
+                    "keys": [
+                      "down"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "abed77e96789781899697afb0959de61f4343d53730ff4a20323b9180b71d482",
+                  "log": "97c59bb27248c769234db7079b6d278625111a90fd0c21153ea04ca483909fec"
+                }
+              },
+              {
+                "name": "sound-setup-5",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "967636174d32b16d5b21271db924eb08eda9fb6f94159b4847f19d5a469d743d",
+                  "log": "95e04bf5e91e94846942572f84ec2b93aa51ea6a51e601776d4583bdb09f6866"
+                }
+              },
+              {
+                "name": "sound-setup-6",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "59a2f3bf2721a186db86037e496edf8adf40b7802f70d061d6f289cec42fcd9a",
+                  "log": "f06c0a5ce17acec68b589164555ca9fc2e266bfc577b8254c465fd63dbdca095"
+                }
+              },
+              {
+                "name": "sound-setup-7",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "6467f95a2efda5731995250f5ab5f911741d8c9432496c274a9fcbb64c50ab30",
+                  "log": "75fd67f0ed51f377e99429eabcadca4564c05959beabc51c09c0772d7675e72b"
+                }
+              },
+              {
+                "name": "sound-setup-8",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "693912cbb5eac14102a5b2c5dfd5786619cb9d7e9b7e956c8c9dc57c86200f5f",
+                  "log": "8a6fcafc90fecd265cd2f1643e99eb9e6378ae26618b77757e03bf59c3fbe607"
+                }
+              },
+              {
+                "name": "sound-setup-9",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "dfffa62e868af7cef48bb24c23bc17ef56d78e9d25130ef2b8b2443ca3bb6585",
+                  "log": "a322dc033e6485dc679a0ff8b487469a897f146b2bff9be06b8f8222180bd48f"
+                }
+              },
+              {
+                "name": "sound-setup-10",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "5a8089e8c6f1a3084811d94ad9c86a508a815a70864a02b1367a31f3730ff876",
+                  "log": "c2193b7e35a3d758e2832381a4371f5ad87b6d79cfa83837116deac600d0f72e"
+                }
+              },
+              {
+                "name": "sound-setup-11",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "2855c6fbfe0434e9ff66a024fa89af35e9534cf7436e91ce580ee22be33e658d",
+                  "log": "a7588fb0b4a2e9b062db5a557eb099ce0f8e059853a2fd842f36809fb74781cc"
+                }
+              },
+              {
+                "name": "sound-setup-12",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "7ec991552d2b61d49d5f5058ceeee3ef9a8bee472906b33c4c1c3f105fdbe160",
+                  "log": "5b6c07ad9a9977f296d8bfe5d35418b489c82e96f78eac2935e6c8a101a9c302"
+                }
+              },
+              {
+                "name": "sound-setup-13",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "268554e381a44f236ae515c27351e0b8e6b30ba36fc66f029ff0b6ed1a56a45d",
+                  "log": "c2baa3e0a9a60306f0c6be7a32f3d5694e5e5b7760fe3b239d5d6d9ea779f282"
+                }
+              },
+              {
+                "name": "sound-setup-14",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "37db15167b5e38f9a8a3ec748be29bd3bcb51089062a64b0fa7db320616b8049",
+                  "log": "08cc93316d279258657d50cf2c0d884a8f13cea8fb6619112198e670af645f08"
+                }
+              },
+              {
+                "name": "sound-setup-15",
+                "actions": [
+                  {
+                    "keys": [
+                      "down"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "009230c81f4e383a1cbca30c7e7ee71d22a26ce41280129b25dfbaf548f30976",
+                  "log": "451dc5d36293d278f0554939cbd28aa7d8cce58304f511ee96242419c101cbbf"
+                }
+              },
+              {
+                "name": "sound-setup-16",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "1819a2f9a8e4338287fdbe524dde4ee7e99d78fa9c8d8495c56a07b3b494eabf",
+                  "log": "1a9b0e048f4409c4876c68155a7e3c324e9425b476e70acee6ade93bd8bfd558"
+                }
+              },
+              {
+                "name": "sound-setup-17",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "4c900e66f8c9c2eb31ea0d101aefe9f1485182a47bad6a69757db5adb6418145",
+                  "log": "00b9e8d40f156dcf811d8ebaea7b286a02f26ff683a91b7b562e8355ba6240ee"
+                }
+              },
+              {
+                "name": "sound-setup-18",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "3aa68bae20f3628d187fcaf8d4fe7895109ac54aab097760229a0f9bdbeb8c7d",
+                  "log": "30f1dc7e840c0b88fa879c90e43af4abc5d012088fd5c868c88d24f8eba3348c"
+                }
+              },
+              {
+                "name": "sound-setup-19",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "b7eb079894625cab465ffbf7edf9933c3609f8a93a6044560675e45a8b7d51e0",
+                  "log": "47437be571f75ea15e10ebd8d41cb1d560ce1651497c5cfcc40e860c4f284970"
+                }
+              },
+              {
+                "name": "sound-setup-20",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "82d505e99f4139a98428aa3384bf3e9f9e4c4bb589b1cf18d1ae72478ae37a91",
+                  "log": "2b09d2903bdaa2438f154f0fe97bad4d2f4fd17bd8a2dd95a95eea86ae019e10"
+                }
+              },
+              {
+                "name": "sound-setup-21",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "f676be477c94a643616faa0ba3f8cbb0f0f6e98876630f6f86380c84a9758392",
+                  "log": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+                }
+              },
+              {
+                "name": "sound-setup-22",
+                "actions": [
+                  {
+                    "keys": [
+                      "up"
+                    ],
+                    "pause": 0.6,
+                    "hold": 0.2
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 3,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "02bcd841871553a16f7c13d75c6d6d773616c8546ab8e5ae9644c1ae1c2a1c80",
+                  "log": "f7e0bb4a9b27fbb560e8d9e51ad790912e87f499a05b4f23d89bada0f6faedd3"
+                }
+              },
+              {
+                "name": "sound-setup-23",
+                "actions": [
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "9da4f35b3c00f5469e3b9d491f5e2957749bd3f90b9143495e2a8c11cf1ca0d6",
+                  "log": "02d2017800d8cb1e4170dd4008f15ebf586b4cc0ff7688ccb697779b093da2a6"
+                }
+              },
+              {
+                "name": "sound-setup-24",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 4,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "quiet",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "fd5fea4b7e75429fdd61fa6b13f96526251a2aa92df5374617a5a591e93f4ce2",
+                  "log": "df25eec7014254cbd826b8b6b821fd2769e4aab9123d372075a8f631d1a7917c"
+                }
+              },
+              {
+                "name": "sound-setup-25",
+                "actions": [
+                  {
+                    "keys": [
+                      "esc"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "24c640d5933c6e040b452d2cd5e356471082020dd58de046c587e681b65c91f4",
+                  "log": "ccd757f656cda8e178bb118d5370478f7a8bb9077a449895215184fe8ec8bbf6"
+                }
+              }
+            ]
+          }
         },
         {
           "name": "installed-return",
           "command": null,
-          "status": "needs-lead-calibration",
+          "status": "calibrated",
           "screen": "Natural return to the DOS prompt after original installer and sound configuration",
-          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\WACKY from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference."
+          "goal": "Record zero/natural installer and setup termination, capture C:\\GAME\\WACKY from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference.",
+          "calibration": {
+            "reviewer": "Lead",
+            "when": "2026-10-31T02:22:49Z",
+            "profile": "qemu-t23",
+            "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+            "run_id": "f9f9dd9c",
+            "steps_identity": "fb937bd4a5e96f70539160b68fe60e4ccce4808a7f569e6b7f6ed165bdafd51d",
+            "measured_seconds": 457,
+            "steps": [
+              {
+                "name": "installed-return-1",
+                "actions": [
+                  {
+                    "text": "C:"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "71be36e9b3e14f55c2d545986fe02701e63c41fbf65e42cb04febaa63e641905",
+                  "log": "01ad282e921a16abccd58da21dabcdbeb2e2835825046d4e9bf163589cf253b4"
+                }
+              },
+              {
+                "name": "installed-return-2",
+                "actions": [
+                  {
+                    "text": "CD \\"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "4c80da277d1b5e6af52c69416d52e9b5c8d85c7aecc11c2062819a0487c952a6",
+                  "log": "a4063989c1f9a561001ca54bf0fcbb33d3df1d441f431fa1b5e17d03860daa06"
+                }
+              },
+              {
+                "name": "installed-return-3",
+                "actions": [
+                  {
+                    "text": "DIR /W C:\\GAME\\WACKY"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "idle",
+                  "seconds": 3,
+                  "timeout": 120,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "idle",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "1955d7098caa24d8cba789e08920504d0949838136b498fcafc59ce2ddbf1aa5",
+                  "log": "862f73f5a2f66a044aed5bbc2af285e3e8143c933179fc0b2dba6d678b09af4c"
+                }
+              },
+              {
+                "name": "installed-return-4",
+                "actions": [
+                  {
+                    "text": "EXIT"
+                  },
+                  {
+                    "keys": [
+                      "ret"
+                    ]
+                  }
+                ],
+                "settle": {
+                  "kind": "quiet",
+                  "seconds": 5,
+                  "timeout": 60,
+                  "changed": true
+                },
+                "expectation": null,
+                "result": "matched",
+                "captures": {
+                  "txt": "ad99f3ae0f083ca01d609e89147003c0e193aa5449f28a05aee2bc5acd6ed27f",
+                  "png": "35a1359bc6602dec22b06c55b20da86ebe2f126fc2623cf93d797a7a166668a6",
+                  "log": "183ce9dced4b0b7b60c3a5701197e808ebe28bc47d7df5ebee75fc02ab01a38b"
+                }
+              }
+            ]
+          }
         }
       ],
       "comparison": {
         "reference_only": [],
         "installer_only": [],
-        "config": []
+        "config": [
+          "WACKY.CFG"
+        ]
       }
     },
     {
