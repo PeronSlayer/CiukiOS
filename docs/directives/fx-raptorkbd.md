@@ -30,3 +30,16 @@ The evidence is the Raptor gameplay calibration diagnosis `a6ac1e89` on Beta ima
 - Never commit or stage. No QEMU, `systemd-run` or image builds.
 - Never copy game bytes into tracked files.
 - Write the report to `build/codex/fx-raptorkbd-report.md`.
+
+## Lead decision (2026-10-31 19:36)
+
+The implementer's analysis is accepted. Raptor's protected-mode IRQ 1 handler is correct (`int9=0` is DPMI 0.9 §2.4 behaviour). The key was lost because the F3-44 forced IF delivered IRQ 1 inside the dialog's seven-instruction CLI…STI region, after a 2 ms host deschedule.
+
+Accepted:
+- **Traced regions.** A CLI region traced since its own CLI keeps IF clear for up to 64 recovery steps (`DPMI_IF_TRACE_STEPS`).
+- **STI.** A pending IRQ at an STI is delivered after the following instruction, as the Intel SDM describes. The two host assertions that described the old "STI is never stepped" rule are updated.
+- **0900h.** It does not start a proof, the conservative choice.
+
+The `execution-abi.md` F3-44 amendment is accepted with the merge.
+
+The STI change affects every DOS/4GW CLI/STI loop. The next image's acceptance and the Warcraft II, DOOM and Duke Nukem 3D gameplay replays are its runtime check.
