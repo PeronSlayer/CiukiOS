@@ -186,7 +186,11 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
 {
     (void)arg;
     uint32_t result = 0;
-    if (v->fullscreen && !v->vbe_mode) return dosvm_fullscreen_port(port,width,write,value);
+    if (v->fullscreen && !v->vbe_mode) {
+        int e = dosvm_fullscreen_port(port,width,write,value);
+        if (!e && !write) dosvm_fullscreen_status(v,port,width,value); /* fx-war2ret */
+        return e;
+    }
     /* Indexed OUTW/OUTD address consecutive ports, low byte first. Bytes past
      * the registered 3B0h-3DFh range belong to no device: all ones/ignored. */
     bool window = false;

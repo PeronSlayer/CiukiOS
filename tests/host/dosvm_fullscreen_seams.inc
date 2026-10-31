@@ -99,9 +99,19 @@ int display_fullscreen_checkpoint(const char *step,int result)
     return fs_fail_checkpoint && !strcmp(step,fs_fail_checkpoint) ? -EIO : 0;
 }
 uint32_t grants_display_pid(void) { return 10; }
+/* fx-war2ret: QEMU's std VGA by default answers Input Status 1 with VR and
+ * DE inverted on every read (hw/display/vga.c vga_dumb_retrace); the read
+ * still resets the attribute flip-flop. fs_status_reads counts adapter reads. */
+static bool fs_dumb_retrace;
+static uint8_t fs_st01;
+static unsigned fs_status_reads;
 static uint8_t inb(uint16_t p)
 {
     uint8_t byte=cvga_read_port(&fs_card,p,0);
+    if (p==0x3BA || p==0x3DA) {
+        fs_status_reads++;
+        if (fs_dumb_retrace) byte=fs_st01^=9;
+    }
     return fs_stuck_blank && p==0x3C5 && fs_card.seq_index==1 ? byte|0x20 : byte;
 }
 static void outb(uint16_t p,uint8_t b) {
@@ -109,6 +119,7 @@ static void outb(uint16_t p,uint8_t b) {
     cvga_write_port(&fs_card,p,b);
 }
 void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
+void arch_vga_status_trap(void) { arch_vga_status_bitmap(fs_bitmap); }
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
 int display_fullscreen_begin(uint16_t mode)

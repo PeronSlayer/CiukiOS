@@ -85,6 +85,49 @@ static void fs_out(void *arg, uint16_t p, uint8_t v) { (void)arg; if (fs_access(
 static uint8_t fs_read(void *arg, unsigned a) { return fs_access() ? ((volatile uint8_t *)arg)[a] : 0xFF; }
 static void fs_write(void *arg, unsigned a, uint8_t v) { if (fs_access()) ((volatile uint8_t *)arg)[a]=v; }
 static struct vga_hardware_bus hardware;
+/* fx-war2ret (acc-dos-games war2, Beta ee36794b, run 07899f25): a VGA full
+ * screen passes Input Status 1 to the adapter with the other VGA ports, as
+ * Windows 98 gives a full-screen VM the display. An adapter whose VR bit
+ * does not follow its scanout cannot time a guest's retrace loop: QEMU's
+ * std VGA by default inverts VR and DE on every read (hw/display/vga.c
+ * vga_dumb_retrace, "just toggle to fool polling"). The Miles SB16.DIG
+ * that Warcraft II installs again after its first mode 13h waits at most
+ * 35 vertical retraces for its one-frame DMA interrupt; on that adapter
+ * the wait ended after about 70 reads, AIL_install_DIG_INI failed and the
+ * game stopped in text mode with "Error resetting digital sound.". Such an
+ * adapter keeps 3BAh/3DAh trapped (dosvm_fullscreen_switch) and their VR
+ * and DE bits come from the VM's retrace clock (dosvm_vga_status), as in
+ * the window; every other port and the aperture stay the guest's. A real
+ * VR pulse lasts two scan lines (64 us at 31.5 kHz) and a frame 14-17 ms,
+ * so back-to-back reads see at most one edge; one inversion per read is
+ * not a scanout. docs/validation/fx-war2ret.md. */
+#define FS_STATUS_READS 16u
+static bool fullscreen_status_virtual;
+static unsigned status_toggles(const struct vga_hardware_bus *b)
+{
+    uint16_t port=b->in(b->arg,0x3CC)&1 ? 0x3DA : 0x3BA;
+    uint8_t last=b->in(b->arg,port)&8;
+    unsigned toggles=0;
+    for (unsigned i=1;i<FS_STATUS_READS;i++) {
+        uint8_t now=b->in(b->arg,port)&8;
+        toggles+=now!=last; last=now;
+    }
+    return toggles;
+}
+/* A trapped status read of the owner VM: dosvm_fullscreen_port has read
+ * the adapter (resetting its attribute flip-flop, keeping its other bits);
+ * VR (bit 3) and DE (bit 0) follow the VM's retrace clock instead. */
+void dosvm_fullscreen_status(struct dosvm *v, uint16_t port, unsigned width, uint32_t *value)
+{
+    if (!fullscreen_status_virtual || fullscreen_owner!=v || !v->fullscreen || v->vbe_mode || fullscreen_revoked) return;
+    for (unsigned i=0;i<width;i++) {
+        unsigned p=(unsigned)port+i;
+        if (p!=0x3BA && p!=0x3DA) continue;
+        if (p!=(inb(0x3CC)&1 ? 0x3DAu : 0x3BAu)) continue; /* the other address decodes nothing */
+        uint32_t bits=dosvm_vga_status(v,g_ticks)&9u;
+        *value=(*value&~(9u<<(8*i)))|(bits<<(8*i));
+    }
+}
 static struct vga_sentry sentry;
 static struct dosvm_key sentry_pending;
 static uint64_t sentry_next;
@@ -268,10 +311,12 @@ bool dosvm_fullscreen_active(struct dosvm_key key)
 { return fullscreen_owner && same_key(key,fullscreen_owner->info.key); }
 void dosvm_fullscreen_switch(const struct task *t)
 {
-    arch_vga_io(fullscreen_owner && fullscreen_owner->fullscreen &&
+    bool owner=fullscreen_owner && fullscreen_owner->fullscreen &&
         !fullscreen_linear &&
         !fullscreen_owner->fullscreen_hold && fullscreen_owner->info.state<DOSVM_STOPPING &&
-        fullscreen_owner->task==t);
+        fullscreen_owner->task==t;
+    arch_vga_io(owner);
+    if (owner && fullscreen_status_virtual) arch_vga_status_trap(); /* fx-war2ret */
 }
 static void unhold(struct dosvm *v)
 {
@@ -423,7 +468,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_busy=true;
     fullscreen_service_task=g_current;
     boost=boost_begin();
-    fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false;
+    fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false; fullscreen_status_virtual=false;
     fullscreen_park_timeout=false;
     v->fullscreen_error=0; v->fullscreen_retry=false;
     v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
@@ -461,6 +506,10 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         (void)dosvm_vbe_direct_enter(v); /* any refusal retains the copy path */
         e=0;
     } else {
+        /* fx-war2ret: before the load, whose last step restores the
+         * guest's attribute flip-flop that these reads reset. */
+        unsigned toggles=status_toggles(&hardware);
+        fullscreen_status_virtual=toggles==FS_STATUS_READS-1;
         vga_hardware_load(&v->vga,&hardware);
         bad=vga_hardware_verify(&v->vga,&hardware);
     }
@@ -497,6 +546,9 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     klog("[dosvm] fullscreen=1 vm=%u generation=%u mode=%u",key.id,key.generation,mode);
     klog("[dosvm] fullscreen_watch vm=%u generation=%u tick=%llu first_frame_limit_ms=%u progress_ms=%u",
         key.id,key.generation,g_ticks,FS_FIRST_FRAME_MAX_MS,FS_PROGRESS_MS);
+    if (fullscreen_status_virtual)
+        klog("[dosvm] fullscreen_status vm=%u generation=%u adapter=toggling reads=%u source=vm-clock",
+            key.id,key.generation,FS_STATUS_READS);
     goto resume;
 rollback:
     {

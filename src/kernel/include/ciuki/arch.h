@@ -29,6 +29,7 @@ void tss_set_kernel_stack(uint32_t esp0);
 struct arch_io_range;
 void arch_io_install(const struct arch_io_range *, unsigned count); /* IF=0 */
 void arch_vga_io(bool enabled); /* current task only; IOPL remains zero */
+void arch_vga_status_trap(void); /* fx-war2ret: after arch_vga_io(true), 3BAh/3DAh exit again */
 void df_tss_init(uint32_t cr3);
 
 /* f3-04: the LDT descriptor of the running DOS VM's DPMI clients

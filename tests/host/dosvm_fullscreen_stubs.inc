@@ -24,3 +24,5 @@ int display_fullscreen_write(uint32_t off,const void *p,uint32_t n)
 { (void)off;(void)p;(void)n;return -EOPNOTSUPP; }
 int dosvm_fullscreen_port(uint16_t p,unsigned n,bool w,uint32_t *v)
 { (void)p;(void)n;(void)w;(void)v; abort(); }
+void dosvm_fullscreen_status(struct dosvm *v,uint16_t p,unsigned n,uint32_t *x)
+{ (void)v;(void)p;(void)n;(void)x; abort(); }

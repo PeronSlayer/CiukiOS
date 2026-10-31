@@ -15,4 +15,11 @@ static inline void arch_vga_bitmap(uint8_t *bitmap, bool enabled)
         else bitmap[port/8]|=(uint8_t)(1u<<(port%8));
     }
 }
+/* fx-war2ret: deny Input Status 1 (3BAh mono, 3DAh colour) again after
+ * arch_vga_bitmap(..., true), so its reads exit to the monitor. */
+static inline void arch_vga_status_bitmap(uint8_t *bitmap)
+{
+    bitmap[0x3BA/8]|=(uint8_t)(1u<<(0x3BA%8));
+    bitmap[0x3DA/8]|=(uint8_t)(1u<<(0x3DA%8));
+}
 #endif
