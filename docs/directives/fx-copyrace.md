@@ -47,3 +47,22 @@ No production cause was found.
 - **What merges.** The diagnostics and audits merge into integration 11b: test-only changes, plus the shared `client_desc` declaration glue.
 - **Every later run carries the evidence.** From now on every H57 run on every line reports a replay mismatch with its offset, logical LBA, journal header offset, batch ordinal and journal byte.
 - **The block becomes a sentinel.** The Beta-image block is lifted, with a standing rule: any recurrence of a replay data mismatch, in a host suite, a calibration or an acceptance run, blocks the image again and reopens this directive with that evidence.
+
+## Reopened 2026-10-31 06:37 (lead): two recurrences on the Beta line
+
+The sentinel tripped twice on the Beta line after fx-dosvm-beta1, fx-fatwindow, fx-dpmi21 and fx-irqstack were merged:
+- **Lead verification of wt/fx-irqstack merged with the Beta line** (`build/lead-scratch/verify-irqstack/h57.log`). H57 `space-copy` exited -6, and the replay read zeros from offset 28,708,864 to the end.
+- **The irqstack agent's rerun on the same tree**, 1 of 6 space-only runs. The replay lost `C:\GROW.DAT` entirely. The log is `/home/peronslayer/Desktop/CiukiOS-wt-fx-irqstack/build/codex/evidence/fx-irqstack-merge-space-copy-grow-dat-missing.log`.
+
+The H57 harness binary is byte-identical to the Beta line's (`a11938886`), where 36 of 36 runs passed. So the failure rate is low, and the cause is already on the Beta line.
+
+**Lead hypothesis, to check first.** fx-dosvm-beta1 item 1 added a FAT sector window for logical providers: the DOS VM's private disk. fx-fatwindow then moved it to an allocation owned by `dos_file_volume` (see `docs/validation/fx-dosvm-beta1.md`). The window is valid only for the write sequence and media generation it was read under. A path that changes FAT sectors on the provider without advancing `fat_seq` would let fat.c read a stale FAT, which would lose a chain (the file) or truncate it (the zeros):
+- journal replay;
+- the save store;
+- a lazy-run drain;
+- the dos_save commit;
+- any raw sector write.
+
+Audit every writer of the provider against `blkdev_fat_changed`/`fat_seq`. Then confirm or refute the hypothesis with a deterministic interleaving test before anything else.
+
+The image stays blocked until this is explained and fixed. The implementer is a Claude agent while Codex is out; scope and rules are unchanged.
