@@ -22,6 +22,12 @@ void vga_hardware_capture(cvga_state *, const struct vga_hardware_bus *);
 #define VGA_HARDWARE_ALL_PAGES 0xFFFFu
 uint16_t vga_hardware_capture_pages(cvga_state *, const struct vga_hardware_bus *, uint16_t pages,
                                     bool (*expired)(void *), void *);
+/* fx-egablank: capture_pages before a full-screen BIOS service while the
+ * guest's display stays up. The internal palette (attribute 00h-0Fh) reads
+ * back only with the display disabled (IBM VGA: Palette Address Source
+ * clear), so it is read only with `palette`; otherwise the model keeps its
+ * own values for those sixteen registers. */
+uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette);
 void vga_hardware_load(const cvga_state *, const struct vga_hardware_bus *);
 /* Native providers bracket the planar transfer with their chipset aperture
  * controls and keep scanout blank until panel/streams have been restored. */
@@ -31,4 +37,44 @@ void vga_hardware_load_blanked(const cvga_state *, const struct vga_hardware_bus
 void vga_hardware_unblank(const cvga_state *, const struct vga_hardware_bus *);
 /* Bit 0: misc/enable, 1: sequencer, 2: GC, 3: CRTC, 4: attribute. */
 unsigned vga_hardware_verify(const cvga_state *, const struct vga_hardware_bus *);
+/* fx-egablank: the adapter registers one full-screen BIOS transfer began
+ * from (the capture's model), compared with the model when it ends. */
+struct vga_hardware_regs {
+    uint8_t misc, feature, seq[5], gc[9], crtc[25], attr[21];
+    uint8_t dac_mask, dac[256][3], latch[4];
+};
+void vga_hardware_regs_save(struct vga_hardware_regs *, const cvga_state *);
+/* What a synthetic VGA BIOS service changed since `was`, written as the
+ * service writes it on a real VGA: only changed registers, each attribute
+ * register behind its own Palette Address Source gap, and only the plane
+ * granules set in `damage` (CVGA_DIRTY_GRANULE bytes per bit) with scanout
+ * left as programmed. No synchronous reset, screen-off or full reload, so
+ * a page flip (AH=05h: CRTC 0Ch/0Dh) or palette load (AH=10h) keeps the
+ * display. Returns false, writing nothing, when Miscellaneous Output or
+ * the sequencer reset/clocking registers changed (IBM VGA: those changes
+ * need a synchronous reset); the caller then loads everything. */
+bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *,
+                         const uint8_t damage[4][CVGA_DIRTY_BYTES], const struct vga_hardware_bus *);
+/* Internal palette registers `which` (bit n: 0nh) from the adapter whose
+ * registers are `was`, for a full load that follows; the display is
+ * disabled while they are read and stays so until that load. */
+void vga_hardware_read_palette(cvga_state *, const struct vga_hardware_regs *was, uint16_t which,
+                               const struct vga_hardware_bus *);
+/* fx-egablank: the Attribute Address register (3C0h: index and Palette
+ * Address Source), read after the Input Status 1 read (`status`, 3BAh or
+ * 3DAh) that selects the flip-flop's index state. IBM VGA returns it from
+ * 3C0h in either state; QEMU's std VGA returns 00h while the flip-flop
+ * selects data (hw/display/vga.c vga_ioport_read, VGA_ATT_W), which a
+ * restore wrote back as source clear: a display disabled until the guest
+ * wrote an index again. *data: the first read differed, so the flip-flop
+ * was in its data state (visible only where the adapter hides the address
+ * there). The flip-flop is left in its index state. */
+static inline uint8_t vga_attr_address(const struct vga_hardware_bus *b, uint16_t status, bool *data)
+{
+    uint8_t seen=b->in(b->arg,0x3C0);
+    (void)b->in(b->arg,status);
+    uint8_t index=b->in(b->arg,0x3C0);
+    *data=seen!=index;
+    return index;
+}
 #endif

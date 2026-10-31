@@ -161,20 +161,67 @@ static uint16_t dirty_planes(uint32_t pages)
     for (unsigned g=0;g<32;g++) if (pages&(1u<<g)) planes|=(uint16_t)((1u<<(g&15))|(1u<<((g+8)&15)));
     return planes;
 }
+/* fx-egablank (Cosmo, mode 0Dh, Beta image f3fbac42): each guest INT 10h
+ * in full screen (a page flip AH=05h, a palette register AX=1000h) reloaded
+ * every register and all 256 KiB of planes with the screen off and the
+ * Palette Address Source clear, a display QEMU does not show (hw/display/
+ * vga.c vga_update_display: ar_index bit 5 clear is GMODE_BLANK); see
+ * docs/validation/fx-egablank.md. transfer_regs: the adapter's registers
+ * when the transfer began; transfer_damage: the model's presenter damage
+ * until then, kept apart so that v->vga.dirty holds the service's own
+ * stores. The internal palette reads back only with the display disabled,
+ * so only the services that return it (AX=1007h, 1009h) read it; for the
+ * others its sixteen registers hold PALETTE_UNKNOWN (no 6-bit value) in
+ * the model and in transfer_regs while the service runs. A store, even of
+ * the value the register had, then differs and is written; the rest keep
+ * transfer_palette (the model's) and the adapter keeps what the guest
+ * loaded itself. */
+#define PALETTE_UNKNOWN 0xFFu
+static struct vga_hardware_regs transfer_regs;
+static uint8_t transfer_damage[4][CVGA_DIRTY_BYTES];
+static uint8_t transfer_palette[16];
+static struct dosvm *transfer_model;
+static void transfer_restore(struct dosvm *v)
+{
+    if (transfer_model!=v) return;
+    for (unsigned p=0;p<4;p++) for (unsigned i=0;i<CVGA_DIRTY_BYTES;i++) v->vga.dirty[p][i]|=transfer_damage[p][i];
+    for (unsigned i=0;i<16;i++) if (v->vga.attr[i]==PALETTE_UNKNOWN) v->vga.attr[i]=transfer_palette[i];
+    transfer_model=0;
+}
 void dosvm_fullscreen_model_begin(struct dosvm *v)
 {
     if (!v->fullscreen) return;
     sentry_clear();
+    transfer_restore(v); /* a begin without its end (a VBE mode change) */
     transfer_vm=v;
     /* fx-22: the adapter differs from the model only where the guest wrote. */
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
-    (void)vga_hardware_capture_pages(&v->vga,&hardware,dirty_planes(pages),0,0);
+    bool palette=v->fullscreen_transfer_ax==0x1007 || v->fullscreen_transfer_ax==0x1009;
+    (void)vga_hardware_capture_service(&v->vga,&hardware,dirty_planes(pages),palette);
+    for (unsigned i=0;i<16;i++) {
+        transfer_palette[i]=v->vga.attr[i];
+        if (!palette) v->vga.attr[i]=PALETTE_UNKNOWN;
+    }
+    vga_hardware_regs_save(&transfer_regs,&v->vga);
+    memcpy(transfer_damage,v->vga.dirty,sizeof(transfer_damage));
+    memset(v->vga.dirty,0,sizeof(v->vga.dirty)); transfer_model=v;
     v->fullscreen_model=true;
 }
 void dosvm_fullscreen_model_end(struct dosvm *v)
 {
-    if (!v->fullscreen) { if (transfer_vm==v) transfer_vm=0; return; }
-    vga_hardware_load(&v->vga,&hardware);
+    if (!v->fullscreen) { transfer_restore(v); if (transfer_vm==v) transfer_vm=0; return; }
+    /* fx-egablank: what the service changed, as a VGA BIOS writes it; a
+     * clock change that needs a synchronous reset loads everything. */
+    bool updated=transfer_model==v && vga_hardware_update(&transfer_regs,&v->vga,v->vga.dirty,&hardware);
+    if (!updated && transfer_model==v) {
+        /* The full load writes the internal palette too: what the guest
+         * loaded itself, where the service stored nothing. */
+        uint16_t unknown=0;
+        for (unsigned i=0;i<16;i++) if (v->vga.attr[i]==PALETTE_UNKNOWN) unknown|=(uint16_t)(1u<<i);
+        if (unknown) vga_hardware_read_palette(&v->vga,&transfer_regs,unknown,&hardware);
+    }
+    transfer_restore(v);
+    if (!updated) vga_hardware_load(&v->vga,&hardware);
     if (!fullscreen_revoked) {
         /* Model and adapter agree again: restart the dirty record. */
         uint32_t flags=irq_save(); (void)collect_dirty(v,true); fullscreen_dirty=0; irq_restore(flags);
@@ -531,7 +578,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     display_fullscreen_checkpoint("vga-captured",capture_lost ? -ETIMEDOUT : 0);
     if (transfer_vm==v) transfer_vm=0;
     fullscreen_dirty=0;
-    v->fullscreen_model=false;
+    v->fullscreen_model=false; transfer_restore(v);
     v->video_presented=false; v->video_lut_valid=false; v->video_read_window=false;
     /* fx-acc4 (acc-dos-games war2, e66ad0a4): the window states its layout
      * again after every return, as after a mode change, even when it equals

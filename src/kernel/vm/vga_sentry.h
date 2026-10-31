@@ -16,11 +16,15 @@ static inline void vga_sentry_restore(struct vga_sentry *s,const struct vga_hard
         b->out(b->arg,0x3C5,(current&~0x20u)|(s->saved&0x20u));
         b->out(b->arg,0x3C4,index);
     } else if (s->effect==2) {
-        uint8_t index=b->in(b->arg,0x3C0);
-        b->in(b->arg,sentry_status(b)); b->out(b->arg,0x3C0,0x31);
+        /* fx-egablank: the guest's address and flip-flop state come back
+         * (vga_attr_address: QEMU hides the address in the data state). */
+        bool data; uint16_t status=sentry_status(b);
+        uint8_t index=vga_attr_address(b,status,&data);
+        b->out(b->arg,0x3C0,0x31);
         /* A guest may have changed its border meanwhile. Keep that write. */
         if (b->in(b->arg,0x3C1)==s->shown) b->out(b->arg,0x3C0,s->saved);
-        b->in(b->arg,sentry_status(b)); b->out(b->arg,0x3C0,index);
+        b->in(b->arg,status); b->out(b->arg,0x3C0,index);
+        if (!data) b->in(b->arg,status);
     }
     s->effect=0;
 }
@@ -34,11 +38,13 @@ static inline void vga_sentry_begin(struct vga_sentry *s,const struct vga_hardwa
         b->out(b->arg,0x3C4,1); s->saved=b->in(b->arg,0x3C5);
         b->out(b->arg,0x3C5,s->saved|0x20); b->out(b->arg,0x3C4,index);
     } else if (effect==2) {
-        uint8_t index=b->in(b->arg,0x3C0);
-        b->in(b->arg,sentry_status(b)); b->out(b->arg,0x3C0,0x31);
+        bool data; uint16_t status=sentry_status(b);
+        uint8_t index=vga_attr_address(b,status,&data);
+        b->out(b->arg,0x3C0,0x31);
         s->saved=b->in(b->arg,0x3C1); s->shown=s->saved^0x3f;
         b->out(b->arg,0x3C0,s->shown);
-        b->in(b->arg,sentry_status(b)); b->out(b->arg,0x3C0,index);
+        b->in(b->arg,status); b->out(b->arg,0x3C0,index);
+        if (!data) b->in(b->arg,status);
     } else return;
     s->effect=effect; s->until=now+250;
 }

@@ -9,8 +9,14 @@ static void card_write(void *arg,unsigned a,uint8_t b) { card_access();cvga_writ
 static uint8_t card_in(void *arg,uint16_t p) { return cvga_read_port(arg,p,0); }
 static void card_out(void *arg,uint16_t p,uint8_t b) { cvga_write_port(arg,p,b); }
 static struct vga_hardware_bus card_bus={&fs_card,card_in,card_out,card_read,card_write,true};
-/* QEMU's std VGA has no 3C3h handler and reads 00h (hw/display/vga.c). */
-static uint8_t qemu_in(void *arg,uint16_t p) { return p==0x3C3 ? 0 : cvga_read_port(arg,p,0); }
+/* QEMU's std VGA has no 3C3h handler and reads 00h (hw/display/vga.c);
+ * fx-egablank: 3C0h reads 00h while the attribute flip-flop selects data
+ * (vga_ioport_read, VGA_ATT_W). */
+static uint8_t qemu_in(void *arg,uint16_t p)
+{
+    const cvga_state *c=arg;
+    return p==0x3C3 || (p==0x3C0 && c->attr_data_phase) ? 0 : cvga_read_port(arg,p,0);
+}
 static void qemu_out(void *arg,uint16_t p,uint8_t b) { if (p!=0x3C3) cvga_write_port(arg,p,b); }
 static struct vga_hardware_bus qemu_bus={&fs_card,qemu_in,qemu_out,card_read,card_write,false};
 static struct dosvm *fs_waiting_vm;
@@ -89,6 +95,8 @@ static void test_fullscreen_transport(void)
         CHECK(!memcmp(fs_saved.dac,fs_captured.dac,sizeof(fs_card.dac)));
         CHECK(fs_captured.seq_index==fs_saved.seq_index && fs_captured.gc_index==fs_saved.gc_index &&
               fs_captured.crtc_index==fs_saved.crtc_index && fs_captured.attr_index==fs_saved.attr_index);
+        /* fx-egablank: the flip-flop QEMU shows is captured and left as found. */
+        CHECK(fs_captured.attr_data_phase && fs_card.attr_data_phase && fs_card.attr_index==0x32);
         cvga_geometry geometry;
         CHECK(cvga_get_geometry(&fs_captured,&geometry) && !geometry.blank);
         uint8_t captured_row[720],saved_row[720];

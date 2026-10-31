@@ -1259,6 +1259,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
+#include "dosvm_egablank_test.inc"  /* fx-egablank: full-screen BIOS services keep the display */
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_irqcrash_test.inc"
@@ -1266,6 +1267,12 @@ int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_HOCUSVGA")) { test_hocusvga(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_EGABLANK")) { /* fx-egablank: 1, transport or sequence */
+        const char *only = getenv("CIUKI_VM_EGABLANK");
+        if (strcmp(only, "sequence")) test_fullscreen_transport();
+        if (strcmp(only, "transport")) test_egablank();
+        printf("fx-egablank checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0INT")) { test_irq0int(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_KBDLOSS")) { test_kbdloss(); free(ram); fflush(stdout); return 0; }
@@ -1343,6 +1350,7 @@ int main(void)
     test_dpmi_memory();
     test_video();
     test_hocusvga();
+    test_egablank();
     test_programmatic_clipboard();
     test_wait_present();
     test_vm_audio();
