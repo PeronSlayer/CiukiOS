@@ -52,3 +52,20 @@ In the failing runs, `JAZZ.EXE` returns right after the ninth demand-load fault 
 - Never commit or stage. No QEMU, `systemd-run` or image builds.
 - Never copy game bytes into tracked files. A scratch copy of the shareware archive (`build/downloads/dos-titles/`, read-only) may be traced outside the repository and deleted afterwards.
 - Write the report to `build/codex/fx-jazznp-report.md`.
+
+## Lead decision (2026-10-31 20:44)
+
+The implementer did not reproduce the exit on the host. Five checks found no defect:
+- the install trees of the failed runs match the archive;
+- 110 RTM demand loads were replayed on the production monitor, on both guests;
+- about 150 timing variants were run;
+- 15,552 runs of the RTM protocol at every IRQ boundary pass;
+- the two failed runs' overlays were checked.
+
+The change is merged as diagnostics only. The first record of each exception vector is always written, every record carries `suppressed=`, and every client termination prints `[dpmi] exit ... code= exceptions= suppressed= last=`.
+
+Two causes stay open:
+- **fx-raptorkbd's class:** a forced IF inside a CLI region traced since its CLI. fx-raptorkbd's fix is integrated alongside, and RTM's loader runs such regions.
+- **The host RAM fault:** run `17d4edfd` was among the runs rerun after page-cache eviction.
+
+The Jazz calibration is rerun on the next image. If it fails, the `[dpmi] exit` record names the cause and the directive is reopened.
