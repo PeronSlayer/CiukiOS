@@ -379,6 +379,11 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     memset(cl, 0, sizeof(*cl));
     d->clients--;
     d->stats.terminations++;
+    /* fx-tfleak: the ended client's loose tokens and its own TF state. */
+    unsigned loose = 0;
+    for (unsigned i = 0; i < d->if_loose; i++) if (d->loose[i].client <= d->clients) d->loose[loose++] = d->loose[i];
+    d->if_loose = (uint8_t)loose;
+    d->client_tf = false;
     if (!d->clients) { dpmi_unwind(v, 0); reset(v); }
     else {
         d->if_armed = d->client[d->clients - 1].suspended_if_armed;

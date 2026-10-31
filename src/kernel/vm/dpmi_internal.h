@@ -134,14 +134,24 @@ struct dpmi_callback { bool used; uint16_t sel, struct_sel; uint32_t off, struct
 /* 2026-10-25: a saved flags image the monitor planted TF in at a CLI
  * (dpmi_dispatch.c arm_flags_image). A stack image (PUSHF; CLI) can be
  * proven popped or overwritten later; a register image (PUSHF; POP r; CLI)
- * cannot, and is forgotten at the next arm as before. */
+ * cannot, and is forgotten at the next arm as before. fx-tfleak: a
+ * forgotten image whose TF was not taken out leaves a loose token. */
 #define DPMI_IF_ARMED_MAX 8u
 struct dpmi_armed {
     uint32_t offset, image;          /* SS:offset of a stack image, planted value */
     uint16_t ss;
-    uint8_t width, client;
+    uint8_t width, client, depth;    /* depth: host records when it was planted */
     bool stack;
     bool popped;                    /* observed past ESP: never an enclosing image again */
+};
+/* fx-tfleak (2026-10-31): a planted TF that lost its owner while it may
+ * still be loaded (dpmi_dispatch.c loose_add). It claims one otherwise
+ * unowned single step of its client at its depth within DPMI_IF_LOOSE_MS. */
+#define DPMI_IF_LOOSE_MAX 8u
+#define DPMI_IF_LOOSE_MS 1000u
+struct dpmi_loose {
+    uint64_t tick;
+    uint8_t client, depth;
 };
 struct dpmi_client {
     uint8_t suspended_if_armed;      /* parent's deferred flags restores across a child */
@@ -179,6 +189,7 @@ struct dpmi_cli_stats {
     uint32_t candidates, hits, proved, control, pattern, missed;
     uint32_t seeds, seeds_skipped, irq_proofs, irq_proofs_skipped;
     uint32_t unprovable;            /* t23-dosperf: no PUSHF/POP r before the CLI */
+    uint32_t loose, loose_claimed;  /* fx-tfleak: owners lost while TF may live, traps they claimed */
 };
 struct dpmi {
     uint32_t ldt[DPMI_LDT_ENTRIES][2] __attribute__((aligned(8)));
@@ -194,6 +205,12 @@ struct dpmi {
      * owner flag was (dpmi_dispatch.c armed_live). */
     uint8_t if_armed;
     struct dpmi_armed armed[DPMI_IF_ARMED_MAX];
+    /* fx-tfleak: planted TFs without a located owner (oldest first), and
+     * the client's own TF: its exception handler returned a frame with TF
+     * set (a DPMI debugger's step), so single steps are the client's. */
+    uint8_t if_loose;
+    struct dpmi_loose loose[DPMI_IF_LOOSE_MAX];
+    bool client_tf;
     /* f3-15: pending-IRQ recovery, separate from saved-image/return TF.
      * An owned step is consumed only in its original client/depth/stack. */
     bool if_waiting, if_step, if_restore_step, if_restore_vif;

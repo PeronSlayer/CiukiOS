@@ -245,6 +245,10 @@ static int exception_unframe(struct dosvm *v, struct v86_frame *f, unsigned skip
     n.tf.eip = value[1];
     n.tf.cs = (uint16_t)value[2];
     n.tf.eflags = (value[3] & 0x0DD5u) | V86_IF | 2u;
+    /* fx-tfleak: a handler that returns TF in the frame steps the client
+     * itself (DPMI debuggers); its single steps are then its own. The host
+     * never leaves its TF in an exception frame (pm_trap retires it first). */
+    d->client_tf = (value[3] & V86_TF) != 0;
     n.tf.user_esp = d->bits32 ? value[4] : (r->saved.tf.user_esp & 0xFFFF0000u) | (uint16_t)value[4];
     n.tf.user_ss = (uint16_t)value[5];
     dpmi_unwind(v, d->depth - 1);
@@ -986,14 +990,14 @@ proven:;
         armed_prune(v, f, true);
         image |= V86_TF;
         *planted = (struct dpmi_armed){.offset = esp, .image = image, .ss = sel, .width = (uint8_t)width,
-                                       .client = (uint8_t)d->clients, .stack = true};
+                                       .client = (uint8_t)d->clients, .depth = (uint8_t)d->depth, .stack = true};
         return !dosvm_write(v, lin, &image, width);
     }
     uint32_t *r = pop_register(f, pop);
     if (!r || (width == 4 ? *r : (uint16_t)*r) != want) return false;
     armed_prune(v, f, true);
     *r |= V86_TF;
-    *planted = (struct dpmi_armed){.width = (uint8_t)width, .client = (uint8_t)d->clients};
+    *planted = (struct dpmi_armed){.width = (uint8_t)width, .client = (uint8_t)d->clients, .depth = (uint8_t)d->depth};
     return true;
 }
 
@@ -1013,7 +1017,51 @@ proven:;
  * no unowned TF is left behind. An observed pop permanently disqualifies
  * that slot from enclosing a later image, even after stack expansion. Its
  * token keeps the register-image lifetime until the next arm/owned trap:
- * the TF may still be in a register after the pop. */
+ * the TF may still be in a register after the pop.
+ *
+ * fx-tfleak (2026-10-31): forgetting an image does not remove its TF. Duke
+ * Nukem 3D (5dd86ddd, Beta image 847d5a3b) left the game with "[dpmi]
+ * exception n=01 eip=0027624c code=595b8bc0c38d" at depth 0: Apogee's
+ * TS_SetTaskRate keeps its PUSHFD; POP EAX; CLI image in ESI across calls to
+ * TS_SetClockSpeed/TS_SetTimerToMaxTaskRate (each PUSHFD; POP EAX; CLI ...
+ * PUSH EAX; POPFD) and restores it with MOV EAX,ESI; PUSH EAX; POPFD; POP
+ * ESI. With IRQ 0 pending the f3-15 bound forced virtual IF inside the
+ * region (cadence_clock cli_learned 9 -> 11 in that window), the inner CLI,
+ * otherwise reached with IF clear, armed and pruned the register image, and
+ * the outer POPFD's trap after POP ESI had no owner. So an image is only
+ * forgotten silently when armed_unplant took its TF out of the intact
+ * bytes; otherwise it leaves a loose token (client, depth, time), which
+ * does not count as armed (recovery, seeds and bursts keep the f3-06 rule)
+ * and only claims a single step that no other owner claims, in the same
+ * client and depth, as flags_restored would. */
+static void loose_add(struct dosvm *v, const struct dpmi_armed *a)
+{
+    struct dpmi *d = &v->dpmi;
+    if (d->if_loose >= DPMI_IF_LOOSE_MAX) {
+        memmove(&d->loose[0], &d->loose[1], (DPMI_IF_LOOSE_MAX - 1) * sizeof(d->loose[0]));
+        d->if_loose = DPMI_IF_LOOSE_MAX - 1;
+    }
+    d->loose[d->if_loose++] = (struct dpmi_loose){.tick = g_ticks, .client = a->client, .depth = a->depth};
+    d->cli.loose++;
+}
+/* The newest live token of this client and depth; expired tokens go. */
+static bool loose_take(struct dosvm *v)
+{
+    struct dpmi *d = &v->dpmi;
+    bool taken = false;
+    unsigned kept = 0;
+    for (unsigned i = d->if_loose; i-- > 0;) {
+        const struct dpmi_loose *l = &d->loose[i];
+        if (g_ticks - l->tick >= DPMI_IF_LOOSE_MS) continue;
+        if (!taken && l->client == d->clients && l->depth == d->depth) { taken = true; continue; }
+        kept |= 1u << i;
+    }
+    unsigned n = 0;
+    for (unsigned i = 0; i < d->if_loose; i++) if (kept & (1u << i)) d->loose[n++] = d->loose[i];
+    d->if_loose = (uint8_t)n;
+    if (taken) d->cli.loose_claimed++;
+    return taken;
+}
 static bool armed_live(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a, bool arming)
 {
     if (a->client != v->dpmi.clients || !a->stack || a->popped || a->ss != (uint16_t)f->tf.user_ss) return false;
@@ -1025,14 +1073,15 @@ static bool armed_live(struct dosvm *v, const struct v86_frame *f, const struct 
     return dpmi_ptr(v, a->ss, a->offset, a->width, false, &lin) && !dosvm_read(v, lin, &image, a->width) &&
            image == a->image;
 }
-static void armed_unplant(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a)
+/* True when the TF was taken out of the intact image (no TF left). */
+static bool armed_unplant(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a)
 {
     uint32_t lin, image = 0;
-    if (!a->stack || a->client != v->dpmi.clients || a->ss == (uint16_t)f->tf.user_ss) return;
+    if (!a->stack || a->client != v->dpmi.clients || a->ss == (uint16_t)f->tf.user_ss) return false;
     if (!dpmi_ptr(v, a->ss, a->offset, a->width, true, &lin) || dosvm_read(v, lin, &image, a->width) ||
-        image != a->image) return;
+        image != a->image) return false;
     image &= ~V86_TF;
-    dosvm_write(v, lin, &image, a->width);
+    return !dosvm_write(v, lin, &image, a->width);
 }
 static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming)
 {
@@ -1040,7 +1089,7 @@ static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming)
     unsigned kept = 0;
     for (unsigned i = 0; i < d->if_armed && i < DPMI_IF_ARMED_MAX; i++) {
         if (armed_live(v, f, &d->armed[i], arming)) d->armed[kept++] = d->armed[i];
-        else armed_unplant(v, f, &d->armed[i]);
+        else if (!armed_unplant(v, f, &d->armed[i])) loose_add(v, &d->armed[i]);
     }
     d->if_armed = (uint8_t)kept;
 }
@@ -1071,11 +1120,11 @@ static void armed_push(struct dosvm *v, const struct dpmi_armed *planted)
          * image (its POPF then restores nothing; IF recovery covers it). */
         const struct dpmi_armed *old = &d->armed[0];
         uint32_t lin, image = 0;
-        if (dpmi_ptr(v, old->ss, old->offset, old->width, true, &lin) &&
+        if (old->stack && dpmi_ptr(v, old->ss, old->offset, old->width, true, &lin) &&
             !dosvm_read(v, lin, &image, old->width) && image == old->image) {
             image &= ~V86_TF;
-            dosvm_write(v, lin, &image, old->width);
-        }
+            if (dosvm_write(v, lin, &image, old->width)) loose_add(v, old);
+        } else loose_add(v, old);                      /* fx-tfleak: its TF may still load */
         memmove(&d->armed[0], &d->armed[1], (DPMI_IF_ARMED_MAX - 1) * sizeof(d->armed[0]));
         d->if_armed = DPMI_IF_ARMED_MAX - 1;
     }
@@ -1090,20 +1139,67 @@ static void armed_consume(struct dosvm *v, const struct v86_frame *f)
     armed_prune(v, f, false);
 }
 
+/* fx-tfleak: the instruction a planted TF steps after its POPF/IRET can be
+ * PUSHF (RestoreInterrupts(flags); flags = DisableInterrupts(); inlined back
+ * to back: PUSH EAX; POPFD; PUSHFD; POP EAX; CLI). PUSHF then saves the
+ * host's TF, and that copy is the next region's image, loaded by its POPF
+ * with no owner (its CLI is not armed: the copy no longer matches the live
+ * flags). At the owned BS right after a PUSHF (CS:EIP-1 is 9Ch, no transfer
+ * in between), the copy is the word at SS:(E)SP equal to the live flags,
+ * TF included; take the TF out of it. */
+static void flags_copy_unplant(struct dosvm *v, const struct v86_frame *f)
+{
+    struct dpmi_seg cs, ss;
+    uint8_t op = 0;
+    uint16_t image = 0;
+    uint32_t lin;
+    uint16_t sel = (uint16_t)f->tf.user_ss;
+    if (!(f->tf.eflags & V86_TF) || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs) || !f->tf.eip ||
+        f->tf.eip - 1 > cs.limit || dosvm_read(v, cs.base + f->tf.eip - 1, &op, 1) || op != 0x9C ||
+        !dpmi_seg(v, sel, &ss) || !dpmi_ptr(v, sel, ss.big ? f->tf.user_esp : (uint16_t)f->tf.user_esp, 2, true, &lin) ||
+        dosvm_read(v, lin, &image, 2) || image != (uint16_t)f->tf.eflags) return;
+    image &= (uint16_t)~V86_TF;
+    dosvm_write(v, lin, &image, 2);
+}
 /* BS proves a stepped instruction even if it cleared saved TF. MOV/POP SS
  * defer this trap through the following instruction. Other faulting forms
- * retain TF until the monitor has handled them (CLI/INT/#PF). */
+ * retain TF until the monitor has handled them (CLI/INT/#PF). fx-tfleak:
+ * with no armed image, a loose token of this client and depth owns it; a
+ * client stepping itself through its exception frames owns every step. */
 static bool flags_restored(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
 {
     struct dpmi *d = &v->dpmi;
     bool step = f->tf.vector == 1 ? (dr6 & (1u << 14)) != 0 : (f->tf.eflags & V86_TF) != 0;
-    if (!d->if_armed || d->if_step || !step) return false;
-    armed_consume(v, f);                /* enclosing regions' live images stay owned */
+    if (d->if_step || !step || d->client_tf) return false;
+    if (d->if_armed) armed_consume(v, f);   /* enclosing regions' live images stay owned */
+    else if (!loose_take(v)) return false;
+    if (f->tf.vector == 1) flags_copy_unplant(v, f);
     f->tf.eflags &= ~V86_TF;
     dosvm_vif_restore(v, true, DOSVM_IF_POPF);
     d->stats.if_restored++;
     dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 1, 1, 0);
     return true;
+}
+/* fx-tfleak: a planted image's POPF/IRET has retired (its TF is live, its
+ * single step still due one instruction later) at a boundary where the
+ * host is about to save this frame in a kernel record (an IRQ or mouse/IPX
+ * callback) because virtual IF is already set (f3-15 forced restore, STI,
+ * 0901h inside the region). The handler's own arms and owned traps forget
+ * the image meanwhile, and the record would bring the TF back without an
+ * owner after the IRET. The restore belongs to this boundary: POPF has no
+ * interrupt shadow, the image set IF here, and it is retired before the
+ * frame is saved (IRQ entry clears owned live TF, F3-34). No guest memory
+ * is touched (callers may run with interrupts off); the next arm or owned
+ * trap prunes the remaining images as usual. */
+void dpmi_flags_boundary(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->active || !v->frame_pm || !v->monitor.vif || !(f->tf.eflags & V86_TF) || d->client_tf ||
+        d->if_step || d->return_step || d->shadow_step) return;
+    if (d->if_armed) d->if_armed--;
+    else if (!loose_take(v)) return;
+    f->tf.eflags &= ~V86_TF;
+    d->stats.if_restored++;
 }
 
 /* f3-34: acquire actual boundaries through sparse execute breakpoints.
@@ -1891,6 +1987,7 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
     if (v->frame_pm) armed_observe(v, f);
     if_recovery_prepare(v, f);
     if (!v->monitor.vif || v->monitor.shadow || d->shadow) return 0;
+    dpmi_flags_boundary(v, f);      /* fx-tfleak: before the frame is saved, also after a forced restore */
     uint32_t flags = irq_save();
     dosvm_pic_cascade(&v->monitor);
     int irq = dosvm_pic_pending(&v->monitor);

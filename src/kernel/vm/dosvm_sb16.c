@@ -979,13 +979,15 @@ void dosvm_audio_log(struct dosvm *v)
         const struct dpmi_cli_stats *cli = &v->dpmi.cli;
         /* fx-doswin3: cli_control, CLIs proven by the control-flow decode
          * (fx-doomwin: cached as sites since; only a miss restarts the
-         * seed demand). */
-        klog("[vm-audio] vm=%u cadence_clock gap_max_ms=%u dsp_lag_max_ms=%u irq0_reinjected=%llu irq0_lost=%llu irq0_owed_max=%u parked_ms=%llu cli_hits=%u cli_learned=%u cli_missed=%u seeds_skipped=%u cli_control=%u",
+         * seed demand). fx-tfleak: tf_loose, planted TFs whose image was
+         * forgotten with the TF still in it; tf_claimed, single steps such
+         * a token took instead of the client. */
+        klog("[vm-audio] vm=%u cadence_clock gap_max_ms=%u dsp_lag_max_ms=%u irq0_reinjected=%llu irq0_lost=%llu irq0_owed_max=%u parked_ms=%llu cli_hits=%u cli_learned=%u cli_missed=%u seeds_skipped=%u cli_control=%u tf_loose=%u tf_claimed=%u",
              v->info.key.id, c.clock_gap_max_ms,
              (unsigned)((c.dsp_lag_max_frames + DOSVM_AUDIO_PER_MS - 1u) / DOSVM_AUDIO_PER_MS),
              (unsigned long long)v->pit.reinjected, (unsigned long long)v->pit.lost_edges, v->pit.owed_max,
              (unsigned long long)v->parked_ms, cli->hits, cli->proved + cli->pattern, cli->missed,
-             cli->seeds_skipped, cli->control);
+             cli->seeds_skipped, cli->control, cli->loose, cli->loose_claimed);
         klog("[vm-audio] vm=%u cadence blocks=%u late_acks=%u merged=%u ack_max_ms=%u irq_latency_max_us=%u underruns=%llu irq_latency_avg_us=%llu descheduled=%u parked=%u if_clear=%u",
              v->info.key.id, c.blocks, c.late_acks, c.merged,
              (unsigned)((c.ack_max_frames + DOSVM_AUDIO_PER_MS - 1ull) / DOSVM_AUDIO_PER_MS),
