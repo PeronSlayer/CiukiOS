@@ -103,7 +103,7 @@ The replay stops exactly at the committed frontier of a `lazy-defer reason=capac
 
 The image is blocked again. The implementer is the same Claude agent.
 
-## Lead decision 2026-10-31 12:38: host memory corruption confirmed, block lifted, round 3 test checks merged
+## Lead decision 2026-10-31 12:37: host memory corruption confirmed, block lifted, round 3 test checks merged
 
 Round 3 (`docs/validation/fx-copyrace.md`, "Round 3") refutes the marker hypothesis of 10:38:
 - **The code.** A batch's marker takes its frontier and hash at freeze (`dos_save.c`). They change only at that batch's retire, at `save_commit` (which a buffered journal never reaches), or at open. `dos_save_freeze` returns `-FS_EAGAIN` while a batch is being written.
