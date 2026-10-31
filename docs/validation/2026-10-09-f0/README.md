@@ -454,3 +454,11 @@ the suite predicate is `faults ge 9` with `errors eq 0`. TCG PASS is
 therefore not evidence of #XM delivery: real #XM remains a hardware
 qualification requirement for F5.
 
+
+## QEMU deviation: VGA pel panning in 4-pixel steps (fx-modex, 2026-10-31)
+
+QEMU's fast VGA drawing path applies the Attribute Controller pel-panning
+register (index 13h) in 4-pixel steps in 256-colour modes, so a Mode X
+game's horizontal smooth scrolling (Jazz Jackrabbit) jumps under QEMU.
+Real VGA hardware pans one pixel per step. This is an emulator deviation;
+CiukiOS passes the guest's register value unchanged.

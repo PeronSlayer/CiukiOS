@@ -92,7 +92,7 @@ enum dpmi_op { DPMI_OP_ENTRY = 1, DPMI_OP_DOS_ALLOC, DPMI_OP_DOS_FREE, DPMI_OP_D
 #define DPMI_RF_IRET 1u                 /* REFLECT: emulate IRET from the PM stack on return */
 #define DPMI_RF_HWINT 2u                /* restore the interrupted frame completely */
 #define DPMI_RF_RESULTS 4u              /* PMINT from V86: copy registers back (INT 23h/24h) */
-#define DPMI_RF_XLAT 8u                 /* REFLECT: translated MS-DOS INT 21h (dpmi_dos.c) */
+#define DPMI_RF_XLAT 8u                 /* REFLECT: translated MS-DOS INT 21h or INT 10h (dpmi_dos.c) */
 /* Existing F3-44 ISR obligation bound; also used for V86 IRQ completion.
  * VPICD's configurable IRET timeout model, with our existing 50 ms policy. */
 #define DPMI_ISR_WAIT_MS 50u
@@ -328,6 +328,7 @@ void dpmi_trace_irq_target(struct dosvm *, const struct v86_frame *, const char 
 
 /* dpmi_dos.c (fx-dpmi21) */
 int dpmi_dos_int21(struct dosvm *, struct v86_frame *);
+int dpmi_dos_int10(struct dosvm *, struct v86_frame *);  /* fx-modex: section 9.1 pointers */
 int dpmi_dos_return(struct dosvm *, struct v86_frame *, const struct dpmi_record *, const struct v86_frame *result);
 
 /* dpmi.c */

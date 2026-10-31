@@ -186,16 +186,17 @@ static int xl_failed(struct dosvm *v, struct v86_frame *f, int e)
     return e == XE_TLB ? xl_refuse(v, f, 0x0008, "space") : xl_refuse(v, f, 0x0005, "pointer");
 }
 
-/* Enter DOS's INT 21h in V86 with the translated registers, as the default
- * reflection does (host real-mode stack, IRET frame to the return stub). */
-static int xl_issue(struct dosvm *v, struct v86_frame *f, struct xl_plan *p)
+/* Enter DOS's INT 21h (or the BIOS's INT 10h, fx-modex) in V86 with the
+ * translated registers, as the default reflection does (host real-mode
+ * stack, IRET frame to the return stub). */
+static int xl_issue_int(struct dosvm *v, struct v86_frame *f, struct xl_plan *p, uint8_t vector)
 {
     struct dpmi *d = &v->dpmi;
     unsigned depth = d->depth;
     struct dpmi_record *r;
     int e = dpmi_push_record(v, f, DPMI_REC_REFLECT, &r);
     if (e) return e;
-    r->vector = 0x21;
+    r->vector = vector;
     r->flags = DPMI_RF_XLAT;
     r->xlat = p->s;
     d->tlb_top = p->top;
@@ -205,13 +206,14 @@ static int xl_issue(struct dosvm *v, struct v86_frame *f, struct xl_plan *p)
     p->n.tf.user_esp = sp;
     uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u);
     bool vif = v->monitor.vif;
-    if ((e = dpmi_real_int(v, &p->n, 0x21, image))) { v->monitor.vif = vif; dpmi_unwind(v, depth); return e; }
+    if ((e = dpmi_real_int(v, &p->n, vector, image))) { v->monitor.vif = vif; dpmi_unwind(v, depth); return e; }
     dpmi_set_pm(v, false);
     *f = p->n;
     d->stats.soft_reflected++;
     d->xlat_calls++;
     return 0;
 }
+static int xl_issue(struct dosvm *v, struct v86_frame *f, struct xl_plan *p) { return xl_issue_int(v, f, p, 0x21); }
 static void xl_init(struct dosvm *v, const struct v86_frame *f, struct xl_plan *p)
 {
     memset(p, 0, sizeof(*p));
@@ -707,6 +709,49 @@ int dpmi_dos_int21(struct dosvm *v, struct v86_frame *f)
     return e == XE_TLB || e == XE_PTR ? 0 : e;
 }
 
+/* fx-modex: protected-mode INT 10h through the host's default handler.
+ * The advertised MS-DOS extensions (section 9.1) support every AH=10h
+ * subfunction and AH=13h with a string of at most 2 KiB; the other
+ * functions are register based or, with a pointer, "not supported under
+ * DPMI" (AH=11h, 12h, 14h, 15h, 1Bh, 1Ch) and keep the plain reflection.
+ * Jazz Jackrabbit (Borland RTM, 16-bit) loads its menu and level palettes
+ * with AX=1012h from ES:DX and reads the DAC with AX=1017h. Reflected with
+ * ES=0 (DPMI 0.9 section 3.2), the BIOS took 768 bytes at 0000:DX as the
+ * palette and stored the DAC over conventional memory at 0000:DX
+ * (docs/validation/fx-modex.md, calibration 5626a244). The buffer goes
+ * through the TLB as for INT 21h; AX=1009h/1017h copy it back.
+ * A buffer the client cannot address, or one larger than the 2 KiB this
+ * host gives a video call, is refused before the BIOS: INT 10h reports no
+ * error, so the registers come back unchanged. 0 handled, -ENOSYS plain
+ * reflection, <0 a VM fault. */
+#define XL_VIDEO_MAX 2048u
+int dpmi_dos_int10(struct dosvm *v, struct v86_frame *f)
+{
+    if (!v->dpmi.clients) return -ENOSYS;
+    uint8_t ah = (uint8_t)(f->tf.eax >> 8), al = (uint8_t)f->tf.eax;
+    uint32_t bytes;
+    unsigned reg = XR_DX, flags = XB_IN;
+    if (ah == 0x10) {
+        switch (al) {
+        case 0x02: bytes = 17; break;                                    /* palette registers and border */
+        case 0x09: bytes = 17; flags = XB_OUT; break;
+        case 0x12: bytes = (uint16_t)f->tf.ecx * 3u; break;              /* DAC block from BX, CX entries */
+        case 0x17: bytes = (uint16_t)f->tf.ecx * 3u; flags = XB_OUT; break;
+        default: return -ENOSYS;
+        }
+    } else if (ah == 0x13) {                                             /* ES:BP, CX cells, AL bit 1: with attributes */
+        bytes = (uint16_t)f->tf.ecx * (al & 2 ? 2u : 1u);
+        reg = XR_BP;
+    } else return -ENOSYS;
+    if (!bytes) return -ENOSYS;                                          /* no buffer byte is used */
+    struct xl_plan p;
+    xl_init(v, f, &p);
+    int e = bytes > XL_VIDEO_MAX ? XE_TLB : xl_arg(v, f, &p, true, reg, bytes, flags);
+    if (!e) e = xl_issue_int(v, f, &p, 0x10);
+    if (e == XE_TLB || e == XE_PTR) { xl_note(v, f, e == XE_TLB ? "video_length" : "video_pointer"); return 0; }
+    return e;
+}
+
 /* A DOS segment result as the client sees it. */
 static uint16_t xl_selector(struct dosvm *v, const struct v86_frame *f, uint16_t seg)
 {
@@ -754,8 +799,9 @@ int dpmi_dos_return(struct dosvm *v, struct v86_frame *f, const struct dpmi_reco
     bool cf = res->tf.eflags & V86_CF;
     if (!rec->client || rec->client > d->clients) return 0;
     struct dpmi_client *cl = &d->client[rec->client - 1];
-    if (ah == 0x3F || ah == 0x40) return xl_rw_return(v, f, rec, res);
-    if (ah == 0x09 && !s->last) {
+    bool dos = rec->vector == 0x21;     /* fx-modex: INT 10h has only buffers and registers */
+    if (dos && (ah == 0x3F || ah == 0x40)) return xl_rw_return(v, f, rec, res);
+    if (dos && ah == 0x09 && !s->last) {
         struct xl_plan p;
         xl_init(v, f, &p);
         p.s = *s;
@@ -777,7 +823,7 @@ int dpmi_dos_return(struct dosvm *v, struct v86_frame *f, const struct dpmi_reco
         if (n && !xl_copy(v, b->lin, XL_TLB + b->tlb, n)) return -EFAULT;
     }
     uint16_t rbx = (uint16_t)res->tf.ebx, rds = (uint16_t)res->ds, res_es = (uint16_t)res->es;
-    switch (ah) {
+    switch (dos ? ah : 0) {
     case 0x1A:
         cl->dta_set = true; cl->dta_sel = (uint16_t)pm->tf.ds; cl->dta_off = dpmi_off(v, pm->tf.edx);
         cl->dta_mirror = !s->direct;
