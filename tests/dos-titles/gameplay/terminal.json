@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "title": "terminal",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 25
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 10
+    }
+  ],
+  "begin": [
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "esc",
+    {
+      "wait": 6
+    },
+    "esc",
+    {
+      "wait": 6
+    },
+    "esc",
+    {
+      "wait": 6
+    },
+    "esc",
+    {
+      "wait": 6
+    },
+    "n",
+    {
+      "wait": 45
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "y",
+    {
+      "wait": 40
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 10
+    }
+  ],
+  "region": [
+    204,
+    6,
+    140,
+    44
+  ],
+  "verified": true
+}

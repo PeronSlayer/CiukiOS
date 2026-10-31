@@ -3741,7 +3741,7 @@
        "hold": 0.2
       },
       {
-       "sleep": 12
+       "sleep": 30
       },
       {
        "keys": [
@@ -3948,14 +3948,57 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 30
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 60
       }
      ]
     },
@@ -4020,13 +4063,53 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -4395,14 +4478,67 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 25
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
       }
      ]
     },
@@ -4467,13 +4603,63 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -5588,14 +5774,70 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 30
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
+      },
+      {
+       "sleep": 18
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
       }
      ]
     },
@@ -5626,6 +5868,16 @@
      "name": "play",
      "check": "gameplay",
      "actions": [
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
       {
        "keys": [
         "up",
@@ -5660,13 +5912,63 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -5973,13 +6275,50 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 15
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "b"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 100
+      },
+      {
+       "sleep": 30
       }
      ]
     },
@@ -6022,8 +6361,46 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -6149,13 +6526,67 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 60
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
+        "x"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "x"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "x"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "s"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -6205,12 +6636,53 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 12
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -6532,13 +7004,57 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 25
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
       }
      ]
     },
@@ -6588,12 +7104,73 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
       }
      ]
     },
@@ -7289,14 +7866,203 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 25
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      }
+     ]
+    },
+    {
+     "name": "menu-digital",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
+    },
+    {
+     "name": "menu-music-1",
+     "check": "sound",
+     "timeout": 60,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> cadence blocks=(?:[2-9]\\d|[1-9]\\d{2,}) late_acks=\\d+ merged=\\d+ .*$"
+    },
+    {
+     "name": "menu-music-2",
+     "check": "sound",
+     "timeout": 60,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> cadence blocks=(?:[2-9]\\d|[1-9]\\d{2,}) late_acks=\\d+ merged=\\d+ .*$"
+    },
+    {
+     "name": "begin-game",
+     "check": "gameplay",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "n"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 45
       }
      ]
     },
@@ -7354,12 +8120,103 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 40
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },
@@ -8702,14 +9559,57 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 30
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 60
         }
        ]
       },
@@ -8788,13 +9688,53 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -8919,14 +9859,57 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 30
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 60
         }
        ]
       },
@@ -9005,13 +9988,53 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -9150,14 +10173,67 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 25
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 90
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 90
         }
        ]
       },
@@ -9236,13 +10312,63 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -9367,14 +10493,67 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 25
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 90
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 5
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 90
         }
        ]
       },
@@ -9453,13 +10632,63 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -11776,14 +13005,70 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 30
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
+        },
+        {
+         "sleep": 18
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
         }
        ]
       },
@@ -11830,6 +13115,16 @@
        "actions": [
         {
          "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "up",
           "ctrl"
          ],
@@ -11862,13 +13157,63 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -11993,14 +13338,70 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 30
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
+        },
+        {
+         "sleep": 18
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
         }
        ]
       },
@@ -12047,6 +13448,16 @@
        "actions": [
         {
          "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "up",
           "ctrl"
          ],
@@ -12079,13 +13490,63 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
         }
        ]
       },
@@ -12224,14 +13685,37 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 25
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -12303,12 +13787,103 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "q",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 40
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -12433,14 +14008,37 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 25
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -12512,12 +14110,103 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "q",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 40
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 6
+        },
+        {
+         "keys": [
+          "down"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
         }
        ]
       },
@@ -15596,17 +17285,16 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 3,
-   "timeout": 2400,
    "title": "Rise of the Triad original installation and sound setup",
+   "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "pending": {
-    "directive": "fx-games20c",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-calibration: original installer, desktop DOS path, sound setup and natural return; see tests/dos-titles/install20.json"
-   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
    "steps": [
     {
      "template": "boot",
@@ -15615,26 +17303,831 @@
      "settle": 15
     },
     {
-     "name": "desktop-dosvm",
-     "check": "install",
-     "note": "needs-lead-calibration: Desktop DOS VM launch and initial C: prompt. Launch the DOS VM through the desktop DOS path; record the actual menu route and prompt. Set BLASTER=A220 I5 D1 H5 P330 T6 in this VM. No desktop menu mnemonic is assumed. Sources: ROTTSW13.SHR!ROTTHELP.EXE SHA-256 6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836; ROTTSW13.SHR!README.EXE SHA-256 488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb; INSTALL.EXE SHA-256 e5121569aead29c5b3fdc9f0a63c4f9efab397ac6d53b536aa01c5d8b08926f6"
+     "name": "run-open",
+     "check": "session",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
     },
     {
-     "name": "original-installer",
-     "check": "install",
-     "note": "needs-lead-calibration: INSTALL.EXE welcome, destination editor, completion and any automatic setup/game launch. Stage the unchanged outer archive members at D:\\SYSTEM\\MEDIA\\ROTT; run INSTALL.EXE to natural exit. Enter C:\\GAME\\ROTT as destination; inspect the original manual/help before any navigation. Preserve automatic sound setup if launched; exit any automatically started game normally. DOS command after the prompt is calibrated: D:\\SYSTEM\\MEDIA\\ROTT\\INSTALL.EXE Sources: ROTTSW13.SHR!ROTTHELP.EXE SHA-256 6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836; ROTTSW13.SHR!README.EXE SHA-256 488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb; INSTALL.EXE SHA-256 e5121569aead29c5b3fdc9f0a63c4f9efab397ac6d53b536aa01c5d8b08926f6"
+     "name": "run-dosbox",
+     "check": "session",
+     "actions": [
+      {
+       "text": "dosbox --name=Calibration"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox), no game catalog command"
     },
     {
-     "name": "sound-setup",
-     "check": "sound",
-     "note": "needs-lead-calibration: SNDSETUP.EXE sound devices, music, port, IRQ, DMA, save and exit. Select Sound Blaster/SB16 effects at 220h IRQ5 DMA1/5 where supported; AdLib/OPL music where supported. Save settings and exit normally; retain generated configuration files. Read the executable help viewer in this package before navigating. The text archive has no usable sound-menu key sequence; confirm the setup or in-game menu, device choices, save and exit screens. DOS command after the prompt is calibrated: C:\\GAME\\ROTT\\SNDSETUP.EXE Sources: ROTTSW13.SHR!ROTTHELP.EXE SHA-256 6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836; ROTTSW13.SHR!README.EXE SHA-256 488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb; INSTALL.EXE SHA-256 e5121569aead29c5b3fdc9f0a63c4f9efab397ac6d53b536aa01c5d8b08926f6"
+     "name": "dos-vm",
+     "check": "session",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<cal_pid>\\d+) stage=vm-create window=Calibration$",
+      "^\\[dosvm-window\\] video vm=(?P<cal_vm>\\d+) gen=(?P<cal_gen>\\d+) vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
     },
     {
-     "name": "installed-return",
-     "check": "install",
-     "note": "needs-lead-calibration: Natural return to the DOS prompt after original installer and sound configuration. Record zero/natural installer and setup termination, capture C:\\GAME\\ROTT from the guest, pin that measured tree, and compare it with the extraction reference. Keep installer-only files and exact generated/modified config names explicit. SOW titles need original-installer evidence instead of a host reference. Sources: ROTTSW13.SHR!ROTTHELP.EXE SHA-256 6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836; ROTTSW13.SHR!README.EXE SHA-256 488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb; INSTALL.EXE SHA-256 e5121569aead29c5b3fdc9f0a63c4f9efab397ac6d53b536aa01c5d8b08926f6"
+     "name": "dos-focus",
+     "check": "session",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<cal_pid>> window=\\d+ "
     }
-   ]
+   ],
+   "dos_install": {
+    "title": "rott",
+    "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
+    "profile": "qemu-t23",
+    "run_id": "695dc33b",
+    "steps_identity": "9b32c262100074b2e2982a57f06c7a8ea724edf7fc0822fc084644a7f048c926",
+    "measured_seconds": 583,
+    "steps": [
+     {
+      "name": "desktop-dosvm-1",
+      "actions": [],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "desktop-dosvm-2",
+      "actions": [
+       {
+        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "desktop-dosvm"
+     },
+     {
+      "name": "original-installer-1",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-2",
+      "actions": [
+       {
+        "text": "MD C:\\MEDIA\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-3",
+      "actions": [
+       {
+        "text": "COPY D:\\SYSTEM\\MEDIA\\ROTT\\*.* C:\\MEDIA\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-4",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-5",
+      "actions": [
+       {
+        "text": "CD C:\\MEDIA\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-6",
+      "actions": [
+       {
+        "text": "INSTALL.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-9",
+      "actions": [
+       {
+        "keys": [
+         "end"
+        ]
+       },
+       {
+        "keys": [
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace",
+         "backspace"
+        ],
+        "pause": 0.05
+       },
+       {
+        "text": "C:\\GAME\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 1200,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "original-installer-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "original-installer"
+     },
+     {
+      "name": "sound-setup-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-2",
+      "actions": [
+       {
+        "text": "CD C:\\GAME\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-3",
+      "actions": [
+       {
+        "text": "SNDSETUP.EXE"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 30,
+       "timeout": 30,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-4",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-5",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-12",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-13",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-14",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-15",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 4,
+       "timeout": 4,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-16",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-17",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-18",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-19",
+      "actions": [
+       {
+        "keys": [
+         "esc"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "timeout",
+       "seconds": 8,
+       "timeout": 8,
+       "changed": false
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-20",
+      "actions": [
+       {
+        "keys": [
+         "y"
+        ],
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "installed-return-1",
+      "actions": [
+       {
+        "text": "C:"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-2",
+      "actions": [
+       {
+        "text": "CD \\"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-3",
+      "actions": [
+       {
+        "text": "DIR /W C:\\GAME\\ROTT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "idle",
+       "seconds": 3,
+       "timeout": 120,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     },
+     {
+      "name": "installed-return-4",
+      "actions": [
+       {
+        "text": "EXIT"
+       },
+       {
+        "keys": [
+         "ret"
+        ]
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 5,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "installed-return"
+     }
+    ]
+   }
   },
   {
    "id": "acc-install-keen4",

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "title": "hocus",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 25
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 20
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "q",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "y",
+    {
+      "wait": 10
+    },
+    "q",
+    {
+      "wait": 3
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "y",
+    {
+      "wait": 6
+    }
+  ],
+  "region": [
+    104,
+    100,
+    420,
+    118
+  ],
+  "verified": true
+}
