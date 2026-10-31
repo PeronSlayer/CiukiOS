@@ -17,6 +17,14 @@ uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap
         *used = 0;
     return hook ? hook(in, n, out, cap, used) : 1062;
 }
+/* fx-q3resp: ntdll's modal exchange (server.c) pumps the caller's messages
+ * while a reply is pending. H1's hook answers synchronously, so there is
+ * nothing to pump. */
+uint32_t w32_server_exchange_modal(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used,
+                                   int (*pump)(void *), void *context) {
+    (void)pump; (void)context;
+    return w32_server_exchange(in, n, out, cap, used);
+}
 /* sec-user-05: ntdll's RB_MACHINE_ID export (server.c). H1 has no REGISTRY
  * broker, so the per-install machine SID is unavailable, as without the
  * service on a real system: ERROR_SERVICE_NOT_ACTIVE, never a made-up SID. */
