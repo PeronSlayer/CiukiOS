@@ -498,7 +498,11 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
         int status;
         if (rec.op == DPMI_OP_ENTRY) status=dpmi_entry_complete(v, f, (uint16_t)result.tf.ebx);
         else if (rec.op == DPMI_OP_TERMCHECK) {
-            if (d->clients && (uint16_t)result.tf.ebx == d->client[d->clients - 1].psp) dpmi_terminate(v, false);
+            if (d->clients && (uint16_t)result.tf.ebx == d->client[d->clients - 1].psp) {
+                /* fx-dosvm-beta1: a resident (31h) client keeps its state. */
+                if (rec.vector == 0x21 && (uint8_t)(f->tf.eax >> 8) == 0x31) dpmi_resident(v);
+                else dpmi_terminate(v, false);
+            }
             status=v86_reflect(&v->monitor, f, rec.vector) < 0 ? -EFAULT : 0;
         } else status=dpmi_dos_complete(v, f, &rec, &result);
         if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);

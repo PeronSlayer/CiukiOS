@@ -356,6 +356,21 @@ deadline: accepted native write slices and successful nonempty journal
 commits renew it. A fixed ten-minute wall-clock ceiling bounds each attempt,
 including nested storage scopes. Empty polls and failed commits do not renew
 it. Queries and other mutation budgets are unchanged.
+**fx-dosvm-beta1 (2026-10-31) supersedes the request budgets above.** A
+guest file request through the unified IFS has no wall-clock budget, like a
+native read or write (`syscalls_file.c`, deadline `UINT64_MAX`). It ends on
+completion, a device error (EIO, quarantine, read-only media, media change)
+or cancellation (VM stop, binding retired). A storage scope opened under such
+a request inherits it. Internal bounded waits that still expire (the journal
+capacity wait without progress, a command's queue age, a storage scope with
+no DOS parent) return `-VFS_ETIMEOUT`, which the IFS replays as the guest's
+Retry would, without INT 24h; a read never returns a short count for it.
+INT 24h reports device and media conditions only (its DI codes 00h-0Ch).
+Windows 98's IFSMGR hands each INT 21h to the file system driver, which
+issues its I/O through IOS (Resource Kit `wrkc10_7.htm`); no elapsed-time
+limit belongs to that path. Evidence and tests:
+[fx-dosvm-beta1 validation](../validation/fx-dosvm-beta1.md).
+
 These values are CiukiOS policy, not claimed Windows 98 constants. Journal
 append and commit replace a DOS file deadline with a 30 s storage context,
 preserving task identity and VM cancellation. Nested storage and journal

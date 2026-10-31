@@ -68,7 +68,7 @@ int __wrap_vfs_write(struct vfs_table *t,int h,const void *data,size_t n,size_t 
     } else if (copy_fill_after>0) copy_fill_after--;
     if (copy_timeout_after==0) {
         copy_timeout_after=-1; const struct vfs_request *r=fs_request_current(); assert(r);
-        durability_clock=r->deadline; *done=0; return -VFS_ETIMEOUT;
+        durability_clock+=DOS_FILE_WRITE_BUDGET_US; *done=0; return -VFS_ETIMEOUT; /* an internal bound expired */
     }
     if (copy_timeout_after>0) copy_timeout_after--;
     int e=__real_vfs_write(t,h,data,n,done);
@@ -95,7 +95,7 @@ int __wrap_dos_save_writeback(struct dos_save *s) {
 int __wrap_dos_save_commit(struct dos_save *s,bool seal) {
     if (copy_commit_timeout) {
         copy_commit_timeout=false; const struct vfs_request *r=fs_request_current(); assert(r);
-        durability_clock=r->deadline; return -VFS_ETIMEOUT;
+        durability_clock+=DOS_STORAGE_BUDGET_US; return -VFS_ETIMEOUT; /* an internal bound expired */
     }
     unsigned before=physical_flushes,growth=copy_growth_barriers; uint32_t frontier=s->committed;
     bool seal_cut=seal && copy_seal_timeout;
@@ -178,22 +178,30 @@ static void buffer_capacity_tests(void) {
     puts("PASS journal capacity: writer drain without supervisor, retryable EAGAIN, 64 repair sectors, full batch commit and zero buffer debt");
 }
 static int copy_not_ready(void *arg) { (void)arg; return -FS_EAGAIN; }
-static unsigned progress_mode;
+static unsigned progress_mode,progress_calls;
 static bool progress_cancelled(void *arg) { (void)arg; return progress_mode==4; }
 static void *progress_checker(void *arg) {
     const struct vfs_request *r=arg;
     for (unsigned i=0;i<200;i++) {
         assert(!vfs_request_check(r));
-        assert(fs_request_deadline(r)==durability_clock+DOS_FILE_WRITE_BUDGET_US);
+        assert(fs_request_deadline(r)==UINT64_MAX);
     }
     return 0;
 }
+/* fx-dosvm-beta1: a DOS write has no wall-clock budget, like a native
+ * write. Slow storage (6 s commits, 30 s without one, a late observation,
+ * 606 s in all) delays it but never ends it; a device error or the VM's
+ * stop still does. The journal capacity wait keeps its own no-progress
+ * bound (dosvm_disk_write_ready): its expiry is replayed, never INT 24h. */
 static int progress_ready(void *arg) {
     (void)arg;
-    const struct vfs_request *r=fs_request_current(); assert(r && r->deadline_at);
+    const struct vfs_request *r=fs_request_current();
+    assert(r && fs_request_deadline(r)==UINT64_MAX && !r->deadline_at && !r->hard_deadline);
+    progress_calls++;
     if (progress_mode==1) { durability_clock+=30000000; return fs_request_check(); }
     if (progress_mode==3) return -FS_EIO;
     if (progress_mode==4) return fs_request_check();
+    if (progress_mode==7) { if (progress_calls>1) return 0; durability_clock+=30000000; return -VFS_ETIMEOUT; }
     for (unsigned i=0;i<(progress_mode==5 ? 101u : 8u);i++) {
         durability_clock+=6000000;
         int e=fs_request_check(); if (e) return e;
@@ -201,8 +209,7 @@ static int progress_ready(void *arg) {
         OK(dos_file_volume_flush(commit_volume));
         if (progress_mode==6) {
             /* Observe the completed six-second commit only after another
-             * thirty seconds asleep. This must expire now, not grant a
-             * fresh thirty seconds from the observation. */
+             * thirty seconds asleep: still no expiry. */
             durability_clock+=30000000;
             return fs_request_check();
         }
@@ -212,44 +219,49 @@ static int progress_ready(void *arg) {
             for (unsigned j=0;j<2;j++) assert(!pthread_join(checks[j],0));
         }
         e=fs_request_check(); if (e) return e;
-        if (!progress_mode) assert(blk_request_remaining_ms()==30000);
+        if (!progress_mode) assert(blk_request_remaining_ms()==UINT32_MAX);
         if (progress_mode==5 && i==98) {
             struct dos_storage_scope storage; dos_storage_enter(&storage,0);
-            assert(storage.request.hard_deadline==r->hard_deadline && !storage.request.deadline_at);
+            assert(!storage.request.hard_deadline && !storage.request.deadline_at && storage.request.deadline==UINT64_MAX);
             durability_clock+=6000000;
-            e=fs_request_check(); assert(e==-VFS_ETIMEOUT);
-            dos_storage_leave(&storage); return e;
+            e=fs_request_check(); assert(!e);
+            dos_storage_leave(&storage);
         }
     }
     return 0;
 }
 static void progress_budget_tests(void) {
-    for (progress_mode=0;progress_mode<7;progress_mode++) {
+    static const uint64_t expected[]={48000000,30000000,48000000,0,0,612000000,36000000,30000000};
+    for (progress_mode=0;progress_mode<8;progress_mode++) {
         commit_setup(); commit_ifs_start(); struct dfv2_critical c;
         struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
         OK(dos_file_volume_flush(commit_volume));
         commit_ifs.write_ready=progress_ready; commit_ifs.write_progress=durability_provider_progress;
         durability_provider_clock(durability_wall);
         commit_ifs.ops.stopped=progress_cancelled;
-        uint64_t start=durability_clock;
+        uint64_t start=durability_clock; progress_calls=0;
+        unsigned slow=commit_ifs.stats.slow,again=commit_ifs.stats.reattempts;
         k=commit_ifs_call(0x09,512,false,&c);
         uint64_t elapsed=durability_clock-start;
-        if (!progress_mode) {
-            assert(!(k.flags&1) && k.cx==512 && !c.raise && elapsed==48000000);
-        } else {
+        if (elapsed<expected[progress_mode] || elapsed>expected[progress_mode]+1000000)
+            fprintf(stderr,"progress mode=%u elapsed=%llu flags=%x ax=%u raise=%u calls=%u\n",progress_mode,
+                (unsigned long long)elapsed,k.flags,k.ax,c.raise,progress_calls);
+        assert(elapsed>=expected[progress_mode] && elapsed<=expected[progress_mode]+1000000);
+        if (progress_mode==3 || progress_mode==4) {
             assert(k.flags&1);
             assert(fs_rd32(durability_guest+0x82000+0x15)==0); /* no partial SFT publication */
-            if (progress_mode==1 || progress_mode==2) assert(elapsed==30000000 && c.raise && k.ax==29);
-            if (progress_mode==3) assert(elapsed==0 && c.raise && k.ax==29);
-            if (progress_mode==4) assert(elapsed==0 && !c.raise);
-            if (progress_mode==5) assert(elapsed==DOS_FILE_WRITE_LIMIT_US && c.raise && k.ax==29);
-            if (progress_mode==6) assert(elapsed==36000000 && c.raise && k.ax==29);
+            if (progress_mode==3) assert(c.raise && k.ax==29);   /* a device error is still INT 24h */
+            if (progress_mode==4) assert(!c.raise);              /* cancellation never is */
+        } else {
+            assert(!(k.flags&1) && k.cx==512 && !c.raise && fs_rd32(durability_guest+0x82000+0x15)==512);
+            assert(commit_ifs.stats.slow==slow+1 && commit_ifs.stats.reattempts==again+(progress_mode==7));
+            assert(progress_calls==(progress_mode==7 ? 2u : 1u));
         }
         assert(!durability_provider_save()->failed && !durability_provider_save()->readonly);
         commit_ifs.ops.stopped=0; commit_volume->table.request=0;
         commit_abandon();
     }
-    puts("PASS write progress budget: 48 s request with 6 s commits; shared controller checks; late observation expires 30 s after completion; no progress/empty polls expire at 30 s; cancellation/device errors retained; advancing disk/storage stop at fixed 600 s; no short writes");
+    puts("PASS fx-dosvm-beta1 write without budget: 48 s with 6 s commits, 30 s and 48 s without one, late observation, 612 s with a nested storage scope, capacity-wait expiry replayed once; full count, no INT24; device error INT24 and cancellation retained");
 }
 static void capacity_slice_retry_test(void) {
     for (unsigned prefix=0;prefix<=1;prefix++) {
@@ -413,31 +425,31 @@ static void copy_perf_tests(void) {
             OK(vfs_close(&commit_volume->table,copied));
         }
         if (mib==1) {
-            /* A deadline after one successful 4 KiB slice cannot masquerade
-             * as a disk-full partial write. Retry restarts the original SFT
-             * position and eventually returns the entire original count. */
+            /* A wait expiry after one successful 4 KiB slice cannot
+             * masquerade as a disk-full partial write. fx-dosvm-beta1: nor
+             * as INT 24h; the request replays the original SFT range once
+             * and returns the entire original count. */
             commit_ifs_start(); commit_ifs.write_ready=0;
             strcpy((char *)durability_guest+0x80000+DFV2_SDA_FN1,"C:\\RETRY.DAT");
             k=commit_ifs_call(0x17,0,false,&critical); assert(!(k.flags&1));
             copy_timeout_after=1;
             k=commit_ifs_call(0x09,16384,false,&critical);
-            assert((k.flags&1) && critical.raise && k.cx==16384 && !fs_rd32(durability_guest+0x82000+0x15));
-            assert(commit_ifs.file[0].dirty && commit_ifs.retry.armed);
-            k=commit_ifs_call(0x09,16384,true,&critical);
-            assert(!(k.flags&1) && k.cx==16384 && !critical.raise);
+            assert(!(k.flags&1) && !critical.raise && k.cx==16384 && fs_rd32(durability_guest+0x82000+0x15)==16384);
+            assert(commit_ifs.file[0].dirty && !commit_ifs.retry.armed && commit_ifs.stats.reattempts==1 && !commit_ifs.stats.critical);
             k=commit_ifs_call(0x06,0,false,&critical); assert(!(k.flags&1));
-            puts("PASS IFS partial deadline: original count/position retained, INT24 raised at expired deadline, full-range Retry succeeds");
+            struct fat_entry replayed; OK(vfs_stat(&commit_volume->table,"C:\\RETRY.DAT",&replayed)); assert(replayed.size==16384);
+            puts("PASS IFS partial wait expiry: original count/position retained, replayed without INT24, full range written once");
             commit_ifs_start();
             strcpy((char *)durability_guest+0x80000+DFV2_SDA_FN1,"C:\\SYNC.DAT");
             k=commit_ifs_call(0x17,0,false,&critical); assert(!(k.flags&1));
             fs_wr16(durability_guest+0x82000+2,0x4002);
             copy_commit_timeout=true;
             k=commit_ifs_call(0x09,512,false,&critical);
-            assert((k.flags&1) && critical.raise && k.cx==512 && !fs_rd32(durability_guest+0x82000+0x15));
-            k=commit_ifs_call(0x09,512,true,&critical); assert(!(k.flags&1) && k.cx==512 && !critical.raise);
+            assert(!(k.flags&1) && !critical.raise && k.cx==512 && fs_rd32(durability_guest+0x82000+0x15)==512);
+            assert(commit_ifs.stats.reattempts==1 && !commit_ifs.stats.critical);
             k=commit_ifs_call(0x06,0,false,&critical); assert(!(k.flags&1));
             struct fat_entry sync; OK(vfs_stat(&commit_volume->table,"C:\\SYNC.DAT",&sync)); assert(sync.size==512);
-            puts("PASS IFS O_SYNC deadline: INT24 Retry overwrites original range and never appends it twice");
+            puts("PASS IFS O_SYNC commit expiry: replayed without INT24, overwrites the original range and never appends it twice");
         }
         commit_abandon();
     }

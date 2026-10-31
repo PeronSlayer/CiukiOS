@@ -204,7 +204,8 @@ void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort();
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
 void klog(const char *fmt, ...)
 {
-    if (!strncmp(fmt, "[dpmi] fail ", 12)) {
+    if (!strncmp(fmt, "[dpmi] fail ", 12) || !strncmp(fmt, "[dpmi] exception ", 17) ||
+        !strncmp(fmt, "[dpmi] exit_in_irq ", 19) || !strncmp(fmt, "[dpmi] resident ", 16)) { /* fx-dosvm-beta1 */
         va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
         return;
     }

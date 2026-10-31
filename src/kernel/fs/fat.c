@@ -318,6 +318,48 @@ static int readsec(struct fat_volume *v, uint64_t s, void *b) {
     }
     return readsec_device(v,s,b);
 }
+/* fx-dosvm-beta1: a logical provider has no block cache in front of FAT,
+ * so a chain walk made one provider call per entry: Shadow Warrior's 4-byte
+ * read deep into SW.GRP (26 MB, 2 KiB clusters) walked 12,144 links, held
+ * the private C: for 2 s and ended in INT 24h (f6cf25f5, 71d79b43). Keep
+ * the last FAT sectors read in the device's window, so a walk costs one
+ * provider read per FAT sector of entries. Each slot is a sequence-counted
+ * snapshot (a seqlock): a reader racing a refill misses and reads the
+ * provider. Directory and data sectors keep their direct path. */
+static bool lwin_sector(const struct fat_volume *v, uint64_t s) {
+    return s>=v->reserved && s<v->reserved+(uint64_t)v->fats*v->fat_sectors;
+}
+static bool lwin_get(struct blkdev_fat_window *w, uint64_t lba, uint32_t seq, uint32_t generation, void *b) {
+    for (unsigned i=0;i<BLKDEV_FAT_WINDOW;i++) {
+        struct blkdev_fat_slot *slot=&w->slot[i];
+        uint32_t before=__atomic_load_n(&slot->version,__ATOMIC_ACQUIRE);
+        if ((before&1) || !slot->valid || slot->lba!=lba || slot->seq!=seq || slot->generation!=generation) continue;
+        memcpy(b,slot->data,512);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&slot->version,__ATOMIC_RELAXED)==before) {
+            __atomic_add_fetch(&w->hits,1,__ATOMIC_RELAXED); return true;
+        }
+    }
+    return false;
+}
+static void lwin_put(struct blkdev_fat_window *w, uint64_t lba, uint32_t seq, uint32_t generation, const void *b) {
+    struct blkdev_fat_slot *slot=&w->slot[__atomic_fetch_add(&w->next,1,__ATOMIC_RELAXED)%BLKDEV_FAT_WINDOW];
+    uint32_t before=__atomic_load_n(&slot->version,__ATOMIC_RELAXED);
+    if ((before&1) || !__atomic_compare_exchange_n(&slot->version,&before,before+1,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
+        return;
+    slot->lba=lba; slot->seq=seq; slot->generation=generation; slot->valid=true; memcpy(slot->data,b,512);
+    __atomic_store_n(&slot->version,before+2,__ATOMIC_RELEASE);
+}
+static int logical_fat_read(struct fat_volume *v, uint64_t s, void *b) {
+    if (!lwin_sector(v,s)) return logical_device(v,BLK_READ,v->start+s,1,b);
+    struct blkdev_fat_window *w=&v->dev->fat_window;
+    uint32_t seq=__atomic_load_n(&w->seq,__ATOMIC_ACQUIRE), generation=v->dev->media_generation;
+    if (lwin_get(w,v->start+s,seq,generation,b)) return 0;
+    __atomic_add_fetch(&w->reads,1,__ATOMIC_RELAXED);
+    int e=logical_device(v,BLK_READ,v->start+s,1,b);
+    if (!e) lwin_put(w,v->start+s,seq,generation,b);
+    return e;
+}
 static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
     if (v->cache_only) {
         if (s>=v->sectors) return corrupt(v,"sector_bounds",0);
@@ -337,7 +379,7 @@ static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
         const uint8_t *p;
         e=window_sector(v,s,&p); if (!e) memcpy(b,p,512);
     } else if (v->preparing) e=blkdev_read(v->dev,v->start+s,1,b);
-    else if (v->dev->logical) e=logical_device(v,BLK_READ,v->start+s,1,b);
+    else if (v->dev->logical) e=logical_fat_read(v,s,b);
     else e=cache_read_ahead(v->cache,v->dev,v->start+s,readahead_count(v,s),b);
     if (e && (e==-FS_EQUARANTINED || v->dev->quarantined)) {
         v->ro_reasons|=FAT_RO_WRITE_ERROR;
@@ -444,6 +486,7 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     e=v->preparing ? blkdev_request(v->dev,BLK_WRITE,v->start+s,1,(void *)b,BLK_BACKGROUND,v->publication_frontier) :
         v->dev->logical ? logical_device(v,BLK_WRITE,v->start+s,1,(void *)b) :
         cache_write(v->cache,v->dev,v->start+s,b);
+    if (v->dev->logical || v->preparing) blkdev_fat_changed(v->dev); /* even a failed write may have landed */
     v->write_credit=0;
     if (!e) { v->mutation_sequence++; census_mark(v,s); }
     if (e && v->publication_observer) v->publication_observer(v->publication_ctx,v->publication_group,v->publication_stage,'E',e);
@@ -2466,6 +2509,9 @@ static void mount_notice(struct fat_volume *v, const char *field, unsigned value
 }
 static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, struct fat_prepare_cache *private) {
     memset(v,0,sizeof(*v)); v->cache=cache; v->dev=dev; v->start=start; v->sectors=sectors;
+    /* fx-dosvm-beta1: a logical provider carries one mount; its FAT window
+     * starts empty whatever the device's previous owner left there. */
+    if (dev && dev->logical) { memset(dev->fat_window.slot,0,sizeof(dev->fat_window.slot)); blkdev_fat_changed(dev); }
     v->preparing=preparing; v->prepare_cache=private;
     if (!dev || dev->sector_size!=512 || !sectors || start>=dev->capacity || sectors>dev->capacity-start) return reject(v,"device/partition bounds");
     uint8_t b[512], other[512]; int e=readsec(v,0,b); if (e) return e;

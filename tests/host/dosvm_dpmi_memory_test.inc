@@ -36,8 +36,37 @@ static void memory_repeat_largest(struct dosvm *v, uint16_t data)
     printf("DPMI memory: host=%u MiB largest=%08x query/allocate/free repeated PASS\n",
            HOST_PAGES / 256u, first);
 }
+/* fx-dosvm-beta1: Terminal Velocity's DOS/4GW, from a host replay of
+ * GAME.EXE on the production DPMI host: after its last 0500h it allocates
+ * these seven blocks, then asks for the reported largest block minus their
+ * byte total rounded up to one page. The pool spends whole pages per block
+ * (332 against 330), so on 343a6682 the request (01621000h) missed by 8 KiB
+ * with 0161F000h free. The query now keeps DPMI_QUERY_RESERVE back. */
+static void memory_dos4gw_heap(bool bits32)
+{
+    struct dosvm *v = dpmi_vm_commitment(true, DOSVM_RESIDENT_CAP);
+    v86_start(); enter(v, bits32); CHECK(in_pm());
+    uint16_t data = r16(cur.tf.ds); uint32_t info[12];
+    memory_alloc(v, 0x60000); memory_alloc(v, 0x1000);     /* before the query, as captured */
+    memory_info(v, data, info);
+    static const uint32_t blocks[] = {0x1370, 0x250, 0x43560, 0x4B000, 0x500, 0xB8000, 0x1000};
+    uint32_t total = 0, pages = 0;
+    for (unsigned i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
+        memory_alloc(v, blocks[i]); total += blocks[i]; pages += (blocks[i] + PAGE_SIZE - 1) / PAGE_SIZE;
+    }
+    CHECK(pages == 332 && (total + PAGE_SIZE - 1) / PAGE_SIZE == 330);
+    uint32_t request = info[0] - ((total + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+    uint32_t largest, free; dosvm_pool_query(v, &largest, &free);
+    cur.tf.ebx = request >> 16; cur.tf.ecx = request; int31(v, 0x0501);
+    if (cf()) fprintf(stderr, "dos4gw heap bits32=%u request=%08x largest=%08x reported=%08x\n", bits32, request, largest, info[0]);
+    CHECK(!cf() && request <= largest);
+    printf("fx-dosvm-beta1 DOS/4GW heap bits32=%u: reported=%08x blocks=7 (%u pages for %u) request=%08x free=%08x PASS\n",
+           bits32, info[0], pages, (total + PAGE_SIZE - 1) / PAGE_SIZE, request, largest);
+    destroy(v, true); empty();
+}
 static void test_dpmi_memory(void)
 {
+    memory_dos4gw_heap(false); memory_dos4gw_heap(true);
     for (unsigned bits = 0; bits < 2; bits++) {
         struct dosvm *v = dpmi_vm_commitment(true, DOSVM_RESIDENT_CAP);
         v86_start(); enter(v, bits != 0); CHECK(in_pm());

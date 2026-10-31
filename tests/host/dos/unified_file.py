@@ -328,8 +328,12 @@ def progress_tests(cpu, kernel, driver):
                    {"/GROW.COM": program.read_bytes(), "/CIUKIDF.SYS": driver},
                    args=("--dosperf-stall" if stalled else "--dosperf-slow",))
         if stalled:
-            check(run.field("CPU")["stop"] == "1" and "stalled_ms=30000 error=ETIMEOUT" in run.text,
-                  "progress: stopped device expires after 30 s and raises retryable INT24")
+            # fx-dosvm-beta1: a 30 s storage stall is slowness; the write waits.
+            check(run.field("CPU")["stop"] == "0" and "stalled_ms=30000 replayed=" in run.text and
+                  "INT24=0 no_short_write=1 result=complete" in run.text and
+                  "replay_size=12582912 live_size=12582912" in run.text and
+                  "FAT=consistent crosslinks=0 lost_clusters=0 data=verified" in run.text,
+                  "progress: 30 s storage stall waits, no INT24, 12 MiB COPY completes with replay/data")
         else:
             check(run.field("CPU")["stop"] == "0" and "result=complete" in run.text and
                   "replay_size=12582912 live_size=12582912" in run.text and

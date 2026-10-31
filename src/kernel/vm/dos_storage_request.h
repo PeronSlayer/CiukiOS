@@ -36,7 +36,10 @@ static inline void dos_storage_enter(struct dos_storage_scope *s,struct vfs_requ
     else s->request=(struct vfs_request){.arg=s,.now=dos_storage_now,.pause=dos_storage_pause,
         .task=fs_request_identity(0)};
     s->started=s->request.now(s->request.arg);
-    if (!parent || !parent->storage) s->request.deadline=s->started+DOS_STORAGE_BUDGET_US;
+    /* fx-dosvm-beta1: a guest file request without a wall-clock budget
+     * keeps none for its durability; other callers get the storage bound. */
+    bool unbounded=parent && !parent->storage && fs_request_deadline(parent)==UINT64_MAX;
+    if (!unbounded && (!parent || !parent->storage)) s->request.deadline=s->started+DOS_STORAGE_BUDGET_US;
     s->request.deadline_at=0;
     s->request.storage=true;
     s->request.operation="dos_commit"; s->request.site="dos";
@@ -46,7 +49,7 @@ static inline void dos_storage_leave(struct dos_storage_scope *s) {
     /* Suspend only storage time, preserving the DOS budget already spent.
      * The caller owns this mutable request; never alter an ambient request. */
     if (s->table) s->table->request=s->previous;
-    if (s->dos && !s->dos->deadline_at) s->dos->deadline+=s->request.now(s->request.arg)-s->started;
+    if (s->dos && !s->dos->deadline_at && s->dos->deadline!=UINT64_MAX) s->dos->deadline+=s->request.now(s->request.arg)-s->started;
     fs_request_leave(&s->scope);
 }
 static inline void dos_storage_table_enter(struct dos_storage_scope *s,struct vfs_table *t,struct vfs_request *dos) {

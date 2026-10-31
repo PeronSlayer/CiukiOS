@@ -170,12 +170,37 @@ static int handler_frame(struct dosvm *v, const struct v86_frame *f,
     return 0;
 }
 
+/* fx-dosvm-beta1: name a client exception, and the hardware interrupt it
+ * interrupted. Duke Nukem 3D (7821e95f) left IRQ 7 in service after
+ * DOS/4GW's crash path (its register dump's 000Bh on a null FS/GS, its
+ * selector sweep's 0001h) with no record of the fault itself. */
+static int exception_irq(const struct dosvm *v)
+{
+    for (unsigned i = v->dpmi.depth; i-- > 0;)
+        if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return v->dpmi.rec[i].isr_irq;
+    return -1;
+}
+static void exception_record(struct dosvm *v, const struct v86_frame *f, unsigned n, uint32_t error, struct dpmi_vec h)
+{
+    struct dpmi *d = &v->dpmi;
+    if (d->exc_records >= 8 && g_ticks - d->exc_record_tick < 1000) return;
+    d->exc_records++; d->exc_record_tick = g_ticks;
+    uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
+    uint8_t code[6] = {0}; uint32_t lin;
+    bool bytes = v->frame_pm && dpmi_ptr(v, (uint16_t)f->tf.cs, f->tf.eip, sizeof(code), false, &lin) &&
+        !dosvm_read(v, lin, code, sizeof(code));
+    klog("[dpmi] exception vm=%u client=%u n=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u irq=%d isr=%04x handler=%04x:%08x default=%u code=%02x%02x%02x%02x%02x%02x%s",
+         v->info.key.id, d->clients, n, error, (uint16_t)f->tf.cs, f->tf.eip, (uint16_t)f->tf.user_ss, f->tf.user_esp,
+         d->depth, exception_irq(v), isr, h.sel, h.off, h.sel == DPMI_HOST_CS,
+         code[0], code[1], code[2], code[3], code[4], code[5], bytes ? "" : "?");
+}
 int dpmi_exception(struct dosvm *v, struct v86_frame *f, unsigned n, uint32_t error)
 {
     struct dpmi *d = &v->dpmi;
     d->stats.exceptions++;
     if (n >= 32) return -EFAULT;
     struct dpmi_vec h = d->exc[n];
+    exception_record(v, f, n, error, h);
     if (h.sel == DPMI_HOST_CS && h.off == DPMI_PM_EXC + n) return default_exception(v, f, n);
     if (!dpmi_handler_live(v, h)) { d->stats.stale++; return -EFAULT; }
     struct dpmi_record *r;

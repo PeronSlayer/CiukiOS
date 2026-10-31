@@ -24,6 +24,9 @@ struct dpmi_fail_log {
     uint8_t emitted[DPMI_FAIL_BUCKETS];
 };
 #define DPMI_HSTACK_BYTES 16384u        /* locked PM stack, segment-limit guarded */
+/* fx-dosvm-beta1: 0500h keeps 16 pages (one per block a client may round
+ * up in its own arithmetic) back from a pool larger than twice that. */
+#define DPMI_QUERY_RESERVE (16u * 4096u)
 #define DPMI_HSTACK_RESERVE 256u
 /* Real-mode host stack: UMA pages C6000h-C7FFFh (writable, outside the UMB
  * arena and the EMS frame); 512 bytes per nested reflection (0.9: >= 200h). */
@@ -118,6 +121,7 @@ struct dpmi_client {
     uint8_t suspended_if_armed;      /* parent's deferred flags restores across a child */
     struct dpmi_armed suspended_armed[DPMI_IF_ARMED_MAX];
     bool used;
+    bool resident;                   /* fx-dosvm-beta1: ended with INT 21h/31h, kept */
     uint16_t psp, env, psp_sel, env_sel, rm_ss, rm_sp, rm_cs, rm_ip;
     unsigned depth_base;
     struct dpmi_vec saved_vec[256], saved_exc[32];
@@ -217,6 +221,10 @@ struct dpmi {
     uint32_t lock[DPMI_LOCK_PAGES];
     uint8_t pageable[32];
     struct dpmi_stats stats;
+    /* fx-dosvm-beta1: [dpmi] exception records, the first eight then at
+     * most one per second (a crash dump would otherwise flood them). */
+    uint32_t exc_records;
+    uint64_t exc_record_tick;
 };
 
 struct dosvm;
@@ -288,6 +296,7 @@ void dpmi_reload_debug(struct dosvm *);
 void dpmi_return_cancel(struct dosvm *);
 void dpmi_irq_resync(struct dosvm *, struct v86_frame *);
 int dpmi_terminate(struct dosvm *, bool from_pm);
+void dpmi_resident(struct dosvm *);
 int dpmi_terminate_int(struct dosvm *, struct v86_frame *, uint8_t vector, const struct v86_frame *regs);
 int dpmi_dos_complete(struct dosvm *, struct v86_frame *, struct dpmi_record *, const struct v86_frame *result);
 void dpmi_stat(struct dosvm *, unsigned ax);

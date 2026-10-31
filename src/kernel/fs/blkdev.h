@@ -13,6 +13,14 @@ struct blkdev_stats {
     uint64_t dma, pio;
     uint32_t service[4], service_max_ms;
 };
+/* fx-dosvm-beta1: FAT sectors fat.c read through a logical provider, which
+ * has no block cache in front of FAT. Owned by fat.c, reset at its mount;
+ * shared by the volume and its private reader views. seq counts writes
+ * (fat.c's and the provider's own, blkdev_fat_changed); a slot is valid only
+ * for the seq and media generation it was read under. */
+#define BLKDEV_FAT_WINDOW 2u
+struct blkdev_fat_slot { uint32_t version, seq, generation; bool valid; uint64_t lba; uint8_t data[512]; };
+struct blkdev_fat_window { uint32_t seq, next, hits, reads; struct blkdev_fat_slot slot[BLKDEV_FAT_WINDOW]; };
 struct blkdev {
     /* One sector, bounded polling, no locks/allocation/scheduler. Optional
      * emergency crash recorder only; failure is never retried. */
@@ -48,7 +56,9 @@ struct blkdev {
      * retain value snapshots, never pointers to removable devices. */
     struct blkdev_stats stats;
     unsigned stats_unit; /* ATA master/slave; other single-device queues use 0 */
+    struct blkdev_fat_window fat_window;
 };
+static inline void blkdev_fat_changed(struct blkdev *d) { __atomic_add_fetch(&d->fat_window.seq,1,__ATOMIC_RELEASE); }
 static inline int blkdev_range(struct blkdev *d, uint64_t lba, uint32_t n) {
     if (!d || (d->sector_size != 512 && d->sector_size != 2048) || !n || lba >= d->capacity || n > d->capacity-lba) return -FS_EINVAL;
     return d->quarantined ? -FS_EQUARANTINED : 0;

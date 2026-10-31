@@ -569,6 +569,64 @@ static void test_dpmi_termination(void)
 }
 
 
+/* fx-dosvm-beta1: Borland RTM (Jazz Jackrabbit, 739f5e99) goes resident with
+ * INT 21h/31h from protected mode; JAZZ.EXE's loader then far-calls the
+ * real-mode save routine from 0305h (F000:104Ch) and raw-switches into the
+ * resident client. The MS-DOS API Extensions for DPMI Hosts (8.2.2) keep
+ * all protected-mode memory of a 31h client; DPMI 0.9 0305h routines are
+ * far-called. Before: 31h destroyed the client and the save call stopped
+ * the VM with #GP at F000:104Ch. */
+static void test_dpmi_resident(void)
+{
+    struct dosvm *v = dpmi_vm(true);
+    struct dpmi *d = &v->dpmi;
+    v86_start(); enter(v, false);
+    struct v86_frame pm = cur;
+    uint16_t code = r16(cur.tf.cs), data = r16(cur.tf.ds);
+    uint32_t pool = v->info.pool_used;
+    cur.tf.ebx = 0; cur.tf.ecx = 0x3000; int31(v, 0x0501); CHECK(!cf());
+    uint16_t handle_si = r16(cur.tf.esi), handle_di = r16(cur.tf.edi);
+    cur.tf.ecx = 1; int31(v, 0x0000); CHECK(!cf()); uint16_t sel = r16(cur.tf.eax);
+    cur.tf.ebx = 0x66; cur.tf.ecx = code; cur.tf.edx = 0x500; int31(v, 0x0205); CHECK(!cf());
+    int31(v, 0x0305); CHECK(!cf() && r16(cur.tf.eax) == 0 && r16(cur.tf.ebx) == 0xF000);
+    uint16_t save_ip = r16(cur.tf.ecx);
+    int31(v, 0x0306); CHECK(!cf() && r16(cur.tf.ebx) == 0xF000);
+    uint16_t raw_ip = r16(cur.tf.ecx);
+    unsigned exits = dos_exits, records = dpmi_resident_logs, terminations = d->stats.terminations;
+    cur.tf.eax = 0x3100; cur.tf.edx = 0x0100; pm_int(v, 0x21);
+    if (d->clients != 1 || !d->client[0].resident)
+        fprintf(stderr, "resident: clients=%u active=%u pool=%u state=%u\n", d->clients, d->active, v->info.pool_used, v->info.state);
+    CHECK(!in_pm() && left && cur.tf.cs == DOS_SEG && r16(cur.tf.eax) == 0x3100);
+    CHECK(d->active && d->clients == 1 && d->client[0].resident && !d->depth && d->stats.terminations == terminations);
+    CHECK(v->info.pool_used == pool + 0x3000 && seg_base(v, sel) == 0 && d->vec[0x66].sel == code && d->vec[0x66].off == 0x500);
+    CHECK(dpmi_resident_logs == records + 1 && strstr(dpmi_resident_log, "client=1 psp=") && strstr(dpmi_resident_log, "memory_kept=1"));
+    dos_service(v); CHECK(dos_exits == exits + 1);
+    /* The loader: save state (AL=0) with a far call, then the raw switch. */
+    v86_start(); rm_push16(v, CODE_SEG); rm_push16(v, 0x300);
+    cur.tf.eax = 0; cur.tf.cs = 0xF000; cur.tf.eip = save_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && !in_pm() && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x300 && r16(cur.tf.user_esp) == 0x0800);
+    cur.tf.eax = data; cur.tf.ecx = data; cur.tf.edx = r16(pm.tf.user_ss); cur.tf.ebx = 0x700; cur.tf.esi = code; cur.tf.edi = 0x400;
+    cur.tf.cs = 0xF000; cur.tf.eip = raw_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && in_pm() && r16(cur.tf.cs) == code && cur.tf.eip == 0x400 && r16(cur.tf.ds) == data);
+    /* The resident client's memory and selectors are still its own. */
+    cur.tf.ebx = sel; int31(v, 0x0001); CHECK(!cf());
+    cur.tf.esi = handle_si; cur.tf.edi = handle_di; int31(v, 0x0502); CHECK(!cf() && v->info.pool_used == pool);
+    destroy(v, true); empty();
+    /* The save routine holds no host state: after an ordinary 4Ch, with no
+     * client left, a far call to it still just returns. */
+    v = dpmi_vm(true); d = &v->dpmi;
+    v86_start(); enter(v, false);
+    int31(v, 0x0305); CHECK(!cf()); save_ip = r16(cur.tf.ecx);
+    cur.tf.eax = 0x4C00; pm_int(v, 0x21); CHECK(!in_pm() && !d->active && !d->clients);
+    dos_service(v);
+    v86_start(); rm_push16(v, CODE_SEG); rm_push16(v, 0x320);
+    cur.tf.eax = 1; cur.tf.cs = 0xF000; cur.tf.eip = save_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && !in_pm() && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x320);
+    destroy(v, true); empty();
+    printf("fx-dosvm-beta1 DPMI 31h resident: memory/selectors/vectors kept, [dpmi] resident record, RM save routine far-returns (also with no client), raw switch re-enters the client PASS\n");
+}
+
+
 static void test_dpmi_callbacks_raw(void)
 {
     struct dosvm *v = dpmi_vm(true);
@@ -642,7 +700,7 @@ static void test_dpmi_memory_misc(void)
     uint16_t data = r16(cur.tf.ds);
     uint32_t info_lin = (DATA_SEG << 4) + 0x300, info[12];
     cur.tf.es = data; cur.tf.edi = 0x300; int31(v, 0x0500); CHECK(!cf());
-    CHECK(!dosvm_read(v, info_lin, info, sizeof(info)) && info[0] == 4u * 1024 * 1024 - DPMI_HSTACK_BYTES && info[1] == info[0] / 4096);
+    CHECK(!dosvm_read(v, info_lin, info, sizeof(info)) && info[0] == 4u * 1024 * 1024 - DPMI_HSTACK_BYTES - DPMI_QUERY_RESERVE && info[1] == info[0] / 4096);
     CHECK(info[3] == 1024 && info[4] == 0xFFFFFFFFu && info[5] == info[1] && info[8] == 0xFFFFFFFFu && info[11] == 0xFFFFFFFFu);
     cur.tf.edi = 0xFFE0; int31(v, 0x0500); CHECK(cf());
     /* 0501h-0503h on the pool shared with XMS. */
@@ -1504,6 +1562,7 @@ static void test_dpmi(void)
     test_dpmi_interrupts_translation();
     test_dpmi_termination();
     test_dpmi_callbacks_raw();
+    test_dpmi_resident();
     test_dpmi_memory_misc();
     test_dpmi_dos_memory();
     test_dpmi_irq_exceptions();

@@ -95,6 +95,13 @@ static struct dfv2_call commit_ifs_call(unsigned sub,unsigned cx,bool retry,stru
     assert(commit_backend.request(commit_backend.arg,DFV2_ROLE_LOCAL,&k,critical)==DOS_FILE_DONE);
     return k;
 }
+static _Atomic bool commit_lock_held;
+static _Atomic uint64_t commit_lock_until;
+static void *commit_lock_holder(void *arg) {
+    struct vfs *v=arg; fs_lock_take(&v->lock); commit_lock_held=true;
+    while (durability_clock<commit_lock_until) sched_yield();
+    fs_lock_drop(&v->lock); return 0;
+}
 static void slow_commit_tests(void) {
     commit_setup(); commit_ifs_start(); struct dfv2_critical c;
     struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
@@ -113,8 +120,8 @@ static void slow_commit_tests(void) {
     assert(durability_clock-start==2500000 && durability_slow_flushes==flushes+1);
     assert(!(k.flags&1) && !c.raise && !commit_ifs.file[0].used);
     assert(!s->failed && !s->readonly && !s->pending && !s->sealed);
-    /* fx-wgate: a close is a mutation with the 30 s budget; storage time is suspended. */
-    assert(commit_ifs.request.deadline==start+2500000+DOS_FILE_WRITE_BUDGET_US);
+    /* fx-dosvm-beta1: a close has no budget; its storage scope adds none. */
+    assert(commit_ifs.request.deadline==UINT64_MAX && !commit_ifs.request.deadline_at && commit_ifs.stats.slow==1);
     assert(!fs_request_current()); commit_abandon(); commit_reopen();
     char payload[513]; memset(payload,0x5a,512); payload[512]=0;
     /* read_file's small buffer is deliberately not used for this payload. */
@@ -124,19 +131,23 @@ static void slow_commit_tests(void) {
     commit_abandon();
     puts("PASS slow unified close: timestamp publication, 2.5 s outer cache barrier, production VM provider/journal/FAT/VFS, committed writable reopen");
 
-    /* Expire storage admission before a journal operation. fx-wgate owns
-     * timeout classification after an issued journal/cache/FAT operation. */
+    /* fx-dosvm-beta1: storage admission waits however long the namespace
+     * stays held (45 s, past fx-wgate's 30 s budget that raised INT 24h):
+     * the close commits, with no INT 24h and no write protection. */
     commit_setup(); commit_ifs_start();
     k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
     k=commit_ifs_call(0x09,512,false,&c); assert(!(k.flags&1));
-    fs_lock_take(&commit_volume->table.vfs->lock); k=commit_ifs_call(0x06,0,false,&c);
+    commit_lock_until=durability_clock+45000000; commit_lock_held=false;
+    pthread_t holder; assert(!pthread_create(&holder,0,commit_lock_holder,commit_volume->table.vfs));
+    while (!commit_lock_held) sched_yield();
+    start=durability_clock; k=commit_ifs_call(0x06,0,false,&c);
+    commit_lock_until=0; assert(!pthread_join(holder,0));
     s=durability_provider_save();
-    assert((k.flags&1) && k.ax!=19 && c.raise && c.di!=0 && commit_ifs.file[0].used && commit_ifs.file[0].dirty);
-    assert(!s->failed && !s->readonly && commit_ifs.retry.armed);
-    fs_lock_drop(&commit_volume->table.vfs->lock); k=commit_ifs_call(0x06,0,true,&c);
-    assert(!(k.flags&1) && !c.raise && !commit_ifs.file[0].used && !s->pending && !s->failed);
+    assert(!(k.flags&1) && !c.raise && !commit_ifs.file[0].used && !commit_ifs.retry.armed);
+    assert(durability_clock-start>=45000000 && commit_ifs.stats.slow==1 && !commit_ifs.stats.critical);
+    assert(!s->failed && !s->readonly && !s->pending);
     assert(!fs_request_current()); commit_abandon();
-    puts("PASS commit deadline: 30 s admission timeout returns retryable INT24, retains dirty SFT, Retry commits without write protection");
+    puts("PASS fx-dosvm-beta1 close admission: namespace held 45 s waits and commits, no INT24, no write protection");
 
     /* Legacy DOS request paths must retain time for mirror()/close too. */
     for (unsigned kind=0;kind<5;kind++) {

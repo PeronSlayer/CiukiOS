@@ -142,3 +142,99 @@ static void test_irq0poll(void)
     }
     irq0poll_vm = 0; g_tsc_per_ms = calibration; fake_tsc = stamp;
 }
+/* fx-dosvm-beta1: Commander Keen 4's world map polls the mouse through
+ * INT 33h (AX=0003h) while id's sound code runs IRQ 0 at 560 Hz. Each call
+ * costs three monitor traps: the INT 33h reflection, the ROM stub's INT FEh
+ * service and its IRET; 25 us each here, with 12 us of native loop work
+ * between calls (the Beta trace: rm_int ~30,500 exits, ~0.76 s per 2 s).
+ * Reflection, the mouse service, PIT/PIC, EOI and IRET are production code.
+ * Before the fix the PIT saw only the native work: about 80 IRQ 0 per s. */
+static struct dosvm *irq0int_vm;
+static bool irq0int_charged;
+static uint64_t irq0int_clock(void)
+{
+    if (irq0int_vm->perf.phase == 2 && irq0int_vm->perf.trap_active && !irq0int_charged) {
+        fake_tsc += 25; irq0int_charged = true;
+    }
+    return fake_tsc;
+}
+static unsigned irq0int_service(struct dosvm *v, unsigned mode)
+{
+    if (!dosvm_irq_held(v, 0)) return 0;
+    irq0int_charged = true;   /* the ISR body is modeled below */
+    timer_cpu(v, 20);
+    device_out(v, 0x20, 0x20); dospic_iret(v, mode);
+    return 1;
+}
+static void irq0int_step(struct dosvm *v) { irq0int_charged = false; step(v, 13, 0); }
+static void test_irq0int(void)
+{
+    uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
+    uint64_t (*saved_clock)(void) = tsc_clock_hook;
+    perf_switch(0); g_tsc_per_ms = 1000;
+    for (unsigned mode = 0; mode < 6; mode++) {
+        struct dosvm *v = dospic_vm(mode);
+        v->started = v->info.dos_ready = true; v->ticks = g_ticks;
+        device_out(v, 0x43, 0x34);
+        device_out(v, 0x40, 2131 & 255); device_out(v, 0x40, 2131 >> 8);
+        irq0int_vm = v; irq0int_charged = true;
+        perf_switch(v); tsc_clock_hook = irq0int_clock;
+        uint64_t begin = fake_tsc, wall = g_ticks;
+        unsigned isr_count = 0, calls = 0, max_pending = 0;
+        unsigned before = v->perf.vector[0][0x33].count;
+        while (fake_tsc - begin < 1000000) {
+            timer_cpu(v, 12); /* the loop's own instructions */
+            cur.tf.eax = (cur.tf.eax & 0xFFFF0000u) | 0x0003;
+            bool from_pm = in_pm();
+            irq0int_charged = false;
+            if (from_pm) pm_int(v, 0x33); else v86_int(v, 0x33);
+            CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x330);
+            irq0int_step(v);                        /* INT FEh: mouse service */
+            isr_count += irq0int_service(v, mode);
+            CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x332);
+            irq0int_step(v);                        /* the stub's IRET */
+            isr_count += irq0int_service(v, mode);
+            if (from_pm) {
+                if (in_pm() || cur.tf.cs != 0xF000 || cur.tf.eip != DPMI_RM_RETURN)
+                    fprintf(stderr, "irq0int mode=%u pc=%04x:%08x pm=%u depth=%u held=%u\n", mode,
+                            cur.tf.cs, cur.tf.eip, in_pm(), v->dpmi.depth, dosvm_irq_held(v, 0));
+                CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+                irq0int_step(v);
+                isr_count += irq0int_service(v, mode);
+                CHECK(in_pm());
+            }
+            CHECK(v->info.state < DOSVM_STOPPING);
+            calls++;
+            unsigned pending = v->pit.owed + !!(v->monitor.pic[0].irr & 1);
+            if (pending > max_pending) max_pending = pending;
+            uint64_t next = wall + (fake_tsc - begin) / 1000;
+            if (next > g_ticks) { g_ticks = next; host_clock_tick(); }
+        }
+        tsc_clock_hook = saved_clock;
+        printf("fx-dosvm-beta1 INT33 AX=0003h mode=%u: ISR=%u calls=%u model_us=%llu PIT_us=%llu lost=%llu pending_max=%u\n",
+               mode, isr_count, calls, (unsigned long long)(fake_tsc - begin), (unsigned long long)v->pit.us,
+               (unsigned long long)v->pit.lost_edges, max_pending);
+        fflush(stdout);
+        CHECK(isr_count >= 558 && isr_count <= 562);
+        CHECK(v->monitor.stats.delivered[0] == isr_count && !v->pit.lost_edges && max_pending <= DOSVM_PIT_OWED_MAX);
+        CHECK(v->perf.vector[0][0x33].count - before == calls || v->perf.vector[2][0x33].count);
+        /* The two-second serial window's perf_cost row names its hottest
+         * software interrupt, with the IRQ 0 deliveries of the same window. */
+        unsigned hot = perf_hot_records;
+        v->perf.serial.tick = g_ticks - DOSVM_SERIAL_INTERVAL; perf_serial_report(v);
+        if (perf_hot_records != hot + 1 || !strstr(perf_hot_record, " path=") || !strstr(perf_hot_record, " calls="))
+            fprintf(stderr, "irq0int mode=%u hot=%u record=%s\n", mode, perf_hot_records - hot, perf_hot_record);
+        CHECK(perf_hot_records == hot + 1 && strstr(perf_hot_record, "[dosvm] perf_cost vm=") && strstr(perf_hot_record, " path="));
+        char irq0[32]; snprintf(irq0, sizeof(irq0), " irq0=%u", isr_count);
+        CHECK(strstr(perf_hot_record, irq0));
+        /* The model charges each trap before the vector's own stamps, so
+         * ranking falls to the lowest id: in plain V86 the INT 33h call
+         * (DPMI modes also made the 1687h entry call, INT 2Fh). */
+        if (!mode) {
+            char calls_text[48]; snprintf(calls_text, sizeof(calls_text), "path=int vector=33 ax=0003 calls=%u ", calls);
+            CHECK(strstr(perf_hot_record, calls_text)); printf("%s\n", perf_hot_record);
+        }
+        perf_switch(0); destroy(v, true); empty();
+    }
+    irq0int_vm = 0; g_tsc_per_ms = calibration; fake_tsc = stamp;
+}

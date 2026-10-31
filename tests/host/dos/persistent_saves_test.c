@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <sched.h>
 static _Atomic uint64_t durability_clock=1000;
 static unsigned durability_slow_flush_us,durability_slow_flushes;
 #define OK(x) do { int result_=(x); if (result_) fprintf(stderr,"line %u: %s = %d\n",__LINE__,#x,result_); assert(!result_); } while (0)

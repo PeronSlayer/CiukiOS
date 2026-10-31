@@ -815,7 +815,17 @@ static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
     return 0;
 }
 
+static int disk_write_body(struct dosvm *v, uint32_t lba, const void *sector,unsigned *credit);
 static int disk_write_credit_locked(struct dosvm *v, uint32_t lba, const void *sector,unsigned *credit)
+{
+    int e=disk_write_body(v,lba,sector,credit);
+    /* fx-dosvm-beta1: after the sector changed (or may have), a raw INT 13h
+     * write behind the mounted private FAT retires its windowed FAT sectors
+     * too; the FAT's own writes already do. */
+    if (v->file_volume && v->file_volume->provider) blkdev_fat_changed(v->file_volume->provider);
+    return e;
+}
+static int disk_write_body(struct dosvm *v, uint32_t lba, const void *sector,unsigned *credit)
 {
     if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
     if (!v->overlay_open) return -FS_EROFS;

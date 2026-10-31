@@ -789,7 +789,15 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     }
     struct dosvm *v=fullscreen_owner;
     if (!v) return false;
-    if (v->fullscreen_hold || fullscreen_return || !dosvm_valid(v->info.key)) return true;
+    if (!dosvm_valid(v->info.key)) return true;
+    /* fx-dosvm-beta1: a display transaction (mode set, park, return to the
+     * window) is not a keyboard reset. Keys typed meanwhile wait in the
+     * VM's 8042 for the guest, as Windows 98's VKD buffers them for a VM
+     * it is switching; only pointer motion is dropped. */
+    if (v->fullscreen_hold || fullscreen_return) {
+        if (type==INPUT_KEY) { dosvm_kbd_event(v,code,value); dosvm_idle_wake(v); }
+        return true;
+    }
     if (type==INPUT_KEY) dosvm_kbd_event(v,code,value);
     else if (type==INPUT_REL && code==INPUT_WHEEL)
         dosvm_mouse_wheel(v,value<-32767 ? 32767 : value>32767 ? -32767 : -value);

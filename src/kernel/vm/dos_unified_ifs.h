@@ -35,6 +35,7 @@ struct dfv2_ifs_stats {
     uint32_t requests,owned,chained,failed,critical,retries,expired,forged,reclaimed;
     uint32_t opens,closes,reads,writes,finds,activations,refusals;
     uint32_t denied,hidden; /* sec-k05: host-view gate denials, entries not listed */
+    uint32_t slow,reattempts; /* fx-dosvm-beta1: requests over 2 s or replayed; internal wait expiries replayed */
     uint64_t read_bytes,written_bytes;
 };
 /* f3-61c: the first owned requests that ended in a DOS error, for evidence
@@ -59,7 +60,7 @@ struct dfv2_ifs {
     struct dos_file_ops ops;
     struct dfv2_ifs_host host;
     int (*write_ready)(void *); /* journal capacity wait, before any VFS lock */
-    uint32_t (*write_progress)(void *,uint64_t *); /* sequence + completion in ops.wall clock */
+    uint32_t (*write_progress)(void *,uint64_t *); /* journal commits completed (ifs-slow evidence) */
     uint32_t vm,generation,stamp,nonce;
     struct dfv2_ifs_view view[26];
     uint32_t owned;               /* drives whose CDS this binding converted */
@@ -69,12 +70,12 @@ struct dfv2_ifs {
     struct dfv2_ifs_file file[DFV2_SFT_MAX];
     struct dfv2_ifs_search search[DFV2_IFS_SEARCHES];
     struct vfs_request request; struct vfs_wait_info wait; int cleanup_status;
-    struct { bool armed; struct dfv2_call call; uint64_t deadline,hard_deadline; } retry;
-    uint64_t started,progress_at;
-    uint32_t progress_seen;
+    struct { bool armed; struct dfv2_call call; } retry; /* INT 24h Retry of a device error */
+    uint64_t started;
     struct dfv2_ifs_stats stats;
     struct dfv2_ifs_failure failure[DFV2_IFS_FAILURES];   /* first stats.failed entries */
     uint64_t failure_log_next; /* first eight failures, then at most one/second */
+    uint64_t slow_log_next;    /* ifs-slow: first eight, then at most one/second */
     const char *why;
     uint8_t io[4096];
     /* Serialized direct-call scratch, kept off the bounded kernel stack.

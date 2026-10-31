@@ -53,6 +53,20 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
 
 }
 host_run_group admission group_admission
+group_logical_chainwalk() {
+# fx-dosvm-beta1: a cold read deep into a 26 MB file on a logical provider
+# (the DOS VM's private C:, 2 KiB clusters) reads each FAT sector once.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/path.c \
+    src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+    tests/host/dos/chainwalk_logical_test.c -o build/host/dos/chainwalk_logical_test
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    build/host/dos/chainwalk_logical_test
+
+}
+host_run_group logical-chainwalk group_logical_chainwalk
 group_i686() {
 # Compile the changed production units with the real i686 kernel flags. This
 # is a compile-only host check: no kernel link, DOS disk or OS image build.

@@ -95,6 +95,7 @@ enum dosvm_perf_cause {
 #define DOSVM_SERIAL_INTERVAL 2000u
 #define DOSVM_PERF_TOP 5u
 #define DOSVM_PERF_PORTS 256u
+#define DOSVM_SERIAL_VECTORS 32u
 enum dosvm_if_path { DOSVM_IF_TRAMPOLINE, DOSVM_IF_STI, DOSVM_IF_IRET,
     DOSVM_IF_POPF, DOSVM_IF_API, DOSVM_IF_FORCED, DOSVM_IF_PATHS };
 struct dosvm_isr_cost {
@@ -106,6 +107,7 @@ struct dosvm_hot_cost {
     uint64_t cycles;
     uint32_t count;
     uint16_t id;
+    uint16_t ax; /* vectors: AX of the window's latest call (padding otherwise) */
 };
 enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
     DOSVM_VGA_GC_INDEX, DOSVM_VGA_GC_READ, DOSVM_VGA_GC_MODE, DOSVM_VGA_GC_OTHER,
@@ -423,15 +425,21 @@ struct dosvm {
         uint32_t exits[6]; /* #GP, #PF, #DB, host timer, other, protected-mode total */
         uint64_t guest_cycles, monitor_cycles, present_cycles, harvest_cycles, log_cycles;
         /* Scheduled trapped-I/O execution belongs to device time too, but
-         * retains its monitor performance attribution. */
+         * retains its monitor performance attribution. fx-dosvm-beta1:
+         * so does a trap that retired a software interrupt or its return
+         * (INT n, IRET, PUSHF/POPF/CLI/STI, a PM INT); soft_valid marks it. */
         uint64_t io_cycles, io_stamp;
-        bool io_timed, io_foreground;
+        bool io_timed, io_foreground, soft_valid;
         uint64_t stamp, report_tick;
         /* Independent UART window: leave every existing disk family at 5s. */
         struct {
             uint64_t tick, guest, monitor, cost_cycles[DOSVM_COST_COUNT];
             uint32_t exits[6], idle[DOSVM_IDLE_REASONS], cost_count[DOSVM_COST_COUNT];
             struct dosvm_hot_cost ports[2][DOSVM_PERF_PORTS];
+            /* fx-dosvm-beta1: software interrupts of the window (path*256+
+             * vector, open addressing) for the perf_cost row; irq0 baseline. */
+            struct dosvm_hot_cost vectors[2][DOSVM_SERIAL_VECTORS];
+            uint32_t irq0;
             unsigned active;
             bool reporting;
         } serial;

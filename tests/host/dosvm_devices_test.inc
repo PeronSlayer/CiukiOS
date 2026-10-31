@@ -117,7 +117,10 @@ static void test_device_input(void)
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; CHECK(dosvm_input_event(key,&e));
     CHECK(v->mouse_captured && v->mouse.buttons==1);
     CHECK(dosvm_input_focus(dosvm_key(w),true)); CHECK(!dosvm_input_event(key,&e));
-    CHECK(!v->mouse.buttons && v->kbd.count==4);
+    /* fx-dosvm-beta1: a focus change is not a keyboard reset. The two
+     * unread makes stay ahead of the held keys' breaks. */
+    CHECK(!v->mouse.buttons && v->kbd.count==6);
+    CHECK(device_in(v,0x60)==0x1E && device_in(v,0x60)==0x1E);
     CHECK(device_in(v,0x60)==0x9D && device_in(v,0x60)==0x9E && device_in(v,0x60)==0xE0 && device_in(v,0x60)==0x9D);
     CHECK(dosvm_input_focus(key,true)); e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x200,.value=1};
     CHECK(dosvm_input_event(key,&e)); const uint8_t pause[]={0xE1,0x1D,0x45,0xE1,0x9D,0xC5};
@@ -131,7 +134,12 @@ static void test_device_input(void)
     /* Whole-sequence overflow leaves held state and byte count untouched. */
     v->kbd.count=DOSVM_KBD_BYTES-1; e.code=0x11D;
     CHECK(!dosvm_input_event(key,&e) && v->kbd.count==DOSVM_KBD_BYTES-1 && !(v->kbd.held[0x11D>>3]&(1u<<(0x11D&7))));
-    CHECK(dosvm_input_focus(key,false)); CHECK(!v->kbd.count);
+    unsigned drops=v->kbd.stats.drops; CHECK(drops==2); /* the refused E0 1D, counted */
+    CHECK(dosvm_input_focus(key,false)); CHECK(v->kbd.count==DOSVM_KBD_BYTES-1 && v->kbd.stats.drops==drops);
+    /* Only the guest's keyboard reset (FFh) empties the keyboard buffer. */
+    unsigned flushed=v->kbd.stats.flushed;
+    device_out(v,0x60,0xFF); CHECK(v->kbd.count==2 && v->kbd.stats.flushed==flushed+DOSVM_KBD_BYTES-1);
+    CHECK(device_in(v,0x60)==0xFA && device_in(v,0x60)==0xAA && !v->kbd.count);
     device_out(v,0x64,0x20); CHECK(device_in(v,0x64)&1); CHECK(device_in(v,0x60)==0x41);
     device_out(v,0x60,0xED); CHECK(device_in(v,0x60)==0xFA); device_out(v,0x60,7); CHECK(device_in(v,0x60)==0xFA);
     device_out(v,0x64,0xD1); device_out(v,0x60,1); CHECK(!v->a20); device_out(v,0x64,0xD0); CHECK(device_in(v,0x60)==1);

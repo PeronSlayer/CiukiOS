@@ -105,6 +105,26 @@ static bool selector_load(uint32_t lin)
         return false;
     }
 }
+/* fx-dosvm-beta1: libx86emu raises #GP for a segment load whose
+ * descriptor is valid but not present. The CPU raises #NP(selector) for a
+ * data/code segment register and #SS(selector) for SS (Intel SDM Vol. 2,
+ * MOV/POP/LDS: "If the segment is marked not present"). Borland RTM marks
+ * its virtual segments not present and loads them in its #NP handler. */
+static unsigned not_present_vector(uint32_t lin, uint16_t selector)
+{
+    uint32_t d[2] = {0, 0};
+    if (!(selector & ~3u) || !ops->descriptor) return 13;
+    ops->descriptor((uint16_t)(selector & ~3u), false, d);
+    uint8_t access = (uint8_t)(d[1] >> 8);
+    if (!(access & 0x10) || (access & 0x80)) return 13;  /* system or present: a real #GP */
+    uint8_t op = 0, op2 = 0, modrm = 0; unsigned n = 0;
+    for (; n < 14 && fetch(lin + n, &op); n++)
+        if (op != 0x66 && op != 0x67 && op != 0xF0 && op != 0xF2 && op != 0xF3 && op != 0x26 &&
+            op != 0x2E && op != 0x36 && op != 0x3E && op != 0x64 && op != 0x65) break;
+    bool ss = op == 0x17 || (op == 0x8E && fetch(lin + n + 1, &modrm) && ((modrm >> 3) & 7) == 2) ||
+        (op == 0x0F && fetch(lin + n + 1, &op2) && op2 == 0xB2);
+    return ss ? 12 : 11;
+}
 static int intr(x86emu_t *e, u8 num, unsigned type)
 {
     if (!fault_pending) {
@@ -112,6 +132,7 @@ static int intr(x86emu_t *e, u8 num, unsigned type)
         event->vector = num;
         event->err = (type & INTR_MODE_ERRCODE) ? e->x86.intr_errcode : 0;
         if (num == 13) event->err = selector_load(e->x86.R_CS_BASE + e->x86.saved_eip) ? event->err & 0xFFFCu : 0;
+        if (num == 13 && event->err) event->vector = not_present_vector(e->x86.R_CS_BASE + e->x86.saved_eip, (uint16_t)event->err);
         event->fault = true;
         if (!(type & INTR_MODE_RESTART) && (type & 0xFF) == INTR_TYPE_SOFT && num) {
             event->fault = false;           /* executed INT n: should never reach here */

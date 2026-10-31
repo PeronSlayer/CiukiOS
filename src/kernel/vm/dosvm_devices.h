@@ -37,6 +37,17 @@ struct dosvm_kbd {
     bool alt_digits;
     uint32_t reads; /* bytes consumed from port 60h, including synthetic INT 9 */
     uint64_t overflows;
+    /* fx-dosvm-beta1: the 8042 output buffer. A byte read while its IRQ 1
+     * handler runs stays in the data register (repeat reads and a chained
+     * BIOS INT 9 see it) until the handler returns; then the next byte
+     * loads. serial numbers each loaded byte; bios_seen marks the current
+     * one as translated by the synthetic INT 9. Counters feed [dosvm] kbd. */
+    bool consumed, bios_seen;
+    uint32_t serial;
+    struct dosvm_kbd_stats {
+        uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed;
+    } stats, logged;
+    uint64_t obf_tick, log_tick;
 };
 struct dosvm_mouse {
     int32_t x, y, motion_x, motion_y, fraction_x, fraction_y, visible;
@@ -66,6 +77,8 @@ void dosvm_kbd_init(struct dosvm *);
 int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);
 void dosvm_kbd_release(struct dosvm *);
+void dosvm_kbd_settle(struct dosvm *);
+void dosvm_kbd_report(struct dosvm *);
 int dosvm_kbd_bios(struct dosvm *);
 bool dosvm_kbd_irq_ready(const struct dosvm *);
 void dosvm_mouse_init(struct dosvm *);

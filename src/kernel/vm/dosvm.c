@@ -1255,6 +1255,7 @@ static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
     uint32_t sb_delivered = v->monitor.stats.delivered[v->audio.sb.irq & 15];
     int e = 0;
     uint32_t flags = irq_save();
+    dosvm_kbd_settle(v); /* fx-dosvm-beta1: the next 8042 byte after IRQ 1's handler */
     e = dosvm_network_dispatch(v, f);
     if (!e) e = dosvm_mouse_dispatch(v, f);
     if (!v->dpmi.active && !e) {
@@ -1281,7 +1282,9 @@ bool dosvm_trap(struct trap_frame *tf)
     if (crit_label) crit_label("dosvm_entry");
     bool pm = !(tf->eflags & V86_VM);
     if (v->perf.phase != 2) perf_boundary(v, 2);
-    perf_io_begin(v, tf->vector == 13 && !tf->err);
+    /* fx-dosvm-beta1: a PM software interrupt (#GP with an IDT selector, or
+     * the INT 80h gate) is timed like a V86 sensitive instruction. */
+    perf_io_begin(v, (tf->vector == 13 && (!tf->err || (pm && (tf->err & 3) == 2))) || (pm && tf->vector == 0x80));
     v->perf.trap_active = true; v->perf.trap_cycles = 0; v->perf.io_valid = false;
     v->perf.cause = tf->vector == 1 ? DOSVM_COST_DB : tf->vector == 0x20 ? DOSVM_COST_TIMER :
         tf->vector > 0x20 && tf->vector < 0x30 ? DOSVM_COST_HOST_IRQ : DOSVM_COST_OTHER;
@@ -1345,6 +1348,9 @@ bool dosvm_trap(struct trap_frame *tf)
             if (tf->vector == 0x80) v->perf.cause = DOSVM_COST_PM_INT;
             uint16_t ax = f->tf.eax;
             uint64_t begin = soft ? perf_monitor_stamp(v) : 0;
+            /* fx-dosvm-beta1: the PIT keeps running while the host serves
+             * or reflects the INT (a reflection may leave this stack). */
+            if (soft) v->perf.soft_valid = true;
             e = dpmi_pm_trap(v, f, cr2, dr6);
             if (soft) {
                 perf_vector_end(v, 2, vector, ax, begin);
@@ -1388,6 +1394,14 @@ bool dosvm_trap(struct trap_frame *tf)
                         v->perf.cause = DOSVM_COST_RM_PUSHF + i;
                     if (v->monitor.stats.insn[V86_HLT] != hlts) v->perf.cause = DOSVM_COST_RM_HLT;
                 }
+                /* fx-dosvm-beta1: like trapped I/O (fx-irq0poll), the time
+                 * the monitor spends retiring INT n, IRET or a flags
+                 * instruction is guest time for the PIT. A loop of INT 33h
+                 * calls otherwise ran the 560 Hz timer at a seventh of its
+                 * rate (Keen 4, b2c2b47c). HLT keeps its own idle rules. */
+                if (v->perf.cause == DOSVM_COST_RM_INT || v->perf.cause == DOSVM_COST_RM_IRET ||
+                    (v->perf.cause >= DOSVM_COST_RM_PUSHF && v->perf.cause <= DOSVM_COST_RM_STI))
+                    v->perf.soft_valid = true;
             }
             if (!was_vif && v->monitor.vif) {
                 if (v->monitor.stats.insn[V86_IRET] != iret_count) v->perf.if_enable[DOSVM_IF_IRET]++;
@@ -1511,7 +1525,7 @@ stop_return:
         dosvm_trace(v, DOSVM_TRACE_TIMER, f, 0, 0, 0);
     if (g_need_resched) schedule();
     dosvm_startup_report(v, false);
-    dosvm_perf_report(v);
+    dosvm_perf_report(v); dosvm_kbd_report(v);
     if (v->monitor.vif) stack_prefault(v, f);
     cli();
     /* A tick may have arrived in a checkpoint, scheduler or report above.

@@ -172,10 +172,16 @@ static char last_vm_audio_log[256];
 /* Ignore the ordinary periodic profile; retain the bounded SB stall rows. */
 static char rottirq_wait_record[256], rottirq_vector_record[3][256];
 static unsigned rottirq_wait_records, rottirq_vector_records;
+static char perf_hot_record[256]; /* fx-dosvm-beta1: the window's hottest INT */
+static unsigned perf_hot_records;
+static char dpmi_exception_log[256], dpmi_exit_log[256]; /* fx-dosvm-beta1 */
+static unsigned dpmi_exception_logs, dpmi_exit_logs;
+static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
 void klog_periodic(const char *fmt, ...)
 {
     char *line = 0;
     if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
+    else if (strstr(fmt, "[dosvm] perf_cost ") && strstr(fmt, " irq0=")) { line = perf_hot_record; perf_hot_records++; }
     else if (strstr(fmt, "[dosvm] perf_vector ")) {
         line = rottirq_vector_record[rottirq_vector_records++ % 3];
     }
@@ -195,6 +201,22 @@ void klog(const char *fmt, ...)
         va_end(ap);
         CHECK(n > 0 && n < (int)sizeof(last_dpmi_memory_log));
         dpmi_memory_logs++;
+        return;
+    }
+    if (!strncmp(fmt, "[dpmi] exception ", 17) || !strncmp(fmt, "[dpmi] exit_in_irq ", 19)) {
+        bool exception = fmt[7] == 'e' && fmt[8] == 'x' && fmt[9] == 'c';
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(exception ? dpmi_exception_log : dpmi_exit_log, 256, fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < 256);
+        if (exception) dpmi_exception_logs++; else dpmi_exit_logs++;
+        return;
+    }
+    if (!strncmp(fmt, "[dpmi] resident ", 16)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(dpmi_resident_log, sizeof(dpmi_resident_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(dpmi_resident_log)); dpmi_resident_logs++;
         return;
     }
     if (!strncmp(fmt, "[dpmi] fail ", 12)) {
@@ -1228,11 +1250,17 @@ static void test_t23dosperf(void) {}
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
 #include "dosvm_dpmiconf_test.inc"
+#include "dosvm_kbdloss_test.inc"
+#include "dosvm_irqcrash_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_HOCUSVGA")) { test_hocusvga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_IRQ0INT")) { test_irq0int(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_KBDLOSS")) { test_kbdloss(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_IRQCRASH")) { test_irqcrash(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1328,6 +1356,9 @@ int main(void)
     test_fx27();
     test_gameport();
     test_irq0poll();
+    test_irq0int();
+    test_kbdloss();
+    test_irqcrash();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();

@@ -632,7 +632,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             video_mode(v, &c);
             if (c.state != CIUKI_DOSVM_STOPPED && status_graphics(v, c.video_mode)) c.changed |= CIUKI_DOSVM_GRAPHICS;
             dosvm_startup_report(v, false);
-            dosvm_perf_report(v);
+            dosvm_perf_report(v); dosvm_kbd_report(v);
         } else if (op==CIUKI_DOSVM_CLIP_REQUEST || op==CIUKI_DOSVM_CLIP_COMPLETE)
             e=dosvm_clipboard_client(v,op,&c);
         else if (op == CIUKI_DOSVM_WAIT_PRESENT) e = wait_present(b, v, p, &c);

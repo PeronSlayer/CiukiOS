@@ -309,7 +309,28 @@ int dpmi_entry_complete(struct dosvm *v, struct v86_frame *f, uint16_t psp)
     return 0;
 }
 
-/* One cleanup path for 4Ch/00h/31h/INT 20h/27h from either mode and for
+/* fx-dosvm-beta1: INT 21h/31h (terminate and stay resident) from the
+ * current client. The host advertises the MS-DOS extensions (168Ah), whose
+ * section 8.2.2 keeps "all protected mode memory allocated through Int 31h
+ * or protected mode calls to DOS function 48h": the client's memory,
+ * descriptors, callbacks and vectors stay, so its resident real-mode code
+ * can re-enter it through the raw switch (Borland RTM.000 goes resident,
+ * then JAZZ.EXE's loader calls F000:104Ch and F000:1048h). Only the
+ * abandoned protected-mode call stack is unwound. No guest code runs. */
+void dpmi_resident(struct dosvm *v)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->clients) return;
+    d->decode_valid = false;
+    dpmi_cli_sites_reset(v);
+    uint8_t id = (uint8_t)d->clients;
+    if (d->return_steps && d->return_client == id) dpmi_return_cancel(v);
+    struct dpmi_client *cl = &d->client[d->clients - 1];
+    dpmi_unwind(v, cl->depth_base);
+    cl->resident = true;
+    klog("[dpmi] resident vm=%u client=%u psp=%04x selectors_kept=1 memory_kept=1", v->info.key.id, id, cl->psp);
+}
+/* One cleanup path for 4Ch/00h/INT 20h/27h from either mode and for
  * fault termination: records, memory, callbacks, watchpoints, selectors,
  * the environment pointer and the parent's vectors. No guest code runs. */
 int dpmi_terminate(struct dosvm *v, bool from_pm)
@@ -324,6 +345,17 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     uint8_t id = (uint8_t)(c + 1);
     if (d->return_steps && d->return_client == id) dpmi_return_cancel(v);
     struct dpmi_client *cl = &d->client[c];
+    /* fx-dosvm-beta1: a client that ends inside its own hardware interrupt
+     * handler (an extender's crash path) leaves that IRQ in service: no
+     * EOI is invented (VPICD keeps a VM's unacknowledged virtual IRQ in
+     * service too), but the record names it for the next run. */
+    for (unsigned i = cl->depth_base; i < d->depth; i++) {
+        const struct dpmi_record *r = &d->rec[i];
+        if (!(r->flags & DPMI_RF_HWINT) || r->isr_irq >= 16) continue;
+        uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
+        klog("[dpmi] exit_in_irq vm=%u client=%u irq=%u depth=%u/%u isr=%04x exceptions=%u",
+             v->info.key.id, c + 1, r->isr_irq, i, d->depth, isr, d->stats.exceptions);
+    }
     dpmi_unwind(v, cl->depth_base);
     dosvm_mouse_callback_free(v, 0xF000, DPMI_RM_CALLBACK + 4 * c * DPMI_CALLBACKS, 4 * DPMI_CALLBACKS);
     if (cl->env_sel) dosvm_write(v, ((uint32_t)cl->psp << 4) + 0x2C, &cl->env, 2);
@@ -375,7 +407,8 @@ int dpmi_terminate_int(struct dosvm *v, struct v86_frame *f, uint8_t vector, con
     uint16_t rcs = d->clients ? d->client[d->clients - 1].rm_cs : 0xF000;
     uint16_t rip = d->clients ? d->client[d->clients - 1].rm_ip : DPMI_RM_RETURN;
     dpmi_set_pm(v, false);
-    dpmi_terminate(v, true);
+    if (vector == 0x21 && (uint8_t)(n.tf.eax >> 8) == 0x31) dpmi_resident(v);
+    else dpmi_terminate(v, true);
     uint16_t ss = DPMI_RSTACK_SEG, sp = DPMI_RSTACK_BYTES;
     if (d->active && dpmi_rm_stack(v, &ss, &sp)) { ss = DPMI_RSTACK_SEG; sp = DPMI_RSTACK_LEVEL; }
     n.tf.user_ss = ss;
@@ -530,6 +563,18 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax, str
         if (span > v->memory.quota) span = v->memory.quota;
         if (largest > room) largest = room;
         if (total > room) total = room;
+        /* fx-dosvm-beta1: Terminal Velocity's DOS/4GW (host replay of
+         * GAME.EXE) allocates seven blocks after this query, then asks for
+         * the reported size minus their byte total rounded up to one page.
+         * The pool gives each block whole pages (332 against 330), so the
+         * request missed by 8 KiB (343a6682: 0501h 01621000h refused with
+         * 0161F000h free). Windows grows its swap file under that figure;
+         * this pool cannot, so it reports DPMI_QUERY_RESERVE less. The
+         * reported block itself always allocates; 0501h may use it all. */
+        if (largest > 2 * DPMI_QUERY_RESERVE) {
+            largest -= DPMI_QUERY_RESERVE;
+            total = total > DPMI_QUERY_RESERVE ? total - DPMI_QUERY_RESERVE : 0;
+        }
         /* 0501h also needs a handle, even with committed free pool pages.
          * Keep free-space totals separate from the largest allocation. */
         if (block_slot(d) < 0) largest = 0;
@@ -746,6 +791,20 @@ static bool vector_ok(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t base
 static void put_offset(struct dosvm *v, uint32_t *reg, uint32_t value)
 { if (v->dpmi.bits32) *reg = value; else dpmi_low(reg, value); }
 
+/* fx-dosvm-beta1: what BX named when a descriptor service fails, so a
+ * refused 0001h/000Bh says why (DOS/4GW's selector sweep frees 0100h and
+ * 0002h selectors too and ignores the refusal). */
+static const char *selector_check(const struct dosvm *v, uint16_t sel)
+{
+    unsigned i = sel >> 3;
+    if (!(sel & ~3u)) return "selector:null";
+    if (!(sel & 4) || i >= DPMI_LDT_ENTRIES) return "selector:gdt";
+    static const char *const kinds[] = {"selector:free", "selector", "selector:fixed", "selector:dos",
+                                        "selector:alias", "selector:host"};
+    unsigned k = v->dpmi.kind[i];
+    if (k == DPMI_CLIENT && v->dpmi.owner[i] != dpmi_id(v)) return "selector:other_client";
+    return k < sizeof(kinds) / sizeof(kinds[0]) ? kinds[k] : "selector";
+}
 /* Returns 0 success, 1 failure (CF), 2 transition started, <0 VM fault. */
 static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
@@ -754,7 +813,8 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
     uint16_t cx = (uint16_t)f->tf.ecx, dx = (uint16_t)f->tf.edx;
     switch (ax >> 8) {
     case 0x00:
-        if (ax <= 0x000D && ax != 0x0004 && ax != 0x0005) why->check = "selector";
+        if (ax <= 0x000D && ax != 0x0004 && ax != 0x0005)
+            why->check = ax == 0x0000 || ax == 0x0002 || ax == 0x0003 ? "selector" : selector_check(v, (uint16_t)f->tf.ebx);
         return dpmi_ldt_service(v, f, ax);
     case 0x01:
         if (ax <= 0x0102) { why->check = "dos_memory"; return dos_memory(v, f, ax); }
@@ -928,10 +988,16 @@ int dpmi_v86_stub(struct dosvm *v, struct v86_frame *f)
     uint32_t at = f->tf.eip - 2;
     if (f->tf.cs != 0xF000 || at < DPMI_RM_ENTRY || at >= DPMI_RM_END || (at & 3)) return -ENOSYS;
     if (at == DPMI_RM_ENTRY) return dpmi_entry(v, f);
+    /* fx-dosvm-beta1: 0305h reports a zero state size, so the real-mode
+     * save/restore routine is a plain far return (DPMI 0.9, INT 31h 0305h:
+     * called with a FAR CALL, AL=0 save / AL=1 restore). It holds no host
+     * state and must not depend on one: Borland RTM's loader calls it after
+     * its client has terminated (Jazz Jackrabbit, 739f5e99: the VM stopped
+     * with #GP at F000:104Ch). */
+    if (at == DPMI_RM_SAVE) return dpmi_far_return(v, f);
     if (!v->dpmi.active) return -V86_EPERM;
     if (at == DPMI_RM_RETURN) return dpmi_v86_return(v, f);
     if (at == DPMI_RM_RAW) return dpmi_raw_to_pm(v, f);
-    if (at == DPMI_RM_SAVE) return dpmi_far_return(v, f);
     if (at >= DPMI_RM_CALLBACK) return dpmi_callback_enter(v, f, (at - DPMI_RM_CALLBACK) / 4);
     return -V86_EPERM;
 }

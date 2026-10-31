@@ -86,14 +86,14 @@ static uint64_t perf_io_stamp(const struct dosvm *v)
 }
 static void perf_io_begin(struct dosvm *v, bool candidate)
 {
-    v->perf.io_timed = candidate;
+    v->perf.io_timed = candidate; v->perf.soft_valid = false;
     if (!candidate) return;
     v->perf.io_stamp = perf_io_stamp(v);
     v->perf.io_foreground = !perf_guest_isr(v);
 }
 uint64_t dosvm_io_clock(struct dosvm *v)
 {
-    if (v->perf.io_timed && v->perf.trap_active && v->perf.io_valid) {
+    if (v->perf.io_timed && v->perf.trap_active && (v->perf.io_valid || v->perf.soft_valid)) {
         uint64_t now = perf_io_stamp(v), cycles = now - v->perf.io_stamp;
         v->perf.io_stamp = now;
         if (!v->fullscreen_parked) {
@@ -156,8 +156,13 @@ static void perf_vector_end(struct dosvm *v, unsigned path, uint8_t vector, uint
     struct dosvm_vector_cost *c = &v->perf.vector[path][vector];
     c->count++; c->cycles += cycles;
     struct dosvm_hot_cost *h = &v->perf.interval[v->perf.active_interval].vectors[path][vector];
-    h->id = (uint16_t)(path * 256 + vector); h->count++; h->cycles += cycles;
+    h->id = (uint16_t)(path * 256 + vector); h->count++; h->cycles += cycles; h->ax = ax;
     if (cycles >= c->max_cycles) { c->max_cycles = cycles; c->ax = ax; }
+    unsigned id = path * 256 + vector, slot = id % DOSVM_SERIAL_VECTORS;
+    for (unsigned n = 0; n < DOSVM_SERIAL_VECTORS; n++, slot = (slot + 1) % DOSVM_SERIAL_VECTORS) {
+        struct dosvm_hot_cost *q = &v->perf.serial.vectors[v->perf.serial.active][slot];
+        if (!q->count || q->id == id) { q->id = (uint16_t)id; q->count++; q->cycles += cycles; q->ax = ax; break; }
+    }
     irq_restore(flags);
 }
 
@@ -401,9 +406,9 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
         const struct dosvm_hot_cost *p = &s->top_port[i], *q = &s->top_vector[i];
         if (p->count) rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_port vm=%u gen=%u n=%u rank=%u port=%04x exits=%u us=%llu",
                       id, gen, n, i + 1, p->id, p->count, perf_us(p->cycles));
-        if (q->count) rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_vector vm=%u gen=%u n=%u rank=%u path=%s vector=%02x calls=%u us=%llu",
+        if (q->count) rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_vector vm=%u gen=%u n=%u rank=%u path=%s vector=%02x ax=%04x calls=%u us=%llu",
                       id, gen, n, i + 1, q->id < 256 ? "int" : q->id < 512 ? "bios" : "pm",
-                      q->id & 255, q->count, perf_us(q->cycles));
+                      q->id & 255, q->ax, q->count, perf_us(q->cycles));
     }
     perf_sb_wait_live(v, s, n);
 }
@@ -426,8 +431,15 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
     for (unsigned i = 1; i < DOSVM_COST_COUNT; i++)
         if (s->cost_us[i] > s->cost_us[top] ||
             (s->cost_us[i] == s->cost_us[top] && s->cost_count[i] > s->cost_count[top])) top = i;
-    klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu",
+    /* fx-dosvm-beta1: the window's hottest software interrupt (its latest
+     * AX) and IRQ 0 deliveries ride on this row: a separate row per window
+     * would exceed the four-VM stalled-drain record budget (f1-86). */
+    const struct dosvm_hot_cost *hot = &s->top_vector[0];
+    if (!hot->count) klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu",
         id, perf_names[top], s->cost_count[top], s->cost_us[top]);
+    else klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu path=%s vector=%02x ax=%04x calls=%u vector_us=%llu irq0=%u",
+        id, perf_names[top], s->cost_count[top], s->cost_us[top], hot->id < 256 ? "int" : hot->id < 512 ? "bios" : "pm",
+        hot->id & 255, hot->ax, hot->count, perf_us(hot->cycles), s->irqs[0]);
 }
 
 static void perf_disk_report(struct dosvm *v)
@@ -603,7 +615,7 @@ static void perf_disk_report(struct dosvm *v)
 static void perf_serial_report(struct dosvm *v) {
     if (!g_tsc_per_ms || g_ticks-v->perf.serial.tick<DOSVM_SERIAL_INTERVAL) return;
     struct {
-        uint32_t exits[6],idle[DOSVM_IDLE_REASONS],count[DOSVM_COST_COUNT];
+        uint32_t exits[6],idle[DOSVM_IDLE_REASONS],count[DOSVM_COST_COUNT],irq0;
         uint64_t cost[DOSVM_COST_COUNT],guest,monitor,tick;
     } raw;
     uint32_t flags=irq_save();
@@ -617,7 +629,9 @@ static void perf_serial_report(struct dosvm *v) {
     memcpy(raw.count,v->perf.cost_count,sizeof(raw.count));
     memcpy(raw.cost,v->perf.cost_cycles,sizeof(raw.cost));
     raw.guest=v->perf.guest_cycles; raw.monitor=v->perf.monitor_cycles; raw.tick=g_ticks;
+    raw.irq0=v->monitor.stats.delivered[0];
     struct dosvm_hot_cost *ports=v->perf.serial.ports[v->perf.serial.active];
+    struct dosvm_hot_cost *vectors=v->perf.serial.vectors[v->perf.serial.active];
     v->perf.serial.active^=1u;
     irq_restore(flags);
     struct dosvm_perf_sample s={0};
@@ -635,6 +649,9 @@ static void perf_serial_report(struct dosvm *v) {
     v->perf.serial.guest=raw.guest; v->perf.serial.monitor=raw.monitor; v->perf.serial.tick=raw.tick;
     for (unsigned i=0;i<DOSVM_PERF_PORTS;i++) perf_top(s.top_port,ports[i]);
     memset(ports,0,sizeof(v->perf.serial.ports[0]));
+    for (unsigned i=0;i<DOSVM_SERIAL_VECTORS;i++) perf_top(s.top_vector,vectors[i]);
+    memset(vectors,0,sizeof(v->perf.serial.vectors[0]));
+    s.irqs[0]=raw.irq0-v->perf.serial.irq0; v->perf.serial.irq0=raw.irq0;
     uint64_t begin=dosvm_perf_clock();
     perf_periodic(v,&s);
     v->perf.log_cycles+=dosvm_perf_clock()-begin;

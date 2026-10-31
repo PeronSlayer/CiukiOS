@@ -681,11 +681,13 @@ static int query_mount(void *arg,struct dfv2_ifs *s) {
     int e=dfv2_ifs_map(s,2,&table,2,false);
     return e ? e : dfv2_ifs_map(s,3,&table,2,true);
 }
-static void expire_completed_read(struct vfs_table *t,size_t done) {
-    if (!done) return;
-    CHECK(t->request && t->request->deadline);
-    wall_time=t->request->deadline;
-    native_read_completed=0;
+/* fx-dosvm-beta1: each native chunk costs three seconds of wall time (a
+ * loaded host, a long FAT chain walk), more than the old 2 s query budget. */
+static void slow_native_read(struct vfs_table *t,size_t n,bool after) {
+    (void)n;
+    if (after) return;
+    CHECK(t->request && t->request->deadline==UINT64_MAX && !t->request->deadline_at && !t->request->hard_deadline);
+    wall_time+=3000000;
 }
 static void cancel_completed_read(struct vfs_table *t,size_t done) {
     (void)t;
@@ -799,21 +801,28 @@ static void unified_buffer_tests(struct dfv2_backend *back) {
         }
     }
     puts("fx-d2adv2 IFS: PASS exact bound, one-byte overflow, A20 aliases, first/second native read/write faults");
-    /* A completed native chunk can cross the deadline while reacquiring
-     * namespace ownership. A reported byte must actually reach the guest,
-     * even when the next chunk is refused. Also cover a final short chunk. */
+    /* fx-dosvm-beta1: a DOS read waits for completion like a native read.
+     * Before, the 2 s query budget turned a slow read into a short count
+     * (the prefix) or, with no progress, a "Read fault" INT 24h (SW.GRP,
+     * run f6cf25f5). Every chunk now takes 3 s; all bytes still arrive. */
+    struct dfv2_ifs *slow_ifs=back->arg;
+    fs_wr32(sft+0x15,0); memcpy(guest+0x5fc98,expected,sizeof(expected));
+    k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
     for (unsigned amount=12;amount<=8192;amount=8192) {
         fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
-        native_read_completed=expire_completed_read;
+        uint64_t before=wall_time; unsigned slow=slow_ifs->stats.slow,critical=slow_ifs->stats.critical;
+        native_read_observe=slow_native_read;
         k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=amount};
         CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
-        unsigned done=amount<4096 ? amount : 4096;
-        CHECK(k.cx==done && fs_rd32(sft+0x15)==done);
-        CHECK(!memcmp(guest+0x5fc98,expected,done));
-        for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        native_read_observe=0;
+        unsigned chunks=(amount+4095)/4096;
+        CHECK(k.cx==amount && fs_rd32(sft+0x15)==amount && !memcmp(guest+0x5fc98,expected,amount));
+        CHECK(wall_time-before>=3000000ull*chunks && slow_ifs->stats.slow==slow+1 && slow_ifs->stats.critical==critical);
+        for (unsigned i=amount;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
         if (amount==8192) break;
     }
-    puts("fx-quakepak IFS: PASS deadline after native completion copies exactly the reported prefix");
+    puts("fx-dosvm-beta1 IFS: PASS 3 s per native chunk, no read budget: full 12/8192-byte reads, no short count, no INT 24h");
     fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
     native_read_completed=cancel_completed_read;
     k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=12};
@@ -863,7 +872,7 @@ static void unified_drive_tests(void) {
                 .cx=63,.es=0x9600,.di=0,.flags=0x203};
             struct dfv2_critical crit={0};
             CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
-            CHECK(ifs.request.deadline-ifs.started==DOS_FILE_BUDGET_US);
+            CHECK(ifs.request.deadline==UINT64_MAX && !ifs.request.deadline_at); /* fx-dosvm-beta1: no query budget */
             if (queries[i]==0x4408) CHECK(k.ax==1);
             else if (queries[i]==0x4409) CHECK(!(k.dx&0x1000));
             else if (queries[i]==0x440e) CHECK(!(k.ax&255));
@@ -910,7 +919,7 @@ static void unified_drive_tests(void) {
     ifs.view[3].generation^=1;
     k=(struct dfv2_call){.ax=0x3200,.dx=4}; crit=(struct dfv2_critical){0};
     CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==21);
-    CHECK(crit.raise && (crit.ax&255)==3); /* stale D: reports D:, with the query budget */
+    CHECK(crit.raise && (crit.ax&255)==3); /* stale D: reports D: (a media change, not elapsed time) */
     ifs.view[3].generation^=1;
     back.destroy(back.arg); teardown();
     puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");

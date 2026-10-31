@@ -3,15 +3,38 @@
 #include <ciuki/kernel.h>
 #include "dosvm_internal.h"
 
+/* fx-dosvm-beta1: the 8042 output buffer (IBM PS/2 Technical Reference,
+ * keyboard/auxiliary controller; DOSBox keyboard.cpp read_p60/KEYDELAY). A
+ * read of port 60h clears OBF but leaves the byte in the data register; the
+ * controller loads the next byte from the keyboard's FIFO only later, which
+ * raises IRQ 1 again. A handler that reads 60h twice, or chains to the BIOS
+ * INT 9 that reads it again, therefore sees the same byte; the queue never
+ * hands it the next one. "Later" is the end of the IRQ 1 handler here (its
+ * IRET, dosvm_kbd_settle), or at once when no handler is running. */
+static bool kbd_obf(const struct dosvm_kbd *k) { return k->count && !k->consumed; }
 static void kbd_signal(struct dosvm *v)
 {
-    if (v->kbd.count && (v->kbd.command & 1)) dosvm_irq_raise(v->info.key, 1);
+    if (kbd_obf(&v->kbd) && (v->kbd.command & 1)) {
+        if (!(v->monitor.pic[0].irr & 2u)) v->kbd.stats.raised++;
+        dosvm_irq_raise(v->info.key, 1);
+    }
+}
+static void kbd_advance(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    if (!k->count) return;
+    k->head = (k->head + 1) % DOSVM_KBD_BYTES; k->count--;
+    k->consumed = k->bios_seen = false; k->serial++;
+    k->obf_tick = g_ticks;
+    kbd_signal(v);
 }
 static bool kbd_queue(struct dosvm *v, const uint8_t *bytes, unsigned n)
 {
     struct dosvm_kbd *k = &v->kbd;
-    if (n > DOSVM_KBD_BYTES - k->count) { k->overflows++; return false; }
+    if (n > DOSVM_KBD_BYTES - k->count) { k->overflows++; k->stats.drops += n; return false; }
+    if (!k->count) k->obf_tick = g_ticks;
     for (unsigned i = 0; i < n; i++) k->bytes[(k->head + k->count++) % DOSVM_KBD_BYTES] = bytes[i];
+    k->stats.queued += n;
     kbd_signal(v);
     return true;
 }
@@ -23,12 +46,17 @@ static uint8_t kbd_pop(struct dosvm *v)
      * code (Cosmo's title loop; QEMU hw/input/ps2.c ps2_read_data). */
     if (!k->count) return k->last;
     uint8_t b = k->bytes[k->head];
-    k->head = (k->head + 1) % DOSVM_KBD_BYTES; k->count--; k->last = b;
-    k->reads++;
+    k->last = b;
+    if (k->consumed) { k->stats.repeats++; return b; }
+    k->consumed = true; k->reads++;
     v->monitor.pic[0].irr &= ~2u;
     v->irq.owed &= ~2u;
-    kbd_signal(v);
+    if (!dosvm_irq_held(v, 1)) kbd_advance(v);
     return b;
+}
+void dosvm_kbd_settle(struct dosvm *v)
+{
+    if (v->kbd.consumed && !dosvm_irq_held(v, 1)) kbd_advance(v);
 }
 static bool kbd_reply(struct dosvm *v, uint8_t b) { return kbd_queue(v, &b, 1); }
 void dosvm_kbd_init(struct dosvm *v)
@@ -67,15 +95,30 @@ bool dosvm_kbd_event(struct dosvm *v, unsigned code, int value)
     if (value == 2 && !held) return false;
     if (k->enabled && k->scanning && !kbd_emit(v, code, value != 0)) return false;
     if (value) k->held[code >> 3] |= bit; else k->held[code >> 3] &= ~bit;
+    k->stats.events++;
     return true;
+}
+/* A keyboard reset or disable (F5h, FFh) empties the keyboard's buffer. */
+static void kbd_flush(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    k->stats.flushed += k->count;
+    k->head = k->count = 0; k->consumed = k->bios_seen = false;
+    v->monitor.pic[0].irr &= ~2u;
+    v->irq.owed &= ~2u;
+    k->bios_prefix = 0;
 }
 void dosvm_kbd_release(struct dosvm *v)
 {
-    /* Whole sequences fit even with all valid ordinary/extended keys held. */
-    v->kbd.head = v->kbd.count = 0;
-    v->monitor.pic[0].irr &= ~2u;
-    v->irq.owed &= ~2u;
-    v->kbd.bios_prefix = 0;
+    /* fx-dosvm-beta1: a focus or full-screen change is not a keyboard
+     * reset. Bytes the guest has not read stay queued and the held keys'
+     * breaks follow them. Whole sequences fit even with all valid
+     * ordinary/extended keys held; only if they would not, the unread
+     * input is given up (counted as drops). */
+    unsigned need = 0;
+    for (unsigned code = 1; code < 512; code++) if (v->kbd.held[code >> 3] & (1u << (code & 7)))
+        need += code == 0x137 ? 4 : code & 0x100 ? 2 : 1;
+    if (need > DOSVM_KBD_BYTES - v->kbd.count) { v->kbd.stats.drops += v->kbd.count; kbd_flush(v); }
     v->kbd.alt_value=0; v->kbd.alt_digits=false;
     for (unsigned code = 1; code < 512; code++) if (v->kbd.held[code >> 3] & (1u << (code & 7)))
         kbd_emit(v, code, false);
@@ -88,7 +131,8 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     struct dosvm_kbd *k = &v->kbd;
     uint8_t b = *value;
     if (!write) {
-        *value = port == 0x64 ? (k->count ? 1 : 0) | 4 | (k->controller_pending ? 8 : 0) : kbd_pop(v);
+        if (port == 0x64) { k->stats.reads64++; *value = (kbd_obf(k) ? 1 : 0) | 4 | (k->controller_pending ? 8 : 0); }
+        else { k->stats.reads60++; *value = kbd_pop(v); }
         return 0;
     }
     if (port == 0x64) {
@@ -127,9 +171,9 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     case 0xEE: reply[0] = 0xEE; break;
     case 0xF2: n = 3; break;
     case 0xF4: k->scanning = true; break;
-    case 0xF5: dosvm_kbd_release(v); k->scanning = false; break;
+    case 0xF5: kbd_flush(v); dosvm_kbd_release(v); k->scanning = false; break;
     case 0xF6: k->scanning = true; k->leds = 0; break;
-    case 0xFF: dosvm_kbd_release(v); k->scanning = true; reply[1] = 0xAA; n = 2; break;
+    case 0xFF: kbd_flush(v); dosvm_kbd_release(v); k->scanning = true; reply[1] = 0xAA; n = 2; break;
     case 0xFE: reply[0] = k->last; break;
     default: reply[0] = 0xFE; break;
     }
@@ -217,13 +261,18 @@ static uint16_t bios_word(unsigned scan, bool extended, uint8_t s)
  * the 8042 to the BIOS buffer, so a blocking INT 16h must let it run. */
 bool dosvm_kbd_irq_ready(const struct dosvm *v)
 {
-    return v->kbd.count && (v->monitor.pic[0].irr & 2u) && v86_irq_pending(&v->monitor) >= 0;
+    return kbd_obf(&v->kbd) && (v->monitor.pic[0].irr & 2u) && v86_irq_pending(&v->monitor) >= 0;
 }
 int dosvm_kbd_bios(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
-    if (!k->count) return 0;
-    uint8_t b = kbd_pop(v);
+    /* The ROM INT 9 reads port 60h as a BIOS does: behind a game handler
+     * that read the byte and chained here it sees that same byte, and it
+     * never translates one byte twice. */
+    if (!k->count || k->bios_seen) return 0;
+    uint32_t serial = k->serial;
+    uint8_t b = kbd_pop(v); k->stats.bios++;
+    if (k->serial == serial) k->bios_seen = true;
     if (b == 0xE0) { k->bios_prefix = 1; return 0; }
     if (b == 0xE1) { k->bios_prefix = 6; return 0; }
     if (k->bios_prefix > 1) { if (--k->bios_prefix == 1) { k->bios_prefix = 0; dosvm_keyboard(v->info.key,0x4500); } return 0; }
@@ -255,4 +304,35 @@ int dosvm_kbd_bios(struct dosvm *v)
     }
     int error=dosvm_write(v,0x419,&k->alt_value,1);
     return error ? error : dosvm_write(v, 0x417, &k->shift, 1);
+}
+/* fx-dosvm-beta1: one rate-limited record per serial window while keys
+ * move, or while a byte waits unread in the output buffer for 500 ms:
+ * host events, bytes queued, port 60h/64h reads (repeats: a re-read of
+ * the byte a running IRQ 1 handler already took), INT 9
+ * translations, IRQ 1 raised/delivered/completed (irq1=), the buffer and
+ * PIC state. Drops count input given up (queue full, forced flush). */
+void dosvm_kbd_report(struct dosvm *v)
+{
+    struct dosvm_kbd *k = &v->kbd;
+    uint32_t flags = irq_save();
+    k->stats.delivered = v->monitor.stats.delivered[1];
+    k->stats.eoi = k->stats.delivered - ((v->monitor.pic[0].isr & 2u) ? 1u : 0u);
+    struct dosvm_kbd_stats now = k->stats, last = k->logged;
+    unsigned pending = k->count;
+    bool obf = kbd_obf(k), consumed = k->consumed, held = dosvm_irq_held(v, 1), vif = v->monitor.vif, pm = v->frame_pm;
+    uint8_t irr = v->monitor.pic[0].irr, isr = v->monitor.pic[0].isr, imr = v->monitor.pic[0].imr, data = k->last;
+    uint64_t age = pending ? g_ticks - k->obf_tick : 0;
+    /* Key traffic or an unread byte opens a record; polling reads alone
+     * (a delay loop on 60h) are reported only beside them. */
+    bool moved = now.events != last.events || now.queued != last.queued || now.drops != last.drops ||
+        now.flushed != last.flushed, stuck = pending && age >= 500;
+    if ((!moved && !stuck) || g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) { irq_restore(flags); return; }
+    k->logged = now; k->log_tick = g_ticks;
+    irq_restore(flags);
+    klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u",
+        v->info.key.id, v->info.key.generation, now.events - last.events, now.queued - last.queued,
+        now.reads60 - last.reads60, now.reads64 - last.reads64, now.repeats - last.repeats,
+        now.bios - last.bios, now.raised - last.raised, now.delivered - last.delivered, now.eoi - last.eoi,
+        pending, obf, consumed, (unsigned long long)age, data, held, irr, isr, imr, vif, pm,
+        now.drops - last.drops, now.flushed - last.flushed);
 }

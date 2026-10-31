@@ -95,10 +95,12 @@ static uint64_t perf_total_work(void) {
 }
 static void pakread_completed(struct vfs_table *t,size_t done) {
     if (t==&CVOL.table && done==(perf_pakread_late==1 ? 12u : 1216u)) {
-        /* Expire only after a real native file chunk has reached the IFS.
-         * No byte/count/error is replaced by this clock-only seam. */
-        assert(t->request && t->request->deadline);
-        g_ticks=(t->request->deadline+999u)/1000u;
+        /* Stall only after a real native file chunk has reached the IFS.
+         * No byte/count/error is replaced by this clock-only seam.
+         * fx-dosvm-beta1: 3 s, past the old 2 s query budget; a read has
+         * no wall-clock budget, so nothing may expire or shorten. */
+        assert(t->request && t->request->deadline==UINT64_MAX);
+        g_ticks+=3000;
         perf_pakread_expired++;
     }
 }
@@ -208,8 +210,11 @@ static int perf_flush(struct blkdev *d) {
     (void)d;
     if (perf_counting) { perf_commands++; perf_flushes++; perf_ata_us+=8000; }
     if (perf_stall && perf_counting && !perf_stalled) {
+        /* A 30 s stall that ends in an internal bound's expiry (as a
+         * command's queue age does). fx-dosvm-beta1: no DOS request budget
+         * is involved, so the guest's request itself has not expired. */
         perf_stalled=true; g_ticks+=30000;
-        assert(fs_request_check()==-VFS_ETIMEOUT);
+        assert(!fs_request_check());
         return -VFS_ETIMEOUT;
     }
     return 0;
@@ -380,18 +385,26 @@ static void perf_finish(void) {
             perf_slow_commits,perf_late_resumes,(unsigned long long)perf_longest);
     }
     if (perf_stall) {
-        assert(perf_stalled && stopped==1 && IFS.stats.failed==1 && IFS.stats.critical==1);
-        assert(perf_wall_longest==30000000);
-        assert(!durability_provider_save()->failed && !durability_provider_save()->readonly);
-        puts("H57 PROGRESS stalled_ms=30000 error=ETIMEOUT INT24=retryable no_short_write=1");
+        /* fx-dosvm-beta1: a 30 s storage stall is slowness, not a device
+         * error. The guest's write waits (replayed after the internal bound)
+         * and the copy completes with no INT 24h and no short write. */
+        if (!(perf_stalled && stopped==0 && !IFS.stats.failed && !IFS.stats.critical && perf_wall_longest>=30000000))
+            fprintf(stderr,"H57 stall stopped=%d failed=%u critical=%u reattempts=%u slow=%u longest=%llu\n",stopped,
+                IFS.stats.failed,IFS.stats.critical,IFS.stats.reattempts,IFS.stats.slow,(unsigned long long)perf_wall_longest);
+        assert(perf_stalled && stopped==0 && !IFS.stats.failed && !IFS.stats.critical && perf_wall_longest>=30000000);
+        assert(!durability_provider_save()->failed && !durability_provider_save()->readonly && IFS.stats.slow);
+        printf("H57 PROGRESS stalled_ms=30000 replayed=%u INT24=0 no_short_write=1 result=complete\n",IFS.stats.reattempts);
     }
     assert(perf_max_pending<=3584 && !durability_provider_save()->failed);
     if (stopped==0 && !perf_cut) {
         assert(perf_live_size==IFS.stats.written_bytes && !IFS.stats.critical);
         /* Fragmented outer FAT32 additionally publishes FSInfo hints.
-         * Keep the original amplification bound and <=8 barriers/commit. */
-        assert(perf_bytes<=(uint64_t)perf_live_size*202/100 && perf_flushes<=perf_commits*8);
-        assert(perf_ata_us<=(uint64_t)perf_live_size*1000000/(1024*1024));
+         * Keep the original amplification bound and <=8 barriers/commit.
+         * fx-dosvm-beta1: the stalled run rewrites its one frozen batch
+         * (at most the 3,584-sector hard cap, in the same wire format). */
+        uint64_t replay=perf_stall ? (uint64_t)3584*512*202/100 : 0;
+        assert(perf_bytes<=(uint64_t)perf_live_size*202/100+replay && perf_flushes<=perf_commits*8);
+        assert(perf_ata_us<=(uint64_t)perf_live_size*1000000/(1024*1024)+replay*1000000/(1024*1024));
         assert(durability_provider_save()->committed<=(uint64_t)perf_live_size*202/100);
     }
     if (perf_real_space) {

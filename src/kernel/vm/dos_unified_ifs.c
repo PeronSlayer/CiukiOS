@@ -44,34 +44,6 @@ static uint64_t owner(struct dfv2_ifs *s,uint16_t psp) {
 static bool cancelled(void *a) { struct dfv2_ifs *s=a; return !s->active || (s->ops.stopped && s->ops.stopped(s->ops.arg)); }
 static uint64_t now(void *a) { struct dfv2_ifs *s=a; return s->ops.wall ? s->ops.wall(s->ops.arg) : 0; }
 static void pause_(void *a) { struct dfv2_ifs *s=a; if (s->ops.pause) s->ops.pause(s->ops.arg); }
-/* The submitting task and a controller calldown can check the same request.
- * Protect the progress pair, including its 64-bit timestamp on i686. These
- * sections only read the clock/atomic commit sequence; they never do I/O. */
-#ifdef FS_HOST
-static pthread_mutex_t progress_lock=PTHREAD_MUTEX_INITIALIZER;
-static uint32_t progress_take(void) { pthread_mutex_lock(&progress_lock); return 0; }
-static void progress_drop(uint32_t flags) { (void)flags; pthread_mutex_unlock(&progress_lock); }
-#else
-static uint32_t progress_take(void) { return irq_save(); }
-static void progress_drop(uint32_t flags) { irq_restore(flags); }
-#endif
-static void write_advanced(struct dfv2_ifs *s) {
-    uint64_t t=now(s); uint32_t flags=progress_take();
-    if (t>s->progress_at) s->progress_at=t;
-    progress_drop(flags);
-}
-static uint64_t write_deadline(void *a) {
-    struct dfv2_ifs *s=a;
-    uint64_t completed=0; uint32_t flags=progress_take();
-    uint32_t progress=s->write_progress ? s->write_progress(s->host.arg,&completed) : s->progress_seen;
-    if (progress!=s->progress_seen) {
-        s->progress_seen=progress;
-        if (completed>s->progress_at) s->progress_at=completed;
-    }
-    uint64_t end=s->progress_at+DOS_FILE_WRITE_BUDGET_US;
-    progress_drop(flags); return end;
-}
-
 void dfv2_ifs_init(struct dfv2_ifs *s,struct dos_unified *u,const struct dos_file_ops *ops,
                    const struct dfv2_ifs_host *host,uint32_t vm,uint32_t generation) {
     memset(s,0,sizeof(*s)); s->unified=u; s->ops=*ops; if (host) s->host=*host;
@@ -94,12 +66,14 @@ unsigned dfv2_ifs_held(const struct dfv2_ifs *s) {
     return n;
 }
 
-/* Queries 2 s, mutations/close/commit 30 s. Writes use a no-progress
- * deadline with a fixed wall-clock ceiling. Durability owns a separate
- * total storage budget, still subject to that ceiling. */
-static void begin(struct dfv2_ifs *s,uint64_t deadline,uint64_t start) {
+/* fx-dosvm-beta1: a guest file request has no wall-clock budget, like a
+ * native read or write (syscalls_file.c: deadline UINT64_MAX). It ends on
+ * completion, a device error or cancellation (VM stop, binding retired).
+ * Win98's IFSMGR blocks the VM's thread until VFAT and IOS complete; INT 24h
+ * reports device conditions only. Nested storage scopes inherit it. */
+static void begin(struct dfv2_ifs *s,uint64_t start) {
     memset(&s->wait,0,sizeof(s->wait)); s->started=start;
-    s->request=(struct vfs_request){.arg=s,.deadline=deadline,.now=now,.cancelled=cancelled,.pause=pause_,
+    s->request=(struct vfs_request){.arg=s,.deadline=UINT64_MAX,.now=now,.cancelled=cancelled,.pause=pause_,
         .wait=&s->wait,.cleanup_status=&s->cleanup_status,.task=fs_request_identity(0),.operation="dfv2"};
 }
 static struct vfs_table *use(struct dfv2_ifs *s,struct vfs_table *t,uint16_t psp) {
@@ -313,26 +287,26 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     }
     if (writing && !want && !e) r->dirty=true;
     while (!e && total<want) {
-        if ((e=vfs_request_check(&s->request))) break;
+        if ((e=vfs_request_check(&s->request))) break; /* cancellation only */
         size_t n=want-total,done=0; if (n>sizeof(s->io)) n=sizeof(s->io);
         if (writing) { s->ops.read(s->ops.arg,buffer+(uint32_t)total,s->io,n); e=vfs_write(r->table,r->handle,s->io,n,&done); }
         else { e=vfs_read(r->table,r->handle,s->io,n,&done);
-            /* A deadline can expire during a completed read (including
-             * namespace reacquisition). Publish its bytes before counting
-             * them; the next iteration still enforces the same deadline.
-             * Cancellation, unlike elapsed time, forbids guest writes. */
+            /* Cancellation can arrive during a completed read (including
+             * namespace reacquisition): it forbids guest writes. */
             if (done && cancelled(s)) { done=0; e=-VFS_ECANCELLED; }
             if (done) s->ops.write(s->ops.arg,buffer+(uint32_t)total,s->io,done); }
         total+=done;
-        if (writing && done) write_advanced(s);
         if (writing && retry_write(s,r,&e,pos+(uint32_t)total)) continue;
         if (done<n) break;
     }
     if (writing && total) r->dirty=true;
-    /* Admission/deadline failures are retryable, not disk-full short writes.
-     * Keep the original SFT position: Retry replays the same byte range. */
+    /* Admission/wait expiries are retryable, not disk-full short writes.
+     * Keep the original SFT position: the request replays the same range. */
     if (writing && e && e!=-FS_ENOSPC && !fs_error_device(e)) return e;
-    if (!writing && e==-VFS_ECANCELLED) return e;
+    /* fx-dosvm-beta1: an internal wait that ran out of time is slowness, not
+     * end of file. Never shorten a read for it; request() replays the read
+     * from the unchanged SFT position (the prefix bytes are rewritten). */
+    if (!writing && (e==-VFS_ECANCELLED || e==-VFS_ETIMEOUT)) return e;
     /* A completed prefix is a short transfer, including reads whose next
      * native chunk failed. Publish its position/count instead of replaying
      * already delivered bytes. Zero progress still returns the error. */
@@ -693,9 +667,11 @@ static void lfn_extended_error(struct dfv2_ifs *s,int e,bool writing,unsigned co
     uint8_t b[5]={x.locus,0,0,x.action,x.class_}; w16(b+1,x.code);
     (void)gwr(s,sda(s,3),b,sizeof(b));
 }
+/* fx-dosvm-beta1: device and media conditions only (the INT 24h DI codes
+ * 00h-0Ch). Elapsed time is never one: request() waits out VFS_ETIMEOUT. */
 static bool critical_error(int e,unsigned sub) {
     return e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EUCLEAN || e==-FS_EQUARANTINED || e==-FS_EAGAIN || e==-FS_ENXIO ||
-           e==-FS_EROFS || e==-VFS_ETIMEOUT || (e==-VFS_ELOCK && (sub==0x08 || sub==0x09));
+           e==-FS_EROFS || (e==-VFS_ELOCK && (sub==0x08 || sub==0x09));
 }
 static bool same_request(const struct dfv2_call *a,const struct dfv2_call *b) {
     return a->ax==b->ax && a->bx==b->bx && a->cx==b->cx && a->dx==b->dx && a->si==b->si && a->di==b->di &&
@@ -736,8 +712,6 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         (sub==0x43 && ((k->bx&255)==1 || (k->bx&255)==3 || (k->bx&255)==5 || (k->bx&255)==7)));
     bool durable=lfn_write || (lfn && sub==0x6c) || (!direct && (sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
         sub==0x09 || sub==0x0e || sub==0x11 || sub==0x13 || sub==0x17 || sub==0x20 || sub==0x2e));
-    uint64_t budget=durable ? DOS_FILE_WRITE_BUDGET_US : DOS_FILE_BUDGET_US;
-    uint64_t t=now(s),start=t,deadline=t+budget;
     struct dfv2_call original=*k;
     if (k->retry) {
         if (!s->retry.armed || !same_request(&s->retry.call,k)) {
@@ -745,32 +719,48 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
             if (lfn) lfn_extended_error(s,IFS_DOS(31),false,31);
             return DOS_FILE_DONE;
         }
-        s->stats.retries++; deadline=s->retry.deadline; start=deadline-budget;
-        if (t>=deadline) {
-            s->retry.armed=false; s->stats.expired++; k->ax=DFV2_FAIL_ON_INT24; k->flags|=1;
-            if (lfn) lfn_extended_error(s,IFS_DOS(DFV2_FAIL_ON_INT24),false,DFV2_FAIL_ON_INT24);
-            return DOS_FILE_DONE;
-        }
+        s->stats.retries++;
     }
     s->retry.armed=false;
-    begin(s,deadline,start);
-    if (!direct && sub==0x09) {
-        s->progress_at=deadline-budget;
-        uint64_t completed;
-        s->progress_seen=s->write_progress ? s->write_progress(s->host.arg,&completed) : 0;
-        s->request.deadline_at=write_deadline;
-        s->request.hard_deadline=k->retry ? s->retry.hard_deadline : t+DOS_FILE_WRITE_LIMIT_US;
-    }
-    struct fs_request_scope scope; fs_request_enter(&scope,&s->request);
     bool mutation=lfn ? lfn_write : durable && sub!=0x06 && sub!=0x07 && sub!=0x20;
-    bool device=false; int e=0;
-    if (lfn && sub==0x6c) { e=lfn_device_open(s,k); if (e==IFS_CHAIN) e=0; else device=true; }
-    /* 716Ch admits only its actual create/replace/write branch after trying
-     * a nonmutating open-or-create. The LFN open routine owns that decision. */
-    if (!e && !device && lfn_write && sub!=0x6c) e=lfn_mutation_drive(s,k);
-    if (!e && !device && mutation && !(lfn && sub==0x6c) && s->write_ready) e=s->write_ready(s->host.arg);
-    if (!e && !device) e=lfn ? lfn_service(s,k) : direct ? drive_query(s,k) : dispatch(s,k,sub);
-    fs_request_leave(&scope);
+    uint64_t start=now(s); uint64_t completed;
+    uint32_t commits=s->write_progress ? s->write_progress(s->host.arg,&completed) : 0;
+    unsigned attempts=0; int e;
+    for (;;) {
+        attempts++; begin(s,start);
+        struct fs_request_scope scope; fs_request_enter(&scope,&s->request);
+        bool device=false; e=0;
+        if (lfn && sub==0x6c) { e=lfn_device_open(s,k); if (e==IFS_CHAIN) e=0; else device=true; }
+        /* 716Ch admits only its actual create/replace/write branch after trying
+         * a nonmutating open-or-create. The LFN open routine owns that decision. */
+        if (!e && !device && lfn_write && sub!=0x6c) e=lfn_mutation_drive(s,k);
+        if (!e && !device && mutation && !(lfn && sub==0x6c) && s->write_ready) e=s->write_ready(s->host.arg);
+        if (!e && !device) e=lfn ? lfn_service(s,k) : direct ? drive_query(s,k) : dispatch(s,k,sub);
+        fs_request_leave(&scope);
+        /* fx-dosvm-beta1: -VFS_ETIMEOUT here is an internal bounded wait
+         * (journal capacity without progress, a command's queue age, a
+         * storage scope opened without a DOS parent), never a device error:
+         * those arrive as EIO/EQUARANTINED/EROFS/ENXIO/EUCLEAN. Each attempt
+         * has unwound its locks, so the request is replayed exactly as the
+         * guest's Retry would replay it, until it ends otherwise. */
+        if (e!=-VFS_ETIMEOUT || cancelled(s)) break;
+        *k=original; s->stats.reattempts++; pause_(s);
+    }
+    uint64_t elapsed=now(s)-start;
+    if (attempts>1 || elapsed>=DOS_FILE_BUDGET_US) {
+        s->stats.slow++;
+        uint64_t log_time=now(s);
+        if (klog && (s->stats.slow<=DFV2_IFS_FAILURES || log_time>=s->slow_log_next)) {
+            char name[13]={0};
+            if (lfn) lfn_failure_name(s,&original,name); else if (!direct) failure_name(s,&original,sub,name);
+            for (unsigned i=0;name[i];i++) if ((uint8_t)name[i]<32 || (uint8_t)name[i]>126) name[i]='?';
+            uint32_t after=s->write_progress ? s->write_progress(s->host.arg,&completed) : 0;
+            klog("[dosvm] ifs-slow fn=%04x name=%s ms=%u attempts=%u result=%d commits=%u wait=%u wait_ms=%u vm=%u generation=%u",
+                 (unsigned)original.ax,name,(unsigned)(elapsed/1000u),attempts,e==IFS_CHAIN ? 0 : e,after-commits,
+                 s->wait.valid ? (unsigned)s->wait.reason : 0u,s->wait.valid ? (unsigned)(s->wait.elapsed_us/1000u) : 0u,s->vm,s->generation);
+            s->slow_log_next=log_time+1000000u;
+        }
+    }
     if (e==IFS_CHAIN) { *k=original; s->stats.chained++; return DOS_FILE_CHAIN; }
     s->stats.owned++;
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
@@ -802,8 +792,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     } else if (!direct && sub==0x2e) {
         uint8_t m[2]; if (grd(s,sda(s,DFV2_SDA_EXT_MODE),m,2)) nocrit=(u16(m)&O_NOCRIT)!=0;
     }
-    bool timed_out=e==-VFS_ETIMEOUT && !(s->request.cancelled && s->request.cancelled(s->request.arg));
-    if (critical_error(e,sub) && !nocrit && (timed_out || !vfs_request_check(&s->request))) {
+    if (critical_error(e,sub) && !nocrit && !vfs_request_check(&s->request)) {
         unsigned g=2; char native[FS_PATH_BYTES]; struct sft f; int i=slot(s,k->es,k->di);
         if (lfn) g=s->lfn.drive;
         else if (direct) {
@@ -818,11 +807,6 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         c->ax=(uint16_t)(flags<<8|(g&0x1f)); c->di=(uint16_t)(code>=19 && code<=36 ? code-19 : 12);
         c->bp=layout(s)->driver_seg; c->si=0; c->raise=true;
         s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1;
-        s->retry.deadline=fs_request_deadline(&s->request); s->retry.hard_deadline=s->request.hard_deadline;
-        if (timed_out) {
-            s->retry.deadline=now(s)+budget;
-            if (s->retry.hard_deadline) s->retry.hard_deadline=now(s)+DOS_FILE_WRITE_LIMIT_US;
-        }
         s->stats.critical++;
     }
     return DOS_FILE_DONE;

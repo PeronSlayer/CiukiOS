@@ -14,7 +14,7 @@ static void test_zone_memory(void)
     uint16_t data = r16(cur.tf.ds); uint32_t info[12];
     cur.tf.es = data; cur.tf.edi = 0x300; int31(v, 0x0500); CHECK(!cf());
     CHECK(!dosvm_read(v, (DATA_SEG << 4) + 0x300, info, sizeof(info)));
-    CHECK(info[0] == VM_POOL_CAP - DPMI_HSTACK_BYTES && info[5] * PAGE_SIZE == info[0]);
+    CHECK(info[0] == VM_POOL_CAP - DPMI_HSTACK_BYTES - DPMI_QUERY_RESERVE && info[5] * PAGE_SIZE == info[0]);
     printf("f3-47 memory default: boot largest/total=%u/%u client-entry 0500h=%u/%u\n",
         largest, total, info[0], info[5] * PAGE_SIZE);
     /* Representative 1 MiB extender/program block, then a 16 MiB zone. */
