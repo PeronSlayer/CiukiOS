@@ -66,3 +66,25 @@ The H57 harness binary is byte-identical to the Beta line's (`a11938886`), where
 Audit every writer of the provider against `blkdev_fat_changed`/`fat_seq`. Then confirm or refute the hypothesis with a deterministic interleaving test before anything else.
 
 The image stays blocked until this is explained and fixed. The implementer is a Claude agent while Codex is out; scope and rules are unchanged.
+
+## Lead decision 2026-10-31 08:43: host memory fault, block lifted, journal check merged
+
+Round 2 refuted the FAT-window hypothesis:
+- every provider writer advances `fat_seq`;
+- 1,188,271 window hits across a full H57 run were all fresh.
+
+It found no software race:
+- the run is deterministic: 200 runs gave the same SHA-256 of the whole disk handed to the replay;
+- each failing log matches a passing run up to the replay, including `committed=126010368`;
+- one flipped bit in the committed journal reproduces each failure line for line: offset 57,568,868 gives the zeros from 28,708,864, and offset 1,546 gives the lost `GROW.DAT`;
+- 775 reruns passed, 96 of them under load with the new check.
+
+Both failures fell between 05:50 and 06:10, while six QEMU calibrations ran and the host swapped to zram. The same window had an unreproducible linker relocation error and a QEMU TCG segfault (see memory note on host read instability, 2026-10-28).
+
+**Decision.**
+- The cause is recorded as a host memory fault under load, not CiukiOS code, and the Beta-image block is lifted.
+- The H57 harness journal check merges. It compares the committed journal bytes before the simulated crash with the disk before the replay, and asserts a full replay. So every future recurrence names its class itself:
+  - a changed byte means the host;
+  - a short replay of an unchanged journal means a journal bug;
+  - wrong data after a full replay means a FAT/IFS bug.
+- The owner is advised to test this workstation's RAM offline (memtest86+).
