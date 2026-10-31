@@ -877,6 +877,63 @@ gives the evidence run and its records:
   - After that, `irq_wait irq=7 isr=0080 depth=0` repeats 50 times, and the
     screen after "8 bit mixing" never comes (steps 32-35 unmatched).
 
+**Image f3fbac42** (fx-dosvm-beta1, the always-on MIDI record, fx-chainwalk
+1-3).
+
+Fixed on this image:
+- Keen 4's OPL music (`3659805c`: `opl_writes=418`, every step passes).
+- Terminal Velocity's keys (`a85f5d12`: every kbd event delivered, no drops).
+- Shadow Warrior's SW.GRP read fault. The read completes slowly
+  (`vfs_hold ms=1476 chain_steps=14698`), with no -205 and no INT 24h.
+
+The new `[dpmi] exception` and `exit_in_irq` records show what the sound IRQ
+hang of the three Apogee Sound System programs is. Each one page-faults on a
+write in its IRQ7 handler's prologue (`89 55 f4 89 55 ec`, stores at
+EBP-0Ch/-14h), on the host's interrupt stack at ESP f02007xx:
+
+| Run | Program | Fault | ESP |
+| --- | --- | --- | --- |
+| `d2fd39d3` | duke3d gameplay | `n=0e error=6 eip=0027aee8` | f0200760 |
+| `a0cd4f68` | shadowwarrior gameplay | `n=0e error=6 eip=002ec89d` | f0200760 |
+| `347f1900` | rott install (SNDSETUP) | `n=0e error=6 eip=0025e2d3` | f0200768 |
+
+After the fault the client's error path runs: 000Bh and 0001h fail with
+`selector:null` and `selector:dos`. Then
+`exit_in_irq … irq=7 … exceptions=1` follows, and IRQ7 stays in service.
+The lead opened fx-irqstack; the three titles stay parked on it.
+
+**Keen 4 gameplay promoted on f3fbac42** (standing rule, reviewer Lead).
+- Route: start `w45, ret, w3` dismisses "Ready - Press a Key". Enter:
+  `w6, ret, w6, esc, w4, ret, w4, ret, w12` goes through the intro, the title,
+  Main Menu New Game and the difficulty to the Shadowlands world map.
+- Play: `up, ctrl`. Quit: Esc, Esc and Y ("Really quit?").
+- Pair `3659805c` / `dbaca7a0`, every step passes: fullscreen 0Dh, OPL
+  `opl_writes=418 key_writes=1`, quit, `data_loss=0`. The tree: 8 files,
+  unchanged.
+- The region `[16,8,162,64]` is the scorebox (score, lives, ammo), identical
+  in both runs (`e98e5c1a…`). The world map and Keen's sprite are left out.
+- Recorded: `dbaca7a0`.
+
+Other titles on f3fbac42:
+- Cosmo `887f7268` passes every step: the menu, Begin New Game, level 1, Q,
+  Y, the Hall of Fame, the title, Q, Y. Its pair is running with a 30 s
+  level-load wait; level 1 now loads in seconds.
+- Terminal Velocity `a85f5d12` gets through Select Mission, Select
+  Difficulty, name, call sign, Stage 1-1 and the story. The route ended on
+  the mission briefing (Objective: Ymir), so the begin phase now pages
+  through it.
+- Raptor `c205a8c3`. Every keyboard event reaches the guest: the
+  `[dosvm] kbd` records show no drops and every IRQ1 delivered.
+  - Its dialogs still ignore an Enter pressed before any arrow key: Choose
+    Difficulty, NAVCOM, and "Save ACE?" with Y. An arrow, then Enter, works.
+  - So this is how Raptor's dialogs take input. The route now sends an arrow
+    before each dialog Enter.
+
+Descent II (`880309cd`): the record is now ungated, but `midi.age` stayed 0.
+The guest writes MPU data (0330/0331 pairs) without ever sending 3Fh, and the
+VM dropped those bytes outside UART mode. Fixed on wt/fx-mpuack, which
+forwards data bytes like the SB16 and DOSBox do. Next image.
+
 **Wacky Wheels install promoted on 343a6682** (standing rule, reviewer Lead).
 fx-dpmiconf removed the DPMI 0601h refusal behind SETUP's "Unknown Music error
 code" (`451c839d`, bfb587cd). On 343a6682 there is no `[dpmi]` record besides

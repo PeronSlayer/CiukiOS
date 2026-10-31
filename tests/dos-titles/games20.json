@@ -600,9 +600,25 @@
       },
       "audio": "opl",
       "enter": [
+        {
+          "wait": 6
+        },
         "ret",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 12
+        }
       ],
       "play": [
         "up",
@@ -610,11 +626,40 @@
       ],
       "quit": [
         "esc",
-        "q",
+        {
+          "wait": 3
+        },
+        "esc",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "f3fbac429c238c23da5b336c5e4a90f85531ff33d73247ec66761fc7ead1f229",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-31T04:19:45Z",
+        "run_id": "dbaca7a0",
+        "steps_identity": "43fc2d91d62902828ba6cfd85ed61170ea23858f27d1be0804872500168a3895",
+        "captures": {
+          "checkpoint.log": "5324880ed7c31b4c0f24e58f7c42f0b5a2f0b88080669c6fe74c0181555ef058",
+          "checkpoint.png": "d21009e977d0b64d08b8900ba7cc6fb8508584c541cbb5a7f548a90b43513129",
+          "checkpoint.ppm": "e4ba392920d4af12fa918239198aea6585519cff6098942d82dcaa86a391ab7f"
+        },
+        "single": {
+          "region": [
+            16,
+            8,
+            162,
+            64
+          ],
+          "sha256": "e98e5c1a5c01c07d4b580679e7edcde36d946e74f8169784b7b551effc78efbf"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/keen4-installed",
         "files": [
@@ -661,7 +706,16 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 45
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "duke3d",

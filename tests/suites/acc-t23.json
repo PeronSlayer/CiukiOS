@@ -4178,6 +4178,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Commander\\ Keen\\ 4$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 45
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -4195,13 +4214,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 6
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
       }
      ]
     },
@@ -4244,8 +4297,26 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
