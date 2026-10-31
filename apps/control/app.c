@@ -126,9 +126,14 @@ static int load(struct cp_app *a, struct ciuki_settings *out)
 static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_entry *r)
 {
     if (!a->machine_locked) return 0;
+    /* fx-accuninst: a per-user installation (HKCU Uninstall key) is the
+     * caller's own, as Windows XP lets a limited user remove it: its
+     * UninstallString runs with the user's rights and the kernel still
+     * refuses any machine-wide file or HKLM write it attempts. */
+    if (r->kind==DESK_PROGRAM_WIN32) return strncmp(r->key,"HKCU/",5)!=0;
     const char *profile=getenv("USERPROFILE");
     size_t n=profile && !strncmp(profile,"/Windows/Profiles/",18) ? strlen(profile) : 0;
-    return r->kind==DESK_PROGRAM_WIN32 || r->kind==DESK_PROGRAM_GAME || !n || strncmp(r->location,profile,n) ||
+    return r->kind==DESK_PROGRAM_GAME || !n || strncmp(r->location,profile,n) ||
            (r->location[n] && r->location[n]!='/');
 }
 /* sec-user-04: one per-user lock preference (session_prefs.h) saved into the
@@ -1109,6 +1114,14 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->uninstall_count) {
             a->uninstall_selected=(unsigned)e->index;
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
+            if (a->host.log) {   /* fx-accuninst: the entry Remove would act on, one record per selection */
+                static const char *const kinds[]={"win32","bundled-dos","dos","native"};
+                char line[160],name[64]; snprintf(name,sizeof(name),"%s",r->name);
+                for (char *p=name;*p;p++) if ((unsigned char)*p<32 || *p==127) *p='?';
+                snprintf(line,sizeof(line),"[control] programs select index=%u kind=%s removable=%d name=%s\n",a->uninstall_selected,
+                         r->kind<4 ? kinds[r->kind] : "invalid",!(r->no_remove || r->system_component || uninstall_locked(a,r)),name);
+                a->host.log(a->host.ctx,line);
+            }
             du_get(u,983)->disabled=r->no_remove || r->system_component || uninstall_locked(a,r);   /* sec-user-04 */
             text(a,985,uninstall_locked(a,r) ? "You must be an administrator to change this setting." : "Protected components cannot be removed.");
         }

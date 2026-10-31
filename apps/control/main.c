@@ -26,6 +26,7 @@
 #include "../desktop/settings_io.h"
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
+#include "../../sdk/sysroot-overlay/include/ciuki/registry.h" /* fx-accuninst: Programs root */
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
 #include <ciuki/power.h>
@@ -69,6 +70,7 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     char setup_id[32], setup_cd[32]; int setup_action; unsigned setup_progress;
     struct cp_job program_scan; int programs_requested,programs_ready,program_count,next_program_count;
     struct desk_uninstall_entry program_cache[CP_PROGRAM_MAX], *program_next;
+    uint32_t program_digest; /* fx-accuninst: last inventory listed on the serial log */
     pthread_mutex_t completion_lock;
     /* sec-user-04: User Accounts worker (accounts_client.c over the
      * ACCOUNTS link); the request copy holds secrets only while it runs. */
@@ -955,7 +957,10 @@ static void program_log(void *ctx,const char *line)
 {
     (void)ctx;
 #ifdef __i386__
-    (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)strlen(line),0,0,0,0);
+    /* fx-accuninst: debug_write maps the newline to '.', so the record
+     * ended "result=0." on the serial log; drop it as raw_log does. */
+    size_t n=strlen(line);if(n && line[n-1]=='\n')n--;
+    (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
 #else
     fputs(line,stderr);
 #endif
@@ -982,7 +987,60 @@ static int program_save(void *ctx)
     }
     return error ? -error : 0;
 }
-static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_run=registry_run,.registry_check=registry_check,.game=game_program,.forget_icon=forget_icon,.persist=program_save};
+/* fx-accuninst: the bundled title's machine registration, written by Setup
+ * (configuration.c) and the first-boot games step (firstboot_games.c) in the
+ * native Programs root, which the SYSTEM registry broker writes for an
+ * administrator (sec-k06). Host harnesses never write a registry. */
+static int unregister_game(void *ctx,unsigned game)
+{
+    (void)ctx;
+    const char *package=cp_program_package(game);if(!package)return -EINVAL;
+#ifdef __i386__
+    struct reg_root *root=reg_open_root("Programs");
+    if(!root)return errno==ENOENT ? 0 : -errno;
+    char key[96];snprintf(key,sizeof(key),"Programs\\BundledGames\\%s",package);
+    int e=0;
+    for(unsigned attempt=0;attempt<3;attempt++){e=reg_delete(root,key,NULL) ? -errno : 0;if(e!=-EAGAIN)break;}
+    reg_close_root(root);
+    return e==-ENOENT ? 0 : e;
+#else
+    return 0;
+#endif
+}
+/* fx-accuninst: the process clock (call 70) before an UninstallString runs,
+ * and the live processes started since: the uninstaller's temporary copy. */
+static uint64_t process_epoch(void *ctx)
+{
+    (void)ctx;
+#ifdef __i386__
+    uint8_t buffer[CIUKI_PROC_LIST_MIN];struct ciuki_proc_system sys;
+    if(ciuki_proc_list(buffer,sizeof(buffer))<0)return 0;
+    memcpy(&sys,buffer,sizeof(sys));return sys.version==CIUKI_PROC_VERSION ? sys.total_ticks : 0;
+#else
+    return 0;
+#endif
+}
+static int process_newer(void *ctx,uint64_t epoch)
+{
+    (void)ctx;
+#ifdef __i386__
+    if(!epoch)return 0;
+    size_t bytes=sizeof(struct ciuki_proc_system)+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_record);
+    uint8_t *buffer=malloc(bytes);if(!buffer)return -ENOMEM;
+    int n=ciuki_proc_list(buffer,(uint32_t)bytes),live=n<0 ? -errno : 0;
+    for(int i=0;i<n;i++){
+        struct ciuki_proc_record r;memcpy(&r,buffer+sizeof(struct ciuki_proc_system)+(size_t)i*sizeof(r),sizeof(r));
+        if(r.version==CIUKI_PROC_VERSION && r.start_tick>=epoch && r.state!=CIUKI_PROC_ZOMBIE && r.pid!=(uint32_t)getpid())live++;
+    }
+    free(buffer);return live;
+#else
+    (void)epoch;return 0;
+#endif
+}
+static void settle_pause(void *ctx)
+{(void)ctx;struct timespec t={0,250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
+static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_run=registry_run,.registry_check=registry_check,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
+    .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause};
 static void scan_programs(void *ctx)
 {
     struct cp_main *m=ctx; struct cp_program_store store=programs;
@@ -995,6 +1053,10 @@ static void programs_poll(struct cp_main *m)
         cp_job_finish(&m->program_scan);
         m->program_count=m->next_program_count; m->programs_ready=1;
         if (m->program_count>0) memcpy(m->program_cache,m->program_next,(unsigned)m->program_count*sizeof(*m->program_next));
+        /* fx-accuninst: what the list now shows, once per adopted scan
+         * (open, Refresh, after a removal); entries only when they changed. */
+        struct cp_program_store recorder=programs;recorder.log=program_log;
+        cp_program_report(&recorder,m->program_cache,m->program_count,&m->program_digest);
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
@@ -1017,6 +1079,11 @@ static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
     struct cp_main *m=ctx; if (m->program_scan.started) return -EBUSY;
     programs.ctx=ctx;
     programs.profile=profile_root_path(); /* sec-user-04: per-user shortcuts too */
+    /* fx-accuninst: the confirmed request, before an uninstaller or the
+     * kernel removal starts (the result record follows it). */
+    char line[160],name[64];snprintf(name,sizeof(name),"%s",r->name);
+    for(char *p=name;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?';
+    snprintf(line,sizeof(line),"[control] remove begin kind=%s name=%s\n",cp_program_kind(r->kind),name);program_log(ctx,line);
     int result=cp_program_remove(&programs,r);
     struct cp_program_store recorder=programs;recorder.log=program_log;
     cp_program_record(&recorder,r,result);return result;
@@ -1123,7 +1190,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->pack_scan=pack_scan; h->pack_preview=pack_preview;
     h->pack_install=pack_install; h->pack_remove=pack_remove;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
-    h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove;
+    h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->program_install=program_install;h->programs_changed=programs_changed;
     h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
     h->sound_validate=sound_validate; h->sound_schemes=sound_schemes; h->sound_scheme=sound_scheme;

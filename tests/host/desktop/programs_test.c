@@ -35,6 +35,17 @@ static int game(void *ctx,unsigned id,int remove,uint32_t *bytes)
 }
 static void log_line(void *ctx,const char *text)
 {(void)ctx;logs++;snprintf(logged,sizeof(logged),"%s",text);}
+/* fx-accuninst fixtures: the bundled title's registration, the delegated
+ * uninstaller's temporary copy and the serial inventory records. */
+static unsigned unregistered,unregister_fail,delegate,pauses,epochs,newer_calls;
+static int unregister(void *ctx,unsigned id)
+{(void)ctx;assert(id && id<=5);if(unregister_fail)return -EIO;unregistered|=1u<<(id-1);return id==1 ? -ENOENT : 0;}
+static uint64_t epoch(void *ctx){(void)ctx;epochs++;return 77;}
+static int newer(void *ctx,uint64_t since){(void)ctx;assert(since==77);newer_calls++;return delegate ? 1 : 0;}
+static void pause_once(void *ctx){(void)ctx;pauses++;if(delegate && !--delegate)registered=0;}
+static char captured[16384];static unsigned captured_lines;
+static void capture(void *ctx,const char *text)
+{(void)ctx;captured_lines++;size_t n=strlen(captured);snprintf(captured+n,sizeof(captured)-n,"%s",text);}
 static void forget(void *ctx,const char *name)
 {(void)ctx;assert(*name);icons++;}
 static void file(const char *rel,const void *bytes,size_t count)
@@ -51,7 +62,8 @@ static int exists(const char *rel)
 int main(int argc,char **argv)
 {
     assert(argc==2);store=(struct cp_program_store){.root=argv[1],.registry_list=registry,.registry_run=run,.registry_check=check_key,.game=game,.log=log_line,.forget_icon=forget,.persist=persist,
-        .profile="/Windows/Profiles/u000003e8"}; /* sec-user-04 */
+        .profile="/Windows/Profiles/u000003e8", /* sec-user-04 */
+        .unregister_game=unregister,.epoch=epoch,.newer=newer,.pause=pause_once}; /* fx-accuninst */
     /* External-only launch record: no internal record may mask discovery. */
     link_file("/Games/External.ciuki","External DOS launch","C:\\Games\\Test\\GAME.EXE","");
     link_file("/Windows/Start Menu/Programs/DosUser.lnk","User DOS","C:\\Programs\\DosUser\\RUN.BAT","");
@@ -139,5 +151,99 @@ int main(int argc,char **argv)
     assert(!cp_program_contains("/Games/Test","/Games/Tester/A.EXE") && !cp_program_contains("/Games/Test","/Games/Test/../Other"));
     assert(cp_program_installer("/mnt/d/SETUP.EXE") && cp_program_installer("/mnt/e/install.exe") && cp_program_installer("/mnt/d/RUN.BAT") && !cp_program_installer("/mnt/d/game.exe"));
     puts("PASS Add/Remove Programs: sorted unified inventory, provenance, protected components, all removal kinds, stale registry key, shortcut boundaries, settings, licences, log");
+    /* fx-accuninst 1: the removed bundled titles' registrations are gone
+     * (DOOM, Quake, Duke, Warcraft above); an absent one (Wolfenstein) is
+     * not an error; a refused registry write keeps the pending marker, the
+     * settings and the shortcuts for a complete retry. */
+    assert(unregistered==(2u|4u|8u|16u));
+    link_file("/Windows/Desktop/Wolf.lnk","Wolf shortcut","/Programs/dosbox","\"--name=Wolfenstein 3D\" \"\\WOLF3D\\WOLF3D.EXE\"");
+    file("/system/settings/dos-game-1.cfg","kernel=0\n",9);
+    unregister_fail=1;i=find("Wolfenstein 3D (shareware)");assert(cp_program_remove(&store,&entries[i])==-EIO);
+    assert(exists("/System/REMOVE1.PND") && exists("/Windows/Desktop/Wolf.lnk") && !(games&1) && !(unregistered&1));
+    unregister_fail=0;i=find("Wolfenstein 3D (shareware)");
+    assert(!cp_program_remove(&store,&entries[i]) && (unregistered&1) && !exists("/System/REMOVE1.PND") && !exists("/Windows/Desktop/Wolf.lnk"));
+    assert(!exists("/system/settings/dos-game-1.cfg"));
+    puts("PASS fx-accuninst bundled title: registration removed with the title, a failed registry write retried in full");
+    /* fx-accuninst 2: in-box programs are the system's, whatever their
+     * catalogue (ScanDisk, Printers, the card games, NetSurf, tcc, the
+     * installer store); a user's own program beside them stays removable. */
+    char dir[1024];
+    file("/Programs/scandisk","\177ELF",4);file("/Programs/printers","\177ELF",4);file("/Programs/mines","\177ELF",4);
+    file("/Programs/netsurf","\177ELF",4);file("/Programs/tcc","\177ELF",4);
+    snprintf(dir,sizeof(dir),"%s/Programs/Installers",store.root);assert(!mkdir(dir,0700));
+    file("/Programs/Installers/Q3ADemo.exe","MZ",2);
+    static const char *const inbox[]={"scandisk","printers","mines","netsurf","tcc","Installers"};
+    for(unsigned k=0;k<sizeof(inbox)/sizeof(*inbox);k++){
+        char where[64];snprintf(where,sizeof(where),"/Programs/%s",inbox[k]);
+        i=find(inbox[k]);assert(entries[i].system_component && entries[i].no_remove);
+        assert(cp_program_remove(&store,&entries[i])==-EPERM && exists(where));
+    }
+    puts("PASS fx-accuninst in-box programs are protected system components, never deleted by Remove");
+    /* fx-accuninst 3: a DOS/native removal whose files cannot all be opened
+     * for writing (in use, read-only, refused) deletes nothing. */
+    snprintf(dir,sizeof(dir),"%s/Games/Locked",store.root);assert(!mkdir(dir,0700));
+    file("/Games/Locked/A.EXE","MZ",2);file("/Games/Locked/B.DAT","data",4);file("/Games/Locked/Z.CFG","cfg",3);
+    link_file("/Windows/Desktop/Locked.lnk","Locked game","C:\\Games\\Locked\\A.EXE","");
+    char held[1024];snprintf(held,sizeof(held),"%s/Games/Locked/B.DAT",store.root);
+    if(geteuid()){
+        assert(!chmod(held,0444));
+        i=find("Locked game");assert(entries[i].kind==DESK_PROGRAM_DOS && cp_program_remove(&store,&entries[i])==-EACCES);
+        assert(exists("/Games/Locked/A.EXE") && exists("/Games/Locked/B.DAT") && exists("/Games/Locked/Z.CFG") && exists("/Windows/Desktop/Locked.lnk"));
+        assert(strstr(logged,"[control] remove name=Locked game kind=dos result=-13"));
+        assert(!chmod(held,0644));
+    }
+    i=find("Locked game");assert(!cp_program_remove(&store,&entries[i]) && !exists("/Games/Locked") && !exists("/Windows/Desktop/Locked.lnk"));
+    puts("PASS fx-accuninst a refused file leaves the whole DOS program and its shortcuts in place");
+    /* fx-accuninst 4: shortcuts removed by Add/Remove take their emptied
+     * Start menu group (machine and personal) with them; a group holding
+     * another program's shortcut and StartUp stay. */
+    snprintf(dir,sizeof(dir),"%s/Games/Grouped",store.root);assert(!mkdir(dir,0700));
+    file("/Games/Grouped/RUN.BAT","@echo off\r\n",11);
+    static const char *const groups[]={"/Windows/Start Menu/Programs/Grouped Game","/Windows/Start Menu/Programs/Shared Group",
+        "/Windows/Start Menu/Programs/StartUp","/Windows/Profiles/u000003e8/Start Menu/Programs/Grouped Personal"};
+    for(unsigned k=0;k<4;k++){snprintf(dir,sizeof(dir),"%s%s",store.root,groups[k]);assert(!mkdir(dir,0700) || errno==EEXIST);}
+    link_file("/Windows/Start Menu/Programs/Grouped Game/Play.lnk","Grouped game","C:\\Games\\Grouped\\RUN.BAT","");
+    link_file("/Windows/Start Menu/Programs/Grouped Game/Readme.lnk","Grouped game","C:\\Games\\Grouped\\README.TXT","");
+    link_file("/Windows/Start Menu/Programs/Shared Group/Play.lnk","Grouped game","C:\\Games\\Grouped\\RUN.BAT","");
+    link_file("/Windows/Start Menu/Programs/Shared Group/Other.lnk","Other","C:\\Games\\Elsewhere\\RUN.BAT","");
+    link_file("/Windows/Start Menu/Programs/StartUp/Grouped.lnk","Grouped game","C:\\Games\\Grouped\\RUN.BAT","");
+    link_file("/Windows/Profiles/u000003e8/Start Menu/Programs/Grouped Personal/Play.lnk","Grouped game","C:\\Games\\Grouped\\RUN.BAT","");
+    i=find("Grouped game");assert(!cp_program_remove(&store,&entries[i]) && !exists("/Games/Grouped"));
+    assert(!exists("/Windows/Start Menu/Programs/Grouped Game") && !exists("/Windows/Profiles/u000003e8/Start Menu/Programs/Grouped Personal"));
+    assert(exists("/Windows/Start Menu/Programs/Shared Group/Other.lnk") && !exists("/Windows/Start Menu/Programs/Shared Group/Play.lnk"));
+    assert(exists("/Windows/Start Menu/Programs/StartUp") && !exists("/Windows/Start Menu/Programs/StartUp/Grouped.lnk"));
+    assert(exists("/Windows/Start Menu/Programs") && exists("/Windows/Profiles/u000003e8/Start Menu/Programs"));
+    puts("PASS fx-accuninst emptied Start menu groups removed with their shortcuts; shared groups and StartUp kept");
+    /* fx-accuninst 5: an uninstaller that hands over to a temporary copy
+     * (NSIS Au_.exe) exits with the key still present; removal waits while a
+     * process started after the UninstallString lives, then succeeds. A
+     * cancelled one (key kept, no such process) fails at once. */
+    registered=1;keep_key=1;delegate=3;pauses=newer_calls=0;unsigned before=epochs;
+    link_file("/Windows/Desktop/Zulu.lnk","Zulu","C:\\Programs\\Win\\APP.EXE","");
+    i=find("Zulu Win32");assert(!cp_program_remove(&store,&entries[i]));
+    assert(epochs==before+1 && pauses==3 && newer_calls==3 && !registered && !exists("/Windows/Desktop/Zulu.lnk"));
+    registered=1;keep_key=1;delegate=0;pauses=newer_calls=0;
+    link_file("/Windows/Desktop/Zulu.lnk","Zulu","C:\\Programs\\Win\\APP.EXE","");
+    i=find("Zulu Win32");assert(cp_program_remove(&store,&entries[i])==-EAGAIN);
+    assert(!pauses && newer_calls==1 && registered && exists("/Windows/Desktop/Zulu.lnk"));
+    keep_key=0;
+    puts("PASS fx-accuninst delegated uninstaller awaited until its key goes; a cancelled one reports at once and keeps its shortcuts");
+    /* fx-accuninst 6: serial inventory records. The summary is written for
+     * every adopted scan; entries only when the listed set changed. */
+    struct cp_program_store recorder=store;recorder.log=capture;uint32_t digest=0;
+    int count=cp_program_list(&store,entries,96);assert(count>0);
+    cp_program_report(&recorder,entries,count,&digest);
+    char expect[160];snprintf(expect,sizeof(expect),"[control] programs count=%d more=0 removable=",count);
+    assert(!strncmp(captured,expect,strlen(expect)) && strstr(captured," result=0\n") && captured_lines==(unsigned)count+1);
+    assert(strstr(captured,"[control] program index=0 kind=") && strstr(captured," protected=1 size_kb=") && strstr(captured," name=scandisk\n"));
+    assert(strstr(captured,"kind=win32 protected=0 size_kb=5 name=Zulu Win32\n"));
+    captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,count,&digest);assert(captured_lines==1);
+    registered=0;count=cp_program_list(&store,entries,96);
+    captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,count,&digest);
+    assert(captured_lines==(unsigned)count+1 && !strstr(captured,"Zulu Win32"));
+    captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,-EIO,&digest);
+    assert(captured_lines==1 && strstr(captured,"count=0 more=0 removable=0 digest=00000000 result=-5\n"));
+    assert(!strcmp(cp_program_kind(DESK_PROGRAM_GAME),"bundled-dos") && !strcmp(cp_program_package(2),"doom-shareware") && !cp_program_package(6));
+    puts("PASS fx-accuninst inventory records: one summary per scan, entries when the list changed, bounded lines");
     fflush(stdout);return 0;
 }

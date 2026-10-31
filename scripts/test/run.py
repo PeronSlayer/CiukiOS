@@ -2614,7 +2614,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 try:
                     if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the overlay inventory')
                     if not overlay.is_file():raise EvidenceError('no overlay to inventory')
-                    delta=win32_inventory.overlay_delta(host,image,overlay,directory)
+                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk']))
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
                 disk=acceptance.disk_check(case['disk'],delta)

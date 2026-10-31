@@ -53,16 +53,39 @@ int cp_program_contains(const char *directory,const char *target)
     char a[260],b[260];if(!normal(directory,a) || !normal(target,b))return 0;
     size_t n=strlen(a);return !strncasecmp(a,b,n) && (!b[n] || b[n]=='/');
 }
+/* fx-accuninst: every program the image ships in /Programs is the system's.
+ * Windows 98 lists only programs that registered an uninstaller in
+ * Install/Uninstall; its own accessories and tools are Windows Setup
+ * components (Resource Kit ch. 25). The former fixed list missed in-box
+ * tools (ScanDisk, System Configuration, Printers, the card games, NetSurf,
+ * the Developer tools, the protected installer store), so Remove deleted
+ * system binaries. The launcher catalogue (catalog.h) names the shell
+ * programs; the rest are the image's other /Programs entries
+ * (scripts/build_image.py, apps/tcc/build_tcc.py, scripts/q3a_demo.py) and
+ * the Setup CD's. Windows Setup still adds or removes the optional ones. */
+static int system_name(const char *location,const char *name)
+{
+    char p[80];snprintf(p,sizeof(p),"/Programs/%s",name);
+    return cp_program_contains(p,location);
+}
 static int system_path(const char *location)
 {
-    static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview"};
+    static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview",
+        "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"};
     if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location))return 1;
-    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
-        char p[80];snprintf(p,sizeof(p),"/Programs/%s",names[i]);
-        if(cp_program_contains(p,location))return 1;
-    }
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(system_name(location,names[i]))return 1;
+    for(unsigned i=0;i<DESK_CATALOG_COUNT;i++)if(system_name(location,desk_catalog[i].name))return 1;
+    for(unsigned i=0;i<DESK_APPLICATION_COUNT;i++)if(system_name(location,desk_applications[i].name))return 1;
     return 0;
 }
+/* remove: 0 sizes the tree, 1 deletes it, WALK_PROBE opens every file for
+ * writing first. fx-accuninst: a file held by a running program or refused
+ * by the volume policy (read-only, another owner) fails the probe before the
+ * first deletion, so a refused removal leaves the whole program in place
+ * instead of a half-deleted tree (Windows refuses DeleteFile of a file in
+ * use with ERROR_SHARING_VIOLATION and of a read-only one with
+ * ERROR_ACCESS_DENIED). */
+#define WALK_PROBE 2
 static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint64_t *size)
 {
     if(!depth || !*budget)return -E2BIG;
@@ -70,6 +93,12 @@ static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint
     struct stat st;if(program_stat(name,&st))return -errno;
     if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))return -EINVAL;
     *size+=(uint64_t)st.st_blocks*512u;
+    if(remove==WALK_PROBE && S_ISREG(st.st_mode)){
+        int fd=open(name,O_RDWR);
+        if(fd<0)return errno==ETXTBSY ? -EBUSY : -errno;
+        if(close(fd))return -errno;
+        return 0;
+    }
     if(S_ISDIR(st.st_mode)){
         DIR *d=opendir(name);if(!d)return -errno;
         int error=0;struct dirent *e;
@@ -85,8 +114,8 @@ static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint
         if(!error && errno)error=-errno;
         if(closedir(d) && !error)error=-errno;
         if(error)return error;
-        if(remove && rmdir(name))return -errno;
-    }else if(remove && unlink(name))return -errno;
+        if(remove==1 && rmdir(name))return -errno;
+    }else if(remove==1 && unlink(name))return -errno;
     return 0;
 }
 static int read_record(const char *file,struct desk_launch_record *out)
@@ -122,6 +151,15 @@ static __attribute__((noinline)) int dosbox_game(const struct desk_launch_record
     }
     return 0;
 }
+/* A program group below a Start Menu\Programs folder, machine or personal;
+ * never the Programs folder itself or StartUp. */
+static int start_menu_group(const char *rel,const char *name)
+{
+    if(strncasecmp(rel,"/Windows/",9) || !strcasecmp(name,"StartUp"))return 0;
+    for(const char *p=rel;(p=strchr(p,'/'));p++)
+        if(!strncasecmp(p,"/Start Menu/Programs/",21) && p[21])return 1;
+    return 0;
+}
 /* A .ciuki launch record uses the existing CIUKLNK3 encoding, avoiding another
  * executable/argument parser. Shell .lnk records are also recognized. */
 static int records(struct cp_program_store *s,const char *dir,const char *location,
@@ -141,6 +179,11 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
         if(S_ISDIR(st.st_mode)){
             int r=records(s,rel,location,found,remove,depth-1,budget);
             if(r<0){error=r;break;}matched+=r;
+            /* fx-accuninst: a Start menu program group this removal emptied
+             * goes with its shortcuts, as an uninstaller deletes its group
+             * (NSIS RMDir $SMPROGRAMS\<name>). rmdir removes only an empty
+             * folder; a failure leaves an empty folder, never data. */
+            if(remove==1 && r>0 && start_menu_group(rel,e->d_name))(void)rmdir(full);
         }else if(S_ISREG(st.st_mode)){
             const char *ext=strrchr(e->d_name,'.');
             if(!ext || (strcasecmp(ext,".lnk") && strcasecmp(ext,".ciuki")))continue;
@@ -487,16 +530,21 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
 int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_entry *r)
 {
     if(!s || !r)return -EINVAL;
-    int result=0;
+    int result=0;uint64_t epoch=0;
     if(r->no_remove || r->system_component || system_path(r->location))result=-EPERM;
-    else if(r->kind==DESK_PROGRAM_WIN32)result=s->registry_run ? s->registry_run(s->ctx,r->key) : -ENOSYS;
-    else if(r->kind==DESK_PROGRAM_GAME){
+    else if(r->kind==DESK_PROGRAM_WIN32){
+        epoch=s->epoch ? s->epoch(s->ctx) : 0;
+        result=s->registry_run ? s->registry_run(s->ctx,r->key) : -ENOSYS;
+    }else if(r->kind==DESK_PROGRAM_GAME){
         uint32_t bytes=0;result=s->game ? s->game(s->ctx,r->game,1,&bytes) : -ENOSYS;
         if(result>=0)result=0;
         if(!result){
             char rel[128],full[1024];snprintf(rel,sizeof(rel),"/system/settings/dos-game-%u.cfg",r->game);
             result=path(s,rel,full,sizeof(full));if(!result && unlink(full) && errno!=ENOENT)result=-errno;
         }
+        /* fx-accuninst: the registration goes too, before the pending marker
+         * (kept until the end) so a failed attempt is retried in full. */
+        if(!result && s->unregister_game){result=s->unregister_game(s->ctx,r->game);if(result==-ENOENT)result=0;}
     }else if(r->kind==DESK_PROGRAM_DOS || r->kind==DESK_PROGRAM_NATIVE){
         char normalized[260],full[1024];
         if(!normal(r->location,normalized) ||
@@ -504,7 +552,7 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
            !strcasecmp(normalized,"/Games") || !strcasecmp(normalized,"/Programs"))result=-EPERM;
         else {
             result=path(s,normalized,full,sizeof(full));uint64_t bytes=0;unsigned budget=WALK_ENTRIES;
-            if(!result)result=walk(full,WALK_DEPTH,&budget,0,&bytes); /* preflight */
+            if(!result)result=walk(full,WALK_DEPTH,&budget,WALK_PROBE,&bytes); /* preflight: bounds and write access */
             budget=WALK_ENTRIES;if(!result)result=walk(full,WALK_DEPTH,&budget,1,&bytes);
         }
     }else result=-EINVAL;
@@ -513,6 +561,15 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
          * Keep its shortcuts until a fresh inventory proves key absence. */
         if(r->kind==DESK_PROGRAM_WIN32 && s->registry_check){
             int present=s->registry_check(s->ctx,r->key);
+            /* fx-accuninst: an uninstaller that delegated to a temporary
+             * copy (NSIS: original exits, Au_.exe removes) is still at work
+             * while a process started after the UninstallString lives. Wait
+             * for the key to go, bounded; a cancelled or failed uninstaller
+             * leaves no such process and keeps its key: -EAGAIN at once. */
+            for(unsigned poll=0;present>0 && s->newer && s->pause && poll<CP_PROGRAM_SETTLE_POLLS;poll++){
+                if(s->newer(s->ctx,epoch)<=0)break;
+                s->pause(s->ctx);present=s->registry_check(s->ctx,r->key);
+            }
             result=present<0 ? present : present ? -EAGAIN : 0;
         }else if(r->kind==DESK_PROGRAM_WIN32){
             struct desk_uninstall_entry *fresh=calloc(DESK_UNINSTALL_MAX,sizeof(*fresh));
@@ -535,11 +592,45 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
     }
     cp_program_record(s,r,result);return result;
 }
+const char *cp_program_kind(unsigned kind)
+{
+    static const char *const kinds[]={"win32","bundled-dos","dos","native"};
+    return kind<4 ? kinds[kind] : "invalid";
+}
+const char *cp_program_package(unsigned game)
+{ return game && game<=sizeof(packages)/sizeof(*packages) ? packages[game-1] : NULL; }
+static void record_name(char out[64],const char *name)
+{ snprintf(out,64,"%s",name);for(char *p=out;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?'; }
 void cp_program_record(struct cp_program_store *s,const struct desk_uninstall_entry *r,int result)
 {
-    if(s->log){char line[256];const char *const kinds[]={"win32","bundled-dos","dos","native"};
-        char name[64];snprintf(name,sizeof(name),"%s",r->name);for(char *p=name;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?';
-        snprintf(line,sizeof(line),"[control] remove name=%s kind=%s result=%d\n",name,r->kind<4 ? kinds[r->kind] : "invalid",result);s->log(s->ctx,line);
+    if(s->log){char line[256];
+        char name[64];record_name(name,r->name);
+        snprintf(line,sizeof(line),"[control] remove name=%s kind=%s result=%d\n",name,cp_program_kind(r->kind),result);s->log(s->ctx,line);
+    }
+}
+/* FNV-1a over what the list shows: the entry set, never sizes (a running
+ * program's size changes would otherwise repeat the whole list). */
+static uint32_t digest_text(uint32_t h,const char *text)
+{ for(;;text++){h=(h^(uint8_t)*text)*16777619u;if(!*text)return h;} }
+void cp_program_report(struct cp_program_store *s,const struct desk_uninstall_entry *e,int count,uint32_t *last)
+{
+    if(!s || !s->log)return;
+    char line[256];unsigned removable=0;uint32_t h=2166136261u;
+    for(int i=0;i<count;i++){
+        int locked=e[i].no_remove || e[i].system_component;removable+=!locked;
+        char kind[3]={(char)('0'+(e[i].kind&7)),(char)('0'+locked),0};
+        h=digest_text(digest_text(digest_text(h,kind),e[i].name),e[i].key[0] ? e[i].key : e[i].location);
+    }
+    snprintf(line,sizeof(line),"[control] programs count=%d more=%u removable=%u digest=%08x result=%d\n",
+             count>0 ? count : 0,count>0 ? e[0].inventory_more : 0u,removable,count>0 ? (unsigned)h : 0u,count<0 ? count : 0);
+    s->log(s->ctx,line);
+    if(count<=0 || (last && *last==h))return;
+    if(last)*last=h;
+    for(int i=0;i<count;i++){
+        char name[64];record_name(name,e[i].name);
+        snprintf(line,sizeof(line),"[control] program index=%d kind=%s protected=%u size_kb=%llu name=%s\n",i,cp_program_kind(e[i].kind),
+                 (unsigned)(e[i].no_remove || e[i].system_component),(unsigned long long)((e[i].disk_bytes+1023)/1024),name);
+        s->log(s->ctx,line);
     }
 }
 int cp_program_installer(const char *name)
