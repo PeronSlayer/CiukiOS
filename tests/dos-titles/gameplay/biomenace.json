@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "title": "biomenace",
+  "profile": "qemu-t23",
+  "start": [
+    {
+      "wait": 120
+    },
+    "ret",
+    {
+      "wait": 3
+    }
+  ],
+  "enter": [
+    {
+      "wait": 60
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 15
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "esc",
+    {
+      "wait": 3
+    },
+    "y"
+  ],
+  "region": [
+    4,
+    10,
+    216,
+    60
+  ],
+  "verified": true
+}

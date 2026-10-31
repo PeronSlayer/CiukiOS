@@ -42,4 +42,10 @@ void cpu_path_add(enum cpu_path path, uint64_t cycles) __attribute__((weak));
 /* Snapshot the same window maximum used by stretch_max_ms diagnostics.
  * Task name is copied under IRQ exclusion; never return a task pointer. */
 void cpu_stretch_snapshot(char name[16], uint32_t *duration_ms) __attribute__((weak));
+/* fx-selftest2: cumulative figures since boot of the counters the [cpu]
+ * window record publishes (cycles in the stamp clock, per_ms of that clock):
+ * window length, idle/device/interactive class time, IRQ time and context
+ * switches. The caller's own time is charged first, as cpu_account does. */
+struct cpu_totals { uint64_t cycles, idle, irq, device, interactive, switches, per_ms; };
+void cpu_totals_snapshot(struct cpu_totals *);
 #endif

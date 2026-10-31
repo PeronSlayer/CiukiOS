@@ -359,7 +359,7 @@ class RecordFormats(unittest.TestCase):
         self.match(self.steps['saver-start']['wait'][1], start)
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'saver-locked-before-desktop')['pattern'], wake)
         launch = '[user 7] ' + render('apps/desktop/desktop.c', 'launch name=%.40s pid=', ['n', 'p', 'e'], n='sectest', p=42, e=0)
-        self.match(self.steps['stbob-done']['wait'][0], launch)
+        self.match(next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')['pattern'], launch)
         self.match(self.steps['cp1-window']['wait'][0], launch.replace('sectest', 'control'))
         focus = '[user 7] ' + render('apps/desktop/input.c', 'focus pid=', ['pid', 'w', 'titled', 'internal', 'app'],
                                      pid=42, w=3, titled=1, internal=0, app='control')
@@ -380,9 +380,13 @@ class RecordFormats(unittest.TestCase):
         self.assertEqual(begin, '[console] sectest begin version=1 uid=1001 gid=545 session=3 groups=545 role=standard '
                                 'expect=standard profile=u000003e9 result=0 verdict=pass')
         done = self.steps['stbob-done']
-        self.match(done['wait'][1], begin, newbob_uid='1001')
+        self.match(done['wait'][0], begin, newbob_uid='1001')
         end = '[console] ' + render(source, 'sectest end role=', ['role', 'c', 'p', 'f', 's'], role='standard', c=13, p=13, f=0, s=0)
-        self.match(done['wait'][2], end)
+        self.match(done['wait'][1], end)
+        # sectest may print begin before the desktop logs the completed spawn
+        # (acc-t23 run 92201630): the launch is an assertion over the step range.
+        launched = next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')
+        self.assertEqual((launched['from'], launched['to'], launched['min']), ('stbob-type', 'stbob-done', 1))
         failed = '[console] ' + render(source, 'sectest check=%s expect=%s result=%d verdict=%s reason=',
                                        ['c', 'e', 'r', 'v', 'why'], c='programs', e='deny', r=0, v='fail', why='allowed')
         self.assertRegex(failed, pattern(done['fail'][2]))

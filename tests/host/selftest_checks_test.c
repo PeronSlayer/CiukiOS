@@ -9,7 +9,12 @@
  *          runs FSTEST.COM): every check PASSes but optical.disc (no disc).
  * Every check stays inside its bound, opens no file writable and keeps the
  * DOS box's overlay rule. argv[1] receives the t23 SELFTEST.LOG and serial
- * capture for the parser tests. SPDX-License-Identifier: GPL-2.0-only */
+ * capture for the parser tests.
+ * fx-selftest2: the basics (acceleration after the hardware paths, pointer
+ * integrity, desktop frame time, large-file read cost, idle cost) PASS on the
+ * t23 profile and SKIP on the bare one; test_basics replays the trial of T23
+ * image 74f361b1 against each of them and every threshold at its edge.
+ * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/kernel.h>
@@ -38,6 +43,9 @@
 #include <ciuki/selftest.h>
 #include <ciuki/security.h>
 #include <ciuki/desktop.h>
+#include <ciuki/files.h>
+#include <ciuki/cpustat.h>
+#include <ciuki/bootlog.h>
 #include "dosvm_internal.h"
 
 /* <stdlib.h> clashes with the kernel ABI's wait-status names. */
@@ -147,11 +155,33 @@ void selftest_request_registry_backup(void)
     CHECK(vm_created && !vm_live_flag && !fs_active && !overlay_exists);
     backup_requested = true; backup_at = g_ticks;
 }
+/* fx-selftest2: the desktop's display answers, 0.6 s (two frames and the
+ * 500 ms inventory poll) and 1.5 s (the scripted repaint) after the request. */
+static bool accel_requested, frames_requested;
+static uint64_t accel_request_at, frames_request_at;
+static char accel_answer[200], frames_answer[240];
+static bool answers_silent;
+void selftest_request_figure(const char *request, const char *figure)
+{
+    CHECK(t23 && desktop_running && !fs_active);
+    if (!strcmp(request, "accel-state")) { CHECK(!strcmp(figure, "desktop_accel")); accel_requested = true; accel_request_at = g_ticks; }
+    else { CHECK(!strcmp(request, "frame-test") && !strcmp(figure, "desktop_frames")); frames_requested = true; frames_request_at = g_ticks; }
+}
 bool selftest_figure(const char *name, char *tokens, size_t size)
 {
-    if (!backup_requested || g_ticks - backup_at < 1500 || strcmp(name, "registry_backup")) return false;
-    snprintf(tokens, size, "backup_ms=1180 result=0 bytes=262144 files=9");
-    return true;
+    if (!strcmp(name, "registry_backup")) {
+        if (!backup_requested || g_ticks - backup_at < 1500) return false;
+        snprintf(tokens, size, "backup_ms=1180 result=0 bytes=262144 files=9");
+        return true;
+    }
+    if (answers_silent) return false;
+    if (!strcmp(name, "desktop_accel") && accel_requested && g_ticks - accel_request_at >= 600) {
+        accel_requested = false; snprintf(tokens, size, "%s", accel_answer); return true;
+    }
+    if (!strcmp(name, "desktop_frames") && frames_requested && g_ticks - frames_request_at >= 1500) {
+        frames_requested = false; snprintf(tokens, size, "%s", frames_answer); return true;
+    }
+    return false;
 }
 struct dosvm *dosvm_client_first(uint32_t *owner) { if (!vm_live_flag) return 0; if (owner) *owner = 42; return &fake_vm; }
 void dosvm_client_poll(void) {}
@@ -204,18 +234,122 @@ static unsigned opens;
 struct storage *storage_get(void) { return &fake_storage; }
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive) { (void)v; (void)t; CHECK(drive == 2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; }
+/* fx-selftest2: C: as the canonical image ships it, in part: the largest
+ * file is FluidR3_GM.sf2 (148,398,306 bytes, 36,231 clusters of 4 KiB). */
+static const struct { const char *dir, *name; uint8_t attr; uint32_t size; } tree[] = {
+    { "C:", "WINDOWS", 0x10, 0 }, { "C:", "SYSTEM", 0x10, 0 }, { "C:", "BOOT.CFG", 0x20, 512 },
+    { "C:\\WINDOWS", ".", 0x10, 0 }, { "C:\\WINDOWS", "..", 0x10, 0 }, { "C:\\WINDOWS", "SYSTEM", 0x10, 0 },
+    { "C:\\WINDOWS\\SYSTEM", ".", 0x10, 0 }, { "C:\\WINDOWS\\SYSTEM", "..", 0x10, 0 },
+    { "C:\\WINDOWS\\SYSTEM", "FluidR3_Ciuki.sf2", 0x21, 18726708 },
+    { "C:\\WINDOWS\\SYSTEM", "FluidR3_GM.sf2", 0x21, 148398306 },
+    { "C:\\SYSTEM", ".", 0x10, 0 }, { "C:\\SYSTEM", "..", 0x10, 0 }, { "C:\\SYSTEM", "LOGS", 0x10, 0 },
+    { "C:\\SYSTEM", "VMM.ELF", 0x20, 4951488 },
+    { "C:\\SYSTEM\\LOGS", ".", 0x10, 0 }, { "C:\\SYSTEM\\LOGS", "..", 0x10, 0 },
+    { "C:\\SYSTEM\\LOGS", "BOOTLOG.TXT", 0x20, 4194304 },
+};
+static bool tree_small;                    /* only files under 1 MiB */
+#define LARGE_PATH "C:\\WINDOWS\\SYSTEM\\FluidR3_GM.sf2"
+#define LARGE_NATIVE "/WINDOWS/SYSTEM/FluidR3_GM.sf2"
+static uint64_t large_offset;
+static unsigned native_reopen, dos_reopen; /* chain steps of a reopen; READ_FULL: the whole walk */
+#define READ_FULL 0xffffffffu
+static unsigned native_reads, dos_reads, read_ms;
+static const struct vfs_request *current_request;
+const struct vfs_request *fs_request_current(void) { return current_request; }
+void fs_request_enter(struct fs_request_scope *s, const struct vfs_request *r) { s->request = current_request; current_request = r; }
+void fs_request_leave(struct fs_request_scope *s) { current_request = s->request; }
+/* The FAT link decodes of one 28-byte read: a cold read walks to the offset's
+ * cluster from the first; a reopen walks what the fx-chainwalk runs leave. */
+static void chain_read(unsigned *reads, unsigned reopen, uint64_t offset)
+{
+    unsigned walk = (unsigned)(offset / 4096u) + 1u;
+    unsigned steps = !*reads || reopen == READ_FULL ? walk : reopen;
+    ++*reads;
+    CHECK(current_request && current_request->read_evidence && current_request->now && current_request->pause);
+    current_request->read_evidence->chain_steps += steps;
+    g_ticks += read_ms;
+}
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
     (void)t; (void)share; (void)attr;
     CHECK(flags == VFS_READ);          /* no check opens a file writable */
     opens++;
+    if (t23 && !tree_small && !strcmp(path, LARGE_PATH)) { CHECK(!current_request); return 7; }
     return !strcmp(path, fake_vm.overlay_path) && overlay_exists ? 5 : -FS_ENOENT;
 }
 int vfs_close(struct vfs_table *t, int fd) { (void)t; (void)fd; return 0; }
-int vfs_read(struct vfs_table *t, int fd, void *b, size_t n, size_t *done) { (void)t; (void)fd; (void)b; (void)n; *done = 0; return -FS_EIO; }
+int vfs_seek(struct vfs_table *t, int fd, int64_t offset, enum vfs_whence whence, uint64_t *position)
+{ (void)t; CHECK(fd == 7 && whence == VFS_SEEK_SET && offset >= 0); large_offset = *position = (uint64_t)offset; return 0; }
+int vfs_read(struct vfs_table *t, int fd, void *b, size_t n, size_t *done)
+{
+    (void)t;
+    if (fd != 7) { (void)b; (void)n; *done = 0; return -FS_EIO; }
+    CHECK(n == 28 && large_offset + n <= 148398306u);
+    chain_read(&dos_reads, dos_reopen, large_offset);
+    memset(b, 0x5a, n); *done = n;
+    return 0;
+}
+static unsigned tree_dir(const char *pattern)
+{
+    size_t n = strlen(pattern);
+    CHECK(n > 4 && !strcmp(pattern + n - 4, "\\*.*"));
+    return (unsigned)(n - 4);
+}
+static int tree_next(struct vfs_find *f, struct fat_entry *e)
+{
+    for (; f->cursor < ARRAY_SIZE(tree); f->cursor++) {
+        if (strlen(tree[f->cursor].dir) != f->directory || strncmp(tree[f->cursor].dir, f->pattern, f->directory)) continue;
+        if (tree_small && tree[f->cursor].size >= (1u << 20)) continue;
+        memset(e, 0, sizeof(*e));
+        snprintf(e->name, sizeof(e->name), "%s", tree[f->cursor].name);
+        e->attr = tree[f->cursor].attr; e->size = tree[f->cursor].size;
+        f->cursor++;
+        return 0;
+    }
+    return -FS_ENOENT;
+}
 int vfs_find_first(struct vfs_table *t, const char *p, uint8_t m, struct vfs_find *f, struct fat_entry *e)
-{ (void)t; (void)p; (void)m; (void)f; (void)e; return -FS_ENOENT; }
-int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *e) { (void)t; (void)f; (void)e; return -FS_ENOENT; }
+{
+    (void)t;
+    if (!t23 || p[0] != 'C') return -FS_ENOENT;
+    CHECK(m == 0x37);
+    memset(f, 0, sizeof(*f));
+    f->directory = tree_dir(p); snprintf(f->pattern, sizeof(f->pattern), "%s", p);
+    return tree_next(f, e);
+}
+int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *e) { (void)t; return t23 ? tree_next(f, e) : -FS_ENOENT; }
+/* The native description path (px_open_locked + file_io_locked). */
+static struct file_description native_description;
+static struct px_node native_root, native_node;
+static struct px_namespace native_space = { .root = &native_root };
+static unsigned lock_depth, descriptions;
+void vfs_lock(struct vfs *v, uint32_t drives) { (void)v; (void)drives; CHECK(!lock_depth); lock_depth++; }
+void vfs_unlock(struct vfs *v) { (void)v; CHECK(lock_depth == 1); lock_depth--; }
+struct file_description *file_description_new(uint32_t flags)
+{
+    CHECK(flags == O_RDONLY && !descriptions);   /* never writable, one at a time */
+    descriptions++; memset(&native_description, 0, sizeof(native_description));
+    return &native_description;
+}
+int file_description_close(struct file_description *d) { CHECK(d == &native_description && descriptions == 1); descriptions--; return 0; }
+struct px_namespace *files_namespace_locked(struct vfs *v) { CHECK(lock_depth == 1 && v == &fake_storage.vfs); return &native_space; }
+int px_open_locked(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t flags, struct file_description *d)
+{
+    CHECK(s == &native_space && cwd == &native_root && flags == O_RDONLY && lock_depth == 1);
+    if (!t23 || tree_small || strcmp(path, LARGE_NATIVE)) return -ENOENT;
+    native_node.kind = PX_FILE; native_node.entry.size = 148398306u; d->node = &native_node;
+    return 0;
+}
+int px_error(int error) { return error; }
+int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *e, struct vfs_file_identity **out)
+{ (void)v; (void)vol; (void)e; (void)out; CHECK(!"no volume in the fake node"); return -EIO; }
+int file_io_locked(struct file_description *d, void *b, size_t n, bool write, bool positioned, uint64_t offset, size_t *done)
+{
+    CHECK(d == &native_description && d->node == &native_node && !write && positioned && n == 28 && lock_depth == 1);
+    chain_read(&native_reads, native_reopen, offset);
+    memset(b, 0x5a, n); *done = n;
+    return 0;
+}
 uint32_t fnv1a32(const void *data, size_t len, uint32_t h)
 { const uint8_t *p = data; for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 16777619u; return h; }
 static struct ata_channel primary = { .index = 0 }, secondary = { .index = 1 };
@@ -264,13 +398,55 @@ int display_fullscreen_begin(uint16_t mode)
     return 0;
 }
 int display_fullscreen_end(void) { vbe_state.restores++; frame_pending = true; g_ticks += 150; return 0; }
+/* fx-selftest2: mode-set failures since boot (the trial: framebuffer-begin EIO). */
+static uint32_t mode_failures;
+static int lease_error;                    /* the lease's mode set fails with it */
+static unsigned lease_calls;
+static uint16_t lease_mode_seen;
 void display_selftest_info(struct display_selftest_info *out)
 {
     if (frame_pending) frame_pending = false;  /* the desktop repaints on the next look */
-    *out = (struct display_selftest_info){ .desktop_frames = desktop_running ? 40 : 0, .last_provider = 2 };
+    *out = (struct display_selftest_info){ .desktop_frames = desktop_running ? 40 : 0, .last_provider = 2,
+        .mode_failures = mode_failures, .failed_mode = mode_failures ? lease_mode_seen : 0,
+        .failed_error = mode_failures ? -5 : 0, .failed_stage = mode_failures ? "framebuffer-begin" : 0 };
+}
+bool display_fullscreen_active(void) { return fs_active; }
+int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lease_selftest *out)
+{
+    CHECK(t23 && desktop_running && !fs_active && hold_ms == 500);
+    *out = (struct display_lease_selftest){ .mode = mode, .desktop_mode = fb.mode_id, .before_generation = fb.generation };
+    lease_calls++; lease_mode_seen = mode;
+    if (lease_error == -EBUSY) return -EBUSY;   /* a lease or full screen in progress: no step ran */
+    if (lease_error) {
+        /* T23 74f361b1: every lease after the abandoned stop, framebuffer-begin EIO. */
+        mode_failures++; out->set = -EIO; out->width = fb.width; out->height = fb.height; out->bpp = fb.bpp;
+        g_ticks += 40;
+        return -EIO;
+    }
+    for (unsigned i = 0; i < g_boot.display.mode_count; i++)
+        if (g_boot.display.modes[i].id == mode) {
+            out->width = g_boot.display.modes[i].width; out->height = g_boot.display.modes[i].height;
+            out->bpp = g_boot.display.modes[i].bpp;
+        }
+    out->set_ms = 420; out->restore_ms = 380; out->lease_generation = fb.generation + 1;
+    g_ticks += 420 + hold_ms + 380;
+    fb.generation += 2; out->restored_mode = fb.mode_id;
+    frame_pending = true;                  /* the revoke's repaint request */
+    return 0;
+}
+/* The accelerator's session evidence and the driver's cursor read-back. */
+static struct fbdev_selftest accel_model;
+static int cursor_model;                   /* the read-back: 1, 0 or -errno */
+int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
+{
+    *out = accel_model;
+    if (!t23) { memset(out, 0, sizeof(*out)); out->cursor = -ENODEV; return -ENODEV; }
+    out->cursor = !out->driver_evidence ? -ENODEV : read_cursor ? cursor_model : -ENODEV;
+    return 0;
 }
 void biosvm_video_state_snapshot(struct biosvm_video_state *out) { *out = vbe_state; }
 void biosvm_last_failure(struct biosvm_failure *out) { memset(out, 0, sizeof(*out)); }
+static bool engine_quarantined;            /* fx-selftest2: the driver's recorded quarantine */
 void display_driver_info(struct ciuki_display_engine_info *info)
 {
     uint32_t version = info->version, size = info->size;
@@ -279,14 +455,26 @@ void display_driver_info(struct ciuki_display_engine_info *info)
     info->kind = CIUKI_ENGINE_NATIVE; info->ready = info->native_used = info->cpu_ready = 1;
     snprintf(info->driver_id, sizeof(info->driver_id), "s3savage");
     snprintf(info->reason, sizeof(info->reason), "active");
+    if (engine_quarantined) {
+        info->kind = CIUKI_ENGINE_SOFTWARE; info->ready = 0; info->quarantined = 1;
+        snprintf(info->reason, sizeof(info->reason), "render3d_fault");
+    }
     for (unsigned i = 0; i < CIUKI_ENGINE_OPERATIONS; i++) info->native[i] = 100 + i;
 }
 bool display_accel_disabled(const char **reason) { (void)reason; return false; }
+static bool r3d_unreadable;
 void render3d_qualification_report(struct render3d_qualification_report *out)
 {
     memset(out, 0, sizeof(*out));
     out->present = t23;                  /* the T23's adapter has the qualified backend */
     if (!t23 || no_3d) return;           /* no_3d: the 2D activation never scheduled it */
+    if (r3d_unreadable) {
+        /* fx-accellost: a refusal before the first 3D write names the register. */
+        *out = (struct render3d_qualification_report){ .present = true, .scheduled = true, .finished = true, .error = -ENXIO,
+            .result = "blocked", .reason = "state_unreadable", .marker = "clear", .failed_phase = 1,
+            .expected = 0x00048584u, .actual = 0xffffffffu };
+        return;
+    }
     *out = (struct render3d_qualification_report){ .present = true, .scheduled = true, .finished = true, .qualified = true, .fullsize = true,
         .perspective = true, .depth24 = true, .color565 = true, .result = "qualified",
         .reason = "pixel_depth_copy_guards_restore", .marker = "clear", .elapsed_us = 2400000, .packets = 3100,
@@ -327,6 +515,21 @@ uint32_t pmm_free_count(void) { return 32000; }
 uint32_t pmm_total_usable(void) { return 65000; }
 uint32_t pmm_refusals(void) { return 0; }
 uint32_t supervisor_desktop_pid(void) { return desktop_running ? 77 : 0; }
+/* fx-selftest2: the scheduler's cumulative window counters and the boot-log
+ * writer. Per mille figures are exact per tick; switches and log bytes step
+ * once every 10 s, so a 10,000 ms window sees exactly one step. */
+static unsigned idle_pm_model, device_pm_model, irq_pm_model, switches_10s, log_10s;
+void cpu_totals_snapshot(struct cpu_totals *out)
+{
+    uint64_t t = g_ticks;
+    *out = (struct cpu_totals){ .cycles = t * 1000u, .idle = t * idle_pm_model, .device = t * device_pm_model,
+        .irq = t * irq_pm_model, .switches = (t / 10000u) * switches_10s, .per_ms = 1000u };
+}
+void bootlog_snapshot(struct bootlog_stats *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->bytes_written = (g_ticks / 10000u) * log_10s; out->writes = (g_ticks / 10000u) * (log_10s ? log_10s / 4096u + 1u : 0u);
+}
 /* The logon session's desktop owns the display some time after the trusted
  * logon screen's first frames (acc-selftest 2026-10-29: about 30 s on QEMU). */
 static uint64_t session_at;
@@ -411,6 +614,20 @@ static void machine(bool profile)
     backup_requested = attention_sent = false;   /* sec-user-06 */
     memset(&gate, 0, sizeof(gate)); gate.restorations = 1; gate.last_restore_ms = gate.max_restore_ms = 180;
     fake_storage.ready = true; fake_storage.vfs.volumes[2] = fake_c;
+    /* fx-selftest2: a healthy accelerated session (the trial's working
+     * window: caps=3 vram_rows=1280 pointer=hw), a contiguous large file
+     * after fx-chainwalk, an idle desktop. */
+    accel_model = (struct fbdev_selftest){ .initialized = true, .accelerated = true, .capabilities = 3,
+        .offscreen_rows = 1280, .driver_evidence = true, .cursor = -ENODEV };
+    cursor_model = 1; engine_quarantined = r3d_unreadable = false;
+    mode_failures = 0; lease_error = 0; lease_calls = 0; lease_mode_seen = 0;
+    accel_requested = frames_requested = answers_silent = false;
+    snprintf(accel_answer, sizeof(accel_answer), "caps=3 vram_rows=1280 pointer=hw shown=1 accel=1 frames=2 complete=1");
+    snprintf(frames_answer, sizeof(frames_answer), "full=4 full_composite_us=96000 full_present_us=30000 move=16 "
+             "move_composite_us=1800 move_present_us=2600 move_copies=16 move_bytes=48000 window=652x512 step=24 complete=1");
+    tree_small = false; native_reopen = 0; dos_reopen = 2; native_reads = dos_reads = 0; read_ms = 2;
+    current_request = 0; lock_depth = descriptions = 0;
+    idle_pm_model = 962; device_pm_model = 6; irq_pm_model = 11; switches_10s = 9000; log_10s = 8192;
     if (!profile) return;
     g_boot.uart_state = 1; g_boot.uart_base = 0x3F8; g_boot.uart_divisor = 1;
     g_boot.flags = CBI_F_EDID_VALID | CBI_F_SELF_TEST;
@@ -447,12 +664,12 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
 {
     machine(profile);
     no_3d = unscheduled_3d;
-    static struct selftest_result r1[32], r2[32];
+    static struct selftest_result r1[40], r2[40];   /* PHASE_MAX (probes/selftest.c) */
     struct selftest_summary s;
     selftest_model_begin(&ops, &s, "0badf00d", "12345678", "1.0.1 alpha");
     selftest_checks_begin();
     uint64_t began = g_ticks;
-    CHECK(selftest_phase1_count <= 32 && selftest_phase2_count <= 32);
+    CHECK(selftest_phase1_count <= 40 && selftest_phase2_count <= 40);
     selftest_model_run(&ops, selftest_phase1, selftest_phase1_count, r1, &s);
     desktop_running = profile;         /* supervisor_bootstrap starts the desktop */
     session_at = g_ticks + 25000;      /* autologon after the logon screen */
@@ -493,8 +710,9 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
         return;
     }
     if (profile) {
-        /* About five minutes in the worst case, far less on the expected path. */
-        CHECK(took < 120000 && limit_total <= 600000);
+        /* fx-selftest2: twelve minutes in the worst case (713 s of bounds), about
+         * two on the expected path. */
+        CHECK(took < 120000 && limit_total <= 720000);
         CHECK(fsprog_runs == 1 && fullscreen_entries == 2 && !vm_live_flag && !overlay_exists && !fs_active);
         CHECK(strstr(log_text, "PASS dos.return ") && strstr(log_text, " overlay_left=0"));
         CHECK(strstr(log_text, "PASS display.fs_640x480x8 ") && strstr(log_text, " provider=firmware"));
@@ -513,6 +731,19 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
         CHECK(strstr(log_text, "PASS security.registry_backup ") && strstr(log_text, " answered=1 wait_ms=1500 backup_ms=1180 result=0 bytes=262144 deadline_ms=5000"));
         CHECK(strstr(log_text, "PASS security.lock_latency ") &&
               strstr(log_text, " path=attention concealed=1 restored=1 wait_ms=3600 neutral_ms=35 trusted_ms=410 restore_ms=220 "));
+        /* fx-selftest2: the desktop is 1024x768x16 here, so the lease sets the
+         * directive's 1024x768x32 (118h) and restores 117h. */
+        CHECK(lease_calls == 1 && lease_mode_seen == 0x118);
+        CHECK(strstr(log_text, "PASS display.win32_mode ") && strstr(log_text, " mode=0x118 desktop_mode=0x117 result=0 suspend=0 set=0 set_ms=420 lease=1024x768x32 "));
+        CHECK(strstr(log_text, "PASS display.accel_after ") && strstr(log_text, " caps=3 offscreen_rows=1280 desktop=1 desktop_caps=3 vram_rows=1280 pointer=hw stop_failed=0 abandoned=0 "));
+        CHECK(strstr(log_text, "PASS display.pointer ") && strstr(log_text, " desktop=1 caps=3 cursor=1 shown=1 evidence=1 pointer=hw\n"));
+        CHECK(strstr(log_text, "PASS desktop.frame_time ") && strstr(log_text, " full_us=126000 move_us=4400 full_limit_us=393216 move_limit_us=16667\n"));
+        CHECK(strstr(log_text, "desktop.frame_time full=4 full_composite_us=96000 "));
+        CHECK(strstr(log_text, "PASS storage.large_read ") && strstr(log_text, " size=148398306 entries=17 ") &&
+              strstr(log_text, " file=/WINDOWS/SYSTEM/FluidR3_GM.sf2 native_cycles=48 native_cold_steps=36231 native_reopen_max=0 ") &&
+              strstr(log_text, " dos_cycles=48 dos_cold_steps=36231 dos_reopen_max=2 "));
+        CHECK(native_reads == 48 && dos_reads == 48 && !descriptions && !lock_depth && !current_request);
+        CHECK(strstr(log_text, "PASS system.idle ") && strstr(log_text, " window_ms=10000 idle_pm=962 device_pm=6 irq_pm=11 interactive_pm=0 normal_pm=21 switches_s=900 log_bytes=8192 log_writes=3 drained=1 "));
     } else {
         CHECK(s.passed == 3 && s.failed == 1 && s.skipped == selftest_phase1_count + selftest_phase2_count - 4);
         CHECK(strstr(log_text, "FAIL desktop.start ") && strstr(log_text, " reason=no_desktop"));
@@ -564,12 +795,242 @@ static void test_kdf_timing(void)
     puts("KDF timing: threshold, WARN, partial sampling and deadline enforced");
 }
 
+/* ---- fx-selftest2: the trial and every threshold at its edge ----------- */
+static const struct selftest_check *check_named(const char *id)
+{
+    for (unsigned i = 0; i < selftest_phase2_count; i++) if (!strcmp(selftest_phase2[i].id, id)) return &selftest_phase2[i];
+    CHECK(!"no such check");
+    return 0;
+}
+/* The T23 profile with its desktop and session up, baselines taken. */
+static void desktop_machine(void)
+{
+    machine(true); desktop_running = true; session_at = 0;
+    selftest_checks_begin();
+}
+static struct selftest_result one(const char *id)
+{
+    const struct selftest_check *c = check_named(id);
+    struct selftest_summary summary; struct selftest_result r;
+    selftest_model_begin(&ops, &summary, "0badf00d", "12345678", "test");
+    selftest_model_run(&ops, c, 1, &r, &summary);
+    if (r.ms > c->limit_ms) fprintf(stderr, "%s overran: %u > %u\n", id, r.ms, c->limit_ms);
+    CHECK(r.ms <= c->limit_ms && !selftest_has_token(r.figures, "deadline_exceeded"));
+    return r;
+}
+static void expect(const char *id, const struct selftest_result *r, enum selftest_status status, const char *reason)
+{
+    char token[80];
+    snprintf(token, sizeof(token), "reason=%s", reason ? reason : "");
+    bool ok = r->status == status && (reason ? strstr(r->figures, token) != 0 : !selftest_has_token(r->figures, "reason"));
+    if (!ok) fprintf(stderr, "%s: %s %s (expected %s %s)\n", id, selftest_status_text(r->status), r->figures,
+                     selftest_status_text(status), reason ? reason : "");
+    CHECK(ok);
+}
+#define EXPECT(id, status, reason) do { struct selftest_result r_ = one(id); expect(id, &r_, status, reason); } while (0)
+static unsigned basics_cases;
+static void frames_case(const char *answer, enum selftest_status status, const char *reason)
+{
+    desktop_machine(); snprintf(frames_answer, sizeof(frames_answer), "%s", answer);
+    EXPECT("desktop.frame_time", status, reason); basics_cases++;
+}
+static void idle_case(unsigned idle, unsigned device, unsigned irq, unsigned switches, unsigned log, enum selftest_status status,
+                      const char *reason)
+{
+    desktop_machine();
+    idle_pm_model = idle; device_pm_model = device; irq_pm_model = irq; switches_10s = switches; log_10s = log;
+    EXPECT("system.idle", status, reason); basics_cases++;
+}
+static void read_case(unsigned native, unsigned ms, enum selftest_status status, const char *reason)
+{
+    desktop_machine(); native_reopen = native; read_ms = ms;
+    EXPECT("storage.large_read", status, reason); basics_cases++;
+    CHECK(!descriptions && !lock_depth && !current_request);
+}
+static void test_basics(void)
+{
+    /* Win32 lease: the desktop already at 1024x768x32 leases 640x480x32 (112h,
+     * Quake III Demo's lease in the trial); the trial's framebuffer-begin EIO. */
+    desktop_machine();
+    fb.mode_id = 0x118; fb.bpp = 32; fb.pitch = 4096;
+    struct selftest_result r = one("display.win32_mode");
+    expect("display.win32_mode", &r, SELFTEST_PASS, 0);
+    CHECK(strstr(r.figures, "mode=0x112 desktop_mode=0x118 ") && lease_mode_seen == 0x112);
+    desktop_machine(); lease_error = -EIO;
+    r = one("display.win32_mode");
+    expect("display.win32_mode", &r, SELFTEST_FAIL, "mode_set");
+    CHECK(strstr(r.figures, " failed_mode=0x118 failed_error=-5 failed_stage=framebuffer-begin"));
+    desktop_machine(); lease_error = -EBUSY;
+    EXPECT("display.win32_mode", SELFTEST_FAIL, "refused");
+    basics_cases += 3;
+
+    /* Acceleration: T23 74f361b1 after the Savage probe's state_unreadable
+     * and the refused stops: abandoned, quarantined, caps=0, software pointer. */
+    desktop_machine();
+    accel_model = (struct fbdev_selftest){ .initialized = true, .blocked = true, .driver_evidence = true,
+        .blocks = 1, .stop_failures = 3, .stop_abandoned = 3, .last_stop_error = -5, .recover_refused = 1,
+        .last_recover_error = -5, .last_recover_trigger = "render3d_fault", .last_recover_why = "stop_refused",
+        .stop_resets = 3, .stop_reset_error = -5 };
+    engine_quarantined = r3d_unreadable = true; mode_failures = 4; lease_mode_seen = 0x112;
+    snprintf(accel_answer, sizeof(accel_answer), "caps=0 vram_rows=0 pointer=sw shown=0 accel=1 frames=2 complete=1");
+    r = one("display.accel_after");
+    expect("display.accel_after", &r, SELFTEST_FAIL, "abandoned");
+    CHECK(strstr(r.figures, " caps=0 offscreen_rows=0 desktop=1 desktop_caps=0 vram_rows=0 pointer=sw stop_failed=3 abandoned=3 quarantines=0 blocks=1 mode_failed=4 recovered=0 recover_refused=1 stop_resets=3 quarantined=1 state=render3d_fault stop_error=-5 r3d=state_unreadable:00048584:ffffffff reason=abandoned"));
+    CHECK(strstr(details, "display.accel_after stop_error=-5 stop_reset_error=-5\n"));
+    CHECK(strstr(details, "display.accel_after failed_mode=0x112 failed_error=-5 failed_stage=framebuffer-begin\n"));
+    CHECK(strstr(details, "display.accel_after recover_error=-5 recoveries=0 recover_trigger=render3d_fault recover_why=stop_refused\n"));
+    CHECK(strstr(details, "display.accel_after r3d_phase=1 r3d_expected=00048584 r3d_actual=ffffffff r3d_result=blocked r3d_reason=state_unreadable\n"));
+    basics_cases++;
+    static const struct { const char *answer; uint32_t latches, recovered, stops, modes; bool silent; const char *reason; } accel[] = {
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 1, 1, 0, 0, false, "quarantined_during_run" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 0, 0, 1, 0, false, "stop_failed" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 0, 0, 0, 1, false, "mode_set_failed" },
+        { "caps=0 vram_rows=0 pointer=sw shown=0", 0, 0, 0, 0, false, "desktop_unaccelerated" },
+        { "caps=3 vram_rows=0 pointer=hw shown=1", 0, 0, 0, 0, false, "no_vram_cache" },
+        { "caps=3 vram_rows=1280 pointer=sw shown=0", 0, 0, 0, 0, false, "software_pointer" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 0, 0, 0, 0, true, "no_desktop_answer" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 0, 0, 0, 0, false, 0 },
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(accel); i++) {
+        desktop_machine();
+        snprintf(accel_answer, sizeof(accel_answer), "%s", accel[i].answer);
+        accel_model.quarantine_latches = accel[i].latches; accel_model.recover_scheduled = accel[i].recovered;
+        accel_model.stop_failures = accel_model.stop_refused = accel[i].stops; mode_failures = accel[i].modes;
+        answers_silent = accel[i].silent;
+        EXPECT("display.accel_after", accel[i].reason ? SELFTEST_FAIL : SELFTEST_PASS, accel[i].reason);
+        basics_cases++;
+    }
+
+    /* Pointer: the trial's frozen hardware copy beside the software pointer. */
+    static const struct { const char *answer; unsigned caps; int cursor; bool evidence, silent; enum selftest_status status; const char *reason; } pointer[] = {
+        { "caps=0 vram_rows=0 pointer=sw shown=0", 0, 1, true, false, SELFTEST_FAIL, "hw_cursor_visible" },
+        { "caps=0 vram_rows=0 pointer=sw shown=0", 0, 1, true, true, SELFTEST_FAIL, "hw_cursor_visible" },
+        { "caps=3 vram_rows=1280 pointer=hiding shown=1", 3, 1, true, false, SELFTEST_FAIL, "hw_cursor_visible" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 3, 0, true, false, SELFTEST_FAIL, "hw_cursor_hidden" },
+        { "caps=0 vram_rows=0 pointer=sw shown=0", 0, 0, true, false, SELFTEST_PASS, 0 },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 3, 1, false, false, SELFTEST_SKIP, "no_readback" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 3, -EBUSY, true, false, SELFTEST_SKIP, "cursor_unreadable" },
+        { "caps=3 vram_rows=1280 pointer=hw shown=1", 3, 1, true, true, SELFTEST_SKIP, "no_desktop_answer" },
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(pointer); i++) {
+        desktop_machine();
+        snprintf(accel_answer, sizeof(accel_answer), "%s", pointer[i].answer);
+        accel_model.capabilities = pointer[i].caps; accel_model.driver_evidence = pointer[i].evidence;
+        cursor_model = pointer[i].cursor; answers_silent = pointer[i].silent;
+        EXPECT("display.pointer", pointer[i].status, pointer[i].reason);
+        basics_cases++;
+    }
+
+    /* Frame time: one 60 Hz frame per move frame; twice the software full frame. */
+    frames_case("full=4 full_composite_us=96000 full_present_us=30000 move=16 move_composite_us=6667 move_present_us=10000 complete=1",
+                SELFTEST_PASS, 0);
+    frames_case("full=4 full_composite_us=96000 full_present_us=30000 move=16 move_composite_us=6667 move_present_us=10001 complete=1",
+                SELFTEST_FAIL, "move_frame_time");
+    /* The trial's software path (fx-accellost: 30 MB/s upload, 8.5 px/us). */
+    frames_case("full=4 full_composite_us=92000 full_present_us=105000 move=16 move_composite_us=3000 move_present_us=45000 "
+                "move_copies=0 move_bytes=1340000 window=652x512 step=24 complete=1", SELFTEST_FAIL, "move_frame_time");
+    frames_case("full=4 full_composite_us=293216 full_present_us=100000 move=0 window=none complete=1", SELFTEST_PASS, 0);
+    frames_case("full=4 full_composite_us=293216 full_present_us=100001 move=0 window=none complete=1", SELFTEST_FAIL, "full_frame_time");
+    frames_case("full=2 full_composite_us=96000 full_present_us=30000 move=0 window=none complete=0", SELFTEST_FAIL, "incomplete");
+    desktop_machine(); answers_silent = true;
+    EXPECT("desktop.frame_time", SELFTEST_FAIL, "no_answer"); basics_cases++;
+
+    /* Large-file reads before any DOS VM ran: the native path only. */
+    read_case(0, 2, SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, " native_reopen_max=0 ") && strstr(log_text, " dos=not_run"));
+    read_case(READ_FULL, 2, SELFTEST_FAIL, "native_reopen_walk");       /* before fx-chainwalk */
+    CHECK(strstr(log_text, " native_cycles=3 native_cold_steps=36231 native_reopen_max=36230 "));
+    read_case(32, 2, SELFTEST_PASS, 0);
+    read_case(33, 2, SELFTEST_FAIL, "native_reopen_walk");
+    read_case(0, 100, SELFTEST_PASS, 0);
+    read_case(0, 101, SELFTEST_FAIL, "native_slow_read");
+    desktop_machine(); tree_small = true;
+    EXPECT("storage.large_read", SELFTEST_SKIP, "no_large_file"); basics_cases++;
+    CHECK(strstr(log_text, " size=512 ") && !native_reads);   /* BOOT.CFG: nothing of 1 MiB or more */
+
+    /* Idle: the trial's figures fail every bound; each bound at its edge. */
+    idle_case(777, 125, 13, 73000, 327680, SELFTEST_FAIL, "device_work,switch_rate,log_volume,idle_low");
+    CHECK(strstr(log_text, " window_ms=10000 idle_pm=777 device_pm=125 irq_pm=13 interactive_pm=0 normal_pm=85 switches_s=7300 log_bytes=327680 "));
+    idle_case(850, 50, 10, 30000, 65536, SELFTEST_PASS, 0);
+    idle_case(849, 50, 10, 30000, 65536, SELFTEST_FAIL, "idle_low");
+    idle_case(850, 51, 10, 30000, 65536, SELFTEST_FAIL, "device_work");
+    idle_case(850, 50, 10, 30010, 65536, SELFTEST_FAIL, "switch_rate");
+    idle_case(850, 50, 10, 30000, 65537, SELFTEST_FAIL, "log_volume");
+    printf("fx-selftest2 basics: %u trial and threshold cases\n", basics_cases);
+}
+/* The whole table on the T23 profile in the state of the trial (image
+ * 74f361b1, bfb587cd): the six basics FAIL with the trial's reasons beside
+ * the 3D and 2D checks. TRIAL.LOG and trial-serial.txt feed the parser tests. */
+static void run_trial(const char *folder)
+{
+    machine(true);
+    static struct selftest_result r1[40], r2[40];
+    struct selftest_summary s;
+    selftest_model_begin(&ops, &s, "0badf00d", "bfb587cd", "1.0.1 alpha");
+    selftest_checks_begin();
+    selftest_model_run(&ops, selftest_phase1, selftest_phase1_count, r1, &s);
+    desktop_running = true; session_at = g_ticks + 25000;
+    /* The session the owner found: the probe's state_unreadable refusal, the
+     * 2D engine quarantined by the 3D owner, every stop refused (abandoned
+     * three times), a frozen hardware cursor, the software desktop, whole-
+     * chain reads on every reopen, the idle CPU of the [cpu] windows. */
+    accel_model = (struct fbdev_selftest){ .initialized = true, .blocked = true, .driver_evidence = true, .blocks = 1,
+        .stop_failures = 3, .stop_abandoned = 3, .last_stop_error = -5, .recover_refused = 1, .last_recover_error = -5,
+        .last_recover_trigger = "render3d_fault", .last_recover_why = "stop_refused", .stop_resets = 3, .stop_reset_error = -5 };
+    engine_quarantined = r3d_unreadable = true; lease_error = -EIO; cursor_model = 1;
+    snprintf(accel_answer, sizeof(accel_answer), "caps=0 vram_rows=0 pointer=sw shown=0 accel=1 frames=2 complete=1");
+    snprintf(frames_answer, sizeof(frames_answer), "full=4 full_composite_us=92000 full_present_us=105000 move=16 "
+             "move_composite_us=3000 move_present_us=45000 move_copies=0 move_bytes=1340000 window=652x512 step=24 complete=1");
+    native_reopen = dos_reopen = READ_FULL;
+    idle_pm_model = 777; device_pm_model = 125; irq_pm_model = 13; switches_10s = 73000; log_10s = 327680;
+    selftest_model_run(&ops, selftest_phase2, selftest_phase2_count, r2, &s);
+    selftest_model_end(&ops, &s, details);
+    static const struct { const char *id, *reason; } basics[] = {
+        { "display.win32_mode", "mode_set" }, { "display.accel_after", "abandoned" },
+        { "display.pointer", "hw_cursor_visible" }, { "desktop.frame_time", "move_frame_time" },
+        { "storage.large_read", "native_reopen_walk" }, { "system.idle", "device_work,switch_rate,log_volume,idle_low" },
+        { "display.3d_qualification", "not_qualified" }, { "display.2d_engine", "quarantined" },
+    };
+    for (unsigned i = 0; i < selftest_phase2_count; i++) {
+        CHECK(r2[i].ms <= selftest_phase2[i].limit_ms);
+        bool listed = false;
+        for (unsigned k = 0; k < ARRAY_SIZE(basics); k++)
+            if (!strcmp(selftest_phase2[i].id, basics[k].id)) { listed = true; expect(basics[k].id, &r2[i], SELFTEST_FAIL, basics[k].reason); }
+        if (!listed && r2[i].status == SELFTEST_FAIL) fprintf(stderr, "trial: unexpected FAIL %s %s\n", selftest_phase2[i].id, r2[i].figures);
+        CHECK(listed || r2[i].status != SELFTEST_FAIL);
+    }
+    CHECK(s.failed == ARRAY_SIZE(basics));
+    CHECK(strstr(log_text, "Self-test complete: 30 passed, 8 failed, 2 skipped\n"));
+    printf("t23 trial 74f361b1: %u passed, %u failed, %u skipped\n", s.passed, s.failed, s.skipped);
+    if (folder) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/TRIAL.LOG", folder);
+        FILE *out = fopen(path, "wb"); CHECK(out); fputs(log_text, out); fclose(out);
+        snprintf(path, sizeof(path), "%s/trial-serial.txt", folder);
+        out = fopen(path, "wb"); CHECK(out); fputs(serial_out, out); fclose(out);
+    }
+}
+/* After a run whose dos.window started a VM: the DOS file path is measured. */
+static void test_basics_dos(void)
+{
+    CHECK(selftest_dos_ran());
+    desktop_machine(); dos_reopen = READ_FULL;                         /* fx-chainwalk round 1 */
+    EXPECT("storage.large_read", SELFTEST_FAIL, "dos_reopen_walk");
+    CHECK(strstr(log_text, " native_reopen_max=0 ") && strstr(log_text, " dos_cycles=3 dos_cold_steps=36231 dos_reopen_max=36230 "));
+    desktop_machine(); dos_reopen = 32;
+    EXPECT("storage.large_read", SELFTEST_PASS, 0);
+    puts("fx-selftest2 basics: DOS file path after a DOS VM run");
+}
+
 int main(int argc, char **argv)
 {
     test_kdf_timing();
+    test_basics();
     run(false, false, argc > 1 ? argv[1] : 0);
     run(true, true, 0);
     run(true, false, argc > 1 ? argv[1] : 0);
+    test_basics_dos();
+    run_trial(argc > 1 ? argv[1] : 0);
     printf("selftest checks: 0 failures\n");
     return 0;
 }

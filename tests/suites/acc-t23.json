@@ -3454,14 +3454,37 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 45
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
       }
      ]
     },
@@ -3519,7 +3542,16 @@
      "actions": [
       {
        "keys": [
-        "grave_accent",
+        "grave_accent"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "q",
         "u",
         "i",
@@ -4715,6 +4747,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 120
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -4732,14 +4783,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 45
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
       }
      ]
     },
@@ -4804,7 +4888,16 @@
      "actions": [
       {
        "keys": [
-        "f10",
+        "f10"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -4930,14 +5023,63 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 100
+      },
+      {
+       "sleep": 20
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
-        "ret",
+        "a",
+        "c",
+        "e",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 12
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
       }
      ]
     },
@@ -5002,10 +5144,46 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
@@ -6449,6 +6627,25 @@
      "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Bio\\ Menace$"
     },
     {
+     "name": "start-game",
+     "check": "gameplay",
+     "actions": [
+      {
+       "sleep": 120
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      }
+     ]
+    },
+    {
      "name": "graphics",
      "check": "fullscreen",
      "timeout": 900,
@@ -6466,13 +6663,47 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 60
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
       }
      ]
     },
@@ -6515,8 +6746,26 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
@@ -7880,14 +8129,37 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 15
         }
        ]
       },
@@ -7959,7 +8231,16 @@
        "actions": [
         {
          "keys": [
-          "grave_accent",
+          "grave_accent"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "q",
           "u",
           "i",
@@ -8092,14 +8373,37 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 15
         }
        ]
       },
@@ -8171,7 +8475,16 @@
        "actions": [
         {
          "keys": [
-          "grave_accent",
+          "grave_accent"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "q",
           "u",
           "i",
@@ -9725,6 +10038,25 @@
        "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
       },
       {
+       "name": "start-game",
+       "check": "gameplay",
+       "actions": [
+        {
+         "sleep": 120
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        }
+       ]
+      },
+      {
        "name": "graphics",
        "check": "fullscreen",
        "timeout": 900,
@@ -9742,14 +10074,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
         }
        ]
       },
@@ -9828,7 +10193,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -9940,6 +10314,25 @@
        "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Hexen\\ demo$"
       },
       {
+       "name": "start-game",
+       "check": "gameplay",
+       "actions": [
+        {
+         "sleep": 120
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        }
+       ]
+      },
+      {
        "name": "graphics",
        "check": "fullscreen",
        "timeout": 900,
@@ -9957,14 +10350,47 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 45
+        },
+        {
          "keys": [
-          "esc",
-          "ret",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
         }
        ]
       },
@@ -10043,7 +10469,16 @@
        "actions": [
         {
          "keys": [
-          "f10",
+          "f10"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 2
+        },
+        {
+         "keys": [
           "y"
          ],
          "pause": 1,
@@ -10186,14 +10621,63 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 100
+        },
+        {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "ret",
-          "ret",
-          "ret",
+          "a",
+          "c",
+          "e",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
         }
        ]
       },
@@ -10272,10 +10756,46 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
@@ -10404,14 +10924,63 @@
        "settle": 5,
        "actions": [
         {
+         "sleep": 100
+        },
+        {
+         "sleep": 20
+        },
+        {
          "keys": [
-          "ret",
-          "ret",
-          "ret",
+          "a",
+          "c",
+          "e",
           "ret"
          ],
          "pause": 1,
          "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 8
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 12
+        },
+        {
+         "keys": [
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 20
         }
        ]
       },
@@ -10490,10 +11059,46 @@
        "actions": [
         {
          "keys": [
-          "esc",
-          "esc",
-          "up",
-          "ret",
+          "esc"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 4
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
+          "up"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 3
+        },
+        {
+         "keys": [
+          "ret"
+         ],
+         "pause": 1,
+         "hold": 0.2
+        },
+        {
+         "sleep": 10
+        },
+        {
+         "keys": [
           "ret"
          ],
          "pause": 1,
@@ -12207,7 +12812,6 @@
      "check": "sectest-standard",
      "timeout": 240,
      "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stbob_pid>[1-9]\\d*) error=0 ",
       "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=\\S+ result=0 verdict=pass$",
       "^\\[console\\] sectest end role=standard checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
@@ -12613,7 +13217,6 @@
      "check": "guest",
      "timeout": 240,
      "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stguest_pid>[1-9]\\d*) error=0 ",
       "^\\[console\\] sectest begin version=1 uid=501 gid=\\d+ session=\\d+ groups=546 role=guest expect=guest profile=\\S+ result=0 verdict=pass$",
       "^\\[console\\] sectest end role=guest checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
@@ -12808,6 +13411,24 @@
     }
    ],
    "assertions": [
+    {
+     "name": "stbob-launched",
+     "check": "sectest-standard",
+     "from": "stbob-type",
+     "to": "stbob-done",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=[1-9]\\d* error=0 ",
+     "note": "The launch record may follow sectest's begin record (it is logged when the spawn completes), so it is checked over the step range, not in the ordered wait (acc-t23 run 92201630)."
+    },
+    {
+     "name": "stguest-launched",
+     "check": "sectest-guest",
+     "from": "stguest-type",
+     "to": "stguest-done",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=[1-9]\\d* error=0 ",
+     "note": "The launch record may follow sectest's begin record (it is logged when the spawn completes), so it is checked over the step range, not in the ordered wait (acc-t23 run 92201630)."
+    },
     {
      "name": "autologon-requested",
      "check": "autologon",
@@ -18208,11 +18829,11 @@
    ],
    "dos_install": {
     "title": "descent2",
-    "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
+    "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
     "profile": "qemu-t23",
-    "run_id": "ad788ae6",
-    "steps_identity": "b65b2c7a061460c0c6948c51269486e80251b026efd2b1258373c1e67613cc1c",
-    "measured_seconds": 456,
+    "run_id": "60e3ced0",
+    "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+    "measured_seconds": 470,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -18512,6 +19133,126 @@
       "actions": [
        {
         "keys": [
+         "up"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-6",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-7",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-8",
+      "actions": [
+       {
+        "keys": [
+         "down"
+        ],
+        "pause": 0.6,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 3,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-9",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-10",
+      "actions": [
+       {
+        "keys": [
+         "ret"
+        ],
+        "pause": 0.8,
+        "hold": 0.2
+       }
+      ],
+      "settle": {
+       "kind": "quiet",
+       "seconds": 4,
+       "timeout": 60,
+       "changed": true
+      },
+      "expectation": null,
+      "group": "sound-setup"
+     },
+     {
+      "name": "sound-setup-11",
+      "actions": [
+       {
+        "keys": [
          "esc"
         ]
        }
@@ -18526,7 +19267,7 @@
       "group": "sound-setup"
      },
      {
-      "name": "sound-setup-6",
+      "name": "sound-setup-12",
       "actions": [
        {
         "keys": [

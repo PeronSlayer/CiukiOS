@@ -55,6 +55,27 @@ void fbdev_change_end(void);
  * and run the production activation again. Outside every display lock;
  * -EBUSY: the display is owned (mode change, activation, 3D pin), retry. */
 int fbdev_accel_recover(const char *trigger);
+/* fx-selftest2: the accelerator's session evidence for the self-test, under
+ * the presenter. Counters are cumulative since boot (the caller keeps its
+ * own baseline); the driver part comes from display_driver.evidence, whose
+ * cursor read-back runs only when read_cursor and no mode change, engine
+ * request or batch owns the display. cursor: 1 enabled, 0 disabled, or a
+ * negative errno when it was not read. Strings are static labels or NULL. */
+struct fbdev_selftest {
+    bool initialized, accelerated, initializing, queued, blocked, quarantine_block, driver_evidence;
+    unsigned capabilities;                  /* bit 0 rectangles, bit 1 cursor */
+    uint32_t offscreen_rows;
+    uint32_t blocks, quarantine_latches;    /* permanent blocks; quarantine latches */
+    uint32_t stop_failures, stop_refused, stop_unsafe, stop_abandoned;
+    int last_stop_error;
+    uint32_t recover_scheduled, recover_refused;
+    int last_recover_error;
+    const char *last_recover_trigger, *last_recover_why;
+    int cursor;
+    uint32_t stop_resets, recoveries;
+    int stop_reset_error;
+};
+int fbdev_selftest(struct fbdev_selftest *, bool read_cursor);
 int fbdev_mode_decode(uint16_t id, const uint8_t info[256], struct fb_device *out);
 void console_framebuffer_changed(const struct fb_device *dev);
 void console_framebuffer_revoke(void);

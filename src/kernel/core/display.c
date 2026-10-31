@@ -43,10 +43,16 @@ static uint32_t changes;
 static uint32_t desktop_frames;
 static int fullscreen_refusal;
 static unsigned fullscreen_last_provider;
+/* fx-selftest2: every failed mode set and full-screen refusal of the boot. */
+static uint32_t mode_failures, fullscreen_refusals;
+static uint16_t failed_mode;
+static const char *failed_stage;
+static int failed_error;
 void display_selftest_info(struct display_selftest_info *out)
 {
     uint32_t flags=irq_save();
-    *out=(struct display_selftest_info){desktop_frames,awaiting_frame,fullscreen_refusal,fullscreen_last_provider};
+    *out=(struct display_selftest_info){desktop_frames,awaiting_frame,fullscreen_refusal,fullscreen_last_provider,
+        mode_failures,fullscreen_refusals,failed_mode,failed_error,failed_stage};
     irq_restore(flags);
 }
 static uint64_t frame_deadline;
@@ -234,6 +240,9 @@ static int refuse(uint16_t mode, int e) { log_mode(mode, e); return e; }
 static int mode_failure(uint16_t id, const char *stage, int error)
 {
     klog("[display] mode_failure mode=%u stage=%s error=%d",id,stage,error);
+    uint32_t flags=irq_save();
+    mode_failures++; failed_mode=id; failed_stage=stage; failed_error=error;
+    irq_restore(flags);
     return -EIO;
 }
 static int apply(uint16_t id, struct fb_device *out)
@@ -787,6 +796,7 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
 static int fullscreen_windowed(int error)
 {
     fullscreen_refusal=error;
+    fullscreen_refusals++;
     klog("[display] fullscreen=0 continuation=windowed error=%d",error);
     return DISPLAY_FULLSCREEN_WINDOWED;
 }

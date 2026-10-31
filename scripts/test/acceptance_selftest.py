@@ -17,10 +17,12 @@ CHECKS = (
     'power.thinkpad_ec', 'display.3d_qualification', 'display.gl_draw',
     'display.2d_engine', 'display.fs_640x480x8', 'display.fs_320x200x8',
     'display.vbe_state', 'dos.window', 'dos.fullscreen_13h', 'dos.fullscreen_101h',
-    'dos.return', 'security.registry_backup', 'security.lock_latency',
-    'optical.drive', 'optical.disc', 'audio.device', 'audio.silent_stream',
-    'audio.midi', 'network.nic', 'network.dhcp', 'usb.controllers', 'usb.devices',
-    'storage.ata', 'security.kdf', 'serial.records', 'memory.end',
+    'display.win32_mode', 'display.accel_after', 'display.pointer',
+    'desktop.frame_time', 'dos.return', 'security.registry_backup',
+    'security.lock_latency', 'optical.drive', 'optical.disc', 'audio.device',
+    'audio.silent_stream', 'audio.midi', 'network.nic', 'network.dhcp',
+    'usb.controllers', 'usb.devices', 'storage.ata', 'storage.large_read',
+    'security.kdf', 'system.idle', 'serial.records', 'memory.end',
 )
 # The case declares std VGA, an empty CD, AC97 and a DHCP NIC, with no USB
 # controller or ThinkPad SMBIOS. Never accept a generic "device absent" SKIP.
@@ -36,6 +38,11 @@ ALLOWED_SKIPS = {
     'optical.disc': ('no_disc',),
     'usb.controllers': ('no_controller',),
     'usb.devices': ('no_device',),
+    # fx-selftest2: std VGA has no native 2D driver; timing is the emulator's.
+    'display.accel_after': ('no_driver',),
+    'display.pointer': ('no_driver',),
+    'desktop.frame_time': ('emulator',),
+    'system.idle': ('emulator',),
 }
 PREFIX = r'^CIUKI_TEST v=1 run=(?P<st_run>[0-9a-f]{8}) seq=\d+ probe=selftest '
 END = r'^CIUKI_TEST v=1 run=<<st_run>> seq=\d+ probe=selftest event=END status=(?:PASS|FAIL) '

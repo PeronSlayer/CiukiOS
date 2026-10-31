@@ -19,7 +19,7 @@
 #define CIUKI_BUILD_HEX8 "00000000"
 #endif
 #define STALL_GRACE_MS 30000u
-#define PHASE_MAX 32u
+#define PHASE_MAX 40u  /* fx-selftest2: phase 2 holds 35 checks */
 
 static bool active, finished, no_desktop;
 static char run_id[9];
@@ -162,14 +162,15 @@ void selftest_device_running(void) { set_device("running"); }
  * (selftest_sanitize keeps only valid key=value tokens when they are shown). */
 #define FIGURE_SLOTS 4u
 static struct { char name[SELFTEST_ID_MAX]; char tokens[SELFTEST_FIGURES]; } figures[FIGURE_SLOTS];
-void selftest_request_registry_backup(void)
+void selftest_request_figure(const char *request, const char *figure)
 {
     uint32_t f = irq_save();
     for (unsigned i = 0; i < FIGURE_SLOTS; i++)
-        if (!strncmp(figures[i].name, "registry_backup", SELFTEST_ID_MAX)) figures[i].name[0] = 0;
+        if (!strncmp(figures[i].name, figure, SELFTEST_ID_MAX)) figures[i].name[0] = 0;
     irq_restore(f);
-    set_device("registry-backup");
+    set_device(request);
 }
+void selftest_request_registry_backup(void) { selftest_request_figure("registry-backup", "registry_backup"); }
 void selftest_submit(const char *line)
 {
     if (!active || finished || !line) return;

@@ -210,17 +210,28 @@
         ],
         "extender": "native",
         "music": [
-          "digital"
+          "cd-audio"
         ],
         "mouse": true,
         "joystick": true
       },
       "audio": "digital",
       "enter": [
+        {
+          "wait": 45
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 15
+        }
       ],
       "play": [
         "up",
@@ -228,6 +239,9 @@
       ],
       "quit": [
         "grave_accent",
+        {
+          "wait": 2
+        },
         "q",
         "u",
         "i",
@@ -242,7 +256,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:31:48Z",
+        "run_id": "27d0fa4a",
+        "steps_identity": "a141f424f587fa1c8de0ffb9c6c013f9b80c0ee774cbc63f49ca95476259f67e",
+        "captures": {
+          "checkpoint.log": "e89ca945ce1b8d939ef80e90af32e3490ab82a0e09640a1244a561122fb792a1",
+          "checkpoint.png": "8d7b7fe2411e29112bb654da95c1c13a11c21a3caacc5e070e7d98384ee2bc0e",
+          "checkpoint.ppm": "973fdb7b02df4cc1016f401567af3eb942b0d5e80c649da2850650e5a933fe3c"
+        },
+        "single": {
+          "region": [
+            272,
+            350,
+            368,
+            50
+          ],
+          "sha256": "ba80b1f474b24eb079f7a2de727a78e22b6aaead5b633944764ba513530738a4"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/quake-installed",
         "files": [
@@ -334,7 +371,8 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "digital"
+      "music": "cd-audio",
+      "music_note": "Quake plays its music from red-book CD tracks; the shareware QUAKE101 package has no CD tracks, so this edition has no music to check. The SB16 digital effects check stays required; CD audio is verified with a title that ships audio tracks."
     },
     {
       "id": "wolf3d",
@@ -994,10 +1032,25 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 45
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 12
+        }
       ],
       "play": [
         "up",
@@ -1005,6 +1058,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -1015,7 +1071,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:08:42Z",
+        "run_id": "42cbe3ef",
+        "steps_identity": "15461fbcfddde788333707d40274d4bcf8cb5c7d95b43191c0832a15e4223f26",
+        "captures": {
+          "checkpoint.log": "108dc4cf53784b341a92a2d67d7c7d26fe113093d0296596fffee50ef477aa0a",
+          "checkpoint.png": "8e64a5672cb48b2e95c48df18cf9df9e2df9383be669458dedd6707cd45f16cd",
+          "checkpoint.ppm": "a8249eaf180bbf7c8837f58c3ac233fc9a66129553cd088299529eee408f64d9"
+        },
+        "single": {
+          "region": [
+            72,
+            322,
+            496,
+            54
+          ],
+          "sha256": "b89eda369a78f52817d784950eb45822c8865bd4a41c529e24db19c9114ec779"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/hexen-installed",
         "files": [
@@ -1082,7 +1161,16 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 120
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "descent",
@@ -1104,10 +1192,35 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 100
+        },
+        {
+          "wait": 20
+        },
+        "a",
+        "c",
+        "e",
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
+        {
+          "wait": 10
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 12
+        },
+        "esc",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -1115,9 +1228,21 @@
       ],
       "quit": [
         "esc",
-        "esc",
-        "up",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 10
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 10
+        },
         "ret"
       ],
       "lan": {
@@ -1128,7 +1253,30 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:49:20Z",
+        "run_id": "e2966e8c",
+        "steps_identity": "3146c6d59764352e1b0fc67bd20d77638bff312b480b6579ae4ff3498625cbce",
+        "captures": {
+          "checkpoint.log": "3d12cac68dbd7eef9f8a1befeb67d37198adb4f634b6b4829e7307fd31f3ba8a",
+          "checkpoint.png": "fd22423345aab3a673f54e0067d4d0abf3df332979fa03d3a9ac832163370d90",
+          "checkpoint.ppm": "d77401c8a2abb422994aec4b7efda453da04749124a1a45c2a50055a9cad43ca"
+        },
+        "single": {
+          "region": [
+            392,
+            300,
+            128,
+            86
+          ],
+          "sha256": "df831705286eaec58491fbac57a0cd365029983546bcd255701fd8927fd0af38"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/descent-installed",
         "files": [
@@ -1339,7 +1487,7 @@
           {
             "path": "DESCENT.CFG",
             "size": 288,
-            "sha256": "a9e20c384faf7e7fd0676d8431324d00b087a9bbcfebdc5777f160b9428310c1"
+            "sha256": "177dc8888e0c6485942dc07f0181b43453a86b617ebfaa94f959f2a68e30add1"
           },
           {
             "path": "DESCENTG.INI",
@@ -1941,9 +2089,25 @@
       },
       "audio": "opl",
       "enter": [
+        {
+          "wait": 60
+        },
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 15
+        }
       ],
       "play": [
         "up",
@@ -1951,11 +2115,40 @@
       ],
       "quit": [
         "esc",
-        "q",
+        {
+          "wait": 4
+        },
+        "esc",
+        {
+          "wait": 3
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-10-30T22:11:47Z",
+        "run_id": "86bb7de8",
+        "steps_identity": "ffb72585137ea2f6dcec009a27090157d408d5b91fb5da723f4051c4518efd1f",
+        "captures": {
+          "checkpoint.log": "9074f0cb59da818d9798ef4ffc2f426d12a6d71a3af5e65fcf7112da548849b7",
+          "checkpoint.png": "dd7c58c1edfef508a25ce3b411d2379379ea949e88beb25243c3a459d701449f",
+          "checkpoint.ppm": "5cba3b29a66f01d61083770ca5bdeacb748c87c47698b4e455443a164c0b295f"
+        },
+        "single": {
+          "region": [
+            4,
+            10,
+            216,
+            60
+          ],
+          "sha256": "7af1841862e6cd2f1090edd2f5849c5b261792ff1bb675a8378890f27c06dad9"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/biomenace-installed",
         "files": [
@@ -2037,7 +2230,16 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 120
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "blakestone",

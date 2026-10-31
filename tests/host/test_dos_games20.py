@@ -160,8 +160,10 @@ class CatalogTests(unittest.TestCase):
         # (Hexen demo's DOS/4GW banner, Keen 4 and Bio Menace's "Ready - Press a Key").
         held = {'pause': games.GAME_PAUSE, 'hold': games.GAME_HOLD}
         titles, _ = games.load()
-        self.assertFalse(any('start' in t for t in titles))
-        # Cases without start stay byte-identical: the whole suite regenerates to the committed file.
+        # Only the promoted text-mode-prompt titles carry a start phase (Hexen and Bio Menace,
+        # promoted on 343a6682); every other title's case has no start-game step.
+        self.assertLessEqual({t['id'] for t in titles if 'start' in t}, {'hexen', 'keen4', 'biomenace'})
+        # The whole suite regenerates to the committed file.
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             suite = Path(tmp) / 'acc-t23.json'; suite.write_bytes((ROOT / 'tests/suites/acc-t23.json').read_bytes())
             games.write_cases(suite, titles)
@@ -169,8 +171,9 @@ class CatalogTests(unittest.TestCase):
         for title in titles:
             for role in ('single', 'host', 'join'):
                 names = [st.get('name') for st in games.acceptance_case(title, role)['steps']]
-                self.assertNotIn('start-game', names)
+                self.assertEqual('start-game' in names, 'start' in title)
         title = next(t for t in titles if t['id'] == 'keen4')
+        self.assertNotIn('start', title)
         started = {**title, 'start': [{'wait': 8}, 'ret', {'wait': 2}]}
         for role in ('single', 'host', 'join'):
             case = games.acceptance_case(started, role)
@@ -193,6 +196,26 @@ class CatalogTests(unittest.TestCase):
                     games.load(root)
             save_title(root, started)
             self.assertEqual(next(t for t in games.load(root)[0] if t['id'] == 'keen4')['start'], started['start'])
+
+    def test_cd_audio_music_needs_a_note_and_keeps_the_effects_check(self):
+        # Lead 2026-10-30: Quake's music is red-book CD audio and the shareware edition carries no
+        # tracks; the catalog says so in music_note, no music check applies, the SB digital stays.
+        titles, _ = games.load()
+        quake = next(t for t in titles if t['id'] == 'quake')
+        self.assertEqual((quake['audio'], quake['music']), ('digital', 'cd-audio'))
+        self.assertIn('CD', quake['music_note'])
+        names = [st.get('name') for st in games.acceptance_case(quake, 'single')['steps']]
+        self.assertIn('digital', names)
+        self.assertFalse({'opl', 'midi', 'menu-digital', 'menu-music-1'} & set(names))
+        self.assertEqual([t['id'] for t in titles if 'music_note' in t], ['quake'])
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            for broken in ({k: v for k, v in quake.items() if k != 'music_note'},
+                           {**quake, 'music': 'digital'},
+                           {**quake, 'music_note': 'short'}):
+                save_title(root, broken)
+                with self.subTest(broken=sorted(broken)), self.assertRaises(ValueError):
+                    games.load(root)
 
     def test_begin_phase_proves_menu_music_before_entering_the_game(self):
         # Lead 2026-10-30: a title whose music is mixed into the digital stream (Terminal Velocity)

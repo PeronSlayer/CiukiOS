@@ -6,6 +6,7 @@
 #include <ciuki/present_abi.h>
 #include <ciuki/supervisor.h>
 #include <ciuki/win32.h>
+#include <ciuki/selftest.h>
 #include "../vm/vga_presenter.h"
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
@@ -164,6 +165,50 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d",
         a->pid,fresh,fb_generation,chosen,e);
     return e;
+}
+/* fx-selftest2: the display half of a Win32 lease without a client (the
+ * Quake III Demo leases of T23 74f361b1 failed here): grant's suspend,
+ * cursor hide, delegated mode set and 3D preparation, a hold, then revoke's
+ * restore, resume and repaint request. transfer excludes a real lease. */
+int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lease_selftest *out)
+{
+    *out=(struct display_lease_selftest){.mode=mode};
+    struct process *d=proc_find(supervisor_desktop_pid());
+    if (!d || d->state!=PROC_LIVE) return -ESRCH;
+    kmutex_lock(&lease_lock);
+    if (active || transfer || frame_running || display_fullscreen_active()) {
+        kmutex_unlock(&lease_lock); return -EBUSY;
+    }
+    transfer=true;
+    uint16_t desktop_mode=fbdev_get()->mode_id;
+    out->desktop_mode=desktop_mode; out->before_generation=fbdev_get()->generation;
+    kmutex_unlock(&lease_lock);
+    int e=display_worker_start();
+    bool suspended=false;
+    uint64_t t0=g_ticks;
+    /* A desktop present in flight refuses the suspend (grants.c); retry it. */
+    while (!e && (e=grants_display_suspend(true))==-EBUSY && g_ticks-t0<2000) task_sleep_ms(1);
+    out->suspend=e; suspended=!e;
+    if (!e) fbdev_cursor_hide();
+    t0=g_ticks;
+    if (!e) e=out->set=display_set_for_present(d,mode,true);
+    out->set_ms=(uint32_t)(g_ticks-t0);
+    const struct fb_device *f=fbdev_get();
+    out->width=f->width; out->height=f->height; out->bpp=f->bpp; out->lease_generation=f->generation;
+    if (!e && render3d_native_prepare) out->prepare=render3d_native_prepare();
+    if (!e) task_sleep_ms(hold_ms);
+    t0=g_ticks;
+    if (suspended) out->restore=display_set_for_present(d,desktop_mode,true);
+    out->restore_ms=(uint32_t)(g_ticks-t0);
+    out->restored_mode=fbdev_get()->mode_id;
+    if (suspended) out->resume=grants_display_suspend(false);
+    if (suspended && !out->restore && !out->resume && fbdev_get()->present) display_present_returned();
+    kmutex_lock(&lease_lock);
+    transfer=false;
+    kmutex_unlock(&lease_lock);
+    klog("[display] present_selftest mode=%u set=%d prepare=%d restore=%d resume=%d set_ms=%u restore_ms=%u",
+        mode,out->set,out->prepare,out->restore,out->resume,out->set_ms,out->restore_ms);
+    return e ? e : out->restore ? out->restore : out->resume;
 }
 struct frame_operation { struct uaddr *memory; struct ua_pin pin; uint32_t page; bool pinned, running; };
 static void frame_cleanup(void *arg)
