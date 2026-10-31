@@ -193,3 +193,4 @@ Documenti di design, validazione, fonti esterne.
 | [Versioni secondo Semantic Versioning 2.0.0, stadi e riallineamento delle etichette](2026-10-29-03-semver-stadi-retcon.md) | 29 ottobre 2026 | decisione |
 | [Acceptance dell'integrazione 11b, build canonica dell'integrazione 12, rami ripresi](2026-10-29-04-acceptance-11b-build-integrazione-12.md) | 29 ottobre 2026 | integrazione, verifica, decisione |
 | [Calibrazioni DOS in parallelo, durabilità del C: dei programmi DOS, correzioni dell'acceptance 11b](2026-10-29-05-calibrazioni-parallele-durabilita-c-dos.md) | 29 ottobre 2026 | modifica, verifica, decisione |
+| [Linea Beta: immagine di prova 74f361b1, correzioni della prova e delle calibrazioni DOS](2026-10-31-01-linea-beta-correzioni-prova-74f361b1.md) | 31 ottobre 2026 | integrazione, modifica, verifica, decisione |
