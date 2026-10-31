@@ -1086,12 +1086,25 @@ static void g_unexpected(const char *what)
 static const struct gcpu_ops guest_ops = {g_read, g_write, g_descriptor, g_unexpected, debug_watch};
 
 static bool frame_pm(void) { return !(cpu.tf.eflags & V86_VM); }
+/* fx-irqstack: trap_return's IRET to a DPMI client (isr.asm). To a 16-bit
+ * SS the CPU loads SP only and ESP[31:16] is that of the ESP the IRET ran
+ * with: the worker's kernel stack (f020 in d2fd39d3) or, with arch_espfix,
+ * the ESPFIX segment's zero. The V86 IRET loads all of ESP. */
+#define GUEST_IRET_FRAME_ESP 0xF0200FECu
+static uint32_t iret_user_esp(void)
+{
+    uint32_t d[2] = {0, 0}, esp = GUEST_IRET_FRAME_ESP;
+    g_descriptor((uint16_t)cpu.tf.user_ss, false, d);
+    uint32_t rights = d[1] & 0x00F0FF00u;
+    arch_espfix(cpu.tf.cs, cpu.tf.eflags, rights, &esp);
+    return rights & (1u << 22) ? cpu.tf.user_esp : (esp & 0xFFFF0000u) | (uint16_t)cpu.tf.user_esp;
+}
 static void to_state(struct gcpu_state *s)
 {
     bool pm = frame_pm();
     memset(s, 0, sizeof(*s));
     s->eax = cpu.tf.eax; s->ebx = cpu.tf.ebx; s->ecx = cpu.tf.ecx; s->edx = cpu.tf.edx;
-    s->esi = cpu.tf.esi; s->edi = cpu.tf.edi; s->ebp = cpu.tf.ebp; s->esp = cpu.tf.user_esp;
+    s->esi = cpu.tf.esi; s->edi = cpu.tf.edi; s->ebp = cpu.tf.ebp; s->esp = pm ? iret_user_esp() : cpu.tf.user_esp;
     s->eip = cpu.tf.eip; s->eflags = cpu.tf.eflags; s->pm = pm;
     s->cs = (uint16_t)cpu.tf.cs; s->ss = (uint16_t)cpu.tf.user_ss;
     s->ds = (uint16_t)(pm ? cpu.tf.ds : cpu.ds); s->es = (uint16_t)(pm ? cpu.tf.es : cpu.es);

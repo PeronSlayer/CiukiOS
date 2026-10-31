@@ -48,6 +48,28 @@ void df_tss_init(uint32_t cr3);
 #define ARCH_BIOS_DATA_ACCESS 0xF2u   /* present, DPL 3, data, writable */
 #define ARCH_LDT_GDT_INDEX 10
 #define SEL_LDT 0x50
+/* fx-irqstack ESPFIX (execution-abi.md, "fx-irqstack amendment"). An IRET
+ * to an outer privilege level whose SS is a 16-bit segment (B=0) loads only
+ * SP: ESP[31:16] keeps the high word of the ESP the IRET executed with, the
+ * kernel stack (Intel specification clarification "Use of ESP in 16-bit code
+ * with 32-bit interrupt handlers"; Linux espfix32). Apogee Sound System ISRs
+ * run 32-bit code on a 0100h DOS-memory stack and faulted at
+ * ESP=f0200760. trap_return executes such an IRET on GDT index 11 (selector
+ * 58h), a ring-0 4 GiB data segment based at the frame minus this ESP: one
+ * page offset plus 4 KiB, so ESP[31:16] is zero before and after the five
+ * pops and the client resumes with HIWORD(ESP)=0, as Windows 95/98 and HDPMI
+ * return it. ss_rights is LAR's result (bit 22 = B); *esp enters as the
+ * kernel ESP at the IRET and leaves as the ESPFIX ESP when this returns true. */
+#define ARCH_ESPFIX_GDT_INDEX 11
+#define SEL_ESPFIX 0x58
+static inline bool arch_espfix(uint32_t cs, uint32_t eflags, uint32_t ss_rights, uint32_t *esp)
+{
+    if ((cs & 3) != 3 || (eflags & 0x20000u) || (ss_rights & (1u << 22))) return false;
+    *esp = 0x1000u | (*esp & 0xFFFu);
+    return true;
+}
+bool arch_espfix_prepare(struct trap_frame *tf);
+extern uint32_t arch_espfix_base;
 void arch_w32_fs_switch(uint32_t base);
 /* Byte-granular DPL3 data segment, preserving the exact 8 KiB TEB limit. */
 static inline void arch_w32_fs_encode(uint8_t out[8], uint32_t base)

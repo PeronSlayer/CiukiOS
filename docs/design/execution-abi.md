@@ -1895,6 +1895,25 @@ indices 8 and 10 not present and LDTR null outside a DPMI worker. Native
 selectors, TLS slot 7 and Win32 FS slot 9 (0x4B) are unchanged. Decision and
 sources: [dos-dpmi-contract.md](dos-dpmi-contract.md#selector-40h-and-nested-saved-flags-images-2026-10-25).
 
+**[F3] fx-irqstack amendment: ESPFIX (2026-10-31, reviewed and accepted by the lead 2026-10-31).**
+An IRET to ring 3 whose SS is a 16-bit segment (B=0) loads only SP. The
+high word of ESP is left from the kernel stack the IRET ran on, which is
+F020h for the DOS VM worker in calibration runs `d2fd39d3`, `a0cd4f68`
+and `347f1900`. The Apogee Sound System's 32-bit ISRs then faulted on
+their 0100h DOS-memory stacks.
+
+GDT index 11, selector 58h, is now a DPL 0, 32-bit, 4 GiB data segment:
+- `trap_return` rebases it for every ring-3 return whose SS LAR reports
+  as 16-bit and that is not V86. The flat 23h is skipped before the check.
+- Its base is the IRET frame minus 1000h plus the frame's page offset.
+- `trap_return` executes the IRET on it after `LSS`.
+- The client resumes with ESP[31:16]=0, as on Windows 95/98 and HDPMI.
+- `isr_common` rebases a fault taken by that IRET onto the flat stack.
+
+The GDT has twelve entries. The F0 protection probe expects that limit.
+32-bit stacks, V86 and native tasks keep the ordinary IRET. Sources and
+tests: [fx-irqstack validation](../validation/fx-irqstack.md).
+
 **[F3]** DPMI clients run at CPL 3, IOPL 0, EFLAGS.VM=0, in the VM's address
 space and LDT. `INT n` through the DPL 0 gates arrives as #GP(n*8+2) and is
 decoded by the VM monitor (INT 31h services, virtual interrupts); `INT3`
