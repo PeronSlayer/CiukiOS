@@ -31,7 +31,7 @@ The evidence is the Raptor gameplay calibration diagnosis `a6ac1e89` on Beta ima
 - Never copy game bytes into tracked files.
 - Write the report to `build/codex/fx-raptorkbd-report.md`.
 
-## Lead decision (2026-10-31 19:56)
+## Lead decision (2026-10-31 19:36)
 
 The implementer's analysis is accepted. Raptor's protected-mode IRQ 1 handler is correct (`int9=0` is DPMI 0.9 §2.4 behaviour). The key was lost because the F3-44 forced IF delivered IRQ 1 inside the dialog's seven-instruction CLI…STI region, after a 2 ms host deschedule.
 
