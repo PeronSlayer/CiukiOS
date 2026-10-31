@@ -914,20 +914,44 @@ The lead opened fx-irqstack; the three titles stay parked on it.
   in both runs (`e98e5c1a…`). The world map and Keen's sprite are left out.
 - Recorded: `dbaca7a0`.
 
-Other titles on f3fbac42:
-- Cosmo `887f7268` passes every step: the menu, Begin New Game, level 1, Q,
-  Y, the Hall of Fame, the title, Q, Y. Its pair is running with a 30 s
-  level-load wait; level 1 now loads in seconds.
-- Terminal Velocity `a85f5d12` gets through Select Mission, Select
-  Difficulty, name, call sign, Stage 1-1 and the story. The route ended on
-  the mission briefing (Objective: Ymir), so the begin phase now pages
-  through it.
-- Raptor `c205a8c3`. Every keyboard event reaches the guest: the
-  `[dosvm] kbd` records show no drops and every IRQ1 delivered.
-  - Its dialogs still ignore an Enter pressed before any arrow key: Choose
-    Difficulty, NAVCOM, and "Save ACE?" with Y. An arrow, then Enter, works.
-  - So this is how Raptor's dialogs take input. The route now sends an arrow
-    before each dialog Enter.
+Other titles on f3fbac42. Every keyboard byte now reaches the guest: the
+`[dosvm] kbd` records show no drops, no flushes, and every IRQ1 taken. Keys are
+still lost intermittently in games that poll a key-state table once per frame.
+When the VM does not run during the 0.2 s host hold, a key's make and break
+queue together, and the guest reads them back to back. Example, Raptor's Y in
+`be88e53e`:
+
+    [dosvm] kbd … events=2 queued=2 in60=2 … data=95 …
+
+The game then never sees the key down. The lead opened fx-keyhold: a minimum
+guest-time hold between a consumed make and its break. These titles are parked
+on it:
+
+- raptor:
+  - `99eccce2` and `be88e53e` reach flight. The routes are mapped: name and
+    callsign, difficulty, hangar Fly Mission, NAVCOM, flight.
+  - "Abort Mission?" took Y in `99eccce2` and ignored it in `be88e53e`, 4 s
+    after the dialog appeared in both runs.
+  - Earlier runs ignored Enter at Choose Difficulty or NAVCOM unless an arrow
+    came first. This is the same intermittent key loss.
+- cosmo:
+  - `887f7268` and `bd901fb4` pass. The first in-game Q was ignored in
+    `a74a54df`, `2d73fb28`, `42e63926` and `5cd0c548`.
+  - In `bd901fb4` and `2d73fb28` the gameplay checkpoint captured QEMU's
+    "Guest has not initialized the display (yet)" frame (640x480, region hash
+    `41dd2846…`), not the HUD (`87c46fc6…`), while Cosmo ran in mode 0Dh
+    fullscreen.
+  - The per-key dumps also show all-black frames between normal ones.
+  - The checkpoint is not stable until the presenter's VGA state is
+    explained, so Cosmo is not promoted.
+- terminal:
+  - `a85f5d12`, `c88a8f5e`, `26c9c0fe` and `f486f8ff` map the route: Select
+    Mission, difficulty, name, call sign, Stage 1-1, story, about five
+    briefing pages, then Esc to launch. After about 40 s of launch comes
+    flight, with the HUD at sect/dist, wepn PAC and ammo inf.
+  - The quit is Esc, "Return to Menu (Y/N)", Y, then Main Menu (Play Game,
+    Options, Instructions, Scores/Credits, Ordering Info, Quit).
+  - The Esc that starts the launch was ignored in `f486f8ff`.
 
 Descent II (`880309cd`): the record is now ungated, but `midi.age` stayed 0.
 The guest writes MPU data (0330/0331 pairs) without ever sending 3Fh, and the
