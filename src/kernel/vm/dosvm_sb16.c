@@ -949,8 +949,14 @@ void dosvm_audio_log(struct dosvm *v)
 {
     if (v->info.state >= DOSVM_STOPPING) return;
     bool verbose = g_boot.flags & CBI_F_VERBOSE;
+    /* fx-mpurec: the first-MIDI and MPU records are every-boot evidence too;
+     * this early return used to hide them unless an event was queued. */
+    const __typeof__(v->audio.mpu_diag) *mpu = &v->audio.mpu_diag;
+    bool midi_due = !v->audio.diag.midi_activity && v->audio.midi.age;
+    bool mpu_due = !mpu->reported && !v->audio.diag.midi_activity &&
+                   mpu->rd[0] + mpu->rd[1] + mpu->wr[0] + mpu->wr[1] >= 256;
     if (!verbose && v->audio.diag.attachment && !v->audio.diag.count &&
-        (v->audio.diag.opl_activity || !v->audio.opl_key_writes) &&
+        (v->audio.diag.opl_activity || !v->audio.opl_key_writes) && !midi_due && !mpu_due &&
         !v->audio.diag.cadence_pending) return;
     for (unsigned i = 0; i < v->dpmi.depth; i++)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return;

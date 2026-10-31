@@ -21,6 +21,11 @@
 #define LUI_H 480
 #define LUI_BACKGROUND 0x0a3d62u   /* Setup's identity colour */
 #define LUI_BAND 0x1b2a5au
+/* fx-logonfs: design rows [0,LUI_TOP) and [LUI_BOTTOM,LUI_H) are the bands
+ * (separator lines included); the native screen pins them to the screen's
+ * top and bottom edges at full width (ui_main.c). */
+#define LUI_TOP 57
+#define LUI_BOTTOM 423
 #define LUI_ACCOUNTS 18u
 #define LUI_ITEMS 28u   /* sec-user-04: enrollment rows (16 -> 28) */
 #define LUI_QUERY_MS 250u
@@ -58,6 +63,7 @@ struct lui {
     struct lui_item items[LUI_ITEMS];
     unsigned item_count;
     int mouse_x, mouse_y, layout;
+    int host_pointer;                     /* fx-logonfs: the host draws the pointer */
     unsigned modifiers;
     const uint32_t *portrait;             /* 256x256 XRGB approved Ciuki portrait, or NULL */
     /* sec-user-04: second secrets of the enrollment form, the protected G32
@@ -79,6 +85,8 @@ void lui_tick(struct lui *);
 void lui_input(struct lui *, const struct ciuki_input_event *);
 /* Paints the design canvas (LUI_W x LUI_H) when visible. */
 void lui_paint(struct lui *, struct du_canvas *);
+/* Word-wrapped text within w; '\n' breaks the line (fx-logonfs). Returns the next y. */
+int lui_paragraph(struct du_canvas *, int x, int y, int w, const char *, uint32_t ink);
 /* Forces a state query now (domain switch seen by the native loop). */
 void lui_wake(struct lui *);
 void lui_wipe(struct lui *);

@@ -304,6 +304,12 @@ int main(int argc, char **argv)
     CHECK(!item(LUI_POWER_MENU,0) && ui.item_count==0 && ui.state.error==-EBUSY);
     CHECK(frame_hash()!=stopped_hash && frame_hash()!=waiting_hash);
     script.flags=0;script.error=0;
+    { /* fx-logonfs: '\n' is a line break, not a '?' glyph on the line. */
+        static uint32_t px[LUI_W*LUI_H]; struct du_canvas pc={px,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
+        int one=lui_paragraph(&pc,0,0,600,"Shutdown could not complete.",0)-0;
+        CHECK(lui_paragraph(&pc,0,0,600,"Shutdown could not\ncomplete.",0)==2*one);
+        CHECK(lui_paragraph(&pc,0,0,600,"A\n\nB",0)==3*one);
+    }
     accounts = 0; set_mode(LGN_MODE_UNAVAILABLE);
     frame("unavailable");
     unsigned queries = calls[LGN_OP_UI_STATE];
