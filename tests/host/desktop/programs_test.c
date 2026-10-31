@@ -44,6 +44,12 @@ static uint64_t epoch(void *ctx){(void)ctx;epochs++;return 77;}
 static int newer(void *ctx,uint64_t since){(void)ctx;assert(since==77);newer_calls++;return delegate ? 1 : 0;}
 static void pause_once(void *ctx){(void)ctx;pauses++;if(delegate && !--delegate)registered=0;}
 static char captured[16384];static unsigned captured_lines;
+/* fx-accuninst G1: the DOS Box programs (kernel TITLE_LIST/REMOVE). */
+static int dos_state=2,dos_removes;static char dos_removed[16];
+static int dos_titles(void *ctx,char *text,unsigned cap)
+{(void)ctx;assert(cap>=64);if(dos_state<0)return dos_state;snprintf(text,cap,dos_state==2 ? "CIUKTEST\t96\nSECOND\t8\n" : "SECOND\t8\n");return dos_state;}
+static int dos_remove(void *ctx,const char *name,uint32_t *kib)
+{(void)ctx;dos_removes++;snprintf(dos_removed,sizeof(dos_removed),"%s",name);*kib=96;if(!strcmp(name,"CIUKTEST"))dos_state=1;return 0;}
 static void capture(void *ctx,const char *text)
 {(void)ctx;captured_lines++;size_t n=strlen(captured);snprintf(captured+n,sizeof(captured)-n,"%s",text);}
 static void forget(void *ctx,const char *name)
@@ -63,7 +69,8 @@ int main(int argc,char **argv)
 {
     assert(argc==2);store=(struct cp_program_store){.root=argv[1],.registry_list=registry,.registry_run=run,.registry_check=check_key,.game=game,.log=log_line,.forget_icon=forget,.persist=persist,
         .profile="/Windows/Profiles/u000003e8", /* sec-user-04 */
-        .unregister_game=unregister,.epoch=epoch,.newer=newer,.pause=pause_once}; /* fx-accuninst */
+        .unregister_game=unregister,.epoch=epoch,.newer=newer,.pause=pause_once, /* fx-accuninst */
+        .dos_titles=dos_titles,.dos_remove=dos_remove};
     /* External-only launch record: no internal record may mask discovery. */
     link_file("/Games/External.ciuki","External DOS launch","C:\\Games\\Test\\GAME.EXE","");
     link_file("/Windows/Start Menu/Programs/DosUser.lnk","User DOS","C:\\Programs\\DosUser\\RUN.BAT","");
@@ -242,8 +249,37 @@ int main(int argc,char **argv)
     captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,count,&digest);
     assert(captured_lines==(unsigned)count+1 && !strstr(captured,"Zulu Win32"));
     captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,-EIO,&digest);
-    assert(captured_lines==1 && strstr(captured,"count=0 more=0 removable=0 digest=00000000 result=-5\n"));
+    assert(captured_lines==1 && strstr(captured,"count=0 more=0 removable=0 digest=00000000 dos=2 result=-5\n"));
     assert(!strcmp(cp_program_kind(DESK_PROGRAM_GAME),"bundled-dos") && !strcmp(cp_program_package(2),"doom-shareware") && !cp_program_package(6));
     puts("PASS fx-accuninst inventory records: one summary per scan, entries when the list changed, bounded lines");
+    /* fx-accuninst G1: the DOS Box programs are listed (the user's own, never
+     * locked), removed through the kernel transaction, and their DOS Box
+     * shortcuts (dosbox with a C:\GAME\<name> argument) go with them; a
+     * host shortcut of the same spelling stays. */
+    i=find("CIUKTEST (MS-DOS program)");
+    assert(entries[i].kind==DESK_PROGRAM_DOSC && entries[i].disk_bytes==96u*1024u && !entries[i].no_remove &&
+           !strcmp(entries[i].key,"DOSC/CIUKTEST") && !strcmp(entries[i].location,"dosc:C:\\GAME\\CIUKTEST"));
+    assert(store.dos_state==2);
+    find("SECOND (MS-DOS program)");
+    link_file("/Windows/Desktop/Ciuktest.lnk","Ciuktest","/Programs/dosbox","--name=Ciuktest C:\\GAME\\CIUKTEST\\CIUKTEST.COM");
+    link_file("/Windows/Start Menu/Programs/Second.lnk","Second","/Programs/dosbox","C:\\GAME\\SECOND\\RUN.BAT");
+    link_file("/Windows/Desktop/HostGame.lnk","Host game","C:\\GAME\\CIUKTEST\\SETUP.EXE","");
+    i=find("CIUKTEST (MS-DOS program)");
+    int begun=cp_program_remove_begin(&store,&entries[i]);
+    assert(!begun && dos_removes==1 && !strcmp(dos_removed,"CIUKTEST") && exists("/Windows/Desktop/Ciuktest.lnk")); /* begin: no shortcut work */
+    unsigned before_saves=saves;
+    assert(!cp_program_remove_finish(&store,&entries[i],begun) && saves>before_saves);
+    assert(!exists("/Windows/Desktop/Ciuktest.lnk") && exists("/Windows/Start Menu/Programs/Second.lnk") && exists("/Windows/Desktop/HostGame.lnk"));
+    assert(strstr(logged,"[control] remove name=CIUKTEST (MS-DOS program) kind=dos-c result=0"));
+    int listed=cp_program_list(&store,entries,96);
+    for(int k=0;k<listed;k++)assert(strcmp(entries[k].name,"CIUKTEST (MS-DOS program)"));
+    struct desk_uninstall_entry forged=entries[find("SECOND (MS-DOS program)")];strcpy(forged.key,"DOSC/");
+    assert(cp_program_remove(&store,&forged)==-EINVAL && dos_removes==1);
+    /* A DOS window holding the DOS Box C: hides its programs; the rest stays. */
+    dos_state=-EBUSY;listed=cp_program_list(&store,entries,96);
+    assert(listed>0 && store.dos_state==-EBUSY);
+    for(int k=0;k<listed;k++)assert(entries[k].kind!=DESK_PROGRAM_DOSC);
+    assert(!strcmp(cp_program_kind(DESK_PROGRAM_DOSC),"dos-c"));
+    puts("PASS fx-accuninst DOS Box programs: listed, removed by the kernel transaction with their DOS Box shortcuts, hidden while a DOS window holds C:");
     fflush(stdout);return 0;
 }

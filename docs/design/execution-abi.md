@@ -1874,6 +1874,37 @@ logging and launcher refresh are responsibilities of the two trusted managers.
 This is recoverable staged cleanup, not a cross-filesystem transaction or a
 power-failure atomicity claim for the underlying FAT mutations.
 
+### fx-accuninst amendment: bundled removal without base writes, DOS Box programs (2026-10-31)
+
+REMOVE (operation 13) no longer mutates `UNIFIED.IMG`, its digest or the
+verified stamp. After `REMOVE<n>.PND` it records
+`C:\SYSTEM\DOS\GONE<n>.FLG` (`first=<cluster>`: the first cluster the base
+gives the title's directory), then clears the machine-namespace COW files as
+before. QUERY reports the title absent (ENOENT, `state=0`) once the record
+exists and the pending marker is gone; while the marker exists it still
+reports `state=2`, now with the base's allocated bytes. CREATE refuses a
+removed title with ENOENT as before. Each persistent unified view (every
+user's desktop C: and title namespaces) drops the untouched directory when a
+VM next opens its journal: one journal transaction before the guest runs,
+recorded in the journal's `.GON` sidecar so it is applied once; a failure is
+logged (`[dosvm] titles apply ... result=`) and never blocks the window.
+
+Operations 24 (`CIUKI_DOSVM_TITLE_LIST`) and 25 (`CIUKI_DOSVM_TITLE_REMOVE`)
+keep version 1, size 136 and all offsets. Both are own-session (an ACTIVE
+interactive caller, every user class) and take no VM handle. LIST inputs are
+version, size, `text.buffer` and `text.capacity` (16..4096); every other byte
+must be zero. It returns `NAME\tKIB\n` lines for each directory
+`C:\GAME\<name>` holding an `.EXE`, `.COM` or `.BAT` file on the caller's
+desktop DOS Box C:, `changed` = bytes, `reason` = count and `state` = 1 when
+that C: has a journal (0: the base alone, no programs). REMOVE inputs are
+version, size and a NUL-terminated 8.3 `name`; it deletes that directory as
+one journal transaction (all of its FAT and directory sectors under a single
+commit marker) and returns `changed` = KiB. Both open the journal as a DOS
+window does: EBUSY while a window of the user holds it (nothing is written),
+ENOENT for no such program or no journal, ENOSPC for a full journal (nothing
+is visible), EIO for a journal of another base identity (never archived by
+these operations), EINVAL, EFAULT, EOPNOTSUPP (version).
+
 ## F3-04 amendment: DPMI client entry path (2026-10-11)
 
 **[F3]** GDT index 8 (selector 40h) is the per-VM LDT descriptor. It is

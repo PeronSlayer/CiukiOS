@@ -111,6 +111,12 @@ void cp_program_report(struct cp_program_store *store,const struct desk_uninstal
 { (void)store; (void)e; (void)count; (void)digest; program_reports++; }
 const char *cp_program_package(unsigned game) { (void)game; return "fixture"; }
 const char *cp_program_kind(unsigned kind) { (void)kind; return "native"; }
+int cp_program_remove_begin(struct cp_program_store *store,const struct desk_uninstall_entry *r)
+{ (void)store; (void)r; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+int cp_program_remove_finish(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
+{ (void)store; (void)r; (void)result; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+void cp_program_record(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
+{ (void)store; (void)r; (void)result; }
 static int load_config(void *ctx,char *text,size_t cap,size_t *length)
 {
     (void)ctx; const char *cfg="wallpaper=none\nclock_seconds=1\n";

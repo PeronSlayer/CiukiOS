@@ -25,7 +25,8 @@ class AddRemoveTests(unittest.TestCase):
             else:flags.append(ast.literal_eval(node))
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
-            for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c'):
+            for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c',
+                           'vm/dos_titles.c','vm/dosvm_titles.c'):  # fx-accuninst
                 subprocess.run(['clang',*flags,'-I'+str(ROOT/'src/kernel/include'),'-c',ROOT/'src/kernel'/source,
                                 '-o',Path(temporary)/(Path(source).stem+'.o')],check=True)
 
@@ -173,11 +174,16 @@ int main(void){
                 subprocess.run(['mcopy','-i',outer,payload,'::/System/DOS/'+name],check=True,env=env)
             binary=folder/'owner-test'
             owner_test_build(binary,env)
+            original=hashlib.sha256(image.read_bytes()).hexdigest()
             ran=subprocess.run([binary,outer],env=env)
             subprocess.run(['fsck.fat','-n',outer],check=True,env=env)
             subprocess.run(['mcopy','-o','-i',outer,'::/System/DOS/UNIFIED.IMG',image],check=True,env=env)
             subprocess.run(['mcopy','-o','-i',outer,'::/System/DOS/UNIFIED.SHA',sidecar],check=True,env=env)
             self.assertEqual(sidecar.read_text(),hashlib.sha256(image.read_bytes()).hexdigest()+'\n')
+            # fx-accuninst G10: removal records GONE2.FLG and never writes the base.
+            self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(),original)
+            gone=subprocess.run(['mtype','-i',outer,'::/System/DOS/GONE2.FLG'],check=True,env=env,capture_output=True,text=True).stdout
+            self.assertRegex(gone,r'^first=\d+\n$')
             subprocess.run(['fsck.fat','-n',image],check=True,env=env)
             self.assertEqual(ran.returncode,0)
     def test_actual_owner_provider_partitioned(self):
@@ -224,8 +230,10 @@ int main(void){
             volume=folder/'partition.img';volume.write_bytes(data[start*512:])
             subprocess.run(['fsck.fat','-n',volume],check=True,env=env)
             listing=subprocess.run(['mdir','-b','-i',part,'::/'],check=True,env=env,capture_output=True,text=True).stdout
-            self.assertNotIn('DOOM',listing.upper())
+            self.assertIn('DOOM',listing.upper())   # fx-accuninst G10: the base keeps the title; its views drop it
             self.assertIn('QUAKE',listing.upper());self.assertIn('WOLF3D',listing.upper())
+            gone=subprocess.run(['mtype','-i',outer,'::/System/DOS/GONE2.FLG'],check=True,env=env,capture_output=True,text=True).stdout
+            self.assertRegex(gone,r'^first=\d+\n$')
 def owner_test_build(binary,env):
     sources=['src/kernel/fs/'+name+'.c' for name in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','program_tree','partition')]
     sources+=['tests/host/fs/fake.c','src/kernel/lib/fmt.c','src/kernel/lib/sha256.c','tests/host/desktop/program_owner_test.c']

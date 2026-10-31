@@ -26763,18 +26763,382 @@
    "profile": "qemu-t23",
    "item": 3,
    "timeout": 2400,
+   "blocking": true,
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "title": "Add/Remove Programs uninstalls a DOS title installed with its original installer earlier in the run",
-   "steps": [],
-   "pending": {
-    "directive": "fx-accuninst",
-    "requires": [],
-    "blocking": true,
-    "reason": "needs-lead-decision: a DOS title installed in a desktop DOS Box lives in the user's C: journal (PROFILE\\Settings\\DOS\\G0K2<base>.COW over UNIFIED.IMG, fx-dosc), which no native program can read; Add/Remove Programs cannot list or remove it without a kernel management operation on that journal (docs/validation/fx-accuninst.md, gap G1)"
+   "title": "Add/Remove Programs lists and removes an MS-DOS program installed in the DOS Box earlier in the run; the rest of the DOS Box drive C: stays",
+   "items": {
+    "3": [
+     "boot",
+     "install",
+     "listed",
+     "uninstall",
+     "list",
+     "shutdown",
+     "disk"
+    ]
    },
-   "note": "fx-accuninst: once the operation exists the case boots, replays a promoted acc-install-* recipe, opens Add/Remove Programs, selects the title, removes it and checks the list, the shortcuts and the journal's C:\\GAME\\<title> (dos_games.desktop_c) like acc-uninstall-bundled."
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "dos-run",
+     "check": "install",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "dos-type",
+     "check": "install",
+     "actions": [
+      {
+       "text": "dosbox --name=Uninstall"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox): game 0, the user's persistent C:"
+    },
+    {
+     "name": "dos-vm",
+     "check": "install",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<dos_pid>\\d+) stage=vm-create window=Uninstall$",
+      "^\\[dosvm-window\\] video vm=\\d+ gen=\\d+ vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
+    },
+    {
+     "name": "dos-focus",
+     "check": "install",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<dos_pid>> window=\\d+ "
+    },
+    {
+     "name": "dos-commands",
+     "check": "install",
+     "actions": [
+      {
+       "text": "MD C:\\GAME"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "MD C:\\GAME\\CIUKTEST"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "MD C:\\GAME\\CIUKTEST\\DATA"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "COPY C:\\COMMAND.COM C:\\GAME\\CIUKTEST\\CIUKTEST.COM"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "COPY C:\\COMMAND.COM C:\\GAME\\CIUKTEST\\DATA\\TEST.DAT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "MD C:\\GAME\\KEEP"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "COPY C:\\COMMAND.COM C:\\GAME\\KEEP\\NOTE.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      }
+     ],
+     "note": "an installation by DOS commands into C:\\GAME\\CIUKTEST (a program and a data folder), the same route an original installer takes (acc-install-*: C:\\GAME\\<title>), with no private media; C:\\GAME\\KEEP holds no program and is not a title"
+    },
+    {
+     "name": "dos-exit",
+     "check": "install",
+     "actions": [
+      {
+       "text": "EXIT"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "dos-closed",
+     "check": "install",
+     "timeout": 120,
+     "settle": 3,
+     "wait": "^\\[dosvm\\] desktop-c vm=\\d+ generation=\\d+ action=close forced=0 error=0$",
+     "note": "the DOS Box released its C: journal (dosvm_disk.c close record, fx-accuninst)"
+    },
+    {
+     "name": "cp-run",
+     "check": "listed",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "cp-type",
+     "check": "listed",
+     "actions": [
+      {
+       "text": "control --panel=programs"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Add/Remove Programs (apps/control/app.c page_names \"programs\"), Install/Uninstall tab"
+    },
+    {
+     "name": "cp-list",
+     "check": "listed",
+     "timeout": 240,
+     "settle": 3,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=(?P<cp>[1-9]\\d*) error=0 ",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
+      "^\\[user \\d+\\] \\[control\\] program index=\\d+ kind=dos-c protected=0 size_kb=[1-9]\\d* name=CIUKTEST \\(MS-DOS program\\)$"
+     ],
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=0 ",
+      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=-\\d+$"
+     ],
+     "note": "fx-accuninst: [control] programs is written once per adopted scan, the per-entry [control] program records only when the listed set changed (apps/control/programs.c cp_program_report)"
+    },
+    {
+     "name": "rm-select",
+     "check": "uninstall",
+     "actions": [
+      {
+       "keys": [
+        "tab",
+        "tab"
+       ],
+       "pause": 0.6
+      },
+      {
+       "text": "ciuktest"
+      }
+     ],
+     "note": "focus starts on the Control Panel button after the inventory rebuild (app.c build); Tab, Tab reach the program list (Close button, then the list); typing selects by prefix (libdeskui list type-ahead)"
+    },
+    {
+     "name": "rm-selected",
+     "check": "uninstall",
+     "timeout": 30,
+     "settle": 1,
+     "wait": "^\\[user \\d+\\] \\[control\\] programs select index=\\d+ kind=dos-c removable=1 name=CIUKTEST \\(MS-DOS program\\)$",
+     "note": "the entry Remove will act on; any other selection ends the case before a removal"
+    },
+    {
+     "name": "rm-confirm",
+     "check": "uninstall",
+     "actions": [
+      {
+       "keys": "tab",
+       "pause": 0.6
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "r"
+      }
+     ],
+     "note": "Tab to Remove, Enter; the confirmation (\"Remove CIUKTEST (MS-DOS program)? ... Its folder is deleted from drive C: of your DOS Box.\") takes R for Remove (its default is Cancel)"
+    },
+    {
+     "name": "rm-begin",
+     "check": "uninstall",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[control\\] remove begin kind=dos-c name=CIUKTEST \\(MS-DOS program\\)$"
+    },
+    {
+     "name": "rm-result",
+     "check": "uninstall",
+     "timeout": 600,
+     "wait": [
+      "^\\[dosvm\\] titles remove name=CIUKTEST kib=[1-9]\\d* result=0$",
+      "^\\[user \\d+\\] \\[control\\] remove name=CIUKTEST \\(MS-DOS program\\) kind=dos-c result=0$"
+     ],
+     "fail": [
+      "^\\[user \\d+\\] \\[control\\] remove name=CIUKTEST \\(MS-DOS program\\) kind=dos-c result=-\\d+$",
+      "^\\[dosvm\\] titles remove name=CIUKTEST kib=\\d+ result=-\\d+$"
+     ],
+     "note": "CIUKI_DOSVM_TITLE_REMOVE: one journal transaction on the user's DOS Box C: (dosvm_titles.c)"
+    },
+    {
+     "name": "list-after",
+     "check": "list",
+     "timeout": 180,
+     "wait": [
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=0 result=0$",
+      "^\\[user \\d+\\] \\[control\\] program index=0 kind=[a-z0-9-]+ protected=\\d size_kb=\\d+ name=.+$"
+     ]
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 3,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "listed-once-as-title",
+     "check": "listed",
+     "from": "cp-list",
+     "to": "cp-list",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=1 result=0$"
+    },
+    {
+     "name": "list-without-title",
+     "check": "list",
+     "from": "list-after",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[user \\d+\\] \\[control\\] program index=\\d+ kind=[a-z0-9-]+ protected=\\d size_kb=\\d+ name=CIUKTEST \\(MS-DOS program\\)$"
+    },
+    {
+     "name": "desktop-c-opened",
+     "check": "install",
+     "from": "dos-type",
+     "to": "dos-closed",
+     "min": 1,
+     "pattern": "^\\[dosvm\\] desktop-c vm=\\d+ generation=\\d+ action=open rows=\\d+ bytes=\\d+ quota=\\d+ writable=1$"
+    },
+    {
+     "name": "one-transaction",
+     "check": "uninstall",
+     "from": "rm-begin",
+     "to": "end",
+     "max": 1,
+     "pattern": "^\\[dosvm\\] titles remove "
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "menu_links": false,
+    "dos_c": {
+     "absent": [
+      "C:\\GAME\\CIUKTEST"
+     ],
+     "present": [
+      "C:\\GAME\\KEEP\\NOTE.TXT",
+      "C:\\COMMAND.COM"
+     ]
+    },
+    "absent": [
+     "^C:\\\\.*\\\\Settings\\\\DOS\\\\G\\d+-[^\\\\]*\\.BAK$"
+    ]
+   },
+   "note": "fx-accuninst G1: a DOS program installed in a desktop DOS Box lives on its private C: (the unified base and the user's journal, fx-dosc). Add/Remove Programs lists C:\\GAME\\<name> folders holding a program file and removes one as a single journal transaction while no DOS window holds C:. The disk check replays the journal (dos_games.desktop_c): the title is gone, the other folder and the base files stay, no journal was archived."
   },
   {
    "id": "acc-uninstall-win32",
@@ -26889,12 +27253,12 @@
      "settle": 3,
      "wait": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=(?P<cp>[1-9]\\d*) error=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} result=0$",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
       "^\\[user \\d+\\] \\[control\\] program index=\\d+ kind=win32 protected=0 size_kb=\\d+ name=Ciuki Installer Fixture$"
      ],
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} result=-\\d+$"
+      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=-\\d+$"
      ],
      "note": "fx-accuninst: [control] programs is written once per adopted scan, the per-entry [control] program records only when the listed set changed (apps/control/programs.c cp_program_report)"
     },
@@ -26990,7 +27354,7 @@
      "check": "list",
      "timeout": 180,
      "wait": [
-      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} result=0$",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
       "^\\[user \\d+\\] \\[control\\] program index=0 kind=[a-z0-9-]+ protected=\\d size_kb=\\d+ name=.+$"
      ],
      "note": "the list refreshes after the removal (programs_changed): the new scan's entry set changed, so it is listed"
@@ -27130,6 +27494,105 @@
      "settle": 15
     },
     {
+     "name": "dos-run",
+     "check": "boot",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "dos-type",
+     "check": "boot",
+     "actions": [
+      {
+       "text": "dosbox --name=Before"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox): game 0, the user's persistent C:"
+    },
+    {
+     "name": "dos-vm",
+     "check": "boot",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<dos_pid>\\d+) stage=vm-create window=Before$",
+      "^\\[dosvm-window\\] video vm=\\d+ gen=\\d+ vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
+    },
+    {
+     "name": "dos-focus",
+     "check": "boot",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<dos_pid>> window=\\d+ "
+    },
+    {
+     "name": "dos-commands",
+     "check": "boot",
+     "actions": [
+      {
+       "text": "MD C:\\GAME"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "MD C:\\GAME\\KEEP"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "COPY C:\\COMMAND.COM C:\\GAME\\KEEP\\NOTE.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      }
+     ],
+     "note": "the user's own DOS Box data before the removal: its C: journal must survive (G10)"
+    },
+    {
+     "name": "dos-exit",
+     "check": "boot",
+     "actions": [
+      {
+       "text": "EXIT"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "dos-closed",
+     "check": "boot",
+     "timeout": 120,
+     "settle": 3,
+     "wait": "^\\[dosvm\\] desktop-c vm=\\d+ generation=\\d+ action=close forced=0 error=0$",
+     "note": "the DOS Box released its C: journal (dosvm_disk.c close record, fx-accuninst)"
+    },
+    {
      "name": "cp-run",
      "check": "listed",
      "actions": [
@@ -27164,12 +27627,12 @@
      "settle": 3,
      "wait": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=(?P<cp>[1-9]\\d*) error=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} result=0$",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
       "^\\[user \\d+\\] \\[control\\] program index=\\d+ kind=bundled-dos protected=0 size_kb=[1-9]\\d* name=Wolfenstein 3D \\(shareware\\)$"
      ],
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} result=-\\d+$"
+      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=-\\d+$"
      ],
      "note": "fx-accuninst: [control] programs is written once per adopted scan, the per-entry [control] program records only when the listed set changed (apps/control/programs.c cp_program_report)"
     },
@@ -27239,7 +27702,7 @@
      "check": "list",
      "timeout": 180,
      "wait": [
-      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} result=0$",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
       "^\\[user \\d+\\] \\[control\\] program index=0 kind=[a-z0-9-]+ protected=\\d size_kb=\\d+ name=.+$"
      ]
     },
@@ -27331,14 +27794,107 @@
      "settle": 3,
      "wait": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=(?P<cp2>[1-9]\\d*) error=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} result=0$",
+      "^\\[user \\d+\\] \\[control\\] programs count=[1-9]\\d* more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=0$",
       "^\\[user \\d+\\] \\[control\\] program index=0 kind=[a-z0-9-]+ protected=\\d size_kb=\\d+ name=.+$"
      ],
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=control pid=0 ",
-      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} result=-\\d+$"
+      "^\\[user \\d+\\] \\[control\\] programs count=\\d+ more=\\d removable=\\d+ digest=[0-9a-f]{8} dos=-?\\d+ result=-\\d+$"
      ],
      "note": "fx-accuninst: [control] programs is written once per adopted scan, the per-entry [control] program records only when the listed set changed (apps/control/programs.c cp_program_report)"
+    },
+    {
+     "name": "cp2-close",
+     "check": "after-restart",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4",
+       "pause": 1.5
+      }
+     ],
+     "note": "Alt+F4 closes the Control Panel (it has the focus after its list)"
+    },
+    {
+     "name": "dos2-run",
+     "check": "after-restart",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "dos2-type",
+     "check": "after-restart",
+     "actions": [
+      {
+       "text": "dosbox --name=After"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "a plain desktop DOS Box (/Programs/dosbox): game 0, the user's persistent C:"
+    },
+    {
+     "name": "dos2-vm",
+     "check": "after-restart",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<dos2_pid>\\d+) stage=vm-create window=After$",
+      "^\\[dosvm-window\\] video vm=\\d+ gen=\\d+ vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ]
+    },
+    {
+     "name": "dos2-focus",
+     "check": "after-restart",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<dos2_pid>> window=\\d+ "
+    },
+    {
+     "name": "dos2-commands",
+     "check": "after-restart",
+     "actions": [
+      {
+       "text": "DIR C:\\GAME"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      }
+     ],
+     "note": "the next DOS Box: its C: drops the removed title as one journal transaction before the VM starts (dosvm_titles_prepare); the user's C:\\GAME stays"
+    },
+    {
+     "name": "dos2-exit",
+     "check": "after-restart",
+     "actions": [
+      {
+       "text": "EXIT"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "dos2-closed",
+     "check": "after-restart",
+     "timeout": 120,
+     "settle": 3,
+     "wait": "^\\[dosvm\\] desktop-c vm=\\d+ generation=\\d+ action=close forced=0 error=0$",
+     "note": "the DOS Box released its C: journal (dosvm_disk.c close record, fx-accuninst)"
     },
     {
      "name": "sd-shutdown",
@@ -27413,20 +27969,50 @@
      "to": "end",
      "min": 4,
      "pattern": "^\\[user \\d+\\] \\[control\\] program index=\\d+ kind=bundled-dos protected=0 size_kb=[1-9]\\d* name=.+$"
+    },
+    {
+     "name": "view-dropped-title-once",
+     "check": "after-restart",
+     "from": "dos2-type",
+     "to": "dos2-closed",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[dosvm\\] titles apply game=0 gone=2 removed=1 result=0$"
+    },
+    {
+     "name": "no-journal-archived",
+     "check": "after-restart",
+     "from": "start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[dosvm\\] game-data game=\\d+ action=archive "
     }
    ],
    "disk": {
     "check": "disk",
     "menu_links": false,
-    "nested_absent": {
-     "image": "C:\\SYSTEM\\DOS\\UNIFIED.IMG",
-     "paths": [
+    "files": [
+     {
+      "path": "C:\\SYSTEM\\DOS\\GONE1.FLG"
+     }
+    ],
+    "unchanged": [
+     "C:\\SYSTEM\\DOS\\UNIFIED.IMG",
+     "C:\\SYSTEM\\DOS\\UNIFIED.SHA"
+    ],
+    "dos_c": {
+     "absent": [
       "C:\\WOLF3D"
+     ],
+     "present": [
+      "C:\\GAME\\KEEP\\NOTE.TXT",
+      "C:\\DOOM\\DOOM.EXE"
      ]
     },
     "absent": [
      "^C:\\\\.*\\\\Wolfenstein 3D \\(shareware\\)\\.lnk$",
      "^C:\\\\SYSTEM\\\\REMOVE1\\.PND$",
+     "^C:\\\\.*\\\\Settings\\\\DOS\\\\G\\d+-[^\\\\]*\\.BAK$",
      "^C:\\\\SYSTEM\\\\SETTINGS\\\\DOS-GAME-1\\.CFG$",
      "^C:\\\\SYSTEM\\\\DOS\\\\(?:SAVES\\\\)?G1K[^\\\\]*\\.COW$"
     ],
@@ -27437,7 +28023,7 @@
      }
     ]
    },
-   "note": "fx-accuninst: the Wolfenstein 3D shareware title is removed through Add/Remove Programs; after a restart the list (fresh Control Panel process, every entry listed) shows the other four titles and not this one. The disk check reads the overlay: no \\WOLF3D in the unified DOS base, no shortcut, pending marker, settings file or copy-on-write overlay of game 1, and no Programs\\BundledGames\\wolf3d-shareware key in the native Programs root. Known limit (unified-dos-contract.md, Limits): the changed base archives every desktop DOS C: journal at its next open."
+   "note": "fx-accuninst: the Wolfenstein 3D shareware title is removed through Add/Remove Programs; after a restart the list (fresh Control Panel process, every entry listed) shows the other four titles and not this one. G10: UNIFIED.IMG and UNIFIED.SHA are untouched (GONE1.FLG records the removal), the next DOS Box drops C:\\WOLF3D from the user's own C: as one journal transaction and keeps C:\\GAME\\KEEP, and no journal is archived. The disk check also wants no shortcut, pending marker, settings file or copy-on-write overlay of game 1, and no Programs\\BundledGames\\wolf3d-shareware key in the native Programs root."
   },
   {
    "kind": "acceptance",

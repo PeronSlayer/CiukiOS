@@ -169,6 +169,9 @@ static int win32_programs(void *ctx,struct desk_uninstall_entry *out,unsigned ca
 static int remove_win32(void *ctx,const struct desk_uninstall_entry *r)
 {(void)ctx;assert(!strcmp(r->key,"HKCU/OwnApp"));win32_removes++;return 0;}
 static void selection(void *ctx,const char *line){(void)ctx;snprintf(selection_log,sizeof(selection_log),"%s",line);}
+/* fx-accuninst G9: the host runs the removal on a worker. */
+static int remove_async(void *ctx,const struct desk_uninstall_entry *r){(void)ctx;(void)r;program_removes++;return -EINPROGRESS;}
+static int dos_busy_state(void *ctx){(void)ctx;return -EBUSY;}
 static int setup_is_admin=1, setup_cd_present, setup_ready, setup_calls, setup_present=2;
 static struct cp_setup_result setup_reply;
 static int setup_test_admin(void *ctx) { (void)ctx; return setup_is_admin; }
@@ -288,6 +291,26 @@ static void programs_page(void)
     at_click_widget(&u,983);assert(!du_dialog_id(&u) && win32_removes==1);
     cp_detach(&a);du_release(&u);
     puts("PASS fx-accuninst Standard user: own HKCU program removable, all-users program refused; selection record");
+    /* fx-accuninst G9: an asynchronous removal keeps the page live and busy
+     * (Remove/Refresh/Install disabled, status), refuses Close until done,
+     * then refreshes the list and reports the worker's result. */
+    attach(CP_HOME);
+    a.host.uninstall_list=installed_programs;a.host.program_remove=remove_async;a.host.programs_changed=programs_changed;
+    a.host.dos_programs_state=dos_busy_state;
+    cp_open(&a,CP_UNINSTALL);
+    assert(!strcmp(du_get(&u,985)->text,"Close every DOS window to list the programs installed in your DOS Box."));
+    unsigned removes_before=program_removes,changes_before=program_changes;
+    at_click_widget(&u,983);assert(du_dialog_id(&u)==987 && strstr(u.dialog.text,"removed for every user") && strstr(u.dialog.text,"Saved games are kept"));
+    struct du_rect go=du_dialog_button(&u,0);at_click(&u,go.x+go.w/2,go.y+go.h/2);
+    assert(program_removes==removes_before+1 && a.remove_busy && program_changes==changes_before);
+    assert(strstr(du_get(&u,3)->text,"Removing DOOM (shareware)...") && du_get(&u,983)->disabled && du_get(&u,984)->disabled && du_get(&u,986)->disabled);
+    assert(!cp_close(&a) && a.close_pending && strstr(du_get(&u,3)->text,"Waiting for the program removal"));
+    a.close_pending=0;
+    cp_program_removed(&a,-EAGAIN);
+    assert(!a.remove_busy && program_changes==changes_before+1 && strstr(du_get(&u,3)->text,"Removal incomplete"));
+    a.remove_busy=1;cp_program_removed(&a,0);assert(strstr(du_get(&u,3)->text,"Program removed."));
+    cp_detach(&a);du_release(&u);
+    puts("PASS fx-accuninst asynchronous removal: live busy page, Close deferred, completion refreshes and reports; accurate bundled-title confirmation");
 }
 static struct ciuki_joystick_control joystick_pending;
 static unsigned joystick_sent, joystick_game_saved;

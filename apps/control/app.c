@@ -131,6 +131,7 @@ static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_
      * UninstallString runs with the user's rights and the kernel still
      * refuses any machine-wide file or HKLM write it attempts. */
     if (r->kind==DESK_PROGRAM_WIN32) return strncmp(r->key,"HKCU/",5)!=0;
+    if (r->kind==DESK_PROGRAM_DOSC) return 0;   /* fx-accuninst: the caller's own DOS Box C: */
     const char *profile=getenv("USERPROFILE");
     size_t n=profile && !strncmp(profile,"/Windows/Profiles/",18) ? strlen(profile) : 0;
     return r->kind==DESK_PROGRAM_GAME || !n || strncmp(r->location,profile,n) ||
@@ -292,6 +293,7 @@ int cp_display_leave(struct cp_app *a)
 }
 int cp_close(struct cp_app *a)
 {
+    if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for the program removal to finish..."); return 0; }   /* fx-accuninst G9 */
     if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for component changes to finish..."); return 0; }
     if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return 0; }
     if (a->game_save) {
@@ -302,6 +304,17 @@ int cp_close(struct cp_app *a)
     if (a->account_busy || a->account_notice_pending) return 0;
     if (!cp_display_leave(a)) return 0;
     a->close_pending = 0; a->quit = 1; return 1;
+}
+/* fx-accuninst G9: the host's removal worker finished (result as
+ * program_remove would have returned it). */
+void cp_program_removed(struct cp_app *a, int result)
+{
+    a->remove_busy=0;
+    if (a->host.programs_changed) a->host.programs_changed(a->host.ctx);
+    if (a->page==CP_UNINSTALL && !a->setup_tab) build(a);
+    char status[96];
+    snprintf(status,sizeof(status),result ? "Removal incomplete: %s. Refresh and try again." : "Program removed.",result ? strerror(-result) : "");
+    text(a,C_STATUS,status);
 }
 void cp_settings_saved(struct cp_app *a, int error)
 {
@@ -1115,14 +1128,14 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             a->uninstall_selected=(unsigned)e->index;
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
             if (a->host.log) {   /* fx-accuninst: the entry Remove would act on, one record per selection */
-                static const char *const kinds[]={"win32","bundled-dos","dos","native"};
+                static const char *const kinds[]={"win32","bundled-dos","dos","native","dos-c"};
                 char line[160],name[64]; snprintf(name,sizeof(name),"%s",r->name);
                 for (char *p=name;*p;p++) if ((unsigned char)*p<32 || *p==127) *p='?';
                 snprintf(line,sizeof(line),"[control] programs select index=%u kind=%s removable=%d name=%s\n",a->uninstall_selected,
-                         r->kind<4 ? kinds[r->kind] : "invalid",!(r->no_remove || r->system_component || uninstall_locked(a,r)),name);
+                         r->kind<5 ? kinds[r->kind] : "invalid",!(r->no_remove || r->system_component || uninstall_locked(a,r)),name);
                 a->host.log(a->host.ctx,line);
             }
-            du_get(u,983)->disabled=r->no_remove || r->system_component || uninstall_locked(a,r);   /* sec-user-04 */
+            du_get(u,983)->disabled=r->no_remove || r->system_component || uninstall_locked(a,r) || a->remove_busy;   /* sec-user-04 */
             text(a,985,uninstall_locked(a,r) ? "You must be an administrator to change this setting." : "Protected components cannot be removed.");
         }
         break;
@@ -1131,9 +1144,14 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
             if(r->no_remove || r->system_component){text(a,C_STATUS,"This system component is protected.");break;}
             if(uninstall_locked(a,r)){text(a,C_STATUS,"You must be an administrator to change this setting.");break;}   /* sec-user-04 */
+            if(a->remove_busy){text(a,C_STATUS,"Another program is being removed. Wait for it to finish.");break;}   /* fx-accuninst G9 */
             char prompt[512];
+            /* fx-accuninst: what the removal does, kind by kind (G10: a
+             * bundled title leaves every user's DOS Box; saved games stay). */
             snprintf(prompt,sizeof(prompt),"Remove %s? Its shortcuts will also be removed.%s",r->name,
-                r->kind==DESK_PROGRAM_GAME ? " This bundled game cannot be restored without reinstalling the system." : "");
+                r->kind==DESK_PROGRAM_GAME ? " It is removed for every user of this computer, from the Games menu and from each DOS Box drive C:."
+                    " Saved games are kept. This bundled game cannot be restored without reinstalling the system." :
+                r->kind==DESK_PROGRAM_DOSC ? " Its folder is deleted from drive C: of your DOS Box." : "");
             static const char *const buttons[]={"Remove","Cancel"};
             a->remove_pending=1;
             du_message(u,987,"Remove program",prompt,DU_DLG_ICON_WARNING,buttons,2,1,1);
@@ -1146,6 +1164,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
             int result=a->host.program_remove ? a->host.program_remove(a->host.ctx,r) :
                 r->no_remove || r->system_component ? -EPERM : a->host.uninstall_run ? a->host.uninstall_run(a->host.ctx,r->key) : -ENOSYS;
+            if(result==-EINPROGRESS){   /* fx-accuninst G9: the window stays live; cp_program_removed ends it */
+                a->remove_busy=1; build(a);
+                char status[128];snprintf(status,sizeof(status),"Removing %s...",r->name);
+                text(a,C_STATUS,status);
+                break;
+            }
             if(a->host.programs_changed)a->host.programs_changed(a->host.ctx);
             build(a);
             char status[96];snprintf(status,sizeof(status),result ? "Removal incomplete: %s. Refresh and try again." : "Program removed.",result ? strerror(-result) : "");
@@ -2070,7 +2094,7 @@ static const char *uninstall_icon(const struct desk_uninstall_entry *r)
             return du_icon_name(object);
         }
     }
-    if (r->kind==DESK_PROGRAM_DOS) return du_icon_name("program:dosbox");
+    if (r->kind==DESK_PROGRAM_DOS || r->kind==DESK_PROGRAM_DOSC) return du_icon_name("program:dosbox");
     return du_icon_name("type:executable");
 }
 /* fx-exeicons: the program's own icon (DisplayIcon, or its Start menu
@@ -2478,14 +2502,17 @@ static void build(struct cp_app *a)
         w->columns[3]=(struct du_column){"Size on disk",140,0};
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
         du_set_text(w,count<0 ? "Program inventory unavailable. Refresh to try again." : "No programs are registered.");
-        add(a,DU_BUTTON,983,24,316,100,24,"Remove")->disabled=!a->uninstall_count ||
+        add(a,DU_BUTTON,983,24,316,100,24,"Remove")->disabled=!a->uninstall_count || a->remove_busy ||
             (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[0].no_remove || a->uninstall[0].system_component ||
             uninstall_locked(a,&a->uninstall[0]);   /* sec-user-04 */
-        add(a,DU_BUTTON,984,136,316,96,24,"Refresh");
-        add(a,DU_BUTTON,986,244,316,100,24,"Install")->disabled=!a->host.program_install;
-        add(a,DU_LABEL,985,24,350,508,16,a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Remove entries and refresh to see more." :
+        add(a,DU_BUTTON,984,136,316,96,24,"Refresh")->disabled=a->remove_busy;
+        add(a,DU_BUTTON,986,244,316,100,24,"Install")->disabled=!a->host.program_install || a->remove_busy;
+        int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
+        add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? "A program is being removed. The list refreshes when it is done." :
+            a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Remove entries and refresh to see more." :
+            dos_busy ? "Close every DOS window to list the programs installed in your DOS Box." :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? "You must be an administrator to change this setting." :
-            "Protected components cannot be removed.");   /* sec-user-04 */
+            "Protected components cannot be removed.");   /* sec-user-04, fx-accuninst */
         }
     } else if (a->page==CP_AUTOPLAY) {
         static const char *const actions[]={"Open folder to view files","Play music","View pictures","Run program","Do nothing"};

@@ -335,8 +335,9 @@ def probe(volume, files, keys, spec):
     """Absence probes (acceptance disk spec), case-insensitive and anchored:
     `absent` matched against every C:\\... path, `registry_absent` against
     every committed hive key (HKLM\\..., HKU\\<user>\\...), `text_absent`
-    {path, pattern} at each line of a file's UTF-8 text and `nested_absent`
-    {image, paths} inside a nested FAT image."""
+    {path, pattern} at each line of a file's UTF-8 text, `nested_absent`
+    {image, paths} inside a nested FAT image and `dos_c` {absent, present}
+    paths on the desktop DOS Box's C:."""
     out = {}
     if spec.get('absent'):
         out['absent'] = []
@@ -368,6 +369,26 @@ def probe(volume, files, keys, spec):
         except ValueError as error:
             result['error'] = str(error)
         out['nested_absent'] = result
+    dos_c = spec.get('dos_c')
+    if dos_c:
+        # fx-accuninst G1/G10: the desktop DOS Box's C: (the unified base and
+        # the user's journal, replayed by dos_games.desktop_c as the kernel does).
+        result = {'paths': []}
+        try:
+            import dos_games
+            found = dos_games.desktop_c(volume.stream) if volume.offset == 0 else None
+            if found is None:
+                result['error'] = 'no desktop DOS Box C: journal for the base'
+            else:
+                disk, start, facts = found
+                inner = FatVolume(disk, start).walk()
+                result['journal'] = facts.get('journal')
+                for want in ('absent', 'present'):
+                    for path in dos_c.get(want, []):
+                        result['paths'].append({'path': path, 'want': want, 'present': path.upper() in inner})
+        except (ValueError, OSError, struct.error) as error:
+            result['error'] = str(error)
+        out['dos_c'] = result
     return out
 
 

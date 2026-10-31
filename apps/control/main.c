@@ -71,6 +71,9 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct cp_job program_scan; int programs_requested,programs_ready,program_count,next_program_count;
     struct desk_uninstall_entry program_cache[CP_PROGRAM_MAX], *program_next;
     uint32_t program_digest; /* fx-accuninst: last inventory listed on the serial log */
+    int program_dos_state,next_dos_state; /* fx-accuninst G1: DOS Box programs listed, or -errno */
+    /* fx-accuninst G9: one removal at a time on its own worker. */
+    struct cp_job remove_job; struct desk_uninstall_entry remove_entry; int remove_result;
     pthread_mutex_t completion_lock;
     /* sec-user-04: User Accounts worker (accounts_client.c over the
      * ACCOUNTS link); the request copy holds secrets only while it runs. */
@@ -91,6 +94,7 @@ static int startup_list(void *ctx,struct desk_startup_entry *out,unsigned cap)
 static int startup_enable(void *ctx,const struct desk_startup_entry *entry,int enabled)
 { (void)ctx; return desk_startup_enable_at("/System/Registry",entry,enabled); }
 static void programs_poll(struct cp_main *);
+static void removal_poll(struct cp_main *); /* fx-accuninst G9 */
 static void notify_completion(void *);
 static int user_begin(void *ctx,const struct users_request *q)
 { struct cp_main *m=ctx; return users_begin(&m->users_worker,q,notify_completion,m); }
@@ -875,7 +879,7 @@ static void idle(void *arg)
 {
     struct cp_main *m=arg;
     if (m->app.page==CP_DISPLAY || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
-    if (m->window.configured && m->ui.frame_count) programs_poll(m);
+    if (m->window.configured && m->ui.frame_count) { removal_poll(m); programs_poll(m); }
     unsigned icons=du_file_icons_generation();   /* fx-exeicons: program icons the worker published */
     if (icons!=m->icon_generation) { m->icon_generation=icons; cp_uninstall_icons(&m->app); }
     if (m->assets.started && cp_job_ready(&m->assets) && m->ui.capture<0 && !m->ui.dialog.kind) {
@@ -1037,15 +1041,36 @@ static int process_newer(void *ctx,uint64_t epoch)
     (void)epoch;return 0;
 #endif
 }
+/* fx-accuninst G1: the caller's own DOS Box programs (CIUKI_DOSVM_TITLE_*). */
+static int dos_titles(void *ctx,char *text,unsigned cap)
+{
+    (void)ctx; if (!text || cap<16) return -EINVAL;
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    c.text.buffer=(uint32_t)(uintptr_t)text; c.text.capacity=cap-1u;
+    if (ciuki_dosvm(CIUKI_DOSVM_TITLE_LIST,&c)) return -errno;
+    text[c.changed<cap ? c.changed : cap-1u]=0;
+    return (int)c.reason;
+}
+static int dos_remove(void *ctx,const char *name,uint32_t *kib)
+{
+    (void)ctx; if (!name || strlen(name)>=sizeof(((struct ciuki_dosvm_command *)0)->name)) return -EINVAL;
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    memcpy(c.name,name,strlen(name)+1);
+    if (ciuki_dosvm(CIUKI_DOSVM_TITLE_REMOVE,&c)) return -errno;
+    if (kib) *kib=c.changed;
+    return 0;
+}
 static void settle_pause(void *ctx)
-{(void)ctx;struct timespec t={0,250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
+{(void)ctx;struct timespec t={.tv_sec=0,.tv_nsec=250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
 static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_run=registry_run,.registry_check=registry_check,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
-    .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause};
+    .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause,
+    .dos_titles=dos_titles,.dos_remove=dos_remove};
 static void scan_programs(void *ctx)
 {
     struct cp_main *m=ctx; struct cp_program_store store=programs;
     store.profile=profile_root_path(); /* sec-user-04 */
     m->next_program_count=cp_program_list(&store,m->program_next,CP_PROGRAM_MAX);
+    m->next_dos_state=store.dos_state;
 }
 static void programs_poll(struct cp_main *m)
 {
@@ -1055,12 +1080,13 @@ static void programs_poll(struct cp_main *m)
         if (m->program_count>0) memcpy(m->program_cache,m->program_next,(unsigned)m->program_count*sizeof(*m->program_next));
         /* fx-accuninst: what the list now shows, once per adopted scan
          * (open, Refresh, after a removal); entries only when they changed. */
-        struct cp_program_store recorder=programs;recorder.log=program_log;
+        m->program_dos_state=m->next_dos_state;
+        struct cp_program_store recorder=programs;recorder.log=program_log;recorder.dos_state=m->program_dos_state;
         cp_program_report(&recorder,m->program_cache,m->program_count,&m->program_digest);
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
-    } else if (m->programs_requested && !m->program_scan.started && !m->setup_job.started && !m->ui.dirty) {
+    } else if (m->programs_requested && !m->program_scan.started && !m->setup_job.started && !m->remove_job.started && !m->ui.dirty) {
         m->program_next=calloc(CP_PROGRAM_MAX,sizeof(*m->program_next));
         int error=m->program_next ? cp_job_start(&m->program_scan,scan_programs,m,notify_completion,m) : -ENOMEM;
         if (error) { free(m->program_next); m->program_next=NULL; m->programs_ready=1; m->program_count=error; m->programs_requested=0; }
@@ -1074,9 +1100,15 @@ static int win32_uninstall_list(void *ctx,struct desk_uninstall_entry *out,unsig
     unsigned n=(unsigned)m->program_count<cap ? (unsigned)m->program_count : cap;
     memcpy(out,m->program_cache,n*sizeof(*out)); return (int)n;
 }
+/* fx-accuninst G9: the uninstaller, the kernel removal or the deletion runs
+ * on remove_job; this thread keeps painting and answering the desktop's
+ * pings. The shortcut/icon part and the record follow on this thread
+ * (removal_poll), which owns the settings. */
+static void remove_work(void *ctx)
+{ struct cp_main *m=ctx; m->remove_result=cp_program_remove_begin(&programs,&m->remove_entry); }
 static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
 {
-    struct cp_main *m=ctx; if (m->program_scan.started) return -EBUSY;
+    struct cp_main *m=ctx; if (m->program_scan.started || m->remove_job.started) return -EBUSY;
     programs.ctx=ctx;
     programs.profile=profile_root_path(); /* sec-user-04: per-user shortcuts too */
     /* fx-accuninst: the confirmed request, before an uninstaller or the
@@ -1084,10 +1116,20 @@ static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
     char line[160],name[64];snprintf(name,sizeof(name),"%s",r->name);
     for(char *p=name;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?';
     snprintf(line,sizeof(line),"[control] remove begin kind=%s name=%s\n",cp_program_kind(r->kind),name);program_log(ctx,line);
-    int result=cp_program_remove(&programs,r);
-    struct cp_program_store recorder=programs;recorder.log=program_log;
-    cp_program_record(&recorder,r,result);return result;
+    m->remove_entry=*r; m->remove_result=0;
+    int e=cp_job_start(&m->remove_job,remove_work,m,notify_completion,m);
+    return e ? e : -EINPROGRESS;
 }
+static void removal_poll(struct cp_main *m)
+{
+    if (!cp_job_ready(&m->remove_job) || m->ui.capture>=0 || m->ui.dialog.kind) return;
+    cp_job_finish(&m->remove_job);
+    int result=cp_program_remove_finish(&programs,&m->remove_entry,m->remove_result);
+    struct cp_program_store recorder=programs;recorder.log=program_log;
+    cp_program_record(&recorder,&m->remove_entry,result);
+    cp_program_removed(&m->app,result);
+}
+static int dos_programs_state(void *ctx) { return ((struct cp_main *)ctx)->program_dos_state; }
 static void programs_changed(void *ctx)
 { struct cp_main *m=ctx; m->programs_ready=0; m->programs_requested=1; (void)apply(ctx,DESK_SETTINGS_PROGRAMS,0,0); }
 static int program_install(void *ctx,const char *path)
@@ -1191,6 +1233,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->pack_install=pack_install; h->pack_remove=pack_remove;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
+    h->dos_programs_state=dos_programs_state;
     h->program_install=program_install;h->programs_changed=programs_changed;
     h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
     h->sound_validate=sound_validate; h->sound_schemes=sound_schemes; h->sound_scheme=sound_scheme;
@@ -1254,7 +1297,7 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->game_job);
     cp_job_finish(&m->setup_job);
     free(m->setup_cfg);
-    cp_job_finish(&m->program_scan); free(m->program_next);
+    cp_job_finish(&m->remove_job); cp_job_finish(&m->program_scan); free(m->program_next);
     cp_job_finish(&m->assets);
     if (!m->assets_ready) { free(m->pci_cache); free(m->usb_cache); }
     if (m->writer_started) cfg_writer_stop(&m->writer);

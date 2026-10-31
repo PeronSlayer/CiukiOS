@@ -323,6 +323,8 @@ static int base_identity(struct dosvm *v, uint32_t size, bool unified,
     else *versioned_out = false;
     return 0;
 }
+/* fx-accuninst (dosvm_titles.c); weak: DOSVM host harnesses link without it. */
+extern int dosvm_titles_prepare(const struct dos_identity *, unsigned game, const char sha[65]) __attribute__((weak));
 static void *save_index_alloc(void *arg)
 {
     struct dosvm *v=arg;
@@ -419,6 +421,12 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         e=dos_identity_root(&v->identity,DOS_ROOT_STORE,root,sizeof(root));
         disk_gate_take(v);
         if (!e) e=dos_identity_prepare(&v->identity,&v->disk_table,DOS_ROOT_STORE);
+        disk_gate_drop(v);
+        /* fx-accuninst G10: removed bundled titles leave this view as one
+         * journal transaction before the VM opens it; the base and every
+         * other journal stay as they are. Never blocks the window. */
+        if (!e && dosvm_titles_prepare) (void)dosvm_titles_prepare(&v->identity,v->game,v->base_sha256);
+        disk_gate_take(v);
         if (!e) e=dos_save_store_open(&v->save_file,&v->save,&identity,root,v->overlay_path,&archived);
         disk_gate_drop(v);
         if (archived) klog("[dosvm] game-data game=%u action=archive reason=identity-mismatch count=%u base=%s error=%d",
@@ -1054,6 +1062,9 @@ int dosvm_disk_close(struct dosvm *v, bool forced)
         e = vfs_close(&v->disk_table, v->overlay);
         if (!error) error = e;
         v->overlay_open = false;
+        /* fx-accuninst: the desktop C: is free for Add/Remove Programs again. */
+        if (v->persistent && !v->game) klog("[dosvm] desktop-c vm=%u generation=%u action=close forced=%u error=%d",
+                                            v->info.key.id,v->info.key.generation,forced ? 1u : 0u,error);
     }
     dos_save_release(&v->save);
     if (v->base_open) {

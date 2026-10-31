@@ -151,6 +151,26 @@ static __attribute__((noinline)) int dosbox_game(const struct desk_launch_record
     }
     return 0;
 }
+/* fx-accuninst: a DOS Box program's shortcuts start the DOS Box with a path
+ * on its private C: (location "dosc:C:\GAME\<name>"); only those records,
+ * never a host file of the same spelling. */
+#define DOSC_PREFIX "dosc:"
+static __attribute__((noinline)) int dosbox_token(const struct desk_launch_record *r,const char *location)
+{
+    char launcher[260];
+    if(!normal(r->target,launcher) || strcasecmp(launcher,"/Programs/dosbox"))return 0;
+    const char *arg=r->arguments;
+    while(*arg){
+        while(*arg==' ' || *arg=='\t')arg++;
+        char token[260];unsigned n=0;int quoted=*arg=='"';if(quoted)arg++;
+        while(*arg && (quoted ? *arg!='"' : *arg!=' ' && *arg!='\t')){
+            if(n+1<sizeof(token))token[n++]=*arg;arg++;
+        }
+        if(quoted && *arg=='"')arg++;token[n]=0;
+        if(cp_program_contains(location,token))return 1;
+    }
+    return 0;
+}
 /* A program group below a Start Menu\Programs folder, machine or personal;
  * never the Programs folder itself or StartUp. */
 static int start_menu_group(const char *rel,const char *name)
@@ -191,8 +211,9 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
             int read_error=read_record(full,&r);
             if(read_error==-EINVAL)continue;
             if(read_error){error=read_error;break;}
-            int belongs=cp_program_contains(location,r.target);
-            if(!belongs)belongs=dosbox_game(&r,location);
+            int dosc=!strncmp(location,DOSC_PREFIX,sizeof(DOSC_PREFIX)-1);
+            int belongs=dosc ? dosbox_token(&r,location+sizeof(DOSC_PREFIX)-1) : cp_program_contains(location,r.target);
+            if(!belongs && !dosc)belongs=dosbox_game(&r,location);
             if(!belongs)continue;
             if(found)*found=r;
             if(remove==1 && unlink(full)){error=-errno;break;}
@@ -422,6 +443,31 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         snprintf(r->location,sizeof(r->location),"/%s",game==1 ? "WOLF3D" : game==2 ? "DOOM" : game==3 ? "QUAKE" : game==4 ? "WAR2" : "DUKE3D");
         int e=game_metadata(s,game,r);if(e)return e;n++;
     }
+    /* fx-accuninst G1: programs installed in the user's DOS Box. Windows 98
+     * lists only registered programs; CiukiOS also lists these, deliberately. */
+    s->dos_state=0;
+    if(s->dos_titles){
+        char *text=malloc(4096);
+        int count=text ? s->dos_titles(s->ctx,text,4096) : -ENOMEM;
+        s->dos_state=count;
+        const char *line=text;
+        for(int k=0;count>0 && k<count && line && *line;k++){
+            const char *tab=strchr(line,'\t'),*end=tab ? strchr(tab,'\n') : NULL;
+            if(!tab || !end)break;
+            char name[13];unsigned len=(unsigned)(tab-line);
+            if(!len || len>=sizeof(name)){line=end+1;continue;}
+            memcpy(name,line,len);name[len]=0;
+            unsigned long kib=strtoul(tab+1,NULL,10);line=end+1;
+            if((unsigned)n==cap){s->overflow=1;continue;}
+            struct desk_uninstall_entry *r=&out[n++];
+            *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_DOSC,.disk_bytes=(uint64_t)kib*1024u};
+            snprintf(r->name,sizeof(r->name),"%s (MS-DOS program)",name);
+            snprintf(r->key,sizeof(r->key),"DOSC/%s",name);
+            snprintf(r->location,sizeof(r->location),DOSC_PREFIX "C:\\GAME\\%s",name);
+            snprintf(r->publisher,sizeof(r->publisher),"DOS Box C:\\GAME\\%s",name);
+        }
+        free(text);
+    }
     const char *const roots[]={"/Games","/Programs"};
     for(unsigned root=0;root<2;root++){
         char full[1024];int e=path(s,roots[root],full,sizeof(full));if(e)return e;
@@ -527,11 +573,13 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
     if (e) unlink(temporary);
     free(r); free(bytes); return e;
 }
-int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_entry *r)
+/* The long part of a removal (G9: a worker): uninstaller, kernel removal or
+ * deletion, and the Win32 key wait. Never touches icons or settings. */
+int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninstall_entry *r)
 {
     if(!s || !r)return -EINVAL;
     int result=0;uint64_t epoch=0;
-    if(r->no_remove || r->system_component || system_path(r->location))result=-EPERM;
+    if(r->no_remove || r->system_component || (r->kind!=DESK_PROGRAM_DOSC && system_path(r->location)))result=-EPERM;
     else if(r->kind==DESK_PROGRAM_WIN32){
         epoch=s->epoch ? s->epoch(s->ctx) : 0;
         result=s->registry_run ? s->registry_run(s->ctx,r->key) : -ENOSYS;
@@ -545,6 +593,11 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
         /* fx-accuninst: the registration goes too, before the pending marker
          * (kept until the end) so a failed attempt is retried in full. */
         if(!result && s->unregister_game){result=s->unregister_game(s->ctx,r->game);if(result==-ENOENT)result=0;}
+    }else if(r->kind==DESK_PROGRAM_DOSC){
+        /* fx-accuninst G1: one transaction on the DOS Box's own C:. */
+        uint32_t kib=0;
+        if(strncmp(r->key,"DOSC/",5) || !r->key[5])result=-EINVAL;
+        else result=s->dos_remove ? s->dos_remove(s->ctx,r->key+5,&kib) : -ENOSYS;
     }else if(r->kind==DESK_PROGRAM_DOS || r->kind==DESK_PROGRAM_NATIVE){
         char normalized[260],full[1024];
         if(!normal(r->location,normalized) ||
@@ -580,11 +633,16 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
             for(int i=0;i<n;i++)if(!strcmp(fresh[i].key,r->key))result=-EAGAIN;
             free(fresh);
         }
-        /* First collect icon ownership while every record still exists.
-         * Persist that snapshot before deleting the records, so a failed save
-         * or restart never loses the identities needed for a retry. */
-        if (!result) result=cp_program_shortcuts(s,r->location);
     }
+    return result;
+}
+/* The UI thread's part: shortcuts (icon identities persisted before any
+ * record is deleted, so a failed save or a restart never loses what a retry
+ * needs), the bundled title's pending marker last, and the record. */
+int cp_program_remove_finish(struct cp_program_store *s,const struct desk_uninstall_entry *r,int result)
+{
+    if(!s || !r)return -EINVAL;
+    if(!result)result=cp_program_shortcuts(s,r->location);
     if(!result && r->kind==DESK_PROGRAM_GAME){
         char rel[64],full[1024];snprintf(rel,sizeof(rel),"/System/REMOVE%u.PND",r->game);
         result=path(s,rel,full,sizeof(full));
@@ -592,10 +650,15 @@ int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_ent
     }
     cp_program_record(s,r,result);return result;
 }
+int cp_program_remove(struct cp_program_store *s,const struct desk_uninstall_entry *r)
+{
+    if(!s || !r)return -EINVAL;
+    return cp_program_remove_finish(s,r,cp_program_remove_begin(s,r));
+}
 const char *cp_program_kind(unsigned kind)
 {
-    static const char *const kinds[]={"win32","bundled-dos","dos","native"};
-    return kind<4 ? kinds[kind] : "invalid";
+    static const char *const kinds[]={"win32","bundled-dos","dos","native","dos-c"};
+    return kind<5 ? kinds[kind] : "invalid";
 }
 const char *cp_program_package(unsigned game)
 { return game && game<=sizeof(packages)/sizeof(*packages) ? packages[game-1] : NULL; }
@@ -621,8 +684,8 @@ void cp_program_report(struct cp_program_store *s,const struct desk_uninstall_en
         char kind[3]={(char)('0'+(e[i].kind&7)),(char)('0'+locked),0};
         h=digest_text(digest_text(digest_text(h,kind),e[i].name),e[i].key[0] ? e[i].key : e[i].location);
     }
-    snprintf(line,sizeof(line),"[control] programs count=%d more=%u removable=%u digest=%08x result=%d\n",
-             count>0 ? count : 0,count>0 ? e[0].inventory_more : 0u,removable,count>0 ? (unsigned)h : 0u,count<0 ? count : 0);
+    snprintf(line,sizeof(line),"[control] programs count=%d more=%u removable=%u digest=%08x dos=%d result=%d\n",
+             count>0 ? count : 0,count>0 ? e[0].inventory_more : 0u,removable,count>0 ? (unsigned)h : 0u,s->dos_state,count<0 ? count : 0);
     s->log(s->ctx,line);
     if(count<=0 || (last && *last==h))return;
     if(last)*last=h;
