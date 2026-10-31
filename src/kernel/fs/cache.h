@@ -91,7 +91,16 @@ struct block_cache {
     struct cache_fill *fills;
     struct cache_page inline_page;  /* first page header: no descriptor page needed */
     struct cache_meta *meta;
-    struct cache_lru lru[2];        /* [0] 512-byte slots, [1] 2048-byte slots */
+    struct cache_lru lru[2];        /* [0] 512-byte slots, [1] 2048-byte slots; clean */
+    /* fx-w32write: dirty slots leave the LRU for their class's dirty list
+     * (oldest dirtied first), so write-back selection, the dirty-age scan and
+     * the last-resort dirty victim walk dirty slots only, never every slot.
+     * dirty_moves counts removals from a dirty list (a walk that crossed a
+     * service point restarts); writeback_visits counts the descriptors those
+     * walks visited. */
+    struct cache_lru dirty_lru[2];
+    uint32_t dirty_moves;
+    uint64_t writeback_visits;
     struct cache_block *hash_inline[CACHE_HASH_INLINE];
     struct cache_block **hash_dir[CACHE_HASH_DIR]; /* bucket pages; none: hash_inline */
     uint32_t hash_mask, hash_pages;

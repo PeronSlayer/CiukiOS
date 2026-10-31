@@ -546,6 +546,12 @@ group_chaincache() {
 python3 -B tests/host/fs/chaincache.py
 }
 host_run_group chaincache group_chaincache
+group_w32write() {
+# fx-w32write: Win32 WriteFile cost per call (barriers, cache walks, chain
+# steps) in the Quake III Demo setup's pattern, durable on return.
+python3 -B tests/host/fs/w32write.py
+}
+host_run_group w32write group_w32write
 group_registry_commit() {
 # w32srv registry directory commit (apps/w32srv/directory.c over posix_io.c)
 # replayed on the production FAT32/VFS with the guest's 4 KiB clusters and an

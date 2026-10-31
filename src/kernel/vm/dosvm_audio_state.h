@@ -133,6 +133,9 @@ struct dosvm_audio {
     struct midi_fm midi;
     uint8_t midi_regs[512];
     bool mpu_uart, mpu_ack;
+    /* MPU-401 evidence: accesses per port and the first command and data
+     * bytes written, reported once by the worker if no note-on follows. */
+    struct { uint32_t rd[2], wr[2]; uint8_t cmd[16], data[32], ncmd, ndata; bool reported; } mpu_diag;
     struct dosvm_audio_queue q;
     /* Bounded first discovery/programming records; produced without I/O,
      * emitted by the VM worker outside guest interrupt chains. */

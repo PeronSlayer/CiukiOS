@@ -39,6 +39,20 @@ class QMP:
         if 'event' in result: self.events.append(result)
         return result
 
+    def send(self,payload):
+        # A loaded host can report EAGAIN on the socket: three calibration runs
+        # aborted within 12 s with "[Errno 11] Resource temporarily
+        # unavailable" (2026-10-31 10:15). Send with explicit progress, so a
+        # retry never duplicates bytes, within the reply deadline.
+        if not hasattr(self.socket,'send'):self.socket.sendall(payload);return   # test transports
+        view=memoryview(payload);deadline=time.monotonic()+10
+        while view:
+            try:sent=self.socket.send(view)
+            except (socket.timeout,BlockingIOError,InterruptedError):
+                if time.monotonic()>=deadline:raise TimeoutError('QMP send deadline')
+                time.sleep(.01);continue
+            view=view[sent:]
+
     def command(self,name,arguments=None):
         self.counter+=1;identifier=self.counter
         data={'execute':name,'id':identifier}
@@ -49,14 +63,14 @@ class QMP:
         else:
             if self.log.tell()+len(payload)>LOG_CAP:raise RuntimeError('QMP log exceeds cap')
             self.log.write(payload);self.log.flush()
-        self.socket.sendall(payload)
+        self.send(payload)
         # A busy TCG guest (DOOM at full CPU under a loaded host) answers QMP
         # slower than the 0.3 s socket timeout: wait for the reply up to 10 s
         # (lead fix 2026-10-12: doom-qemu-t23 ended 'timed out' in loop 2).
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
             try:result=self.read()
-            except socket.timeout:continue
+            except (socket.timeout,BlockingIOError,InterruptedError):continue
             if result.get('id')==identifier:
                 if 'error' in result: raise RuntimeError('QMP command failed: '+str(result['error']))
                 return result.get('return')

@@ -590,6 +590,11 @@ static void mpu_register(void *ctx,unsigned reg,uint8_t value)
 static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
 {
     struct dosvm_audio *a=&v->audio;
+    if (write) {
+        a->mpu_diag.wr[port]++;
+        if (port && a->mpu_diag.ncmd<sizeof(a->mpu_diag.cmd)) a->mpu_diag.cmd[a->mpu_diag.ncmd++]=value;
+        if (!port && a->mpu_diag.ndata<sizeof(a->mpu_diag.data)) a->mpu_diag.data[a->mpu_diag.ndata++]=value;
+    } else a->mpu_diag.rd[port]++;
     if (!write) {
         if (port) return a->mpu_ack ? 0x3f : 0xbf; /* active-low ready bits */
         bool ack=a->mpu_ack; a->mpu_ack=false;
@@ -1063,6 +1068,17 @@ void dosvm_audio_log(struct dosvm *v)
         v->audio.diag.midi_activity = true;
         klog("[vm-audio] vm=%u gen=%u midi_bytes=%u note_ons=%u",id,v->info.key.generation,
              v->audio.sb.midi_bytes,v->audio.midi.age);
+    }
+    else if (!v->audio.mpu_diag.reported && !v->audio.diag.midi_activity &&
+             v->audio.mpu_diag.rd[0]+v->audio.mpu_diag.rd[1]+v->audio.mpu_diag.wr[0]+v->audio.mpu_diag.wr[1]>=256) {
+        /* MPU traffic without a note-on: name what the driver did. */
+        char cmd[3*16+1]="", data[3*32+1]="";
+        for (unsigned i=0;i<v->audio.mpu_diag.ncmd;i++) ksnprintf(cmd+3*i,sizeof(cmd)-3*i,"%02x.",v->audio.mpu_diag.cmd[i]);
+        for (unsigned i=0;i<v->audio.mpu_diag.ndata;i++) ksnprintf(data+3*i,sizeof(data)-3*i,"%02x.",v->audio.mpu_diag.data[i]);
+        v->audio.mpu_diag.reported=true;
+        klog("[vm-audio] vm=%u gen=%u mpu rd330=%u wr330=%u rd331=%u wr331=%u uart=%u cmd=%s data=%s",id,v->info.key.generation,
+             v->audio.mpu_diag.rd[0],v->audio.mpu_diag.wr[0],v->audio.mpu_diag.rd[1],v->audio.mpu_diag.wr[1],
+             v->audio.mpu_uart,cmd[0]?cmd:"-",data[0]?data:"-");
     }
     else if (!verbose) return;
     else if (!v->audio.diag.environment && v->audio.sb.resets) {

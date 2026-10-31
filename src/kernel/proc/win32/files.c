@@ -10,6 +10,8 @@
 #include "latency.h"
 #pragma weak com_control
 #pragma weak com_rw_user
+/* fx-w32write: largest WriteFile relayed as one native write (32 pages). */
+#define W32_WRITE_RUN 131072u
 /* fs/spool_ring.c; absent from host fixtures that include this file. */
 extern bool spool_publication(const char *) __attribute__((weak));
 extern void spool_ring(struct vfs *) __attribute__((weak));
@@ -596,8 +598,15 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         error = dos_error(e);
         goto release;
       }
-      uint32_t n = a->bytes < BLKDEV_READ_BYTES ? a->bytes : BLKDEV_READ_BYTES;
+      /* fx-w32write: a WriteFile of up to W32_WRITE_RUN bytes is one native
+       * write, so one FAT write transaction and one set of C2 barriers; 64 KiB
+       * relay chunks made the setup's 88 KiB writes two transactions (ten
+       * durable barriers). Without that much contiguous memory, 64 KiB. */
+      uint32_t run = write ? W32_WRITE_RUN : BLKDEV_READ_BYTES;
+      uint32_t n = a->bytes < run ? a->bytes : run;
       void *buffer = n ? w32_alloc(n) : 0;
+      if (n > BLKDEV_READ_BYTES && !buffer)
+        buffer = w32_alloc(n = BLKDEV_READ_BYTES);
       if (n && !buffer) {
         error = 8;
         if (a->bytes)
