@@ -576,7 +576,118 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/rott-installed",
-        "files": []
+        "files": [
+          {
+            "path": "BATTLE.ROT",
+            "size": 7317,
+            "sha256": "2b3eb4b2774d437a34772f5456d9bf9626d45d7bc1cf394df791e792bb8026dc"
+          },
+          {
+            "path": "CONFIG.ROT",
+            "size": 3394,
+            "sha256": "0126771b1ed5a1473fd21d424e9fce9941b1f0fe70ae4b136c2cc232b03dc495"
+          },
+          {
+            "path": "DEMO1_3.DMO",
+            "size": 27028,
+            "sha256": "b57b2a1d5c72f6a9b2761537340969b297af16b14dbc284794a71163bc6c50a0"
+          },
+          {
+            "path": "DEMO2_3.DMO",
+            "size": 34360,
+            "sha256": "ed18246749adb5f3834ff8043028c25e0c1059f37679dd86756338e4ef5d90f3"
+          },
+          {
+            "path": "DEMO3_3.DMO",
+            "size": 47704,
+            "sha256": "bd0400207df98d92774db3f92a924ebc1d53f6dce216101df931fd5c6cffb3a4"
+          },
+          {
+            "path": "DEMO4_3.DMO",
+            "size": 36412,
+            "sha256": "e30b0dfe205a59b2da17fe1a577a4bda2745160898d747b2e0169fcc3fc3ab67"
+          },
+          {
+            "path": "HUNTBGIN.RTC",
+            "size": 54258,
+            "sha256": "a914e8c120d67801969582f44a4ba117f088904714ee6101c6d64a4a86f51146"
+          },
+          {
+            "path": "HUNTBGIN.RTL",
+            "size": 103316,
+            "sha256": "96fd5f16735b75151a7a1878ad77b653883fb53f0462b5dd231f6e841a35bfee"
+          },
+          {
+            "path": "HUNTBGIN.WAD",
+            "size": 6436871,
+            "sha256": "863212c2c9af490271f32487e333c44de71f4f368d93e887181d4f7d9525e893"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 2174,
+            "sha256": "438b5a5b6041f4ba604a054766071a72dd82255fec4fb2e2b5b3375bb4891777"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "README.EXE",
+            "size": 31256,
+            "sha256": "488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb"
+          },
+          {
+            "path": "REMOTE1.RTS",
+            "size": 110484,
+            "sha256": "7901e0102436b3d153a747e1d7b7fe18a4af113701e4dc9ba4764fb997d7d88b"
+          },
+          {
+            "path": "ROTT.EXE",
+            "size": 1076849,
+            "sha256": "2deedf54c45178792483114c017223407e3044abcc0863526aa477654a78569a"
+          },
+          {
+            "path": "ROTTHELP.EXE",
+            "size": 76171,
+            "sha256": "6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836"
+          },
+          {
+            "path": "ROTTIPX.EXE",
+            "size": 16624,
+            "sha256": "0984eedcb9b992ef48e73ca997ea48d32dfb45fe8e5748fc96b0ac32a2a6f5fb"
+          },
+          {
+            "path": "ROTTSER.EXE",
+            "size": 21905,
+            "sha256": "f6a322781469d47c99699612d2c38157da8fb50b38df8915f0f46dfd9eff6558"
+          },
+          {
+            "path": "SCORES.ROT",
+            "size": 476,
+            "sha256": "48f499d1aeeaa362568d66f6a10125deee64508dfadb93a09a239b92d09b7b95"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 32682,
+            "sha256": "ab97e8d6e342e0262b609e4d6e37214d6cd52f748c41d2bc8a9eaef9c3ff8191"
+          },
+          {
+            "path": "SNDSETUP.EXE",
+            "size": 5756,
+            "sha256": "1d29f2f7a5620db6ee07c2341aed03b3649a75f8787e5423c6327a122b9fd6d6"
+          },
+          {
+            "path": "SOUND.ROT",
+            "size": 1341,
+            "sha256": "03297fafa605b5e498d2a320f52a254001babefdbef904e0e7ac483307cd79e1"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 8120,
+            "sha256": "bb43d0bf8389197f5f0cf3195340e5a9fe1a063e66adfb5dfcea235f846e9bac"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"

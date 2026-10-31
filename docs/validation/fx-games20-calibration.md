@@ -981,6 +981,54 @@ Exploration `f9f9dd9c`: 41/41 steps verified, 0 unmatched, measured 457 s
 (timeout 2,400 s). compare-installed PASS: 7 same + `WACKY.CFG` (written by
 SETUP).
 
+**Beta image 847d5a3b (beta-img4): ROTT install promoted, gameplay rebound.**
+
+fx-irqstack (an ESPFIX bug in the 16-bit stack return) removes the IRQ7
+handler page fault. ROTT's SNDSETUP run `695dc33b` has no `[dpmi]`
+exception and no `irq_wait`, and goes through the whole SOUND SETUP:
+- Setup Sound FX: Sound Blaster, Use Current Settings, 4 voices, mono,
+  8-bit mixing.
+- Setup Music: Sound Blaster. Enter returns to SOUND SETUP; Enter on Setup
+  Music reopens the list with Sound Blaster as the current choice; Esc goes
+  back.
+- Esc brings up "Do you wish to save your changes?", and Y gives "Sound setup
+  complete. Type ROTT to run the game."
+
+The four former exploration steps now carry these observed screens. Prose is
+not part of the steps identity.
+
+The run has 36/36 steps verified and 0 unmatched, measured 583 s (timeout
+2,400 s). It was promoted (reviewer Lead) and the tree pinned:
+compare-installed PASS, 17 same + `BATTLE.ROT`, `CONFIG.ROT`, `SCORES.ROT`,
+`SOUND.ROT` and `VENDOR.DOC` as config (the lead's CheckVendor decision
+above). All 20 installs are now promoted.
+
+Gameplay rebinding: each promoted gameplay case is bound to its calibration
+image. So every promoted title was replayed on 847d5a3b with its unchanged
+step file. Each replay passed every step, with the same `steps_identity` and
+the same region hash, so each title was rebound: the calibration was reset
+and promoted again on the replay run.
+
+| Title | Run | Region hash |
+| --- | --- | --- |
+| doom | `cb22ca33` | `9fa02bf0…` |
+| heretic | `ca238f99` | `8dd2ff15…` |
+| blakestone | `be4cc341` | `2af31ec7…` |
+| hexen | `bc727e60` | `b89eda36…` |
+| biomenace | `a03040a1` | `7af18418…` |
+| quake | `e203ea8c` | `ba80b1f4…` |
+| descent | `ebc3da4f` | `df831705…` |
+| keen4 | `d6a2b9b1` | `e98e5c1a…` |
+
+Wolf3D's replay `c9707f7c` failed its `digital` step: no `play_dma` before the
+120 s deadline, while OPL played (`opl_writes=422`). A diagnosis run with
+per-key dumps follows, and Wolf3D stays bound to 3a7c03d8 until then.
+
+The installed-tree pins of all 19 then-pinned titles match file by file (size
+and SHA-256, no missing or extra file) in both caches: dos-cal's and the copy
+in beta-img4's `build/downloads/dos-titles`. The f3fbac42 acceptance failures
+on `DESCENT.CFG` and `CONFIG.BS1` came from an older cache.
+
 Bio Menace's quit (fx-biomquit) and the Hexen/TV/Duke3D first-frame window
 (fx-dosreveal) are fixed on 343a6682: Bio Menace `5c8a7080` and Hexen
 `ef689dc4` pass every step.
