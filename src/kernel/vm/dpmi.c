@@ -393,6 +393,23 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     return 0;
 }
 
+/* fx-jazznp: one record per client termination (INT 20h/27h, INT 21h
+ * 00h/4Ch, from either mode): the exit code the program's runtime chose
+ * (Borland Pascal's is its run-time error number, 216 = D8h after a GP
+ * fault) and the last exception of the VM, written or suppressed. Jazz
+ * Jackrabbit's start-up exits (a99e03ba, 78cd2fa9) left neither. */
+void dpmi_exit_record(struct dosvm *v, uint8_t vector, uint16_t ax, bool from_pm)
+{
+    struct dpmi *d = &v->dpmi;
+    const struct dpmi_exc_note *e = &d->exc_last;
+    bool any = d->stats.exceptions != 0;
+    klog("[dpmi] exit vm=%u client=%u mode=%s int=%02x ax=%04x code=%02x exceptions=%u suppressed=%u last=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u age_ms=%llu",
+         v->info.key.id, d->clients, from_pm ? "pm" : "v86", vector, ax,
+         vector == 0x21 && (ax >> 8) == 0x4C ? (uint8_t)ax : 0, (unsigned)d->stats.exceptions, d->exc_suppressed,
+         any ? e->vector : 0xFFu, e->error, e->cs, e->eip, e->ss, e->esp, e->depth,
+         any ? (unsigned long long)(g_ticks - e->tick) : 0ull);
+}
+
 /* Terminating DOS call issued by the client in protected mode (directly,
  * through the default handler, or through 0300h): clean up, then run the
  * call in V86 on the host real-mode stack. DOS does not return here. */
@@ -414,7 +431,7 @@ int dpmi_terminate_int(struct dosvm *v, struct v86_frame *f, uint8_t vector, con
     uint16_t rip = d->clients ? d->client[d->clients - 1].rm_ip : DPMI_RM_RETURN;
     dpmi_set_pm(v, false);
     if (vector == 0x21 && (uint8_t)(n.tf.eax >> 8) == 0x31) dpmi_resident(v);
-    else dpmi_terminate(v, true);
+    else { dpmi_exit_record(v, vector, (uint16_t)n.tf.eax, true); dpmi_terminate(v, true); }
     uint16_t ss = DPMI_RSTACK_SEG, sp = DPMI_RSTACK_BYTES;
     if (d->active && dpmi_rm_stack(v, &ss, &sp)) { ss = DPMI_RSTACK_SEG; sp = DPMI_RSTACK_LEVEL; }
     n.tf.user_ss = ss;

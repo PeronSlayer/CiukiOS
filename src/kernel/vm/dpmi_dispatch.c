@@ -180,19 +180,30 @@ static int exception_irq(const struct dosvm *v)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return v->dpmi.rec[i].isr_irq;
     return -1;
 }
+/* fx-jazznp: the budget (the first eight, then one per second) still bounds
+ * a flood of one vector, but the first record of every other vector is
+ * written: calibrations a99e03ba/78cd2fa9 spent it on RTM's #NP loads and
+ * the client then exited with nothing recorded. suppressed= counts the
+ * records left out before this one; the last exception is always kept. */
 static void exception_record(struct dosvm *v, const struct v86_frame *f, unsigned n, uint32_t error, struct dpmi_vec h)
 {
     struct dpmi *d = &v->dpmi;
-    if (d->exc_records >= 8 && g_ticks - d->exc_record_tick < 1000) return;
+    d->exc_last = (struct dpmi_exc_note){.error = error, .eip = f->tf.eip, .esp = f->tf.user_esp,
+        .cs = (uint16_t)f->tf.cs, .ss = (uint16_t)f->tf.user_ss, .vector = (uint8_t)n,
+        .depth = (uint8_t)d->depth, .tick = g_ticks};
+    bool first = !(d->exc_vectors & (1u << n));
+    if (!first && d->exc_records >= 8 && g_ticks - d->exc_record_tick < 1000) { d->exc_suppressed++; return; }
+    d->exc_vectors |= 1u << n;
     d->exc_records++; d->exc_record_tick = g_ticks;
     uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
     uint8_t code[6] = {0}; uint32_t lin;
     bool bytes = v->frame_pm && dpmi_ptr(v, (uint16_t)f->tf.cs, f->tf.eip, sizeof(code), false, &lin) &&
         !dosvm_read(v, lin, code, sizeof(code));
-    klog("[dpmi] exception vm=%u client=%u n=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u irq=%d isr=%04x handler=%04x:%08x default=%u code=%02x%02x%02x%02x%02x%02x%s",
+    klog("[dpmi] exception vm=%u client=%u n=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u irq=%d isr=%04x handler=%04x:%08x default=%u code=%02x%02x%02x%02x%02x%02x%s suppressed=%u",
          v->info.key.id, d->clients, n, error, (uint16_t)f->tf.cs, f->tf.eip, (uint16_t)f->tf.user_ss, f->tf.user_esp,
          d->depth, exception_irq(v), isr, h.sel, h.off, h.sel == DPMI_HOST_CS,
-         code[0], code[1], code[2], code[3], code[4], code[5], bytes ? "" : "?");
+         code[0], code[1], code[2], code[3], code[4], code[5], bytes ? "" : "?", d->exc_suppressed);
+    d->exc_suppressed = 0;
 }
 int dpmi_exception(struct dosvm *v, struct v86_frame *f, unsigned n, uint32_t error)
 {

@@ -177,6 +177,7 @@ static unsigned perf_hot_records;
 static char dpmi_exception_log[256], dpmi_exit_log[256]; /* fx-dosvm-beta1 */
 static unsigned dpmi_exception_logs, dpmi_exit_logs;
 static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
+static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[dpmi] exit vm=" */
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
 void klog_periodic(const char *fmt, ...)
 {
@@ -211,6 +212,13 @@ void klog(const char *fmt, ...)
         va_end(ap);
         CHECK(n > 0 && n < 256);
         if (exception) dpmi_exception_logs++; else dpmi_exit_logs++;
+        return;
+    }
+    if (!strncmp(fmt, "[dpmi] exit vm=", 15)) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(dpmi_end_log, sizeof(dpmi_end_log), fmt, ap);
+        va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(dpmi_end_log)); dpmi_end_logs++;
         return;
     }
     if (!strncmp(fmt, "[dpmi] resident ", 16)) {
@@ -1267,6 +1275,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_irqcrash_test.inc"
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
 #include "dosvm_tfleak_test.inc"     /* fx-tfleak: host single steps never reach the client */
+#include "dosvm_jazznp_test.inc"     /* fx-jazznp: RTM demand loads with IRQ 0 at every boundary */
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
@@ -1285,6 +1294,7 @@ int main(void)
     if (getenv("CIUKI_VM_IRQCRASH")) { test_irqcrash(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQSTACK")) { test_irqstack(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_TFLEAK")) { test_tfleak(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_JAZZNP")) { test_jazznp(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1390,6 +1400,7 @@ int main(void)
     test_irqcrash();
     test_irqstack();
     test_tfleak();
+    test_jazznp();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
