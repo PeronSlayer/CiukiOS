@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "title": "duke2",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 60
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "s",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 10
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "q",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 12
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "q",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    16,
+    338,
+    512,
+    58
+  ],
+  "verified": true
+}

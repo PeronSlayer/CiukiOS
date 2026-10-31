@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "title": "shadowwarrior",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 30
+    },
+    "esc",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 20
+    },
+    {
+      "wait": 18
+    },
+    "esc",
+    {
+      "wait": 4
+    }
+  ],
+  "play": [
+    "esc",
+    {
+      "wait": 2
+    },
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "up",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    184,
+    340,
+    190,
+    38
+  ],
+  "verified": true
+}
