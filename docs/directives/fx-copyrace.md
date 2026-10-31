@@ -102,3 +102,24 @@ The replay stops exactly at the committed frontier of a `lazy-defer reason=capac
 **Hypothesis.** A frozen batch's CSCOM marker carries `previous` and a digest from freeze time, while a capacity drain or a synchronous commit advances the frontier before that batch is written and retired.
 
 The image is blocked again. The implementer is the same Claude agent.
+
+## Lead decision 2026-10-31 12:37: host memory corruption confirmed, block lifted, round 3 test checks merged
+
+Round 3 (`docs/validation/fx-copyrace.md`, "Round 3") refutes the marker hypothesis of 10:38:
+- **The code.** A batch's marker takes its frontier and hash at freeze (`dos_save.c`). They change only at that batch's retire, at `save_commit` (which a buffered journal never reaches), or at open. `dos_save_freeze` returns `-FS_EAGAIN` while a batch is being written.
+- **Deterministic test.** `snapshot_commit_during_writeback_test` attempts every interleaving named at 10:38 while a batch is being written: synchronous commit, second capture, lazy drain, capacity-rejected write. All are refused with the frontier unchanged, and the power cut that follows replays in full.
+- **The data.** The failing journal's hash `8d38b2ae…` is the journal every passing `hard-cap-2048` run produces. Those exact bytes replayed in full in 544 runs, including 64 with forced swapping.
+- **Fault injection.** One flipped bit while the replay reads the unchanged journal reproduces the beta-img5 lines exactly. In this workload every commit marker is a lazy-defer frontier, so the stop point only names which batch was misread.
+
+The host shows independent memory corruption. In the boot that ended at 11:03, the kernel log has btrfs metadata `checksum verify failed` on both mirrors with the same wrong value (`wanted 0xf6771b79 found 0xafbe01e8`), which made the filesystem read-only. The device counter now reads `corrupt 4`. Identical bad mirrors mean the block was already wrong in memory before it was written.
+
+Decision:
+1. **Block.** The image block is lifted.
+2. **Merges.** The round 3 test checks are merged:
+   - the reopen assertion in the saves fixture;
+   - the deterministic writeback test;
+   - H57's second replay with `class=transient` or `class=deterministic`.
+3. **Reading H57 failures from now on:**
+   - `changed_bytes>0` or `class=transient` is the host;
+   - `class=deterministic`, or a full replay with wrong data, is a CiukiOS bug and blocks the image.
+4. **The workstation.** Its RAM must be tested (memtest86+) before acceptance or calibration evidence from it is trusted on its own. Until then, any single failure is rerun before it counts.
