@@ -1243,6 +1243,10 @@ int path_normalize(const char *s, unsigned cur, const char *cwd, unsigned *drive
     }
     unsigned len=0;
     if (*s!='/' && *s!='\\') { len=(unsigned)strlen(cwd); if (len>=FS_PATH_BYTES) return -FS_ENAMETOOLONG; memcpy(out,cwd,len); }
+    /* fx-cdslash: a directory with trailing separators ("/JAZZ/", from a DOS
+     * CDS that 3Bh "C:\JAZZ\" left as C:\JAZZ\) is the same directory:
+     * no "/JAZZ//X". */
+    while (len>1 && (out[len-1]=='/' || out[len-1]=='\\')) len--;
     if (!len) out[len++]='/'; out[len]=0;
     while (*s) {
         while (*s=='/' || *s=='\\') s++;

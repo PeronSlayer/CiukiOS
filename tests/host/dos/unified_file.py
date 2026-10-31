@@ -262,6 +262,47 @@ def production_vm(installed, identity):
           f"{['%s:%s:%s' % (fn, error, name) for _, fn, error, name in results.get('UNIFIED-failed', [])]}", flush=True)
 
 
+def cdslash(installed, identity):
+    """fx-cdslash on the production VM path (the dosvm_guest build of
+    production_vm): Jazz Jackrabbit's SETUP.EXE sequence. The shell changes
+    to C:\\SUB, CDSLASH.COM (tests/host/dos/h57/cdslash.asm) calls 3Bh with
+    "C:\\SUB\\" and the related entry points and leaves that directory set,
+    then the shell runs HELLO.COM by its relative name and CD prints the
+    current directory. Before the fix the probe failed at check 2 (47h
+    returned "SUB\\"), the prompt read C:\\SUB\\> and HELLO.COM was not found."""
+    cpu = OUT / "dosvm_vm_cpu"
+    probe = dos.assemble("tests/host/dos/h57/cdslash.asm", OUT / "programs/CDSLASH.COM")
+    ready = dos.assemble("src/probes/doscompat/dosready.asm", OUT / "programs/DOSREADY.COM")
+    hello = bytes.fromhex("ba0c01b409cd21b8004ccd21") + b"HELLO FROM SUB\r\n$"   # mov dx,10Ch; ah=9; 4Ch
+    folder = h56.release_folder()
+    ref = unified.reference_module()
+    image = OUT / "cdslash" / "CDSLASH.IMG"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    ref.build_reference(image, {"/DOSREADY.COM": ready, "/SUB/CDSLASH.COM": probe, "/SUB/HELLO.COM": hello},
+                        ("D48", "SUB"), None, folder, guest=(installed, identity))
+    env = dict(os.environ, GUEST_KERNEL="unified", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
+               UBSAN_OPTIONS="halt_on_error=1")
+    run = subprocess.run([str(cpu), str(image), "shell:CD \\SUB", "-", "shell:CDSLASH.COM", "-",
+                          "shell:HELLO.COM", "-", "shell:CD", "-"], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=600)
+    log = run.stdout + run.stderr
+    (OUT / "cdslash.log").write_text(log)
+    screen = [line[4:] for line in log.splitlines() if line.startswith("  | ")]
+    verdict = next((line for line in screen if line.startswith("CDSLASH ")), "no verdict")
+    check(run.returncode == 0 and "guest runner: PASS" in log, "cdslash: production VM run")
+    check(verdict == "CDSLASH PASS", f"cdslash: 3Bh/47h/60h/7160h/7147h/3Dh/713Bh checks: {verdict}")
+    check("HELLO FROM SUB" in screen and "C:\\SUB>HELLO.COM" in screen,
+          "cdslash: the relative command after the trailing-separator CHDIR runs from C:\\SUB")
+    check("C:\\SUB>CD" in screen and screen[screen.index("C:\\SUB>CD") + 1:].count("C:\\SUB") >= 1 and
+          not any("C:\\SUB\\" in line for line in screen),
+          "cdslash: CD prints C:\\SUB and no prompt or path keeps the trailing separator")
+    ran = "ran" if "HELLO FROM SUB" in screen else "failed"
+    prompts = sorted({line.split(">", 1)[0] + ">" for line in screen if line.startswith("C:\\SUB") and ">" in line})
+    print(f"H57 cdslash: {verdict}; relative exec {ran}; prompts {prompts}", flush=True)
+    image.unlink(missing_ok=True)
+    image.with_suffix(".SHA").unlink(missing_ok=True)
+
+
 def released(run, name):
     destroy = field(run, "DESTROY")
     check(destroy["held"] == "0" and destroy["mounted"] == "0" and destroy["active"] == "0",
@@ -639,6 +680,7 @@ def main():
     print("H57 install: kernel=unified guest = fork kernel + CIUKIDF.SYS + DEVICE line; tampered records and "
           "a corrupted driver refused", flush=True)
     production_vm(installed, identity)
+    cdslash(installed, identity)
     if failures:
         QUALIFIED.unlink(missing_ok=True)
         print(f"H57 FAIL: {len(failures)} checks failed")

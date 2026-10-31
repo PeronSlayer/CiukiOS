@@ -455,8 +455,24 @@ static bool cds_current(struct dfv2_ifs *s,unsigned g,const char *guest_path) {
     }
     return false;
 }
+/* fx-cdslash: K2043's DosChangeDir copies the first SDA name into the CDS
+ * once the redirector accepts 1105h (MS-DOS 4.0 $CHDIR does the same with
+ * its WFP). Its truename keeps a trailing separator, so INT 21h/3Bh
+ * "C:\JAZZ\" (Jazz Jackrabbit's SETUP.EXE) left "C:\JAZZ\" there: the
+ * prompt read C:\JAZZ\> and relative names doubled the separator. An owned
+ * drive's directory name drops its trailing separators here, except the
+ * root's, before the directory is checked. */
+static int chdir_name(struct dfv2_ifs *s) {
+    struct dos_file_far p=sda(s,DFV2_SDA_FN1); uint8_t b[128];
+    if (!grd(s,p,b,sizeof(b))) return IFS_BAD_POINTER;
+    size_t n=0; while (n<sizeof(b) && b[n]) n++;
+    if (n==sizeof(b) || n<3 || b[1]!=':' || b[0]<'A' || b[0]>'Z' || b[2]!='\\' || !(s->owned&(1u<<(b[0]-'A')))) return 0;
+    size_t keep=n; while (keep>3 && (b[keep-1]=='\\' || b[keep-1]=='/')) keep--;
+    uint8_t z=0; return keep==n || gwr(s,plus(p,(unsigned)keep),&z,1) ? 0 : IFS_BAD_POINTER;
+}
 static int do_dir(struct dfv2_ifs *s,struct dfv2_call *k) {
-    unsigned sub=k->ax&255,g; char native[FS_PATH_BYTES]; int e=path(s,DFV2_SDA_FN1,native,&g); if (e) return e;
+    unsigned sub=k->ax&255,g; char native[FS_PATH_BYTES]; int e=sub==0x05 ? chdir_name(s) : 0; if (e) return e;
+    e=path(s,DFV2_SDA_FN1,native,&g); if (e) return e;
     struct vfs_table *t=use(s,s->view[g].table,0);
     if (sub==0x05) {
         if (!native[3]) return 0;

@@ -143,6 +143,7 @@ static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short
     walk[0]=name[0]; walk[1]=':'; walk[2]='\\'; walk[3]=0;
     out[0]=(char)('A'+g); out[1]=':'; out[2]='\\'; out[3]=0;
     const char *p=name+3; unsigned used=3,walked=3;
+    while (*p=='\\') p++;
     while (*p) {
         const char *end=p; while (*end && *end!='\\') end++;
         unsigned n=(unsigned)(end-p);
@@ -154,9 +155,14 @@ static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short
         n=(unsigned)strlen(component); if (used+n+2>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(out+used,component,n); used+=n; out[used]=0;
         walked=(unsigned)strlen(walk);
+        /* fx-cdslash: separators after a component (a CDS that 3Bh left as
+         * "C:\JAZZ\", a doubled separator) name no further component: no
+         * empty element, no trailing separator, no second lookup of one
+         * directory. */
+        while (*end=='\\') end++;
         if (*end) {
             if (!(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
-            out[used++]='\\'; out[used]=0; walk[walked++]='\\'; walk[walked]=0; end++;
+            out[used++]='\\'; out[used]=0; walk[walked++]='\\'; walk[walked]=0;
         }
         p=end;
     }
