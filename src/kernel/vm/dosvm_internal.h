@@ -803,6 +803,7 @@ void dpmi_lean_retire(struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 int dpmi_io_repeat(struct dosvm *, struct v86_frame *);
 int dpmi_deliver(struct dosvm *, struct v86_frame *);
+void dpmi_flags_boundary(struct dosvm *, struct v86_frame *);  /* fx-tfleak: before a callback/IRQ frame */
 void dpmi_close(struct dosvm *);
 void dpmi_watch_hits(struct dosvm *, uint32_t dr6);
 uint32_t dpmi_debug_status(const struct dosvm *, uint32_t dr6);

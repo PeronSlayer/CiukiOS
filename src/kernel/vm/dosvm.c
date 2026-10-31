@@ -1251,6 +1251,9 @@ static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     if (read_eflags() & 0x200) dosvm_network_service(v, g_ticks);
     stack_prefault(v, f);
+    /* fx-tfleak: a loaded saved image's TF is retired before a callback or
+     * IRQ frame can save it (dpmi_dispatch.c dpmi_flags_boundary). */
+    if (v->dpmi.active) dpmi_flags_boundary(v, f);
     uint64_t delivered = v->monitor.stats.reflected_irqs;
     uint32_t sb_delivered = v->monitor.stats.delivered[v->audio.sb.irq & 15];
     int e = 0;

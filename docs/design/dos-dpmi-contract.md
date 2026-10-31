@@ -1878,6 +1878,70 @@ including the inner POPFD/NOP and subsequent ADD ESP. Both fail on the
 reviewed `af5ecf11a`; verification commands, results and the DOOM replay
 comparison are recorded in `build/codex/war2fix-report.md` for lead review.
 
+### fx-tfleak amendment: every planted TF keeps an owner (2026-10-31)
+
+Accepted by the lead with the fx-tfleak merge on 2026-10-31, with the
+1 s token window unchanged (`validation/fx-tfleak.md`; Duke Nukem 3D calibration `5dd86ddd` on Beta
+image `847d5a3b`). The rule above, "forgotten at the next arm or owned
+trap", dropped the owner of an image whose TF it could not take out. Three
+rules replace it; the f3-06 arming, the liveness rule and the existing owners
+(f3-15 recovery step, F3-34 return step, STI-shadow step) are unchanged.
+
+1. **A forgotten image leaves a loose token** unless `armed_unplant` took
+   the TF out of the intact image. This covers register images, images
+   popped into a register, changed images and the eighth-level eviction.
+   The token holds the client, the record depth at planting and a time. It
+   does not count as armed, so IF recovery, boundary seeds, bursts and lean
+   exits keep their f3-06/fx-16 behaviour. It only claims a single step
+   (BS, or a fault entering with TF) that no other owner claims, in the same
+   client and depth within `DPMI_IF_LOOSE_MS` (1 s), at most eight tokens,
+   oldest dropped. It restores virtual IF as `flags_restored` does.
+   Evidence: Apogee's `TS_SetTaskRate` (`DisableInterrupts` =
+   `pushfd; pop eax; cli`, kept in ESI across `TS_SetClockSpeed` and
+   `TS_SetTimerToMaxTaskRate`, then `RestoreInterrupts` = `push eax; popfd`).
+   IRQ 0 is pending while the PIT is reprogrammed, and the F3-15 2 ms bound
+   forces virtual IF inside the region. The inner `DisableInterrupts`,
+   otherwise reached with IF clear, then arms (consistent with
+   `cli_learned` 9 -> 11 in that window), the prune drops the register
+   image, and the outer POPFD's trap after `POP ESI` reached the client.
+2. **IRQ entry retires a loaded image.** Suppose a planted image's POPF or
+   IRET has retired (TF live, its step one instruction away) where the host
+   is about to save the frame in a record: an IRQ, mouse or IPX callback
+   while virtual IF is already set. The restore then belongs to that
+   boundary, because POPF has no interrupt shadow (Intel SDM: only STI and
+   MOV/POP SS inhibit). The newest image or a loose token is retired, and
+   TF is cleared before the frame is saved. This completes F3-34's "IRQ
+   entry clears owned live TF before constructing guest frames" for
+   saved-image TF. No guest memory is touched (callers may run with IF
+   clear). The handler's own arms and owned traps formerly forgot the image
+   while the record held its TF.
+3. **A PUSHF stepped by a planted TF does not keep it.** Code that inlines
+   `RestoreInterrupts(flags); flags = DisableInterrupts();` back to back
+   runs PUSHF as the instruction after the POPF: PUSHF saves all of EFLAGS,
+   including TF (Intel SDM Vol. 2B, PUSHF). At the owned BS, if CS:EIP-1 is
+   9Ch and the word at SS:(E)SP equals the live flags, TF is taken out of
+   that copy. Its CLI is not armed (the copy no longer matches the live
+   flags, and the boundary between PUSHF and POP r proves nothing), and its
+   POPF otherwise loaded an unowned TF.
+
+**The client's own TF.** A client exception handler that returns its frame
+with TF set (the DPMI 0.9 way a debugger steps: section 10, the handler may
+modify the frame it returns) sets `client_tf`. Until a frame returns without
+TF, every single step is the client's: armed images and loose tokens claim
+none, and IRQ entry does not retire them. TF set by the client's own POPF
+remains the documented limitation: while an image is armed, or a loose token
+of the same client and depth is younger than 1 s, its first step is taken as
+the host's.
+
+The live host steps were checked at the same boundaries. Each clears its TF
+on its own trap or IRQ before any record or exception frame is built:
+`if_recovery_trap`/`if_recovery_end`, `return_unstep` (also in
+`dpmi_deliver` and `dpmi_to_real_call`), and `shadow_trap` with delivery
+refused under the shadow. `dpmi_irq_resync`'s native-return path cannot
+meet one in protected mode, because a PM handler's frame returns to the
+host stub and never holds the interrupted context. `cadence_clock` adds
+`tf_loose` and `tf_claimed`. Tests: `tests/host/dosvm_tfleak_test.inc`.
+
 ### VBE modes in the DOS window (2026-10-25)
 
 **Symptom.** QEMU (std VGA), image of `main` with the selector 40h fix, DOS
