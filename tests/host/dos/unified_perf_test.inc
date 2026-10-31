@@ -497,7 +497,26 @@ static void perf_journal_check(void) {
     for (unsigned i=0;i<32;i++) printf("%02x",digest[i]);
     putchar('\n'); fflush(stdout);
     assert(done==perf_journal_bytes && !bytes); /* the replay input is what the run committed */
-    free(disk); free(perf_journal); perf_journal=0;
+    free(disk);
+}
+/* fx-copyrace3: a replay that validated less of an unchanged journal. The
+ * replay truncated the file to what it validated; write back the committed
+ * bytes it was given and replay them again from a fresh provider. A full
+ * second replay of the same bytes means the first one read something else
+ * (transient); a second short replay is a deterministic journal defect. */
+static void perf_replay_retry(uint32_t first) {
+    durability_provider_close();
+    char path[DOS_SAVE_PATH];
+    snprintf(path,sizeof(path),"%s\\G%uK%u%s.COW",DOS_SAVE_ROOT,perf_id.game,perf_id.kernel,perf_id.base);
+    int h=vfs_open(&perf_table,path,VFS_READ|VFS_WRITE,VFS_DENY_NONE,0); assert(h>=0);
+    uint64_t pos; size_t done=0; PERF_OK(vfs_seek(&perf_table,h,0,VFS_SEEK_SET,&pos));
+    PERF_OK(__real_vfs_write(&perf_table,h,perf_journal,perf_journal_bytes,&done)); assert(done==perf_journal_bytes);
+    PERF_OK(vfs_commit(&perf_table,h)); PERF_OK(vfs_close(&perf_table,h));
+    (void)perf_source();
+    uint32_t second=durability_provider_save()->committed;
+    printf("H57 REPLAY retry first=%u second=%u committed=%u class=%s\n",first,second,perf_journal_bytes,
+        second>=perf_journal_bytes ? "transient" : "deterministic");
+    fflush(stdout);
 }
 static void perf_cleanup(void) {
     /* No final journal commit on the cut: abandon the logical mount and
@@ -529,8 +548,11 @@ static void perf_cleanup(void) {
     vfs_init(&perf_space); PERF_OK(vfs_attach(&perf_space,2,&perf_fat)); PERF_OK(vfs_table_init(&perf_space,&perf_table,2));
     perf_journal_check();
     struct blkdev *view=perf_source();
-    printf("H57 REPLAY validated=%u committed=%u\n",durability_provider_save()->committed,perf_journal_bytes); fflush(stdout);
-    assert(durability_provider_save()->committed>=perf_journal_bytes); /* an unchanged journal replays every commit */
+    uint32_t validated=durability_provider_save()->committed;
+    printf("H57 REPLAY validated=%u committed=%u\n",validated,perf_journal_bytes); fflush(stdout);
+    if (validated<perf_journal_bytes) perf_replay_retry(validated);
+    free(perf_journal); perf_journal=0;
+    assert(validated>=perf_journal_bytes); /* an unchanged journal replays every commit */
     PERF_OK(dos_file_volume_open(&CVOL,&CACHE,view,true)); durability_provider_bind(&CVOL);
     struct fat_entry entry; PERF_OK(vfs_stat(&CVOL.table,"C:\\GROW.DAT",&entry)); perf_committed_size=entry.size;
     assert(entry.size && entry.size<=perf_live_size);

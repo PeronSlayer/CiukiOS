@@ -170,3 +170,98 @@ Remaining for the lead and owner: check the host's RAM stability
 offline, for example with memtest86+, with the memory profile as configured
 and under load. Until then, an H57 data-integrity failure that comes with
 `changed_bits=1` is host evidence, not a CiukiOS defect.
+
+## Round 3 (2026-10-31): the hard-cap short replay, and the lead's marker hypothesis
+
+**Evidence.** beta-img5, H57 `hard-cap-2048` at 10:27. The journal was
+unchanged since the run committed it (`changed_bytes=0`,
+`sha256=8d38b2ae…`), but the replay validated 3,594,752 of 12,610,560
+bytes.
+
+**The marker hypothesis is refuted.**
+
+The code rules it out:
+- A batch's marker uses the frontier and hash that `dos_save_freeze`
+  captured (`dos_save.c:138`); the marker writes them at `:162`.
+- `s->committed` and `s->hash` change only in three places, none of which
+  can run while that batch is in flight:
+  - in `dos_save_retire` (`:178`), which completes that same batch;
+  - in `save_commit`, which a buffered journal never reaches (`:238`);
+  - at open.
+- `dos_save_freeze` refuses while a batch is being written (`:124`). So no
+  synchronous commit, second capture or lazy drain can move the frontier
+  between a batch's freeze and its retire.
+
+The data rules it out as well:
+- The failing journal's SHA-256 is the journal of every passing
+  `hard-cap-2048` run (8d38b2ae…). Those bytes replayed whole in all 544
+  runs since: 400 and 16 before the reboot, 64 with forced swap round
+  trips, and 64 after the reboot, with up to 8 in parallel.
+- A marker written with a stale field would fail on every replay.
+- Once `cpu_us` is removed, the failing log is identical to a passing run
+  up to the replay line.
+
+**The signature is a transient fault while the replay reads.** A scratch
+build flips one bit of one byte the replay reads, once, with the disk
+correct. This reproduces the beta-img5 lines exactly:
+- flip at offset 3,595,300: `changed_bytes=0 … sha256=8d38b2ae…`, then
+  `H57 REPLAY validated=3594752 committed=12610560`;
+- flip at offset 7,191,000: `validated=7190528`.
+
+The replay always stops at the previous commit marker. In this workload
+every commit boundary is a capacity lazy-defer frontier (1,024, 3,594,752,
+7,190,528 and 10,786,304), so "the frontier at the lazy-defer" only
+identifies the batch that was misread.
+
+The earlier recurrences fit the same class:
+- the space-copy replay that stopped at 57,568,256;
+- the replay that lost `GROW.DAT`.
+
+Their logs match passing runs to the end of the run, and the same
+journals replay whole on re-execution.
+
+**The host has corrupted memory.** The btrfs root filesystem logged
+metadata checksum failures at:
+- 2026-10-30 00:09 and 2026-10-31 00:49, at logical 180731904;
+- 2026-10-31 10:54, at logical 425574612992.
+
+The last one made the filesystem read-only and forced the reboot. The
+device error counter reads `corrupt 4`. Both DUP mirrors hold the same
+wrong content, so the block was already wrong in memory before btrfs wrote
+the two copies. This is the btrfs signature of RAM or CPU corruption.
+
+It falls in the same uptime as:
+- all four H57 recurrences (2026-10-30 14:30, 05:53, 06:08 and 10:27);
+- the unreproducible linker relocation error at 05:52;
+- the QEMU TCG segfault at 06:38;
+- the 2026-10-28 file that hashed differently between reads.
+
+**Changes (harness and tests only).**
+- **Replay retry.** `unified_perf_test.inc`: a short replay of an
+  unchanged journal writes the committed bytes back, replays from a fresh
+  provider and prints `H57 REPLAY retry … class=transient|deterministic`.
+  The run still fails.
+- **Every reopen replays every committed byte.**
+  `storage_commit_test.inc`: every abandon records the committed frontier,
+  and every reopen asserts that the replay validated at least that
+  frontier. This covers all the drain, defer, unwind, retry and cut
+  schedules of the saves suite.
+- **Commit during writeback.** `snapshot_test.inc`,
+  `snapshot_commit_during_writeback_test`:
+  - it fills the shared capacity and stops the full batch at its first
+    physical write;
+  - from the foreground it tries a synchronous commit, a second capture, a
+    lazy drain and a capacity-rejected write, each expected to return
+    `-FS_EAGAIN` and leave the frontier and hash unchanged;
+  - it then retires the batch, retries, commits, cuts power and requires a
+    whole replay.
+
+  It passes on the current code. Under a mutation that lets a synchronous
+  commit run during a writeback, the test does not pass: the run deadlocks
+  on the outer volume and the probe's 10-second wait aborts it.
+
+**Decision.** No production change, because no software interleaving
+exists. Lifting or keeping the image block is the lead's call, on host
+evidence. The host's memory needs an offline test (memtest86+, the memory
+profile as configured) before any further acceptance evidence from it is
+trusted.

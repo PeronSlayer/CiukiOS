@@ -24,7 +24,9 @@ static void commit_pending_sector(void) {
     struct blkdev *p=commit_volume->provider; OK(p->write(p,7000,1,sector));
     assert(durability_provider_save()->pending);
 }
+static uint32_t commit_frontier;
 static void commit_setup(void) {
+    commit_frontier=0; /* a fresh format has no committed journal */
     format(system_disk,SYSTEM_SECTORS); format(base_disk,DISK_SECTORS);
     if (commit_large_inner) {
         /* Sparse 64 MiB FAT16 disk; the 4 MiB base contains its metadata,
@@ -52,8 +54,12 @@ static void commit_setup(void) {
     OK(dos_file_volume_open(commit_volume,&cache,provider,true));
     durability_provider_bind(commit_volume);
 }
+/* fx-copyrace3: the committed frontier at every abandon. Each reopen's
+ * replay must validate at least that much: every committed byte replays
+ * whatever drain, defer, unwind, retry or cut preceded the power loss. */
 static void commit_abandon(void) {
     /* Drop ownership without a private/outer FAT flush or journal seal. */
+    commit_frontier=durability_provider_save()->committed;
     commit_volume->table.request=0; commit_volume->fat.readonly=true;
     if (commit_volume->table_ready) vfs_table_destroy(&commit_volume->table);
     commit_volume->table_ready=false;
@@ -66,6 +72,10 @@ static void commit_reopen(void) {
     vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
     struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'a');
     struct blkdev *provider=durability_provider_open(&space,&id);
+    if (durability_provider_save()->committed<commit_frontier)
+        fprintf(stderr,"fx-copyrace3: replay validated %u of %u committed journal bytes\n",
+                durability_provider_save()->committed,commit_frontier);
+    assert(durability_provider_save()->committed>=commit_frontier); commit_frontier=0;
     durability_provider_buffer();
     commit_volume=calloc(1,sizeof(*commit_volume)); assert(commit_volume);
     OK(dos_file_volume_open(commit_volume,&cache,provider,true));
