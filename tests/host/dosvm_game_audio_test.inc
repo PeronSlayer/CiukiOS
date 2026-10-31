@@ -158,11 +158,19 @@ static void test_audio_normal_records(bool backend)
     ms(100); dosvm_audio_log(v);
     CHECK(vm_audio_logs==first+3 && strstr(last_vm_audio_log,"opl_writes=") && strstr(last_vm_audio_log,"key_writes=1"));
     opl_w(v,0x388,0,0xb0,0x20);
+    /* fx-mpurec: with no queued event, MPU traffic without a note-on and the
+     * first note-on are still named on a normal boot (Descent II 11003fd0
+     * never showed the mpu record behind the early return). */
+    for (unsigned i=0;i<256;i++) a_in(v,0x331);
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+4 && strstr(last_vm_audio_log,"mpu rd330=0 wr330=0 rd331=256"));
     a_out(v,0x331,0x3f); a_out(v,0x330,0x90); a_out(v,0x330,60); a_out(v,0x330,100);
     ms(100); dosvm_audio_log(v);
-    CHECK(vm_audio_logs==first+3 && !v->audio.diag.count && !v->audio.diag.state_count && !v->audio.diag.dropped);
+    CHECK(vm_audio_logs==first+5 && strstr(last_vm_audio_log,"midi_bytes=3 note_ons=1"));
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+5 && !v->audio.diag.count && !v->audio.diag.state_count && !v->audio.diag.dropped);
     destroy(v,true); vq_end(); audio.error=0; empty();
-    printf("normal VM audio records: attach/first play/first OPL once, later effects quiet, backend=%u PASS\n",backend);
+    printf("normal VM audio records: attach/first play/first OPL/MPU/MIDI once, later effects quiet, backend=%u PASS\n",backend);
 }
 static void test_audio_records(void)
 {
