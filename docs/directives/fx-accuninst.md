@@ -46,3 +46,17 @@ The 1.0 Beta includes a manager of installed programs that can uninstall them, t
 - Never commit or stage. No QEMU, `systemd-run` or image builds: the lead runs the new cases on the next image.
 - Never copy game bytes into tracked files, and do not name commercial titles in new tracked text beyond what acc-t23.json already names.
 - Write the report to `build/codex/fx-accuninst-report.md`, with the exact case ids, what each one checks, and what the lead should look for in the serial log.
+
+## Lead decisions, round 2 (2026-10-31 14:12)
+
+Round 1 is committed on `wt/fx-accuninst` as `3950c9784`. It fixed G2–G8 and added the cases `acc-uninstall-win32`, `acc-uninstall-bundled` and `acc-uninstall-dos`. The Beta bar is a fully working OS, so the open gaps are fixed now:
+
+1. **Win32 case.** The NSIS installer fixture is accepted for `acc-uninstall-win32`. The IS5 test archive registers nothing.
+2. **G1, DOS titles installed in the DOS Box.**
+   - They must be listed and removable. `acc-uninstall-dos` becomes an active blocking case.
+   - Prefer the validated DOS write path (base plus per-user journal) over a new journal writer.
+   - A power cut during removal must leave the whole tree or nothing, with fsck clean.
+   - Windows 98 lists only registered programs; CiukiOS goes further deliberately.
+3. **G10, bundled-title removal.** It must not archive any user's DOS C: journal or lose saves. The title goes for every user while journals and saves stay intact, and the confirmation text says exactly what happens.
+4. **G9, Control Panel responsiveness.** Removals run on a worker thread, so the Control Panel keeps painting and answering pings.
+5. **i686 compile error.** Round 1 does not compile for i686: `apps/control/main.c` has a missing `reserved` initializer under `-Werror`. The implementer now runs `make CAP= apps` in the worktree.
