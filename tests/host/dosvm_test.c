@@ -1267,6 +1267,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_irqcrash_test.inc"
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
 #include "dosvm_tfleak_test.inc"     /* fx-tfleak: host single steps never reach the client */
+#include "dosvm_raptorkbd_test.inc"  /* fx-raptorkbd: no IRQ inside a traced CLI region; IRQ after STI's shadow */
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
@@ -1285,6 +1286,7 @@ int main(void)
     if (getenv("CIUKI_VM_IRQCRASH")) { test_irqcrash(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQSTACK")) { test_irqstack(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_TFLEAK")) { test_tfleak(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_RAPTORKBD")) { test_raptorkbd(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1390,6 +1392,7 @@ int main(void)
     test_irqcrash();
     test_irqstack();
     test_tfleak();
+    test_raptorkbd();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();

@@ -845,13 +845,16 @@ static void test_dpmi_irq_exceptions(void)
     op1(v, 0xFA); CHECK(!v->monitor.vif && in_pm() && cur.tf.eip == before.tf.eip + 1);  /* CLI: no delivery */
     CHECK(v->monitor.pic[0].irr & 1);
     before = cur;
-    op1(v, 0xFB);                       /* STI: shadow, delivery waits one instruction */
-    CHECK(v->monitor.vif && d->shadow && cur.tf.eip == before.tf.eip + 1 && !(cur.tf.eflags & V86_TF));
+    /* STI: shadow, delivery waits one instruction. fx-raptorkbd: with the
+     * IRQ already pending the monitor steps that instruction, so delivery
+     * does not wait for the next exit. */
+    op1(v, 0xFB);
+    CHECK(v->monitor.vif && d->shadow && d->shadow_step && cur.tf.eip == before.tf.eip + 1 && (cur.tf.eflags & V86_TF));
     step(v, 0x20, 0);                   /* physical IRQ before the shadowed instruction */
-    CHECK(in_pm() && cur.tf.eip == before.tf.eip + 1 && !d->depth && (v->monitor.pic[0].irr & 1));
-    cur.tf.eip += 1;                    /* the shadowed instruction retired */
+    CHECK(in_pm() && cur.tf.eip == before.tf.eip + 1 && !d->depth && (v->monitor.pic[0].irr & 1) && d->shadow_step);
+    cur.tf.eip += 1;                    /* the shadowed instruction retired: its single step */
     before = cur;
-    step(v, 0x20, 0);
+    debug_dr6 = 1u << 14; step(v, 1, 0);
     CHECK(in_pm() && cur.tf.eip == 0x700 && r16(cur.tf.user_ss) == DPMI_HOST_SS && cur.tf.user_esp == DPMI_HSTACK_BYTES - 6);
     CHECK(!v->monitor.vif && !(cur.tf.eflags & V86_TF) && d->depth == 1 && d->stats.irqs_pm == 1 && v->monitor.pic[0].isr == 1);
     uint16_t fr[3]; CHECK(!dosvm_read(v, d->hstack.base + DPMI_HSTACK_BYTES - 6, fr, 6));

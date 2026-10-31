@@ -2007,6 +2007,32 @@ The latter describes Win95 DOS sessions, not NT NTVDM. Repository comparison
 and the corrected host baseline are in
 [`f3-42-guest-isr-latency.md`](../validation/f3-42-guest-isr-latency.md).
 
+#### fx-raptorkbd amendment: traced CLI regions and the STI window (2026-10-31)
+
+- **Traced regions keep IF clear.** The time bound stands for a restore
+  the monitor could not observe. When every instruction since the client's
+  own trapped CLI has been observed (each one a retired recovery step, or a
+  trap at the very boundary the client was resumed at), no POPF/IRET can
+  have restored IF. The monitor then does not force virtual IF for the
+  first 64 recovery steps of that wait (`DPMI_IF_TRACE_STEPS`), whatever
+  the elapsed host time. The proof ends at an instruction run unobserved, a
+  lean exit, a mode switch, a handler or callback frame, or an armed image
+  (which is not stepped); the 2 ms bound then applies as before. A traced
+  region longer than 64 steps also meets the bound, so its stepping cost
+  stays about what the bound already allowed. DPMI 0900h does not start a
+  proof.
+- **STI window.** A virtual IRQ that is already deliverable when a PM STI
+  traps is taken after the next instruction (Intel SDM Vol. 2B, STI). The
+  monitor single-steps that instruction with its own TF (the t23-dosperf
+  shadow step, under the same `return_step_safe` rules: never across
+  PUSHF, POPF/IRET, an SS load, INT or a far transfer), and the BS trap
+  delivers the IRQ. Before, it waited for the next exit, which in a tight
+  `_disable()`/`_enable()` loop is the next CLI.
+
+Evidence and sources: Raptor's Choose Difficulty dialog lost Enter when
+IRQ 1 was forced between `SWD_Dialog`'s read and clear of `lastscan`;
+[`fx-raptorkbd.md`](../validation/fx-raptorkbd.md).
+
 ## Power control amendment: system call 73 (2026-10-12)
 
 Syscall **73**, `CIUKI_SYS_POWER`, takes B=action and returns a

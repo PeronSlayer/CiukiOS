@@ -1266,6 +1266,47 @@ static bool if_step_context(const struct dpmi *d, const struct v86_frame *f, boo
            (uint16_t)f->tf.user_ss == d->if_step_ss && d->depth == d->if_step_depth &&
            d->clients == d->if_step_client;
 }
+/* fx-raptorkbd: the time bound exists for a POPF/IRET that restored IF
+ * where the monitor could not see it. Raptor's dialog loop (DOS/4GW;
+ * dosraptor GFX/swdapi.c SWD_Dialog: _disable(); g_key = lastscan;
+ * g_ascii = lastascii; lastscan = 0; lastascii = 0; _enable()) keeps seven
+ * instructions under a plain CLI. With IRQ 1 pending at that CLI the
+ * monitor stepped them; a 2 ms deschedule inside the region reached the
+ * bound and IRQ 1's handler ran between the read and the clear of lastscan,
+ * so Enter was lost (calibration a6ac1e89, Beta image ee36794b). When
+ * every instruction since the client's own trapped CLI has been observed
+ * (a retired recovery step, or a trap at the very boundary the client was
+ * resumed at), no restore can have been missed and virtual IF is known to
+ * be clear: the bound then waits until the trace breaks (an instruction
+ * run unobserved, a lean exit, a mode switch or handler, an armed image,
+ * which is not stepped) or DPMI_IF_TRACE_STEPS steps have retired. That
+ * cap keeps a long traced region at about the stepping the 2 ms bound
+ * already allowed (37 us per #DB exit on the T23). DOSEMU2's dpmi_timer
+ * also times out only a CLI that follows a flags save (dpmi.c, "DOOM cli
+ * work-around"); STI always ends the region. */
+#define DPMI_IF_TRACE_STEPS 64u
+static void if_trace_mark(struct dpmi *d, const struct v86_frame *f)
+{
+    d->if_trace_live = true;
+    d->if_trace_cs = (uint16_t)f->tf.cs; d->if_trace_eip = f->tf.eip;
+    d->if_trace_ss = (uint16_t)f->tf.user_ss; d->if_trace_esp = f->tf.user_esp;
+    d->if_trace_depth = (uint8_t)d->depth; d->if_trace_client = (uint8_t)d->clients;
+}
+static void if_trace_drop(struct dpmi *d) { d->if_traced = d->if_trace_live = false; }
+/* At a PM exit, before any owned trap is consumed: the proof survives only
+ * when the client is still at the boundary it was resumed at (the
+ * instruction there trapped, faulted or was interrupted before it ran) or
+ * the recovery step armed there has just retired (BS). */
+static void if_trace_exit(struct dpmi *d, const struct v86_frame *f, uint32_t dr6)
+{
+    bool at = d->if_trace_live && (uint16_t)f->tf.cs == d->if_trace_cs && f->tf.eip == d->if_trace_eip &&
+              (uint16_t)f->tf.user_ss == d->if_trace_ss && f->tf.user_esp == d->if_trace_esp &&
+              d->depth == d->if_trace_depth && d->clients == d->if_trace_client;
+    bool stepped = d->if_trace_live && d->if_step && f->tf.vector == 1 && (dr6 & (1u << 14)) &&
+                   if_step_context(d, f, true);
+    if (!at && !stepped) d->if_traced = false;
+    d->if_trace_live = false;
+}
 static void if_recovery_record(struct dosvm *v, const struct v86_frame *f, uint64_t age,
                                const char *reason)
 {
@@ -1328,6 +1369,7 @@ static bool if_recovery_trap(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
     d->if_step = d->if_restore_step = false; /* fault/debugger: do not claim a restore */
     return false;
 }
+static void if_recovery_arm(struct dosvm *v, struct v86_frame *f);
 static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
@@ -1337,7 +1379,14 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
         (v->mouse.pending_mask && v->mouse.mask && !v->mouse.active);
     uint64_t tick = g_ticks;
     irq_restore(flags);
-    if (!v->frame_pm || v->monitor.vif || !pending) { if_recovery_end(v, f); return; }
+    if (!v->frame_pm || v->monitor.vif || !pending) {
+        if_recovery_end(v, f);
+        /* fx-raptorkbd: IF still clear and nothing pending: the client runs
+         * on from here, and its next exit decides whether the proof holds. */
+        if (v->frame_pm && !v->monitor.vif && d->if_traced) if_trace_mark(d, f);
+        else if_trace_drop(d);
+        return;
+    }
     /* Handlers/callbacks are not ordinary client code. F3-44 expires stale
      * hardware obligations by evidence/time; their retained late-return
      * continuations cannot lock virtual IF. Other host handler frames
@@ -1348,6 +1397,7 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
             r->kind == DPMI_REC_PMINT || r->kind == DPMI_REC_EXCEPTION || r->kind == DPMI_REC_CALLBACK;
         if (!handler) continue;
         if_recovery_end(v, f);
+        if_trace_drop(d);
         return;
     }
     if (!d->if_waiting) { d->if_waiting = true; d->if_wait_tick = tick; d->if_steps = 0; }
@@ -1355,15 +1405,26 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
     /* Host stubs and halted clients are not ordinary client execution.
      * Do not turn a scheduling delay at such a boundary into IF evidence. */
     bool ordinary = (uint16_t)f->tf.cs != DPMI_HOST_CS && v->monitor.state != V86_HALTED;
-    if (ordinary && age >= DPMI_IF_WAIT_MS) {
+    /* fx-raptorkbd: a region traced since its CLI holds no missed restore. */
+    bool traced = d->if_traced && d->if_steps < DPMI_IF_TRACE_STEPS;
+    if (ordinary && age >= DPMI_IF_WAIT_MS && !traced) {
         if_recovery_record(v, f, age, "time");
         if_recovery_end(v, f);
+        if_trace_drop(d);
         /* A previously patched saved image can still load TF later. Keep
          * its owner until flags_restored consumes it; never orphan that TF. */
         dosvm_vif_restore(v, true, DOSVM_IF_FORCED);
         dosvm_boundary(v, f, "if_forced");
         return;
     }
+    if_recovery_arm(v, f);
+    if (d->if_traced) if_trace_mark(d, f);
+}
+/* The f3-15 recovery step towards a restore, while virtual IF is clear and
+ * an IRQ is pending (if_recovery_prepare). */
+static void if_recovery_arm(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
     if (d->if_step || d->if_steps >= DPMI_IF_STEPS) return;
     /* fx-16: an armed saved image reports its own restore one instruction
      * after its POPF/IRET; stepping toward it only adds #DB exits (37 us
@@ -1553,6 +1614,30 @@ static void return_boundary_seed(struct dosvm *v, struct v86_frame *f)
     }
 }
 
+/* t23-dosperf review: the monitor's own single step of the STI-shadowed
+ * instruction while a virtual IRQ is deliverable (shadow_trap below, for a
+ * physical IRQ at the shadowed address; fx-raptorkbd: also at the STI
+ * itself). The BS trap after it ends the shadow and lets that exit
+ * deliver. Only an instruction return_step_safe admits, and only while no
+ * client TF, other owned step, return tracker or watchpoint is live. */
+static void shadow_step_plant(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->shadow || d->shadow_step || !v->monitor.vif || (f->tf.eflags & (V86_TF | (1u << 14))) ||
+        d->if_step || d->return_steps || d->return_step || d->dr7 || (uint16_t)f->tf.cs == DPMI_HOST_CS)
+        return;
+    uint32_t flags = irq_save();
+    dosvm_pic_cascade(&v->monitor);
+    bool pending = dosvm_pic_pending(&v->monitor) >= 0;
+    irq_restore(flags);
+    if (!pending || !return_step_safe(v, f)) return;
+    d->shadow_step = true;
+    d->shadow_step_ss = (uint16_t)f->tf.user_ss;
+    d->shadow_step_depth = (uint8_t)d->depth;
+    d->shadow_step_client = (uint8_t)d->clients;
+    d->shadow_steps++;
+    f->tf.eflags |= V86_TF;
+}
 /* PM CLI (FAh) and STI (FBh) at CPL 3 with IOPL 0: the virtual IF, the
  * fx-16 flags image of a flags-saving CLI and the STI shadow. next is the
  * address after the instruction (prefixes included), masked to the code
@@ -1577,18 +1662,31 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
         v->monitor.vif = false;
         dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 0, armed, 0);
     } else if (!v->monitor.vif) {
-        /* STI shadow: no IRQ before the next instruction retires. Not
-         * single-stepped: TF would leak into a PUSHF image (PUSHF does
-         * not trap at IOPL 0 in protected mode). dpmi_pm_trap ends the
-         * shadow at the first trap that is not an IRQ at that address. */
+        /* STI shadow: no IRQ before the next instruction retires. That
+         * instruction is stepped only through shadow_step_plant, which
+         * refuses PUSHF (TF would leak into its image: PUSHF does not trap
+         * at IOPL 0 in protected mode). dpmi_pm_trap ends the shadow at the
+         * first trap that is not an IRQ at that address. */
         dosvm_vif_restore(v, true, DOSVM_IF_STI);
         f->tf.eip = next;
         d->shadow = true;
         d->shadow_cs = (uint16_t)f->tf.cs;
         d->shadow_eip = f->tf.eip;
+        if_trace_drop(d);
+        /* fx-raptorkbd: an IRQ already pending is recognized after the
+         * next instruction (Intel SDM Vol. 2B, STI), not at the next exit.
+         * In a tight _disable()/_enable() loop that next exit is the
+         * following CLI, so without this step the IRQ waited for a
+         * physical interrupt to land in the few instructions after the
+         * shadow (Raptor's dialog loop, a6ac1e89). */
+        shadow_step_plant(v, f);
         return;
     }
     f->tf.eip = next;
+    if (op == 0xFA) {                   /* fx-raptorkbd: the client's own CLI: IF known clear here */
+        d->if_traced = true;
+        if_trace_mark(d, f);
+    }
 }
 /* #GP(0): IOPL-sensitive instructions the monitor virtualizes. */
 static int emulate(struct dosvm *v, struct v86_frame *f)
@@ -1730,19 +1828,7 @@ static bool shadow_trap(struct dosvm *v, struct v86_frame *f, uint32_t dr6, bool
     }
     if (!d->shadow) return false;
     if (!((irq || execute_fault) && at)) { d->shadow = false; return false; }
-    if (!irq || !v->monitor.vif || (f->tf.eflags & (V86_TF | (1u << 14))) || d->if_step || d->return_steps ||
-        d->return_step || d->dr7 || (uint16_t)f->tf.cs == DPMI_HOST_CS) return false;
-    uint32_t flags = irq_save();
-    dosvm_pic_cascade(&v->monitor);
-    bool pending = dosvm_pic_pending(&v->monitor) >= 0;
-    irq_restore(flags);
-    if (!pending || !return_step_safe(v, f)) return false;
-    d->shadow_step = true;
-    d->shadow_step_ss = (uint16_t)f->tf.user_ss;
-    d->shadow_step_depth = (uint8_t)d->depth;
-    d->shadow_step_client = (uint8_t)d->clients;
-    d->shadow_steps++;
-    f->tf.eflags |= V86_TF;
+    if (irq) shadow_step_plant(v, f);
     return false;
 }
 
@@ -1750,6 +1836,7 @@ static int pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t 
 {
     struct dpmi *d = &v->dpmi;
     if (!d->active) return -EFAULT;
+    if_trace_exit(d, f, dr6);           /* fx-raptorkbd: before any owned step is consumed */
     unsigned vector = f->tf.vector;
     bool irq = vector >= 0x20 && vector < 0x30;
     /* Clear a retired STI shadow before consuming an owned #DB: the
@@ -1856,6 +1943,7 @@ void dpmi_lean_retire(struct dosvm *v, const struct v86_frame *f)
     if (d->decode_ds_valid) d->decode_ds_base = ds.base;
     d->if_waiting = d->if_step = d->if_restore_step = false;
     d->if_steps = 0;
+    if_trace_drop(d);                   /* fx-raptorkbd: the client runs on unobserved */
 }
 
 /* The decode seed at the boundary a PM trap returns to (valid: e == 0 in

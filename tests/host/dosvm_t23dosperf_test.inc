@@ -395,15 +395,18 @@ static void test_t23_shadow_self_jump(void)
     v->monitor.vif = false;
     v->monitor.pic[0].imr = 0xFD; v->monitor.pic[0].irr |= 2;
     uint32_t irqs = v->monitor.stats.delivered[1];
-    cur.tf.eip = 0x34000; step(v, 13, 0);                      /* STI: shadow over JMP $ */
+    /* STI: shadow over JMP $. fx-raptorkbd: IRQ1 is already pending, so
+     * the STI itself plants the owned step (before, the first IRQ exit at
+     * the shadowed address did). */
+    cur.tf.eip = 0x34000; step(v, 13, 0);
     CHECK(!left && v->monitor.vif && d->shadow && d->shadow_eip == 0x34001 &&
-          v->monitor.stats.delivered[1] == irqs && !(cur.tf.eflags & V86_TF));
+          v->monitor.stats.delivered[1] == irqs && d->shadow_step && (cur.tf.eflags & V86_TF) &&
+          d->shadow_steps == 1);
     for (unsigned i = 0; i < 2; i++) {
         cur.tf.eip = 0x34001; step(v, 0x20, 0);
         CHECK(!left && d->shadow && v->monitor.vif && v->monitor.stats.delivered[1] == irqs);
     }
-    /* The first IRQ exit planted the owned step; the second, before the
-     * stepped instruction retired, kept it. */
+    /* Both IRQ exits, before the stepped instruction retired, kept it. */
     CHECK(d->shadow_step && (cur.tf.eflags & V86_TF) && !d->if_step && d->shadow_steps == 1);
     /* JMP $ retires under TF: BS at the same address. The shadow ends and
      * the exit delivers IRQ1; no TF is left in the frame or the handler. */
