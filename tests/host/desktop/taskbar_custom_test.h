@@ -260,4 +260,35 @@ static void g20_merged_programs(void)
     free(d.sh.custom);d.sh.custom=NULL;clean();
     puts("PASS merged Programs: case-insensitive groups and nested groups, personal shortcut wins, mixed-root overflow opens both folders");
 }
-static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_toolbars();g20_user_programs();g20_merged_programs();puts("PASS G20 taskbar and Start menu customization"); }
+static int fx_verify_pending;
+static int fx_verify_hook(struct desktop *desktop) { (void)desktop; return fx_verify_pending; }
+/* fx-verifyinput: the Start-menu keys arrive while the verifier makes the folder scan slow. Every key is
+ * applied in order against the snapshot that lands, never against the stale menu. */
+static void g20_type_ahead(void)
+{
+    setup();g20_snapshot();desk_snapshot_pending=fx_verify_hook;fx_verify_pending=1;
+    key(DU_KEY_LCTRL,1);tap(DU_KEY_ESC);key(DU_KEY_LCTRL,0);
+    assert(d.menu_open && d.sh.levels==1);
+    tap(0x19);tap(DU_KEY_DOWN);tap(DU_KEY_DOWN);                 /* P, Down, Down */
+    assert(d.sh.levels==1 && d.sh.held_count==3);                /* waiting, none lost, none applied early */
+    d.sh.custom->count=0;desk_shell_custom_updated(&d);          /* the new snapshot lands... */
+    desk_shell_menu_keys_service(&d);
+    assert(d.sh.held_count==3 && d.sh.levels==1);                /* ...but its publication is still pending */
+    fx_verify_pending=0;desk_shell_menu_keys_service(&d);
+    assert(!d.sh.held_count && d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_PROGRAMS);
+    assert(!d.sh.snap_active && d.sh.snap_held==3 && d.sh.snap_replayed==3 && !d.sh.snap_capped);   /* the [desktop] menu snapshot record was written once */
+    /* The same keys with nothing pending reach the same highlight. */
+    int held_hot=d.sh.menus[1].hot;
+    desk_menu_close(&d);desk_menu_open(&d,SH_MENU_START,0,0);
+    tap(0x19);tap(DU_KEY_DOWN);tap(DU_KEY_DOWN);
+    assert(d.sh.levels==2 && held_hot>=0 && d.sh.menus[1].hot==held_hot);
+    /* A bounded wait: a snapshot that never lands does not swallow the keys. */
+    desk_menu_close(&d);fx_verify_pending=1;desk_menu_open(&d,SH_MENU_START,0,0);
+    tap(0x19);assert(d.sh.held_count==1 && d.sh.levels==1);
+    d.now_ns+=11000000000ull;desk_shell_menu_keys_service(&d);
+    assert(!d.sh.held_count && d.sh.levels==2);
+    assert(!d.sh.snap_active && d.sh.snap_held==1 && d.sh.snap_replayed==1 && d.sh.snap_capped==1);
+    desk_snapshot_pending=NULL;free(d.sh.custom);d.sh.custom=NULL;clean();
+    puts("PASS fx-verifyinput: Start-menu type-ahead waits for the folder snapshot and replays in order");
+}
+static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_type_ahead();g20_toolbars();g20_user_programs();g20_merged_programs();puts("PASS G20 taskbar and Start menu customization"); }

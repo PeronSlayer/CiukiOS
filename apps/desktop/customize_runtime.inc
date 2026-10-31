@@ -84,6 +84,14 @@ static int custom_open_path(const char *path)
     }
     free(r);return error;
 }
+static int custom_snapshot_pending(struct desktop *d)
+{
+    struct custom_worker *w=&custom_worker;
+    if (!w->started || w->desktop!=d) return 0;
+    if (pthread_mutex_trylock(&w->lock)) return 1;
+    int pending=w->busy || w->pending || w->ready || d->sh.custom_refresh;
+    pthread_mutex_unlock(&w->lock);return pending;
+}
 static void *custom_thread(void *arg)
 {
     desk_worker_role("customize");
@@ -119,7 +127,7 @@ static inline int custom_prepare(struct desktop *d)
     if (e) { pthread_mutex_destroy(&w->lock);return -e; }
     e=pthread_create(&w->thread,NULL,custom_thread,w);
     if (e) { pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->lock);return -e; }
-    w->started=1;d->sh.custom_refresh=1;return 0;
+    w->started=1;d->sh.custom_refresh=1;desk_snapshot_pending=custom_snapshot_pending;return 0;
 }
 static void custom_service(struct desktop *d)
 {
