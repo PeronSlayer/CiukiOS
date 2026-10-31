@@ -12,6 +12,7 @@
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
 #include <ciuki/smi.h>
+#include <ciuki/cost_probe.h>
 
 /* f1-100: the ThinkPad EC traffic record of the window (drivers/thinkpad_ec.c). */
 extern void thinkpad_ec_window_emit(void) __attribute__((weak));
@@ -391,6 +392,34 @@ void cpu_user_return(void)
     stretch_end(g_current, stamp(), g_current->active_stretch_eip);
     g_current->stretch_start = 0;
 }
+/* fx-q3io: a kernel-mode tick inside a measured Win32 file call counts for
+ * the call's current phase and for the interrupted EIP's 32-byte bucket
+ * (space-saving top table: a newcomer replaces the least-sampled bucket and
+ * inherits its count). The return address of the interrupted frame is kept
+ * when EBP lies inside this task's kernel stack (the kernel keeps frame
+ * pointers). Fixed work: no scan beyond COST_TOP slots, no allocation. */
+static void cost_sample(struct task *t, const struct trap_frame *tf)
+{
+    struct cost_probe *p = t->cost;
+    if (!p) return;
+    uint8_t phase = __atomic_load_n(&p->phase, __ATOMIC_RELAXED);
+    if (phase < COST_PHASES && p->ticks[phase] < UINT16_MAX) p->ticks[phase]++;
+    uint32_t bucket = tf->eip & ~31u, caller = 0, base = (uint32_t)(uintptr_t)t->kstack;
+    if (t->kstack && tf->ebp >= base && tf->ebp <= base + KSTACK_SIZE - 8)
+        caller = *(const uint32_t *)(uintptr_t)(tf->ebp + 4);
+    unsigned slot = COST_TOP, low = 0;
+    for (unsigned i = 0; i < COST_TOP; i++) {
+        if (p->top[i].count && p->top[i].eip == bucket) { slot = i; break; }
+        if (p->top[i].count < p->top[low].count) low = i;
+    }
+    if (slot == COST_TOP) {
+        slot = low;
+        if (p->top[slot].count && p->ticks_other < UINT16_MAX) p->ticks_other++;
+        p->top[slot].eip = bucket;
+    }
+    if (p->top[slot].count < UINT16_MAX) p->top[slot].count++;
+    p->top[slot].caller = caller;
+}
 uint64_t cpu_irq_enter(const struct trap_frame *tf)
 {
     uint64_t now = stamp();
@@ -401,6 +430,7 @@ uint64_t cpu_irq_enter(const struct trap_frame *tf)
         else {
             g_current->kernel_ticks++;
             stretch_end(g_current, now, tf->eip);
+            cost_sample(g_current, tf);
         }
     }
     return now;

@@ -13,6 +13,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/work.h>
+#include <ciuki/cost_probe.h>
 
 struct kwaiter {
     struct task *task;
@@ -72,17 +73,20 @@ static void donation_update(struct task *t)
 {
     if (propagating) return;
     propagating = true;
+    /* fx-q3io: waiter and dependent visits charged to a measured caller. */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t visits = 0;
     while (t) {
         unsigned highest = 0, dependency = 0;
         bool lend = false; /* f1-98: a desktop-share member waits for t */
         struct task *source = 0; /* f1-98: the reservation waiter that sets it */
-        for (struct kwaiter *w = waiters; w; w = w->all_next)
+        for (struct kwaiter *w = waiters; w; w = w->all_next, visits++)
             if (w->donating && w->queue->owner == t) {
                 /* f1-101: a boosted audio producer lends at most SCHED_BOOST_CAP. */
                 if (task_donor_priority(w->task) > highest) highest = task_donor_priority(w->task);
                 lend |= w->task->share_group || w->task->share_lent;
             }
-        for (struct task *d = dependents; d; d = d->depend_next)
+        for (struct task *d = dependents; d; d = d->depend_next, visits++)
             if (d->depends_on == t) {
                 if (task_donor_priority(d) > dependency) { dependency = task_donor_priority(d); source = d; }
                 lend |= d->share_group || d->share_lent;
@@ -99,6 +103,7 @@ static void donation_update(struct task *t)
         if (old == t->effective_priority && was_lent == t->share_lent) break;
         t = wait_owner(t);
     }
+    if (cost) cost->donations += visits;
     propagating = false;
 }
 void ksync_priority_changed(struct task *t) { donation_update(wait_owner(t)); }

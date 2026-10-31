@@ -69,12 +69,19 @@ static void sequential_reads(const char *expected) {
     CHECK(!strcmp(before.sha,expected) && !strcmp(after.sha,expected) && !strcmp(warm.sha,expected));
     printf("TRACE fx-chainwalk reopen fat_lookups cold=%llu warm=%llu\n",(unsigned long long)after.lookups,(unsigned long long)warm.lookups);
     CHECK(warm.lookups*10u<=after.lookups); /* the reopen imported the cold pass's runs */
+    printf("TRACE f3-51c fat_lookups before=%llu after=%llu half_before=%llu half_after=%llu\n",
+        (unsigned long long)before.lookups,(unsigned long long)after.lookups,
+        (unsigned long long)before_half.lookups,(unsigned long long)after_half.lookups);
     /* Linear: about two lookups per cluster (the run's contiguity checks
      * plus the stream planner's window), versus a walk from the first
-     * cluster for every 64 KiB read before. */
+     * cluster for every 64 KiB read before. fx-q3io: that cursorless walk
+     * now decodes each held FAT sector's links from one fetch, so it costs a
+     * lookup per 128 links instead of one per link; it is still quadratic
+     * (the full pass costs more than 2.5 times the half pass, a linear pass
+     * twice) and still costs more than the cursor. */
     CHECK(after.lookups<=3u*clusters && after.lookups>=clusters-1);
-    CHECK(before.lookups>=50u*after.lookups);
-    CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*350u);
+    CHECK(before.lookups>=2u*after.lookups);
+    CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*250u);
     /* Launch identity: a cached relaunch only reads the version. */
     int h=vfs_open(&t,GAME,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
     struct vfs_file_version version; uint64_t start=now_ns();
@@ -102,6 +109,21 @@ static void fragmented(uint32_t generation, int a) {
     }
     CHECK(!vfs_close(&w,b));
 }
+/* fx-q3io: a chain walk decodes the links of a held FAT sector from one
+ * fetch, so FAT lookups no longer count walked links; the read evidence's
+ * link decodes (chain_steps) prove that a retired or forged cursor was not
+ * followed and the chain was walked again. */
+static uint64_t evidence_now(void *arg) { (void)arg; return now_ns()/1000u; }
+static void evidence_pause(void *arg) { (void)arg; }
+static struct fs_read_evidence steps_evidence;
+static struct vfs_request steps_request;
+static struct fs_request_scope steps_scope;
+static void steps_begin(void) {
+    steps_evidence=(struct fs_read_evidence){0};
+    steps_request=(struct vfs_request){.deadline=UINT64_MAX,.now=evidence_now,.pause=evidence_pause,.read_evidence=&steps_evidence};
+    fs_request_enter(&steps_scope,&steps_request);
+}
+static uint32_t steps_end(void) { fs_request_leave(&steps_scope); return steps_evidence.chain_steps; }
 static void read_check(int h, uint64_t pos, size_t n, uint32_t generation) {
     static uint8_t buf[16384]; uint64_t at; size_t done;
     CHECK(n<=sizeof(buf) && !vfs_seek(&t,h,(int64_t)pos,VFS_SEEK_SET,&at) && !vfs_read(&t,h,buf,n,&done) && done==n);
@@ -186,7 +208,9 @@ static void cursor_rules(void) {
     uint8_t tail[4096]; for (unsigned i=0;i<4096;i++) tail[i]=frag_byte(0,64u*4096u+i);
     CHECK(!vfs_seek(&w,a,0,VFS_SEEK_END,&at) && !vfs_write(&w,a,tail,4096,&done) && done==4096);
     CHECK(node->entry.chain_generation!=generation && rd->cursor.generation==generation);
-    begin=lookups; read_check(r,50u*4096u,100,0); CHECK(lookups-begin>=50);
+    /* The retired cursor is not followed: the read walks the 50 links again. */
+    steps_begin(); read_check(r,50u*4096u,100,0);
+    CHECK(steps_end()>=50 && rd->cursor.generation==node->entry.chain_generation);
     /* Truncate and reallocation reusing the same first cluster with a
      * shifted chain: a stale cursor would read another cluster's bytes. */
     read_check(r,30u*4096u,4096,0);
@@ -212,11 +236,12 @@ static void cursor_rules(void) {
     struct fat_entry fresh; CHECK(!fat_lookup(&vol,vol.root,"FRAG.BIN",&fresh));
     CHECK(fresh.first==first && fresh.chain_generation!=node->entry.chain_generation);
     struct fat_cursor forged=rd->cursor; static uint8_t big[4096];
-    begin=lookups; CHECK(!fat_read_cursor(&vol,&fresh,&forged,40u*4096u,big,4096,&done) && done==4096);
+    steps_begin(); CHECK(!fat_read_cursor(&vol,&fresh,&forged,40u*4096u,big,4096,&done) && done==4096);
+    uint32_t walked=steps_end();
     for (unsigned i=0;i<4096;i++) CHECK(big[i]==frag_byte(1,40u*4096u+i));
-    CHECK(lookups-begin>=40 && forged.generation==fresh.chain_generation && forged.index==40);
-    forged.cluster=vol.clusters+2; begin=lookups;
-    CHECK(!fat_read_cursor(&vol,&fresh,&forged,41u*4096u,big,4096,&done) && lookups-begin>=41);
+    CHECK(walked>=40 && forged.generation==fresh.chain_generation && forged.index==40);
+    forged.cluster=vol.clusters+2; steps_begin();
+    CHECK(!fat_read_cursor(&vol,&fresh,&forged,41u*4096u,big,4096,&done) && steps_end()>=41);
     forged=(struct fat_cursor){.generation=fresh.chain_generation+1,.first=first,.index=42,.cluster=first};
     CHECK(!fat_read_cursor(&vol,&fresh,&forged,43u*4096u,big,4096,&done));
     for (unsigned i=0;i<4096;i++) CHECK(big[i]==frag_byte(1,43u*4096u+i));

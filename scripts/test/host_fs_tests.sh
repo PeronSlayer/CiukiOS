@@ -552,6 +552,13 @@ group_w32write() {
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+group_q3io() {
+# fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
+# extents, scattered) bounded per read; appends keep the shared runs; the
+# Win32 per-phase cost record of a WriteFile and a CreateDirectory.
+python3 -B tests/host/fs/q3io.py
+}
+host_run_group q3io group_q3io
 group_registry_commit() {
 # w32srv registry directory commit (apps/w32srv/directory.c over posix_io.c)
 # replayed on the production FAT32/VFS with the guest's 4 KiB clusters and an

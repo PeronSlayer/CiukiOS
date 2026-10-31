@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ciuki/kheap_limits.h>
+#include <ciuki/cost_probe.h>
 /* H57 work accounting includes cache hits and nested logical I/O. It is
  * absent from target builds and from other host qualifications. */
 #ifdef H57_DOSPERF
@@ -24,7 +25,10 @@ void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
 enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VFS_WAIT_TRANSPORT,VFS_WAIT_CACHE };
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
-struct fs_read_evidence { uint32_t bytes,hits,chain_steps; };
+/* chain_steps: FAT link decodes. fat_reads (fx-q3io): FAT sectors a chain
+ * walk fetched through the cache; a walk decodes every link of a held sector
+ * from that one copy, so fat_reads is the per-link cache-lookup cost. */
+struct fs_read_evidence { uint32_t bytes,hits,chain_steps,fat_reads; };
 struct fs_flush_evidence { uint64_t bytes; uint32_t ms; };
 struct vfs_request {
     void *arg; uint64_t deadline;
@@ -53,6 +57,7 @@ struct vfs_request {
     bool bypass_vm_cache; /* DOS unbuffered transfer: authoritative image/overlay reads */
     struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
     struct fs_flush_evidence *flush_evidence;
+    struct cost_probe *cost; /* fx-q3io: per-phase cost of a synchronous Win32 file call */
 };
 static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
     uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
@@ -68,11 +73,15 @@ static inline void fs_read_chain_step(void) {
     const struct vfs_request *r=fs_request_current();
     if (r && r->read_evidence) r->read_evidence->chain_steps++;
 }
+static inline void fs_read_fat_sector(void) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) r->read_evidence->fat_reads++;
+}
 static inline void fs_read_evidence_finish(struct fs_read_evidence *e) {
     const struct vfs_request *r=fs_request_current();
     if (r && r->read_evidence) {
         struct fs_read_evidence *parent=r->read_evidence;
-        parent->chain_steps+=e->chain_steps;
+        parent->chain_steps+=e->chain_steps; parent->fat_reads+=e->fat_reads;
         parent->hits=e->hits>UINT32_MAX-parent->hits ? UINT32_MAX : parent->hits+e->hits;
     }
 #ifdef FS_HOST
@@ -230,10 +239,13 @@ void fs_lock_long_wait(fs_lock *,uint32_t ticket,uint32_t waited_ms,bool polling
 static inline void fs_lock_take(fs_lock *l) {
     uint32_t f=irq_save(); struct fs_ticket t={l,l->next++}; irq_restore(f);
     uint32_t start=0; bool started=false, reported=false;
+    struct cost_probe *cost=g_current ? g_current->cost : 0; /* fx-q3io */
+    if (cost) cost->locks++;
     for (;;) {
         f=irq_save();
         if (fs_ticket_ready(&t)) { l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold(); irq_restore(f); return; }
         irq_restore(f);
+        if (cost && !started) cost->lock_waits++;
         /* The wait's own clock (deadline_after_ms(0): the tick now), taken
          * once; the flag, not the value, says it was taken. */
         if (!started) { start=(uint32_t)deadline_after_ms(0); started=true; }
@@ -312,6 +324,17 @@ static inline void fs_contig_free(void *v, size_t n) {
 }
 static inline uint32_t fs_now_ms(void) { return ticks_lo(); }
 #endif
+/* fx-q3io: the calling task's cost probe. The kernel reads the task field
+ * (one load; IRQ0 and the PMM see the same probe); host fixtures, which have
+ * no task, use the request. Executor tasks have none: only the caller's own
+ * work is counted. */
+static inline struct cost_probe *fs_cost(void) {
+#ifdef FS_HOST
+    const struct vfs_request *r=fs_request_current(); return r ? r->cost : 0;
+#else
+    return g_current ? g_current->cost : 0;
+#endif
+}
 static inline struct fs_task_identity fs_request_identity(const struct vfs_request *r) {
     struct fs_task_identity out={0}; const char *name="host";
     if (r && r->task.name[0]) { name=r->task.name; out.id=r->task.id; }

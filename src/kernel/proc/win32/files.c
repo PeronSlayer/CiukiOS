@@ -296,6 +296,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     return 0;
   }
   struct px_namespace *s = cwd->space;
+  struct cost_probe *cost = fs_cost(); /* fx-q3io */
+  cost_switch(cost, COST_SETUP);
   char *names = w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
   if (!names) {
     a->error = 8;
@@ -315,6 +317,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     error = e ? dos_error(e) : w32_native_path(p, input, path2, full2);
   } else
     path2[0] = 0;
+  cost_switch(cost, COST_OTHER);
   if (error)
     goto done;
   if (a->action == W32_F_CWD) {
@@ -522,10 +525,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       /* Synchronous calls on duplicated handles share a file pointer. Keep
        * that serialization per description while FAT drops namespace for
        * demand I/O; unrelated files and desktop transport remain runnable. */
+      cost_switch(cost, COST_ADMIT);
       vfs_lock(s->vfs,0);
       int admission=vfs_file_wait_locked(s->vfs,&d->win32_relay_active);
       if (!admission) { d->win32_relay_active=true; relay_owned=true; }
       vfs_unlock(s->vfs);
+      cost_switch(cost, COST_OTHER);
       if (admission) { error=dos_error(px_error(admission)); goto release; }
     }
     if (a->action == W32_F_COMM) {
@@ -592,8 +597,10 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         goto release;
       }
       struct ua_pin pin;
+      cost_switch(cost, COST_PIN);
       int e =
           a->bytes ? ua_pin(p->memory, &pin, a->buffer, a->bytes, !write) : 0;
+      cost_switch(cost, COST_OTHER);
       if (e) {
         error = dos_error(e);
         goto release;
@@ -604,9 +611,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
        * durable barriers). Without that much contiguous memory, 64 KiB. */
       uint32_t run = write ? W32_WRITE_RUN : BLKDEV_READ_BYTES;
       uint32_t n = a->bytes < run ? a->bytes : run;
+      cost_switch(cost, COST_RELAY);
       void *buffer = n ? w32_alloc(n) : 0;
       if (n > BLKDEV_READ_BYTES && !buffer)
         buffer = w32_alloc(n = BLKDEV_READ_BYTES);
+      cost_switch(cost, COST_OTHER);
       if (n && !buffer) {
         error = 8;
         if (a->bytes)
@@ -617,22 +626,28 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       /* Only legacy read-only providers still need their volume window.
        * FAT reads use the pinned identity/private view, with no drive hold
        * across data transfer, read-ahead planning or copying to the caller. */
+      cost_switch(cost, COST_ADMIT);
       vfs_lock(s->vfs, d->node->ro ? vfs_drive_mask(d->node->drive) : 0);
+      cost_switch(cost, COST_OTHER);
       if (write && system_node(d->node)) e=-EACCES;
       do {
         uint32_t chunk = a->bytes - total;
         if (chunk > n)
           chunk = n;
+        cost_switch(cost, COST_COPY);
         if (!e && write && chunk)
           e = copy_from_user(buffer, a->buffer + total, chunk);
+        cost_switch(cost, COST_OTHER);
         size_t copied = 0;
         if (!e)
           e = file_io_locked(d, buffer, chunk, write, !!(a->flags & 0x10000u),
                              (((uint64_t)a->high << 32) | a->low) + total,
                              &copied);
+        cost_switch(cost, COST_COPY);
         if (!write && copied &&
             copy_to_user(a->buffer + total, buffer, (uint32_t)copied))
           e = -EFAULT;
+        cost_switch(cost, COST_OTHER);
         total += (uint32_t)copied;
         if (e || copied < chunk)
           break;
@@ -640,9 +655,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       vfs_unlock(s->vfs);
       a->result = total;
       error = dos_error(e);
+      cost_switch(cost, COST_RELAY);
       w32_free(buffer, n);
+      cost_switch(cost, COST_PIN);
       if (a->bytes)
         ua_unpin(p->memory, &pin);
+      cost_switch(cost, COST_OTHER);
     } else {
       vfs_lock(s->vfs, vfs_drive_mask(d->node->drive));
       int e = 0;
@@ -918,7 +936,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
 done:
   if (error)
     a->error = error;
+  cost_switch(cost, COST_SETUP);
   w32_free(names, FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
+  cost_switch(cost, COST_OTHER);
   return 0;
 }
 static uint64_t win32_file_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
@@ -929,6 +949,81 @@ static void win32_file_pause(void *arg) {
 #else
   task_sleep_ms(1);
 #endif
+}
+/* fx-q3io: the per-phase kernel cost of a synchronous file call. Each line
+ * stays under the 256-byte klog buffer. The kernel publishes a call of more
+ * than 250 ms (the syscall-slow threshold), at most one per task per 4 s;
+ * host fixtures receive every call through w32_cost_observer. */
+#ifdef FS_HOST
+static uint64_t w32_cost_now(void) {
+  struct timespec n; clock_gettime(CLOCK_MONOTONIC, &n);
+  return (uint64_t)n.tv_sec * 1000000000u + (uint64_t)n.tv_nsec;
+}
+static uint32_t w32_cost_us(uint64_t v) { return (uint32_t)(v / 1000u); }
+#else
+#include <ciuki/timing.h>
+static uint64_t w32_cost_now(void) { return ktime_cycles(); }
+static uint32_t w32_cost_us(uint64_t v) { return g_tsc_per_ms ? (uint32_t)(v * 1000u / g_tsc_per_ms) : 0; }
+#endif
+static const char *const w32_cost_names[COST_PHASES] = {"other", "setup", "relay", "pin", "copy",
+  "admit", "sync", "turn", "tx", "scan", "data", "publish", "barrier", "meta", "post", "guard"};
+extern void w32_cost_observer(const char *line) __attribute__((weak));
+static void w32_cost_line(const char *line) {
+  if (w32_cost_observer) w32_cost_observer(line);
+#ifndef FS_HOST
+  else klog_periodic("%s", line);
+#endif
+}
+static void w32_cost_publish(struct proc_thread *t, const struct ciuki_w32_file_args *a,
+                             const struct cost_probe *c, uint32_t ms, uint32_t kernel_ms,
+                             uint32_t blocked_ms) {
+  char line[240];
+  const char *kind = a->action == W32_F_WRITE ? "write" : "file";
+  unsigned pid = t->process->pid, tid = t->tid, at, samples = 0;
+  for (unsigned i = 0; i < COST_PHASES; i++) samples += c->ticks[i];
+  ksnprintf(line, sizeof(line), "[win32] %s-cost pid=%u tid=%u name=%s action=%u bytes=%u result=%u"
+            " ms=%u kernel_ms=%u blocked_ms=%u samples=%u switches=%u error=%u", kind, pid, tid,
+            w32_file_name(a->action), a->action, a->bytes, a->result, ms, kernel_ms, blocked_ms,
+            samples, c->switches, a->error);
+  w32_cost_line(line);
+  /* Microseconds per phase: the Win32/native relay, then the FAT phases. */
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] %s-cost-us pid=%u tid=%u", kind, pid, tid);
+  for (unsigned i = 0; i < COST_TX && at < sizeof(line); i++)
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %s=%u", w32_cost_names[i], w32_cost_us(c->cycles[i]));
+  w32_cost_line(line);
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] %s-cost-us-fat pid=%u tid=%u", kind, pid, tid);
+  for (unsigned i = COST_TX; i < COST_PHASES && at < sizeof(line); i++)
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %s=%u", w32_cost_names[i], w32_cost_us(c->cycles[i]));
+  w32_cost_line(line);
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] %s-cost-ticks pid=%u tid=%u", kind, pid, tid);
+  for (unsigned i = 0; i < COST_PHASES && at < sizeof(line); i++)
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %s=%u", w32_cost_names[i], c->ticks[i]);
+  w32_cost_line(line);
+  /* Most-sampled 32-byte EIP buckets first: bucket<return address:samples
+   * (symbolize both with addr2line -f -e build/f0/VMM.ELF). */
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] %s-cost-top pid=%u tid=%u lost=%u", kind, pid, tid,
+                           c->ticks_other);
+  bool shown[COST_TOP] = {false};
+  for (unsigned k = 0; k < COST_TOP && at < sizeof(line); k++) {
+    unsigned best = COST_TOP;
+    for (unsigned i = 0; i < COST_TOP; i++)
+      if (!shown[i] && c->top[i].count && (best == COST_TOP || c->top[i].count > c->top[best].count)) best = i;
+    if (best == COST_TOP) break;
+    shown[best] = true;
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %08x<%08x:%u", c->top[best].eip,
+                              c->top[best].caller, c->top[best].count);
+  }
+  w32_cost_line(line);
+  ksnprintf(line, sizeof(line), "[win32] %s-cost-pmm pid=%u tid=%u pmm_runs=%u pmm_holes=%u pmm_tentative=%u"
+            " pmm_words=%u pmm_bits=%u locks=%u lock_waits=%u yields=%u donations=%u scopes=%u", kind, pid, tid,
+            c->pmm_runs, c->pmm_holes, c->pmm_tentative, c->pmm_words, c->pmm_bits, c->locks, c->lock_waits,
+            c->yields, c->donations, c->scopes);
+  w32_cost_line(line);
+  ksnprintf(line, sizeof(line), "[win32] %s-cost-cache pid=%u tid=%u lookups=%u victim_searches=%u victims=%u"
+            " evict_sync=%u inline_batches=%u tx=%u publishes=%u barriers=%u barrier_bytes=%u", kind, pid, tid,
+            c->lookups, c->misses, c->victims, c->evict_sync, c->inline_batches, c->tx, c->publishes,
+            c->barriers, c->barrier_bytes);
+  w32_cost_line(line);
 }
 uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 {
@@ -943,10 +1038,56 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
    * and lookup must retain their reader-compatible admission class. */
   request.site="win32";
   request.wait=&wait; request.read_evidence=&read; request.flush_evidence=&flush;
+  /* fx-q3io: this call's cost probe; the task field lets the PMM, the
+   * filesystem locks and IRQ0 charge it, and is restored before return. */
+  struct cost_probe probe={.now=w32_cost_now};
+  request.cost=&probe;
+#ifndef FS_HOST
+  struct cost_probe *saved_cost=g_current ? g_current->cost : 0;
+  uint64_t kernel0=g_current ? g_current->kernel_ticks : 0, blocked0=g_current ? g_current->blocked_ticks : 0;
+  uint32_t dispatches0=g_current ? g_current->dispatches : 0;
+#endif
   struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
   fs_request_enter(&scope,&request);
   uint32_t start=fs_now_ms();
+  probe.mark=probe.now();
+#ifndef FS_HOST
+  if (g_current) __atomic_store_n(&g_current->cost,&probe,__ATOMIC_RELEASE);
+#endif
   uint32_t result=file_call(t,a), end=fs_now_ms();
+  cost_switch(&probe,COST_OTHER);
+#ifndef FS_HOST
+  if (g_current) __atomic_store_n(&g_current->cost,saved_cost,__ATOMIC_RELEASE);
+  uint32_t kernel_ms=g_current ? (uint32_t)(g_current->kernel_ticks-kernel0) : 0;
+  uint32_t blocked_ms=g_current ? (uint32_t)(g_current->blocked_ticks-blocked0) : 0;
+  probe.switches=g_current ? g_current->dispatches-dispatches0 : 0;
+  bool costly=false;
+  if (g_current && end-start>250) {
+    if (end-g_current->w32_cost_window>=4000) { g_current->w32_cost_window=end; costly=true; }
+  }
+  if (costly) w32_cost_publish(t,a,&probe,end-start,kernel_ms,blocked_ms);
+  /* fx-q3io: many calls under the slow threshold can still keep a thread
+   * busy (a game's reads): one total per task per 4 s window of at least
+   * 500 ms of file calls. */
+  if (g_current) {
+    struct task *k=g_current;
+    if (end-k->w32_sum_start>=4000) {
+      if (k->w32_sum_ms>=500)
+        klog_periodic("[win32] file-cost-window pid=%u tid=%u start_ms=%u end_ms=%u calls=%u ms=%u max_ms=%u"
+          " kernel_ms=%u chain_steps=%u fat_reads=%u lookups=%u barriers=%u",t->process->pid,t->tid,
+          k->w32_sum_start,end,k->w32_sum_calls,k->w32_sum_ms,k->w32_sum_max,k->w32_sum_kernel,
+          k->w32_sum_steps,k->w32_sum_fat_reads,k->w32_sum_lookups,k->w32_sum_barriers);
+      k->w32_sum_start=start; k->w32_sum_calls=k->w32_sum_ms=k->w32_sum_max=k->w32_sum_kernel=0;
+      k->w32_sum_steps=k->w32_sum_fat_reads=k->w32_sum_lookups=k->w32_sum_barriers=0;
+    }
+    k->w32_sum_calls++; k->w32_sum_ms+=end-start; k->w32_sum_kernel+=kernel_ms;
+    if (end-start>k->w32_sum_max) k->w32_sum_max=end-start;
+    k->w32_sum_steps+=read.chain_steps; k->w32_sum_fat_reads+=read.fat_reads;
+    k->w32_sum_lookups+=probe.lookups; k->w32_sum_barriers+=probe.barriers;
+  }
+#else
+  if (w32_cost_observer) w32_cost_publish(t,a,&probe,end-start,0,0);
+#endif
   if (outer && outer->wait && wait.valid) *outer->wait=wait;
   if (outer && outer->flush_evidence) { outer->flush_evidence->bytes+=flush.bytes; outer->flush_evidence->ms+=flush.ms; }
   extern void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));
@@ -964,8 +1105,8 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
     klog_periodic("[win32] flush pid=%u tid=%u start_ms=%u end_ms=%u ms=%u bytes=%llu barrier_ms=%u wait=%s error=%u",
       t->process->pid,t->tid,start,end,end-start,flush.bytes,flush.ms,w32_wait_name(wait.valid?wait.reason:0,0,W32_FILE),a->error);
   else if (log)
-    klog_periodic("[win32] read pid=%u tid=%u start_ms=%u end_ms=%u ms=%u bytes=%u cache_hits=%u wait=%s wait_us=%llu error=%u",
-      t->process->pid,t->tid,start,end,end-start,a->result,read.hits,
+    klog_periodic("[win32] read pid=%u tid=%u start_ms=%u end_ms=%u ms=%u bytes=%u cache_hits=%u chain_steps=%u fat_reads=%u wait=%s wait_us=%llu error=%u",
+      t->process->pid,t->tid,start,end,end-start,a->result,read.hits,read.chain_steps,read.fat_reads,
       w32_wait_name(wait.valid?wait.reason:0,0,W32_FILE),wait.elapsed_us,a->error);
 #else
   (void)start; (void)end;

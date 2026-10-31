@@ -98,11 +98,15 @@ int main(void) {
     CHECK(fat<=fat_sectors+2);           /* one provider read per FAT sector of entries */
     CHECK(elapsed<200000u);               /* well under the 2 s hold that ended in INT 24h */
     /* fx-fatwindow: a logical provider without a window (none attached, or
-     * its owner detached it) still reads correctly, one FAT read per link. */
+     * its owner detached it) still reads correctly. fx-q3io: the walk itself
+     * decodes every link of the FAT sector it holds, so even without the
+     * window it reads each FAT sector once per run of links in it, plus one
+     * re-read per 512 decodes (the held copy never outlives a preemption
+     * point); before, it read one sector per link. */
     blkdev_fat_window_detach(&dev,&window); CHECK(!dev.fat_window);
     unsigned direct=cold_read(&elapsed,&provider,&steps);
     printf("fx-fatwindow no window: chain_steps=%u fat_reads=%u model_ms=%llu\n",steps,direct,(unsigned long long)(elapsed/1000u));
-    CHECK(direct>=links-1);
+    CHECK(steps>=links-1 && direct<=fat_sectors+links/512u+2u);
     blkdev_fat_window_attach(&dev,&window); mount();
     /* A write through the volume retires the windowed sector it changed. */
     uint64_t position; uint8_t got[4]; size_t done=0;

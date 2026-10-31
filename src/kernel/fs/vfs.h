@@ -131,7 +131,7 @@ struct vfs_hold_info {
     struct fs_task_identity task;
     char op[12];
     char site[12];
-    uint32_t read_bytes,cache_hits,chain_steps; /* caller's work in this hold segment */
+    uint32_t read_bytes,cache_hits,chain_steps,fat_reads; /* caller's work in this hold segment */
     uint32_t started;
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */

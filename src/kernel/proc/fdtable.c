@@ -280,18 +280,23 @@ static int native_write_transaction(struct file_description *d,uint64_t *positio
     /* f1-89: the writer turn spans every chunk of this write. Busy flags
      * are waited for WITHOUT the turn (their owner may be a data
      * transaction that suspended its turn around device I/O). */
+    uint32_t turn_slot;
+    struct cost_probe *cost=fs_cost(); /* fx-q3io: waits for the writer turn */
+    uint8_t phase=cost_switch(cost,COST_TURN);
     for (;;) {
         int e=vfs_file_wait_locked(v,&n->writing);
         if (!e) e=vfs_file_wait_locked(v,&d->lock_description.io_active);
         if (!e && d->identity) e=vfs_file_wait_locked(v,&d->identity->writer);
-        if (e) return e;
-        uint32_t turn; e=vfs_turn_take_locked(v,vfs_drive_mask(n->drive),&turn);
-        if (e) return e;
+        if (!e) e=vfs_turn_take_locked(v,vfs_drive_mask(n->drive),&turn_slot);
+        if (e) { cost_switch(cost,phase); return e; }
         if (n->writing || d->lock_description.io_active || (d->identity && d->identity->writer)) {
-            vfs_turn_drop_locked(v,turn); continue;
+            vfs_turn_drop_locked(v,turn_slot); continue;
         }
+        cost_switch(cost,COST_TX);
         e=native_write_turn(d,position,positioned,data,bytes,done,section);
-        vfs_turn_drop_locked(v,turn);
+        cost_switch(cost,COST_TURN);
+        vfs_turn_drop_locked(v,turn_slot);
+        cost_switch(cost,phase);
         return e;
     }
 }
@@ -314,9 +319,18 @@ static int native_write_turn(struct file_description *d,uint64_t *position,bool 
         size_t step=limit, written=0;
         if (*position+*done>n->entry.size) step-=*position+*done-n->entry.size;
         if (step>bytes-*done) step=bytes-*done;
+        uint32_t first=n->entry.first; uint64_t generation=n->entry.chain_generation;
         e=px_fat_transaction_locked(n,n->parent,0,(struct fat_transaction_args){.op=FAT_TX_WRITE,
             .entry=&n->entry,.cursor=&d->fat_cursor,.position=*position+*done,.data=(const uint8_t *)data+*done,.size=step,.done=&written});
         *done+=written;
+        /* fx-q3io: an append keeps the identity's shared runs and checkpoints
+         * (fat_share_append); they are no longer relearned from cluster 0. */
+        if (!e && n->runs && n->volume && n->entry.chain_generation!=generation) {
+            size_t table_bytes=n->runs->points ? fat_points_bytes(n->volume,&n->entry) : 0;
+            struct fat_points *grown=table_bytes ? kzalloc(table_bytes) : 0;
+            kfree(fat_share_append(n->volume,&n->entry,n->runs,first,generation,&grown));
+            kfree(grown);
+        }
     }
     d->lock_description.io_active=false; n->writing=false; fs_event_wake(&v->volume_changed);
     return e;
@@ -436,12 +450,15 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
      * and this volume's reservation already protect the common node list. */
     bool private_read=!write && !n->ro && !n->space->vfs->active;
     int locked=section || private_read ? 0 : px_description_range_locked(d,position,bytes,write); if (locked) return locked;
+    struct cost_probe *cost=fs_cost(); /* fx-q3io */
     if (w32_file_sync) {
+        uint8_t phase=cost_switch(cost,COST_SYNC);
         struct vfs *v=n->space->vfs;
         bool reserve=!v->active && w32_file_needs_sync && w32_file_needs_sync(n);
         if (reserve) vfs_reserve_file_locked(v,vfs_drive_mask(n->drive),d->identity);
         int sync=w32_file_sync(n);
         if (reserve) { vfs_unlock(v); vfs_lock(v,0); }
+        cost_switch(cost,phase);
         if (sync) return sync;
     }
     struct fat_entry before = n->entry;
@@ -449,23 +466,33 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     /* fx-chainwalk: never while another thread reads this description unlocked. */
     bool share=!write && n->volume && !n->ro;
     struct fat_points *lent=share && !d->lock_description.io_active ? share_import(n,&d->fat_cursor,position) : 0;
+    uint8_t io_phase=write ? COST_OTHER : cost_switch(cost,COST_DATA); /* fx-q3io: a read's FAT work */
     int err = n->ro ? VFS_IO(d->node->space->vfs,fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
         write ? native_write_transaction(d,&position,positioned,buffer,bytes,done,section) :
                 vfs_read_identity_lent_locked(n->space->vfs,d->identity,n->volume,&n->entry,
                     &d->fat_cursor,lent,&d->lock_description.stream,&d->lock_description.io_active,&position,&d->position,positioned,
                     section ? 0 : read_range,&read_check,buffer,bytes,done);
+    if (!write) cost_switch(cost,io_phase);
     if (share && !d->lock_description.io_active) share_merge(n,&d->fat_cursor,lent,!err && !read_check.error);
     else kfree(lent);
     /* A mandatory-lock denial is already in the caller's ABI. Preserve it
      * just as the reserved precheck does, before FAT's attribute mapping. */
     if (read_check.error) return read_check.error;
-    if(write && *done && w32_file_changed)w32_file_changed(n,position,buffer,(uint32_t)*done);
+    if(write && *done && w32_file_changed) {
+        uint8_t phase=cost_switch(cost,COST_SYNC);
+        w32_file_changed(n,position,buffer,(uint32_t)*done);
+        cost_switch(cost,phase);
+    }
     if (!write) proc_launch_volume_read((uint32_t)bytes, *done);
     /* fat_write reports the committed count even if the later FSInfo hint
      * fails. An in-place overwrite can leave the whole entry unchanged;
      * its confirmed bytes still require a ctime notification. */
     if (!positioned && (!err || *done)) d->position = position + *done;
-    if (write && (*done || memcmp(&before, &n->entry, sizeof(before)))) px_changed_locked(n);
+    if (write && (*done || memcmp(&before, &n->entry, sizeof(before)))) {
+        uint8_t phase=cost_switch(cost,COST_POST);
+        px_changed_locked(n);
+        cost_switch(cost,phase);
+    }
     if (n->ro && err) px_ro_check_locked(n);
     err = px_error(err);
     /* FAT RO attributes were checked at open. A later legacy attribute

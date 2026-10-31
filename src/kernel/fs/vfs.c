@@ -28,6 +28,7 @@ static struct vfs_hold_info holder_snapshot(const struct vfs_hold_info *h) {
     out.read_bytes=__atomic_load_n(&h->read_bytes,__ATOMIC_RELAXED);
     out.cache_hits=__atomic_load_n(&h->cache_hits,__ATOMIC_RELAXED);
     out.chain_steps=__atomic_load_n(&h->chain_steps,__ATOMIC_RELAXED);
+    out.fat_reads=__atomic_load_n(&h->fat_reads,__ATOMIC_RELAXED);
     out.started=__atomic_load_n(&h->started,__ATOMIC_RELAXED);
     out.attribution=__atomic_load_n(&h->attribution,__ATOMIC_RELAXED);
     return out;
@@ -131,8 +132,8 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
             d<26 ? 'A'+d : '-',summary[d].hold_suppressed,summary[d].wait_suppressed,summary[d].hold_max_ms,summary[d].wait_max_ms);
     }
     for (unsigned i=0;i<count;i++) if (hold_allowed[i]) {
-        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u scope=%s",
-            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.file_read?"file":"drive");
+        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u fat_reads=%u scope=%s",
+            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.fat_reads,holds[i].owner.file_read?"file":"drive");
         if (vfs_hold_observer) vfs_hold_observer(holds[i].drive,holds[i].ms,&holds[i].owner,holds[i].waiters);
     }
     for (unsigned i=0;i<pending->count;i++) if (wait_allowed[i]) {
@@ -320,7 +321,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         v->hold_token[d]=waiter.token;
         v->holds[d]=(struct vfs_hold_info){.task=task,.started=fs_now_ms(),.attribution=attribution};
         const struct vfs_request *r=fs_request_current();
-        if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;v->holds[d].chain_steps=r->read_evidence->chain_steps;}
+        if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;v->holds[d].chain_steps=r->read_evidence->chain_steps;v->holds[d].fat_reads=r->read_evidence->fat_reads;}
         memcpy(v->holds[d].op,operation,sizeof(operation));
         memcpy(v->holds[d].site,site,sizeof(site));
     }
@@ -346,6 +347,7 @@ static void legacy_read_baseline(struct vfs *v,uint32_t prior,const struct vfs_r
         v->holds[d].read_bytes=r->read_evidence->bytes;
         v->holds[d].cache_hits=r->read_evidence->hits;
         v->holds[d].chain_steps=r->read_evidence->chain_steps;
+        v->holds[d].fat_reads=r->read_evidence->fat_reads;
     }
 }
 void vfs_reserve_file_locked(struct vfs *v,uint32_t mask,struct vfs_file_identity *file) {
@@ -423,7 +425,7 @@ void vfs_unlock(struct vfs *v) {
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started;
         const struct vfs_request *r=fs_request_current();
-        if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;h.chain_steps=r->read_evidence->chain_steps-h.chain_steps;}
+        if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;h.chain_steps=r->read_evidence->chain_steps-h.chain_steps;h.fat_reads=r->read_evidence->fat_reads-h.fat_reads;}
         if (held>=50) {
             holds[count].owner=h; holds[count].ms=held;
             holds[count].waiters=v->diagnostic_waiters[d]; holds[count++].drive='A'+d;
@@ -502,7 +504,7 @@ static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved) {
     *saved=v->holds[d];
     struct vfs_hold_info report=*saved;
     const struct vfs_request *r=fs_request_current();
-    if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;report.chain_steps=r->read_evidence->chain_steps-saved->chain_steps;}
+    if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;report.chain_steps=r->read_evidence->chain_steps-saved->chain_steps;report.fat_reads=r->read_evidence->fat_reads-saved->fat_reads;}
     uint32_t held=fs_now_ms()-saved->started;
     if (held>=50) { record=(struct hold_record){report,held,v->diagnostic_waiters[d],(char)('A'+d)}; count=1; }
     memset(&v->holds[d],0,sizeof(v->holds[d]));
@@ -2131,7 +2133,8 @@ static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,
         .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION,
             .file_read=true,.read_bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n,
             .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
-            .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0}};
+            .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0,
+            .fat_reads=r && r->read_evidence?r->read_evidence->fat_reads:0}};
     tag_copy(reader->owner.op,"read");
     tag_copy(reader->owner.site,r && r->site && *r->site ? r->site : "vfs");
     if (r && r->site && *r->site) reader->owner.attribution|=VFS_ATTR_SITE;
@@ -2147,6 +2150,7 @@ static void reader_end(struct vfs *v,struct vfs_reader *reader) {
         const struct vfs_request *r=fs_request_current();
         v->read_report.cache_hits=r && r->read_evidence?r->read_evidence->hits-reader->owner.cache_hits:0;
         v->read_report.chain_steps=r && r->read_evidence?r->read_evidence->chain_steps-reader->owner.chain_steps:0;
+        v->read_report.fat_reads=r && r->read_evidence?r->read_evidence->fat_reads-reader->owner.fat_reads:0;
     }
 }
 static struct fat_volume read_view(const struct fat_volume *v) {
