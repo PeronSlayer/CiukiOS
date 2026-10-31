@@ -32,4 +32,5 @@ enum { GCPU_BUDGET, GCPU_TRAP, GCPU_FAULT };
 void gcpu_init(const struct gcpu_ops *);
 void gcpu_done(void);
 int gcpu_run(struct gcpu_state *, unsigned max, struct gcpu_event *);
+void gcpu_set_tcg(bool on);     /* GUEST_TCG model: no data-segment limit checks */
 #endif

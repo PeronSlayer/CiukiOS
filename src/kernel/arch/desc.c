@@ -2,7 +2,8 @@
  * GDT: null, kcode 0x08, kdata 0x10, ucode 0x1B, udata 0x23, TSS 0x28,
  * double-fault TSS 0x30, native GS TLS 0x3B, DPMI BIOS data 0x40, Win32 FS
  * TEB 0x4B, DOS VM LDT 0x50 (f3-04; 0x40 and 0x50 are null unless a DPMI VM
- * worker runs). Ordinary segments remain flat.
+ * worker runs), ESPFIX stack 0x58 (fx-irqstack, ring 0, rebased per IRET).
+ * Ordinary segments remain flat.
  * Every switch installs a complete TSS bitmap; only the active full-screen
  * VGA owner or a generation-validated NDIS host may have port grants.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -17,7 +18,8 @@ struct gdt_entry { uint16_t lim0, base0; uint8_t base1, access, gran, base2; } _
 struct idt_entry { uint16_t off0, sel; uint8_t zero, type; uint16_t off1; } __attribute__((packed));
 struct dtr { uint16_t limit; uint32_t base; } __attribute__((packed));
 
-static struct gdt_entry gdt[ARCH_LDT_GDT_INDEX + 1];
+static struct gdt_entry gdt[ARCH_ESPFIX_GDT_INDEX + 1];
+_Static_assert(ARCH_ESPFIX_GDT_INDEX == ARCH_LDT_GDT_INDEX + 1 && SEL_ESPFIX == ARCH_ESPFIX_GDT_INDEX * 8, "ESPFIX follows the LDT slot");
 _Static_assert(ARCH_BIOS_GDT_INDEX == CIUKI_TLS_GDT_INDEX + 1, "BIOS data slot follows TLS");
 _Static_assert(CIUKI_W32_FS_INDEX == ARCH_BIOS_GDT_INDEX + 1, "FS follows the BIOS data slot");
 _Static_assert(ARCH_LDT_GDT_INDEX == CIUKI_W32_FS_INDEX + 1, "LDT slot follows FS");
@@ -58,6 +60,7 @@ void gdt_init(void)
     set_gdt(5, (uint32_t)&g_tss, sizeof(g_tss) - 1, 0x89, 0x00);
     set_gdt(6, (uint32_t)&df_tss, sizeof(df_tss) - 1, 0x89, 0x00);
     set_gdt(CIUKI_TLS_GDT_INDEX, 0, CIUKI_TLS_SIZE - 1, 0xF2, 0x40);
+    set_gdt(ARCH_ESPFIX_GDT_INDEX, 0, 0xFFFFF, 0x92, 0xC0);
 
     struct dtr d = { sizeof(gdt) - 1, (uint32_t)gdt };
     __asm__ volatile(
@@ -71,6 +74,26 @@ void gdt_init(void)
 }
 
 void tss_set_kernel_stack(uint32_t esp0) { g_tss.esp0 = esp0; }
+
+/* fx-irqstack: called by trap_return, IF=0, for a ring-3 frame whose SS is
+ * not the flat user selector. A 16-bit SS (arch_espfix) gets the ESPFIX
+ * segment based at the IRET frame minus the ESPFIX ESP; the vector/error
+ * slots become the SS:ESP that LSS loads after POPA. An SS that LAR rejects
+ * keeps the ordinary IRET and faults there as before. isr_common rebases a
+ * fault of that IRET onto the flat stack with arch_espfix_base. */
+uint32_t arch_espfix_base;
+bool arch_espfix_prepare(struct trap_frame *tf)
+{
+    uint32_t rights, frame = (uint32_t)(uintptr_t)&tf->eip, esp = frame;
+    bool valid;
+    __asm__ volatile("lar %2, %0\n setz %1" : "=r"(rights), "=q"(valid) : "r"(tf->user_ss & 0xFFFFu) : "cc");
+    if (!valid || !arch_espfix(tf->cs, tf->eflags, rights, &esp)) return false;
+    arch_espfix_base = frame - esp;
+    set_gdt(ARCH_ESPFIX_GDT_INDEX, arch_espfix_base, 0xFFFFF, 0x92, 0xC0);
+    tf->vector = esp;
+    tf->err = SEL_ESPFIX;
+    return true;
+}
 
 /* gdt_init installs an all-FF bitmap. Cache only that state, never an
  * allowlist pointer whose contents or owner generation could change. */
