@@ -806,6 +806,8 @@ static void qualification(void)
         r->marker=marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear";
         r->elapsed_us=probe_now()-probe_started; r->packets=device.packets; r->triangles=device.triangles;
         r->copies=device.copies; r->failed_phase=device.failed_phase; r->texture_bytes=device.texture_bytes;
+        /* fx-selftest2: state_unreadable names the MMIO register and its value. */
+        r->expected=device.expected; r->actual=device.actual;
         r->fullsize=device.fullsize_qualified; r->perspective=device.perspective_qualified;
         r->depth24=device.depth24_qualified; r->color565=device.color565_qualified;
         r->finished=true;

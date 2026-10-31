@@ -43,6 +43,8 @@ static uint64_t automatic_window; /* last dump; ordinary boots admit at most one
 static bool diagnostic_active;
 bool cpu_diagnostic_active(void) { return diagnostic_active; }
 static struct sched_stats sched_base;
+/* fx-selftest2: what closed windows added up to (cpu_totals_snapshot). */
+static struct { uint64_t cycles, irq, switches, classes[P_COUNT]; } lifetime;
 static struct {
     uint64_t start;
     uint32_t site;
@@ -271,6 +273,18 @@ static void charge(struct task *t, uint64_t now)
     sched_charge_runtime(t, d - firmware, per_ms()); /* f2-96: budgets exclude SMM */
 }
 void cpu_account(void) { if (g_current) charge(g_current, stamp()); }
+void cpu_totals_snapshot(struct cpu_totals *out)
+{
+    uint32_t f = irq_save();
+    uint64_t now = stamp();
+    if (g_current) charge(g_current, now);
+    *out = (struct cpu_totals){ .cycles = lifetime.cycles + (now - window_start),
+        .irq = lifetime.irq + irq_cycles, .switches = lifetime.switches + switches,
+        .idle = lifetime.classes[P_IDLE] + classes[P_IDLE],
+        .device = lifetime.classes[P_DEVICE] + classes[P_DEVICE],
+        .interactive = lifetime.classes[P_INTERACTIVE] + classes[P_INTERACTIVE], .per_ms = per_ms() };
+    irq_restore(f);
+}
 void cpu_switch(struct task *prev, struct task *next)
 {
     uint64_t now = stamp();
@@ -503,6 +517,8 @@ static void cpu_emit(void)
         share_now.group_cycles - share_base.group_cycles };
     share_base = share_now;
     memcpy(path, paths, sizeof(path));
+    lifetime.cycles += total; lifetime.irq += irq_time; lifetime.switches += sw;
+    for (unsigned i = 0; i < P_COUNT; i++) lifetime.classes[i] += counts[i];
     window_start = now; irq_cycles = exited_cycles = 0;
     memset(classes, 0, sizeof(classes)); memset(paths, 0, sizeof(paths));
     stretch_max = resched_max = 0; switches = overruns = 0;

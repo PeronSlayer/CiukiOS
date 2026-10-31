@@ -64,5 +64,6 @@ const struct display_driver s3savage_driver = {
     .snapshot=savage2d_snapshot, .modes=&modes, .mode_adapter=mode_adapter,
     .check_begin=savage2d_check_begin, .selftest=selftest, .cursor_test=cursor_test,
     .framebuffer_bar_for=savage2d_framebuffer_bar,
-    .recoverable=savage2d_recoverable, .recover=savage2d_recover
+    .recoverable=savage2d_recoverable, .recover=savage2d_recover,
+    .evidence=savage2d_evidence
 };

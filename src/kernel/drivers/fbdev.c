@@ -70,10 +70,20 @@ enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
  * reports a quarantine (the driver decides whether that is recoverable);
  * every other block is permanent for the boot. */
 static bool quarantine_block;
-static void accel_block(void) { accel_blocked=true; quarantine_block=false; }
+/* fx-selftest2: what happened to the accelerator this boot (fbdev_selftest). */
+static struct {
+    uint32_t blocks, quarantine_latches, stop_failures, stop_refused, stop_unsafe, stop_abandoned;
+    uint32_t recover_scheduled, recover_refused;
+    int last_stop_error, last_recover_error;
+    const char *recover_trigger, *recover_why;
+} evidence;
+static void accel_block(void) { accel_blocked=true; quarantine_block=false; evidence.blocks++; }
 static void presenter_unlock(void)
 {
-    if (!accel_initializing && display_driver_refresh() && !accel_blocked) accel_blocked=quarantine_block=true;
+    if (!accel_initializing && display_driver_refresh() && !accel_blocked) {
+        accel_blocked=quarantine_block=true;
+        evidence.quarantine_latches++;
+    }
     batch_video_first=batch_video_end=0;
     batch_video_generation=device.generation;
     if (!accel_initializing && !accel_blocked) batch_video_end=offscreen_end(&batch_video_first);
@@ -997,6 +1007,44 @@ void fbdev_cursor_hide(void)
     presenter_unlock();
 }
 
+/* fx-selftest2 (fbdev.h). The presenter excludes the desktop's cursor
+ * requests, so the driver's CRTC read-back cannot interleave with them; a
+ * mode change, an engine request between its slices or a batch owner keeps
+ * the read-back out (cursor -EBUSY). */
+int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
+{
+    *out = (struct fbdev_selftest){.cursor = -ENODEV};
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    out->initialized = true;
+    out->initializing = accel_initializing; out->queued = accel_queued;
+    out->blocked = accel_blocked; out->quarantine_block = quarantine_block;
+    out->accelerated = acceleration && !accel_initializing;
+    out->capabilities = out->accelerated ? acceleration->capabilities(acceleration->ctx) : 0;
+    uint32_t first = 0, end = out->accelerated ? offscreen_end(&first) : 0;
+    out->offscreen_rows = end > first ? end - first : 0;
+    out->blocks = evidence.blocks; out->quarantine_latches = evidence.quarantine_latches;
+    out->stop_failures = evidence.stop_failures; out->stop_refused = evidence.stop_refused;
+    out->stop_unsafe = evidence.stop_unsafe; out->stop_abandoned = evidence.stop_abandoned;
+    out->last_stop_error = evidence.last_stop_error;
+    out->recover_scheduled = __atomic_load_n(&evidence.recover_scheduled, __ATOMIC_RELAXED);
+    out->recover_refused = __atomic_load_n(&evidence.recover_refused, __ATOMIC_RELAXED);
+    out->last_recover_error = __atomic_load_n(&evidence.last_recover_error, __ATOMIC_RELAXED);
+    out->last_recover_trigger = __atomic_load_n(&evidence.recover_trigger, __ATOMIC_RELAXED);
+    out->last_recover_why = __atomic_load_n(&evidence.recover_why, __ATOMIC_RELAXED);
+    if (adapter && adapter->evidence) {
+        struct display_driver_evidence e = {.cursor = -ENODEV};
+        bool owned = changing || accel_inflight || render3d_preparing || batch_owner || !live();
+        adapter->evidence(&e, read_cursor && !owned);
+        out->driver_evidence = true;
+        out->cursor = read_cursor && owned ? -EBUSY : e.cursor;
+        out->stop_resets = e.stop_resets; out->stop_reset_error = e.stop_reset_error;
+        out->recoveries = e.recoveries;
+    }
+    presenter_unlock();
+    return 0;
+}
+
 /* VBE 3.0 functions 01h/02h: a mode can change its LFB address. Reject RAM
  * aliases and invalid RGB masks before claiming or mapping the result. */
 int fbdev_mode_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
@@ -1058,6 +1106,12 @@ int fbdev_change_begin(void)
         bool unsafe=e && !transient && !acceleration->cpu_ready(acceleration->ctx);
         if (e) klog("[display] revoke_failed step=accel-stop driver=%s error=%d continuation=%s",
             adapter ? adapter->id : "unbound",e,transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
+        if (e) {
+            evidence.stop_failures++; evidence.last_stop_error=e;
+            if (transient) evidence.stop_refused++;
+            else if (unsafe) evidence.stop_unsafe++;
+            else evidence.stop_abandoned++;
+        }
         if (transient || unsafe) { changing = false; presenter_unlock(); return e; }
         if (e) {
             /* The driver hides its cursor and gives up the leases it can
@@ -1124,8 +1178,14 @@ static int recover_check(const char *trigger, const char **why)
 }
 static void recover_record(const char *trigger, const char *why, int e)
 {
-    if (why) klog("[accel] recover trigger=%s driver=%s result=%s reason=%s error=%d",
+    if (!why) return;
+    klog("[accel] recover trigger=%s driver=%s result=%s reason=%s error=%d",
         trigger, adapter ? adapter->id : "unbound", e ? "refused" : "scheduled", why, e);
+    /* Recorded outside the presenter: single-word stores, counters atomic. */
+    __atomic_add_fetch(e ? &evidence.recover_refused : &evidence.recover_scheduled, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&evidence.recover_trigger, trigger, __ATOMIC_RELAXED);
+    __atomic_store_n(&evidence.recover_why, why, __ATOMIC_RELAXED);
+    __atomic_store_n(&evidence.last_recover_error, e, __ATOMIC_RELAXED);
 }
 /* Outside any display lock: a quarantined, idle-proven accelerator is
  * stopped and the production marker/start/self-test runs again. EBUSY:

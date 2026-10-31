@@ -71,6 +71,31 @@ class AccelerationTests(unittest.TestCase):
                         *map(str, sources), "-o", str(out / "desktop_accel_test")], check=True)
         subprocess.run([str(out / "desktop_accel_test")], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_selftest_frames(self):
+        # fx-selftest2: the desktop's self-test display scripts through the
+        # production compositor (engine and software moves, no window, a frame
+        # that never comes). Leak detection stays on.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c", "selftest_frames.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/selftest_frames_test.c"]
+        with tempfile.TemporaryDirectory(prefix="selftest-frames-", dir=out) as directory:
+            binary = Path(directory) / "selftest_frames_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("desktop self-test scripts: accel state, engine and software moves, no window, incomplete PASS", result.stdout)
+            for line in result.stdout.splitlines():
+                if line.startswith("[selftest] "):
+                    self.assertLessEqual(len(line), 240)   # sys_debug_write's bound
+
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden
         # frames of each state and switch. CIUKI_RECORD_POINTER=1 rewrites

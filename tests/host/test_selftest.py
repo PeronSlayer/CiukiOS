@@ -71,9 +71,10 @@ class SelftestTests(unittest.TestCase):
 
     def test_check_table_skips_cleanly_and_passes_the_t23_profile(self):
         # sec-user-06: security.kdf passes on any CPU; registry_backup and lock_latency need the desktop.
-        self.assertIn('bare: 3 passed, 1 failed, 30 skipped', self.checks_out)
-        self.assertIn('t23: 33 passed, 0 failed, 1 skipped', self.checks_out)
-        self.assertIn('t23 without 3D: 31 passed, 1 failed, 2 skipped', self.checks_out)
+        # fx-selftest2: the six basics skip on the bare machine and pass on the T23 profile.
+        self.assertIn('bare: 3 passed, 1 failed, 36 skipped', self.checks_out)
+        self.assertIn('t23: 39 passed, 0 failed, 1 skipped', self.checks_out)
+        self.assertIn('t23 without 3D: 37 passed, 1 failed, 2 skipped', self.checks_out)
         self.assertIn('selftest checks: 0 failures', self.checks_out)
         self.assertIn('KDF timing: threshold, WARN, partial sampling and deadline enforced', self.checks_out)
 
@@ -84,25 +85,72 @@ class SelftestTests(unittest.TestCase):
         for r in (log, serial):
             self.assertTrue(r['complete'])
             self.assertEqual(r['problems'], [])
-            self.assertEqual(r['counts'], {'passed': 33, 'failed': 0, 'skipped': 1, 'checks': 34})
+            self.assertEqual(r['counts'], {'passed': 39, 'failed': 0, 'skipped': 1, 'checks': 40})
             self.assertEqual((r['run'], r['build'], r['os']), ('0badf00d', '12345678', '1.0.1_alpha'))
         self.assertEqual(report.compare(log, serial), [])
         self.assertEqual(log['details'], serial['details'])
         self.assertEqual([c['id'] for c in log['checks']], [row[1] for row in check_table()])
         status, text = self.cli(self.dir / 'T23.LOG', self.dir / 't23-serial.txt')
         self.assertEqual(status, 0)
-        self.assertIn('Result: 33 passed, 0 failed, 1 skipped of 34 checks in 37.2 s (complete)', text)
+        self.assertIn('Result: 39 passed, 0 failed, 1 skipped of 40 checks in 53.3 s (complete)', text)
         self.assertIn('SKIP optical.disc (no_disc)', text)
+        self.assertIn('Basics: display.win32_mode PASS, display.accel_after PASS, display.pointer PASS, '
+                      'desktop.frame_time PASS, storage.large_read PASS, system.idle PASS', text)
 
     def test_bare_machine_report(self):
         log = report.load(self.dir / 'BARE.LOG')
         self.assertTrue(log['complete'])
-        self.assertEqual(log['counts'], {'passed': 3, 'failed': 1, 'skipped': 30, 'checks': 34})
+        self.assertEqual(log['counts'], {'passed': 3, 'failed': 1, 'skipped': 36, 'checks': 40})
         self.assertTrue(all('reason' in c['figures'] for c in log['checks'] if c['status'] != 'pass'))
         self.assertEqual(report.compare(log, report.load(self.dir / 'bare-serial.txt')), [])
         status, text = self.cli(self.dir / 'BARE.LOG')
         self.assertEqual(status, 1)
         self.assertIn('FAIL desktop.start (89800 ms): ', text)
+
+    def test_trial_report_names_every_basic(self):
+        # fx-selftest2: the whole table in the state of the T23 trial (image
+        # 74f361b1): each basic fails with the trial's reason and figures.
+        self.assertIn('fx-selftest2 basics: 40 trial and threshold cases', self.checks_out)
+        self.assertIn('fx-selftest2 basics: DOS file path after a DOS VM run', self.checks_out)
+        self.assertIn('t23 trial 74f361b1: 30 passed, 8 failed, 2 skipped', self.checks_out)
+        log = report.load(self.dir / 'TRIAL.LOG')
+        serial = report.load(self.dir / 'trial-serial.txt')
+        self.assertEqual(report.compare(log, serial), [])
+        self.assertEqual(log['details'], serial['details'])
+        for r in (log, serial):
+            self.assertTrue(r['complete'])
+            self.assertEqual(r['problems'], [])
+            self.assertEqual(r['counts'], {'passed': 30, 'failed': 8, 'skipped': 2, 'checks': 40})
+        checks = {c['id']: c for c in log['checks']}
+        expected = {
+            'display.win32_mode': 'mode_set', 'display.accel_after': 'abandoned',
+            'display.pointer': 'hw_cursor_visible', 'desktop.frame_time': 'move_frame_time',
+            'storage.large_read': 'native_reopen_walk', 'system.idle': 'device_work,switch_rate,log_volume,idle_low',
+        }
+        for check_id, reason in expected.items():
+            self.assertEqual((checks[check_id]['status'], checks[check_id]['figures']['reason']), ('fail', reason))
+        accel = checks['display.accel_after']['figures']
+        self.assertEqual((accel['abandoned'], accel['stop_error'], accel['stop_resets'], accel['recover_refused']),
+                         ('3', '-5', '3', '1'))
+        self.assertEqual(accel['r3d'], 'state_unreadable:00048584:ffffffff')
+        self.assertEqual(checks['display.win32_mode']['figures']['failed_stage'], 'framebuffer-begin')
+        idle = checks['system.idle']['figures']
+        self.assertEqual((idle['idle_pm'], idle['device_pm'], idle['switches_s'], idle['log_bytes']),
+                         ('777', '125', '7300', '327680'))
+        reads = checks['storage.large_read']['figures']
+        self.assertEqual((reads['native_reopen_max'], reads['dos_reopen_max'], reads['bound']), ('36230', '36230', '32'))
+        frames = checks['desktop.frame_time']['figures']
+        self.assertEqual((frames['move_us'], frames['move_limit_us']), ('48000', '16667'))
+        details = [d['figures'] for d in log['details'] if d['id'] == 'display.accel_after']
+        self.assertIn({'recover_error': '-5', 'recoveries': '0', 'recover_trigger': 'render3d_fault',
+                       'recover_why': 'stop_refused'}, details)
+        status, text = self.cli(self.dir / 'TRIAL.LOG', self.dir / 'trial-serial.txt')
+        self.assertEqual(status, 1)
+        self.assertIn('Basics: display.win32_mode FAIL (mode_set), display.accel_after FAIL (abandoned), '
+                      'display.pointer FAIL (hw_cursor_visible), desktop.frame_time FAIL (move_frame_time), '
+                      'storage.large_read FAIL (native_reopen_walk), system.idle FAIL '
+                      '(device_work,switch_rate,log_volume,idle_low)', text)
+        self.assertIn('FAIL display.accel_after (600 ms): ', text)
 
     def test_model_sample_json_and_continuations(self):
         status, text = self.cli('--json', self.dir / 'SELFTEST.LOG', self.dir / 'serial.txt')
@@ -158,7 +206,7 @@ class SelftestTests(unittest.TestCase):
                 with self.assertRaises(report.ReportError):
                     report.parse_log(text)
         flagged = {
-            'summary': good.replace('SUMMARY passed=33', 'SUMMARY passed=32', 1),
+            'summary': good.replace('SUMMARY passed=39', 'SUMMARY passed=38', 1),
             'skip reason': good.replace(' reason=no_disc', '', 1),
             'twice': good.replace('PASS memory.start', 'PASS serial.uart', 1),
         }
@@ -202,9 +250,11 @@ class SelftestTests(unittest.TestCase):
         ids = [row[1] for row in rows]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue(all(report.CHECK_ID.fullmatch(i) for i in ids))
+        phase_max = int(re.search(r'#define PHASE_MAX (\d+)u', (ROOT / 'src/kernel/probes/selftest.c').read_text())[1])
+        self.assertEqual(phase_max, 40)
         for phase in ('selftest_phase1', 'selftest_phase2'):
-            self.assertLessEqual(sum(row[0] == phase for row in rows), 32)  # PHASE_MAX
-        self.assertLessEqual(sum(row[2] for row in rows), 600000)  # worst case ten minutes
+            self.assertLessEqual(sum(row[0] == phase for row in rows), phase_max)
+        self.assertLessEqual(sum(row[2] for row in rows), 720000)  # fx-selftest2: worst case twelve minutes
         design = (ROOT / 'docs/design/self-test.md').read_text()
         for phase, check_id, limit in rows:
             self.assertRegex(design, rf'\| `{re.escape(check_id)}` \| {limit // 1000} s \|')
@@ -243,6 +293,31 @@ class SelftestTests(unittest.TestCase):
         self.assertIn('#define SELFTEST_DEVICE_ID 0x7F000u',
                       (ROOT / 'src/kernel/include/ciuki/selftest.h').read_text())
         self.assertIn('"/FSTEST.COM"', (ROOT / 'scripts/build_dos_image.py').read_text())
+
+    def test_basics_wiring(self):
+        # fx-selftest2: the request names the kernel sends, the desktop
+        # handles and answers; the Savage read-back touches no new register.
+        checks = (ROOT / 'src/kernel/core/selftest_checks.c').read_text()
+        desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
+        frames = (ROOT / 'apps/desktop/selftest_frames.c').read_text()
+        for request, figure in (('accel-state', 'desktop_accel'), ('frame-test', 'desktop_frames')):
+            self.assertIn(f'desktop_answer("{request}", "{figure}"', checks)
+            self.assertIn(f'"{request}"', desktop)
+            self.assertIn(f'[selftest] {figure} ', frames)
+        self.assertIn('if (!gate && d->shell && d->presents) selftest_frames_turn(d);', desktop)
+        build = (ROOT / 'apps/desktop/build_desktop.py').read_text()
+        self.assertIn('"desktop.c", "selftest_frames.c",', build)
+        self.assertIn('void selftest_request_figure(const char *request, const char *figure)',
+                      (ROOT / 'src/kernel/probes/selftest.c').read_text())
+        register = (ROOT / 'src/kernel/drivers/video/s3savage/s3savage_register.c').read_text()
+        self.assertIn('.evidence=savage2d_evidence', register)
+        savage = (ROOT / 'src/kernel/drivers/video/s3savage/savage2d.c').read_text()
+        body = savage.split('static int cursor_readback(void)', 1)[1].split('\n}\n', 1)[0]
+        self.assertEqual(sorted(set(re.findall(r'port_cr_(?:read|write)\(s, (0x[0-9a-f]+)', body))),
+                         ['0x38', '0x39', '0x45'])   # CR45 bit 0 and the extension keys it already uses
+        self.assertNotIn('write32', body)
+        owner = (ROOT / 'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
+        self.assertIn('r->expected=device.expected; r->actual=device.actual;', owner)
 
     def test_fstest_payload(self):
         binary = self.dir / 'FSTEST.COM'

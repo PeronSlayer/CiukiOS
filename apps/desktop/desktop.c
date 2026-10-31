@@ -33,6 +33,7 @@
 #include <ciuki/raw.h>
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
+#include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
 #endif
 #include <ciuki/runtime.h>
 #include <ciuki/channel.h>
@@ -2088,7 +2089,7 @@ static void startup_launch(struct desktop *d,const char *name)
  * inventory row 0x7F000 asks for one DOS box ("launch-dosbox", once per
  * generation) and finally carries "Self-test complete: N passed, M failed,
  * K skipped" (or "Self-test stalled in <check>"), shown as a dialog. */
-static struct { int boot; uint32_t launched, shown, backup; uint64_t next_ns; } selftest_view;
+static struct { int boot; uint32_t launched, shown, backup, frames; uint64_t next_ns; } selftest_view;
 #ifdef __i386__
 /* sec-user-06 (S2-6): "registry-backup" asks for one synchronous Registry
  * Checker backup through the SYSTEM registry broker, the request whose 5 s
@@ -2107,6 +2108,27 @@ static void selftest_registry_backup(void)
     if (n>0 && n<(int)sizeof(line)) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
 }
 #endif
+/* fx-selftest2: one step of a running display script per service turn,
+ * before the frame decision; its answer is a "[selftest] " debug line. */
+static int selftest_frames_running(void)
+{
+#ifdef __i386__
+    return selftest_view.boot && desk_selftest_kind();
+#else
+    return 0;
+#endif
+}
+static void selftest_frames_turn(struct desktop *d)
+{
+#ifdef __i386__
+    if (!selftest_frames_running()) return;
+    char line[240];
+    int n=desk_selftest_turn(d,monotonic(),line,sizeof(line));
+    if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+#else
+    (void)d;
+#endif
+}
 static void selftest_poll(struct desktop *d)
 {
 #ifdef __i386__
@@ -2122,6 +2144,11 @@ static void selftest_poll(struct desktop *d)
             if (selftest_view.launched!=v->generation) { selftest_view.launched=v->generation; startup_launch(d,"dosbox"); }
         } else if (!strcmp(v->reason,"registry-backup")) {   /* sec-user-06 */
             if (selftest_view.backup!=v->generation) { selftest_view.backup=v->generation; selftest_registry_backup(); }
+        } else if (!strcmp(v->reason,"accel-state") || !strcmp(v->reason,"frame-test")) {   /* fx-selftest2 */
+            if (selftest_view.frames!=v->generation) {
+                selftest_view.frames=v->generation;
+                desk_selftest_begin(d,v->reason[0]=='a' ? DESK_SELFTEST_ACCEL : DESK_SELFTEST_FRAMES,d->now_ns);
+            }
         } else if (!strncmp(v->reason,"Self-test ",10) && selftest_view.shown!=v->generation) {
             selftest_view.shown=v->generation;
             char text[200];
@@ -3781,6 +3808,7 @@ int main(int argc, char **argv)
         /* fx-15: state changes of this turn that no path invalidated
          * (window shown or hidden, caption, task button, popup) become
          * damage before the frame decision, not only once a frame runs. */
+        if (!gate && d->shell && d->presents) selftest_frames_turn(d);
         desk_scene_reconcile(d);
         int render_ready=gate || desk_frame_due(d,monotonic());
         uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_stage(STALL_RENDER);
@@ -3911,6 +3939,9 @@ int main(int argc, char **argv)
          * work, never the normal desktop's idle policy. */
         if (gate && wait>10000000ull) wait=10000000ull;
         if (cache_more && wait>1000000ull) { wait=1000000ull; pause_reason=PAUSE_CACHE; }
+        /* fx-selftest2: a running display script steps once a frame, not
+         * once an idle wait (up to a second). */
+        if (selftest_frames_running() && wait>DESK_FRAME_NS) wait=DESK_FRAME_NS;
         if (!d->startup.done && d->startup.deadline && d->startup.deadline>sleep_now &&
             d->startup.deadline-sleep_now<wait) wait=d->startup.deadline-sleep_now;
         loop_turn(wait);

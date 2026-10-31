@@ -47,6 +47,14 @@ struct display_selftest_result {
 };
 #define DISPLAY_ATTEMPT_FILES 3
 struct render3d_family;
+/* fx-selftest2: see display_driver.evidence. cursor 1/0 or a negative errno;
+ * stop_resets: bounded engine resets of a failed stop (error of the last);
+ * recoveries: quarantine recoveries this boot. */
+struct display_driver_evidence {
+    int cursor;
+    uint32_t stop_resets, recoveries;
+    int stop_reset_error;
+};
 struct display_driver {
     const char *id, *name;
     const struct display_match *matches;
@@ -109,6 +117,12 @@ struct display_driver {
      * self-test); 0 or a refusal with *why. */
     bool (*recoverable)(const char *trigger, const char **why);
     int (*recover)(const char **why);
+    /* fx-selftest2, optional, presenter held, bounded: the driver's own
+     * evidence for the self-test. With read_cursor it reads back the
+     * hardware cursor enable through its existing register accessor (the
+     * bit its cursor_show writes and verifies); otherwise, or when it cannot
+     * read now, cursor is a negative errno. No new register programming. */
+    void (*evidence)(struct display_driver_evidence *, bool read_cursor);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership
