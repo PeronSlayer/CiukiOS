@@ -158,25 +158,50 @@ uint16_t vga_hardware_capture_pages(cvga_state *v, const struct vga_hardware_bus
 { return capture(v,b,pages,expired,ctx,true); }
 uint16_t vga_hardware_capture_service(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages, bool palette)
 { return capture(v,b,pages,0,0,palette); }
-static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blank)
+/* fx-modex: QEMU's std VGA keeps the planes compacted by display address:
+ * while CRTC 14h bit 6 (doubleword addressing) is set it shifts a CPU plane
+ * offset right by two (hw/display/vga.c v11.1.2, vga_mem_writeb/readb), so
+ * plane bytes 4n..4n+3 are one QEMU cell and the last store wins. QEMU's
+ * scanout shows that cell as display address n, which the model's physical
+ * layout keeps in plane byte 4n (virtual_vga.h). On IBM VGA the CRTC mode
+ * changes only the scan address (Technical Reference 2-72, 2-74) and the
+ * four bytes are distinct, so their order is free. Storing byte 4n of each
+ * group last gives both adapters the model's displayed byte. a is a
+ * multiple of four; dw is the adapter's CR14 bit 6 while the stores run. */
+static void put_group(const cvga_state *v, const struct vga_hardware_bus *b, unsigned p, unsigned a, bool dw)
 {
-    registers(v,b,1); planar(b);
-    for (unsigned p=0;p<4;p++) {
-        indexed(b,0x3C4,2,1u<<p);
-        for (unsigned a=0;a<CVGA_PLANE_SIZE;a++) {
-            b->write(b->arg,a,v->plane[p][a]);
-            if ((a&255)==255) kpreempt_point();
-        }
+    for (unsigned k=1;k<=4;k++) {
+        unsigned at=dw ? a+(k&3) : a+k-1;
+        b->write(b->arg,at,v->plane[p][at]);
     }
-    /* Load latches through a temporary byte, then restore the original byte
-     * with mode-0 writes (writes do not load latches). No reserved guest byte. */
+}
+/* Load latches through a temporary byte, then restore the original byte
+ * with mode-0 writes (writes do not load latches). No reserved guest byte.
+ * With doubleword addressing the temporary byte shares QEMU's cell with
+ * byte FFFCh, which goes back last (put_group). */
+static void latch_load(const cvga_state *v, const struct vga_hardware_bus *b, bool dw)
+{
     for (unsigned p=0;p<4;p++) {
         indexed(b,0x3C4,2,1u<<p); b->write(b->arg,0xFFFF,v->latch[p]);
     }
     b->read(b->arg,0xFFFF);
     for (unsigned p=0;p<4;p++) {
         indexed(b,0x3C4,2,1u<<p); b->write(b->arg,0xFFFF,v->plane[p][0xFFFF]);
+        if (dw) b->write(b->arg,0xFFFC,v->plane[p][0xFFFC]);
     }
+}
+static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blank)
+{
+    registers(v,b,1); planar(b);
+    bool dw=(v->crtc[0x14]&0x40)!=0;    /* registers() loaded the model's CRTC */
+    for (unsigned p=0;p<4;p++) {
+        indexed(b,0x3C4,2,1u<<p);
+        for (unsigned a=0;a<CVGA_PLANE_SIZE;a+=4) {
+            put_group(v,b,p,a,dw);
+            if ((a&255)==252) kpreempt_point();
+        }
+    }
+    latch_load(v,b,dw);
     registers(v,b,blank); indexes(v,b);
 }
 void vga_hardware_load(const cvga_state *v, const struct vga_hardware_bus *b) { load(v,b,0); }
@@ -206,25 +231,24 @@ bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *
     }
     if (memory) {
         cpu_planes(v,b);
+        /* The stores run before the registers below: the adapter's CRTC is
+         * still the one the transfer began with. */
+        bool dw=(was->crtc[0x14]&0x40)!=0;
         unsigned n=0;
         for (unsigned p=0;p<4;p++) {
             indexed(b,0x3C4,2,1u<<p);
             for (unsigned i=0;i<CVGA_DIRTY_BYTES;i++) for (unsigned bit=0;bit<8;bit++) {
                 if (!(damage[p][i]&(1u<<bit))) continue;
                 unsigned a=(i*8u+bit)*CVGA_DIRTY_GRANULE;
-                for (unsigned k=0;k<CVGA_DIRTY_GRANULE;k++) {
-                    b->write(b->arg,a+k,v->plane[p][a+k]);
-                    if (!(++n&255)) kpreempt_point();
+                for (unsigned k=0;k<CVGA_DIRTY_GRANULE;k+=4) {
+                    put_group(v,b,p,a+k,dw);
+                    if (!((n+=4)&255)) kpreempt_point();
                 }
             }
         }
         bool latches=false;
         for (unsigned p=0;p<4;p++) latches|=was->latch[p]!=v->latch[p];
-        if (latches) { /* as load(): through a temporary byte, then restored */
-            for (unsigned p=0;p<4;p++) { indexed(b,0x3C4,2,1u<<p); b->write(b->arg,0xFFFF,v->latch[p]); }
-            b->read(b->arg,0xFFFF);
-            for (unsigned p=0;p<4;p++) { indexed(b,0x3C4,2,1u<<p); b->write(b->arg,0xFFFF,v->plane[p][0xFFFF]); }
-        }
+        if (latches) latch_load(v,b,dw); /* as load() */
         cpu_planes_end(v,b);
     }
     for (unsigned i=1;i<5;i++) if (was->seq[i]!=v->seq[i]) indexed(b,0x3C4,i,v->seq[i]);

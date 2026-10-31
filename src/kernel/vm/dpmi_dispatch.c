@@ -288,6 +288,13 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
     }
     case 0x20: case 0x27:
         return dpmi_terminate_int(v, f, n, 0);
+    case 0x10: {
+        /* fx-modex: the BIOS calls with a pointer the MS-DOS extensions
+         * support (palette, DAC block, write string; dpmi_dos.c). */
+        int e = dpmi_dos_int10(v, f);
+        if (e != -ENOSYS) return e;
+        break;
+    }
     default: break;
     }
     return dpmi_to_real_int(v, f, DPMI_REC_REFLECT, n, 0) ? -ENOSPC : 0;
