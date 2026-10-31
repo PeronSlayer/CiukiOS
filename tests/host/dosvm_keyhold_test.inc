@@ -62,19 +62,19 @@ static void test_keyhold(void)
         CHECK(dosvm_kbd_event(v, 0x15, 1) && dosvm_kbd_event(v, 0x15, 0));
         CHECK(dosvm_kbd_event(v, 0x1F, 1) && dosvm_kbd_event(v, 0x1F, 0));
         unsigned s_down = 0;
-        keyhold_run(v, mode, &g, 60000, 0x15, &down);
-        keyhold_run(v, mode, &g, 140000, 0x1F, &s_down);
+        keyhold_run(v, mode, &g, DOSVM_KBD_HOLD_US, 0x15, &down);
+        keyhold_run(v, mode, &g, DOSVM_KBD_HOLD_US + 80000, 0x1F, &s_down);
         static const uint8_t ys[] = {0x15, 0x95, 0x1F, 0x9F};
         keyhold_expect(&g, ys, sizeof(ys), "Y+S", mode);
         printf("fx-keyhold back-to-back make/break mode=%u: Y down in %u of %u frames, S down in %u frames\n",
-               mode, down, 60000 / KEYHOLD_FRAME_US, s_down);
+               mode, down, DOSVM_KBD_HOLD_US / KEYHOLD_FRAME_US, s_down);
         CHECK(down >= 1 && s_down >= 1 && !g.table[0x15] && !g.table[0x1F] && !v->kbd.count);
         CHECK(v->monitor.stats.delivered[1] == 4 && !v->kbd.stats.drops);
         if (down < min_down) min_down = down;
 #ifdef DOSVM_KBD_HOLD_US
         CHECK(v->kbd.stats.paced == 2);
         /* 2: a break that arrives after the hold elapsed is not delayed. */
-        CHECK(dosvm_kbd_event(v, 0x1E, 1)); keyhold_run(v, mode, &g, 100000, 0x1E, &down);
+        CHECK(dosvm_kbd_event(v, 0x1E, 1)); keyhold_run(v, mode, &g, DOSVM_KBD_HOLD_US + 40000, 0x1E, &down);
         CHECK(g.table[0x1E] && dosvm_kbd_event(v, 0x1E, 0));
         keyhold_slice(v, mode, &g, 0x1E, &down);
         CHECK(!g.table[0x1E] && !v->kbd.count && v->kbd.stats.paced == 2);
@@ -85,7 +85,7 @@ static void test_keyhold(void)
         CHECK(dosvm_kbd_event(v, 0x148, 1) && dosvm_kbd_event(v, 0x148, 2) && dosvm_kbd_event(v, 0x148, 0));
         keyhold_run(v, mode, &g, 1000, 0xC8, &up);
         CHECK(g.at == at + 4 && g.got[at + 3] == 0x48 && v->kbd.hold_until && v->kbd.bytes[v->kbd.head] == 0xE0);
-        keyhold_run(v, mode, &g, 55000, 0xC8, &up);
+        keyhold_run(v, mode, &g, DOSVM_KBD_HOLD_US - 5000, 0xC8, &up);
         CHECK(g.at == at + 4 && g.table[0xC8]);
         keyhold_run(v, mode, &g, 10000, 0xC8, &up);
         CHECK(g.at == at + 6 && g.got[at + 4] == 0xE0 && g.got[at + 5] == 0xC8 && !g.table[0xC8] && up >= 3);

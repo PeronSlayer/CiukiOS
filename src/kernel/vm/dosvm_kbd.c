@@ -29,8 +29,11 @@ static void kbd_signal(struct dosvm *v)
  * as the PIT timeline advances. Only a make that guest code read from port
  * 60h (the game's own handler, or a poll) is paced: when only the ROM INT 9
  * translated it, the key is a character in the BIOS buffer and nothing in
- * the guest tracks its press, so DOS typing keeps its speed. 60 ms: at
- * least one frame of a game paced
+ * the guest tracks its press, so DOS typing keeps its speed. 120 ms (lead,
+ * 2026-10-31; first 60 ms): Cosmo polls isKeyDown[] once per 140 Hz-paced
+ * frame of several ticks and still missed a 60 ms press on a slowed VM
+ * (calibration 15418291), so the hold now matches a typical human press and
+ * covers at least one frame of a game paced
  * by the 18.2 Hz BIOS tick (54.9 ms) and so of every faster loop (70 Hz VGA
  * 14.3 ms, 35 Hz 28.6 ms); below the shortest typical human key hold (about
  * 70-170 ms, BB-MAS keystroke data, arXiv 1912.02736) and far below the
