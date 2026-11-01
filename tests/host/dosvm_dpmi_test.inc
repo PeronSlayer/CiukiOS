@@ -1294,6 +1294,82 @@ static void test_dpmi_if_high_flags(void)
  * (push 40h / pop es / mov bx,es:[6Eh]); without it the Warcraft II demo
  * stopped with "DOS/4GW Professional error (2001): exception 0Dh at
  * C7:000014AF" and ES=0. */
+/* fx-fsload: PM INT 21h AH=2Ch from the virtual BIOS clock (dosvm_bios.c
+ * dosvm_dos_time). The unified kernel's INT 21h entry, as dos_file_vm.c
+ * reports it for a bound kernel; 0: no bound kernel. */
+static uint32_t kernel_int21;
+bool dosvm_file_kernel_int21(const struct dosvm *v, uint32_t vector) { (void)v; return kernel_int21 && vector == kernel_int21; }
+/* FreeDOS 2043 kernel/sysclk.c clk_driver C_INPUT, verbatim in 32 bits. */
+static void freedos_time(uint32_t pc_ticks, uint16_t *cx, uint16_t *dx)
+{
+    uint32_t ticks = 5 * pc_ticks;
+    ticks = ((ticks / 59659u) << 16) + ((ticks % 59659u) << 16) / 59659u;
+    int tmp = (int)(ticks / 6000);
+    *cx = (uint16_t)((tmp / 60) << 8 | tmp % 60);
+    tmp = (int)(ticks % 6000);
+    *dx = (uint16_t)((tmp / 100) << 8 | tmp % 100);
+}
+static void time_ticks(struct dosvm *v, uint32_t ticks)
+{
+    v->bios_ticks = ticks; v->bios_tick_at = g_ticks; v->bios_guest_pending = 0;
+    v->bios_wall_clocks = v->bios_elapsed_ticks = 0; v->bios_fraction = 0;
+    CHECK(!dosvm_write(v, 0x46C, &ticks, 4));
+}
+/* The call went to real mode: answer there and come back. */
+static void time_reflected(struct dosvm *v)
+{
+    CHECK(!in_pm() && cur.tf.cs == DOS_SEG && !cur.tf.eip);
+    cur.tf.ecx = (cur.tf.ecx & ~0xFFFFu) | 0x5A5A;
+    step(v, 13, 0);                     /* IRET at 0050:0000 */
+    CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+    step(v, 13, 0);
+    CHECK(in_pm() && r16(cur.tf.ecx) == 0x5A5A);
+}
+static void test_dpmi_get_time(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) {
+        struct dosvm *v = dpmi_vm(true);
+        v86_start(); enter(v, bits != 0);
+        CHECK(in_pm());
+        kernel_int21 = (uint32_t)DOS_SEG << 16;  /* dpmi_vm's IVT 21h: 0050:0000 */
+        static const uint32_t samples[] = {0, 1, 18, 1092, 65535, 65536, 786432, 1573039};
+        for (unsigned i = 0; i < sizeof(samples) / sizeof(*samples) + 64; i++) {
+            uint32_t t = i < 8 ? samples[i] : (uint32_t)((uint64_t)(i - 8) * 0x1800B0u / 64u + i);
+            time_ticks(v, t);
+            uint16_t cx, dx; freedos_time(t, &cx, &dx);
+            cur.tf.eax = 0xA5A52C19; cur.tf.ecx = 0xC0DE0000u; cur.tf.edx = 0xF00D0000u;
+            unsigned calls = dos_calls, depth = v->dpmi.depth;
+            pm_int(v, 0x21);
+            CHECK(in_pm() && v->dpmi.depth == depth && dos_calls == calls);
+            CHECK(cur.tf.eax == 0xA5A52C19 && cur.tf.ecx == (0xC0DE0000u | cx) && cur.tf.edx == (0xF00D0000u | dx));
+            CHECK(v->bios_ticks == t && !v->midnight);
+        }
+        uint16_t cx, dx; freedos_time(1573039, &cx, &dx);
+        CHECK(cx == 0x173B && (dx >> 8) == 59);  /* 23:59:59 at the last tick of the day */
+        /* Each guard sends the call to real mode, as before: no bound
+         * kernel, a real-mode INT 21h hook, an INT 1Ah hook, a pending
+         * midnight (the kernel's INT 1Ah consumes it and advances its day
+         * count), and the midnight flag stays untouched by the guard. */
+        for (unsigned guard = 0; guard < 4; guard++) {
+            time_ticks(v, 1000);
+            uint16_t hook[2] = {0x1A0, 0xF000};
+            if (guard == 0) kernel_int21 = 0;
+            if (guard == 1) kernel_int21 = (uint32_t)0x7000 << 16;
+            if (guard == 2) { hook[0] = 0x0010; hook[1] = 0x7000; }
+            if (guard == 3) v->midnight = 1;
+            CHECK(!dosvm_write(v, 0x1A * 4, hook, 4));
+            cur.tf.eax = 0x2C00;
+            pm_int(v, 0x21);
+            time_reflected(v);
+            CHECK(guard != 3 || v->midnight == 1);
+            v->midnight = 0; kernel_int21 = (uint32_t)DOS_SEG << 16;
+            hook[0] = 0x1A0; hook[1] = 0xF000; CHECK(!dosvm_write(v, 0x1A * 4, hook, 4));
+        }
+        kernel_int21 = 0;
+        destroy(v, true); empty();
+    }
+    puts("fx-fsload PM INT 21h AH=2Ch: FreeDOS clock-driver value from 40:6Ch without reflection; RM hooks, no kernel and pending midnight still reflect PASS");
+}
 static void test_dpmi_bios_selector(void)
 {
     for (unsigned bits = 0; bits < 2; bits++) {
@@ -1600,6 +1676,7 @@ static void test_dpmi(void)
     test_dpmi_rm_soft();
     test_dpmi_if_high_flags();
     test_dpmi_bios_selector();
+    test_dpmi_get_time();
     test_dpmi_nested_flags_images();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_dpmi_flags_alias_reuse();

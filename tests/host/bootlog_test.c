@@ -331,6 +331,39 @@ static void batching_and_cadence(void)
     CHECK(!bootlog_shutdown());
     puts("bootlog: 4KiB-aligned physical writes, one-second full batches, 10-second statistic tails/high water, metadata, shutdown EOF and clock wrap PASS");
 }
+/* fx-fsload: every drain write's barrier is itself logged (cache.c,
+ * "[storage] barrier ... error=0", coalescible). A protected line asks for
+ * the bytes up to its mark; the barrier records after it wait for the next
+ * pressure, a full batch or their own ten-second window. */
+static unsigned self_barriers;
+static void barrier_record(const char *data, unsigned n)
+{
+    (void)data;(void)n;self_barriers++;
+    static const char line[]="[storage] barrier task=storage-writer#15 start_ms=1 end_ms=2 ms=1 bytes=4096 error=0\n";
+    bootlog_capture_ring(line,sizeof(line)-1);
+}
+static void self_barrier_pressure(void)
+{
+    reset_model(); CHECK(!bootlog_activate(&fs,true,1));
+    static char prefix[BOOTLOG_PROTECTED]; memset(prefix,'P',sizeof(prefix)); prefix[sizeof(prefix)-1]='\n';
+    bootlog_capture(prefix,sizeof(prefix)); /* the protected prefix is full, as at runtime */
+    while (snapshot().queued) { model_now+=BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain()); }
+    device_write=barrier_record; self_barriers=0;
+    uint64_t writes=snapshot().writes; unsigned events=0;
+    /* One protected periodic line every 5 s ([net] stack), the storage
+     * writer's 10 ms cadence, one minute. */
+    for (unsigned pass=0;pass<6000;pass++) {
+        model_now+=10;
+        if (pass%500==0) { static const char net[]="[net] stack ifaces=1 rx=1 tx=1\n"; bootlog_capture_ring(net,sizeof(net)-1); events++; }
+        if (bootlog_due(model_now)) CHECK(!bootlog_drain());
+    }
+    unsigned physical=(unsigned)(snapshot().writes-writes);
+    /* One write per pressure event; each sparse barrier tail joins the next. */
+    CHECK(events==12 && physical<=events+1 && self_barriers==physical);
+    device_write=NULL; /* the production cap: 8 barrier records a device per 2 s */
+    CHECK(!bootlog_shutdown() && !snapshot().queued);
+    printf("PASS fx-fsload self-barrier: protected_events=%u physical_writes=%u (one per event, no barrier-record chain)\n",events,physical);
+}
 static void stalled_metadata(void)
 {
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
@@ -726,4 +759,4 @@ static void shutdown_drain_owner(void)
     CHECK(!bootlog_shutdown() && !shutdown_pauses && !snapshot().active && !memcmp(disk,line,sizeof(line)-1));
     puts("bootlog: shutdown waits for the storage task's drain turn (39 ms T23 case), bounded refusal changes nothing, retry seals the log PASS");
 }
-int main(void) { report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+int main(void) { self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }

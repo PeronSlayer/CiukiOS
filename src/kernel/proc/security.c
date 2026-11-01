@@ -770,8 +770,9 @@ static void launch_failed(struct security_session *s, unsigned which, int error)
 void security_tick(void)
 {
     /* The reaper otherwise sleeps when no process exits; readiness and
-     * reassembly deadlines must not depend on a cooperative LOGON poll. */
-    if (g_ticks%100u==0) proc_notify();
+     * reassembly deadlines must not depend on a cooperative LOGON poll.
+     * fx-fsload: the PIT queues this every 100 ticks (pic_pit.c). */
+    proc_notify();
 }
 void security_poll(void)
 {

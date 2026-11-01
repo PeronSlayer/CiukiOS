@@ -255,6 +255,36 @@ void dosvm_bios_clock(struct dosvm *v)
     irq_restore(flags);
 }
 
+/* fx-fsload: INT 21h AH=2Ch (Get Time) from a DPMI client. Warcraft II polls
+ * it about 5000 times a second; each call was reflected to real mode, ran
+ * the CiukiDOS kernel's dispatcher, its CLOCK$ driver and INT 1Ah and came
+ * back: 24916 pm_int exits and 811 ms of monitor time per 5 s on the T23
+ * (trial 712f000a), about 32 us a call. Windows 98's DPMI host reflects the
+ * call to the V86 DOS as well (MS-DOS API Extensions for DPMI Hosts: no
+ * pointer, plain reflection); here it is answered when that reflection
+ * could only reach this monitor's own clock: the real-mode INT 21h vector
+ * is still the kernel's (no TSR hook) and INT 1Ah is still the BIOS stub.
+ * The value is the one the kernel's driver computes from the same BIOS
+ * tick count at 40:6Ch (FreeDOS 2043 sysclk.c, clk_driver C_INPUT, 32-bit
+ * arithmetic, CH=hour CL=minute DH=second DL=hundredths, AL unchanged).
+ * A pending midnight flag (40:70h) is left to the real-mode path, whose
+ * INT 1Ah AH=00h consumes it and advances the kernel's day count
+ * (rdpcclk.asm), so the date rolls over exactly as before. */
+bool dosvm_dos_time(struct dosvm *v, struct v86_frame *f)
+{
+    uint32_t i21, i1a;
+    if (!dosvm_file_kernel_int21 || dosvm_read(v, 0x21 * 4, &i21, 4) || dosvm_read(v, 0x1A * 4, &i1a, 4) ||
+        i1a != (0xF000u << 16 | 0x1A * 16) || !dosvm_file_kernel_int21(v, i21)) return false;
+    dosvm_pit_sync(v);
+    dosvm_bios_clock(v);
+    if (v->midnight) return false;
+    uint32_t ticks = 5 * v->bios_ticks;
+    ticks = ((ticks / 59659u) << 16) + ((ticks % 59659u) << 16) / 59659u;
+    unsigned minutes = ticks / 6000, rest = ticks % 6000;
+    low(&f->tf.ecx, (uint16_t)((minutes / 60) << 8 | minutes % 60));
+    low(&f->tf.edx, (uint16_t)((rest / 100) << 8 | rest % 100));
+    return true;
+}
 int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
 {
     uint16_t ax = f->tf.eax;

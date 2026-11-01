@@ -1284,6 +1284,8 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
     if (!s || !s->ready || s->stopped) return 0;
     unsigned running=0;
     for (unsigned d=0;d<26;d++) {
+        /* fx-fsload: an absent letter costs no namespace turn (see below). */
+        if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
         bool due=v->present && v->removable && v->fat.census && v->fat.mounted &&
@@ -1461,8 +1463,15 @@ int storage_writeback(struct storage *s, uint32_t now)
     /* cache_error is sticky per device. Do not turn one removable-media
      * failure into a global writer-service failure on every volume. */
     vfs_unlock(&s->vfs);
-    /* Delayed failures revoke the mount immediately, not just next commit. */
+    /* Delayed failures revoke the mount immediately, not just next commit.
+     * fx-fsload: this writer pass runs about 100 times a second; it took
+     * and released the namespace for each of the 26 letters here and in
+     * the census (5200 vfs_lock/vfs_unlock pairs a second, each unlock
+     * walking 26 drives), most of them for absent letters. present changes
+     * only under the namespace lock and is checked again under it; a
+     * letter that has just appeared waits for the next pass. */
     for (unsigned d = 0; d < 26; d++) {
+        if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v = &s->volumes[d];
         if (!v->present) { vfs_unlock(&s->vfs); continue; }

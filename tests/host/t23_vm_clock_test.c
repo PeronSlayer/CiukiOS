@@ -197,6 +197,10 @@ static void do_tick(void)
     uint32_t saved=flags; flags=0;
     struct trap_frame tf={.vector=0x20,.cs=coro_of(on_cpu)->preemptible ? 0x1b : 8};
     uint64_t start=cpu_irq_enter(&tf); timer_irq(&tf); cpu_irq_leave(start);
+    /* The trial's kernel queued the Win32 shared tick on every tick; since
+     * fx-fsload the top half publishes the page and queues the deferred
+     * part every 100 ticks. The controls keep the trial's per-tick turn. */
+    if (sc.f046 && g_ticks%SHARED_SERVICE_TICKS) kwork_queue(shared_tick_work,0);
     /* AC'97 buffer completion every 256 frames (5.333 ms). */
     if (g_ticks*3/16!=(g_ticks-1)*3/16) {
         refill_due=true; refill_irq_us=cycles;

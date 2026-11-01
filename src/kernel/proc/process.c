@@ -570,6 +570,7 @@ void w32_shared_tick(void)
 {
     security_tick();
     /* One page shared by every Win32 process (win32/counter.c): published
-     * once per tick, not once per process. */
+     * once per tick by the PIT top half, not once per process; also here,
+     * every 100 ticks, for callers outside the PIT. */
     if (w32_shared_publish) w32_shared_publish();
 }
