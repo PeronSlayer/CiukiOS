@@ -15,6 +15,8 @@ class SerialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='serial-', dir=folder) as temp:
             binary = Path(temp) / name
             sources = [str(ROOT / 'src/kernel/drivers/serial_protocol.c')] if name in ('com_test', 'com_logger_test') else []
+            if name == 'com_test':  # sec-k04: the COM driver asks the retained subject
+                sources.append(str(ROOT / 'tests/host/security/subject_fixture.c'))
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-pthread', '-ffunction-sections',
                             '-fdata-sections', '-Wl,--gc-sections',

@@ -12,6 +12,7 @@ volatile uint64_t g_ticks;
 struct ciuki_boot_info g_boot;
 uint64_t g_tsc_per_ms;
 uint64_t dosvm_perf_clock(void) { return 0; }
+void dosvm_pit_io_delay(struct dosvm *v, unsigned us) { (void)v; (void)us; } /* ISA access timing is outside this fixture */
 static struct dosvm title_vm;
 #define REQUIRE(c) do { if (!(c)) return __LINE__; } while (0)
 int main(void)

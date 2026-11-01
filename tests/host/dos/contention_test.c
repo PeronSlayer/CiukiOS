@@ -41,6 +41,7 @@ void klog(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
 void kpreempt_point(void) { g_ticks++; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
+bool deadline_passed(uint64_t t) { return g_ticks - t < (1ull << 63); }
 void task_sleep_ms(uint32_t ms) { g_ticks += ms; }
 struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p)
 { (void)n; (void)fn; (void)a; (void)p; assert(!"test mode never creates the task"); return 0; }

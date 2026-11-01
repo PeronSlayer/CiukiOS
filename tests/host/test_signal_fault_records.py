@@ -309,7 +309,8 @@ def controller_source(source):
     tick = 'void sched_tick(void)' + scheduler.split('void sched_tick(void)', 1)[1].split('struct task *sched_tasks(void)', 1)[0]
     # f3-00 added optional DOS VM hooks to the production scheduler as weak symbols.
     tick = ('extern void dosvm_tick(void) __attribute__((weak));\n'
-            'extern void serial_tick(void) __attribute__((weak));\n' + tick)
+            'extern void serial_tick(void) __attribute__((weak));\n'
+            'extern void w32_activity_tick(struct task *) __attribute__((weak));\n' + tick)
     return (HARNESS.replace('RESULT_LAYOUT', layout).replace('CONTROLLER', controller)
             .replace('RELEASE_INJECTION', release).replace('TIMERS', timers).replace('SCHED_TICK', tick))
 

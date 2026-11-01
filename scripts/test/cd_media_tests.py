@@ -97,6 +97,13 @@ PAYLOAD = {
     "/System/Security/bootstrap.state": bi.bootstrap_state(1, 2048 << 32 | 0x1234ABCD, hashlib.sha256(bi.ready_seed()).digest()),
     "/System/Services/accounts": b"\x7fELF placeholder account service for the host fixture\n",
 }
+# The image builder installs the Setup catalogue /system/SETUP.LST, derived
+# from the payload map (scripts/setup_components.py); the CD build compares it
+# with the media's own derivation, so the fixture installs the same file.
+_components = module("cd_media_setup_components", ROOT / "scripts/setup_components.py")
+PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
+    json.loads(cd.COMPONENTS.read_text()),
+    [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
                "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
                "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/Security", "/System/Services"]
@@ -525,7 +532,7 @@ class MediaTests(unittest.TestCase):
                 length = table[at]
                 names.append(table[at + 8:at + 8 + length])
                 at += 8 + length + (length & 1)
-            self.assertEqual(names, [b"\0", b"LICENSES", b"SOURCES"])
+            self.assertEqual(names, [b"\0", b"COMPONEN", b"LICENSES", b"SOURCES"])
             root = pvd[156:190]
             files = {}
             def walk(extent, length, prefix):

@@ -9,7 +9,7 @@ CIUKI_TEST v=1 run=0badf00d seq=000008 probe=selftest event=DATA check=display.i
 CIUKI_TEST v=1 run=0badf00d seq=000009 probe=selftest event=DATA check=display.info part=2 pci=5333:8c2e
 CIUKI_TEST v=1 run=0badf00d seq=000010 probe=selftest event=DATA check=display.mode_640x480x8 status=pass ms=510 mode=0x101 desktop_mode=0x117 set_ms=120 result=0 geometry=1 restore_ms=90 restore=0 restored=1
 CIUKI_TEST v=1 run=0badf00d seq=000011 probe=selftest event=DATA check=display.mode_640x480x32 status=pass ms=510 mode=0x112 desktop_mode=0x117 set_ms=120 result=0 geometry=1 restore_ms=90 restore=0 restored=1
-CIUKI_TEST v=1 run=0badf00d seq=000012 probe=selftest event=DATA check=desktop.start status=pass ms=0 pid=77 frames=40 wait_ms=0 deaths=0 restarts=0
+CIUKI_TEST v=1 run=0badf00d seq=000012 probe=selftest event=DATA check=desktop.start status=pass ms=25000 pid=77 frames=40 wait_ms=0 deaths=0 restarts=0 session=1 session_ms=25000
 CIUKI_TEST v=1 run=0badf00d seq=000013 probe=selftest event=DATA check=power.apm status=pass ms=0 attempted=1 finished=1 state=4 connected=1 version=0x0102 flags=0x0003 caps_valid=1 caps=0x000f units=1 error=0 bios_error=0x00
 CIUKI_TEST v=1 run=0badf00d seq=000014 probe=selftest event=DATA check=power.apm part=2 function=0x0000 transport=0 why=connected
 CIUKI_TEST v=1 run=0badf00d seq=000015 probe=selftest event=DATA check=power.acpi_s5 status=pass ms=0 rsdp=0xf6b50 qualified=1 parsed=1 state=qualified pm1a=0x1004 pm1b=0x0 slp_typa=7 slp_typb=7 source=0 fadt_rev=1 smi_cmd=0xb2
@@ -34,32 +34,45 @@ CIUKI_TEST v=1 run=0badf00d seq=000033 probe=selftest event=DATA check=dos.fulls
 CIUKI_TEST v=1 run=0badf00d seq=000034 probe=selftest event=DATA check=dos.fullscreen_13h part=2 suspended=0 restored=1 repaint_ms=0 repainted=1
 CIUKI_TEST v=1 run=0badf00d seq=000035 probe=selftest event=DATA check=dos.fullscreen_101h status=pass ms=1300 vbe_ms=0 mode=0x101 enter=0 enter_ms=0 provider=firmware held_ms=1000 stayed=1 leave=0 leave_ms=0 window=1 error=0
 CIUKI_TEST v=1 run=0badf00d seq=000036 probe=selftest event=DATA check=dos.fullscreen_101h part=2 suspended=0 restored=1 repaint_ms=0 repainted=1
-CIUKI_TEST v=1 run=0badf00d seq=000037 probe=selftest event=DATA check=dos.return status=pass ms=60 prompt=1 keys=1 exited=1 forced=0 exit_ms=60 vms_before=0 vms_after=0 pages_before=0 pages_after=0 overlay_left=0
-CIUKI_TEST v=1 run=0badf00d seq=000038 probe=selftest event=DATA check=security.registry_backup status=pass ms=1500 answered=1 wait_ms=1500 backup_ms=1180 result=0 bytes=262144 deadline_ms=5000
-CIUKI_TEST v=1 run=0badf00d seq=000039 probe=selftest event=DATA check=security.lock_latency status=pass ms=3600 path=attention concealed=1 restored=1 wait_ms=3600 neutral_ms=35 trusted_ms=410 restore_ms=220 max_neutral_ms=35
-CIUKI_TEST v=1 run=0badf00d seq=000040 probe=selftest event=DATA check=security.lock_latency part=2 max_trusted_ms=410 max_restore_ms=220 standby=not_run
-CIUKI_TEST v=1 run=0badf00d seq=000041 probe=selftest event=DATA check=optical.drive status=pass ms=0 drives=1 slot=1 channel=1 unit=0 packet=12 dma=0 quarantined=0 model=TOSHIBA_DVD-ROM_SD-C2502 firmware=1105 letter=-
-CIUKI_TEST v=1 run=0badf00d seq=000042 probe=selftest event=DATA check=optical.drive part=2 media=no_medium ready_stage=tur ready_error=0 sense=2/3a/0 packets=0
-CIUKI_TEST v=1 run=0badf00d seq=000043 probe=selftest event=DATA check=optical.disc status=skip ms=0 media=no_medium reason=no_disc
-CIUKI_TEST v=1 run=0badf00d seq=000044 probe=selftest event=DATA check=audio.device status=pass ms=0 backend=ac97 ready=1 touched=1 pci=8086:2485 error=0 init_error=0 output_rate=48000 quarantined=0 state=running
-CIUKI_TEST v=1 run=0badf00d seq=000045 probe=selftest event=DATA check=audio.silent_stream status=pass ms=46 error=0 frames=24000 stream_ms=46 underruns=0 irqs=12 lead=0
-CIUKI_TEST v=1 run=0badf00d seq=000046 probe=selftest event=DATA check=audio.midi status=pass ms=0 error=0 allocated=1 accepted=3 consumed=1 midi_ms=0 output_rate=48000
-CIUKI_TEST v=1 run=0badf00d seq=000047 probe=selftest event=DATA check=network.nic status=pass ms=0 driver=e100 mac=00:02:b3:11:22:33 state_reason=- present=1 state=1 link=2 rx=0 tx=0
-CIUKI_TEST v=1 run=0badf00d seq=000048 probe=selftest event=DATA check=network.dhcp status=pass ms=17890 link=2 dhcp=1 wait_ms=17890 address=192.168.1.23 dhcp_error=0
-CIUKI_TEST v=1 run=0badf00d seq=000049 probe=selftest event=DATA check=usb.controllers part=detail index=0 kind=uhci pci=8086:2482 ready=1 quarantined=0 ports=2 devices=1 scanned=1 irq=1
-CIUKI_TEST v=1 run=0badf00d seq=000050 probe=selftest event=DATA check=usb.controllers part=detail index=1 kind=uhci pci=8086:2484 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1
-CIUKI_TEST v=1 run=0badf00d seq=000051 probe=selftest event=DATA check=usb.controllers part=detail index=2 kind=uhci pci=8086:2487 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1
-CIUKI_TEST v=1 run=0badf00d seq=000052 probe=selftest event=DATA check=usb.controllers status=pass ms=0 controllers=3 uhci=3 ohci=0 ehci=0 other=0 ready=3 quarantined=0
-CIUKI_TEST v=1 run=0badf00d seq=000053 probe=selftest event=DATA check=usb.devices part=detail host=0 address=1 id=046d:c00e class=0 speed=full configured=1 quarantined=0
-CIUKI_TEST v=1 run=0badf00d seq=000054 probe=selftest event=DATA check=usb.devices status=pass ms=0 devices=1 configured=1 quarantined=0
-CIUKI_TEST v=1 run=0badf00d seq=000055 probe=selftest event=DATA check=storage.ata part=detail channel=0 unit=0 atapi=0 lba48=1 dma=1 udma=5 firmware_udma=5 dma_quarantined=0 quarantined=0 multiple=0 commands=4000 dma_errors=0
-CIUKI_TEST v=1 run=0badf00d seq=000056 probe=selftest event=DATA check=storage.ata part=detail_more dma_retries=0 early_irqs=0 model=IBM-DJSA-220
-CIUKI_TEST v=1 run=0badf00d seq=000057 probe=selftest event=DATA check=storage.ata part=detail channel=1 unit=0 atapi=1 lba48=0 dma=0 udma=-1 firmware_udma=0 dma_quarantined=0 quarantined=0 multiple=0 commands=0 dma_errors=0
-CIUKI_TEST v=1 run=0badf00d seq=000058 probe=selftest event=DATA check=storage.ata part=detail_more dma_retries=0 early_irqs=0 model=TOSHIBA_DVD-ROM_SD-C2502
-CIUKI_TEST v=1 run=0badf00d seq=000059 probe=selftest event=DATA check=storage.ata status=pass ms=0 disk0_dma=1 disk0_udma=5 disk0_errors=0 disks=1 atapi=1 dma_devices=1 faulted=0
-CIUKI_TEST v=1 run=0badf00d seq=000060 probe=selftest event=DATA check=security.kdf status=pass ms=40 iterations=10000 runs=5 min_ms=0 median_ms=0 max_ms=0 target_ms=1000 out=709706df
-CIUKI_TEST v=1 run=0badf00d seq=000061 probe=selftest event=DATA check=serial.records status=pass ms=0 accepted=10620 sent=10620 queued=0 dropped=0 periodic_dropped=0 evidence_dropped=0 resent=0
-CIUKI_TEST v=1 run=0badf00d seq=000062 probe=selftest event=DATA check=memory.end status=pass ms=0 free_pages=32000 total_pages=65000 normal_free=30000 dma_free=2000 heap_pages=96 heap_bytes=200000 heap_peak=260000
-CIUKI_TEST v=1 run=0badf00d seq=000063 probe=selftest event=DATA check=memory.end part=2 ledger_mismatches=0 run_heap_refused=0 run_pmm_refused=0 free_delta=0
-CIUKI_TEST v=1 run=0badf00d seq=000064 probe=selftest event=END status=PASS passed=33 failed=0 skipped=1 checks=34 ms=30044
-CIUKI_TEST v=1 run=0badf00d seq=000065 probe=selftest event=DATA check=selftest.log part=detail writes=1 error=0 bytes=6445
+CIUKI_TEST v=1 run=0badf00d seq=000037 probe=selftest event=DATA check=display.win32_mode status=pass ms=1300 mode=0x118 desktop_mode=0x117 result=0 suspend=0 set=0 set_ms=420 lease=1024x768x32 prepare=0 restore=0 restore_ms=380
+CIUKI_TEST v=1 run=0badf00d seq=000038 probe=selftest event=DATA check=display.win32_mode part=2 resume=0 restored=1 repaint_ms=0 repainted=1
+CIUKI_TEST v=1 run=0badf00d seq=000039 probe=selftest event=DATA check=display.accel_after status=pass ms=600 settle_ms=0 caps=3 offscreen_rows=1280 desktop=1 desktop_caps=3 vram_rows=1280 pointer=hw stop_failed=0 abandoned=0
+CIUKI_TEST v=1 run=0badf00d seq=000040 probe=selftest event=DATA check=display.accel_after part=2 quarantines=0 blocks=0 mode_failed=0 recovered=0 recover_refused=0 stop_resets=0 quarantined=0 state=active
+CIUKI_TEST v=1 run=0badf00d seq=000041 probe=selftest event=DATA check=display.pointer status=pass ms=600 desktop=1 caps=3 cursor=1 shown=1 evidence=1 pointer=hw
+CIUKI_TEST v=1 run=0badf00d seq=000042 probe=selftest event=DATA check=desktop.frame_time part=detail full=4 full_composite_us=96000 full_present_us=30000 move=16 move_composite_us=1800 move_present_us=2600 move_copies=16
+CIUKI_TEST v=1 run=0badf00d seq=000043 probe=selftest event=DATA check=desktop.frame_time part=detail_more move_bytes=48000 window=652x512 step=24 complete=1
+CIUKI_TEST v=1 run=0badf00d seq=000044 probe=selftest event=DATA check=desktop.frame_time status=pass ms=1500 answered=1 wait_ms=1500 full_us=126000 move_us=4400 full_limit_us=393216 move_limit_us=16667
+CIUKI_TEST v=1 run=0badf00d seq=000045 probe=selftest event=DATA check=dos.return status=pass ms=60 prompt=1 keys=1 exited=1 forced=0 exit_ms=60 vms_before=0 vms_after=0 pages_before=0 pages_after=0 overlay_left=0
+CIUKI_TEST v=1 run=0badf00d seq=000046 probe=selftest event=DATA check=security.registry_backup status=pass ms=1500 answered=1 wait_ms=1500 backup_ms=1180 result=0 bytes=262144 deadline_ms=5000
+CIUKI_TEST v=1 run=0badf00d seq=000047 probe=selftest event=DATA check=security.lock_latency status=pass ms=3600 path=attention concealed=1 restored=1 wait_ms=3600 neutral_ms=35 trusted_ms=410 restore_ms=220 max_neutral_ms=35
+CIUKI_TEST v=1 run=0badf00d seq=000048 probe=selftest event=DATA check=security.lock_latency part=2 max_trusted_ms=410 max_restore_ms=220 standby=not_run
+CIUKI_TEST v=1 run=0badf00d seq=000049 probe=selftest event=DATA check=optical.drive status=pass ms=0 drives=1 slot=1 channel=1 unit=0 packet=12 dma=0 quarantined=0 model=TOSHIBA_DVD-ROM_SD-C2502 firmware=1105 letter=-
+CIUKI_TEST v=1 run=0badf00d seq=000050 probe=selftest event=DATA check=optical.drive part=2 media=no_medium ready_stage=tur ready_error=0 sense=2/3a/0 packets=0
+CIUKI_TEST v=1 run=0badf00d seq=000051 probe=selftest event=DATA check=optical.disc status=skip ms=0 media=no_medium reason=no_disc
+CIUKI_TEST v=1 run=0badf00d seq=000052 probe=selftest event=DATA check=audio.device status=pass ms=0 backend=ac97 ready=1 touched=1 pci=8086:2485 error=0 init_error=0 output_rate=48000 quarantined=0 state=running
+CIUKI_TEST v=1 run=0badf00d seq=000053 probe=selftest event=DATA check=audio.silent_stream status=pass ms=46 error=0 frames=24000 stream_ms=46 underruns=0 irqs=12 lead=0
+CIUKI_TEST v=1 run=0badf00d seq=000054 probe=selftest event=DATA check=audio.midi status=pass ms=0 error=0 allocated=1 accepted=3 consumed=1 midi_ms=0 output_rate=48000
+CIUKI_TEST v=1 run=0badf00d seq=000055 probe=selftest event=DATA check=network.nic status=pass ms=0 driver=e100 mac=00:02:b3:11:22:33 state_reason=- present=1 state=1 link=2 rx=0 tx=0
+CIUKI_TEST v=1 run=0badf00d seq=000056 probe=selftest event=DATA check=network.dhcp status=pass ms=0 link=2 dhcp=1 wait_ms=0 address=192.168.1.23 dhcp_error=0
+CIUKI_TEST v=1 run=0badf00d seq=000057 probe=selftest event=DATA check=usb.controllers part=detail index=0 kind=uhci pci=8086:2482 ready=1 quarantined=0 ports=2 devices=1 scanned=1 irq=1
+CIUKI_TEST v=1 run=0badf00d seq=000058 probe=selftest event=DATA check=usb.controllers part=detail index=1 kind=uhci pci=8086:2484 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1
+CIUKI_TEST v=1 run=0badf00d seq=000059 probe=selftest event=DATA check=usb.controllers part=detail index=2 kind=uhci pci=8086:2487 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1
+CIUKI_TEST v=1 run=0badf00d seq=000060 probe=selftest event=DATA check=usb.controllers status=pass ms=0 controllers=3 uhci=3 ohci=0 ehci=0 other=0 ready=3 quarantined=0
+CIUKI_TEST v=1 run=0badf00d seq=000061 probe=selftest event=DATA check=usb.devices part=detail host=0 address=1 id=046d:c00e class=0 speed=full configured=1 quarantined=0
+CIUKI_TEST v=1 run=0badf00d seq=000062 probe=selftest event=DATA check=usb.devices status=pass ms=0 devices=1 configured=1 quarantined=0
+CIUKI_TEST v=1 run=0badf00d seq=000063 probe=selftest event=DATA check=storage.ata part=detail channel=0 unit=0 atapi=0 lba48=1 dma=1 udma=5 firmware_udma=5 dma_quarantined=0 quarantined=0 multiple=0 commands=4000 dma_errors=0
+CIUKI_TEST v=1 run=0badf00d seq=000064 probe=selftest event=DATA check=storage.ata part=detail_more dma_retries=0 early_irqs=0 model=IBM-DJSA-220
+CIUKI_TEST v=1 run=0badf00d seq=000065 probe=selftest event=DATA check=storage.ata part=detail channel=1 unit=0 atapi=1 lba48=0 dma=0 udma=-1 firmware_udma=0 dma_quarantined=0 quarantined=0 multiple=0 commands=0 dma_errors=0
+CIUKI_TEST v=1 run=0badf00d seq=000066 probe=selftest event=DATA check=storage.ata part=detail_more dma_retries=0 early_irqs=0 model=TOSHIBA_DVD-ROM_SD-C2502
+CIUKI_TEST v=1 run=0badf00d seq=000067 probe=selftest event=DATA check=storage.ata status=pass ms=0 disk0_dma=1 disk0_udma=5 disk0_errors=0 disks=1 atapi=1 dma_devices=1 faulted=0
+CIUKI_TEST v=1 run=0badf00d seq=000068 probe=selftest event=DATA check=storage.large_read status=pass ms=192 size=148398306 entries=17 walk_ms=0 walk_truncated=0 bound=32 file=/WINDOWS/SYSTEM/FluidR3_GM.sf2 native_cycles=48
+CIUKI_TEST v=1 run=0badf00d seq=000069 probe=selftest event=DATA check=storage.large_read part=2 native_cold_steps=36231 native_reopen_max=0 native_max_ms=2 native_mean_us=2000 native_error=0 dos_cycles=48 dos_cold_steps=36231
+CIUKI_TEST v=1 run=0badf00d seq=000070 probe=selftest event=DATA check=storage.large_read part=3 dos_reopen_max=2 dos_max_ms=2 dos_mean_us=2000 dos_error=0
+CIUKI_TEST v=1 run=0badf00d seq=000071 probe=selftest event=DATA check=security.kdf status=pass ms=40 iterations=10000 runs=5 min_ms=0 median_ms=0 max_ms=0 target_ms=1000 out=709706df
+CIUKI_TEST v=1 run=0badf00d seq=000072 probe=selftest event=DATA check=system.idle status=pass ms=12000 window_ms=10000 idle_pm=962 device_pm=6 irq_pm=11 interactive_pm=0 normal_pm=21 switches_s=900 log_bytes=8192 log_writes=3
+CIUKI_TEST v=1 run=0badf00d seq=000073 probe=selftest event=DATA check=system.idle part=2 drained=1 min_idle_pm=850 max_device_pm=50 max_switches_s=3000 max_log_bytes=65536
+CIUKI_TEST v=1 run=0badf00d seq=000074 probe=selftest event=DATA check=serial.records status=pass ms=0 accepted=12960 sent=12960 queued=0 dropped=0 periodic_dropped=0 evidence_dropped=0 resent=0
+CIUKI_TEST v=1 run=0badf00d seq=000075 probe=selftest event=DATA check=memory.end status=pass ms=0 free_pages=32000 total_pages=65000 normal_free=30000 dma_free=2000 heap_pages=96 heap_bytes=200000 heap_peak=260000
+CIUKI_TEST v=1 run=0badf00d seq=000076 probe=selftest event=DATA check=memory.end part=2 ledger_mismatches=0 run_heap_refused=0 run_pmm_refused=0 free_delta=0
+CIUKI_TEST v=1 run=0badf00d seq=000077 probe=selftest event=END status=PASS passed=39 failed=0 skipped=1 checks=40 ms=53346
+CIUKI_TEST v=1 run=0badf00d seq=000078 probe=selftest event=DATA check=selftest.log part=detail writes=1 error=0 bytes=7886

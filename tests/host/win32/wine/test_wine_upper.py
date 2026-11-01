@@ -365,6 +365,11 @@ class LocalBuildTests(unittest.TestCase):
             self.skipTest('no local upper build (scripts/win32/build-wine-dlls.sh --upper-build)')
 
     def test_local_build_reproduces_record(self):
+        # A cache built for an older record (a copied or pre-re-pin worktree)
+        # is stale, not a defect: the sibling local tests already skip on it.
+        if not local_build_matches():
+            self.skipTest('the cached upper build in build/win32/upper does not match config/wine-upper.json '
+                          '(stale or incomplete); run "make upper" (scripts/win32/wine_upper.py cached-build)')
         build = json.loads((BUILD / 'build.json').read_text())
         for name, entry in RECORD['dlls'].items():
             for key in ('sha256', 'file_bytes', 'base', 'size_of_image', 'memory'):

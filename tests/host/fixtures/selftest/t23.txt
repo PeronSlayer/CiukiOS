@@ -4,7 +4,7 @@ PASS memory.start ms=0 free_pages=32000 total_pages=65000 normal_free=30000 dma_
 PASS display.info ms=0 mode=0x117 width=1024 height=768 bpp=16 pitch=2048 vbe=0x300 vram_kib=8192 modes=7 edid=1 panel=1024x768 driver=s3savage pci=5333:8c2e
 PASS display.mode_640x480x8 ms=510 mode=0x101 desktop_mode=0x117 set_ms=120 result=0 geometry=1 restore_ms=90 restore=0 restored=1
 PASS display.mode_640x480x32 ms=510 mode=0x112 desktop_mode=0x117 set_ms=120 result=0 geometry=1 restore_ms=90 restore=0 restored=1
-PASS desktop.start ms=0 pid=77 frames=40 wait_ms=0 deaths=0 restarts=0
+PASS desktop.start ms=25000 pid=77 frames=40 wait_ms=0 deaths=0 restarts=0 session=1 session_ms=25000
 PASS power.apm ms=0 attempted=1 finished=1 state=4 connected=1 version=0x0102 flags=0x0003 caps_valid=1 caps=0x000f units=1 error=0 bios_error=0x00 function=0x0000 transport=0 why=connected
 PASS power.acpi_s5 ms=0 rsdp=0xf6b50 qualified=1 parsed=1 state=qualified pm1a=0x1004 pm1b=0x0 slp_typa=7 slp_typb=7 source=0 fadt_rev=1 smi_cmd=0xb2 acpi_enable=0xf0 sci=9 fadt_flags=0x2d provider=1 active=1 ac=1 battery=87
 PASS power.thinkpad_ec ms=0 verdict=thinkpad vendor=IBM product=2647NG1 bios=1AET69WW__1.09__ smbios=1 eligible=1 poll_ms=500 volume_in_ec=0 master=0/0 mute=0
@@ -17,6 +17,10 @@ PASS display.vbe_state ms=0 bytes=3776 area=16384 queries=2 saves=2 restores=2 q
 PASS dos.window ms=1500 vms_before=0 launch_ms=1500 vm=1 generation=7 client=42 kernel=2 dos=7.10 free_paras=36864 prompt_ms=0 focused=1 window_input=1
 PASS dos.fullscreen_13h ms=1410 program_ms=110 mode=0x13 enter=0 enter_ms=0 provider=firmware held_ms=1000 stayed=1 leave=0 leave_ms=0 window=1 error=0 suspended=0 restored=1 repaint_ms=0 repainted=1
 PASS dos.fullscreen_101h ms=1300 vbe_ms=0 mode=0x101 enter=0 enter_ms=0 provider=firmware held_ms=1000 stayed=1 leave=0 leave_ms=0 window=1 error=0 suspended=0 restored=1 repaint_ms=0 repainted=1
+PASS display.win32_mode ms=1300 mode=0x118 desktop_mode=0x117 result=0 suspend=0 set=0 set_ms=420 lease=1024x768x32 prepare=0 restore=0 restore_ms=380 resume=0 restored=1 repaint_ms=0 repainted=1
+PASS display.accel_after ms=600 settle_ms=0 caps=3 offscreen_rows=1280 desktop=1 desktop_caps=3 vram_rows=1280 pointer=hw stop_failed=0 abandoned=0 quarantines=0 blocks=0 mode_failed=0 recovered=0 recover_refused=0 stop_resets=0 quarantined=0 state=active
+PASS display.pointer ms=600 desktop=1 caps=3 cursor=1 shown=1 evidence=1 pointer=hw
+PASS desktop.frame_time ms=1500 answered=1 wait_ms=1500 full_us=126000 move_us=4400 full_limit_us=393216 move_limit_us=16667
 PASS dos.return ms=60 prompt=1 keys=1 exited=1 forced=0 exit_ms=60 vms_before=0 vms_after=0 pages_before=0 pages_after=0 overlay_left=0
 PASS security.registry_backup ms=1500 answered=1 wait_ms=1500 backup_ms=1180 result=0 bytes=262144 deadline_ms=5000
 PASS security.lock_latency ms=3600 path=attention concealed=1 restored=1 wait_ms=3600 neutral_ms=35 trusted_ms=410 restore_ms=220 max_neutral_ms=35 max_trusted_ms=410 max_restore_ms=220 standby=not_run
@@ -26,15 +30,17 @@ PASS audio.device ms=0 backend=ac97 ready=1 touched=1 pci=8086:2485 error=0 init
 PASS audio.silent_stream ms=46 error=0 frames=24000 stream_ms=46 underruns=0 irqs=12 lead=0
 PASS audio.midi ms=0 error=0 allocated=1 accepted=3 consumed=1 midi_ms=0 output_rate=48000
 PASS network.nic ms=0 driver=e100 mac=00:02:b3:11:22:33 state_reason=- present=1 state=1 link=2 rx=0 tx=0
-PASS network.dhcp ms=17890 link=2 dhcp=1 wait_ms=17890 address=192.168.1.23 dhcp_error=0
+PASS network.dhcp ms=0 link=2 dhcp=1 wait_ms=0 address=192.168.1.23 dhcp_error=0
 PASS usb.controllers ms=0 controllers=3 uhci=3 ohci=0 ehci=0 other=0 ready=3 quarantined=0
 PASS usb.devices ms=0 devices=1 configured=1 quarantined=0
 PASS storage.ata ms=0 disk0_dma=1 disk0_udma=5 disk0_errors=0 disks=1 atapi=1 dma_devices=1 faulted=0
+PASS storage.large_read ms=192 size=148398306 entries=17 walk_ms=0 walk_truncated=0 bound=32 file=/WINDOWS/SYSTEM/FluidR3_GM.sf2 native_cycles=48 native_cold_steps=36231 native_reopen_max=0 native_max_ms=2 native_mean_us=2000 native_error=0 dos_cycles=48 dos_cold_steps=36231 dos_reopen_max=2 dos_max_ms=2 dos_mean_us=2000 dos_error=0
 PASS security.kdf ms=40 iterations=10000 runs=5 min_ms=0 median_ms=0 max_ms=0 target_ms=1000 out=709706df
-PASS serial.records ms=0 accepted=10620 sent=10620 queued=0 dropped=0 periodic_dropped=0 evidence_dropped=0 resent=0
+PASS system.idle ms=12000 window_ms=10000 idle_pm=962 device_pm=6 irq_pm=11 interactive_pm=0 normal_pm=21 switches_s=900 log_bytes=8192 log_writes=3 drained=1 min_idle_pm=850 max_device_pm=50 max_switches_s=3000 max_log_bytes=65536
+PASS serial.records ms=0 accepted=12960 sent=12960 queued=0 dropped=0 periodic_dropped=0 evidence_dropped=0 resent=0
 PASS memory.end ms=0 free_pages=32000 total_pages=65000 normal_free=30000 dma_free=2000 heap_pages=96 heap_bytes=200000 heap_peak=260000 ledger_mismatches=0 run_heap_refused=0 run_pmm_refused=0 free_delta=0
-Self-test complete: 33 passed, 0 failed, 1 skipped
-SUMMARY passed=33 failed=0 skipped=1 checks=34 ms=30044
+Self-test complete: 39 passed, 0 failed, 1 skipped
+SUMMARY passed=39 failed=0 skipped=1 checks=40 ms=53346
 
 Details:
 display.info oem=S3_Incorporated._M7_BIOS vendor=S3_Incorporated. product=SuperSavage/IXC_1014
@@ -43,6 +49,7 @@ display.info line=1 modes=103:800x600x8b
 display.3d_qualification p0=prepare:1000:0 p1=marker_begin:2000:0 p2=pixel:3000:0 p3=depth:4000:0
 display.3d_qualification p4=marker_clear:5000:0
 display.2d_engine op0=100/0 op1=101/0 op2=102/0 op3=103/0
+desktop.frame_time full=4 full_composite_us=96000 full_present_us=30000 move=16 move_composite_us=1800 move_present_us=2600 move_copies=16 move_bytes=48000 window=652x512 step=24 complete=1
 usb.controllers index=0 kind=uhci pci=8086:2482 ready=1 quarantined=0 ports=2 devices=1 scanned=1 irq=1
 usb.controllers index=1 kind=uhci pci=8086:2484 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1
 usb.controllers index=2 kind=uhci pci=8086:2487 ready=1 quarantined=0 ports=2 devices=0 scanned=1 irq=1

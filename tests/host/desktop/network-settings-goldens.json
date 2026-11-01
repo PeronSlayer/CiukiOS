@@ -5,7 +5,7 @@
   "network-dhcp": "7c5c003ca405697cd3842b7bac5de2640caea8be8fca9340c473f1ee47948e89",
   "network-invalid": "9db636e02ce982e551c27a1e1c7b30607056085d373efc3182cef7325eae1a17",
   "network-ipx": "051edc7040c2fcab06fcd33c4190b42c9b769402fb62171b697d0bb9d5c50e0a",
-  "network-static": "fb8c02e16ca2cadcf201a17b9fbd27ceb86bbac83ecdb04048fe801c467e80eb",
+  "network-static": "d3a0c32cb9e0161b3b33f24e450838dcb635245f7338070ce06863d49a2ad1cf",
   "network-status": "17b5558541f8aa533a33d6c55a0d637e2a8a8d24a9a78c2534813e1581f834dc",
   "network-test": "c46a233a321980d1680888aa059c8a9b7db798d7b7428b16b9d3ba0ed0d0359e"
 }

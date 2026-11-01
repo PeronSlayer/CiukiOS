@@ -34,6 +34,15 @@ int cfg_writer_submit(struct cfg_writer *w,const char *text,size_t length)
 {(void)w;(void)text;(void)length;assert(0);return -1;}
 int cfg_writer_result(struct cfg_writer *w,int *error)
 {(void)w;(void)error;assert(0);return -1;}
+/* The font services table (apps/control/main.c) retains these references. */
+uint32_t ciuki_syscall(uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,uint32_t f,uint32_t g)
+{(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;assert(0);return (uint32_t)-1;}
+uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{(void)in;(void)n;(void)out;(void)cap;(void)used;assert(0);return 0;}
+int desk_w32_native_path(const char *p,char *o,size_t n)
+{(void)p;(void)o;(void)n;assert(0);return -1;}
+int desk_w32_windows_path(const char *p,char *o,size_t n)
+{(void)p;(void)o;(void)n;assert(0);return -1;}
 static unsigned state_records;
 static char last_state_record[256];
 int cp_test_fputs(const char *line, FILE *stream)
