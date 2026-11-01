@@ -113,6 +113,34 @@ static void test_device_pit(void)
     unsigned changes=0; bool last=c1->out;
     for (unsigned i=0;i<5000;i++) { pit_advance_us(v,2); changes+=c1->out!=last; last=c1->out; }
     CHECK(!changes);
+    /* fx-duke2ready: Duke Nukem II's loading ("GET READY") screen ends when
+     * its progress bar, advanced by its own INT 8 handler, is full
+     * (Duke2Reconstructed MAIN.C LoadLevel, UI1.C AwaitProgressBarEnd,
+     * MUSIC.C TimerInterruptHandler/SetPIT0Value): counter 0 mode 3 at
+     * 1192030/280 = 4257, one bar step per second IRQ 0 once the delay is
+     * 0, 284 steps. Before loading the bar steps every 8, 7, 6, 5, 4 ticks.
+     * Guest time only: the model is the same with fx-port61's counter 1
+     * POST state (after) and with the old 65536 count (before). */
+    for (unsigned pass=0;pass<2;pass++) for (unsigned load_ms=0;load_ms<=1000;load_ms+=500) {
+        dosvm_pit_init(v);
+        if (pass) { c1=&v->pit.channel[1]; c1->reload=c1->pending=65536; c1->access=3; }
+        device_out(v,0x43,0x36); device_out(v,0x40,4257&255); device_out(v,0x40,4257>>8);
+        uint64_t edges=v->pit.edges, ms=0; unsigned state=1, elapsed=0, delay=8, second=0;
+        while (state<284 && ms<10000) {
+            pit_advance_us(v,1000); ms++;
+            (void)device_in(v,0x61); /* the speaker service reads 61h; no effect on counter 0 */
+            if (ms<=load_ms) delay=8-(unsigned)(ms*4/(load_ms+1)); else delay=0;
+            for (;edges<v->pit.edges;edges++) {
+                if (!(second^=1)) continue;
+                if (++elapsed>=delay && state<284) { elapsed=0; state++; }
+            }
+        }
+        printf("fx-duke2ready GET READY bar (%s, loading %u ms): %llu ms of guest time\n",
+            pass ? "before fx-port61" : "after fx-port61", load_ms, (unsigned long long)ms);
+        /* No loading: 283 steps of 2 IRQ 0 at 280.29 Hz = 2019 ms. */
+        if (!load_ms) CHECK(ms>=2015 && ms<=2025);
+        else CHECK(ms>load_ms && ms<=load_ms+2025);
+    }
     dosvm_pit_init(v); CHECK(!dosvm_boot(v)); v->monitor.vif=false;
     uint64_t start=v->clock_ms; g_ticks+=1000; host_clock_tick();
     CHECK(v->clock_ms==start+1000 && !v->pit.dropped_ticks && v->pit.clocks==1193182 && (v->monitor.pic[0].irr&1));

@@ -2290,7 +2290,7 @@
         },
         "ret",
         {
-          "wait": 10
+          "wait": 50
         }
       ],
       "play": [
@@ -2321,16 +2321,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "ee36794b6505fa34017da32a2b737cc41a177d8eb0d4d30db2342c5b758fab5d",
+        "image_sha256": "02395c2c8f494f950909e9c1d68809bead1f34fcdc99aa42dff926834cbb3bad",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-10-31T17:38:40Z",
-        "run_id": "a0723457",
-        "steps_identity": "54729972b1d549c958880653d515c6e4c8d0c221b36ba274df5b4b62accf0ad0",
+        "when": "2026-11-01T20:33:12Z",
+        "run_id": "2f561355",
+        "steps_identity": "460a7f0028fbd4f7c508075947ed0d03d5e5f35e1aa4131d71fe699a448028b5",
         "captures": {
-          "checkpoint.log": "8659cbfd04e2f02020f26753070d5dca6d155bc447eaa613b3a4447116a8851c",
-          "checkpoint.png": "c39f55f366f6ada1ecddbea2a19a34872fd517103be26972b668f4b4d21db779",
-          "checkpoint.ppm": "b910a2e79f81ac27ac66bbcbe1bdcb245f9b6844a3c03800115eb7dc6e41c000"
+          "checkpoint.log": "ff188320d0c8dead7444e045eac5056e538f2bd973fd35630924ed96371c722a",
+          "checkpoint.png": "7fa33feeded57d627e9cc8793c7af120eb311894e12b6845a7c3b79da8611737",
+          "checkpoint.ppm": "944a5c9f214db9c435795a06c29633bc25cdfbbb20d6949cc5d580af3d290b87"
         },
         "single": {
           "region": [
