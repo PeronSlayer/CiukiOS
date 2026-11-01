@@ -1030,7 +1030,8 @@ static void menus_damage(struct desktop *d)
 }
 void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
 {
-    d->sh.start_keyboard = 0;
+    d->sh.start_keyboard = 0; d->sh.held_count = 0;
+    d->sh.snap_active = 1; d->sh.snap_start = d->now_ns; d->sh.snap_held = d->sh.snap_replayed = 0; d->sh.snap_capped = 0;
     if (kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) d->sh.custom_refresh=1;
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
@@ -5592,6 +5593,55 @@ static int menu_step(const struct sh_menu *m, int from, int dir)
     }
     return from;
 }
+/* fx-verifyinput (Windows 98 builds its menus from the file system inside the
+ * keystroke, so type-ahead can never meet a half-built menu): the Start menu's
+ * folder contents arrive from a worker, so a key typed meanwhile waits, in order,
+ * until the new snapshot is published. The wait is bounded; after it the keys
+ * apply to whatever the menu shows. */
+#define SH_HOLD_MAX_NS 10000000000ull
+int (*desk_snapshot_pending)(struct desktop *);
+static int menu_keys_blocked(struct desktop *d)
+{
+    if (!desk_snapshot_pending) return 0;
+    if (d->sh.held_count && d->now_ns - d->sh.held_since > SH_HOLD_MAX_NS) return 0;
+    return desk_snapshot_pending(d);
+}
+static int menu_key_hold(struct desktop *d, int code)
+{
+    struct desk_shell *s = &d->sh;
+    if (s->held_count == sizeof(s->held_keys) / sizeof(s->held_keys[0])) return 1;
+    if (!s->held_count) s->held_since = d->now_ns;
+    s->held_keys[s->held_count++] = (struct sh_held_key){code, s->modifiers, s->alt_code};
+    s->snap_held++;
+    return 1;
+}
+static int menu_key(struct desktop *d, int code);
+void desk_shell_menu_keys_service(struct desktop *d)
+{
+    struct desk_shell *s = &d->sh;
+    while (s->held_count) {
+        if (!s->levels) { s->held_count = 0; break; }
+        if (menu_keys_blocked(d)) break;
+        if (d->now_ns - s->held_since > SH_HOLD_MAX_NS && desk_snapshot_pending && desk_snapshot_pending(d)) s->snap_capped = 1;
+        struct sh_held_key k = s->held_keys[0];
+        memmove(s->held_keys, s->held_keys + 1, (--s->held_count) * sizeof(k));
+        s->held_since = d->now_ns; s->snap_replayed++;
+        unsigned modifiers = s->modifiers; int alt_code = s->alt_code;
+        s->modifiers = k.modifiers; s->alt_code = k.alt_code;
+        menu_key(d, k.code);
+        s->modifiers = modifiers; s->alt_code = alt_code;
+    }
+    /* One record per menu open, only when the snapshot took over 500 ms or keys waited for it. */
+    if (s->snap_active && (!s->levels || (!s->held_count && (s->snap_capped || !(desk_snapshot_pending && desk_snapshot_pending(d)))))) {
+        uint64_t ms = (d->now_ns - s->snap_start) / 1000000ull;
+        if ((s->levels && ms > 500) || s->snap_held) {
+            char line[112]; int n = snprintf(line, sizeof(line), "[desktop] menu snapshot ms=%u held=%u replayed=%u capped=%d",
+                                             (unsigned)ms, s->snap_held, s->snap_replayed, s->snap_capped);
+            if (n > 0) desk_diag_record(line, n);
+        }
+        s->snap_active = 0;
+    }
+}
 static int menu_key(struct desktop *d, int code)
 {
     int l = d->sh.levels - 1;
@@ -6327,7 +6377,11 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         damage_all(d); return 1;
     }
-    if (d->sh.levels) return value ? menu_key(d, code) : 1;
+    if (d->sh.levels) {
+        if (!value) return 1;
+        if (d->sh.held_count || menu_keys_blocked(d)) return menu_key_hold(d, code);
+        return menu_key(d, code);
+    }
     if (d->sh.taskbar_key && d->focus < 0 && value && !d->sh.dnd.active) {
         if (taskbar_keys(d, code)) { swallow_press(d, code); return 1; }
     }

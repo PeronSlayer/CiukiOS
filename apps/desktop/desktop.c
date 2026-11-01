@@ -2557,6 +2557,7 @@ static void shell_service(struct desktop *d)
     if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     desktop_wait("folder-service"); desk_folder_service(d);
     custom_service(d);
+    desk_shell_menu_keys_service(d);   /* fx-verifyinput: type-ahead waiting for the snapshot */
     if (sh->want_power) {
         int action=sh->want_power, force=sh->want_power_force; sh->want_power=sh->want_power_force=0;
         if (d->session.state) return;   /* G3: the programs are being asked already */

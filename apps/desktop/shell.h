@@ -254,6 +254,11 @@ struct desk_shell {
      * had the focus before; start_keyboard: the Start menu was opened by key. */
     unsigned logo_keys; uint16_t chord[4];
     struct sh_folder_snapshot *custom;
+    /* fx-verifyinput: menu keys typed while the folder snapshot is being
+     * rebuilt wait here, in order, and replay once it lands. */
+    struct sh_held_key { int code; unsigned modifiers; int alt_code; } held_keys[32];
+    unsigned held_count; uint64_t held_since;
+    int snap_active; uint64_t snap_start; unsigned snap_held, snap_replayed; int snap_capped;   /* one [desktop] menu snapshot record per open */
     struct sh_edit_request edit;
     int custom_refresh, custom_item, custom_menu_root, custom_drag, custom_dragging;
     int custom_press_x, custom_press_y, prompt_mode;
@@ -315,6 +320,9 @@ void desk_shell_topbar(struct desktop *, struct desk_box clip);
 void desk_shell_bar(struct desktop *, struct desk_box);
 void desk_shell_geometry(struct desktop *);
 void desk_shell_custom_updated(struct desktop *);
+/* fx-verifyinput: set by the desktop; non-zero while a Start-menu folder scan is queued or running. */
+extern int (*desk_snapshot_pending)(struct desktop *);
+void desk_shell_menu_keys_service(struct desktop *);
 void desk_shell_overlay(struct desktop *, struct desk_box clip);
 int desk_shell_button(struct desktop *, int button, int down);
 void desk_shell_motion(struct desktop *);
