@@ -28,9 +28,15 @@ uint16_t vga_hardware_capture_pages(cvga_state *, const struct vga_hardware_bus 
  * clear), so it is read only with `palette`; otherwise the model keeps its
  * own values for those sixteen registers. */
 uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette);
+/* fx-fstext: the model into an adapter that may keep text cells in its own
+ * layout (QEMU's std VGA): with the CRTC in word mode, planes 0/1 are also
+ * stored through the guest's odd/even window after the sequential transfer,
+ * and capture_pages/capture_service read them back the same way. On IBM VGA
+ * that pass touches the bytes the sequential one did. */
 void vga_hardware_load(const cvga_state *, const struct vga_hardware_bus *);
 /* Native providers bracket the planar transfer with their chipset aperture
- * controls and keep scanout blank until panel/streams have been restored. */
+ * controls and keep scanout blank until panel/streams have been restored.
+ * Their save and restore of one adapter stay physical (no odd/even pass). */
 void vga_hardware_read_registers(cvga_state *, const struct vga_hardware_bus *, bool dac8);
 void vga_hardware_capture_planes(cvga_state *, const struct vga_hardware_bus *);
 void vga_hardware_load_blanked(const cvga_state *, const struct vga_hardware_bus *);
@@ -52,7 +58,10 @@ void vga_hardware_regs_save(struct vga_hardware_regs *, const cvga_state *);
  * a page flip (AH=05h: CRTC 0Ch/0Dh) or palette load (AH=10h) keeps the
  * display. Returns false, writing nothing, when Miscellaneous Output or
  * the sequencer reset/clocking registers changed (IBM VGA: those changes
- * need a synchronous reset); the caller then loads everything. */
+ * need a synchronous reset), or the CRTC's byte/word/doubleword addressing
+ * (fx-fstext); the caller then loads everything. In word mode the changed
+ * cells of planes 0/1 are also stored through odd/even addressing, as
+ * vga_hardware_load does. */
 bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *,
                          const uint8_t damage[4][CVGA_DIRTY_BYTES], const struct vga_hardware_bus *);
 /* Internal palette registers `which` (bit n: 0nh) from the adapter whose

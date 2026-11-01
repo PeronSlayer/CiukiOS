@@ -73,6 +73,87 @@ static void planar(const struct vga_hardware_bus *b)
     indexed(b,0x3CE,0,0); indexed(b,0x3CE,1,0); indexed(b,0x3CE,3,0);
     indexed(b,0x3CE,5,0); indexed(b,0x3CE,6,5); indexed(b,0x3CE,8,0xFF);
 }
+/* fx-fstext (acc-t23 acc-dos-games war2, runs 07899f25 and f99b6aab: a full
+ * screen on QEMU's std VGA showed "E.R.R.O.R.:."). A CRTC in word mode
+ * (CR17 bit 6 clear, CR14 bit 6 clear) scans planes 0 and 1 as odd/even
+ * cells: the text modes and the CGA-compatible ones, whose guests and VGA
+ * BIOS store a cell through odd/even CPU addressing (SR04 bit 2 clear, GR05
+ * bit 4, GR06 bit 1): the character at an even CPU address in plane 0, the
+ * attribute at the next odd one in plane 1. IBM VGA keeps the cell at the
+ * CPU offset with A0 replaced by a higher address bit (A16 in the 128 KiB
+ * map, the Misc Output page bit in the others) and its CRTC rotates the
+ * display address in word mode (d<<1, MA13 or MA15 into MA0): cell n at
+ * plane offset 2n, the model's layout (virtual_vga.c memory_address,
+ * scan_address). QEMU's std VGA instead shifts the CPU offset of these
+ * accesses right by one and its text scanout reads one cell per character
+ * (hw/display/vga.c v11.1.2, vga_mem_writeb/vga_mem_readb, vga_draw_text):
+ * cell n at plane offset n. The sequential transfer below (SR04 bit 2 set,
+ * which QEMU does not shift in word mode) is exact on IBM VGA and put
+ * character n at QEMU cell 2n. Every such transfer therefore also stores, and the capture also
+ * reads, the cells of planes 0 and 1 through the guest's own odd/even
+ * window (its GR06 map, its Misc Output page bit), as the guest and the
+ * BIOS address them: each adapter then holds the cells where its scanout
+ * and the guest's next access look. On IBM VGA that pass rewrites, or
+ * reads, the bytes the sequential one did. The font in plane 2 stays
+ * sequential: QEMU and IBM VGA read glyphs from consecutive plane 2
+ * offsets. A disabled memory decode (Misc Output bit 1, 3C3h) has no
+ * window. The native providers' own save and restore of one adapter
+ * (capture_planes, load_blanked) stay physical: same adapter both ways.
+ * docs/validation/fx-fstext.md. */
+/* Word mode with a text scanout (GR06 bit 0 clear, whatever addressing a
+ * font load in progress has set) or with the guest's odd/even stores (SR04
+ * bit 2 clear: the CGA-compatible modes). A word-mode tweak of unchained
+ * 256-colour memory (sequential stores) keeps the sequential layout, which
+ * its own stores leave on QEMU too. */
+static bool cells_odd_even(const cvga_state *v, uint8_t cr14, uint8_t cr17)
+{
+    return !(cr14&0x40) && !(cr17&0x40) && (!(v->gc[6]&1) || !(v->seq[4]&4)) &&
+           (v->misc&2) && v->enable;
+}
+/* The CPU offset (from A0000h) that odd/even addressing with GR06 bit 1
+ * maps to plane p (0 or 1) byte k, as virtual_vga.c memory_address does:
+ * A0 selects the plane, A16 replaces it, the map bounds the window. */
+static bool cell_address(const cvga_state *v, unsigned p, unsigned k, unsigned *at)
+{
+    static const uint32_t base[4]={0,0,0x10000,0x18000}, size[4]={0x20000,0x10000,0x8000,0x8000};
+    unsigned map=(v->gc[6]>>2)&3, o=(k&0xFFFEu)|p|((k&1u)<<16);
+    if (o>=size[map]) return false;
+    *at=base[map]+o;
+    return true;
+}
+/* The guest's odd/even CPU addressing for planes 0 and 1: write mode 0
+ * without set/reset, rotation, logical function or bit mask, read mode 0
+ * with GR04 0 (A0 selects the plane), the guest's map and shift mode. The
+ * caller restores the transfer's own addressing afterwards. */
+static void odd_even(const cvga_state *v, const struct vga_hardware_bus *b)
+{
+    indexed(b,0x3C4,2,3); indexed(b,0x3C4,4,2);
+    indexed(b,0x3CE,1,0); indexed(b,0x3CE,3,0); indexed(b,0x3CE,4,0);
+    indexed(b,0x3CE,5,(v->gc[5]&0x60)|0x10); indexed(b,0x3CE,6,(v->gc[6]&0x0D)|2);
+    indexed(b,0x3CE,8,0xFF);
+}
+static unsigned cells_store(const cvga_state *v, const struct vga_hardware_bus *b,
+                            unsigned p, unsigned from, unsigned to, unsigned n)
+{
+    for (unsigned k=from,at;k<to;k++) {
+        if (!cell_address(v,p,k,&at)) continue;
+        b->write(b->arg,at,v->plane[p][k]);
+        if (!(++n&255)) kpreempt_point();
+    }
+    return n;
+}
+/* The model byte of plane p that the guest's odd/even offset 2c+p holds:
+ * the cell c an adapter that keeps cells compacted (QEMU) stores at plane
+ * offset c, where a sequential store to plane offset c also lands. */
+static unsigned cell_of(unsigned c) { return ((2u*c)&0xFFFEu)|((c>>15)&1u); }
+static void cells_load(cvga_state *v, const struct vga_hardware_bus *b, unsigned p, unsigned from, unsigned to)
+{
+    for (unsigned k=from,at;k<to;k++) {
+        if (!cell_address(v,p,k,&at)) continue;
+        v->plane[p][k]=b->read(b->arg,at);
+        if ((k&255)==255) kpreempt_point();
+    }
+}
 static void read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool dac8, bool palette)
 {
     v->misc=hw_rd(b,0x3CC); v->feature=hw_rd(b,0x3CA);
@@ -129,6 +210,8 @@ static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_
 {
     read_registers(v,b,false,palette);
     cpu_planes(v,b);
+    /* fx-fstext: the adapter's own CRTC addressing, just read. */
+    bool cells=cells_odd_even(v,v->crtc[0x14],v->crtc[0x17]);
     uint16_t done=0;
     for (unsigned page=0;page<CVGA_PLANE_SIZE/4096u;page++) {
         if (!(pages&(1u<<page))) continue;
@@ -141,6 +224,12 @@ static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_
             }
             for (unsigned i=page*4096u/(CVGA_DIRTY_GRANULE*8u);i<(page+1)*4096u/(CVGA_DIRTY_GRANULE*8u);i++)
                 v->dirty[p][i]=0xFF;
+        }
+        if (cells) {
+            /* The page's cells as the guest's odd/even reads see them. */
+            odd_even(v,b);
+            for (unsigned p=0;p<2;p++) cells_load(v,b,p,page*4096u,(page+1)*4096u);
+            cpu_planes(v,b);
         }
         done|=(uint16_t)(1u<<page);
     }
@@ -190,7 +279,7 @@ static void latch_load(const cvga_state *v, const struct vga_hardware_bus *b, bo
         if (dw) b->write(b->arg,0xFFFC,v->plane[p][0xFFFC]);
     }
 }
-static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blank)
+static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blank, bool cells)
 {
     registers(v,b,1); planar(b);
     bool dw=(v->crtc[0x14]&0x40)!=0;    /* registers() loaded the model's CRTC */
@@ -201,11 +290,18 @@ static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blan
             if ((a&255)==252) kpreempt_point();
         }
     }
+    if (cells && cells_odd_even(v,v->crtc[0x14],v->crtc[0x17])) {
+        /* fx-fstext: after the sequential stores, which they override on
+         * an adapter that keeps cells apart from plane offsets. */
+        odd_even(v,b);
+        for (unsigned p=0,n=0;p<2;p++) n=cells_store(v,b,p,0,CVGA_PLANE_SIZE,n);
+        planar(b);
+    }
     latch_load(v,b,dw);
     registers(v,b,blank); indexes(v,b);
 }
-void vga_hardware_load(const cvga_state *v, const struct vga_hardware_bus *b) { load(v,b,0); }
-void vga_hardware_load_blanked(const cvga_state *v, const struct vga_hardware_bus *b) { load(v,b,1); }
+void vga_hardware_load(const cvga_state *v, const struct vga_hardware_bus *b) { load(v,b,0,true); }
+void vga_hardware_load_blanked(const cvga_state *v, const struct vga_hardware_bus *b) { load(v,b,1,false); }
 void vga_hardware_unblank(const cvga_state *v, const struct vga_hardware_bus *b)
 { indexed(b,0x3C4,1,v->seq[1]); indexes(v,b); }
 
@@ -223,6 +319,14 @@ bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *
                          const uint8_t damage[4][CVGA_DIRTY_BYTES], const struct vga_hardware_bus *b)
 {
     if (was->misc!=v->misc || was->seq[0]!=v->seq[0] || ((was->seq[1]^v->seq[1])&~0x20u)) return false;
+    /* fx-fstext: a service that changes the CRTC's byte, word or doubleword
+     * addressing (CR14 bit 6, CR17 bit 6; a mode set such as 13h to 0Eh
+     * with the same clocks) changes where an adapter that compacts by
+     * display address (QEMU, put_group and cells_store) keeps every byte;
+     * stores made under the old CRTC would stay in the old layout. A VGA
+     * BIOS mode set reprograms with the sequencer in reset and the screen
+     * off: load everything under the new CRTC. */
+    if (((was->crtc[0x14]^v->crtc[0x14])|(was->crtc[0x17]^v->crtc[0x17]))&0x40) return false;
     uint16_t c=crport(v);
     bool memory=false;
     for (unsigned p=0;p<4;p++) {
@@ -245,6 +349,21 @@ bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *
                     if (!((n+=4)&255)) kpreempt_point();
                 }
             }
+        }
+        if (cells_odd_even(v,was->crtc[0x14],was->crtc[0x17])) {
+            /* fx-fstext: the changed cells as the guest's odd/even stores
+             * write them, as load() does; then the cells at the plane
+             * offsets just stored sequentially, which a compacting adapter
+             * shows as cells (on IBM VGA both rewrite stored bytes). */
+            odd_even(v,b);
+            for (unsigned p=0;p<2;p++)
+                for (unsigned i=0;i<CVGA_DIRTY_BYTES;i++) for (unsigned bit=0;bit<8;bit++) {
+                    if (!(damage[p][i]&(1u<<bit))) continue;
+                    unsigned a=(i*8u+bit)*CVGA_DIRTY_GRANULE;
+                    n=cells_store(v,b,p,a,a+CVGA_DIRTY_GRANULE,n);
+                    for (unsigned cell=a;cell<a+CVGA_DIRTY_GRANULE;cell++) n=cells_store(v,b,p,cell_of(cell),cell_of(cell)+1,n);
+                }
+            cpu_planes(v,b);
         }
         bool latches=false;
         for (unsigned p=0;p<4;p++) latches|=was->latch[p]!=v->latch[p];
