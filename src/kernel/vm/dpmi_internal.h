@@ -288,6 +288,17 @@ struct dpmi {
      * most one per second (a crash dump would otherwise flood them). */
     uint32_t exc_records;
     uint64_t exc_record_tick;
+    /* fx-jazznp: the first record of each vector is written even past that
+     * budget (Borland RTM's demand-load #NP faults spent it and hid what
+     * ended Jazz Jackrabbit); records left out since the last written one
+     * are counted, and the last exception is kept for "[dpmi] exit". */
+    uint32_t exc_vectors, exc_suppressed;
+    struct dpmi_exc_note {
+        uint32_t error, eip, esp;
+        uint16_t cs, ss;
+        uint8_t vector, depth;
+        uint64_t tick;
+    } exc_last;
 };
 
 struct dosvm;
@@ -366,6 +377,7 @@ void dpmi_reload_debug(struct dosvm *);
 void dpmi_return_cancel(struct dosvm *);
 void dpmi_irq_resync(struct dosvm *, struct v86_frame *);
 int dpmi_terminate(struct dosvm *, bool from_pm);
+void dpmi_exit_record(struct dosvm *, uint8_t vector, uint16_t ax, bool from_pm);
 void dpmi_resident(struct dosvm *);
 int dpmi_terminate_int(struct dosvm *, struct v86_frame *, uint8_t vector, const struct v86_frame *regs);
 int dpmi_dos_complete(struct dosvm *, struct v86_frame *, struct dpmi_record *, const struct v86_frame *result);

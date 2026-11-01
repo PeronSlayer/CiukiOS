@@ -503,7 +503,7 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
             if (d->clients && (uint16_t)result.tf.ebx == d->client[d->clients - 1].psp) {
                 /* fx-dosvm-beta1: a resident (31h) client keeps its state. */
                 if (rec.vector == 0x21 && (uint8_t)(f->tf.eax >> 8) == 0x31) dpmi_resident(v);
-                else dpmi_terminate(v, false);
+                else { dpmi_exit_record(v, rec.vector, (uint16_t)f->tf.eax, false); dpmi_terminate(v, false); }
             }
             status=v86_reflect(&v->monitor, f, rec.vector) < 0 ? -EFAULT : 0;
         } else status=dpmi_dos_complete(v, f, &rec, &result);
