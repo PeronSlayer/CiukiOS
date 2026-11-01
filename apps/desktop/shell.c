@@ -108,6 +108,7 @@ static struct desk_paint painter(const struct du_canvas *c)
     return (struct desk_paint){c->pixels, c->width, c->height, v.x, v.y, v.w, v.h};
 }
 static struct du_rect R(struct desk_box b) { return (struct du_rect){b.x, b.y, b.w, b.h}; }
+struct desk_box desk_shell_icon_extent(const struct desktop *d, int k);
 static void damage(struct desktop *d, struct desk_box b) { desk_damage_add(&d->damage, b, d->width, d->height); }
 static void damage_all(struct desktop *d)
 { damage(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height}); }
@@ -1035,7 +1036,7 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
     if (kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) d->sh.custom_refresh=1;
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
-    if (d->sh.icon_selected>=0) damage(d,d->sh.icons[d->sh.icon_selected].box);
+    if (d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));
     desk_sound(d,SOUND_MENU_OPEN);
     menus_damage(d);
     d->sh.levels = 1;
@@ -1063,7 +1064,7 @@ void desk_menu_close(struct desktop *d)
         desk_shell_drag_cancel(d);
         return;
     }
-    if (d->sh.icon_selected>=0) damage(d,d->sh.icons[d->sh.icon_selected].box);
+    if (d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));
     menus_damage(d);
     int start = d->sh.menus[0].kind == SH_MENU_START;
     d->sh.levels = 0;
@@ -2842,9 +2843,15 @@ static void open_selection(struct desktop *d, int index)
     int opened = 0;
     for (int k = 0; k < d->sh.icon_count && opened < 16; k++) if (desk_shell_icon_marked(d, k)) { icon_open(d, k); opened++; }
 }
+static int icon_full(const struct desktop *d, int k);
 static int icon_hit(const struct desktop *d, int32_t x, int32_t y)
 {
     if (!d->sh.cfg.desktop_icons) return -1;
+    /* A selected icon's full label is drawn over the icons below it, so it is hit first. */
+    for (int k = 0; k < d->sh.icon_count; k++) if (icon_full(d, k)) {
+        struct desk_box b = desk_shell_icon_extent(d, k), hit = {b.x + 10, b.y + 2, b.w - 20, b.h - 4};
+        if (desk_contains(hit, x, y)) return k;
+    }
     for (int k = 0; k < d->sh.icon_count; k++) {
         struct desk_box b = d->sh.icons[k].box;
         struct desk_box hit = {b.x + 10, b.y + 2, b.w - 20, b.h - 4};
@@ -2859,70 +2866,106 @@ static void desktop_icon_rename_begin(struct desktop *d, int index)
     d->sh.icon_edit_select_all=1;
     d->sh.icon_edit_cursor=(unsigned)snprintf(d->sh.icon_edit,sizeof(d->sh.icon_edit),"%s",d->sh.icons[index].label);
     d->sh.background_valid=0; d->shell_caret_next=0; d->shell_caret_hidden=0;
-    desk_focus(d,-1); damage(d,d->sh.icons[index].box);
+    desk_focus(d,-1); damage(d,desk_shell_icon_extent(d,index));
 }
-static int label_lines(const struct desktop *d, const char *label, char lines[2][32],int room)
+#define LABEL_MAX_LINES 6   /* as DU_LABEL_LINES in libdeskui/list.c */
+static int label_lines(const struct desktop *d, const char *label, char lines[LABEL_MAX_LINES][32],int room,int limit)
 {
-    /* Up to two lines of at most room pixels, broken at the last space
-     * that fits (a longer word is cut); a second line that still does not
-     * fit ends with an ellipsis. Returns the number of lines. */
+    /* Up to limit lines (2 unselected, LABEL_MAX_LINES for a selected icon) of
+     * at most room pixels, broken at the last space that fits (a longer word
+     * is cut); the last line, if text still remains, ends with an ellipsis.
+     * Returns the number of lines. */
     const int f = SH_LABEL_FONT;
-    size_t n = strlen(label), cut = 0, skip = 1;
-    lines[0][0] = lines[1][0] = 0;
-    if (desk_text_measure(f, label) <= room) { snprintf(lines[0], 32, "%.31s", label); return 1; }
-    for (size_t i = 1; i < n; i++) if (label[i] == ' ' && desk_text_measure_n(f, label, i) <= room) cut = i;
-    if (!cut) { cut = desk_text_fit_chars(f, label, room); skip = 0; }
-    if (!cut) cut = 1;
-    snprintf(lines[0], 32, "%.*s", (int)cut, label);
-    const char *rest = label + cut + skip;
-    if (desk_text_measure(f, rest) <= room) snprintf(lines[1], 32, "%s", rest);
-    else snprintf(lines[1], 32, "%.*s\xe2\x80\xa6", (int)desk_text_fit_chars(f, rest, room - desk_text_measure(f, "\xe2\x80\xa6")), rest);
-    return 2;
+    const char *s = label;
+    int n = 0;
+    for (int l = 0; l < LABEL_MAX_LINES; l++) lines[l][0] = 0;
+    while (n < limit) {
+        if (n && !*s) break;
+        if (desk_text_measure(f, s) <= room) { snprintf(lines[n++], 32, "%.31s", s); break; }
+        if (n + 1 == limit) {
+            snprintf(lines[n++], 32, "%.*s\xe2\x80\xa6", (int)desk_text_fit_chars(f, s, room - desk_text_measure(f, "\xe2\x80\xa6")), s);
+            break;
+        }
+        size_t len = strlen(s), cut = 0, skip = 1;
+        for (size_t i = 1; i < len; i++) if (s[i] == ' ' && desk_text_measure_n(f, s, i) <= room) cut = i;
+        if (!cut) { cut = desk_text_fit_chars(f, s, room); skip = 0; }
+        if (!cut) cut = 1;
+        snprintf(lines[n++], 32, "%.*s", (int)cut, s);
+        s += cut + skip;
+    }
+    return n ? n : 1;
 }
-static void binomial(const struct desktop *d, const uint16_t *in, uint16_t *out, int dx, int dy)
+static int icon_px(void) { return desk_appearance_active ? desk_scale((desk_appearance.effects&AP_LARGE_ICONS) ? 48 : desk_appearance.item[AP_ICON].size) : SH_DESKTOP_ICON; }
+static int label_pitch(const struct desktop *d) { return desk_appearance_active ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
+/* Lines icon k's whole label needs (at most LABEL_MAX_LINES). */
+static int icon_lines_full(const struct desktop *d, int k)
+{
+    char lines[LABEL_MAX_LINES][32];
+    return label_lines(d, d->sh.icons[k].label, lines, d->sh.icons[k].box.w-desk_scale(6), LABEL_MAX_LINES);
+}
+/* Windows 98 large-icon rule: a marked (selected or focused) icon shows its
+ * full label, the others two lines. Not while the label is being renamed. */
+static int icon_full(const struct desktop *d, int k)
+{
+    if (k < 0 || k >= d->sh.icon_count || !desk_shell_icon_marked(d, k) || d->sh.icon_editing == k) return 0;
+    if (d->sh.folder && k >= 3 && d->sh.folder->editing == k - 3) return 0;
+    return icon_lines_full(d, k) > 2;
+}
+/* The cell plus the lines a full label adds below it. It depends on the label
+ * only, not on the selection, so one repaint of it covers both states. */
+struct desk_box desk_shell_icon_extent(const struct desktop *d, int k)
+{
+    struct desk_box b = d->sh.icons[k].box;
+    int n = icon_lines_full(d, k);
+    if (n > 2) b.h += (n - 2) * label_pitch(d);
+    return b;
+}
+static void binomial(const struct desktop *d, const uint16_t *in, uint16_t *out, int dx, int dy, int hh)
 {
     /* One pass of the 5-tap binomial filter along (dx, dy); zero outside. */
     static const unsigned k[5] = {1, 4, 6, 4, 1};
-    for (int y = 0; y < LABEL_H; y++) for (int x = 0; x < ICON_CELL_W; x++) {
+    for (int y = 0; y < hh; y++) for (int x = 0; x < ICON_CELL_W; x++) {
         unsigned sum = 0;
         for (int t = -2; t <= 2; t++) {
             int xx = x + t * dx, yy = y + t * dy;
-            if (xx >= 0 && yy >= 0 && xx < ICON_CELL_W && yy < LABEL_H) sum += k[t + 2] * in[yy * ICON_CELL_W + xx];
+            if (xx >= 0 && yy >= 0 && xx < ICON_CELL_W && yy < hh) sum += k[t + 2] * in[yy * ICON_CELL_W + xx];
         }
         out[y * ICON_CELL_W + x] = (uint16_t)((sum + 8) / 16);
     }
 }
-struct icon_halo { char text[sizeof(((struct sh_icon *)0)->label)]; int aa, valid, width, height, font; uint8_t alpha[]; };
+struct icon_halo { char text[sizeof(((struct sh_icon *)0)->label)]; int aa, valid, width, height, cap, font; uint8_t alpha[]; };
 static struct icon_halo **label_halo;
 static unsigned halo_capacity;
 static const uint8_t empty_halo[256 * 256];
-static const uint8_t *label_halo_of(const struct desktop *d, int k, const char *label, char lines[2][32], int count)
+static const uint8_t *label_halo_of(const struct desktop *d, int k, const char *label, char lines[LABEL_MAX_LINES][32], int count, int hh)
 {
-    /* Halo alpha of desktop icon k's label block (ICON_CELL_W x LABEL_H). */
-    int aa = desk_theme->text_aa;
+    /* Halo alpha of desktop icon k's label block (ICON_CELL_W x hh: LABEL_H, taller for a full label). */
+    int aa = desk_theme->text_aa, cap = LABEL_H + (LABEL_MAX_LINES - 2) * LABEL_PITCH;
+    if (ICON_CELL_W * cap > 256 * 256) return empty_halo;
     if ((unsigned)k>=halo_capacity) {
         unsigned next=(unsigned)k+16;
         struct icon_halo **p=realloc(label_halo,next*sizeof(*p));
         if (!p) return empty_halo;
         memset(p+halo_capacity,0,(next-halo_capacity)*sizeof(*p)); label_halo=p; halo_capacity=next;
     }
-    if (label_halo[k] && (label_halo[k]->width!=ICON_CELL_W || label_halo[k]->height!=LABEL_H || label_halo[k]->font!=d->sh.cfg.icon_font)) { free(label_halo[k]); label_halo[k]=NULL; }
+    if (label_halo[k] && (label_halo[k]->width!=ICON_CELL_W || label_halo[k]->cap!=cap || label_halo[k]->font!=d->sh.cfg.icon_font)) { free(label_halo[k]); label_halo[k]=NULL; }
     if (!label_halo[k]) {
-        label_halo[k]=calloc(1,sizeof(**label_halo)+(size_t)ICON_CELL_W*LABEL_H);
-        if (label_halo[k]) { label_halo[k]->width=ICON_CELL_W; label_halo[k]->height=LABEL_H; label_halo[k]->font=d->sh.cfg.icon_font; }
+        label_halo[k]=calloc(1,sizeof(**label_halo)+(size_t)ICON_CELL_W*cap);
+        if (label_halo[k]) { label_halo[k]->width=ICON_CELL_W; label_halo[k]->cap=cap; label_halo[k]->font=d->sh.cfg.icon_font; }
     }
     if (!label_halo[k]) return empty_halo;
+    if (label_halo[k]->height != hh) { label_halo[k]->height = hh; label_halo[k]->valid = 0; }
     if (label_halo[k]->valid && label_halo[k]->aa == aa && !strcmp(label_halo[k]->text, label)) return label_halo[k]->alpha;
     static uint32_t mask[256 * 256];
     static uint16_t a[256 * 256], b[256 * 256];
-    memset(mask, 0, (size_t)ICON_CELL_W * LABEL_H * sizeof(*mask));
-    struct desk_paint m = {mask, ICON_CELL_W, LABEL_H, 0, 0, ICON_CELL_W, LABEL_H};
+    memset(mask, 0, (size_t)ICON_CELL_W * hh * sizeof(*mask));
+    struct desk_paint m = {mask, ICON_CELL_W, hh, 0, 0, ICON_CELL_W, hh};
     for (int l = 0; l < count; l++)
         desk_paint_text(&m, SH_LABEL_FONT, (ICON_CELL_W - desk_text_measure(SH_LABEL_FONT, lines[l])) / 2,
                         LABEL_BASE + l * LABEL_PITCH, lines[l], 0x0000ffu);
-    for (int i = 0; i < ICON_CELL_W * LABEL_H; i++) a[i] = (uint16_t)(mask[i] & 255u);
-    for (int pass = 0; pass < 2; pass++) { binomial(d,a, b, 1, 0); binomial(d,b, a, 0, 1); }
-    for (int y = 0; y < LABEL_H; y++) for (int x = 0; x < ICON_CELL_W; x++) {
+    for (int i = 0; i < ICON_CELL_W * hh; i++) a[i] = (uint16_t)(mask[i] & 255u);
+    for (int pass = 0; pass < 2; pass++) { binomial(d,a, b, 1, 0, hh); binomial(d,b, a, 0, 1, hh); }
+    for (int y = 0; y < hh; y++) for (int x = 0; x < ICON_CELL_W; x++) {
         unsigned v = y ? (unsigned)a[(y - 1) * ICON_CELL_W + x] * HALO_GAIN / 16 : 0;   /* 1 px down */
         label_halo[k]->alpha[y * ICON_CELL_W + x] = (uint8_t)(v > HALO_PEAK ? HALO_PEAK : v);
     }
@@ -2948,14 +2991,16 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
     /* G14: Safe mode's corner labels under the icons; no icons at a command prompt. */
     if (desk_recovery_paint) desk_recovery_paint(d, clip);
     if (!d->sh.cfg.desktop_icons || d->terminal_shell) return;
-    for (int k = 0; k < d->sh.icon_count; k++) {
+    /* Two passes: a selected icon's full label is drawn over the icons below it. */
+    for (int pass = 0; pass < 2; pass++) for (int k = 0; k < d->sh.icon_count; k++) {
         const struct sh_icon *ic = &d->sh.icons[k];
         struct desk_box b;
-        if (!desk_intersect(ic->box, clip, &b)) continue;
+        int full = icon_full(d, k);
+        if (full != pass || !desk_intersect(full ? desk_shell_icon_extent(d, k) : ic->box, clip, &b)) continue;
         struct du_canvas c = canvas(d, b);
         struct desk_paint p = painter(&c);
         int selected = desk_shell_icon_marked(d, k) || drop_lit(d, k);
-        int icon_size=desk_appearance_active ? desk_scale((desk_appearance.effects&AP_LARGE_ICONS) ? 48 : desk_appearance.item[AP_ICON].size) : SH_DESKTOP_ICON;
+        int icon_size=icon_px();
         int32_t ix = ic->box.x + (ic->box.w - icon_size) / 2, iy = ic->box.y + desk_scale(4);
         const uint32_t *custom=NULL;
         if (ic->action==SH_ACT_WIN32_LINK && d->v3_link_icon) {
@@ -2976,8 +3021,9 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         const char *extension=strrchr(ic->argument,'.');
         if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || (extension && !strcasecmp(extension,".lnk"))))
             du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);   /* G19: the link arrow */
-        char lines[2][32];
-        int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6)), widest = 0;
+        char lines[LABEL_MAX_LINES][32];
+        int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6),full ? LABEL_MAX_LINES : 2), widest = 0;
+        int hh = LABEL_H + (full ? (count - 2) * LABEL_PITCH : 0);
         for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
         int cell_width=ic->box.w;
         int pitch=desk_appearance_active ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH;
@@ -2988,9 +3034,9 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
             desk_paint_round_blend(&p, sel.x, sel.y, sel.w, sel.h, 4, desk_mix(0xffffffu, SH_HOT, 80), 130,
                                    desk_mix(0xffffffu, SH_HOT, 170), 235);
         /* The cached halo, then white text over it. */
-        const uint8_t *halo = desk_appearance_active ? empty_halo : label_halo_of(d,k, ic->label, lines, count);
+        const uint8_t *halo = desk_appearance_active ? empty_halo : label_halo_of(d,k, ic->label, lines, count, hh);
         struct desk_box area;
-        if (!desk_appearance_active && desk_intersect((struct desk_box){ic->box.x, top, ICON_CELL_W, LABEL_H}, b, &area))
+        if (!desk_appearance_active && desk_intersect((struct desk_box){ic->box.x, top, ICON_CELL_W, hh}, b, &area))
             for (int32_t y = area.y; y < area.y + area.h; y++) {
                 const uint8_t *row = halo + (size_t)(y - top) * ICON_CELL_W + (size_t)(area.x - ic->box.x);
                 uint32_t *dst = d->pixels + (size_t)y * d->width + (size_t)area.x;
@@ -3076,14 +3122,14 @@ static void icon_repaint(struct desktop *d, int k)
     if (k < 0 || k >= s->icon_count) return;
     struct desk_box b;
     if (s->background && s->background_valid && s->wall &&
-        desk_intersect(s->icons[k].box, (struct desk_box){0, 0, (int)d->width, (int)d->height}, &b)) {
+        desk_intersect(desk_shell_icon_extent(d,k), (struct desk_box){0, 0, (int)d->width, (int)d->height}, &b)) {
         uint32_t *out = d->pixels; d->pixels = s->background;
         for (int y = b.y; y < b.y + b.h; y++)
             memcpy(s->background + (size_t)y * d->width + b.x, s->wall + (size_t)y * d->width + b.x, (size_t)b.w * 4);
         draw_icons(d, b); s->background_serial++;
         d->pixels = out;
     }
-    damage(d, s->icons[k].box);
+    damage(d, desk_shell_icon_extent(d,k));
 }
 static void mark(struct desktop *d, int k, int on)
 {
@@ -3105,14 +3151,14 @@ static void icon_focus(struct desktop *d, int k)
 {
     int old = d->sh.icon_selected;
     if (old == k) return;
-    if (old >= 0 && old < d->sh.icon_count) { d->sh.icons[old].selected = desk_shell_icon_marked(d, old); damage(d, d->sh.icons[old].box); }
+    if (old >= 0 && old < d->sh.icon_count) { d->sh.icons[old].selected = desk_shell_icon_marked(d, old); damage(d,desk_shell_icon_extent(d,old)); }
     d->sh.icon_selected = k;
     d->sh.focus_unselected = k >= 0 && k < d->sh.icon_count && !d->sh.icons[k].selected;
     if (k >= 0 && k < d->sh.icon_count) {
         struct desk_box b=d->sh.icons[k].box;
         int delta=b.x<0 ? b.x : b.x+b.w>(int)d->width ? b.x+b.w-(int)d->width : 0;
         if (delta < -d->sh.icon_scroll) delta=-d->sh.icon_scroll;
-        icon_view_scroll(d,delta); damage(d, d->sh.icons[k].box);
+        icon_view_scroll(d,delta); damage(d,desk_shell_icon_extent(d,k));
     }
 }
 static void select_only(struct desktop *d, int k)
@@ -3556,7 +3602,7 @@ static void dnd_reposition(struct desktop *d)
     int dx = g->menu ? g->menu_x - g->start_x : d->mouse_x - g->start_x, dy = g->menu ? g->menu_y - g->start_y : d->mouse_y - g->start_y;
     int saved = 1;
     for (int k = 0; k < d->sh.icon_count; k++) if (desk_shell_icon_marked(d, k)) {
-        struct desk_box *b = &d->sh.icons[k].box; damage(d, *b);
+        struct desk_box *b = &d->sh.icons[k].box; damage(d, desk_shell_icon_extent(d,k));
         b->x += dx; b->y += dy;
         if (b->x < 0) b->x = 0;
         if (b->x + b->w > (int)d->width) b->x = (int)d->width - b->w;
@@ -3565,7 +3611,7 @@ static void dnd_reposition(struct desktop *d)
         if (!d->safe_mode) {
             if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x+d->sh.icon_scroll, b->y)) d->sh.want_save = 1; else saved = 0;
         }
-        damage(d, *b);
+        damage(d, desk_shell_icon_extent(d,k));
     }
     d->sh.background_valid = 0;
     if (!saved) desk_shell_message(d, "Desktop", "No space remains for icon positions in desktop.cfg.", 1);
@@ -3736,7 +3782,7 @@ static void draw_drag_image(struct desktop *d, struct desk_box clip)
             const struct sh_icon *ic = &d->sh.icons[g->icons[n]];
             int x = ic->box.x + dx, y = ic->box.y + dy;
             du_icon_blit(&c, x + (ICON_CELL_W - SH_DESKTOP_ICON) / 2, y + 4, desk_shell_icon(ic->icon, SH_DESKTOP_ICON), SH_DESKTOP_ICON, DU_ICON_GHOST);
-            char lines[2][32]; int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6)), widest = 0;
+            char lines[LABEL_MAX_LINES][32]; int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6),2), widest = 0;
             for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
             desk_paint_round_blend(&p, x + (ICON_CELL_W - widest) / 2 - 5, y + LABEL_TOP + 1, widest + 10, count * LABEL_PITCH + 4, 4,
                                    SH_HOT, 110, SH_HOT, 140);
@@ -3863,7 +3909,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
                 int changed[2]={s->background_selected,s->icon_selected};
                 for (int k=0;k<2;k++) if (changed[k]>=0 && changed[k]<s->icon_count) {
                     struct desk_box b;
-                    if (!desk_intersect(s->icons[changed[k]].box,
+                    if (!desk_intersect(desk_shell_icon_extent(d,changed[k]),
                             (struct desk_box){0,0,(int)d->width,(int)d->height},&b)) continue;
                     for (int y=b.y;y<b.y+b.h;y++) memcpy(s->background+(size_t)y*d->width+b.x,
                         s->wall+(size_t)y*d->width+b.x,(size_t)b.w*4);
@@ -4091,7 +4137,7 @@ void desk_shell_reconcile(struct desktop *d)
     if (memcmp(&tip,&d->tip_shown,sizeof(tip)) || hash!=d->tip_shown_hash) { damage(d,d->tip_shown); damage(d,tip); }
     d->tip_shown=tip; d->tip_shown_hash=hash;
     int icon=d->sh.cfg.desktop_icons && d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count ? d->sh.icon_selected : -1;
-    struct desk_box outline=icon>=0 && d->focus<0 && !d->sh.levels ? d->sh.icons[icon].box : (struct desk_box){0,0,0,0};
+    struct desk_box outline=icon>=0 && d->focus<0 && !d->sh.levels ? desk_shell_icon_extent(d,icon) : (struct desk_box){0,0,0,0};
     if (icon!=d->outline_icon || memcmp(&outline,&d->outline_shown,sizeof(outline))) { damage(d,d->outline_shown); damage(d,outline); }
     d->outline_icon=icon; d->outline_shown=outline;
     /* fx-15b (fx-19 state): the desktop marquee and the drag image are
@@ -5497,7 +5543,7 @@ void desk_shell_tick(struct desktop *d)
     unsigned icons=du_file_icons_generation();
     if (icons!=d->sh.icon_generation) {
         d->sh.icon_generation=icons;
-        for (int k=0;k<d->sh.icon_count;k++) damage(d,d->sh.icons[k].box);
+        for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
         menus_damage(d);
         damage(d,desk_taskbar(d));
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window &&
@@ -6316,7 +6362,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (pos>n) pos=d->sh.icon_edit_cursor=(unsigned)n;
         if ((d->sh.modifiers&DU_CTRL) && code==0x1e) {
             d->sh.icon_edit_select_all=1;
-            d->sh.background_valid=0; damage(d,d->sh.icons[edited].box); return 1;
+            d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
         }
         if (d->sh.icon_edit_select_all && (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE ||
             (!(d->sh.modifiers&DU_CTRL) && ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))>=32))) {
@@ -6346,7 +6392,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             if (ch>=32 && ch<127 && n+1<sizeof(d->sh.icon_edit)) { memmove(d->sh.icon_edit+pos+1,d->sh.icon_edit+pos,n-pos+1); d->sh.icon_edit[pos]=(char)ch; d->sh.icon_edit_cursor++; }
         }
         if (code==DU_KEY_HOME || code==DU_KEY_END || code==DU_KEY_LEFT || code==DU_KEY_RIGHT) d->sh.icon_edit_select_all=0;
-        d->sh.background_valid=0; damage(d,d->sh.icons[edited].box); return 1;
+        d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
     }
     if (d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
         struct desk_folder *f=d->sh.folder;
@@ -6596,7 +6642,7 @@ void desk_links_refresh(struct desktop *d)
     /* fx-15: the icons that leave or move are exposed, the new ones painted
      * (the list view's LVN_DELETEITEM/LVN_INSERTITEM repaint); the selection
      * a rebuild drops is repainted with them. */
-    for (int k=0;k<d->sh.icon_count;k++) damage(d,d->sh.icons[k].box);
+    for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
     struct sh_icon selected={0}; int had=d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count;
     if (had) selected=d->sh.icons[d->sh.icon_selected];
     icons_build(d);
@@ -6605,7 +6651,7 @@ void desk_links_refresh(struct desktop *d)
      * desktop refresh does), matched by label, program and argument. */
     for (int k=0;had && k<d->sh.icon_count;k++) if (!strcmp(d->sh.icons[k].label,selected.label) &&
         !strcmp(d->sh.icons[k].program,selected.program) && !strcmp(d->sh.icons[k].argument,selected.argument)) { d->sh.icon_selected=k; break; }
-    for (int k=0;k<d->sh.icon_count;k++) damage(d,d->sh.icons[k].box);
+    for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
 }
 int desk_link_launch(struct desktop *d, unsigned index)
 {

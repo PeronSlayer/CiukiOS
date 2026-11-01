@@ -88,7 +88,7 @@ void desk_folder_rename(struct desktop *d, int index)
     f->editing = index-3; f->select_all = 1;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
     f->cursor = (unsigned)strlen(f->edit);
-    desk_focus(d,-1); desk_damage_add(&d->damage,d->sh.icons[index].box,d->width,d->height);
+    desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
 }
 int desk_folder_link_read(struct desktop *d, const char *path, struct desk_launch_record *record)
 {

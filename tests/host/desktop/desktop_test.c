@@ -756,6 +756,50 @@ static void test_compositor(void)
     cleanup(); free(reference); free(out);
     puts("PASS compositor: incremental/full equivalence, z-order, clipping, cursor, present retry/damage bounds");
 }
+/* fx-deskfull: Windows 98 large-icon rule on the desktop: unselected = two lines with an ellipsis, selected = the whole label drawn over the icon below. */
+static uint32_t strip_hash(struct desk_box b)
+{
+    uint32_t h=2166136261u;
+    for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) h=(h^d.pixels[(size_t)y*d.width+x])*16777619u;
+    return h;
+}
+static void test_icon_full_label(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    uint32_t *out=calloc(1024*768,4); assert(out); d.pixels=out;
+    assert(d.sh.icon_count>1 && d.sh.cfg.desktop_icons);
+    struct sh_icon *ic=&d.sh.icons[0];
+    snprintf(ic->label,sizeof(ic->label),"Quarterly Financial Statements Of The Whole Company Archive");
+    assert(!desk_shell_icon_marked(&d,0));
+    struct desk_box cell=ic->box, ext=desk_shell_icon_extent(&d,0);
+    assert(ext.x==cell.x && ext.y==cell.y && ext.w==cell.w && ext.h>cell.h);
+    struct desk_box tail={cell.x+10,cell.y+cell.h-6,cell.w-20,ext.h-cell.h+6};
+    int below=d.sh.icons[1].box.y>cell.y;   /* the next icon sits under this one */
+    assert(!desk_redraw(&d));
+    uint32_t plain=strip_hash(tail);
+    /* Unselected: a click in the tail (below the cell) does not hit icon 0. */
+    pointer(tail.x+tail.w/2,tail.y+tail.h-6); event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0);
+    assert(d.sh.icon_selected!=0);
+    /* Select it by clicking its icon: the full label expands over the icon below, the tail repaints. */
+    pointer(cell.x+cell.w/2,cell.y+20); event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0);
+    assert(d.sh.icon_selected==0 && desk_shell_icon_marked(&d,0));
+    assert(!desk_redraw(&d));
+    assert(strip_hash(tail)!=plain || !below);
+    uint32_t full=strip_hash(tail);
+    /* Selected: the tail belongs to the label (it is on top of the icon below). */
+    pointer(tail.x+tail.w/2,tail.y+tail.h-6); event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0);
+    assert(d.sh.icon_selected==0);
+    /* Deselecting clears the tail again: the very same pixels as before. */
+    pointer(cell.x+cell.w/2,d.height-100); event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0);
+    assert(!desk_shell_icon_marked(&d,0));
+    assert(!desk_redraw(&d));
+    assert(strip_hash(tail)==plain && full!=plain);
+    /* A short name never grows. */
+    snprintf(ic->label,sizeof(ic->label),"Short");
+    ext=desk_shell_icon_extent(&d,0); assert(ext.h==cell.h);
+    free(out); d.pixels=NULL; cleanup();
+    puts("PASS desktop icon labels: unselected two lines, selected full label, hit and repaint of the tail");
+}
 static unsigned term_calls, term_pid;
 static int terminate(uint32_t pid, int signo)
 { assert(signo==SIGTERM); term_calls++; term_pid=pid; return 0; }
@@ -1691,7 +1735,7 @@ int main(void)
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
-    test_compositor(); test_shell(); test_media_shell(); test_graphics_menu();
+    test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_terminal();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
