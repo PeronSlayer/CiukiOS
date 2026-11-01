@@ -81,35 +81,107 @@ int v86_check_deadline(struct v86 *v, uint64_t now)
     return v->state == V86_DISABLED ? v->result : 0;
 }
 
-static uint16_t pit_count(const struct v86 *v)
+/* fx-port61 (docs/validation/fx-port61.md). Intel 82801DB ICH4 datasheet
+ * 290744-001 5.6 and 9.7.1: counter 1 (count 18, mode 2) paces refresh,
+ * NMI_SC bit 4 REF_TOGGLE changes once per refresh request, bit 5 is counter
+ * 2 OUT. The IBM PC AT BIOS WAITF counts each bit 4 change as 15.085737 us.
+ * Elapsed time comes from the TSC, never from the 1 ms tick alone. */
+uint64_t v86_pit_clocks(const struct v86 *v)
 {
-    /* Host PIT ratio is 1193 cycles/tick. Virtual BIOS timer is 65536. */
-    return (uint16_t)(0u - (uint32_t)v->ticks * 1193u);
+    uint64_t us = v->clock_us ? v->clock_us() : v->ticks * 1000u;
+    return us / 1000000u * 1193182u + us % 1000000u * 1193182u / 1000000u;
+}
+
+/* Channels 0/1 and an unprogrammed channel 2: one free-running 65536 count
+ * (square-wave OUT). Firmware programming of channel 2 drives a virtual
+ * 8254 counter gated by virtual 61h bit 0 (Intel 8254 modes 0-5). */
+static uint16_t pit_count(const struct v86 *v, unsigned ch, uint64_t clocks, bool *out)
+{
+    *out = !(clocks & 0x8000);
+    if (ch != 2 || !v->pit2_access) return (uint16_t)(0u - clocks);
+    uint32_t n = v->pit2_reload, m = v->pit2_mode;
+    bool gate = v->port61 & 1, paused = (m == 0 || m == 4) && !gate;
+    *out = m != 0;
+    if (!v->pit2_armed || (!paused && m != 0 && m != 4 && !v->pit2_triggered)) return (uint16_t)n;
+    uint64_t e = paused ? v->pit2_held : clocks - v->pit2_at;
+    if (e >= (1ull << 63)) return (uint16_t)n; /* one CLK before the count loads */
+    if (m == 2 || m == 3) {
+        uint32_t p = (uint32_t)(e % n), half = (n + 1) / 2;
+        *out = m == 2 ? p != n - 1 : p < half;
+        return (uint16_t)(m == 2 ? n - p : p < half ? n - 2 * p : (n & ~1u) - 2 * (p - half));
+    }
+    *out = m == 0 || m == 1 ? e >= n : e != n;
+    return (uint16_t)(n - e);
+}
+
+static void pit2_gate(struct v86 *v, bool gate, uint64_t clocks)
+{
+    if (gate == (v->port61 & 1) || !v->pit2_access || !v->pit2_armed) return;
+    unsigned m = v->pit2_mode;
+    if (m == 0 || m == 4) {
+        if (gate) v->pit2_at = clocks - v->pit2_held;
+        else { uint64_t e = clocks - v->pit2_at; v->pit2_held = e < (1ull << 63) ? e : 0; }
+    } else if (gate) { v->pit2_triggered = true; v->pit2_at = clocks + 1; }
+    else if (m == 2 || m == 3) v->pit2_triggered = false;
+}
+
+static void pit2_load(struct v86 *v, uint32_t n, uint64_t clocks)
+{
+    unsigned m = v->pit2_mode;
+    v->pit2_reload = n ? n : 65536; v->pit2_armed = true; v->pit2_held = 0;
+    v->pit2_triggered = m == 0 || m == 4 || ((m == 2 || m == 3) && (v->port61 & 1));
+    v->pit2_at = clocks + 1; /* the count transfers one CLK after the write */
 }
 
 static uint8_t pit_io(struct v86 *v, uint16_t port, bool write, uint8_t value)
 {
+    uint64_t clocks = v86_pit_clocks(v);
+    bool out;
     if (write) {
-        /* Only counter latches affect the read model. Programming is ignored;
-         * this F1 read-only clock must never reprogram the physical PIT. */
-        if (port == 0x43 && !(value & 0x30) && (value >> 6) < 3) {
-            unsigned ch = value >> 6;
-            if (!v->pit_latched[ch]) {
-                v->pit_latch[ch] = pit_count(v);
-                v->pit_latched[ch] = 2;
-                v->pit_phase[ch] = 0;
+        /* Programming never reaches the physical PIT or speaker: counter
+         * latches and read-back count latches for all channels, a virtual
+         * channel 2 and 61h bits 0-3; channel 0/1 programming is ignored. */
+        unsigned ch = value >> 6;
+        if (port == 0x43 && (ch < 3 ? !(value & 0x30) : !(value & 0x20)))
+            for (unsigned i = 0; i < 3; i++) {
+                if ((ch < 3 ? i != ch : !(value & (2u << i))) || v->pit_latched[i]) continue;
+                v->pit_latch[i] = pit_count(v, i, clocks, &out);
+                v->pit_latched[i] = i == 2 && (v->pit2_access == 1 || v->pit2_access == 2) ? 1 : 2;
+                v->pit_phase[i] = v->pit2_access == 2 && i == 2;
             }
+        else if (port == 0x43 && ch == 2) {
+            v->pit2_access = value >> 4 & 3; v->pit2_mode = value >> 1 & 7;
+            if (v->pit2_mode >= 6) v->pit2_mode -= 4;
+            v->pit2_armed = v->pit2_triggered = false; v->pit2_write = 0;
+            v->pit_latched[2] = 0; v->pit_phase[2] = v->pit2_access == 2;
+        } else if (port == 0x42 && v->pit2_access) {
+            if (v->pit2_access == 3 && !v->pit2_write) { v->pit2_byte = value; v->pit2_write = 1; }
+            else {
+                pit2_load(v, v->pit2_access == 1 ? value : v->pit2_access == 2 ? (uint32_t)value << 8 :
+                          v->pit2_byte | (uint32_t)value << 8, clocks);
+                v->pit2_write = 0;
+            }
+        } else if (port == 0x61) {
+            pit2_gate(v, value & 1, clocks);
+            v->port61 = value & 0x0F;
         }
         return 0;
     }
-    if (port == 0x61)
-        return (uint8_t)(((v->ticks & 1) ? 0x10 : 0) | ((v->ticks & 2) ? 0x20 : 0));
+    if (port == 0x61) {
+        /* At most one change per read, after a whole elapsed period: a
+         * slow poller never sees more changes than refresh requests. */
+        uint64_t d = clocks - v->refresh_at;
+        if (d >= 18 && d < (1ull << 63)) { v->refresh ^= 0x10; v->refresh_at = clocks - d % 18; }
+        else if (d >= (1ull << 63)) v->refresh_at = clocks;
+        pit_count(v, 2, clocks, &out);
+        return (uint8_t)(v->port61 | v->refresh | (out ? 0x20 : 0));
+    }
     if (port == 0x43)
         return 0;
     unsigned ch = port - 0x40;
-    uint16_t count = v->pit_latched[ch] ? v->pit_latch[ch] : pit_count(v);
+    uint16_t count = v->pit_latched[ch] ? v->pit_latch[ch] : pit_count(v, ch, clocks, &out);
     uint8_t result = (uint8_t)(count >> (v->pit_phase[ch] * 8));
-    v->pit_phase[ch] ^= 1;
+    if (ch != 2 || v->pit2_access == 3 || !v->pit2_access) v->pit_phase[ch] ^= 1;
     if (v->pit_latched[ch])
         v->pit_latched[ch]--;
     return result;
@@ -130,11 +202,12 @@ int v86_io(struct v86 *v, uint16_t port, unsigned width, bool write, uint32_t *v
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/fw/paravirt.c
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/fw/pciinit.c
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/hw/timer.c
-     * Virtual counter ONLY: 24 bits, 3 PM cycles per PIT cycle, 1193 PIT
-     * cycles per host tick. No physical ACPI access, writes or adjacent ports.
+     * Virtual counter ONLY: 24 bits, 3 PM cycles per PIT cycle (SeaBIOS
+     * PMTIMER_TO_PIT) of the monitor's microsecond clock. No physical ACPI
+     * access, writes or adjacent ports.
      * Physical notebooks and ordinary VMs never enable this QEMU policy. */
     if (v->qemu_pmtimer && port == 0x608 && width == 4 && !write) {
-        *value = ((uint32_t)v->ticks * 3579u) & 0xFFFFFFu;
+        *value = (uint32_t)(v86_pit_clocks(v) * 3u) & 0xFFFFFFu; /* fx-port61: same clock */
         v->stats.io[V86_PMTIMER]++;
         return 0;
     }

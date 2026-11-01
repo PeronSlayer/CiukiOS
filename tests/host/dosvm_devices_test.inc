@@ -95,6 +95,24 @@ static void test_device_pit(void)
     CHECK(!pit_advance_channel(c,1) && pit_counter(c)==0x9999);
     uint32_t bad=0xAF; device_out(v,0x43,0x11);
     CHECK(v86_io(&v->monitor,0x40,1,true,&bad)==-V86_EPERM && c->null_count);
+    /* fx-port61: counter 1 starts at the POST count 18 (mode 2, LSB); 61h
+     * bit 4 changes once per counter 1 period, at most once per read. A
+     * modelled BIOS WAITF(66) (1 ms nominal) polling every 2 us: */
+    dosvm_pit_init(v);
+    CHECK(v->pit.channel[1].reload==18 && v->pit.channel[1].mode==2 && v->pit.channel[1].access==1);
+    unsigned ah=device_in(v,0x61)&0x10, n=66; uint64_t us=0;
+    while (n && us<100000) { pit_advance_us(v,2); us+=2; unsigned al=device_in(v,0x61)&0x10; if (al!=ah) { ah=al; n--; } }
+    printf("fx-port61 DOS WAITF(66): %llu us (nominal 995.7)\n",(unsigned long long)us);
+    CHECK(!n && us>=896 && us<=1096);
+    for (unsigned i=0;i<10;i++) pit_advance_us(v,1000); /* 663 periods: one change */
+    unsigned before=device_in(v,0x61)&0x10; CHECK(before!=ah && (device_in(v,0x61)&0x10)==before);
+    /* The pre-fx-port61 model (raw OUT1, counter 1 at 65536): 10 ms of
+     * 2 us reads see no change, so the same WAITF never ends. */
+    dosvm_pit_init(v); struct dosvm_pit_channel *c1=&v->pit.channel[1];
+    c1->reload=c1->pending=65536; c1->access=3;
+    unsigned changes=0; bool last=c1->out;
+    for (unsigned i=0;i<5000;i++) { pit_advance_us(v,2); changes+=c1->out!=last; last=c1->out; }
+    CHECK(!changes);
     dosvm_pit_init(v); CHECK(!dosvm_boot(v)); v->monitor.vif=false;
     uint64_t start=v->clock_ms; g_ticks+=1000; host_clock_tick();
     CHECK(v->clock_ms==start+1000 && !v->pit.dropped_ticks && v->pit.clocks==1193182 && (v->monitor.pic[0].irr&1));

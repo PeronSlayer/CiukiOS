@@ -18,6 +18,8 @@
 #include <ciuki/init.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/dos_video_modes.h>
+#include <ciuki/sync.h>
+#include <ciuki/timing.h>
 #include "../fs/fs_port.h"
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
@@ -60,6 +62,29 @@ static int delay_io(void *arg, uint16_t port, unsigned width, bool write, uint32
     /* See docs/validation/fx-biosvm.md: never forward POST/delay cycles. */
     if (!write) *value = 0xFF;
     return 0;
+}
+/* fx-port61: the monitor's microsecond clock for 61h, the PIT counters and
+ * the QEMU PM timer: the calibrated TSC, whole ticks without one. */
+static uint64_t firmware_clock_us(void)
+{
+    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000u;
+    uint64_t c = ktime_cycles();
+    return c / g_tsc_per_ms * 1000u + c % g_tsc_per_ms * 1000u / g_tsc_per_ms;
+}
+/* The kernel owns IRQ0, so firmware INT 08h never runs and 40:6C would stay
+ * frozen for a BIOS that waits on it. During a call, every trap (the 1 ms
+ * timer included) advances it per 65536 PIT clocks with the 40:70 midnight
+ * flag at 1800B0h, as the IBM PC AT BIOS TIMER_INT does. */
+static uint64_t bda_clock_at;
+static void bda_tick(void)
+{
+    uint64_t clocks = v86_pit_clocks(&firmware), n = (clocks - bda_clock_at) >> 16;
+    if (!n || clocks - bda_clock_at >= (1ull << 63)) return;
+    bda_clock_at += n << 16;
+    uint32_t count; memcpy(&count, P2V(0x46C), 4);
+    count += (uint32_t)n;
+    if (count >= 0x1800B0u) { count %= 0x1800B0u; *(uint8_t *)P2V(0x470) = 1; }
+    memcpy(P2V(0x46C), &count, 4);
 }
 static struct { int handle; gen_t generation; } video_leases[4];
 static unsigned video_lease_count;
@@ -242,6 +267,7 @@ void biosvm_trap(struct trap_frame *tf)
     crit_end();
     sti();
     int rc = v86_check_deadline(&firmware, deadline_after_ms(0));
+    if (!rc && firmware.state == V86_RUNNING) bda_tick();
     if (rc < 0)
         v86_abort(&firmware, f, rc);
     if (!rc) {
@@ -539,6 +565,7 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         log_regs("begin", "in", regs);
         return init_error("begin", rc);
     }
+    bda_clock_at = v86_pit_clocks(&firmware);
     load_regs(regs);
     if (test) {
         /* Separate scripted entries: a refusal terminates that call, so the
@@ -810,6 +837,7 @@ static int biosvm_init_for(bool input)
     const struct v86_ops ops = {vm_memory, vm_in, vm_out, 0};
     v86_init(&firmware, &ops);
     firmware.qemu_pmtimer = !!(g_boot.flags & CBI_F_SMBIOS_QEMU);
+    firmware.clock_us = firmware_clock_us;
     int rc = map_firmware();
     if (rc)
         goto failed;
