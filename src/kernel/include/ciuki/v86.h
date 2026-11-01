@@ -72,6 +72,14 @@ struct v86 {
     uint16_t sentinel_cs, sentinel_ip, sentinel_ss, sentinel_sp;
     uint16_t pit_latch[3];
     uint8_t pit_phase[3], pit_latched[3], rtc_index, rtc[128];
+    /* fx-port61: firmware time in us (TSC); null: whole ticks. 61h bit 4
+     * changes at most once per read and per elapsed 18-clock refresh period;
+     * channel 2 and 61h bits 0-3 are virtual, never the physical PIT. */
+    uint64_t (*clock_us)(void);
+    uint64_t refresh_at, pit2_at, pit2_held;
+    uint32_t pit2_reload;
+    uint8_t port61, refresh, pit2_mode, pit2_access, pit2_write, pit2_byte;
+    bool pit2_armed, pit2_triggered;
     bool rtc_valid;
     bool qemu_pmtimer; /* validated QEMU: virtual read-only INL 0608h */
     int result;
@@ -89,6 +97,8 @@ int v86_begin(struct v86 *v, uint64_t now, uint32_t ticks);
 int v86_check_deadline(struct v86 *v, uint64_t now);
 int v86_abort(struct v86 *v, const struct v86_frame *f, int error);
 int v86_io(struct v86 *v, uint16_t port, unsigned width, bool write, uint32_t *value);
+/* fx-port61: 1193182 Hz PIT clocks of the monitor's clock (firmware 40:6C). */
+uint64_t v86_pit_clocks(const struct v86 *v);
 int dosvm_pic_eligible(const struct v86_pic *);
 uint8_t dosvm_pic_register(struct v86_pic *, bool, bool, uint8_t);
 void dosvm_pic_accept(struct v86_pic *, unsigned);

@@ -135,7 +135,9 @@ void panic(const char *fmt, ...) { (void)fmt; CHECK(false); exit(2); }
 void stackprot_init(void) {}
 gen_t gen_alloc(void) { return next_generation == UINT32_MAX ? 0 : ++next_generation; }
 bool gen_matches(gen_t a, gen_t b) { return a && a == b; }
-uint64_t ktime_cycles(void) { return 0; }
+static uint64_t fake_cycles, fake_us;
+uint64_t ktime_cycles(void) { return fake_cycles; }
+static uint64_t fake_clock(void) { return fake_us; }
 bool ktime_elapsed_us(uint64_t start, uint32_t us) { (void)start; (void)us; return false; }
 int kwork_init(void) { return 0; }
 void kwork_yield(void) { CHECK(false); }
@@ -703,11 +705,12 @@ static void test_devices_deadline(void)
     port_write(0x20, 0x0C); v86_irq_raise(&v, 3);
     CHECK(port_read(0x20) == 0x83 && v.pic[0].isr == 8);
     port_write(0x20, 0xE3); CHECK(!v.pic[0].isr && v.pic[0].priority == 3);
-    v.ticks = 100; uint16_t expected = (uint16_t)(0u - 100u * 1193u);
+    /* No clock_us: whole ticks (100 ms = 119318 PIT clocks). */
+    v.ticks = 100; uint16_t expected = (uint16_t)(0u - 119318u);
     port_write(0x43, 0); v.ticks = 500;
     CHECK(port_read(0x40) == (expected & 0xFF)); CHECK(port_read(0x40) == expected >> 8);
     port_write(0x43, 0x36); port_write(0x40, 0x12); port_write(0x61, 0xFF);
-    CHECK(port_read(0x61) <= 0x30 && !hw_writes);
+    CHECK((port_read(0x61) & 0xCF) == 0x0F && !hw_writes); /* virtual bits 0-3 only */
     v.rtc_valid = true; v.rtc[0x12] = 0x56;
     port_write(0x70, 0x92); port_write(0x71, 0xAA);
     CHECK(port_read(0x70) == 0x92 && port_read(0x71) == 0x56 && !hw_writes && !hw_reads);
@@ -1479,11 +1482,14 @@ static void test_pm_timer(void)
     CHECK(v86_emulate(&v, &f) == -V86_EPERM && !hw_reads && !hw_writes);
     FIX(0x66,0xED);
     f.tf.edx = 0x608; v.qemu_pmtimer = true; v.ticks = 123;
-    CHECK(!v86_emulate(&v, &f) && f.tf.eax == 123 * 3579u && !hw_reads && !hw_writes);
+    CHECK(!v86_emulate(&v, &f) && f.tf.eax == 146761u * 3u && !hw_reads && !hw_writes);
     uint32_t value = 0;
-    v.ticks = UINT32_MAX;
-    CHECK(!v86_io(&v, 0x608, 4, false, &value) && value == ((UINT32_MAX * 3579u) & 0xFFFFFFu));
-    v.ticks++;
+    /* fx-port61: 3 PM cycles per PIT clock of the monitor's us clock. */
+    fake_us = 1000000u; v.clock_us = fake_clock;
+    CHECK(!v86_io(&v, 0x608, 4, false, &value) && value == ((1193182u * 3u) & 0xFFFFFFu));
+    fake_us += 1;
+    CHECK(!v86_io(&v, 0x608, 4, false, &value) && value == ((1193183u * 3u) & 0xFFFFFFu));
+    fake_us = 0; v.clock_us = 0; v.ticks = 0;
     CHECK(!v86_io(&v, 0x608, 4, false, &value) && !value);
     CHECK(v86_io(&v, 0x608, 1, false, &value) == -V86_EPERM);
     CHECK(v86_io(&v, 0x608, 2, false, &value) == -V86_EPERM);
@@ -2061,6 +2067,100 @@ static void test_delay_and_family_isolation(void)
     video_active=true; CHECK(video_io(0,0x64,1,false,&value)==-V86_EPERM); video_active=false;
     puts("PASS fx-biosvm: T23 5301 OUT ED/80 absorbed, neutral reads, adjacent/wide policy unchanged; APM/video faults isolated, affected leases retained, healthy input continues");
 }
+/* fx-port61: a modelled BIOS delay that counts 61h bit 4 changes (IBM PC AT
+ * BIOS WAITF: CX x 15.085737 us) and polls at a trap cost of poll_us. With
+ * whole ticks only (the pre-fx-port61 behaviour) bit 4 changes once per ms. */
+static double waitf_us(unsigned count, double poll_us, bool tsc)
+{
+    double t = 1000.0;
+    fake_us = 1000; v.ticks = 1; v.clock_us = tsc ? fake_clock : 0;
+    unsigned ah = port_read(0x61) & 0x10;
+    while (count) {
+        t += poll_us; fake_us = (uint64_t)t; v.ticks = fake_us / 1000;
+        unsigned al = port_read(0x61) & 0x10;
+        if (al != ah) { ah = al; count--; }
+    }
+    return t - 1000.0 - poll_us;
+}
+static void test_port61_refresh(void)
+{
+    FIX(0xF4);
+    const double nominal = 15.085737;
+    double before = waitf_us(66, 2, false), after = waitf_us(66, 2, true);
+    double before200 = waitf_us(13258, 2, false), after200 = waitf_us(13258, 2, true);
+    printf("fx-port61 WAITF(66) 1 ms nominal %.1f us: ticks %.1f us (x%.1f), TSC %.1f us (x%.3f)\n",
+           66 * nominal, before, before / (66 * nominal), after, after / (66 * nominal));
+    printf("fx-port61 WAITF(13258) 200 ms nominal: ticks %.0f ms (x%.1f), TSC %.2f ms (x%.3f)\n",
+           before200 / 1000, before200 / (13258 * nominal), after200 / 1000, after200 / (13258 * nominal));
+    CHECK(before / (66 * nominal) > 60 && before / (66 * nominal) < 70);
+    CHECK(before200 / (13258 * nominal) > 60);
+    CHECK(after >= 66 * nominal * 0.9 && after <= 66 * nominal * 1.1);
+    CHECK(after200 >= 13258 * nominal * 0.9 && after200 <= 13258 * nominal * 1.1);
+    for (double poll = 0.25; poll <= 15; poll *= 2) {
+        double t = waitf_us(1000, poll, true);
+        printf("fx-port61 WAITF(1000) poll %.2f us: x%.3f\n", poll, t / (1000 * nominal));
+        CHECK(t >= 1000 * nominal * 0.9 && t <= 1000 * nominal * 1.1);
+    }
+    /* Never faster: a fast or slow poller sees at most one change per
+     * elapsed refresh period and at most one per read. */
+    for (double poll = 0.1; poll < 100; poll *= 3) {
+        fake_us = 5000000; v.clock_us = fake_clock;
+        unsigned last = port_read(0x61) & 0x10, changes = 0, reads = 0;
+        for (double t = 0; t < 10000; t += poll) {
+            fake_us = 5000000 + (uint64_t)t; reads++;
+            unsigned b = port_read(0x61) & 0x10; changes += b != last; last = b;
+        }
+        CHECK(changes <= 10000 / nominal + 1 && changes <= reads);
+        if (poll < 15) CHECK(changes >= 10000 / nominal - 2);
+    }
+    /* Counter 0 read-back: us granularity and the 8254 read-back latch. */
+    fake_us = 2000000; port_write(0x43, 0xD2); fake_us += 500;
+    unsigned lo = port_read(0x40), hi = port_read(0x40);
+    CHECK((lo | hi << 8) == (uint16_t)(0u - 2386364u));
+    unsigned a = port_read(0x40); a |= port_read(0x40) << 8;
+    fake_us += 10; unsigned b = port_read(0x40); b |= port_read(0x40) << 8;
+    CHECK((uint16_t)(a - b) >= 11 && (uint16_t)(a - b) <= 13);
+    /* Channel 2 one-shot (mode 0, 1193 clocks = 1 ms) gated by 61h bit 0:
+     * bit 5 rises after the programmed time, never earlier. */
+    fake_us = 3000000; port_write(0x61, 0); port_write(0x43, 0xB0);
+    port_write(0x42, 1193 & 0xFF); port_write(0x42, 1193 >> 8);
+    CHECK(!(port_read(0x61) & 0x20));
+    fake_us += 500; CHECK(!(port_read(0x61) & 0x20)); /* gate low: held */
+    port_write(0x61, 1); uint64_t start = fake_us;
+    while (!(port_read(0x61) & 0x20) && fake_us < start + 10000) fake_us += 3;
+    CHECK(fake_us - start >= 999 && fake_us - start <= 1005 && !hw_writes);
+    port_write(0x43, 0x80); fake_us += 100;
+    lo = port_read(0x42); hi = port_read(0x42);
+    CHECK(hi == 0xFF && lo >= 0xF0); /* latched mode-0 count wrapped past 0 */
+    /* Mode 3 square wave at 1193 clocks: OUT high for the first half. */
+    port_write(0x43, 0xB6); port_write(0x42, 1193 & 0xFF); port_write(0x42, 1193 >> 8);
+    start = fake_us; unsigned changes = 0, last = port_read(0x61) & 0x20;
+    while (fake_us < start + 10000) { fake_us += 7; unsigned bit = port_read(0x61) & 0x20; changes += bit != last; last = bit; }
+    CHECK(changes >= 19 && changes <= 21);
+    port_write(0x61, 0); CHECK(port_read(0x61) & 0x20); /* gate low: OUT high */
+    /* Unprogrammed channel 2: the shared free-running 65536 count. */
+    FIX(0xF4); v.clock_us = fake_clock; fake_us = 0;
+    CHECK(port_read(0x61) & 0x20); fake_us = 30000; CHECK(!(port_read(0x61) & 0x20));
+    v.clock_us = 0; fake_us = 0;
+    /* Firmware clock source: calibrated TSC, whole ticks without one. */
+    g_ticks = 7; CHECK(firmware_clock_us() == 7000);
+    g_cpu_tsc = true; g_tsc_per_ms = 1000000; fake_cycles = 1234567890123ull;
+    CHECK(firmware_clock_us() == 1234567890ull);
+    /* 40:6C advances per 65536 PIT clocks while a call runs; midnight flag. */
+    uint32_t count = 0x1800AF; memcpy(ram + 0x46C, &count, 4); ram[0x470] = 0;
+    struct v86 saved = firmware; firmware.clock_us = firmware_clock_us;
+    fake_cycles = 0; bda_clock_at = v86_pit_clocks(&firmware);
+    fake_cycles = 54000000; bda_tick(); memcpy(&count, ram + 0x46C, 4);
+    CHECK(count == 0x1800AF && !ram[0x470]);
+    fake_cycles = 55000000; bda_tick(); memcpy(&count, ram + 0x46C, 4);
+    CHECK(count == 0 && ram[0x470] == 1);
+    fake_cycles = 1000000000; bda_tick(); memcpy(&count, ram + 0x46C, 4);
+    CHECK(count == 17); /* 1 s = 18.2 ticks; the first one wrapped at midnight */
+    firmware = saved; g_cpu_tsc = false; g_tsc_per_ms = 0; fake_cycles = 0; g_ticks = 0;
+    memset(ram + 0x46C, 0, 5);
+    puts("fx-port61: refresh toggle at 15.085 us, us PIT/PM counters, virtual channel 2, 40:6C PASS");
+}
+
 int main(void)
 {
     test_flags_interrupts();
@@ -2077,6 +2177,7 @@ int main(void)
     test_ebda_extents();
     test_input_fallback();
     test_pm_timer();
+    test_port61_refresh();
     test_dpms();
     test_video_calls();
     test_fullscreen_calls();

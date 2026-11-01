@@ -64,7 +64,9 @@ void dosvm_pit_init(struct dosvm *v)
     v->pit.guest_at = dosvm_guest_clock(v) + dosvm_io_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
-        c->reload = c->pending = 65536; c->access = 3;
+        /* fx-port61: POST leaves counter 1 at 18 (IBM PC AT BIOS TEST1
+         * "START REFRESH TIMER"; ICH4 290744-001 5.6): 15.085 us refresh. */
+        c->reload = c->pending = i == 1 ? 18 : 65536; c->access = i == 1 ? 1 : 3;
         c->mode = i == 1 ? 2 : 3;
         c->gate = i != 2; c->running = i != 2; c->out = true;
     }
@@ -81,7 +83,12 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
             v->pit.speaker = b & 3; pit_gate(&v->pit.channel[2], b & 1);
             if (started && dosvm_sound_played) dosvm_sound_played(v->info.key);
         }
-        else *value = v->pit.speaker | (v->pit.channel[1].out ? 0x10 : 0) | (v->pit.channel[2].out ? 0x20 : 0);
+        else {
+            /* fx-port61: ICH4 NMI_SC bit 4 REF_TOGGLE changes per refresh
+             * request (counter 1 period), not the raw mode-2 OUT1 pulse. */
+            if (v->pit.refresh_edges) { v->pit.refresh ^= 0x10; v->pit.refresh_edges = 0; }
+            *value = v->pit.speaker | v->pit.refresh | (v->pit.channel[2].out ? 0x20 : 0);
+        }
         return 0;
     }
     if (port == 0x43) {
@@ -244,6 +251,7 @@ static void pit_advance_us(struct dosvm *v, uint64_t us)
                 (c->mode == 2 || c->mode == 3) ? edges : v->pit.clocks / 65536u - old / 65536u;
             v->pit.edges += edges; pit_irq0(v, edges);
         }
+        if (i == 1) v->pit.refresh_edges += edges;
     }
     if (clocks) dosvm_bios_clock(v);
     dosvm_kbd_clock(v); /* fx-keyhold: a paced break may load now */
