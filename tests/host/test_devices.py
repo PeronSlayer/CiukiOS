@@ -47,6 +47,9 @@ class DeviceTests(unittest.TestCase):
             fixture.chmod(0o444)
             binary=folder / 'log-reader'
             shutil.copytree(ROOT / 'sdk/sysroot-overlay/include/ciuki',folder / 'include/ciuki')
+            # ciuki/runtime.h (included by apps/control/main.c) needs newlib's <reent.h>,
+            # which the host lacks: the same capture stub as test_native_development.py.
+            (folder / 'include/reent.h').write_text('#ifndef HOST_CAPTURE_REENT\n#define HOST_CAPTURE_REENT\nstruct _reent { int _errno; };\n#endif\n')
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                             '-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections',
                             '-fsanitize=address,undefined','-fno-sanitize-recover=undefined',
@@ -83,7 +86,7 @@ class DeviceTests(unittest.TestCase):
             image = load('devices_png', ROOT / 'tests/host/desktop/test_desktop.py')
             target = ROOT / 'build/host/f2-75'; target.mkdir(parents=True, exist_ok=True)
             captures = sorted(frames.glob('*.xrgb'))
-            self.assertEqual(len(captures), 46)  # integrated applets, firmware dialog, game controllers and driver-pack frames
+            self.assertEqual(len(captures), 45)  # integrated applets, firmware dialog, game controllers and driver-pack frames; the Passwords page is an alias of User Accounts since sec-user-04 and no longer an applet row
             for path in captures:
                 width, height = map(int, path.with_suffix('.size').read_text().split())
                 image.control_frame(self,path.stem,path.read_bytes(),width,height)

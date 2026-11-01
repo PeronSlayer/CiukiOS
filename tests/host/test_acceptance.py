@@ -1005,8 +1005,8 @@ class SelftestAcceptanceTests(Base):
         log, serial = self.fixtures({'power.thinkpad_ec': ('skip', 'not_a_thinkpad')})
         ok = st.evaluate(log, serial, spec)
         self.assertEqual(ok['status'], 'pass', ok)
-        self.assertEqual(ok['counts'], {'PASS': 32, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})
-        self.assertIn('PASS=32 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
+        self.assertEqual(ok['counts'], {'PASS': 38, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})
+        self.assertIn('PASS=38 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
         log, serial = self.fixtures({'desktop.start': ('fail', 'tcg_fixture')})
         failed = st.evaluate(log, serial, spec)
         self.assertEqual(failed['status'], 'fail')
@@ -1048,7 +1048,7 @@ class SelftestAcceptanceTests(Base):
             (log, serial[:serial.rfind(b'CIUKI_TEST')]),
             (log.replace('error=0\n', 'error=5\n'), serial),
             (log.replace('PASS desktop.start', 'PASS other.check'), serial),
-            (log, serial.replace(b'passed=33', b'passed=32')),
+            (log, serial.replace(b'passed=39', b'passed=38')),
             (log, serial.replace(b'kind=uhci', b'kind=ohci')),
         ]
         for disk, capture in bad_pairs:
@@ -1149,8 +1149,8 @@ class SelftestAcceptanceTests(Base):
         overlay = self.dir / 'run.qcow2'
         out = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
         self.assertEqual(out['status'], 'pass', out)
-        self.assertEqual(out['timing']['host_seconds'], 63)
-        self.assertEqual(out['timing']['guest_ms'], 30044)
+        self.assertEqual(out['timing']['host_seconds'], 76)
+        self.assertEqual(out['timing']['guest_ms'], 53346)
         self.assertEqual(calls, [(overlay, 512, 6000 * 512)])
         self.assertEqual((self.dir / 'SELFTEST.LOG').read_text(), log)
         self.assertEqual(volume.read_bytes()[0:3], b'\xeb\x3c\x90')
@@ -1996,7 +1996,7 @@ class RunnerIntegrationTests(unittest.TestCase):
             result, directory = self.run_case(c, records=records, on_key={'t': after_t})
         self.assertEqual(result['outcome'], 'pass', result.get('reason'))
         evidence = result['acceptance']['selftest']
-        self.assertEqual(evidence['counts'], {'PASS': 33, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})
+        self.assertEqual(evidence['counts'], {'PASS': 39, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})
         self.assertIn('timing', evidence)
         self.assertEqual(exports, [(512, 6000 * 512)])
         self.assertFalse((directory / 'run.qcow2').exists())

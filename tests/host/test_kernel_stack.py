@@ -18,6 +18,11 @@ def function(source, signature):
 class KernelStackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        payload = ROOT / "build/f0/files-payload.elf"
+        if not payload.is_file():
+            # The fixture payloads are assembled by the canonical kernel build.
+            raise unittest.SkipTest(f"{payload.relative_to(ROOT)} is absent (a fresh worktree); "
+                                    "it is produced by scripts/build_kernel.py (make build-full)")
         scratch = ROOT / "build/host"
         scratch.mkdir(parents=True, exist_ok=True)
         cls.temp = tempfile.TemporaryDirectory(prefix="kernel-stack-", dir=scratch)

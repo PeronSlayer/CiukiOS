@@ -231,6 +231,21 @@ class KernelLoaderTests(unittest.TestCase):
 
     def test_builtin_image_payload_rules_without_image_build(self):
         import importlib.util
+        # The qualified reused Wine PEs come from the cached upper build
+        # (make upper), which a fresh worktree lacks and which goes stale when
+        # config/wine-upper.json is re-pinned. That is an environment state,
+        # not a product defect: skip with the remedy instead of failing
+        # obscurely inside the image builder.
+        import hashlib
+        from scripts.win32 import upper_dlls
+        record=json.loads((ROOT/'config/wine-upper.json').read_text())
+        stale=sorted(n for n,r in record['dlls'].items() if r['qualified'] is True and
+                     (not (upper_dlls.UPPER_PE/n).is_file() or
+                      hashlib.sha256((upper_dlls.UPPER_PE/n).read_bytes()).hexdigest()!=r['sha256']))
+        if stale:
+            self.skipTest(f'cached reused Wine PEs in build/win32/upper/pe are missing or differ from '
+                          f'config/wine-upper.json ({len(stale)}, first {stale[0]}); run "make upper" '
+                          '(scripts/win32/wine_upper.py cached-build) to rebuild them')
         spec=importlib.util.spec_from_file_location('image_builder',ROOT/'scripts/build_image.py')
         image=importlib.util.module_from_spec(spec);spec.loader.exec_module(image)
         with tempfile.TemporaryDirectory(dir=self.out) as temporary:

@@ -52,7 +52,8 @@ static bool frame_rd(struct dos_unified *d,struct dos_file_far p,void *b,uint32_
     uint32_t a=lin(p);
     bool host=n && a>=d->rm_stack_first && a<d->rm_stack_end &&
               n<=d->rm_stack_end-a && n<=65536u-p.off;
-    if (!(conv(p,n) || upper(d,p,n) || host) || !d->memory.check(d->memory.arg,a,n,true)) return false;
+    if (!(conv(p,n) || upper(d,p,n) || host) || !d->memory.check(d->memory.arg,a,n,false) ||
+        !d->memory.check(d->memory.arg,a,n,true)) return false; /* readable (fx-lfn) and writable (fx-quakeopen) */
     d->memory.read(d->memory.arg,a,b,n); return true;
 }
 struct span { uint32_t base,bytes; };

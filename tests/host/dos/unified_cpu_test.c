@@ -14,8 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "vm/dos_unified.h"
+#include "vm/dos_unified_ifs.h" /* DFV2_SDA_DTA is also used by the trace code of the plain build */
 #ifdef H57_IFS
-#include "vm/dos_unified_ifs.h"
 #include "native_rw_fault.inc"
 #include "vm/dos_file_volume.h"
 #include "ciuki/sha256.h"

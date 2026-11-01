@@ -41,21 +41,32 @@ start:
     test byte [regs+20h], 1
     REQUIRE jz
 
-    ; DJGPP probes the drive root. Unsupported LFN must retain AH=71h.
+    ; DJGPP probes the drive root: the Windows 98 volume information call
+    ; (fx-lfn) reports LFN support with the FAT name and 255/260 limits.
     mov byte [stage], 2
     mov ax, 71a0h
     mov dx, root
+    mov di, buffer
+    mov cx, 32
     call dos
-    cmp word [regs+1ch], 7100h
+    test byte [regs+20h], 1
+    REQUIRE jz
+    test word [regs+10h], 4000h
+    REQUIRE jnz
+    cmp word [regs+18h], 255
     REQUIRE je
+    ; Then DJGPP opens through 716Ch: the LFN open of the pak (relative to
+    ; the cwd) reaches the local IFS through the same translation and reads.
     mov byte [stage], 3
     mov ax, 716ch
     mov si, path
     mov bx, 0
+    mov cx, 0
     mov dx, 1
     call dos
-    cmp word [regs+1ch], 7100h
-    REQUIRE je
+    test byte [regs+20h], 1
+    REQUIRE jz
+    call read_close
 
     ; The fallback open must reach the local IFS with the cwd intact.
     mov byte [stage], 4
@@ -197,7 +208,7 @@ stage db 0
 rseg dw 0
 entry dd 0
 regs times 32h db 0
-buffer times 4 db 0
+buffer times 32 db 0
 canonical times 128 db 0
 times 1024 db 0
 rmstack_top:

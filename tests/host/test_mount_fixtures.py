@@ -79,7 +79,14 @@ class BootlogSafeStorageTests(unittest.TestCase):
 #undef drivers_mount_get
 #undef rec_emit
 #define storage_init unused_host_storage_init
+/* test_storage.c defines the DOS image reader hooks that mount.c declares weak
+ * (sec-wire); the definitions are strong here, so the weak declarations
+ * after them are ignored and always resolve, as in the storage harness. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wignored-attributes"
+#pragma clang diagnostic ignored "-Wpointer-bool-conversion"
 #include "src/kernel/fs/mount.c"
+#pragma clang diagnostic pop
 #undef storage_init
 #include <ciuki/ata.h>
 #include <ciuki/work.h>

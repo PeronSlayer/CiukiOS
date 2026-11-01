@@ -13,3 +13,10 @@ Acceptance tests mutate paired check lines, figures and totals to exercise
 allowed absence, unexpected SKIP, exact known-failure and FAIL mappings;
 the original PASS figures and continuation/detail records remain recorded
 production output. None of these fixtures qualifies a QEMU deviation.
+
+Regenerated for the 40-check table of fx-selftest2 (39 PASS, 1 SKIP) by
+running `SelftestTests.setUpClass` and keeping `T23.LOG` and
+`t23-serial.txt`; the authored controller envelope is the final
+`LOG writes=1 error=0` line and the post-END `selftest.log` record whose
+`bytes=` is the size of `t23.txt`. These are synthetic fixtures: no real or
+QEMU run produced them.
