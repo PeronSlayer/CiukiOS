@@ -1279,6 +1279,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
 #include "dosvm_tfleak_test.inc"     /* fx-tfleak: host single steps never reach the client */
 #include "dosvm_war2ret_test.inc"    /* fx-war2ret: retrace timing and the window after a full-screen return */
+#include "dosvm_fstext_test.inc"     /* fx-fstext: full-screen text cells on QEMU's and IBM's VGA memory layout */
 #include "dosvm_raptorkbd_test.inc"  /* fx-raptorkbd: no IRQ inside a traced CLI region; IRQ after STI's shadow */
 #include "dosvm_jazznp_test.inc"     /* fx-jazznp: RTM demand loads with IRQ 0 at every boundary */
 int main(void)
@@ -1300,6 +1301,7 @@ int main(void)
     if (getenv("CIUKI_VM_IRQSTACK")) { test_irqstack(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_TFLEAK")) { test_tfleak(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2RET")) { test_war2ret(getenv("CIUKI_VM_WAR2RET")); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_FSTEXT")) { test_fstext(getenv("CIUKI_VM_FSTEXT")); printf("fx-fstext checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RAPTORKBD")) { test_raptorkbd(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_JAZZNP")) { test_jazznp(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
@@ -1430,6 +1432,7 @@ int main(void)
     test_vbe_native_war2_t23();
     test_vbe_native_lease_fast_paths();
     test_war2ret("1");
+    test_fstext("1");
     test_101_native();
     test_fx22();
     test_startup();

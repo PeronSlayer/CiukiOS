@@ -185,7 +185,7 @@ scanout reads one cell per character. The host test `text` prints QEMU's
 cells as `E.R.R.O.R.:.`. The T23 shows the layout correctly; fx-modex solved
 the doubleword (CR14) case by store order, which cannot cover word mode. A
 fix needs the plane stores in odd/even addressing, a transport change outside
-this directive.
+this directive. Fixed by fx-fstext (`docs/validation/fx-fstext.md`).
 
 ## 6. Open observation: the black window
 
