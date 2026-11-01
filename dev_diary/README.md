@@ -195,3 +195,4 @@ Documenti di design, validazione, fonti esterne.
 | [Calibrazioni DOS in parallelo, durabilità del C: dei programmi DOS, correzioni dell'acceptance 11b](2026-10-29-05-calibrazioni-parallele-durabilita-c-dos.md) | 29 ottobre 2026 | modifica, verifica, decisione |
 | [Linea Beta: immagine di prova 74f361b1, correzioni della prova e delle calibrazioni DOS](2026-10-31-01-linea-beta-correzioni-prova-74f361b1.md) | 31 ottobre 2026 | integrazione, modifica, verifica, decisione |
 | [fx-copyrace: il replay corto è una corruzione della memoria dell'host, blocco dell'immagine tolto](2026-10-31-02-copyrace-corruzione-memoria-host.md) | 31 ottobre 2026 | verifica, decisione |
+| [Linea Beta: integrazioni del 31 ottobre e della notte, immagine img6, memoria convenzionale CiukiDOS](2026-11-01-01-linea-beta-integrazioni-img6.md) | 1 novembre 2026 | integrazione, modifica, verifica, decisione |
