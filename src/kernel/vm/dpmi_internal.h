@@ -218,6 +218,16 @@ struct dpmi {
     uint8_t if_step_depth, if_step_client, if_records;
     uint32_t if_target_eip, if_target_sp;
     uint64_t if_wait_tick;
+    /* fx-raptorkbd: if_traced: every instruction since the client's own
+     * trapped CLI was observed (a retired recovery step, or a trap at the
+     * boundary where the client was resumed), so virtual IF is known to be
+     * clear and the f3-44 time bound does not shorten the region.
+     * if_trace_live: the boundary the client was last resumed at under that
+     * proof (dpmi_dispatch.c if_trace_exit). */
+    bool if_traced, if_trace_live;
+    uint8_t if_trace_depth, if_trace_client;
+    uint16_t if_trace_cs, if_trace_ss;
+    uint32_t if_trace_eip, if_trace_esp;
     /* f3-34: sparse execute hints plus bounded fallback at safe boundaries. */
     uint16_t return_steps;
     bool return_step, return_replan;
