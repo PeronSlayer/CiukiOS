@@ -34,8 +34,9 @@ static bool rd(struct dos_unified *d,struct dos_file_far p,void *b,uint32_t n) {
  * JFT and saved caller registers may also lie in the upper memory blocks
  * the VM manager hands out through XMS 10h, [upper_first, upper_end) set
  * by dos_unified_upper.
- * Kernel text and data, SDA, SFT, CDS, device headers, NLS tables and the
- * root PSP stay conventional (DOS=LOW, f3-56 Amendment 1). */
+ * Kernel text and data, SDA, SFT, CDS, NLS tables, the NUL header and the
+ * root PSP stay conventional (DOS=LOW, f3-56 Amendment 1); a device header
+ * loaded by DEVICEHIGH may also lie here (fx-emmhigh). */
 static bool upper(const struct dos_unified *d,struct dos_file_far p,uint32_t n) {
     uint32_t a=lin(p); return n && a>=d->upper_first && a<d->upper_end && n<=d->upper_end-a && n<=65536u-p.off;
 }
@@ -355,10 +356,14 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
         REQUIRE(disjoint(bank,sp(rec,DFV2_BIND_BYTES)),"query DPB bank overlaps bind record",E_PARAM);
     } else REQUIRE(!u16(r+0xac) && !u16(r+0xae),"query DPB bank dimensions",E_PARAM);
     if ((why=sft_chain(d,&l,fixed,7)) || (why=nls_tables(d,&l))) { d->why=why; return E_PARAM; }
-    /* Device chain from NUL: CON, AUX, PRN, CLOCK$ and this driver once. */
+    /* Device chain from NUL: CON, AUX, PRN, CLOCK$ and this driver once.
+     * fx-emmhigh: a header that DEVICEHIGH loaded may lie in the published
+     * UMB arena ([upper_first, upper_end), DOS=UMB); any other header above
+     * conventional memory refuses the bind. NUL (LoL+22h, kernel data) and
+     * CIUKIDF$ (the registered conventional driver extent) stay low. */
     struct dos_file_far dev=l.nul; unsigned found=0,mine=0;
     for (unsigned n=0;n<64 && dev.off!=0xffff;n++) {
-        uint8_t h[18]; REQUIRE(rd(d,dev,h,sizeof(h)),"device header",E_PARAM);
+        uint8_t h[18]; REQUIRE(prd(d,dev,h,sizeof(h)),"device header",E_PARAM);
         REQUIRE(!lin(l.drive_dpb) || disjoint(sp(l.drive_dpb,26u*61u),sp(dev,sizeof(h))),
                 "query DPB bank overlaps device header",E_PARAM);
         if (u16(h+4)&0x8000) {

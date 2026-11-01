@@ -1740,6 +1740,23 @@ Three things grew:
 Measurements, sources and the per-module attribution are in
 [fx-dosmem.md](../validation/fx-dosmem.md).
 
+### DOS Box memory: the EMMXXXX0 device loaded high (fx-emmhigh, 2026-11-01)
+
+**Decision.** `CIUKIEMM.SYS` loads with `DEVICEHIGH=C:\CIUKIEMM.SYS`, after
+`DEVICE=C:\CIUKIDF.SYS`. FreeDOS 2043 links a pending DOS=UMB only at the
+end of `LoadDevice()`, so the `DEVICE=` line comes first. The final bind
+accepts a device header in the published UMB arena
+([unified-dos-contract.md](unified-dos-contract.md), fx-emmhigh amendment).
+Without DOS=UMB the driver loads low, as `DEVICEHIGH` does.
+
+| | fx-dosmem | After |
+| --- | --- | --- |
+| `SD` low / `SD` at C900h | 34Dh / 65h (bank) | 346h / 6Ch (`D` EMMXXXX0 at C902h, `E` bank) |
+| UMB free after boot | 1420h | 1419h |
+| Block a program gets at the prompt | ~8ED4h (585024 B); Wolf3D margin 57712 B | ~8EDBh (585136 B); Wolf3D margin 57824 B |
+
+Measurements and sources are in [fx-emmhigh.md](../validation/fx-emmhigh.md).
+
 ### Boot-time check: the image's version is pinned (2026-10-24)
 
 QEMU runs of image 56e58374: every boot ended the background check with

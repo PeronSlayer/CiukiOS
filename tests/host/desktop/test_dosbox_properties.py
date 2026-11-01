@@ -76,7 +76,7 @@ class DOSPropertiesTests(unittest.TestCase):
         self.assertIn("BUFFERS=%s\r\n" % value("BUFFERS").rstrip("u"), config)
         self.assertIn("LASTDRIVE=%s\r\n" % value("LASTDRIVE").strip("'"), config)
         self.assertIn("DOS=UMB,LOW\r\n", config)
-        self.assertIn("DEVICE=C:\\CIUKIEMM.SYS\r\n", config)
+        self.assertIn("DEVICEHIGH=C:\\CIUKIEMM.SYS\r\n", config)
         self.assertNotIn("FCBS=", config)   # FreeDOS 2043 default NFCBS
         nfcbs = (ROOT / "third_party/freedos/kernel-master/kernel/init-mod.h").read_text()
         self.assertRegex(nfcbs, r"#define NFCBS\s+%s\b" % value("FCBS").rstrip("u"))

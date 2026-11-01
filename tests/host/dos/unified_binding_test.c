@@ -369,6 +369,49 @@ static void dpb_bank_placement(void) {
            "header, size, offset, window and kernel-data refusals)\n",verdict(),n);
 }
 
+/* fx-emmhigh: DEVICEHIGH=C:\CIUKIEMM.SYS links the EMMXXXX0 header after
+ * NUL from the UMB arena (FreeDOS LoadDevice). The final bind accepts a
+ * device header in the published upper window and refuses one anywhere
+ * else above conventional memory; CIUKIDF$ stays the registered low driver. */
+struct device_case { const char *name; uint16_t seg,off; uint32_t first,end; const char *id; bool ok; };
+static bool device_bind(const struct device_case *c) {
+    fresh();
+    if (c->end) dos_unified_upper(&U,c->first,c->end);
+    CHECK(do_register()==DFV2_RESUME);
+    uint32_t nul=LIN(DATA,0x26+0x22),h=LIN(c->seg,c->off);
+    wfar(h,TEXT,0x10); w16(h+4,0xc000); memcpy(guest+h+10,c->id,8);
+    wfar(nul,c->seg,c->off);
+    uint32_t rec=LIN(0x7000,0); bind_record(rec,1);
+    prepare_call(DFV2_ROLE_EVENT,0,0,0,0); w16(LIN(DRV,CALL+0x20),0x7000); w16(LIN(DRV,CALL+0x1a),0);
+    unsigned before=B.prepared; writes=0; struct dos_file_frame f=live(DFV2_ROLE_EVENT);
+    enum dfv2_outcome r=dos_unified_gate(&U,&f);
+    bool bound=r==DFV2_RESUME && status()==1 && !out_cf() && U.bound;
+    bool refused=r==DFV2_RESUME && status()==1 && out_cf() && out_ax()==87 && !U.bound && B.prepared==before &&
+        writes==1 && writes_lo[0]==LIN(DRV,CALL+0x0e);
+    if (c->ok ? !bound : !refused) fprintf(stderr,"device case %s: r=%d why=%s\n",c->name,r,U.why);
+    return c->ok ? bound : refused;
+}
+static void device_headers(void) {
+    enum { FIRST=0xc9000, END=0xe0000 };
+    static const struct device_case cases[]={
+        {"conventional (DEVICE=)",0x3001,0,0,0,"EMMXXXX0",true},
+        {"conventional, window published",0x3001,0,FIRST,END,"EMMXXXX0",true},
+        {"UMB (DEVICEHIGH=), window published",0xc902,0,FIRST,END,"EMMXXXX0",true},
+        {"last complete header in the window",0xdffe,0x0e,FIRST,END,"EMMXXXX0",true},
+        {"UMB, no window",0xc902,0,0,0,"EMMXXXX0",false},
+        {"one byte past the window",0xdffe,0x0f,FIRST,END,"EMMXXXX0",false},
+        {"below the window",0xc8ff,0,FIRST,END,"EMMXXXX0",false},
+        {"video RAM",0xa000,0,FIRST,END,"EMMXXXX0",false},
+        {"EMS frame (D000h window end)",0xd000,0,FIRST,0xd0000,"EMMXXXX0",false},
+        {"system ROM",0xf000,0x100,FIRST,END,"EMMXXXX0",false},
+        {"HMA",0xffff,0x20,FIRST,END,"EMMXXXX0",false},
+        {"second CIUKIDF$ in the UMB",0xc902,0,FIRST,END,"CIUKIDF$",false}};
+    unsigned n=sizeof(cases)/sizeof(*cases);
+    for (unsigned i=0;i<n;i++) CHECK(device_bind(&cases[i]));
+    printf("H56-02c device headers: %s %u placements (conventional or published UMB accepted; "
+           "unpublished, window bounds, VGA, EMS frame, ROM, HMA and a second CIUKIDF$ refused)\n",verdict(),n);
+}
+
 static void translated_frames(void) {
     fresh(); CHECK(do_register()==DFV2_RESUME && do_final()==DFV2_RESUME && U.bound);
     U.rm_stack_first=0xc6000; U.rm_stack_end=0xc8000;
@@ -696,7 +739,7 @@ static void direct_critical(void) {
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
+    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

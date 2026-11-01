@@ -122,8 +122,9 @@ bool dos_unified_discover(struct dos_file_frame *);
 void dos_unified_init(struct dos_unified *,uint32_t generation,const struct dos_file_ops *,const struct dfv2_backend *);
 /* DOS=UMB/LOADHIGH (2026-10-25): the linear range [first, end) of the VM's
  * upper memory blocks, where a process's PSP, arena header and JFT may lie
- * (lifecycle events 1-7). Everything the final bind reads stays
- * conventional. A range outside A0000h-EFFFFh leaves none. */
+ * (lifecycle events 1-7). Everything else the final bind reads stays
+ * conventional, except the query DPB bank (fx-dosmem) and device headers
+ * loaded by DEVICEHIGH (fx-emmhigh). A range outside A0000h-EFFFFh leaves none. */
 void dos_unified_upper(struct dos_unified *,uint32_t first,uint32_t end);
 /* live: CS:IP after INT FE, SS:SP at the gate, DS:SI (phase-0 record). */
 enum dfv2_outcome dos_unified_gate(struct dos_unified *,const struct dos_file_frame *live);

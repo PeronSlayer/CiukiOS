@@ -20,7 +20,7 @@ class SessionShellTests(unittest.TestCase):
         shells = re.findall(rb"^SHELL=(.*)\r$", config, re.M)
         self.assertEqual(shells, [b"C:\\CIUKISH.COM"])
         self.assertNotIn(b"/P", config)                      # no permanent primary FreeCOM
-        self.assertIn(b"DEVICE=C:\\CIUKIDF.SYS\r\nSHELL=", config)
+        self.assertIn(b"DEVICE=C:\\CIUKIDF.SYS\r\nDEVICEHIGH=C:\\CIUKIEMM.SYS\r\nSHELL=", config)
         # the reference profile (conformance battery) keeps its permanent shell and autoexec
         self.assertIn(b"/P=C:\\FDAUTO.BAT", unified.reference_module().CONFIG)
 

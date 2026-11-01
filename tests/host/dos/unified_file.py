@@ -657,7 +657,8 @@ def main():
     installed, identity = unified.guest_files()
     config = unified.fork_config(ref)
     check(installed["/KERNEL.SYS"] == kernel and installed["/CIUKIDF.SYS"] == driver and
-          installed["/FDCONFIG.SYS"] == config and b"DEVICE=C:\\CIUKIDF.SYS\r\nSHELL=" in config and
+          installed["/FDCONFIG.SYS"] == config and
+          b"DEVICE=C:\\CIUKIDF.SYS\r\nDEVICEHIGH=C:\\CIUKIEMM.SYS\r\nSHELL=" in config and
           identity["kernel"]["personality"] == "ciukidos-fork" and identity["profile"]["ifs"] is True,
           "install: kernel=unified guest files are the qualified fork, driver and CONFIG")
     check(installed["/FDAUTO.BAT"] == unified.fork_auto(ref) and installed["/CIUKIEMM.SYS"] == unified.ems_device(),

@@ -1,7 +1,8 @@
 """DOS Box memory profile (2026-10-25, docs/design/dos-dpmi-contract.md
 "DOS Box memory: UMBs linked, SHARE high, the EMMXXXX0 device"). The
 kernel=unified FDCONFIG.SYS links the VM's upper memory blocks with the
-kernel kept low and loads the EMMXXXX0 device (CIUKIEMM.SYS) low; FDAUTO.BAT
+kernel kept low and loads the EMMXXXX0 device (CIUKIEMM.SYS) high with
+DEVICEHIGH after CIUKIDF.SYS (fx-emmhigh); FDAUTO.BAT
 loads SHARE high; the f3-48 reference profile is unchanged. Host-only: no
 build/ links, QEMU or image (tests/host/dos/run_dos_memory.sh boots it)."""
 import importlib.util, re, struct, subprocess, sys, tempfile, unittest
@@ -19,16 +20,22 @@ class DosBoxMemoryTests(unittest.TestCase):
     def test_config_links_umbs_and_keeps_every_kernel_structure_low(self):
         lines = unified.fork_config(self.ref).split(b"\r\n")
         self.assertEqual(lines, [b"DOS=UMB,LOW", b"FILES=40", b"BUFFERS=10", b"LASTDRIVE=Z",
-                                 b"DEVICE=C:\\CIUKIEMM.SYS", b"DEVICE=C:\\CIUKIDF.SYS",
+                                 b"DEVICE=C:\\CIUKIDF.SYS", b"DEVICEHIGH=C:\\CIUKIEMM.SYS",
                                  b"SHELL=C:\\CIUKISH.COM", b""])
         # FreeDOS 2043 config.c Dosmem() stops at the first token other than
         # UMB/HIGH: UMB must come first; HIGH (kernel text in the HMA) and the
-        # *HIGH/DOSDATA lines (SFT, CDS, stacks, device headers in UMBs) would
-        # break the DFV2 final bind (f3-56 Amendment 1).
+        # *HIGH/DOSDATA lines (SFT, CDS, stacks in UMBs) would break the DFV2
+        # final bind (f3-56 Amendment 1). fx-emmhigh: only a device header
+        # may live in the UMBs, so DEVICEHIGH is the one *HIGH line, and it
+        # follows a DEVICE= line: DeviceHigh() does not link a pending
+        # DOS=UMB itself (LoadDevice() does, after loading a driver).
         config = unified.fork_config(self.ref)
-        for forbidden in (b"DEVICEHIGH", b"FILESHIGH", b"LASTDRIVEHIGH", b"STACKSHIGH", b"DOSDATA=UMB", b"INSTALLHIGH"):
+        for forbidden in (b"FILESHIGH", b"LASTDRIVEHIGH", b"STACKSHIGH", b"DOSDATA=UMB", b"INSTALLHIGH",
+                          b"DEVICEHIGH=C:\\CIUKIDF"):
             self.assertNotIn(forbidden, config)
-        self.assertNotIn(b"HIGH", config)
+        self.assertEqual(config.count(b"HIGH"), 1)
+        self.assertEqual(unified.EMS_DEVICE_LINE, b"DEVICEHIGH=C:\\CIUKIEMM.SYS\r\n")
+        self.assertLess(config.index(unified.DFV2_DEVICE_LINE), config.index(unified.EMS_DEVICE_LINE))
         self.assertNotIn(b"DOSDATA", config)
 
     def test_autoexec_loads_share_high_and_the_reference_profile_is_unchanged(self):

@@ -627,7 +627,15 @@ SESSION_SHELL_LINE = b"C:\\CIUKISH.COM\r\n"
 # kernel low (no HIGH, f3-56 Amendment 1).
 DOS_LINE_REFERENCE = b"DOS=LOW\r\n"
 DOS_LINE = b"DOS=UMB,LOW\r\n"
-EMS_DEVICE_LINE = b"DEVICE=C:\\CIUKIEMM.SYS\r\n"
+# fx-emmhigh: the EMMXXXX0 device loads high. FreeDOS 2043 config.c
+# Dosmem() leaves DOS=UMB pending (UmbState 2) and links the UMBs only at the
+# end of a LoadDevice() (umb_init(), "might have been the UMB driver or
+# DOS=UMB"); DeviceHigh() itself never links them and loads low with "UMBs
+# unavailable!". The VMM is the XMS/UMB provider, so any earlier DEVICE= line
+# links the arena: DFV2_DEVICE_LINE goes first, as HIMEM/EMM386 precede
+# DEVICEHIGH in MS-DOS. Without DOS=UMB, DEVICEHIGH loads it low.
+DFV2_DEVICE_LINE = b"DEVICE=C:\\CIUKIDF.SYS\r\n"
+EMS_DEVICE_LINE = b"DEVICEHIGH=C:\\CIUKIEMM.SYS\r\n"
 SHARE_REFERENCE = b"\r\nC:\\SHARE.COM\r\n"
 SHARE_HIGH = b"\r\nLH C:\\SHARE.COM\r\n"
 
@@ -656,8 +664,10 @@ def fork_config(ref):
     DFV2 control driver (f3-57). The kernel stays low (f3-56 Amendment 1);
     DOS=UMB links the VM's upper memory blocks for LOADHIGH and the EMMXXXX0
     device (CIUKIEMM.SYS) makes the VMM's EMS visible to "open handle"
-    detection. Both drivers load low: the final bind reads every device
-    header in conventional memory."""
+    detection. CIUKIDF.SYS loads low (the final bind requires its driver
+    extent conventional) and links the UMBs; CIUKIEMM.SYS then loads into
+    them with DEVICEHIGH (fx-emmhigh: the final bind accepts a device header
+    in the published UMB arena)."""
     marker = b"SHELL="
     if ref.CONFIG.count(marker) != 1 or not ref.CONFIG.startswith(DOS_LINE_REFERENCE):
         raise ValueError("reference CONFIG layout changed")
@@ -667,7 +677,7 @@ def fork_config(ref):
     head = DOS_LINE + head[len(DOS_LINE_REFERENCE):]
     # DOS Box session: the primary FreeCOM with /P ignores EXIT, so the guest
     # boots the CIUKISH.COM wrapper that runs it non-permanently (/K FDAUTO.BAT).
-    return head + EMS_DEVICE_LINE + b"DEVICE=C:\\CIUKIDF.SYS\r\n" + marker + SESSION_SHELL_LINE
+    return head + DFV2_DEVICE_LINE + EMS_DEVICE_LINE + marker + SESSION_SHELL_LINE
 
 
 def fork_auto(ref):
