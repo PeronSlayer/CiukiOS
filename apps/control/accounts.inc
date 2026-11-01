@@ -45,6 +45,20 @@ static void accounts_note(struct cp_app *a, const char *s)
     static char first[96], second[96]; accounts_note_lines(a,first,second);
     text(a,UA_NOTE,first); text(a,UA_NOTE2,second);
 }
+/* fx-accguest: a User Accounts step on the serial line, at most 64 per
+ * process, no names or secrets. The acceptance cases wait for these records
+ * instead of counting Tab stops (disabled buttons leave the Tab order). */
+static void accounts_trace(struct cp_app *a, const char *what, unsigned task, int allowed)
+{
+    static unsigned sent;
+    static const char *const names[]={"read","create","delete","rename","type","password","picture","enable"};
+    if (!a->host.accounts_trace || sent>=64) return;
+    const struct cpa_record *t=accounts_target(a); char line[128];
+    sent++;
+    snprintf(line,sizeof(line),"[control] accounts %s task=%s uid=%u on=%d allowed=%d\n",what,task<8 ? names[task] : "?",
+             (unsigned)a->account_uid,t ? !!(t->flags&CPA_ENABLED) : -1,allowed);
+    a->host.accounts_trace(a->host.ctx,line);
+}
 static void accounts_submit(struct cp_app *a, unsigned action)
 {
     if (a->account_busy || !a->host.accounts_begin) return;
@@ -119,14 +133,14 @@ static void accounts_build(struct cp_app *a)
     add(a,DU_LABEL,UA_LINE2,236,80,300,16,line2);
     int busy=a->account_busy || !v->valid;
     if (!a->account_task) {
-        static const char *const labels[UA_TASKS]={"Create a new account","Change the name","Change the password",
-            "Change the picture","Change the account type","Turn off the account","Delete the account"};
+        static const char *const labels[UA_TASKS]={"C&reate a new account","Change the &name","Change the &password",
+            "Change the p&icture","Change the account &type","Turn o&ff the account","&Delete the account"};
         add(a,DU_LABEL,UA_TASK_HEAD,236,104,300,16,"Pick a task:");
         int limited=0;
         for (unsigned k=0;k<UA_TASKS;k++) {
             const char *label=labels[k];
-            if (account_actions[k]==CPA_PASSWORD && t && t->uid!=v->self_uid) label="Reset the password";
-            if (account_actions[k]==CPA_ENABLE && t && !(t->flags&CPA_ENABLED)) label="Turn on the account";
+            if (account_actions[k]==CPA_PASSWORD && t && t->uid!=v->self_uid) label="Reset the &password";
+            if (account_actions[k]==CPA_ENABLE && t && !(t->flags&CPA_ENABLED)) label="Turn &on the account";
             int allowed=cpa_allowed(v,account_actions[k],account_actions[k]==CPA_CREATE ? NULL : t);
             if (!allowed && !v->self_admin) limited=1;
             add(a,DU_BUTTON,UA_TASK0+(int)k,236,124+(int)k*30,300,24,label)->disabled=busy || !allowed;
@@ -221,6 +235,7 @@ static int accounts_event(struct cp_app *a, const struct du_event *e)
     if (e->id==UA_LIST && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->account_count) {
         if (a->account_shown[e->index]!=a->account_uid) {
             a->account_uid=a->account_shown[e->index]; a->account_task=0; a->account_note[0]=0; accounts_wipe(a); build(a);
+            accounts_trace(a,"select",CPA_READ,1);
         }
         return 1;
     }
@@ -228,13 +243,16 @@ static int accounts_event(struct cp_app *a, const struct du_event *e)
     if (e->id>=UA_TASK0 && e->id<UA_TASK0+UA_TASKS) {
         unsigned k=(unsigned)(e->id-UA_TASK0);
         const struct cpa_record *t=accounts_target(a);
-        if (!a->account_busy && cpa_allowed(&a->accounts,account_actions[k],account_actions[k]==CPA_CREATE ? NULL : t)) accounts_open_task(a,k);
+        int ok=!a->account_busy && cpa_allowed(&a->accounts,account_actions[k],account_actions[k]==CPA_CREATE ? NULL : t);
+        accounts_trace(a,ok ? "open" : "refused",account_actions[k],ok);
+        if (ok) accounts_open_task(a,k);
         return 1;
     }
-    if (e->id==UA_CANCEL) { accounts_wipe(a); a->account_task=0; a->account_note[0]=0; build(a); return 1; }
+    if (e->id==UA_CANCEL) { if (a->account_task) accounts_trace(a,"cancel",account_actions[a->account_task-1],1); accounts_wipe(a); a->account_task=0; a->account_note[0]=0; build(a); return 1; }
     if (e->id==UA_GO && a->account_task && !a->account_busy) {
         unsigned action=account_actions[a->account_task-1];
         /* Re-checked by the service when applied, not only when the page opened. */
+        accounts_trace(a,"submit",action,1);
         accounts_submit(a,action);
         return 1;
     }

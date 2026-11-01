@@ -616,7 +616,15 @@ static void accounts_controls(void)
     /* Built-in Guest: no rename/type; password reset and turn on offered. */
     struct du_event guest={.type=DU_EV_SELECT,.id=1620,.index=1}; u.event(&u,&guest,u.user);
     assert(du_get(&u,1631)->disabled && du_get(&u,1634)->disabled && !du_get(&u,1632)->disabled && !du_get(&u,1635)->disabled);
-    assert(!strcmp(du_get(&u,1632)->text,"Reset the password") && !strcmp(du_get(&u,1635)->text,"Turn on the account"));
+    assert(!strcmp(du_get(&u,1632)->text,"Reset the &password") && !strcmp(du_get(&u,1635)->text,"Turn &on the account"));
+    /* fx-accguest: Alt+letter reaches a task by its mnemonic, whatever the disabled buttons do to the Tab order. */
+    { struct ciuki_input_event alt={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1};
+      du_input(&u,&alt); at_tap(&u,0x19 /* P */); assert(a.account_task==3 && acct_pending.action!=CPA_PASSWORD);
+      alt.value=0; du_input(&u,&alt);
+      at_click_widget(&u,1651); assert(!a.account_task);
+      alt.value=1; du_input(&u,&alt); at_tap(&u,0x18 /* O */); assert(a.account_task==6); alt.value=0; du_input(&u,&alt);
+      at_click_widget(&u,1651); assert(!a.account_task);
+      alt.value=1; du_input(&u,&alt); at_tap(&u,0x20 /* D: disabled for Guest */); assert(!a.account_task); alt.value=0; du_input(&u,&alt); }
     cp_detach(&a);
     puts("PASS sec-user-04 User Accounts (administrator): one applet, account list, task gating for the account in use and "
          "built-ins, masked create form, request then wipe, result notes");
