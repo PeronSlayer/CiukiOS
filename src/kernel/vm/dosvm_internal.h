@@ -727,6 +727,8 @@ int dosvm_vga_present(struct dosvm *, int (*row)(void *, unsigned, const void *,
 int dosvm_frame_capture(struct dosvm *, uint64_t, struct dosvm_frame *,
                         int (*row)(void *,unsigned,const void *,unsigned),void *);
 uint8_t dosvm_vga_status(struct dosvm *, uint64_t tick);
+/* fx-war2ret: VR/DE of a trapped status read in a VGA full screen. */
+void dosvm_fullscreen_status(struct dosvm *, uint16_t port, unsigned width, uint32_t *value);
 int dosvm_disk_open(struct dosvm *, const char *base);
 /* fx-4: the same, naming the failed step (a static string) for the
  * creation refusal record. */

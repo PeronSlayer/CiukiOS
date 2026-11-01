@@ -160,6 +160,8 @@ static unsigned dpmi_memory_logs;
 static char last_dpmi_memory_log[256];
 static char last_dosvm_log[256];
 static char last_return_log[256];       /* fx-22: [dosvm] fullscreen_return */
+static char last_status_log[256];       /* fx-war2ret: [dosvm] fullscreen_status */
+static unsigned status_logs;
 static unsigned destroy_display_failures; /* fx-22 */
 static char last_disk_log[256], last_launch_log[256];
 static unsigned log_sequence, launch_stages, launch_errors, launch_stage_sequence, launch_error_sequence;
@@ -263,6 +265,7 @@ void klog(const char *fmt, ...)
     if (strstr(last_dosvm_log,"lifecycle stage=stop")) strcpy(lifecycle_stop,last_dosvm_log);
     if (strstr(last_dosvm_log,"lifecycle stage=cleanup")) strcpy(lifecycle_cleanup,last_dosvm_log);
     if (strstr(last_dosvm_log,"fullscreen_return ")) strcpy(last_return_log,last_dosvm_log);
+    if (strstr(last_dosvm_log,"fullscreen_status ")) { strcpy(last_status_log,last_dosvm_log); status_logs++; }
     if (strstr(last_dosvm_log,"failure stage=destroy-display")) destroy_display_failures++;
     if (!strncmp(fmt,"[dosvm] create refused",22)) {
         strcpy(last_refusal_log,last_dosvm_log); refusal_logs++; refusal_sequence=log_sequence;
@@ -1267,6 +1270,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_irqcrash_test.inc"
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
 #include "dosvm_tfleak_test.inc"     /* fx-tfleak: host single steps never reach the client */
+#include "dosvm_war2ret_test.inc"    /* fx-war2ret: retrace timing and the window after a full-screen return */
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
@@ -1285,6 +1289,7 @@ int main(void)
     if (getenv("CIUKI_VM_IRQCRASH")) { test_irqcrash(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQSTACK")) { test_irqstack(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_TFLEAK")) { test_tfleak(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_WAR2RET")) { test_war2ret(getenv("CIUKI_VM_WAR2RET")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1410,6 +1415,7 @@ int main(void)
     test_vbe_coverage();
     test_vbe_native_war2_t23();
     test_vbe_native_lease_fast_paths();
+    test_war2ret("1");
     test_101_native();
     test_fx22();
     test_startup();
