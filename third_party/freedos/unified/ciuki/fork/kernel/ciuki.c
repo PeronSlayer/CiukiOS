@@ -19,8 +19,9 @@
 /* Initialised data, not BSS: the image itself carries the zero state. */
 struct ciuki_hooks ASM CiukiHooks = { 0 };
 
-/* Query-only DPBs: never a guest FAT or absolute-sector device binding. */
-UBYTE ASM CiukiDriveDPB[26][61] = { { 0 } };
+/* fx-dosmem: the query-only DPB bank is no longer kernel data. ciukinit.c
+   allocates it at the late bind as DOS system data, in the UMB arena when
+   DOS=UMB linked one (FreeDOS DOSDATA=UMB placement). */
 
 /* Called from int21_syscall (AH=50h) on the caller's stack: no locals whose
    address is taken, the driver switches to its own stack at once. */

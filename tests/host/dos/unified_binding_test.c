@@ -63,6 +63,7 @@ static void w16(uint32_t at,uint16_t v) { guest[at]=(uint8_t)v; guest[at+1]=(uin
 static void w32(uint32_t at,uint32_t v) { w16(at,(uint16_t)v); w16(at+2,(uint16_t)(v>>16)); }
 static void wfar(uint32_t at,uint16_t seg,uint16_t off) { w16(at,off); w16(at+2,seg); }
 static uint16_t r16(uint32_t at) { return (uint16_t)(guest[at]|guest[at+1]<<8); }
+static uint32_t lin_far(struct dos_file_far p) { return ((uint32_t)p.seg<<4)+p.off; }
 #define LIN(seg,off) (((uint32_t)(seg)<<4)+(off))
 enum { DRV=0x2000, CALL=0x100, STK=0x200, STKB=0x200, TOP=STK+STKB, REC=0x600,
        DATA=0x0100, SDA=0x320, TEXT=0x0500, CDSSEG=0x0400, SFT2=0x0300, ROOT=0x0060, GEN=0x5600a001u };
@@ -324,6 +325,48 @@ static void layout_refusals(void) {
     prepare_call(DFV2_ROLE_EVENT,0,0,0,0); w16(LIN(DRV,CALL+0x20),0x7000); w16(LIN(DRV,CALL+0x1a),0);
     struct dos_file_frame f=live(DFV2_ROLE_EVENT);
     CHECK(dos_unified_gate(&U,&f)==DFV2_RESUME && U.bound && !out_cf() && U.layout.drive_dpb.off==0x1000);
+}
+
+/* fx-dosmem: the kernel allocates the query DPB bank at the late bind as DOS
+ * data, a data-segment sub-block (RBIL table 01633: type 'E', start, size)
+ * in the paragraph before the bank: conventional, or in the UMB window
+ * published by the VM manager (DOS=UMB). The static bank in kernel data
+ * above stays valid. */
+struct bank_case { const char *name; uint16_t seg,off; char type; uint16_t start,paras; bool window,data_end,ok; };
+static bool bank_bind(const struct bank_case *c) {
+    fresh();
+    if (c->data_end) { sft2_seg=0x1000; kernel_image(); }   /* only kernel data next to the bank */
+    if (c->window) dos_unified_upper(&U,0xc9000,0xe0000);
+    CHECK(do_register()==DFV2_RESUME);
+    uint32_t rec=LIN(0x7000,0); bind_record(rec,1);
+    wfar(rec+0xa8,c->seg,c->off); w16(rec+0xac,26); w16(rec+0xae,61);
+    uint32_t h=LIN(c->seg-1,0); guest[h]=(uint8_t)c->type; w16(h+1,c->start); w16(h+3,c->paras);
+    prepare_call(DFV2_ROLE_EVENT,0,0,0,0); w16(LIN(DRV,CALL+0x20),0x7000); w16(LIN(DRV,CALL+0x1a),0);
+    unsigned before=B.prepared; writes=0; struct dos_file_frame f=live(DFV2_ROLE_EVENT);
+    enum dfv2_outcome r=dos_unified_gate(&U,&f);
+    bool bound=r==DFV2_RESUME && status()==1 && !out_cf() && U.bound && lin_far(U.layout.drive_dpb)==LIN(c->seg,c->off);
+    bool refused=r==DFV2_RESUME && status()==1 && out_cf() && out_ax()==87 && !U.bound && B.prepared==before &&
+        writes==1 && writes_lo[0]==LIN(DRV,CALL+0x0e);
+    if (c->ok ? !bound : !refused) fprintf(stderr,"bank case %s: r=%d why=%s\n",c->name,r,U.why);
+    return c->ok ? bound : refused;
+}
+static void dpb_bank_placement(void) {
+    static const struct bank_case cases[]={
+        {"conventional DOS data",0x3001,0,'E',0x3001,100,false,false,true},
+        {"UMB DOS data, window published",0xc901,0,'E',0xc901,100,true,false,true},
+        {"UMB DOS data, no window",0xc901,0,'E',0xc901,100,false,false,false},
+        {"UMB past the window",0xdfc1,0,'E',0xdfc1,100,true,false,false},
+        {"sub-block type D",0x3001,0,'D',0x3001,100,false,false,false},
+        {"sub-block start differs",0x3001,0,'E',0x3002,100,false,false,false},
+        {"sub-block too small",0x3001,0,'E',0x3001,99,false,false,false},
+        {"bank not at offset 0",0x3001,0x10,'E',0x3001,100,false,false,false},
+        {"DOS data right after kernel data",0x02b1,0,'E',0x02b1,100,false,true,true},
+        {"sub-block header in kernel data",0x02b0,0,'E',0x02b0,100,false,true,false},
+        {"bank in video RAM",0xa001,0,'E',0xa001,100,true,false,false}};
+    unsigned n=sizeof(cases)/sizeof(*cases);
+    for (unsigned i=0;i<n;i++) CHECK(bank_bind(&cases[i]));
+    printf("H56-02b DPB bank: %s %u placements (DOS data sub-block, conventional or published UMB; "
+           "header, size, offset, window and kernel-data refusals)\n",verdict(),n);
 }
 
 static void translated_frames(void) {
@@ -653,7 +696,7 @@ static void direct_critical(void) {
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
+    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

@@ -1703,6 +1703,43 @@ high-loaded parent EXECing a child, file I/O from a high-loaded program):
 H57 has no UMB arena or published range, so that case needs the QEMU/T23
 DOS Box or a UMB-capable H56 variant.
 
+### DOS Box memory: the query DPB bank in the UMBs (fx-dosmem, 2026-11-01)
+
+**Regression.** The fx-dosdrive and fx-lfn2 changes lowered the block a
+program gets at the prompt from 8ED2h to 8E56h, below the 8E80h floor above.
+Three things grew:
+
+- the 26 × 61-byte query DPB bank in kernel data: DGROUP +63h paragraphs;
+- the fx-dosdrive `HMA_TEXT` code, which is the conventional `SC` block
+  with DOS=LOW: +13h;
+- the fx-lfn2 `CIUKIDF.SYS` critical path: +6h.
+
+**Decision.**
+
+- The kernel allocates the bank at the late bind as DOS system data: an RBIL
+  01633 `E` sub-block of an `SD` block. With DOS=UMB it goes in the UMB
+  arena, as FreeDOS `DOSDATA=UMB` places DOS data. Without UMBs it goes in
+  conventional memory.
+- The final bind accepts that sub-block in conventional memory or in the
+  published UMB window, disjoint from kernel data and text, or the earlier
+  static bank inside kernel data. Kernel text and data, SDA, SFT, CDS,
+  device headers, NLS tables and the root PSP stay conventional, so the rule
+  of 2026-10-25 holds.
+- `CIUKIDF.SYS` runs its once-only bind code from the bottom of its private
+  stack, before any gate can use that stack, and keeps one copy of its
+  duplicated gate and critical-error code.
+- The 122Bh copy-back keeps only the registers 44xxh changes (AX, DX).
+
+| | Beta line | After |
+| --- | --- | --- |
+| Kernel low area / `SD` / `SC` | 2A6h / 364h / A68h | 243h / 34Dh / A64h |
+| Upper memory | SHARE, FreeCOM environment | + `SD` 65h at C900h (bank) |
+| UMB free after boot | 1486h | 1420h |
+| Block a program gets at the prompt | ~8E56h (583008 B) | ~8ED4h (585024 B); Wolf3D margin 57712 B |
+
+Measurements, sources and the per-module attribution are in
+[fx-dosmem.md](../validation/fx-dosmem.md).
+
 ### Boot-time check: the image's version is pinned (2026-10-24)
 
 QEMU runs of image 56e58374: every boot ended the background check with

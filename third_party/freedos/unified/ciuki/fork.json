@@ -1,7 +1,7 @@
 {
   "added": {
     "ciuki/ciukidf.asm": {
-      "sha256": "e2f9145229ddf9adda89c755389c28ab9ca0b8a2cb6ced8cf5dc2582542b26bf",
+      "sha256": "4e1dc7217e0c81dbbc6453c6db63fb8fe0cae176444c604a6a8e800e6a2893c6",
       "source": "ciuki/fork/drivers/ciukidf.asm"
     },
     "hdr/ciuki.h": {
@@ -9,11 +9,11 @@
       "source": "ciuki/fork/hdr/ciuki.h"
     },
     "kernel/ciuki.c": {
-      "sha256": "d5268dfb9c7e95070959dee268f58e3863b22bafb09db5064fe830062289693e",
+      "sha256": "a7fd2d6ad01cb71dd1b79010115a9d94055f7225e5a926c1c0835f8141c680dc",
       "source": "ciuki/fork/kernel/ciuki.c"
     },
     "kernel/ciukinit.c": {
-      "sha256": "a16402b53956afe4f84b5f8cbc4d51cbba8eb8ebb753a6b34c92ea2a60f43390",
+      "sha256": "95c549682536e538917fadb567492269772f0a5ed5ddf6b94c67af1c8b7f6520",
       "source": "ciuki/fork/kernel/ciukinit.c"
     }
   },
@@ -25,8 +25,8 @@
     "kernel/fatfs.c": "92569cfd60265d32e862b8565a90bec608263bb25543ee9dabce9433a1f935ef",
     "kernel/fcbfns.c": "65b8769c5293c12749c84d3bd0d798de0a11bbf48227f67df17883fc4997cc7a",
     "kernel/int2f.asm": "ddbc1d55bb3395303f1993afec4ba453bc9891e3c47d357ca645381f56bd97f6",
-    "kernel/inthndlr.c": "359f48f52c9a684836135122ba516487f4ac02b551fd7a3f05b1e1e84684106a",
-    "kernel/ioctl.c": "3fd1fc9b10281503a8da8cac02309779c96ae14e314155474c42e1975f30cc54",
+    "kernel/inthndlr.c": "7ec5bfad2d2e0a31dd386e9f710f0854b6d8215ffaa2926e982d78a7d12252d6",
+    "kernel/ioctl.c": "a690b9fd5070156b40ef505b062dcb15f84a82cf50aaab6e0352e9d2b40b56a8",
     "kernel/main.c": "eca11700903f6223dacc0b41770ddc34b1129b106464b68eb164f619e3cb6e75",
     "kernel/makefile": "fe365882e8092df9c6d23a50fdb0aa25af0cea2fc9d6bf52a37c1813ea37a2d1",
     "kernel/newstuff.c": "000df84791f5488fd4512bbb055eb263444e1a7ba4b77c7828ed25d4c58a85f8",
@@ -40,7 +40,7 @@
   "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB and NLS) and added fork files",
   "patch": {
     "path": "ciuki/patches/0002-ciukidos-dfv2-binding.patch",
-    "sha256": "0c546758168f9d962979d5bb7004fcba414cc27e73419c1a29fb28ff13bcd4f6"
+    "sha256": "01508fe6cc33aedd35d5bbe03e56885ad483d5a87f732e79c823d2198dda18bc"
   },
   "schema": 1
 }

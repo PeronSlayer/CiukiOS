@@ -290,6 +290,21 @@ static const char *sft_chain(struct dos_unified *d,struct dfv2_layout *l,const s
     }
     return total==l->sft_count && total>=5 ? 0 : "SFT count";
 }
+/* fx-dosmem: the query DPB bank is either a static bank inside kernel data
+ * (the fx-dosdrive layout) or DOS system data the kernel allocated at the
+ * late bind: a FreeDOS/MS-DOS 4+ data-segment sub-block (RBIL table 01633:
+ * type 'E', start paragraph, size in paragraphs) in the paragraph before
+ * the bank, in conventional memory or, with DOS=UMB, in the published
+ * upper memory window. Such a bank must not touch kernel data or text. */
+static bool dpb_bank_placed(struct dos_unified *d,struct span data,struct span text,
+                            struct dos_file_far p,uint32_t n) {
+    if (inside(data,sp(p,n))) return conv(p,n);
+    struct dos_file_far hdr=at((uint16_t)(p.seg-1),0); uint8_t h[5];
+    if (p.off || !p.seg || !(conv(p,n) || upper(d,p,n)) || !prd(d,hdr,h,sizeof(h))) return false;
+    struct span block=sp(hdr,16+n);
+    return h[0]=='E' && u16(h+1)==p.seg && (uint32_t)u16(h+3)*16>=n &&
+           disjoint(block,data) && disjoint(block,text);
+}
 static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     uint8_t r[DFV2_BIND_BYTES]; struct dfv2_layout l=d->layout; const char *why;
     struct dos_file_far rec=at(k->ds,k->si);
@@ -330,8 +345,7 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     const struct span fixed[]={driver,text,sda,lol,cds,root,sp(l.drive_dpb,lin(l.drive_dpb) ? 26u*61u : 0)};
     if (lin(l.drive_dpb)) {
         struct span bank=sp(l.drive_dpb,26u*61u);
-        REQUIRE(u16(r+0xac)==26 && u16(r+0xae)==61 && inside(data,bank) &&
-                conv(l.drive_dpb,bank.bytes) &&
+        REQUIRE(u16(r+0xac)==26 && u16(r+0xae)==61 && dpb_bank_placed(d,data,text,l.drive_dpb,bank.bytes) &&
                 d->memory.check(d->memory.arg,bank.base,bank.bytes,true),"query DPB bank",E_PARAM);
         for (unsigned i=0;i<6;i++)
             REQUIRE(disjoint(bank,fixed[i]),"query DPB bank overlaps a control area",E_PARAM);

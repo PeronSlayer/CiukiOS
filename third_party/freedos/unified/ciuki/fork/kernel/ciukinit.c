@@ -33,9 +33,50 @@ extern BYTE DOSFAR ASM nlsCollHardcoded[];
 extern BYTE DOSFAR ASM nlsDBCSHardcoded[];
 extern UWORD DOSFAR ASM cu_psp;
 
-extern UBYTE DOSFAR ASM CiukiDriveDPB[26][61];
+extern COUNT UmbState;         /* config.c: 1 once DOS=UMB linked a UMB */
 
 STATIC UBYTE ciuki_record[CIUKI_BIND_BYTES];
+
+/* fx-dosmem: the query-only DPB bank (26 drives x 61 bytes) is DOS system
+   data allocated here, not resident kernel data. With DOS=UMB it is a
+   type 'E' sub-block of the "SD" arena in the UMBs, as FreeDOS places DOS
+   data with DOSDATA=UMB (KernelAllocPara, config.c; block-device DPBs,
+   main.c). Without UMBs it is the same sub-block layout in a conventional
+   "SD" block after the kernel text: KernelAllocPara cannot extend the low
+   DOS data any more once configDone() allocated the SC block behind it.
+   The VMM finds the 'E' sub-MCB in the paragraph before the bank. */
+#define CIUKI_DPB_DRIVES        26
+#define CIUKI_DPB_PARAS ((CIUKI_DPB_DRIVES * sizeof(struct dpb) + 15) / 16)
+
+STATIC UBYTE FAR *ciuki_dpb_bank(VOID)
+{
+  UBYTE FAR *bank;
+
+  if (UmbState == 1)
+    bank = KernelAllocPara(CIUKI_DPB_PARAS, 'E', NULL, 1);
+  else
+  {
+    seg m = allocmem(CIUKI_DPB_PARAS + 1);
+    mcb FAR *arena;
+    UBYTE FAR *sub;
+
+    if (m == 0xffff)
+      return NULL;
+    arena = MK_FP(m - 1, 0);
+    arena->m_psp = 8;           /* DOS system data, never a process block */
+    fmemset(arena->m_name, 0, 8);
+    arena->m_name[0] = 'S';
+    arena->m_name[1] = 'D';
+    sub = MK_FP(m, 0);
+    fmemset(sub, 0, 16);
+    sub[0] = 'E';               /* device driver appendage: DPBs */
+    *(UWORD FAR *)(sub + 1) = m + 1;
+    *(UWORD FAR *)(sub + 3) = CIUKI_DPB_PARAS;
+    bank = MK_FP(m + 1, 0);
+  }
+  fmemset(bank, 0, CIUKI_DPB_PARAS * 16);
+  return bank;
+}
 
 #ifdef __WATCOMC__
 VOID ciuki_halt(VOID);
@@ -155,10 +196,18 @@ VOID CiukiLateBind(VOID)
   putfar(0x9c, DOSDATA(nlsFnameTermHardcoded));
   putfar(0xa0, DOSDATA(nlsCollHardcoded));
   putfar(0xa4, DOSDATA(nlsDBCSHardcoded));
-  /* fx-dosdrive: resident query-only extended DPB bank. */
-  putfar(0xa8, DOSDATA(CiukiDriveDPB));
-  put16(0xac, 26);
-  put16(0xae, sizeof(struct dpb));
+  /* fx-dosdrive: query-only extended DPB bank; fx-dosmem: DOS data in the
+     UMBs when linked. Without it the VMM refuses activation, as before. */
+  {
+    UBYTE FAR *bank = ciuki_dpb_bank();
+
+    if (bank != NULL)
+    {
+      putfar(0xa8, bank);
+      put16(0xac, CIUKI_DPB_DRIVES);
+      put16(0xae, sizeof(struct dpb));
+    }
+  }
 
   {
     iregs r;
