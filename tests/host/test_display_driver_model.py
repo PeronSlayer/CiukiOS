@@ -42,6 +42,20 @@ class DisplayDriverTests(unittest.TestCase):
             self.run_host(['tests/host/savage_accellost_test.c', 'src/kernel/lib/fmt.c'],
                           extra=['-I', tmp, '-I', str(ROOT / 'tests/host')])
 
+    def test_savage_firmware_handoff(self):
+        # fx-q3vbe: the same fixture; a modelled video BIOS (not the T23 ROM)
+        # waits for the firmware state every Savage stop must hand back.
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='savage-handoff-', dir=folder) as tmp:
+            source = (ROOT / 'tests/host/savage2d_test.c').read_text()
+            signature = '\nint main(void)\n'
+            self.assertEqual(source.count(signature), 1)
+            (Path(tmp) / 'savage_fullscreen_fixture.inc').write_text(
+                source.replace(signature, '\nint savage_regression_main(void)\n'))
+            self.run_host(['tests/host/savage_firmware_handoff_test.c', 'src/kernel/lib/fmt.c'],
+                          extra=['-I', tmp, '-I', str(ROOT / 'tests/host')])
+
     def test_stretch_operation_tables(self):
         video=ROOT/'src/kernel/drivers/video'
         hooks={p.relative_to(video).as_posix() for p in video.glob('*/*.c')

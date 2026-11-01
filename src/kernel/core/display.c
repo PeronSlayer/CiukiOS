@@ -256,6 +256,7 @@ static int apply(uint16_t id, struct fb_device *out)
     if (!m || m->width != out->width || m->height != out->height || m->bpp != out->bpp)
         return mode_failure(id,"mode-inventory",-EINVAL);
     e=fbdev_change_commit(out);
+    if (!e) fbdev_change_clear(); /* fx-q3vbe: the BIOS kept memory (D15) */
     return e ? mode_failure(id,"framebuffer-commit",e) : 0;
 }
 

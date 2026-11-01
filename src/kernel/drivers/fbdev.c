@@ -1218,6 +1218,26 @@ int fbdev_accel_recover(const char *trigger)
     return e;
 }
 
+/* fx-q3vbe: biosvm_video_switch preserves display memory (VBE D15); the
+ * committed mode starts black, written by the CPU inside the transaction. */
+void fbdev_change_clear(void)
+{
+    if (!changing || !device.present || !device.mapped || !geometry_valid(&device)) return;
+    uint32_t row = device.width * ((device.bpp + 7u) / 8u);
+    for (uint32_t y = 0; y < device.height; y++) memset(device.mapped + y * device.pitch, 0, row);
+    framebuffer_write_drain();
+}
+
+/* fx-q3vbe (T23 712f000a): the video BIOS must find the chip the way it left
+ * it. fbdev_change_begin ran the bound driver's stop (engine idle, command
+ * interface off, firmware registers restored) or abandoned a quarantined
+ * one; nothing re-arms it before fbdev_change_end. Without a framebuffer no
+ * accelerator can exist. Read by the transaction's own thread. */
+bool fbdev_firmware_ready(void)
+{
+    return !initialized || (changing && !acceleration && !accel_initializing);
+}
+
 void fbdev_change_end(void)
 {
     kmutex_lock(&presenter);

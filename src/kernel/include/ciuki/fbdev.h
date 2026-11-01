@@ -51,6 +51,12 @@ const struct fb_device *fbdev_get(void);
 int fbdev_change_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
 void fbdev_change_end(void);
+/* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the
+ * bound accelerator, or without a framebuffer. Every firmware video call
+ * (biosvm) requires it, for every accelerated family. */
+bool fbdev_firmware_ready(void);
+/* fx-q3vbe: black the committed mode (firmware preserved memory, VBE D15). */
+void fbdev_change_clear(void);
 /* fx-accellost: stop a quarantined accelerator its driver calls recoverable
  * and run the production activation again. Outside every display lock;
  * -EBUSY: the display is owned (mode change, activation, 3D pin), retry. */
