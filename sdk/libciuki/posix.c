@@ -223,7 +223,7 @@ FILE *tmpfile(void) {
     if(temp_ready(dir))return NULL;
     snprintf(name,sizeof(name),"%s/ciuki-XXXXXX",dir);int fd=mkstemp(name);if(fd<0)return NULL;
     if(unlink(name)<0) { int e=errno;close(fd);errno=e;return NULL; }
-    FILE *f=fdopen(fd,"w+");if(!f) { int e=errno;close(fd);errno=e; }return f;
+    FILE *f=fdopen(fd,"w+b");if(!f) { int e=errno;close(fd);errno=e; }return f;
 }
 char *tmpnam(char *out) {
     static char buffer[L_tmpnam];if(!out)out=buffer;
