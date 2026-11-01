@@ -165,30 +165,70 @@ struct du_rect du_list_band(const struct du_widget *w) { struct layout l = compu
 static int tree_x(const struct du_widget *w, const struct layout *l, unsigned depth)
 { (void)w; return l->area.x + 9 + (int)depth * 16; }
 
-/* Two centred lines that fit the grid cell, with six pixels of padding. */
-static unsigned wrap(const char *s, char lines[2][64], int width)
+/* fx-cpwrap: Windows 98 large-icon label rules (LVS_ICON text is drawn with
+ * DT_WORDBREAK in a rectangle as wide as the icon spacing). Lines are filled
+ * greedily and break only at spaces; a single word wider than the cell is the
+ * one case broken inside the word. An unselected label is limited to two
+ * lines and the second ends with an ellipsis when text remains; a selected
+ * (focused) label shows in full, up to DU_LABEL_LINES lines. */
+#define DU_LABEL_LINES 6
+#define LABEL_PAD 2
+/* Bytes of s[0..limit) that start a new line: whole words up to `room`
+ * pixels, else as many characters of the first word as fit (at least one). */
+static size_t wrap_line(int font, const char *s, int room)
 {
-    int font = desk_theme->font_ui, room = width - 6;
-    lines[0][0] = lines[1][0] = 0;
-    if (desk_text_measure(font, s) <= room) { strncpy(lines[0], s, 63); lines[0][63] = 0; return 1; }
-    size_t fit = desk_text_fit_chars(font, s, room);
-    size_t at = 0, n = 0, brk = 0, brk_chars = 0;
-    while (s[at] && n < fit) {
-        if (s[at] == ' ' || s[at] == '.' || s[at] == '-' || s[at] == '_') { brk = at + 1; brk_chars = n + 1; }
-        at = du_utf8_next(s, at); n++;
+    if (desk_text_measure(font, s) <= room) return strlen(s);
+    size_t at = 0, best = 0;
+    for (;;) {
+        size_t word = at;
+        while (s[word] && s[word] != ' ') word++;
+        size_t chars = 0;
+        for (size_t k = 0; k < word; k = du_utf8_next(s, k)) chars++;
+        if (!word || desk_text_measure_n(font, s, chars) > room) break;
+        best = word;
+        if (!s[word]) break;
+        at = word + 1;
     }
-    if (!brk || brk_chars < fit / 2) brk = at;
-    size_t first = brk < 63 ? brk : 63;
-    memcpy(lines[0], s, first); lines[0][first] = 0;
-    const char *rest = s + brk;
-    if (desk_text_measure(font, rest) <= room) { strncpy(lines[1], rest, 63); lines[1][63] = 0; }
-    else {
-        static const char dots[] = "\xe2\x80\xa6";
-        size_t k = 0, m = 0, keep = desk_text_fit_chars(font, rest, room - desk_text_measure(font, dots));
-        while (rest[k] && m < keep && k < 56) { k = du_utf8_next(rest, k); m++; }
-        memcpy(lines[1], rest, k); strcpy(lines[1] + k, dots);
+    if (best) return best;
+    size_t fit = desk_text_fit_chars(font, s, room), k = 0, n = 0;
+    while (s[k] && n < fit) { k = du_utf8_next(s, k); n++; }
+    return k ? k : du_utf8_next(s, 0);
+}
+static void wrap_copy(char *dst, const char *s, size_t n)
+{
+    if (n > 63) { n = 63; while (n && ((unsigned char)s[n] & 0xc0) == 0x80) n--; }
+    memcpy(dst, s, n); dst[n] = 0;
+}
+static unsigned wrap(const char *s, char lines[DU_LABEL_LINES][64], int width, int full)
+{
+    static const char dots[] = "\xe2\x80\xa6";
+    int font = desk_theme->font_ui, room = width - LABEL_PAD, limit = full ? DU_LABEL_LINES : 2;
+    unsigned n = 0;
+    for (unsigned k = 0; k < DU_LABEL_LINES; k++) lines[k][0] = 0;
+    while (*s == ' ') s++;
+    while (*s && n < (unsigned)limit) {
+        int last = n + 1 == (unsigned)limit;
+        size_t len = wrap_line(font, s, room);
+        const char *next = s + len;
+        while (*next == ' ') next++;
+        if (last && *next) {
+            /* Text remains past the last allowed line: fit it with an ellipsis. */
+            int space = room - desk_text_measure(font, dots);
+            size_t fit = space > 0 ? desk_text_fit_chars(font, s, space) : 0, k = 0, m = 0;
+            while (s[k] && m < fit && k < 56) { k = du_utf8_next(s, k); m++; }
+            memcpy(lines[n], s, k); strcpy(lines[n] + k, dots); n++; break;
+        }
+        wrap_copy(lines[n++], s, len);
+        s = next;
     }
-    return 2;
+    if (!n) n = 1;
+    return n;
+}
+/* Does item i show its whole label? Selected items do (the Explorer list
+ * view's focused/selected label); the rest are limited to two lines. */
+static int label_full(const struct du_widget *w, unsigned i)
+{
+    return w->items[i].selected || (!w->selection_external && w->selection_active && i == w->active);
 }
 
 static struct du_rect label_rect(const struct du_widget *w, const struct layout *l, unsigned i)
@@ -201,8 +241,8 @@ static struct du_rect label_rect(const struct du_widget *w, const struct layout 
         return (struct du_rect){x - 2, r.y + 1, tw + 4, DU_ROW - 2};
     }
     if (grid(w->view)) {
-        char lines[2][64]; unsigned n = wrap(name, lines, cell_w(w));
-        int lw = du_text_width(lines[0]); if (n > 1 && du_text_width(lines[1]) > lw) lw = du_text_width(lines[1]);
+        char lines[DU_LABEL_LINES][64]; unsigned n = wrap(name, lines, cell_w(w), label_full(w, i));
+        int lw = du_text_width(lines[0]); for (unsigned k = 1; k < n; k++) if (du_text_width(lines[k]) > lw) lw = du_text_width(lines[k]);
         return (struct du_rect){r.x + (cell_w(w) - lw) / 2 - 2, r.y + (w->view == DU_THUMBS ? 67 : 38), lw + 4, (int)n * 13 + 3};
     }
     int limit = (w->view == DU_DETAILS ? (w->column_count ? w->columns[0].width : r.w) : l->colw) - 26;
@@ -418,7 +458,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             int size = preview ? 64 : it->icon32 ? 32 : 16;
             du_icon_blit(c, r.x + (cell_w(w) - size) / 2, r.y + 4 + (w->view == DU_THUMBS ? (64-size)/2 : 0),
                          preview ? preview : it->icon32 ? it->icon32 : it->icon16, size, mode);
-            char lines[2][64]; unsigned n = wrap(name, lines, cell_w(w));
+            char lines[DU_LABEL_LINES][64]; unsigned n = wrap(name, lines, cell_w(w), label_full(w, i));
             struct du_rect lab = label_rect(w, &l, i);
             uint32_t ink = DU_INK;
             if (lit) { du_fill(c, lab, DU_SELECT); ink = DU_SELECT_INK; }

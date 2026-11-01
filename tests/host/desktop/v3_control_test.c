@@ -24,7 +24,7 @@ int main(int argc,char **argv)
         struct du_widget *tabs=du_get(&u,CP_SETUP_TABS);
         assert(tabs && tabs->count==3 && tabs->active==0);
         assert(!strcmp(tabs->items[0].text[0],"Install/Uninstall") &&
-               !strcmp(tabs->items[1].text[0],"Windows Setup") &&
+               !strcmp(tabs->items[1].text[0],"CiukiOS Setup") &&
                !strcmp(tabs->items[2].text[0],"Startup Disk"));
         du_render(&u); char name[80]; snprintf(name,sizeof(name),"%s-add-remove",themes[t]); at_save(argv[1],name,&u);
         assert(a.uninstall_count==2 && du_get(&u,982)->count==2);

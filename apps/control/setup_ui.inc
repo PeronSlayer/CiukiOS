@@ -1,4 +1,4 @@
-/* Windows Setup UI; all storage work runs behind the job boundary.
+/* CiukiOS Setup UI; all storage work runs behind the job boundary.
  * SPDX-License-Identifier: MIT */
 static int setup_admin(struct cp_app *a)
 { return a->host.self_admin && a->host.self_admin(a->host.ctx); }
@@ -57,7 +57,7 @@ static void setup_poll(struct cp_app *a)
     if (a->page==CP_UNINSTALL) build(a);
     if (error==CP_COMPONENT_NO_CD || error==CP_COMPONENT_WRONG_CD) {
         static const char *const buttons[]={"Retry","Cancel"};
-        du_message(a->ui,CP_SETUP_CD,"Windows Setup",error==CP_COMPONENT_WRONG_CD ? "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry." : "Insert the CiukiOS Setup CD, then choose Retry.",DU_DLG_ICON_INFO,buttons,2,0,1);
+        du_message(a->ui,CP_SETUP_CD,"CiukiOS Setup",error==CP_COMPONENT_WRONG_CD ? "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry." : "Insert the CiukiOS Setup CD, then choose Retry.",DU_DLG_ICON_INFO,buttons,2,0,1);
     } else if (error) {
         a->setup_todo=0;
         char message[160]; snprintf(message,sizeof(message),"Component operation incomplete: %s. Refresh to inspect installed files.",strerror(-error));
@@ -106,7 +106,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
                 }
                 a->setup_pending=next;
                 static const char *const buttons[]={"Continue","Cancel"};
-                du_message(a->ui,CP_SETUP_CONFIRM,"Windows Setup",message,DU_DLG_ICON_INFO,buttons,2,1,1);
+                du_message(a->ui,CP_SETUP_CONFIRM,"CiukiOS Setup",message,DU_DLG_ICON_INFO,buttons,2,1,1);
                 du_get(a->ui,CP_SETUP_CHECK+(int)i)->value=!!(a->setup_wanted&(1u<<i));
             } else a->setup_wanted=next;
             text(a,C_STATUS,a->setup.rows[i].description);
@@ -142,7 +142,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
 }
 static void setup_tabs(struct cp_app *a)
 {
-    static const char *const names[]={"Install/Uninstall","Windows Setup","Startup Disk"};
+    static const char *const names[]={"Install/Uninstall","CiukiOS Setup","Startup Disk"};
     for (unsigned i=0;i<3;i++) a->setup_tabs[i]=(struct du_item){.text={names[i]},.selected=a->setup_tab==i};
     struct du_widget *tabs=du_get(a->ui,C_TABS);
     tabs->id=CP_SETUP_TABS; tabs->items=a->setup_tabs; tabs->count=3; tabs->active=a->setup_tab; tabs->disabled=a->setup_busy;
