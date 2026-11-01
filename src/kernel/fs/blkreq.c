@@ -30,9 +30,19 @@ void fs_request_leave(struct fs_request_scope *s) {
 }
 const struct vfs_request *fs_request_current(void) {
     uintptr_t f=context_take(), task=executor_id(); const struct vfs_request *r=0;
-    for (struct fs_request_scope *s=contexts;s;s=s->next)
+    unsigned visits=0;
+    for (struct fs_request_scope *s=contexts;s;s=s->next) {
+        visits++;
         if (s->task==task) { r=s->request; break; }
-    context_drop(f); return r;
+    }
+    context_drop(f);
+#ifndef FS_HOST
+    /* fx-q3io: scope entries a measured caller visits (every request check). */
+    if (g_current && g_current->cost) g_current->cost->scopes+=visits;
+#else
+    (void)visits;
+#endif
+    return r;
 }
 uintptr_t fs_task_token(void) { return executor_id(); }
 int fs_request_check(void) {

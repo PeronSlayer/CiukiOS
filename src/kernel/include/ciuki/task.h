@@ -45,6 +45,7 @@ extern uint64_t g_task_switches_other;   /* user -> user switches not caused by 
 extern volatile bool g_measure_stop;     /* measured tasks are blocked once the target is reached */
 extern uint32_t g_starvation_boosts;
 
+struct cost_probe; /* fx-q3io: <ciuki/cost_probe.h> */
 struct task {
     uint32_t id;
     uint32_t generation;
@@ -127,6 +128,14 @@ struct task {
     uint8_t pager_order;            /* f0-49 held lock-order levels (bitmask) */
     struct ndis_execution *ndis_execution; /* pinned foreign callback, task-local */
     struct ndis_user_host *ndis_user_host; /* kernel-owned, never inherited */
+    /* fx-q3io: the cost probe of this task's synchronous Win32 file call
+     * (stack-owned by w32_file_call, cleared before it returns); counted by
+     * the PMM and filesystem locks and sampled by IRQ0. */
+    struct cost_probe *cost;
+    uint32_t w32_cost_window; /* fx-q3io: last published file-cost record */
+    /* fx-q3io: this task's Win32 file calls in the current 4 s window. */
+    uint32_t w32_sum_start, w32_sum_calls, w32_sum_ms, w32_sum_max, w32_sum_kernel;
+    uint32_t w32_sum_steps, w32_sum_fat_reads, w32_sum_lookups, w32_sum_barriers;
 };
 
 extern struct task *g_current;

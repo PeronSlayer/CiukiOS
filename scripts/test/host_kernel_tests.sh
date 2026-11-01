@@ -178,6 +178,13 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
 "$out/kernel_lib_test"
+# fx-q3io round 2: the i686 kernel memcpy/memmove/memset (string
+# instructions) against the former byte loops, built for i386 so the
+# kernel's own code runs: alignments, sizes, overlap, DF clear.
+clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -fno-builtin -mno-sse -mno-mmx -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/kernel_string_test.c" -o "$out/kernel_string_test"
+"$out/kernel_string_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/runtime_init_test.c" -o "$out/runtime_init_test"

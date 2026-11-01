@@ -117,7 +117,10 @@ static int transaction_publish(struct fat_volume *, bool durable);
 static bool transaction_suspend(struct fat_transaction *);
 static void transaction_resume(struct fat_transaction *);
 static int transaction_enter(struct fat_transaction *t) {
-    int e=t->guard.enter(t->guard.ctx); if (e) return e;
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
+    int e=t->guard.enter(t->guard.ctx);
+    cost_switch(cost,phase);
+    if (e) return e;
     if ((!t->data_only && t->source->mutation_sequence!=t->sequence) ||
         t->source->dev->media_generation!=t->generation || !t->source->mounted || t->source->dev->quarantined) e=-FS_EAGAIN;
     if (!e && t->source->readonly && !t->read_only) e=-FS_EROFS;
@@ -145,16 +148,20 @@ static bool cluster_reserved(struct fat_volume *v, uint32_t c) {
 }
 static int transaction_claim(struct fat_transaction *t) {
     if (!t->guard.claim) return transaction_enter_wait(t);
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
     int e;
     while ((e=t->guard.claim(t->guard.ctx))==-FS_EBUSY) {
         if ((e=fs_request_check())) break;
         if (t->guard.wait) { if ((e=t->guard.wait(t->guard.ctx))) break; }
         else fs_service();
     }
+    cost_switch(cost,phase);
     return e;
 }
 static void transaction_unclaim(struct fat_transaction *t) {
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
     if (t->guard.claim) t->guard.unclaim(t->guard.ctx); else t->guard.leave(t->guard.ctx);
+    cost_switch(cost,phase);
 }
 static int transaction_cluster(struct fat_volume *v, uint32_t c) {
     struct fat_transaction *t=v->transaction;
@@ -583,7 +590,7 @@ static int get_copy(struct fat_volume *v, unsigned copy, uint32_t c, uint32_t *o
     *out=x&mask(v); return 0;
 }
 int fat_get_cluster(struct fat_volume *v, uint32_t c, uint32_t *out) {
-    fs_read_chain_step();
+    fs_read_chain_step(); fs_read_fat_sector(); /* one FAT sector fetch per link */
     if (c>=v->clusters+2) return corrupt(v,"fat_bounds",c);
     return get_copy(v,v->active_fat,c,out);
 }
@@ -666,11 +673,39 @@ static int set_clean(struct fat_volume *v, bool clean) {
     return 0;
 }
 static uint32_t cluster_sector(struct fat_volume *v, uint32_t c) { return v->data_sector+(c-2)*v->spc; }
+/* fx-q3io: a chain walk decodes every link that lies in the FAT sector it
+ * already holds, as fat_chain_clusters() does, instead of one cache lookup,
+ * shared-cache lock pair and 512-byte copy per link (fat_get_cluster). A
+ * contiguous 46 MB file (11,413 links) costs about 90 sector lookups instead
+ * of 11,413. The held copy never outlives a preemption point (one every
+ * 512 decodes of a walk), so a walk observes the FAT exactly as per-link
+ * reads in the same non-preemptible stretch would. FAT12 entries
+ * that straddle two sectors and cache-only sections keep fat_get_cluster. */
+struct fat_link_reader { uint64_t loaded; uint32_t decodes; uint8_t b[512]; };
+static int link_next(struct fat_volume *v, struct fat_link_reader *r, uint32_t c, uint32_t *out) {
+    uint32_t off=offset(v,c);
+    if (v->cache_only || !v->type || (v->type==12 && off%512==511)) return fat_get_cluster(v,c,out);
+    fs_read_chain_step();
+    if (c>=v->clusters+2) return corrupt(v,"fat_bounds",c);
+    FS_WORK(FS_WORK_FAT_ENTRY,v->dev->logical,1);
+    if (!(++r->decodes & 511u)) { fs_service(); r->loaded=UINT64_MAX; }
+    uint64_t s=v->reserved+(uint64_t)v->active_fat*v->fat_sectors+off/512;
+    if (s!=r->loaded) {
+        FS_WORK(FS_WORK_FAT_READ,v->dev->logical,1);
+        r->loaded=UINT64_MAX;
+        int e=readsec(v,s,r->b); if (e) return e;
+        r->loaded=s; fs_read_fat_sector();
+    }
+    uint32_t x=v->type==32 ? fs_rd32(r->b+off%512) : fs_rd16(r->b+off%512);
+    if (v->type==12 && (c&1)) x>>=4;
+    *out=x&mask(v); return 0;
+}
 /* hops links after c (c already validated). */
 static int chain_from(struct fat_volume *v, uint32_t c, uint32_t hops, uint32_t *out) {
+    struct fat_link_reader r={.loaded=UINT64_MAX};
     for (uint32_t i=0;i<hops;i++) {
         FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
-        uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
+        uint32_t n; int e=link_next(v,&r,c,&n); if (e) return e;
         if (eoc(v,n)) return -FS_ENOENT;
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
         c=n;
@@ -815,15 +850,29 @@ static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
     struct fat_points *lent=points_valid(v,file,v->points) ? v->points : 0;
     uint32_t mask=lent ? (1u<<lent->shift)-1u : 0;
     uint32_t c=from;
+    /* fx-q3io: links come from the held FAT sector (link_next). Each run of
+     * equal strides is recorded once, as the per-link records would merge
+     * it: the same verified mapping, one cursor_record per stretch. */
+    struct fat_link_reader reader={.loaded=UINT64_MAX};
+    uint32_t run_index=at, run_first=from, run_count=1; int32_t run_stride=0;
+    int e=0;
     for (uint32_t i=at;i<index;i++) {
         if (lent && !(i&mask) && (i>>lent->shift)<lent->count) lent->cluster[i>>lent->shift]=c;
         FS_WORK(FS_WORK_CHAIN,v->dev->logical,1);
-        uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
-        if (eoc(v,n)) return -FS_ENOENT;
-        if (!valid(v,n)) return corrupt(v,"chain_link",n);
-        cursor_record(cursor,i,c,2,(int32_t)n-(int32_t)c);
+        uint32_t n; if ((e=link_next(v,&reader,c,&n))) break;
+        if (eoc(v,n)) { e=-FS_ENOENT; break; }
+        if (!valid(v,n)) { e=corrupt(v,"chain_link",n); break; }
+        int32_t stride=(int32_t)n-(int32_t)c;
+        if (run_count==1) { run_index=i; run_first=c; run_stride=stride; run_count=2; }
+        else if (stride==run_stride) run_count++;
+        else {
+            cursor_record(cursor,run_index,run_first,run_count,run_stride);
+            run_index=i; run_first=c; run_stride=stride; run_count=2;
+        }
         c=n;
     }
+    if (run_count>1) cursor_record(cursor,run_index,run_first,run_count,run_stride);
+    if (e) return e;
     if (lent && !(index&mask) && (index>>lent->shift)<lent->count) lent->cluster[index>>lent->shift]=c;
     *out=c; return 0;
 }
@@ -921,6 +970,28 @@ struct fat_points *fat_share_merge(struct fat_volume *v, const struct fat_entry 
     for (uint32_t k=0;k<p->count && !learned;k++) learned=p->cluster[k]!=0;
     if (learned && !runs_cover(v,file,&s->runs)) { s->points=p; *lent=0; }
     return drop;
+}
+/* fx-q3io: FAT_TX_WRITE changes a chain only at its end (write_span links
+ * new clusters after the old tail; data overwrites never relink), so a share
+ * exact for the chain before the append stays exact for every index it
+ * knows. Rebind it to the new generation instead of relearning the file. A
+ * checkpoint table keeps its slots when the stride is unchanged (copied into
+ * *grown, sized by the caller for the new length, which is then adopted and
+ * set to null); otherwise it is dropped. Returns the table the caller frees;
+ * the caller also frees *grown when it is still set. */
+struct fat_points *fat_share_append(struct fat_volume *v, const struct fat_entry *file, struct fat_share *s,
+                                    uint32_t first, uint64_t generation, struct fat_points **grown) {
+    if (!s || !first || file->first!=first || file->chain_generation==generation) return 0;
+    if (s->runs.first!=first || s->runs.generation!=generation) return 0;
+    s->runs.generation=file->chain_generation;
+    struct fat_points *old=s->points; s->points=0;
+    if (!old) return 0;
+    uint32_t shift,count;
+    if (old->first!=first || old->generation!=generation || !grown || !*grown ||
+        !points_geometry(v,file,&shift,&count) || shift!=old->shift || count<old->count) return old;
+    fat_points_init(v,file,*grown);
+    memcpy((*grown)->cluster,old->cluster,(size_t)old->count*sizeof(uint32_t));
+    s->points=*grown; *grown=0; return old;
 }
 void fat_share_restamp(const struct fat_entry *file, struct fat_share *s) {
     if (!s || !file->first || s->runs.first!=file->first) return;
@@ -1678,8 +1749,12 @@ int fat_extend(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
 int fat_reserve(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
     return extend(v,file,size,false);
 }
-static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
-                      uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize) {
+/* fx-q3io: write_span's phases for the Win32 write-cost record: positioning
+ * and metadata (META), the free-cluster preflight (SCAN), the data images
+ * (DATA); barriers and publications charge their own phases. */
+static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
+                      uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize,
+                      struct cost_probe *cost) {
     int e;
     identity_changed(v,file,file,FAT_ID_WRITE);
     if (initialize && (e=publication_stage(v,FAT_P_DATA))) return e;
@@ -1709,10 +1784,12 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
     uint32_t *selected=v->transaction ? v->transaction->clusters+v->transaction->allocated : 0;
     if (v->transaction && extra>v->transaction->cluster_limit-v->transaction->allocated) return -FS_ENOSPC;
     /* Preflight ENOSPC, including excluded FAT12 split entries, before data. */
+    cost_switch(cost,COST_SCAN);
     for (uint32_t i=0;i<extra;i++) {
         if ((e=write_free(v,&free_cursor,&scanned,&c))) return e;
         if (v->transaction) selected[i]=c;
     }
+    cost_switch(cost,COST_DATA);
     uint64_t begin=pos<file->size ? pos : file->size;
     uint32_t index=(uint32_t)(begin/cb), last=0, last_index=0;
     if (initialize && index<count) {
@@ -1741,6 +1818,7 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
         last=c; last_index=count+i;
     }
     if (initialize && (e=barrier(v))) return e; /* data before any allocation links */
+    cost_switch(cost,COST_META);
     if ((e=publication_stage(v,FAT_P_CHAIN))) return e;
     uint32_t first=0, previous=0;
     free_cursor=v->next_free; scanned=0;
@@ -1777,6 +1855,12 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
         else *cursor=(struct fat_cursor){0};
     }
     return extra ? hints(v) : 0;
+}
+static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
+                      uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize) {
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_META);
+    int e=write_span_phases(v,file,cursor,pos,data,size,end,done,initialize,cost);
+    cost_switch(cost,phase); return e;
 }
 int fat_truncate(struct fat_volume *v, struct fat_entry *file, uint64_t size) {
     context(v,file->name);
@@ -2901,14 +2985,20 @@ static void transaction_rebase(struct fat_transaction *t) {
 }
 static bool transaction_suspend(struct fat_transaction *t) {
     if (!t->suspendable || !t->guard.suspend || !t->guard.resume) return false;
-    t->guard.suspend(t->guard.ctx); return true;
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
+    t->guard.suspend(t->guard.ctx);
+    cost_switch(cost,phase); return true;
 }
 static void transaction_resume(struct fat_transaction *t) {
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD);
     t->guard.resume(t->guard.ctx); transaction_rebase(t); t->guard.leave(t->guard.ctx);
+    cost_switch(cost,phase);
 }
 static bool transaction_try_resume(struct fat_transaction *t) {
-    if (!t->guard.try_resume(t->guard.ctx)) return false;
-    transaction_rebase(t); t->guard.leave(t->guard.ctx); return true;
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD);
+    bool resumed=t->guard.try_resume(t->guard.ctx);
+    if (resumed) { transaction_rebase(t); t->guard.leave(t->guard.ctx); }
+    cost_switch(cost,phase); return resumed;
 }
 /* Pinned bytes (snap) may include other writers' entries published while
  * this transaction waited without the turn. Keep every nibble we changed
@@ -2964,7 +3054,7 @@ static void transaction_retry_record(struct fat_transaction *t,const char *phase
  * then waits for durability outside the guard. !durable: the 16-sector
  * overflow inside one C2 group publishes only, in the group's open cache
  * group, so write-back merges the group again. */
-static int transaction_publish(struct fat_volume *v, bool durable) {
+static int transaction_publish_images(struct fat_volume *v, bool durable) {
     struct fat_transaction *t=v->transaction;
     if (t->error) return t->error;
     if (!t->count) {
@@ -3114,6 +3204,14 @@ retry:
     if (!e) { t->count=0; t->fill=0; t->based=0; if (durable) v->publication_pending=false; }
     return write_error(v,e);
 }
+/* fx-q3io: a publication's reservation, merge and cache publication are
+ * PUBLISH; its durability wait charges BARRIER (cache_barrier_record). */
+static int transaction_publish(struct fat_volume *v, bool durable) {
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_PUBLISH);
+    if (cost && !durable) cost->publishes++;
+    int e=transaction_publish_images(v,durable);
+    cost_switch(cost,phase); return e;
+}
 static int lookup_dependency(struct fat_volume *v, const struct fat_transaction_args *a) {
     if (!a->depend || a->depend_index==UINT32_MAX) return 0;
     uint8_t b[32]; int e=dir_read(v,a->depend_parent,a->depend_index,b); if (e) return e;
@@ -3231,8 +3329,18 @@ int fat_chain_clusters(struct fat_volume *v, struct fat_chain_walk *w, bool cach
     w->cluster=c;
     return e;
 }
+static int transaction_run(struct fat_volume *, const struct fat_transaction_args *, const struct fat_transaction_guard *);
+/* fx-q3io: setup, guards and retirement are TX; the operation's own phases
+ * (write_span, publications, barriers) nest inside it. */
 int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_args *a,
                          const struct fat_transaction_guard *guard) {
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_TX);
+    if (cost) cost->tx++;
+    int e=transaction_run(source,a,guard);
+    cost_switch(cost,phase); return e;
+}
+static int transaction_run(struct fat_volume *source, const struct fat_transaction_args *a,
+                           const struct fat_transaction_guard *guard) {
     if (!source || !a || !guard || !guard->enter || !guard->leave || !guard->retire || source->dev->logical) return -FS_EOPNOTSUPP;
     bool mutation=a->op!=FAT_TX_LOOKUP && a->op!=FAT_TX_NEXT && a->op!=FAT_TX_COMMIT;
     struct fat_transaction *t=transaction_alloc(mutation);
@@ -3243,11 +3351,13 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     t->read_data=a->read_data; t->read_data_ctx=a->read_data_ctx;
     t->cluster_limit=a->read_data ? FAT_JOURNAL_CLUSTERS : FAT_TX_CLUSTERS;
     int e;
+    struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
     while ((e=guard->enter(guard->ctx))==-FS_EBUSY) {
         if ((e=fs_request_check())) break;
         if (guard->wait) { if ((e=guard->wait(guard->ctx))) break; }
         else fs_service();
     }
+    cost_switch(cost,phase);
     if (e) { transaction_free(t); return e; }
     bool lookup=a->op==FAT_TX_LOOKUP || a->op==FAT_TX_NEXT, data_only=a->op==FAT_TX_LOG_WRITE;
     /* A lookup has read nothing yet: it simply starts from this snapshot. */
@@ -3301,7 +3411,9 @@ int fat_transaction_run(struct fat_volume *source, const struct fat_transaction_
     if (!e) e=transaction_publish(v,!t->buffered);
     /* Retirement cannot be cancelled: keep the list/node pins until a
      * namespace turn is available, but retain no cache pins while waiting. */
+    phase=cost_switch(cost,COST_GUARD);
     guard->retire(guard->ctx);
+    cost_switch(cost,phase);
     {
         bool current=source->dev->media_generation==t->generation &&
             (source->mutation_sequence==t->sequence || data_only || (lookup && source->dev->media_generation==t->generation &&

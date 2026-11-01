@@ -6,6 +6,8 @@
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 #include <ciuki/ledger.h>
+#include <ciuki/task.h>
+#include <ciuki/cost_probe.h>
 
 extern char __kernel_start[], __kernel_end[];
 
@@ -169,6 +171,9 @@ static uint32_t alloc_zone(int zone)
     static const uint32_t lo[3] = { 0, PMM_DMA_START_PFN, PMM_NORMAL_START_PFN },
                           hi[3] = { PMM_DMA_START_PFN, PMM_NORMAL_START_PFN, PMM_MAX_PAGES };
     if (zone < ZONE_DMA || zone > ZONE_NORMAL || !zone_free[zone]) return 0;
+    /* fx-q3io: pages this caller's scan tested (task cost probe only). */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t scanned = 0;
     for (unsigned pass = 0; pass < 2; pass++) {
         uint32_t start = pass ? lo[zone] : hint[zone];
         for (uint32_t pfn = start; pfn < hi[zone];) {
@@ -178,11 +183,15 @@ static uint32_t alloc_zone(int zone)
             for (; pfn < end; pfn++) if (!used(pfn)) {
                 set_used(pfn); zone_free[zone]--; hint[zone] = pfn + 1;
                 ledger_alloc_page(pfn);
-                irq_restore(f); return pfn << 12;
+                irq_restore(f);
+                if (cost) cost->pmm_bits += scanned + 1;
+                return pfn << 12;
             }
             irq_restore(f);
+            scanned += 32;
         }
     }
+    if (cost) cost->pmm_bits += scanned;
     return 0;
 }
 
@@ -221,6 +230,11 @@ static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
     uint32_t high = zone == ZONE_DMA ? PMM_NORMAL_START_PFN : PMM_MAX_PAGES;
     if (pages > high - low || zone_free[zone] < pages) return 0;
     uint32_t start = (low + alignment - 1) & ~(alignment - 1);
+    /* fx-q3io: this caller's first-fit work (task cost probe only): word
+     * skips, tentative reservations and the pages they reserved. */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t words = 0, holes = 0, tentative = 0;
+    if (cost) cost->pmm_runs++;
     while (start <= high - pages) {
         /* Directory/parser workspaces repeatedly search past the same
          * occupied kernel/cache prefix. Skip consecutive set bits a word
@@ -232,6 +246,7 @@ static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
         if (occupied&1) {
             unsigned skip=occupied==UINT32_MAX ? 32u : (unsigned)__builtin_ctz(~occupied);
             start=(start+skip+alignment-1)&~(alignment-1);
+            words++;
             continue;
         }
         uint32_t have = 0;
@@ -246,7 +261,11 @@ static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
             }
             irq_restore(f);
         }
-        if (!blocked) return start << 12;
+        if (!blocked) {
+            if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
+            return start << 12;
+        }
+        holes++; tentative += have;
         uint32_t next = (start + have + alignment) & ~(alignment - 1);
         for (uint32_t i = 0; i < have;) {
             uint32_t f = irq_save();
@@ -256,6 +275,7 @@ static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
         }
         start = next;
     }
+    if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
     return 0;
 }
 

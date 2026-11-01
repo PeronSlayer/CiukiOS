@@ -313,6 +313,7 @@ void fs_worker_leave(void) { fs_worker = 0; }
 void fs_service(void)
 {
     if (g_current && fs_now_ms() != service_tick) {
+        if (g_current->cost) g_current->cost->yields++; /* fx-q3io */
         if (g_current == fs_worker) kwork_yield();
         else if (g_current->preempt_holds) task_yield();
         else kpreempt_point();

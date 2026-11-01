@@ -391,6 +391,13 @@ struct fat_points *fat_share_merge(struct fat_volume *, const struct fat_entry *
 /* Rebind a share its owner proved to describe this entry's unchanged chain
  * (same first cluster) to the entry's chain generation. */
 void fat_share_restamp(const struct fat_entry *, struct fat_share *);
+/* fx-q3io: after a FAT_TX_WRITE that appended clusters to the chain (first
+ * cluster first, generation before the write), keep the share's runs and
+ * checkpoints: they still describe every index they know. *grown is an empty
+ * table sized for the new length (may be null); it is adopted (and set to
+ * null) when the stride is unchanged. Returns a table the caller frees. */
+struct fat_points *fat_share_append(struct fat_volume *, const struct fat_entry *, struct fat_share *,
+                                    uint32_t first, uint64_t generation, struct fat_points **grown);
 /* Same demand path; schedules shared-cache speculation after two adjacent reads. */
 int fat_read_stream(struct fat_volume *, const struct fat_entry *, uint64_t pos,
                     void *, size_t, size_t *, struct cache_stream *, struct fat_cursor *);

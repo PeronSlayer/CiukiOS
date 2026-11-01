@@ -53,6 +53,11 @@ class KernelLatencyTests(unittest.TestCase):
             temp = Path(directory)
             source = (ROOT / 'src/kernel/fs/fat.c').read_text()
             source = source.replace('uint32_t off=offset(v,c), x;', 'model_charge(1000); uint32_t off=offset(v,c), x;')
+            # fx-q3io: a walk decodes the links of a held FAT sector in
+            # link_next(); charge each such decode like a get_copy decode.
+            held = 'uint32_t x=v->type==32 ? fs_rd32(r->b+off%512) : fs_rd16(r->b+off%512);'
+            self.assertEqual(source.count(held), 1)
+            source = source.replace(held, 'model_charge(1000); ' + held)
             (temp / 'bounded_fat.inc').write_text(source)
             source = (ROOT / 'src/kernel/fs/cache.c').read_text()
             source = source.replace('if (++probes>32)', 'model_charge(1000); if (++probes>32)')

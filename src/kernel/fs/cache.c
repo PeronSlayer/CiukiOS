@@ -460,13 +460,14 @@ retry:
     if (!device(c,d)) return -FS_ENOSPC;
     if ((e=layout_for(c,d))) return e;
     struct cache_block *b=find(c,d,lba);
+    { struct cost_probe *cost=fs_cost(); if (cost) cost->lookups++; } /* fx-q3io */
     if (b) {
         if (b->busy && !(read && readable_busy(b))) { if (issued && read) *issued=true; e=wait_block(c,b); if (e) return e; goto retry; }
         c->hits++; if (read) { c->demand_hits++; read_hit(); }
         prefetch_finish(c,b,read); touch_demand(c,b,read && background_io(),false); *out=b; return 0;
     }
     int blocked=-FS_ENOMEM; bool pending=false; struct cache_block *dirty=0;
-    unsigned work=0;
+    unsigned work=0, visits=0;
     /* Any clean slot first; only then the oldest healthy dirty one (fx-w32write:
      * the dirty slots are on their own lists). */
     for (unsigned dirt=0; dirt<2 && !b && !dirty; dirt++)
@@ -474,7 +475,7 @@ retry:
         for (struct cache_block *x=(dirt ? c->dirty_lru : c->lru)[list].oldest; x; x=x->next) {
             /* The sleeping cache reservation stays held across service, so
              * LRU/hash nodes and this candidate retain their identity. */
-            scan_service(&work);
+            scan_service(&work); visits++;
             if (x->capacity<d->sector_size) continue;
             if (x->busy || x->waiters || x->pins || page_pinned(x->data)) { pending=true; continue; }
             struct cache_device *owner=x->dirty ? device(c,x->dev) : 0;
@@ -483,6 +484,8 @@ retry:
             else if (owner) blocked=owner->error;
         }
     }
+    struct cost_probe *cost=fs_cost(); /* fx-q3io */
+    if (cost) { cost->victims+=visits; cost->misses++; }
     if (!b) {
         if (dirty) {
             uint32_t elapsed=fs_now_ms()-wait_start;
@@ -490,7 +493,8 @@ retry:
                 request_writeback(c,device(c,dirty->dev));
                 wait_changed(c,CACHE_CLEAN_WAIT_MS-elapsed); goto retry;
             }
-            c->cache_sync_evictions++; (void)write_block(c,dirty); goto retry;
+            c->cache_sync_evictions++; if (cost) cost->evict_sync++;
+            (void)write_block(c,dirty); goto retry;
         }
         if (pending) { int e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE); if (e) return e; goto retry; }
         return blocked;
@@ -1222,6 +1226,7 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
         }
         if (!debt) { e=-FS_EAGAIN; break; }
         uint32_t flushed=0;
+        { struct cost_probe *cost=fs_cost(); if (cost) cost->inline_batches++; } /* fx-q3io */
         e=write_batch(c,debt->dev,&flushed);
         if (e) break;
         if (!flushed && (e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE))) break;
@@ -1573,9 +1578,11 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
 }
 int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     uint32_t start=fs_now_ms(); uint64_t bytes=0;
+    struct cost_probe *cost=fs_cost(); /* fx-q3io: a durable C2 barrier */
+    uint8_t phase=cost_switch(cost,COST_BARRIER);
     if (out) memset(out,0,sizeof(*out));
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE);
-    if (e) { if (out) { out->error=e; out->incomplete=true; } return e; }
+    if (e) { if (out) { out->error=e; out->incomplete=true; } cost_switch(cost,phase); return e; }
     e=barrier(c,d,out,&bytes);
     if (out && e) { out->error=e; out->incomplete=true; }
     struct cache_device *s=device(c,d);
@@ -1593,6 +1600,8 @@ int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_c
     }
     extern void cache_barrier_observer(uint32_t,uint64_t,int) __attribute__((weak));
     if (cache_barrier_observer) cache_barrier_observer(elapsed,bytes,e);
+    if (cost) { cost->barriers++; cost->barrier_bytes+=(uint32_t)bytes; }
+    cost_switch(cost,phase);
 #ifndef FS_HOST
     if (log) {
         struct fs_task_identity task=fs_request_identity(fs_request_current());
