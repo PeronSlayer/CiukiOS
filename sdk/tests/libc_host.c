@@ -134,9 +134,13 @@ uint32_t __wrap_ciuki_syscall(uint32_t nr,uint32_t b,uint32_t c,uint32_t d,uint3
     }
     case CIUKI_SYS_STAT: {
         const char *name=(void *)(uintptr_t)b;
+        /* The kernel namespace always has /tmp (TMPDIR default, F2 probes);
+         * libciuki's temp_ready() stats it before creating a temporary. */
+        if(!strcmp(name,"/tmp")) { struct stat *st=(void *)(uintptr_t)c;memset(st,0,sizeof(*st));st->st_mode=S_IFDIR|0777;return 0; }
         for(unsigned j=0;j<8;++j)if(!strcmp(files[j].name,name)) { struct stat *st=(void *)(uintptr_t)c;memset(st,0,sizeof(*st));st->st_mode=S_IFREG|0666;st->st_size=files[j].size;return 0; }
         return -ENOENT;
     }
+    case CIUKI_SYS_MKDIR:return strcmp((const char *)(uintptr_t)b,"/tmp")?-ENOSYS:read_only?-EROFS:-EEXIST;
     case CIUKI_SYS_RENAME:
         for(unsigned j=0;j<8;++j)if(!strcmp(files[j].name,(void *)(uintptr_t)b)) { strcpy(files[j].name,(void *)(uintptr_t)c);return 0; }return -ENOENT;
     case CIUKI_SYS_UNLINK:
