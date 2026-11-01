@@ -739,6 +739,11 @@ int dosvm_disk_close(struct dosvm *, bool forced);
 #include "dosvm_image.h" /* fx-4b */
 int dosvm_bios_init(struct dosvm *);
 void dosvm_bios_clock(struct dosvm *);
+/* fx-fsload: INT 21h AH=2Ch for a protected-mode caller, answered from the
+ * virtual BIOS clock (dosvm_bios.c); false: reflect to real mode. */
+bool dosvm_dos_time(struct dosvm *, struct v86_frame *);
+/* fx-fsload: the bound unified kernel's own INT 21h entry (dos_file_vm.c). */
+bool dosvm_file_kernel_int21(const struct dosvm *, uint32_t vector) __attribute__((weak));
 int dosvm_io(void *, uint16_t, unsigned, bool, uint32_t *);
 bool dosvm_io_hot(struct dosvm *,uint16_t,unsigned,bool,uint32_t *,int *);
 void dosvm_putchar(struct dosvm *, uint8_t, uint8_t);

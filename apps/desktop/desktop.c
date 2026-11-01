@@ -1384,6 +1384,8 @@ static void display_poll(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
     if (counter==d->display_counter) return;
+    /* fx-fsload: the display changed hands; a refused-frame wait ends now. */
+    if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     uint16_t mode = 0;

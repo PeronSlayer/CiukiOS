@@ -295,6 +295,7 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
         break;
     case 0x21: {
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);
+        if ((ax >> 8) == 0x2C && dosvm_dos_time(v, f)) return 0; /* fx-fsload */
         /* fx-dpmi21: the advertised MS-DOS extensions translate pointers;
          * register-only functions keep the plain reflection below. */
         int e = dpmi_dos_int21(v, f);

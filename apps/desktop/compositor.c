@@ -1720,6 +1720,19 @@ int desk_frame_due(const struct desktop *d, uint64_t now)
         now>=desk_frame_time(d,now);
 }
 static uint64_t time_now(struct desktop *d) { return d->time_ns ? d->time_ns() : 0; }
+/* fx-fsload: a display that keeps refusing frames (a full-screen DOS VM owns
+ * the adapter; Windows 98's display driver is disabled for that time and
+ * GDI draws nothing) is retried at DESK_REFUSED_NS once DESK_REFUSED_FRAMES
+ * frames in a row failed. Each retry runs a whole service turn and composes
+ * the retained damage again: at 60 a second that was desktop#46's 65-79
+ * permille beside Duke Nukem 3D in T23 trial 712f000a. display_poll resets
+ * it when the display changes hands; input and client messages still wake
+ * the loop at once. */
+static uint64_t refused_frame_time(struct desktop *d, uint64_t from)
+{
+    if (d->refused_frames<DESK_REFUSED_FRAMES) d->refused_frames++;
+    return from+(d->refused_frames>=DESK_REFUSED_FRAMES ? DESK_REFUSED_NS : DESK_FRAME_NS);
+}
 static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
 {
     q->size=sizeof(*q); q->generation=d->accel_generation;
@@ -2727,7 +2740,7 @@ int desk_redraw(struct desktop *d)
         /* f2-95: a refused query (display owned elsewhere, mode change) is
          * retried at the frame cadence, never on every 1 ms service turn. */
         struct ciuki_framebuffer_info fb;
-        if (d->display_info(d->display,&fb)) { int e=errno; d->next_frame_ns=time_now(d)+DESK_FRAME_NS; errno=e; return -1; }
+        if (d->display_info(d->display,&fb)) { int e=errno; d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=e; return -1; }
         if (fb.width!=d->width || fb.height!=d->height) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; errno=EAGAIN; return -1; }
         if (fb.generation!=d->accel_generation) {
             d->lfb_bytes_per_pixel=(fb.bpp+7)/8;
@@ -2951,6 +2964,11 @@ int desk_redraw(struct desktop *d)
     if (end>deadline) deadline=end>budget ? end : budget;
     d->stats.overruns+=s->overruns; d->stats.dropped+=s->dropped;
     s->frame_p95_ns=d->stats.frame_p95_ns; s->frame_max_ns=d->stats.frame_max_ns;
+    if (complete) d->refused_frames=0;
+    else {
+        uint64_t retry=refused_frame_time(d,end);
+        if (d->refused_frames>=DESK_REFUSED_FRAMES && retry>deadline) deadline=retry;
+    }
     d->next_frame_ns=deadline;
     if (complete && desk_gfx_complete) for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];

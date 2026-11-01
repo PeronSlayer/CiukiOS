@@ -105,6 +105,10 @@ struct desk_vram_entry {
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
 #define DESK_SMALL_FRAME_NS 33333333ull  /* f2-95: 30 fps for continuous small damage */
+/* fx-fsload: after this many consecutive refused frames (a full-screen DOS
+ * VM owns the adapter) the retry waits DESK_REFUSED_NS instead of a frame. */
+#define DESK_REFUSED_FRAMES 8u
+#define DESK_REFUSED_NS 100000000ull
 #define DESK_INPUT_ACTIVE_NS 250000000ull /* f2-95: input this recent keeps the display rate */
 #define DESK_POINTER_RETRY_NS 1000000000ull /* f2-96: software pointer offered back to the engine */
 struct desk_gfx_stats {
@@ -572,6 +576,7 @@ struct desktop {
     uint64_t pointer_started, pointer_next;
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
+    unsigned refused_frames; /* fx-fsload: consecutive frames the display refused */
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
     struct desk_gfx_stats gfx_sample; /* most recently completed demo frame */
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;

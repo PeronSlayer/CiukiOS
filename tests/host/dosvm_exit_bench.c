@@ -46,7 +46,9 @@ static void exit_poll_bench(void)
     const unsigned n = 20000;
     const uint8_t input[] = {0xEC, 0x90};
     CHECK(!dosvm_write(v, 0x30000, input, sizeof(input)));
-    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40};
+    /* fx-fsload: the OPL/SB ports Warcraft II polls (220h/222h: 20-23 us an
+     * exit on the T23) beside the 4 us VGA status port 3DAh. */
+    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40, 0x3DA, 0x388, 0x220, 0x222, 0x22E};
     for (unsigned p = 0; p < ARRAY_SIZE(ports); p++) {
         unsigned lean = v->perf.lean_exits, exits = v->perf.exits[0];
         uint64_t begin = exit_ns();
@@ -62,6 +64,27 @@ static void exit_poll_bench(void)
                (unsigned long long)(elapsed / n), (unsigned long long)(1000000000ull * n / elapsed));
     }
     destroy(v, true); empty();
+}
+/* fx-fsload: PM INT 21h AH=2Ch answered by the monitor against the plain
+ * reflection's monitor cost (fake DOS: the IRET and the return stub only;
+ * the CiukiDOS kernel's dispatcher, clock driver and INT 1Ah exit are not
+ * in this figure). */
+static void exit_time_bench(void)
+{
+    struct dosvm *v=dpmi_vm(true); v86_start(); enter(v,true);
+    uint32_t ip=cur.tf.eip; const unsigned n=20000;
+    for (unsigned fast=0;fast<2;fast++) {
+        kernel_int21=fast ? (uint32_t)DOS_SEG<<16 : 0;
+        unsigned calls=dos_calls; uint64_t start=exit_ns();
+        for (unsigned i=0;i<n;i++) {
+            cur.tf.eip=ip; cur.tf.eax=0x2C00; pm_int(v,0x21);
+            if (!fast) time_reflected(v);
+            CHECK(in_pm() && !v->dpmi.depth);
+        }
+        exit_result(fast ? "pm_int21_get_time_monitor" : "pm_int21_get_time_reflected",start,n);
+        CHECK(dos_calls==calls);
+    }
+    kernel_int21=0; destroy(v,true); empty();
 }
 static void exit_vga_bench(bool pm)
 {
@@ -202,6 +225,7 @@ int main(void)
     const unsigned n=20000;
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     exit_poll_bench();
+    exit_time_bench();
     struct dosvm *v=exit_vm(false);
     struct v86_frame copied;
     uint64_t copy_start=exit_ns();

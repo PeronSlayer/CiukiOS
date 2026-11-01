@@ -40,6 +40,14 @@ static uint32_t last_drain, last_metadata, pending_since;
 #define BOOTLOG_ALIGNMENT 4096u
 static bool drain_paused;
 static uint32_t pause_start, pause_timeout;
+/* fx-fsload: pressure asks for the bytes captured up to its mark, not for
+ * every later byte. Each drain write's own "[storage] barrier" record
+ * (coalescible) arrived after the write and kept a pressure drain writing
+ * one more 4 KiB read-modify-write block per record, until the barrier log
+ * cap (8 a device per 2 s) ran out: T23 trial 712f000a, 9328 writes and
+ * 38.4 MiB for 2.7 MiB of log, 6798 of them the writer's own barriers. */
+static uint64_t pressure_ring;
+static unsigned pressure_boot;
 static uint64_t sync_target, sync_done, sync_commit_target;
 static unsigned sync_boot, sync_commit_boot;
 static uint64_t sync_ring, sync_commit_ring;
@@ -253,17 +261,27 @@ static uint64_t ring_done(void)
 {
     return head==NONE ? ring_captured : records[head].begin+records[head].offset;
 }
+/* RAM lock held. */
+static void press_locked(void) { pressure=true;pressure_ring=ring_captured;pressure_boot=boot_used; }
+static bool pressed_locked(void)
+{ return history_sent==history_size && boot_sent>=pressure_boot && ring_done()>=pressure_ring; }
 static bool sync_ready(void)
 {
     return sync_commit_target && history_sent==history_size &&
            boot_sent>=sync_commit_boot && ring_done()>=sync_commit_ring;
 }
-/* RAM lock held. One record slice (<=256 bytes), admitted or lost as a whole. */
+static void admit_bytes(const char *s, unsigned take, bool periodic, bool verbose, bool statistic);
 static void admit_locked(const char *s, unsigned take, bool periodic, bool verbose, bool statistic)
 {
     if (history_sent==history_size && boot_sent==boot_used && !used)
         pending_since=fs_now_ms();
-    if (!coalescible_line(s,take)) pressure=true;
+    bool press=!coalescible_line(s,take);
+    admit_bytes(s,take,periodic,verbose,statistic);
+    if (press) press_locked();
+}
+/* RAM lock held. One record slice (<=256 bytes), admitted or lost as a whole. */
+static void admit_bytes(const char *s, unsigned take, bool periodic, bool verbose, bool statistic)
+{
     bool droppable=verbose || statistic;
     unsigned prefix=!periodic && boot_used<boot_capacity ? boot_capacity-boot_used : 0;
     if (prefix>=take) prefix=take;else prefix=0;
@@ -314,7 +332,7 @@ static void capture(const char *s, size_t n, bool periodic, bool verbose)
         if (statistic && !budget_admit(s,take)) { unlock_ram(flags);return; }
         admit_locked(s,take,periodic,verbose,statistic);
         stats.captured+=take;
-        if (high_water()) pressure=true;
+        if (high_water()) press_locked();
         unlock_ram(flags);s+=take;n-=take;
     }
 }
@@ -368,6 +386,7 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
             stats.dropped+=lost;stats.dropped_protected+=lost;
             /* Pending prefix targets refer to bytes retained after replay. */
             if (sync_boot>boot_used) sync_boot=boot_used;
+            if (pressure_boot>boot_used) pressure_boot=boot_used;
             for (unsigned i=0;i<SYNC_WAITERS;i++)
                 if (waiter_boot[i]>boot_used) waiter_boot[i]=boot_used;
             sync_next_commit();
@@ -546,7 +565,7 @@ int bootlog_drain(void)
     /* A deadline covers both prefix and runtime queues. Once it expires,
      * do not restart a ten-second window between the two streams. */
     if (high_water() || (drain_started &&
-        (uint32_t)(fs_now_ms()-pending_since)>=BOOTLOG_SPARSE_MS)) pressure=true;
+        (uint32_t)(fs_now_ms()-pending_since)>=BOOTLOG_SPARSE_MS)) press_locked();
     unlock_ram(f);
     uint32_t turn_start=fs_now_ms();
     int e=0;
@@ -558,8 +577,12 @@ int bootlog_drain(void)
         commit=!e && stats.active && sync_ready();
         if (commit) committed_target=sync_commit_target;
         bool pending=history_sent<history_size || boot_sent<boot_used || used;
-        if (!pending) pressure=false;
+        bool pressed=pressure;
+        if (!pending || pressed_locked()) pressure=false;
         bool again=!e && !commit && pressure && pending;
+        /* Bytes after a satisfied mark (this write's barrier record) open a
+         * fresh sparse window instead of inheriting an expired one. */
+        if (pressed && !pressure && pending) pending_since=fs_now_ms();
         unlock_ram(f);
         if (!again || (uint32_t)(fs_now_ms()-turn_start)>=BOOTLOG_TURN_MS) break;
         drain_yield();
@@ -735,7 +758,7 @@ void bootlog_reset(void)
 {
     if (attached || draining) return;
     memset(&stats, 0, sizeof(stats)); used=boot_used=boot_sent=record_count=free_count=0;
-    head=tail=diag_head=diag_tail=NONE;slots_ready=pressure=false;ring_captured=0;
+    head=tail=diag_head=diag_tail=NONE;slots_ready=pressure=false;ring_captured=pressure_ring=0;pressure_boot=0;
     memset(&budget,0,sizeof(budget));
     history=0;history_size=history_sent=0;boot_capacity=BOOTLOG_PROTECTED;
     ring_position = BOOTLOG_PROTECTED; handle = -1; disabled = false;

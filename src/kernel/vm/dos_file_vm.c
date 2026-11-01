@@ -512,6 +512,18 @@ bool dosvm_file_unified_info(const struct dosvm *v,struct dosvm_unified_info *ou
     }
     return true;
 }
+/* fx-fsload: FreeDOS main.c sets IVT 21h to int21_handler in the DOS data
+ * segment (the bind record's 40h/42h span). Any other value is a real-mode
+ * hook, which must see the call. A set ErrorMode (inside an INT 24h
+ * handler) is left to the kernel too: its dispatcher clears it for AH>0Ch. */
+bool dosvm_file_kernel_int21(const struct dosvm *v,uint32_t vector) {
+    const struct unified_runtime *r=(const struct unified_runtime *)v->unified;
+    if (!r || !r->unified.bound || r->unified.dead) return false;
+    const struct dfv2_layout *l=&r->unified.layout;
+    struct dos_file_far e=l->field[DFV2_ERRMODE]; uint8_t mode=1;
+    return (vector>>16)==l->data_seg && (vector&0xffffu)<l->data_bytes &&
+        !dosvm_read((struct dosvm *)v,((uint32_t)e.seg<<4)+e.off,&mode,1) && !mode;
+}
 int dosvm_file_disk(struct dosvm *v,uint32_t lba,void *sector,bool write) {
     if (!v->file_volume) return -ENOSYS;
     const struct unified_runtime *r=(const struct unified_runtime *)v->unified;
