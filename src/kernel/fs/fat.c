@@ -75,6 +75,8 @@ struct fat_transaction {
      * last exchange with the volume; publication adds only the difference. */
     bool suspendable;
     uint32_t free_synced, nosuspend;
+    /* fx-fatscan: the volume's free-cluster hint at the last exchange. */
+    uint32_t hint_synced;
 };
 _Static_assert(sizeof(struct fat_transaction)<=4096, "transaction head is one page");
 _Static_assert(sizeof(struct fat_tx_meta)<=4096, "transaction entries page");
@@ -189,6 +191,22 @@ static uint32_t cleanbit(struct fat_volume *v) { return v->type==16 ? 0x8000 : v
 static uint32_t errorbit(struct fat_volume *v) { return cleanbit(v)>>1; }
 static bool valid(struct fat_volume *v, uint32_t c) { return c>=2 && c<v->clusters+2; }
 static bool eoc(struct fat_volume *v, uint32_t c) { return c>=(mask(v)-7); }
+/* fx-fatscan: next_free is the FAT32 FSInfo FSI_Nxt_Free hint ("where to
+ * start looking for free clusters", typically just past the last cluster
+ * allocated). It advances past each allocation, wraps once at the end and is
+ * never lowered by a release (Linux fat prev_free). Of two hints, the one
+ * further along from a common start, cyclically, has seen more allocation. */
+static uint32_t hint_distance(struct fat_volume *v, uint32_t from, uint32_t c) {
+    return c>=from ? c-from : c+v->clusters-from;
+}
+static uint32_t hint_further(struct fat_volume *v, uint32_t from, uint32_t a, uint32_t b) {
+    if (!valid(v,b)) return valid(v,a) ? a : 2;
+    if (!valid(v,from) || !valid(v,a)) return b;
+    return hint_distance(v,from,b)>hint_distance(v,from,a) ? b : a;
+}
+static void hint_advance(struct fat_volume *v, uint32_t from, uint32_t next) {
+    v->next_free=hint_further(v,from,v->next_free,valid(v,next) ? next : 2);
+}
 extern void klog(const char *, ...) __attribute__((weak));
 static void context(struct fat_volume *v, const char *file) {
     unsigned i=0;
@@ -618,7 +636,7 @@ static int finish_mirrors(struct fat_volume *v) {
     if (!e) {
         struct fat_shrink *s=v->reclaim_shrink;
         if (s && v->mirror_cluster==s->tail && !v->mirror_value) {
-            v->free_clusters++; if (s->tail<v->next_free) v->next_free=s->tail;
+            v->free_clusters++; /* fx-fatscan: the hint is not lowered */
             s->tail=s->next; s->phase=3; v->reclaim_shrink=0;
         }
         s=v->link_shrink;
@@ -1227,7 +1245,7 @@ static int release_chain(struct fat_volume *v, uint32_t c) {
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return write_error(v,e);
         if (!eoc(v,n) && !valid(v,n)) return corrupt(v,"chain_link",n);
         if ((e=set_cluster(v,c,0))) return e;
-        v->free_clusters++; if (c<v->next_free) v->next_free=c;
+        v->free_clusters++; /* fx-fatscan: the hint is not lowered */
         if (eoc(v,n)) return barrier(v);
         c=n;
     }
@@ -1239,11 +1257,13 @@ static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *
     *first=0;
     uint32_t available=v->free_clusters>v->capacity_reserved ? v->free_clusters-v->capacity_reserved : 0;
     if (n>v->free_clusters || (!v->transaction && n>available)) return -FS_ENOSPC;
-    uint32_t tail=0, found=0, c=v->next_free;
+    uint32_t tail=0, found=0, start=v->next_free, c=start;
+    struct fat_link_reader r={.loaded=UINT64_MAX};
     for (uint32_t scanned=0;scanned<v->clusters && found<n;scanned++) {
         if (!valid(v,c)) c=2;
-        uint32_t val; int e=fat_get_cluster(v,c,&val); if (e) return write_error(v,e);
+        uint32_t val; int e=link_next(v,&r,c,&val); if (e) return write_error(v,e);
         if (!val && !(directory && split12(v,c))) {
+            r.loaded=UINT64_MAX; /* claims and links below: decode afresh */
             if (v->transaction && v->transaction->allocated==FAT_TX_CLUSTERS) {
                 /* allocate() consumes each claim immediately. Once this
                  * detached prefix is durable the FAT itself excludes reuse;
@@ -1259,7 +1279,7 @@ static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *
         }
         c++;
     }
-    v->next_free=valid(v,c) ? c : 2;
+    hint_advance(v,start,c);
     if (found!=n) { int e=release_chain(v,*first); *first=0; return e ? e : -FS_ENOSPC; }
     return barrier(v);
 }
@@ -1592,15 +1612,19 @@ abandon:
 }
 /* Select without reserving: the caller holds the namespace lock through all
  * passes. Thus data can be durable BEFORE any new allocation is published.
- * Avoid FAT12 links whose later live extension would require two sectors. */
-static int write_free(struct fat_volume *v, uint32_t *cursor, uint32_t *scanned, uint32_t *out) {
+ * Avoid FAT12 links whose later live extension would require two sectors.
+ * fx-fatscan: entries are decoded from the held FAT sector (link_next), one
+ * fetch per 128 FAT32 entries; a claim may wait for other writers, so the
+ * held copy is dropped after each one. */
+static int write_free(struct fat_volume *v, struct fat_link_reader *r, uint32_t *cursor, uint32_t *scanned, uint32_t *out) {
     while (*scanned<v->clusters) {
         uint32_t c=*cursor;
         if (!valid(v,c)) c=2;
         *cursor=c+1; (*scanned)++;
-        uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
+        uint32_t n; int e=link_next(v,r,c,&n); if (e) return e;
         if (!n && !split12(v,c)) {
-            e=transaction_cluster(v,c); if (e==-FS_EBUSY) continue;
+            e=transaction_cluster(v,c); r->loaded=UINT64_MAX;
+            if (e==-FS_EBUSY) continue;
             if (e) return e;
             *out=c; return 0;
         }
@@ -1778,7 +1802,11 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
     uint32_t available=v->free_clusters>v->capacity_reserved ? v->free_clusters-v->capacity_reserved : 0;
     if (extra>v->free_clusters || (!v->transaction && extra>available)) return -FS_ENOSPC;
     if (extra && tail && split12(v,tail)) return -FS_EOPNOTSUPP;
-    uint32_t free_cursor=v->next_free, scanned=0, c=0;
+    /* fx-fatscan: one search per write. The data and chain passes restart at
+     * the preflight's first selection, not at the hint (the transaction path
+     * reuses its claims); the hint then advances past the last selection. */
+    uint32_t start=v->next_free, free_cursor=start, scanned=0, c=0, first_free=0;
+    struct fat_link_reader reader={.loaded=UINT64_MAX};
     /* Claims already live in the transaction's page. Reuse them rather
      * than duplicating the journal's potentially large set on the stack. */
     uint32_t *selected=v->transaction ? v->transaction->clusters+v->transaction->allocated : 0;
@@ -1786,7 +1814,8 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
     /* Preflight ENOSPC, including excluded FAT12 split entries, before data. */
     cost_switch(cost,COST_SCAN);
     for (uint32_t i=0;i<extra;i++) {
-        if ((e=write_free(v,&free_cursor,&scanned,&c))) return e;
+        if ((e=write_free(v,&reader,&free_cursor,&scanned,&c))) return e;
+        if (!i) first_free=c;
         if (v->transaction) selected[i]=c;
     }
     cost_switch(cost,COST_DATA);
@@ -1806,10 +1835,10 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
             }
         }
     }
-    free_cursor=v->next_free; scanned=0;
+    free_cursor=first_free; scanned=0; reader.loaded=UINT64_MAX;
     for (uint32_t i=0;initialize && i<extra;i++) {
         if (v->transaction) c=selected[i];
-        else if ((e=write_free(v,&free_cursor,&scanned,&c))) return write_error(v,e);
+        else if ((e=write_free(v,&reader,&free_cursor,&scanned,&c))) return write_error(v,e);
         uint64_t base=(uint64_t)(count+i)*cb;
         uint64_t stop=base+cb; if (stop>end) stop=end;
         /* Slack beyond EOF is not visible. A later extension initializes it
@@ -1821,10 +1850,11 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
     cost_switch(cost,COST_META);
     if ((e=publication_stage(v,FAT_P_CHAIN))) return e;
     uint32_t first=0, previous=0;
-    free_cursor=v->next_free; scanned=0;
+    free_cursor=first_free; scanned=0; reader.loaded=UINT64_MAX;
     for (uint32_t i=0;i<extra;i++) {
         if (v->transaction) { c=selected[i]; free_cursor=c+1; }
-        else if ((e=write_free(v,&free_cursor,&scanned,&c))) return write_error(v,e);
+        else if ((e=write_free(v,&reader,&free_cursor,&scanned,&c))) return write_error(v,e);
+        reader.loaded=UINT64_MAX; /* the links below change the held sector */
         if ((e=set_cluster(v,c,mask(v)))) return e;
         if (previous && (e=set_cluster(v,previous,c))) return e;
         if (!first) first=c;
@@ -1833,7 +1863,7 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
         v->free_clusters--;
     }
     if (extra) {
-        v->next_free=valid(v,free_cursor) ? free_cursor : 2;
+        hint_advance(v,start,free_cursor);
         if ((e=barrier(v))) return e; /* complete detached chain */
         /* f3-51c: the FAT_P_LINK group mutates this file's chain. Stamp the
          * caller's entry first, so even a failed group retires its cursors. */
@@ -2973,8 +3003,14 @@ static void transaction_rebase(struct fat_transaction *t) {
     t->sequence=t->source->mutation_sequence;
     v->free_clusters=(uint32_t)((int64_t)t->source->free_clusters+pending);
     t->free_synced=t->source->free_clusters;
-    /* next_free stays ours: a hint our own allocations advanced; the
-     * allocator re-checks the FAT and the in-flight claims anyway. */
+    /* fx-fatscan: adopt the volume's hint unless our own allocations moved
+     * ours since the last exchange; then keep the further of the two. A
+     * writer that waited with clusters claimed never restores a hint behind
+     * what others allocated meanwhile. The allocator re-checks the FAT and
+     * the in-flight claims anyway. */
+    v->next_free=v->next_free==t->hint_synced ? t->source->next_free :
+        hint_further(v,t->hint_synced,t->source->next_free,v->next_free);
+    t->hint_synced=t->source->next_free; /* ours, if further, is still to publish */
     /* Our target can only change behind our identity claim through a
      * legacy (unclaimed) caller: stop before publishing anything more. */
     if (t->target_initialized && t->target && t->meta) {
@@ -3150,7 +3186,9 @@ retry:
             }
             t->source->free_clusters=(uint32_t)((int64_t)t->source->free_clusters+delta);
             v->free_clusters=t->source->free_clusters; t->free_synced=v->free_clusters;
-            t->source->next_free=v->next_free;
+            if (v->next_free!=t->hint_synced) /* fx-fatscan: only a hint we moved */
+                t->source->next_free=hint_further(v,t->hint_synced,t->source->next_free,v->next_free);
+            v->next_free=t->hint_synced=t->source->next_free;
             v->publication_group=++t->source->publication_count;
             v->publication_frontier=reservation.group;
             t->source->publication_frontier=reservation.group;
@@ -3368,7 +3406,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
     t->view.publication_pending=false;
     t->sequence=source->mutation_sequence; t->generation=source->dev->media_generation;
     t->read_only=a->op==FAT_TX_LOOKUP || a->op==FAT_TX_NEXT || a->op==FAT_TX_COMMIT;
-    t->free_synced=source->free_clusters;
+    t->free_synced=source->free_clusters; t->hint_synced=source->next_free;
     t->suspendable=a->op==FAT_TX_WRITE || a->op==FAT_TX_EXTEND || a->op==FAT_TX_RESERVE ||
         a->op==FAT_TX_TRUNCATE || a->op==FAT_TX_PUBLISH || a->op==FAT_TX_SET_METADATA;
     t->data_only=data_only;

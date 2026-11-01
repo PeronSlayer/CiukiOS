@@ -335,7 +335,9 @@ static void relocation_checks(uint32_t user) {
     bool dropped=!node->runs;
     struct fat_entry fresh; CHECK(!fat_lookup(&volumes[0],volumes[0].root,"FRAG.BIN",&fresh));
     CHECK(moves>=2 && fresh.first!=old_first && fresh.size==FRAG_CLUSTERS*4096u);
-    /* The next allocation takes the lowest released cluster first. */
+    /* The next allocation takes the released cluster. fx-fatscan: a release
+     * no longer lowers the hint; place it there as a wrapped search would. */
+    volumes[0].next_free=old_first;
     int reuse=file_open(client,"/REUSE.BIN",O_CREAT|O_EXCL|O_RDWR,0600); CHECK(reuse>=0);
     memset(read_buffer,0xa7,65536);
     for (uint32_t at=0;at<2u*FRAG_CLUSTERS*4096u;at+=65536) CHECK(io(reuse,read_buffer,65536,true,true,at)==65536);
@@ -419,6 +421,7 @@ static void unlinked_failure_checks(void) {
         /* Both old cursors are still present. Allocate the freed clusters
          * to a distinct file before either reader gets to refresh them. */
         CHECK(writer->fat_cursor.generation==unlinked_old_generation && reader->fat_cursor.generation==unlinked_old_generation);
+        volumes[0].next_free=unlinked_old_first; /* fx-fatscan: as a wrapped search reaches it */
         int reuse=file_open(client,"/CCREUSE.BIN",O_CREAT|O_EXCL|O_RDWR,0600); CHECK(reuse>=0);
         memset(read_buffer,0xe9,12288); CHECK(io(reuse,read_buffer,12288,true,true,0)==12288);
         CHECK(file_fd(client,reuse)->node->entry.first==unlinked_old_first);

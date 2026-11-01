@@ -559,6 +559,13 @@ group_q3io() {
 python3 -B tests/host/fs/q3io.py
 }
 host_run_group q3io group_q3io
+group_fatscan() {
+# fx-fatscan: the free-cluster search of a write on a busy 512 MiB FAT32
+# volume (100,000 used clusters, a rewritten file in a low hole, busy claims
+# of a suspended writer): bounded per write, the hint past every allocation.
+python3 -B tests/host/fs/fatscan.py
+}
+host_run_group fatscan group_fatscan
 group_registry_commit() {
 # w32srv registry directory commit (apps/w32srv/directory.c over posix_io.c)
 # replayed on the production FAT32/VFS with the guest's 4 KiB clusters and an

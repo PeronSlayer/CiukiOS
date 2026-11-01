@@ -393,6 +393,9 @@ static void trim_regrow_reuse(void)
     uint64_t free_after; CHECK(!pagefile_backend.space(&pf, &free_after, &capacity) && free_after == free_before + PAGER_GROW_STEP);
     /* Another file takes the released cluster and a full extent of chain
      * from it (durable before any page-out). */
+    /* fx-fatscan: a release no longer lowers the free-cluster hint (FSInfo
+     * FSI_Nxt_Free semantics); place it there as a wrap of the search would. */
+    vol.next_free = released;
     struct vfs_table other; CHECK(!vfs_table_init(&space, &other, 2));
     int h = vfs_open(&other, "C:/REUSED.BIN", VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0);
     for (uint32_t at = 0; at < REUSED_BYTES / PAGER_PAGE; at += sizeof(chunk) / PAGER_PAGE) {
