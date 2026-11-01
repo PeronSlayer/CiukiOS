@@ -40,3 +40,24 @@
 
 User-visible "Windows Setup" becomes "CiukiOS Setup" (tab of Add/Remove Programs, its two dialog titles, MSCONFIG's
 "removed using"/"re-add" messages). Program-type names and Win32 API names are unchanged.
+
+## fx-deskfull: the desktop icons follow the same rule
+
+`apps/desktop/shell.c` `label_lines()` now takes a line limit and wraps like `list.c` `wrap()`: whole words, a word cut only
+when alone wider than the cell, last allowed line ends with U+2026. An unselected desktop icon keeps two lines
+(the output is identical to before for that case); a marked icon (selected or focused, `desk_shell_icon_marked`) shows its
+full label, up to `LABEL_MAX_LINES` = 6 lines like `DU_LABEL_LINES`.
+
+- Geometry: `desk_shell_icon_extent(d,k)` is the cell plus the extra lines of the full label. It depends on the label only,
+  never on the selection, so every repaint of it covers both the expanded and the collapsed state. Select/deselect
+  (`mark`, `icon_focus`, `icon_repaint`), the context menu damage, the cached-background refresh, the focus outline,
+  icon moves, rename begin (`folder.c`), rebuilds and icon-generation changes all damage the extent instead of the cell.
+- Drawing: `draw_icons` runs two passes so an expanded label is drawn over the icons below it (Windows 98). The label
+  halo cache is keyed by label and height (`icon_halo.height`, allocated for the 6-line maximum); `binomial()` takes the
+  block height.
+- Hit test: `icon_hit` tests marked expanded icons first with the extent, so a click on the visible tail selects that icon.
+  The rubber band keeps the cell rectangle.
+- Rename: while an icon is being renamed (desktop or folder item) it is drawn in the two-line form; the 24 px edit well
+  is unchanged. The drag image stays two lines.
+- Test: `test_icon_full_label` in `tests/host/desktop/desktop_test.c` (unselected tail pixels, click in the tail,
+  selected tail repaint, deselect restores the pixels exactly, short names never grow).

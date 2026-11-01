@@ -402,4 +402,5 @@ void desk_shell_drag_cancel(struct desktop *);
 struct desk_launch_record;
 int desk_shell_open_record(struct desktop *, const struct desk_launch_record *, unsigned);
 int desk_shell_icon_marked(const struct desktop *, int index);
+struct desk_box desk_shell_icon_extent(const struct desktop *, int index);   /* cell plus a full label's extra lines */
 #endif
