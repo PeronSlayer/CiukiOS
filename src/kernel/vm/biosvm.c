@@ -38,6 +38,15 @@ static bool initialized, quarantined, synthetic, input_enabled, video_active, vi
 enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
 static bool family_quarantined[BIOS_FAMILIES];
 static bool fullscreen_video;
+/* fx-q3vbe (T23 712f000a: one 4F02 timeout in a Quake III lease return left
+ * the desktop and every DOS full screen without mode sets). A video call
+ * that only ran out of time (firmware still executing: no denied port,
+ * fault or HLT) keeps its leases and arms one recovery: the next complete,
+ * read-back transaction. Any other failure, a failed recovery or a spent
+ * per-boot budget keeps the permanent family quarantine. */
+#define VIDEO_RECOVERIES 2u
+static bool video_recovering;
+static unsigned video_recoveries;
 static bool family_disabled(enum bios_family family)
 {
     return quarantined || family_quarantined[family] ||
@@ -435,6 +444,45 @@ static void save_regs(struct biosvm_regs *r)
     r->flags = (uint16_t)((frame.tf.eflags & ~V86_IF) | (firmware.vif ? V86_IF : 0));
 }
 
+/* fx-q3vbe: what a failed video call was waiting for. The T23 record kept
+ * only 4 of 15 fault bytes (83 c2 02 f7 at C000:01BF) and no port. Each
+ * call notes its first distinct ports (all of them pass video_io first,
+ * virtual PIT/61h ones included); a failure logs them with the option-ROM
+ * bytes around the stop (private boot log only, never a tracked file). */
+#define VIDEO_PORTS 8u
+static struct { uint16_t port; uint8_t width, write; uint32_t count, last; int result; } video_ports[VIDEO_PORTS];
+static unsigned video_port_count, video_port_dropped;
+static void video_port_note(uint16_t port, unsigned width, bool write, uint32_t value, int result)
+{
+    for (unsigned i = 0; i < video_port_count; i++)
+        if (video_ports[i].port == port && video_ports[i].write == write) {
+            video_ports[i].count++; video_ports[i].last = value; video_ports[i].width = (uint8_t)width;
+            video_ports[i].result = result; return;
+        }
+    if (video_port_count == VIDEO_PORTS) { video_port_dropped++; return; }
+    video_ports[video_port_count++] = (__typeof__(video_ports[0])){port, (uint8_t)width, write, 1, value, result};
+}
+static void video_fault_record(void)
+{
+    static const char hex[] = "0123456789abcdef";
+    char text[2 * 48 + 1];
+    uint32_t at = (firmware.fault.cs << 4) + firmware.fault.ip, from = at >= 16 ? at - 16 : 0;
+    unsigned n = 0;
+    for (; n < 48; n++) {
+        const uint8_t *b = vm_memory(0, from + n, 1, false);
+        if (!b) break;
+        text[2 * n] = hex[*b >> 4]; text[2 * n + 1] = hex[*b & 15];
+    }
+    text[2 * n] = 0;
+    klog("[biosvm] step=fault_window cs=%04x ip=%04x from=%05x bytes=%s",
+         firmware.fault.cs, firmware.fault.ip, from, text);
+    for (unsigned i = 0; i < video_port_count; i++)
+        klog("[biosvm] step=fault_port port=%04x width=%u write=%u count=%u last=%08x result=%d",
+             video_ports[i].port, video_ports[i].width, video_ports[i].write, video_ports[i].count,
+             video_ports[i].last, video_ports[i].result);
+    klog("[biosvm] step=fault_ports distinct=%u dropped=%u", video_port_count, video_port_dropped);
+}
+
 /* fx-25: one exact record per failed call: why, where, which port, and
  * the time actually used against the caller's budget. */
 static struct biosvm_failure last_failure;
@@ -545,6 +593,7 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
              firmware.fault.bytes[0], firmware.fault.bytes[1], firmware.fault.bytes[2], firmware.fault.bytes[3],
              firmware.fault.count, firmware.state);
         record_failure(&input, rc, (uint32_t)elapsed, ms);
+        if (video_active) video_fault_record();
     } else last_failure = (struct biosvm_failure){0};
     return rc;
 }
@@ -659,10 +708,22 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
     struct v86_pic saved_pic[2];
     memcpy(saved_pic, firmware.pic, sizeof(saved_pic));
     if (!firmware.io) firmware.io = delay_io;
+    video_port_count = video_port_dropped = 0;
     int e = run_vm_body(regs, ms, test);
     if (firmware.io == delay_io) firmware.io = 0;
     if (firmware.state == V86_DISABLED && !synthetic) {
-        quarantine_family(family, failure_reason(e));
+        bool running = e == -V86_ETIMEDOUT && firmware.abort_state != V86_HALTED;
+        if (family == BIOS_VIDEO && running && !video_recovering && video_recoveries < VIDEO_RECOVERIES) {
+            video_recovering = true; video_recoveries++;
+            klog("[biosvm] step=video_recovery state=armed reason=%s count=%u budget=%u",
+                 failure_reason(e), video_recoveries, VIDEO_RECOVERIES);
+        } else {
+            if (family == BIOS_VIDEO && video_recovering) {
+                klog("[biosvm] step=video_recovery state=failed reason=%s", failure_reason(e));
+                video_recovering = false;
+            }
+            quarantine_family(family, failure_reason(e));
+        }
         if (family != BIOS_INPUT) {
             /* Discard a failed service's virtual masks/in-service state;
              * preserve queued IRQ edges for the healthy input family. */
@@ -1181,6 +1242,17 @@ static int claim_video(void)
     return 0;
 }
 
+/* fx-q3vbe (T23 712f000a): firmware video runs only inside a display change
+ * whose begin stopped the bound accelerator, for every accelerated family:
+ * the video BIOS polls registers that driver had programmed. */
+extern bool fbdev_firmware_ready(void) __attribute__((weak));
+static int video_owner(const char *call)
+{
+    if (!fbdev_firmware_ready || fbdev_firmware_ready()) return 0;
+    klog("[biosvm] step=video_refused call=%s reason=accelerator_live", call);
+    return -EBUSY;
+}
+
 int biosvm_video_prepare(void)
 {
     if (!g_current || g_current == vm_thread || !(read_eflags() & V86_IF)) return -EINVAL;
@@ -1215,7 +1287,34 @@ static int release_video(void)
     return 0;
 }
 
+/* End of a video transaction, aperture revoked. recovery: the transaction
+ * started with an armed recovery. Its success is the proof (the video BIOS
+ * set and read back a complete mode or restored its saved state). */
+static int video_finish(int e, bool recovery)
+{
+    if (family_disabled(BIOS_VIDEO)) return e;
+    if (recovery && e) {
+        klog("[biosvm] step=video_recovery state=failed error=%d", e);
+        video_recovering = false;
+        quarantine_family(BIOS_VIDEO, "recovery_failed");
+        return e;
+    }
+    if (recovery) {
+        video_recovering = false;
+        klog("[biosvm] step=video_recovery state=recovered count=%u budget=%u", video_recoveries, VIDEO_RECOVERIES);
+    } else if (video_recovering) return e; /* armed by this call: leases stay */
+    return release_video() ? -V86_EIO : e;
+}
+
+static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value);
 static int video_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
+{
+    int rc = video_io_policy(arg, port, width, write, value);
+    /* -ENOSYS: a virtual device (PIC/PIT/61h) answers later; count only. */
+    if (video_active) video_port_note(port, width, write, rc == -ENOSYS ? 0xFFFFFFFFu : *value, rc);
+    return rc;
+}
+static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     (void)arg;
     if (!video_active) return -ENOSYS;
@@ -1257,7 +1356,8 @@ int biosvm_video_switch(uint16_t mode, uint8_t info[256])
     kmutex_lock(&request_mutex);
     if (fullscreen_video) { e=-EBUSY; goto done; }
     if (family_disabled(BIOS_VIDEO)) { e = -V86_EIO; goto done; }
-    if ((e = claim_video())) goto done;
+    if ((e = video_owner("switch")) || (e = claim_video())) goto done;
+    bool recovery = video_recovering;
     uint32_t *pt = P2V(low_pt);
     for (uint32_t p = 0xA0000; p < 0xC0000; p += PAGE_SIZE)
         pt[p >> 12] = p | PTE_P | PTE_U | PTE_W | PTE_PCD | PTE_PWT;
@@ -1265,7 +1365,11 @@ int biosvm_video_switch(uint16_t mode, uint8_t info[256])
     firmware.io = video_io;
     firmware.max_call_ms = 2000;
     uint64_t deadline = deadline_after_ms(2000);
-    struct biosvm_regs r = {.interrupt = 0x10, .eax = 0x4F02, .ebx = mode | 0x4000};
+    /* fx-q3vbe: D15, display memory preserved (VBE 3.0 function 02h), as
+     * X.Org SavageWriteMode (mode | 0x8000) and the S3 SuperSavage XP
+     * miniport s3ssavm.sys (4F02 BX |= 8000h) set modes; the display service
+     * clears the new mode itself (fbdev_change_clear). 4F03 masks D15. */
+    struct biosvm_regs r = {.interrupt = 0x10, .eax = 0x4F02, .ebx = mode | 0xC000};
     e = submit(&r, 2000, 0);
     if (e || (uint16_t)r.eax != 0x004F) { e = -V86_EIO; goto revoke; }
     memset(P2V(BIOSVM_SCRATCH + 0x800), 0, 256);
@@ -1284,7 +1388,7 @@ revoke:
     firmware.io = 0;
     firmware.max_call_ms = 0;
     for (uint32_t p = 0xA0000; p < 0xC0000; p += PAGE_SIZE) pt[p >> 12] = 0;
-    if (!family_disabled(BIOS_VIDEO) && release_video()) e = -V86_EIO;
+    e = video_finish(e, recovery);
 done:
     kmutex_unlock(&request_mutex);
     return e;
@@ -1298,8 +1402,8 @@ int biosvm_video_dpms(unsigned state)
     int e=biosvm_video_prepare();
     if (e) return e;
     kmutex_lock(&request_mutex);
-    if (fullscreen_video) { e=-EBUSY; goto done; }
-    if ((e=claim_video())) goto done;
+    if (fullscreen_video || video_recovering) { e=-EBUSY; goto done; }
+    if ((e=video_owner("dpms")) || (e=claim_video())) goto done;
     uint32_t *pt=P2V(low_pt);
     for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
         pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
@@ -1315,7 +1419,7 @@ int biosvm_video_dpms(unsigned state)
     }
     video_active=false; firmware.io=0; firmware.max_call_ms=0;
     for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE) pt[p>>12]=0;
-    if (!family_disabled(BIOS_VIDEO) && release_video()) e=-EIO;
+    if (video_finish(0,false)) e=-EIO;
 done:
     kmutex_unlock(&request_mutex); return e;
 }
@@ -1373,6 +1477,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     if (e) return e;
     kmutex_lock(&request_mutex);
     if (fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)) { e=-EBUSY; goto done_fs; }
+    if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
     if ((e=claim_video())) goto done_fs;
     fullscreen_aperture(true);
@@ -1432,6 +1537,8 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
         goto done_restore;
     }
     if (!fullscreen_video || !fullscreen_bytes) goto done_restore;
+    if ((e=video_owner("fullscreen_end"))) goto done_restore;
+    bool recovery=video_recovering;
     fullscreen_aperture(true);
     uint32_t budget=2000;
     memcpy(P2V(BIOSVM_VIDEO_STATE),fullscreen_saved,fullscreen_bytes);
@@ -1451,7 +1558,7 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
 revoke_restore:
     fullscreen_aperture(false);
     fullscreen_video=false; fullscreen_bytes=0;
-    if (!family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
+    e=video_finish(e,recovery);
 done_restore:
     kmutex_unlock(&request_mutex);
     return e;

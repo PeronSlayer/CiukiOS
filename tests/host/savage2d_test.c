@@ -1134,8 +1134,11 @@ static void port_bootstrap(void)
         struct savage2d e={0}; struct savage_io io=model_io();
         step_count=accel_count=0;
         int err=savage2d_start(&e,&io,&device,true,NULL,0);
-        CHECK(m.vga_enable==0x25 && m.misc==0x8f);
-        CHECK(m.port_cr_reads[0x38]==1 && m.port_cr_reads[0x39]==1);
+        /* fx-q3vbe: one firmware read and one readback of each key; a
+         * software refusal (engine disabled) gives the ports back at once. */
+        if (variant==6) CHECK(m.vga_enable==0x24 && m.misc==0x8e && !m.cr[0x38] && !m.cr[0x39] && !m.seq[8] && !m.seq[0x26]);
+        else CHECK(m.vga_enable==0x25 && m.misc==0x8f);
+        CHECK(m.port_cr_reads[0x38]==2 && m.port_cr_reads[0x39]==2);
         if (variant<2 || variant==5) {
             CHECK(!err && e.active && e.saved40==(variant==1 ? 0xab : 0xaa));
             CHECK(m.cr[0x40]==1 && m.cr[0x39]==0xa0);
@@ -1145,6 +1148,8 @@ static void port_bootstrap(void)
             m.cr[0x40]=0x55; /* preserve changes to all bits except ours */
             CHECK(!e.ops.stop(&e) && !e.active && !e.mmio_saved);
             CHECK(m.cr[0x40]==(variant==1 ? 0x55 : 0x54));
+            /* fx-q3vbe: firmware's VGA enable, address select, keys, SR08/SR26. */
+            CHECK(m.vga_enable==0x24 && m.misc==0x8e && !m.cr[0x38] && !m.cr[0x39] && !m.seq[8] && !m.seq[0x26]);
             unsigned aliases=m.alias_reads+m.alias_writes;
             CHECK(!e.ops.stop(&e) && aliases==m.alias_reads+m.alias_writes);
         } else {

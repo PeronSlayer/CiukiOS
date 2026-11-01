@@ -50,7 +50,7 @@ static bool video_rom;
 static unsigned dpms_caps=5, dpms_set;
 static bool dpms_set_failure;
 static uint16_t video_fail_ax, video_current_mode;
-static uint16_t video_fault_ax;
+static uint16_t video_fault_ax, video_set_bx;
 static uint16_t video_calls[16];
 static unsigned video_call_count;
 static unsigned video_state_blocks=16;
@@ -221,6 +221,8 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 #include "../../src/kernel/vm/v86.c"
 #include "../../src/kernel/fs/fs_cmos.inc"
 #include "../../src/kernel/vm/biosvm.c"
+static bool fake_accel_live;
+bool fbdev_firmware_ready(void) { return !fake_accel_live; }
 #include "../../src/kernel/core/apm_ports.c"
 #include "../../src/kernel/vm/fwinput.c"
 
@@ -346,7 +348,8 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             }
         }
         else if (ax == 0x4F02) {
-            CHECK((initial->tf.ebx & 0xFE00) == 0x4000);
+            CHECK((initial->tf.ebx & 0x7E00) == 0x4000);
+            video_set_bx = (uint16_t)initial->tf.ebx;
             video_current_mode = initial->tf.ebx & 0x1FF;
         } else if (ax == 0x4F01) {
             CHECK(initial->es == BIOSVM_SCRATCH >> 4 && initial->tf.edi == 0x800);
@@ -1089,6 +1092,7 @@ static void boot_fixture(bool irq_reservations)
     safe_input = safe_backend = safe_pass = false;
     initialized = quarantined = synthetic = started = false;
     memset(family_quarantined, 0, sizeof(family_quarantined));
+    video_recovering = false; video_recoveries = 0; fake_accel_live = false;
     input_enabled = video_active = video_claimed = video_dispi = false;
     video_lease_count = 0; fullscreen_video=false; fullscreen_bytes=0; video_state_blocks=16;
     video_rom = false; video_fail_ax = video_fault_ax = video_current_mode = 0; video_call_count = 0;
@@ -1527,6 +1531,7 @@ static void test_video_calls(void)
         uint8_t m[256];
         CHECK(!biosvm_video_switch(0x111, m));
         CHECK(video_call_count == 3 && video_calls[0] == 0x4F02 && video_calls[1] == 0x4F01 && video_calls[2] == 0x4F03);
+        CHECK(video_set_bx == 0xC111); /* fx-q3vbe: LFB, display memory preserved (D15) */
         CHECK(m[0] == 0x91 && getword(m + 18, 2) == 640 && getword(m + 50, 2) == 2560);
         CHECK(!video_lease_count && !video_claimed && !video_active && !firmware.io && !firmware.max_call_ms);
         for (unsigned i=0;i<registry_count();i++)
@@ -1552,7 +1557,14 @@ static void test_video_calls(void)
         if (native) CHECK(video_io(0, 0x60, 1, false, &value) == -V86_EPERM);
         video_active = false;
         execution_fault = 2;
+        /* fx-q3vbe: a running timeout keeps the leases and arms one recovery;
+         * the recovery timing out as well is the permanent quarantine. */
+        CHECK(biosvm_video_switch(0x112, m) == -V86_EIO && !family_quarantined[BIOS_VIDEO] && video_recovering);
+        CHECK(video_claimed && video_lease_count == 4 && logged("step=video_recovery state=armed reason=timeout count=1 budget=2"));
+        for (unsigned i = 0; i < video_lease_count; i++) CHECK(registry_get(video_leases[i].handle)->state == RS_ACTIVE);
+        before = enters;
         CHECK(biosvm_video_switch(0x112, m) == -V86_EIO && family_quarantined[BIOS_VIDEO] && !quarantined);
+        CHECK(enters == before + 1 && !video_recovering && logged("step=video_recovery state=failed reason=timeout"));
         before = enters;
         CHECK(biosvm_video_switch(0x111, m) == -V86_EIO && enters == before);
         CHECK(!video_active && !vm_memory(0, 0xA0000, 1, false));
@@ -1619,6 +1631,7 @@ static void test_fullscreen_calls(void)
     CHECK(biosvm_video_fullscreen_begin(0x101,NULL)==-EINVAL);
     CHECK(biosvm_video_fullscreen_begin(0x118,info)==-EINVAL && !video_call_count);
     CHECK(!biosvm_video_fullscreen_begin(0x101,info) && fullscreen_video && video_current_mode==0x101);
+    CHECK(video_set_bx==0x4101); /* a DOS guest's mode set still clears */
     CHECK(video_call_count==5 && video_calls[2]==0x4F02 && video_calls[3]==0x4F03 && video_calls[4]==0x4F01);
     CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118 && !video_claimed);
     video_call_count=0; video_fail_ax=0x4F02;
@@ -1709,6 +1722,96 @@ static void test_apm_cmos(void)
     CHECK(v86_io(&firmware,0x71,2,false,&value)==-V86_EPERM);
     puts("PASS fx-biosvm2 CMOS: T23 E4 71 E6 ED, no cache/quarantine, RTC/EC interleaving, index/NMI/IF restoration, byte-only APM policy");
 }
+/* fx-q3vbe (T23 712f000a): a Quake III lease return's 4F02(118h) ran out of
+ * its 2 s at C000:01BF and the family quarantine left the desktop and every
+ * DOS full screen without mode sets. A running timeout arms one recovery:
+ * the display's immediate restore (or the full screen's state restore) is
+ * the proof; a failed proof, a fault or a spent budget stays permanent. */
+static void video_fixture(void)
+{
+    boot_fixture(true);
+    pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3}; npci=1;
+    video_rom=true; ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
+    video_current_mode=0x118;
+}
+static void test_video_timeout_recovery(void)
+{
+    uint8_t m[256];
+    video_fixture();
+    /* The failure record's port notes: values after the access, virtual
+     * devices (61h) counted with their pending result, 8 distinct ports. */
+    CHECK(!biosvm_video_prepare());
+    video_active=true; video_port_count=video_port_dropped=0; physical[0x3da]=0x09;
+    uint32_t v=0x0a; CHECK(!video_io(0,0x3d4,1,true,&v));
+    v=0; CHECK(!video_io(0,0x3da,1,false,&v) && v==0x09); CHECK(!video_io(0,0x3da,1,false,&v));
+    CHECK(video_io(0,0x61,1,false,&v)==-ENOSYS);
+    CHECK(video_port_count==3 && video_ports[1].count==2 && video_ports[1].last==0x09 && !video_ports[1].result);
+    CHECK(video_ports[2].port==0x61 && video_ports[2].result==-ENOSYS && video_ports[2].last==UINT32_MAX);
+    for (uint16_t p=0x3c4;p<0x3cc;p++) { v=0; (void)video_io(0,p,1,true,&v); }
+    CHECK(video_port_count==8 && video_port_dropped==3);
+    video_active=false;
+    /* The trial order: 4F02 times out, the restore to the previous mode
+     * completes 4F02/4F01/4F03 with the mode read back. */
+    video_fault_ax=0x4F02;
+    CHECK(biosvm_video_switch(0x118,m)==-V86_EIO && video_recovering && video_claimed && !family_disabled(BIOS_VIDEO));
+    CHECK(logged("step=fault_window cs=f000 ip=0700") && logged("step=fault_ports distinct="));
+    CHECK(!video_active && !firmware.io && !vm_memory(0,0xA0000,1,false));
+    unsigned before=enters, dpms=video_call_count;
+    CHECK(biosvm_video_dpms(4)==-EBUSY && enters==before && video_call_count==dpms); /* the recovery comes first */
+    CHECK(biosvm_video_fullscreen_begin(0x13,NULL)==-EBUSY && enters==before);
+    execution_fault=0; video_fault_ax=0;
+    CHECK(!biosvm_video_switch(0x112,m) && video_current_mode==0x112 && !video_recovering);
+    CHECK(!video_claimed && !video_lease_count && logged("step=video_recovery state=recovered count=1 budget=2"));
+    CHECK(!family_disabled(BIOS_VIDEO) && !biosvm_video_switch(0x118,m)); /* desktop mode sets work again */
+    /* A second timeout recovers once more; the third is permanent. */
+    video_fault_ax=0x4F01;
+    CHECK(biosvm_video_switch(0x112,m)==-V86_EIO && video_recovering && video_recoveries==2);
+    execution_fault=0; video_fault_ax=0;
+    CHECK(!biosvm_video_switch(0x118,m) && !video_recovering && !video_claimed);
+    video_fault_ax=0x4F02;
+    CHECK(biosvm_video_switch(0x112,m)==-V86_EIO && family_quarantined[BIOS_VIDEO] && !video_recovering);
+    CHECK(video_claimed && video_lease_count==4);
+    for (unsigned i=0;i<video_lease_count;i++) CHECK(registry_get(video_leases[i].handle)->state==RS_QUARANTINED);
+    execution_fault=0; video_fault_ax=0;
+    /* A completed VBE error during a recovery is a failed proof too. */
+    video_fixture(); video_fault_ax=0x4F03;
+    CHECK(biosvm_video_switch(0x118,m)==-V86_EIO && video_recovering);
+    execution_fault=0; video_fault_ax=0; video_fail_ax=0x4F02;
+    CHECK(biosvm_video_switch(0x112,m)==-V86_EIO && family_quarantined[BIOS_VIDEO] && !video_recovering);
+    CHECK(logged("step=video_recovery state=failed error=") && video_claimed);
+    /* A fault (not a running timeout) never arms a recovery. */
+    video_fixture(); execution_fault=1;
+    CHECK(biosvm_video_switch(0x118,m)==-V86_EIO && family_quarantined[BIOS_VIDEO] && !video_recoveries);
+    execution_fault=0;
+    /* Full screen: a timeout entering the game's mode keeps the saved state;
+     * leaving restores it, which is the proof. */
+    video_fixture(); video_fault_ax=0x4F02;
+    uint8_t info[256];
+    CHECK(biosvm_video_fullscreen_begin(0x101,info)==-V86_ETIMEDOUT && fullscreen_video && video_recovering);
+    execution_fault=0; video_fault_ax=0;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118);
+    CHECK(!video_recovering && !video_claimed && !fullscreen_video && !family_disabled(BIOS_VIDEO));
+    CHECK(!biosvm_video_fullscreen_begin(0x13,NULL) && !biosvm_video_fullscreen_end(0x118,info));
+    puts("PASS fx-q3vbe biosvm: running video timeout arms one recovery (leases kept, DPMS/full screen wait), restore proves it, budget 2/boot, failed proof/fault/VBE error stay quarantined");
+}
+/* fx-q3vbe: every firmware video entry refuses while an accelerator is live
+ * (fbdev_firmware_ready), before claiming leases or entering firmware. */
+static void test_video_accelerator_live(void)
+{
+    uint8_t m[256];
+    video_fixture(); fake_accel_live=true;
+    unsigned before=enters;
+    CHECK(biosvm_video_switch(0x112,m)==-EBUSY && biosvm_video_dpms(4)==-EBUSY);
+    CHECK(biosvm_video_fullscreen_begin(0x13,NULL)==-EBUSY && enters==before && !video_claimed && !video_lease_count);
+    CHECK(logged("step=video_refused call=switch reason=accelerator_live") && !family_disabled(BIOS_VIDEO));
+    fake_accel_live=false;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,NULL));
+    uint8_t info[256]; fake_accel_live=true;
+    CHECK(biosvm_video_fullscreen_end(0x118,info)==-EBUSY && fullscreen_video && video_claimed);
+    fake_accel_live=false;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !video_claimed);
+    puts("PASS fx-q3vbe biosvm: firmware video refused while an accelerator is live, no lease or firmware entry");
+}
 static void test_fullscreen_fault_apm(void)
 {
     /* Fail after the state save, while entering the game's physical mode,
@@ -1716,6 +1819,7 @@ static void test_fullscreen_fault_apm(void)
     const uint16_t faults[]={0x4F02,0x4F03,0x4F01,0x4F04};
     for (unsigned input=0;input<2;input++) for (unsigned n=0;n<ARRAY_SIZE(faults);n++) {
         boot_fixture(true);
+        video_recoveries=VIDEO_RECOVERIES; /* fx-q3vbe: budget spent, the permanent path */
         g_boot.input_policy=input ? CBI_INPUT_FIRMWARE : CBI_INPUT_NATIVE;
         pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3}; npci=1;
         video_rom=true; ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
@@ -2041,8 +2145,15 @@ static void test_delay_and_family_isolation(void)
     boot_fixture(true); CHECK(!biosvm_init());
     video_rom=true; ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
     uint8_t info[256]; execution_fault=2;
+    /* fx-q3vbe: the first running timeout arms a recovery; video keeps its
+     * leases, so APM waits (live video) while input still runs. */
+    CHECK(biosvm_video_switch(0x111,info)==-V86_EIO && video_recovering && !family_quarantined[BIOS_VIDEO]);
+    struct biosvm_regs r; execution_fault=0;
+    CHECK(biosvm_apm_probe(&r)==-EBUSY);
+    r=(struct biosvm_regs){.interrupt=0x16,.eax=0x1100}; CHECK(!biosvm_call(&r,100));
+    execution_fault=2;
     CHECK(biosvm_video_switch(0x111,info)==-V86_EIO && family_quarantined[BIOS_VIDEO]);
-    execution_fault=0; struct biosvm_regs r;
+    execution_fault=0;
     CHECK(!biosvm_apm_probe(&r));
     r=(struct biosvm_regs){.interrupt=0x16,.eax=0x1100}; CHECK(!biosvm_call(&r,100));
     /* An unsafe input execution pins only its input resources. Neither
@@ -2082,6 +2193,8 @@ int main(void)
     test_fullscreen_calls();
     test_fullscreen_large_state();
     test_fullscreen_fault_apm();
+    test_video_timeout_recovery();
+    test_video_accelerator_live();
     test_apm_probe();
     test_delay_and_family_isolation();
     test_t23_power_sequence();

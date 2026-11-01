@@ -70,7 +70,10 @@ static int stop_reset_error;
 static bool activated;
 #define SAVAGE_RECOVERIES 2u
 /* fx-accellost: firmware register values carried over a recovery. */
-static struct firmware_values { bool valid; uint32_t bci, gbd[2]; uint8_t r31, r50, r45, r55; } firmware;
+static struct firmware_values {
+    bool valid; uint32_t bci, gbd[2], c10, c0c;
+    uint8_t r31, r50, r45, r55, vga, misc, r38, r39, sr08, sr26;
+} firmware;
 static void init_record(const char *, uint32_t, unsigned, uint32_t, uint32_t);
 static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
@@ -136,6 +139,21 @@ static void restore_mmio(struct savage2d *s)
     if (initializing) init_cr_write(s, 0x40, restored);
     else port_cr_write(s, 0x40, restored);
     s->mmio_saved = false;
+}
+/* fx-q3vbe (T23 712f000a: the first INT 10h 4F02 after an activation spun
+ * at C000:01BF for its whole 2 s budget). Give the video BIOS back the VGA
+ * enable, I/O address select, extension keys and pipe selector it left, as
+ * supersavage_mode.c locks() and savage2d_hardware_sweep do. After
+ * restore_mmio: its CR40 write still needs the keys. Only a driver that
+ * still holds its VGA port lease (never a quarantined one) writes them. */
+static void restore_ports(struct savage2d *s)
+{
+    if (!s->ports_saved) return;
+    if (s->supersavage) { s->io.write_port(s->io.ctx, 0x3c4, 0x26); s->io.write_port(s->io.ctx, 0x3c5, s->saved_sr26); }
+    s->io.write_port(s->io.ctx, 0x3c4, 0x08); s->io.write_port(s->io.ctx, 0x3c5, s->saved_sr08);
+    port_cr_write(s, 0x39, s->saved39); port_cr_write(s, 0x38, s->saved38);
+    s->io.write_port(s->io.ctx, 0x3c2, s->saved_misc); s->io.write_port(s->io.ctx, 0x3c3, s->saved_vga);
+    s->ports_saved = false;
 }
 static uint32_t xy(uint32_t x, uint32_t y) { return (y << 16) | x; }
 static bool idle_status(struct savage2d *s, uint32_t value)
@@ -689,6 +707,7 @@ static int stop_engine(void *ctx)
     if (!s->touched) {
         int err = s->cpu_safe ? 0 : sync_engine(s);
         restore_mmio(s);
+        if (!err && !s->quarantined) restore_ports(s);
         return err;
     }
     if (sync_engine(s)) return -EIO;
@@ -697,12 +716,18 @@ static int stop_engine(void *ctx)
     port_cr_write(s, 0x45, s->saved45 & ~1u);
     if (disable_bci(s, s->saved_bci)) return -EIO;
     if (s->cob_offset) s->io.write32(s->io.ctx, 0x48c14, s->saved_cob & 0xe0000fffu);
+    /* fx-q3vbe: the BCI is off; then its status thresholds and shadow status
+     * control as firmware left them (X.Org SavageInitialize2DEngine programs
+     * them only between its BCI disable and enable). */
+    s->io.write32(s->io.ctx, 0x48c10, s->saved_c10);
+    s->io.write32(s->io.ctx, 0x48c0c, s->saved_c0c);
     s->io.write32(s->io.ctx, 0x8168, s->saved_gbd[0]);
     s->io.write32(s->io.ctx, 0x816c, s->saved_gbd[1]);
     port_cr_write(s, 0x31, s->saved31);
     port_cr_write(s, 0x50, s->saved50);
     port_cr_write(s, 0x55, s->saved55);
     restore_mmio(s);
+    restore_ports(s);
     s->active = false; s->touched = false; s->cursor_loaded = false;
     return 0;
 }
@@ -811,14 +836,21 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     s->status_ready = false; s->submitted = false; s->final_idle_checked = false;
     s->event_before = s->event_status = s->event_tag = 0; s->event_pending = false;
     s->render3d_qualified=false;
-    s->cpu_safe = false;
+    s->cpu_safe = false; s->ports_saved = false;
     s->reset_us = s->poll_us = 0;
     /* All operational VGA access stays on the exclusively owned ports.
      * RE046-B CR39: A0 unlocks extensions without the extra A5 permissions. */
+    bool carried = s == &engine && firmware.valid; /* fx-accellost recovery */
     uint8_t vga = io->read_port(io->ctx, 0x3c3);
     init_port_write(s, 0x3c3, 0x3c3, vga | 1u);
     uint8_t port_misc = io->read_port(io->ctx, 0x3cc);
     init_port_write(s, 0x3c2, 0x3cc, port_misc | 1u);
+    /* fx-q3vbe: firmware's keys, sequencer lock and pipe for restore_ports.
+     * SR26 reads back only with SR08 open (supersavage_mode_save). */
+    s->saved_vga = vga; s->saved_misc = port_misc;
+    s->saved38 = port_cr_read(s, 0x38); s->saved39 = port_cr_read(s, 0x39);
+    io->write_port(io->ctx, 0x3c4, 0x08); s->saved_sr08 = io->read_port(io->ctx, 0x3c5);
+    s->ports_saved = true;
     /* RE046-B pp. 75–76: unspecified key bits need not read back as
      * written (T23: 68/A8). Keep both reads in the diagnostic transport. */
     uint8_t cr38 = init_cr_write(s, 0x38, 0x48);
@@ -835,7 +867,12 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     /* Nothing in the engine domain, especially MM48C60, before CR66 reset. */
     init_seq_write(s, 0x08, 0x06);
     if (supersavage) {
+        io->write_port(io->ctx, 0x3c4, 0x26); s->saved_sr26 = io->read_port(io->ctx, 0x3c5);
         if (init_seq_write(s, 0x26, 0x40) != 0x40) return fail(s, "pipe_select_failed");
+    }
+    if (carried) {
+        s->saved_vga = firmware.vga; s->saved_misc = firmware.misc; s->saved38 = firmware.r38;
+        s->saved39 = firmware.r39; s->saved_sr08 = firmware.sr08; s->saved_sr26 = firmware.sr26;
     }
     uint8_t misc = io->read_port(io->ctx, 0x3cc);
     if (misc == 0xff) return fail(s, "dead_vga");
@@ -844,7 +881,7 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
      * enablement; a firmware mode without it retains software presentation. */
     uint8_t cr66 = port_cr_read(s, 0x66) & 0xbbu;
     if (!(cr66 & 1u)) {
-        s->cpu_safe=true; s->reason="engine_disabled"; restore_mmio(s); return -ENODEV;
+        s->cpu_safe=true; s->reason="engine_disabled"; restore_mmio(s); restore_ports(s); return -ENODEV;
     }
     if (reset_engine(s)) return fault(s);
     /* Independent engine-window probe after reset. RE046-B gives MM48C18
@@ -855,8 +892,8 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     klog("[accel] savage engine_probe reg=48c18 raw=%08x", s->saved_bci);
     if (s->saved_bci == UINT32_MAX) return fail(s, "dead_bci");
     if (s->saved_bci & 7u) return fail(s, "firmware_command_buffer");
-    bool carried = s == &engine && firmware.valid; /* fx-accellost recovery */
-    if (carried) s->saved_bci = firmware.bci;
+    s->saved_c10 = io->read32(io->ctx, 0x48c10); s->saved_c0c = io->read32(io->ctx, 0x48c0c);
+    if (carried) { s->saved_bci = firmware.bci; s->saved_c10 = firmware.c10; s->saved_c0c = firmware.c0c; }
     s->status_ready = true;
     if (sync_engine(s)) return -EIO;
     /* VBE linear aperture only: do not reinterpret a tiled primary stream. */
@@ -2017,8 +2054,11 @@ int savage2d_recover(const char **why)
     /* A quarantined stop restored nothing: the activation below reads this
      * driver's own programming. The next real stop must still restore what
      * firmware set (before its mode set), so the saved values carry over. */
-    firmware = (struct firmware_values){true, engine.saved_bci, {engine.saved_gbd[0], engine.saved_gbd[1]},
-        engine.saved31, engine.saved50, engine.saved45, engine.saved55};
+    firmware = (struct firmware_values){.valid = true, .bci = engine.saved_bci,
+        .gbd = {engine.saved_gbd[0], engine.saved_gbd[1]}, .c10 = engine.saved_c10, .c0c = engine.saved_c0c,
+        .r31 = engine.saved31, .r50 = engine.saved50, .r45 = engine.saved45, .r55 = engine.saved55,
+        .vga = engine.saved_vga, .misc = engine.saved_misc, .r38 = engine.saved38, .r39 = engine.saved39,
+        .sr08 = engine.saved_sr08, .sr26 = engine.saved_sr26};
     fault_record(); /* never after the new activation's summary */
     recoveries++; recover_pending = false;
     engine.quarantined = false; engine.active = false; engine.reason = 0;

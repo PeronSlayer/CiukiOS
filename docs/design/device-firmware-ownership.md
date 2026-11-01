@@ -464,6 +464,19 @@ The generic V86 monitor's per-execution abort policy is unchanged. Research,
 the chipset decoding distinction and the host cases are recorded in
 [BIOS isolation and lease validation](../validation/fx-biosvm.md).
 
+**fx-q3vbe amendment (2026-11-01, for lead review).** A video call that only
+ran out of its budget while the firmware was still executing (no denied port,
+fault or HLT) no longer quarantines the video family at once. Its VGA leases
+stay with firmware video and one recovery is armed; the next complete,
+read-back transaction (4F02/4F01/4F03, or the full screen's 4F04 restore with
+4F03/4F01) is the proof and releases them. A failed proof, any other failure
+or a third timeout in one boot keeps the permanent quarantine. Every firmware
+video call also requires `fbdev_firmware_ready()`: the bound accelerator,
+of any family, was stopped by the enclosing display change. Display-service
+mode sets use VBE D15 (memory preserved) and the kernel clears the new mode.
+Option-ROM re-initialisation stays forbidden. Evidence and references:
+[fx-q3vbe validation](../validation/fx-q3vbe.md).
+
 ## F3-20 amendment — DOS full-screen VGA ownership (2026-10-14)
 
 The owner's 2026-10-14 decision permits a focused DOS session to own the real

@@ -79,6 +79,12 @@ struct savage2d {
     bool render3d_fault, fault_owed;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
+    /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address
+     * select, extension keys, pipe selector and BCI status controls before
+     * this activation. Every stop gives it back before a firmware call. */
+    uint8_t saved_vga, saved_misc, saved38, saved39, saved_sr08, saved_sr26;
+    uint32_t saved_c10, saved_c0c;
+    bool ports_saved;
 };
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
