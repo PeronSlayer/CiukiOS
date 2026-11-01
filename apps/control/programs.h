@@ -18,12 +18,45 @@ struct cp_program_store {
      * Start Menu/Programs and Documents/Desktop (contract 8.2) are searched
      * and cleaned beside the machine folders. A location, never authority. */
     const char *profile;
+    /* fx-accuninst: the bundled title's machine registration
+     * (Programs\BundledGames\<package>, written by Setup and the first-boot
+     * games step) is deleted with the title; 0 also when it is absent. */
+    int (*unregister_game)(void *,unsigned);
+    /* fx-accuninst: an uninstaller that hands over to a temporary copy of
+     * itself (NSIS Au_.exe) exits before its work ends. epoch is the process
+     * clock before the UninstallString starts; newer counts the live processes
+     * started since then (or -errno); pause waits one settle interval. While
+     * the key is still present and such a process lives, removal waits. */
+    uint64_t (*epoch)(void *);
+    int (*newer)(void *,uint64_t);
+    void (*pause)(void *);
+    /* fx-accuninst G1: the MS-DOS programs of the user's DOS Box
+     * (CIUKI_DOSVM_TITLE_LIST: "NAME\tKIB\n" lines, returns the count or
+     * -errno; -EBUSY while a DOS window holds its C:) and their removal
+     * (CIUKI_DOSVM_TITLE_REMOVE, one journal transaction). */
+    int (*dos_titles)(void *,char *,unsigned);
+    int (*dos_remove)(void *,const char *,uint32_t *);
+    int dos_state; /* last listing: count, or -errno (summary record) */
 };
+#define CP_PROGRAM_SETTLE_POLLS 1200u /* 300 s at the native 250 ms interval */
 int cp_program_list(struct cp_program_store *,struct desk_uninstall_entry *,unsigned);
 int cp_program_remove(struct cp_program_store *,const struct desk_uninstall_entry *);
+/* fx-accuninst G9: remove = finish(begin). begin runs the uninstaller, the
+ * kernel removal or the deletion and may take minutes: it touches neither
+ * icons nor settings and runs on a worker. finish removes the shortcuts
+ * (icon identities persisted first), the pending marker, and writes the
+ * record: the UI thread, which owns the settings. */
+int cp_program_remove_begin(struct cp_program_store *,const struct desk_uninstall_entry *);
+int cp_program_remove_finish(struct cp_program_store *,const struct desk_uninstall_entry *,int);
 int cp_program_shortcuts(struct cp_program_store *,const char *);
 int cp_program_restore_shortcut(struct cp_program_store *,const char *);
 void cp_program_record(struct cp_program_store *,const struct desk_uninstall_entry *,int);
+/* fx-accuninst: one "[control] programs" summary per adopted inventory and,
+ * only when its digest changed since *digest, one "[control] program" record
+ * per entry (bounded by the inventory size). */
+void cp_program_report(struct cp_program_store *,const struct desk_uninstall_entry *,int,uint32_t *digest);
+const char *cp_program_kind(unsigned);
+const char *cp_program_package(unsigned game);
 int cp_program_installer(const char *);
 int cp_program_contains(const char *,const char *);
 #endif

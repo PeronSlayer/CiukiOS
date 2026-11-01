@@ -624,9 +624,12 @@ bound.
 **Limits (open, lead).**
 
 - A changed `UNIFIED.IMG` archives the user's C: as `G0-<date>.BAK` and starts
-  an empty one, as for titles. Bundled-title removal and system updates both
-  change it. Without its old base the archive cannot be mounted, so a
-  file-level migration is needed before such a change.
+  an empty one, as for titles. System updates change it. Without its old base
+  the archive cannot be mounted, so a file-level migration is needed before
+  such a change. Since fx-accuninst (G10) bundled-title removal no longer
+  changes it: removal is the record `C:\SYSTEM\DOS\GONE<n>.FLG`, and each
+  persistent view drops the title's untouched directory as one journal
+  transaction when its next VM opens (`docs/validation/fx-accuninst.md`).
 - Opening a window replays the whole journal. Host CPU cost is about
   5.5 ms/MB; the time on the T23 is unmeasured.
 - Native programs cannot read the files: the journal is a sector log. Title

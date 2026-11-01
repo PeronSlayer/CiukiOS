@@ -29,7 +29,9 @@ static inline int desk_link_utf8(const uint8_t *p,unsigned n)
 #define DESK_LINK_BYTES 4096u
 #define DESK_LINKS 64u
 #define DESK_UNINSTALL_MAX 32u
-enum desk_program_kind { DESK_PROGRAM_WIN32, DESK_PROGRAM_GAME, DESK_PROGRAM_DOS, DESK_PROGRAM_NATIVE };
+/* fx-accuninst: DOSC, an MS-DOS program installed in the user's DOS Box
+ * (C:\GAME\<name> on its private C:, location "dosc:C:\GAME\<name>"). */
+enum desk_program_kind { DESK_PROGRAM_WIN32, DESK_PROGRAM_GAME, DESK_PROGRAM_DOS, DESK_PROGRAM_NATIVE, DESK_PROGRAM_DOSC };
 struct desk_launch_record {
     char label[64], target[260], arguments[1024], directory[260], icon[260];
     uint32_t show;

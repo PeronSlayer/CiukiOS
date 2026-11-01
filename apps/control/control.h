@@ -205,7 +205,10 @@ struct cp_host {
     int (*startup_enable)(void *, const struct desk_startup_entry *, int);
     int (*uninstall_list)(void *, struct desk_uninstall_entry *, unsigned);
     int (*uninstall_run)(void *, const char *key);
+    /* 0/-errno synchronously, or -EINPROGRESS: a worker runs the removal and
+     * the host calls cp_program_removed with its result (fx-accuninst G9). */
     int (*program_remove)(void *,const struct desk_uninstall_entry *);
+    int (*dos_programs_state)(void *); /* fx-accuninst G1: DOS Box programs listed, or -errno (-EBUSY) */
     int (*program_install)(void *,const char *);
     void (*programs_changed)(void *);
     int (*setup_begin)(void *, int action, const char *id); /* -1 list, 0 remove, 1 add */
@@ -296,6 +299,7 @@ struct cp_app {
     unsigned uninstall_count, uninstall_selected;
     char uninstall_sizes[CP_PROGRAM_MAX][32];
     unsigned remove_pending;
+    int remove_busy; /* fx-accuninst G9: a removal runs on the host's worker */
     struct du_item setup_tabs[3];
     struct cp_setup_result setup;
     unsigned setup_tab, setup_page, setup_wanted, setup_todo, setup_current, setup_pending;
@@ -485,6 +489,7 @@ void cp_display_result(struct cp_app *, int result);
 void cp_display_cancel(struct cp_app *);
 void cp_display_saved(struct cp_app *, int error);
 void cp_settings_saved(struct cp_app *, int error);
+void cp_program_removed(struct cp_app *, int result); /* fx-accuninst G9 */
 int cp_display_store(struct cp_app *);
 void cp_display_accept(struct cp_app *);
 int cp_display_leave(struct cp_app *);

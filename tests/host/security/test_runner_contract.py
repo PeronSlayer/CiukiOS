@@ -123,7 +123,8 @@ class SuiteWiring(unittest.TestCase):
         # installer/sound setup replay (fx-games20c) is bounded by its promoted
         # run (lead 2026-10-30): min(7200, max(2400, ceil(1.5 * measured_seconds)));
         # a pending one keeps 2,400 s.
-        games = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c]
+        # fx-accuninst: each uninstall case is one more bounded run (2,400 s).
+        games = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-uninstall-')]
         installs = [c for c in self.acc['cases'] if c['id'].startswith('acc-install-')]
         self.assertTrue(all(c['timeout'] <= 2400 for c in games))
         for case in installs:

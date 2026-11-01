@@ -615,12 +615,14 @@ def validate_case(case, root=ROOT):
                 checks.add(item.get('check', 'main'))
     disk = case.get('disk')
     if disk is not None:
-        refuse(isinstance(disk, dict) and set(disk) <= {'check', 'files', 'menu_link_target', 'menu_links', 'required'} and disk.get('files'),
-               'disk: check, files, menu_link_target, menu_links, required')
+        refuse(isinstance(disk, dict) and set(disk) <= DISK_KEYS and any(disk.get(k) for k in DISK_EVIDENCE),
+               'disk: ' + ', '.join(sorted(DISK_KEYS)) + '; at least one of ' + ', '.join(DISK_EVIDENCE))
         refuse(type(disk.get('menu_links', True)) is bool and (disk.get('menu_links', True) or 'menu_link_target' not in disk),
                'disk: menu_links is a boolean; false (no Start-menu link expected) excludes menu_link_target')
-        for row in disk['files']:
+        refuse(isinstance(disk.get('files', []), list), 'disk.files is a list')
+        for row in disk.get('files', []):
             refuse(isinstance(row, dict) and set(row) <= {'path', 'size', 'sha256'} and isinstance(row.get('path'), str), 'disk.files rows')
+        validate_disk_absence(disk)
         checks.add(disk.get('check', 'disk'))
     items = case.get('items')
     if items is not None:
@@ -632,6 +634,57 @@ def validate_case(case, root=ROOT):
     if isinstance(case.get('gate'), str):
         refuse(case['gate'] in checks, 'gate names a check')
     return KIND
+
+
+# fx-accuninst: an uninstall proves absence. `absent` and `registry_absent`
+# are expressions over the run's C: paths and committed hive keys,
+# `text_absent` over one file's text (the native Programs registry root),
+# `nested_absent` over paths inside a nested FAT image (the unified DOS base).
+DISK_KEYS = {'check', 'files', 'menu_link_target', 'menu_links', 'required',
+             'absent', 'registry_absent', 'text_absent', 'nested_absent', 'unchanged', 'dos_c'}
+DISK_EVIDENCE = ('files', 'absent', 'registry_absent', 'text_absent', 'nested_absent', 'unchanged', 'dos_c')
+C_PATH = r'C:\\[^\x00-\x1f]+'
+
+
+def validate_disk_absence(disk):
+    for key in ('absent', 'registry_absent'):
+        rows = disk.get(key, [])
+        refuse(isinstance(rows, list) and len(rows) <= 32, 'disk.%s is a list of up to 32 expressions' % key)
+        for pattern in rows:
+            compile_pattern(pattern, 'disk.' + key)
+    rows = disk.get('text_absent', [])
+    refuse(isinstance(rows, list) and len(rows) <= 8, 'disk.text_absent is a list of up to 8 rows')
+    for row in rows:
+        refuse(isinstance(row, dict) and set(row) == {'path', 'pattern'} and isinstance(row['path'], str)
+               and re.fullmatch(r'C:\\[^\x00-\x1f]+', row['path']), 'disk.text_absent rows: path (C:\\...), pattern')
+        compile_pattern(row['pattern'], 'disk.text_absent')
+    nested = disk.get('nested_absent')
+    if nested is not None:
+        refuse(isinstance(nested, dict) and set(nested) == {'image', 'paths'} and isinstance(nested['image'], str)
+               and re.fullmatch(r'C:\\[^\x00-\x1f]+', nested['image']) and isinstance(nested['paths'], list)
+               and 1 <= len(nested['paths']) <= 16
+               and all(isinstance(p, str) and re.fullmatch(r'C:\\[^\x00-\x1f]+', p) for p in nested['paths']),
+               'disk.nested_absent: image (C:\\...), paths (1..16, C:\\... inside the image)')
+    # fx-accuninst G10: `unchanged` C: files the run must leave byte-identical
+    # (the unified base); `dos_c` {absent, present} paths on the desktop DOS
+    # Box's C: (base plus the user's journal, dos_games.desktop_c).
+    rows = disk.get('unchanged', [])
+    refuse(isinstance(rows, list) and len(rows) <= 16 and all(isinstance(p, str) and re.fullmatch(C_PATH, p) for p in rows),
+           'disk.unchanged: up to 16 C:\\ paths')
+    dos_c = disk.get('dos_c')
+    if dos_c is not None:
+        refuse(isinstance(dos_c, dict) and dos_c and set(dos_c) <= {'absent', 'present'} and
+               all(isinstance(v, list) and len(v) <= 16 and all(isinstance(p, str) and re.fullmatch(C_PATH, p) for p in v)
+                   for v in dos_c.values()) and any(dos_c.values()),
+               'disk.dos_c: absent/present lists of C:\\ paths on the DOS Box C:')
+
+
+def disk_probe(spec):
+    """The absence probes win32_inventory.overlay_delta runs on the run's C:."""
+    if not spec:
+        return None
+    probe = {k: spec[k] for k in ('absent', 'registry_absent', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    return probe or None
 
 
 def selector(case):
@@ -1611,7 +1664,7 @@ def disk_check(spec, delta):
     written = {r['path'].replace('/', '\\').casefold(): r for r in [*delta.get('added', []), *delta.get('changed', [])]
                if r.get('kind') == 'file'}
     rows, ok = [], True
-    for want in spec['files']:
+    for want in spec.get('files', []):
         got = written.get(want['path'].replace('/', '\\').casefold())
         good = bool(got) and all(got.get(k) == want[k] for k in ('size', 'sha256') if k in want)
         rows.append({'path': want['path'], 'present': bool(got), 'size': got and got.get('size'), 'match': good})
@@ -1621,11 +1674,50 @@ def disk_check(spec, delta):
     wanted = spec.get('menu_link_target')
     link_ok = bool(links) and (not wanted or any(wanted.casefold() in (l.get('target') or '').casefold() or l.get('target') == '<foreign>'
                                                   for l in targets))
-    if spec.get('menu_links') is False:
-        link_ok = True   # fx-acc1: a case that installs no Start-menu link (the IS5 test engine)
+    if spec.get('menu_links') is False or not spec.get('files'):
+        link_ok = True   # fx-acc1: no Start-menu link expected (the IS5 test engine); fx-accuninst: an absence-only spec
+    absence, absent_ok = absence_check(spec, delta)
+    unchanged, unchanged_ok = unchanged_check(spec, delta)
     return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True),
-            'status': 'pass' if ok and link_ok else 'fail', 'files': rows, 'menu_links': links[:20],
-            'link_targets': targets[:20], 'menu_link_ok': link_ok}
+            'status': 'pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail', 'files': rows, 'menu_links': links[:20],
+            'link_targets': targets[:20], 'menu_link_ok': link_ok, **({'absence': absence} if absence else {}),
+            **({'unchanged': unchanged} if unchanged is not None else {})}
+
+
+def absence_check(spec, delta):
+    """fx-accuninst: every probe the spec names must have run and found nothing."""
+    wanted = disk_probe(spec)
+    if not wanted:
+        return None, True
+    found = delta.get('probe') or {}
+    ok = True
+    for key in ('absent', 'registry_absent', 'text_absent'):
+        if key in wanted:
+            rows = found.get(key)
+            ok = ok and rows is not None and len(rows) == len(wanted[key]) and all(not r['count'] for r in rows)
+    if 'nested_absent' in wanted:
+        nested = found.get('nested_absent')
+        ok = ok and bool(nested) and not nested.get('error') and len(nested.get('paths', [])) == len(wanted['nested_absent']['paths']) \
+            and not any(r['present'] for r in nested['paths'])
+    if 'text_absent' in wanted:
+        # The file itself must exist: absence from a missing registry root proves nothing.
+        ok = ok and all(r['exists'] for r in found.get('text_absent', []))
+    if 'dos_c' in wanted:
+        rows = found.get('dos_c')
+        expected = sum(len(v) for v in wanted['dos_c'].values())
+        ok = ok and bool(rows) and not rows.get('error') and len(rows.get('paths', [])) == expected \
+            and all(r['present'] == (r['want'] == 'present') for r in rows['paths'])
+    return {k: found.get(k) for k in wanted}, ok
+
+
+def unchanged_check(spec, delta):
+    """fx-accuninst G10: the named C: files are neither changed nor removed."""
+    paths = spec.get('unchanged')
+    if not paths:
+        return None, True
+    touched = {r['path'].replace('/', '\\').casefold() for r in [*delta.get('changed', []), *delta.get('removed', [])]}
+    rows = [{'path': p, 'unchanged': p.replace('/', '\\').casefold() not in touched} for p in paths]
+    return rows, 'error' not in delta and all(r['unchanged'] for r in rows)
 
 
 # ---- NetSurf site cases (f6:browser probe cases with browser_sites) ----------------
@@ -1719,6 +1811,20 @@ def describe(row):
             out.append('disk %s: files %s, menu links %d%s' % (d['status'].upper(), ', '.join(
                 '%s=%s' % (Path(f['path'].replace('\\', '/')).name, 'ok' if f['match'] else 'missing' if not f['present'] else 'differs')
                 for f in d['files']), len(d.get('menu_links', [])), ' error: ' + d['error'][:80] if d.get('error') else ''))
+            for row in d.get('unchanged') or []:
+                if not row['unchanged']:
+                    out.append('disk unchanged: %s was changed or removed' % row['path'])
+            for key, rows in (d.get('absence') or {}).items():
+                if key == 'dos_c':
+                    wrong = ['%s %s' % (r['path'], 'present' if r['present'] else 'absent')
+                             for r in (rows or {}).get('paths', []) if r['present'] != (r['want'] == 'present')]
+                    out.append('disk dos_c: %s' % ((rows or {}).get('error') or ('wrong: ' + ', '.join(wrong) if wrong else 'as expected')))
+                elif key == 'nested_absent':
+                    left = [r['path'] for r in (rows or {}).get('paths', []) if r['present']]
+                    out.append('disk %s: %s' % (key, (rows or {}).get('error') or ('still present: ' + ', '.join(left) if left else 'absent')))
+                else:
+                    left = [p for r in rows or [] for p in r['present']]
+                    out.append('disk %s: %s' % (key, 'not run' if rows is None else 'still present: ' + ', '.join(left[:5]) if left else 'absent'))
         if acc.get('stopped'):
             out.append('stopped: ' + acc['stopped'][:180])
         if acc.get('selftest'):

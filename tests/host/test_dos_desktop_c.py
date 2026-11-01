@@ -158,6 +158,31 @@ class DesktopC(OuterVolume, unittest.TestCase):
             plain = FatVolume(stream, PART_LBA * 512).walk()
         self.assertNotIn('C:\\GAME\\TEST\\GAME.EXE', plain)
 
+    def test_acceptance_dos_c_probe(self):
+        # fx-accuninst: the acceptance disk check reads the same C: through
+        # win32_inventory.probe (dos_c), and acceptance.disk_check judges it.
+        import win32_inventory
+        import acceptance
+        image = self.outer('probe.img', {PROFILE: self.journal})
+        spec = {'menu_links': False, 'dos_c': {'absent': ['C:\\GAME\\GONE'],
+                                               'present': ['C:\\GAME\\TEST\\GAME.EXE', 'C:\\GAME\\TEST\\DATA']}}
+        with image.open('rb') as stream:
+            volume = FatVolume(stream)
+            probe = win32_inventory.probe(volume, volume.walk(), {}, acceptance.disk_probe(spec))
+        self.assertEqual(probe['dos_c']['journal'], 'C:\\Windows\\Profiles\\u000003e8\\Settings\\DOS\\' + games.journal_name(self.sha))
+        self.assertEqual(acceptance.disk_check(spec, {'probe': probe})['status'], 'pass')
+        spec['dos_c']['absent'] = ['C:\\GAME\\TEST']
+        with image.open('rb') as stream:
+            volume = FatVolume(stream)
+            probe = win32_inventory.probe(volume, volume.walk(), {}, acceptance.disk_probe(spec))
+        self.assertEqual(acceptance.disk_check(spec, {'probe': probe})['status'], 'fail')
+        # Without any journal the probe says so and the check fails.
+        empty = self.outer('probe-empty.img', {})
+        with empty.open('rb') as stream:
+            volume = FatVolume(stream)
+            probe = win32_inventory.probe(volume, volume.walk(), {}, acceptance.disk_probe(spec))
+        self.assertIn('no desktop DOS Box C:', probe['dos_c']['error'])
+
     def test_uncommitted_tail_is_ignored(self):
         data = self.tail.read_bytes()
         sectors, facts = games.replay_journal(data, self.sha)

@@ -18,6 +18,7 @@ https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf
 Read-only; never writes an image, never mounts anything.
 """
 import hashlib
+import re
 import struct
 import zlib
 
@@ -298,8 +299,102 @@ def registry_delta(before, after):
     return {'added_keys': added, 'removed_keys': removed, 'changed_values': changed}
 
 
-def delta(base, after):
-    """Exact file/registry delta between two walked FatVolumes."""
+# ---- fx-accuninst: absence probes of the run's C: --------------------------
+# An uninstall case proves that files, links, registry keys and a bundled
+# title's directory are gone; the delta lists only what differs from the
+# canonical image, so the probes read the overlay's own C: (and the unified
+# DOS base inside it) while it is open. Results are bounded lists.
+PROBE_LIST = 20
+FAT_PARTITIONS = (0x01, 0x04, 0x06, 0x0b, 0x0c, 0x0e)
+
+
+def nested_volume(volume, files, image):
+    """The FAT volume of a contiguous image file on `volume` (the unified
+    DOS base C:\\SYSTEM\\DOS\\UNIFIED.IMG: an MBR with one FAT16 partition
+    at LBA 63, scripts/build_dos_image.py), or of a superfloppy image."""
+    record = files.get(image.upper())
+    if not record or record['directory']:
+        raise ValueError('nested image absent: ' + image)
+    chain = volume.chain(record['first'])
+    if not chain or chain != list(range(chain[0], chain[0] + len(chain))):
+        raise ValueError('nested image is not contiguous: ' + image)
+    start = volume.cluster_offset(chain[0])
+    head = volume.read(start, 512)
+    offset = 0
+    if head[510:512] == b'\x55\xaa' and head[0] not in (0xeb, 0xe9):
+        for slot in range(4):
+            entry = 0x1be + 16 * slot
+            lba = struct.unpack_from('<I', head, entry + 8)[0]
+            if head[entry + 4] in FAT_PARTITIONS and lba and lba * 512 < record['size']:
+                offset = lba * 512
+                break
+    return FatVolume(volume.stream, volume.offset + start + offset)
+
+
+def probe(volume, files, keys, spec):
+    """Absence probes (acceptance disk spec), case-insensitive and anchored:
+    `absent` matched against every C:\\... path, `registry_absent` against
+    every committed hive key (HKLM\\..., HKU\\<user>\\...), `text_absent`
+    {path, pattern} at each line of a file's UTF-8 text, `nested_absent`
+    {image, paths} inside a nested FAT image and `dos_c` {absent, present}
+    paths on the desktop DOS Box's C:."""
+    out = {}
+    if spec.get('absent'):
+        out['absent'] = []
+        for pattern in spec['absent']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(r['path'] for r in files.values() if expression.match(r['path']))
+            out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('registry_absent'):
+        out['registry_absent'] = []
+        for pattern in spec['registry_absent']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(path for path, _ in keys.values() if expression.match(path))
+            out['registry_absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('text_absent'):
+        out['text_absent'] = []
+        for row in spec['text_absent']:
+            record = files.get(row['path'].upper())
+            text = volume.content(record).decode('utf-8', errors='replace') if record and not record['directory'] else None
+            found = [m.group(0)[:120] for m in re.finditer(row['pattern'], text or '', re.I | re.M)]
+            out['text_absent'].append({'path': row['path'], 'pattern': row['pattern'], 'exists': text is not None,
+                                       'count': len(found), 'present': found[:PROBE_LIST]})
+    nested = spec.get('nested_absent')
+    if nested:
+        result = {'image': nested['image'], 'paths': []}
+        try:
+            inner = nested_volume(volume, files, nested['image']).walk()
+            for path in nested['paths']:
+                result['paths'].append({'path': path, 'present': path.upper() in inner})
+        except ValueError as error:
+            result['error'] = str(error)
+        out['nested_absent'] = result
+    dos_c = spec.get('dos_c')
+    if dos_c:
+        # fx-accuninst G1/G10: the desktop DOS Box's C: (the unified base and
+        # the user's journal, replayed by dos_games.desktop_c as the kernel does).
+        result = {'paths': []}
+        try:
+            import dos_games
+            found = dos_games.desktop_c(volume.stream) if volume.offset == 0 else None
+            if found is None:
+                result['error'] = 'no desktop DOS Box C: journal for the base'
+            else:
+                disk, start, facts = found
+                inner = FatVolume(disk, start).walk()
+                result['journal'] = facts.get('journal')
+                for want in ('absent', 'present'):
+                    for path in dos_c.get(want, []):
+                        result['paths'].append({'path': path, 'want': want, 'present': path.upper() in inner})
+        except (ValueError, OSError, struct.error) as error:
+            result['error'] = str(error)
+        out['dos_c'] = result
+    return out
+
+
+def delta(base, after, probe_spec=None):
+    """Exact file/registry delta between two walked FatVolumes; with
+    probe_spec, the absence probes of the after volume as delta['probe']."""
     before_files, after_files = base.walk(), after.walk()
     out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': []}
     for key in sorted(after_files):
@@ -339,8 +434,11 @@ def delta(base, after):
                 out['system_writes'] += 1
             out['removed'].append({'path': before_files[key]['path'],
                                    'kind': 'directory' if before_files[key]['directory'] else 'file'})
-    out['registry'] = registry_delta(registry(base, before_files), registry(after, after_files))
+    after_keys = registry(after, after_files)
+    out['registry'] = registry_delta(registry(base, before_files), after_keys)
     out['menu_links'] = sorted(link['path'] for link in out['links'] if is_menu_link(link['path']))
+    if probe_spec:
+        out['probe'] = probe(after, after_files, after_keys, probe_spec)
     return out
 
 
@@ -356,12 +454,12 @@ def partition(image):
     return start * 512, sectors * 512
 
 
-def overlay_delta(host, image, overlay, directory):
+def overlay_delta(host, image, overlay, directory, probe_spec=None):
     """Host evidence of one run: canonical C: versus the overlay's C:."""
     offset, size = partition(image)
     with open(image, 'rb') as base_stream, host.export_readonly(overlay, directory, offset, size) as view:
         with open(view, 'rb') as after_stream:
-            return delta(FatVolume(base_stream, offset), FatVolume(after_stream, 0))
+            return delta(FatVolume(base_stream, offset), FatVolume(after_stream, 0), probe_spec)
 
 
 # ---- manifest (tests/win32/workloads.json installed_files) --------------

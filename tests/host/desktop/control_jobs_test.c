@@ -105,6 +105,18 @@ int cp_program_shortcuts(struct cp_program_store *store,const char *path)
 { (void)store; (void)path; assert(!"list-only worker must not remove shortcuts"); return -ENOSYS; }
 int cp_program_restore_shortcut(struct cp_program_store *store,const char *path)
 { (void)store; (void)path; assert(!"list-only worker must not install shortcuts"); return -ENOSYS; }
+/* fx-accuninst: the inventory record and names (programs.c is not linked). */
+static unsigned program_reports;
+void cp_program_report(struct cp_program_store *store,const struct desk_uninstall_entry *e,int count,uint32_t *digest)
+{ (void)store; (void)e; (void)count; (void)digest; program_reports++; }
+const char *cp_program_package(unsigned game) { (void)game; return "fixture"; }
+const char *cp_program_kind(unsigned kind) { (void)kind; return "native"; }
+int cp_program_remove_begin(struct cp_program_store *store,const struct desk_uninstall_entry *r)
+{ (void)store; (void)r; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+int cp_program_remove_finish(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
+{ (void)store; (void)r; (void)result; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+void cp_program_record(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
+{ (void)store; (void)r; (void)result; }
 static int load_config(void *ctx,char *text,size_t cap,size_t *length)
 {
     (void)ctx; const char *cfg="wallpaper=none\nclock_seconds=1\n";
@@ -213,6 +225,7 @@ static void jobs(const char *fonts)
     idle(&m); assert(m.program_scan.started); await_completion(&m);
     m.ui.dialog.kind=DU_DLG_MESSAGE; idle(&m); assert(!m.programs_ready);
     m.ui.dialog.kind=0; idle(&m); assert(m.programs_ready && m.program_count==1 && !m.program_scan.started);
+    assert(program_reports>=1); /* fx-accuninst: every adopted inventory is reported */
     /* Fonts complete away from Appearance and stay retained when returning. */
     m.app.host.fonts_async=1; m.app.host.fonts_path=fonts;
     cp_open(&m.app,CP_FONTS); du_render(&m.ui); idle(&m); assert(m.app.font_job);

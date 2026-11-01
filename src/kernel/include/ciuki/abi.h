@@ -3316,6 +3316,16 @@ struct ciuki_pthread_condattr {
 /* G17 owner-bound visible OEM text and window execution policy. No pointers. */
 #define CIUKI_DOSVM_TEXT_CHUNK 22u
 #define CIUKI_DOSVM_POLICY 23u
+/* fx-accuninst: MS-DOS programs installed in the caller's own desktop DOS
+ * Box (C:\GAME\<name> holding an .EXE/.COM/.BAT on its private C:).
+ * Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity
+ * (16..4096) receive "NAME\tKIB\n" lines; changed=bytes, reason=count,
+ * state=1 when the DOS Box C: exists. TITLE_REMOVE: name (an 8.3 name)
+ * input; one journal transaction; changed=KiB. EBUSY while a DOS window of
+ * the user holds its C:, ENOENT for no such program. */
+#define CIUKI_DOSVM_TITLE_LIST 24u
+#define CIUKI_DOSVM_TITLE_REMOVE 25u
+#define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 #define CIUKI_DOSVM_TEXT_BYTES 48u
 struct ciuki_dosvm_text_chunk {
     uint32_t row;

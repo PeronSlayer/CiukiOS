@@ -924,6 +924,298 @@ class DiskAndSummaryTests(unittest.TestCase):
             self.assertIn('verdict BLOCKED', (Path(temp) / 'summary.txt').read_text())
 
 
+class UninstallTests(unittest.TestCase):
+    """fx-accuninst: the uninstall cases, their records and the absence probes of the run's C:."""
+    CASES = ('acc-uninstall-dos', 'acc-uninstall-win32', 'acc-uninstall-bundled')
+    IMAGE = r'C:\SYSTEM\DOS\UNIFIED.IMG'
+
+    @classmethod
+    def setUpClass(cls):
+        raw = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        cls.cases = {c['id']: c for c in raw['cases']}
+        cls.order = [c['id'] for c in raw['cases']]
+
+    @staticmethod
+    def c_format(source, prefix):
+        """The C format string of a record (programs.c, main.c, app.c), as Python %."""
+        match = re.search(r'"(\[control\] ' + re.escape(prefix) + r'[^"]*)\\n"', source)
+        assert match, prefix
+        return match[1].replace('%llu', '%d').replace('%08x', '%08x')
+
+    def records(self):
+        programs = (ROOT / 'apps/control/programs.c').read_text()
+        main = (ROOT / 'apps/control/main.c').read_text()
+        app = (ROOT / 'apps/control/app.c').read_text()
+        summary = self.c_format(programs, 'programs count=')
+        entry = self.c_format(programs, 'program index=')
+        remove = self.c_format(programs, 'remove name=')
+        begin = self.c_format(main, 'remove begin ')
+        select = self.c_format(app, 'programs select ')
+        u = '[user 61] '
+        kernel = lambda source, prefix: re.search(r'klog\("(\[dosvm\] ' + re.escape(prefix) + r'[^"]*)"', source)[1]
+        disk = (ROOT / 'src/kernel/vm/dosvm_disk.c').read_text()
+        titles = (ROOT / 'src/kernel/vm/dosvm_titles.c').read_text()
+        self.kernel = {'open': kernel(disk, 'desktop-c vm=%u generation=%u action=open'),
+                       'close': kernel(disk, 'desktop-c vm=%u generation=%u action=close'),
+                       'remove': kernel(titles, 'titles remove '), 'apply': kernel(titles, 'titles apply ')}
+        return {'summary': u + summary % (57, 0, 9, 0x0a1b2c3d, 0, 0), 'summary-failed': u + summary % (0, 0, 0, 0, 0, -5),
+                'summary-dos': lambda dos: u + summary % (57, 0, 9, 0x0a1b2c3d, dos, 0),
+                'entry': lambda kind, protected, kb, name, index=12: u + entry % (index, kind, protected, kb, name),
+                'select': lambda kind, name: u + select % (12, kind, 1, name),
+                'begin': lambda kind, name: u + begin % (kind, name),
+                'remove': lambda name, kind, result: u + remove % (name, kind, result)}
+
+    @staticmethod
+    def match(pattern, line, values):
+        for name, value in values.items():
+            pattern = pattern.replace('<<%s>>' % name, re.escape(value))
+        return re.match(pattern, line)
+
+    def test_cases_follow_the_installs_and_validate(self):
+        last_install = max(i for i, n in enumerate(self.order) if n.startswith('acc-install-'))
+        positions = [self.order.index(n) for n in self.CASES]
+        self.assertEqual(positions, sorted(positions))
+        self.assertGreater(min(positions), last_install)
+        for name in self.CASES:
+            self.assertEqual(acceptance.validate_case(self.cases[name]), 'acceptance')
+        dos = self.cases['acc-uninstall-dos']
+        self.assertNotIn('pending', dos)   # G1 commissioned: an active blocking case
+        self.assertTrue(dos['blocking'] and dos['steps'])
+        for name in self.CASES:
+            c = self.cases[name]
+            self.assertNotIn('pending', c)
+            self.assertIs(c['disk']['menu_links'], False)
+            self.assertTrue(acceptance.disk_probe(c['disk']))
+        self.assertEqual(self.cases['acc-uninstall-bundled']['resets'], 1)
+
+    def test_win32_patterns_match_the_record_formats(self):
+        r = self.records()
+        name = 'Ciuki Installer Fixture'
+        steps = {s['name']: s for s in acceptance.expand_steps(self.cases['acc-uninstall-win32']['steps'])}
+        values = {'inst': '41', 'cp': '61', 'un': '70', 'au': '71'}
+        lines = {
+            'inst-start': [r'[win32] start pid=41 exe=C:\System\Win32\Fixtures\ciuki-installer-fixture.exe pe=00000000:00010000 shims='],
+            'inst-exit': ['[win32] exit pid=41 code=00000000 reason=normal peak_commit=1 peak_handles=2 threads=1'],
+            'cp-list': ['[user 9] [desktop] launch name=control pid=61 error=0 ms=30', r['summary'], r['entry']('win32', 0, 0, name)],
+            'rm-selected': [r['select']('win32', name)],
+            'rm-begin': [r['begin']('win32', name)],
+            'rm-uninstaller': [r'[win32] start pid=70 exe=C:\Program_Files\Ciuki_Installer_Fixture\uninstall.exe pe=00000000:00010000 shims=',
+                               r'[win32] start pid=71 exe=C:\WINDOWS\TEMP\_nsu.tmp\Au_.exe pe=00000000:00010000 shims='],
+            'rm-result': [r['remove'](name, 'win32', 0)],
+            'list-after': [r['summary'], r['entry']('native', 1, 12, 'calc', 0)],
+            'rm-close': ['[win32] exit pid=71 code=00000000 reason=normal peak_commit=1 peak_handles=2 threads=1']}
+        for step, samples in lines.items():
+            waits = acceptance.patterns(steps[step]['wait'], step)
+            self.assertEqual(len(waits), len(samples), step)
+            for pattern, line in zip(waits, samples):
+                self.assertTrue(self.match(pattern, line, values), (step, pattern, line))
+        failure = steps['rm-result']['fail'][0]
+        self.assertTrue(self.match(failure, r['remove'](name, 'win32', -11), values))
+        self.assertFalse(self.match(failure, r['remove'](name, 'win32', 0), values))
+        self.assertTrue(self.match(steps['cp-list']['fail'][1], r['summary-failed'], values))
+        leftover = {a['name']: a for a in self.cases['acc-uninstall-win32']['assertions']}['list-without-program']['pattern']
+        self.assertTrue(self.match(leftover, r['entry']('win32', 0, 0, name), values))
+        self.assertFalse(self.match(leftover, r['entry']('win32', 0, 0, name + ' 2'), values))
+        wizard = steps['rm-result']['wizard']
+        self.assertTrue(self.match(wizard['press_when'], '[user 9] [desktop] focus pid=71 window=5 titled=1 internal=0 app=win32', values))
+        self.assertFalse(self.match(wizard['press_when'], '[user 9] [desktop] focus pid=61 window=4 titled=1 internal=0 app=control', values))
+
+    def test_bundled_patterns_match_the_record_formats(self):
+        r = self.records()
+        name = 'Wolfenstein 3D (shareware)'
+        c = self.cases['acc-uninstall-bundled']
+        steps = {s['name']: s for s in acceptance.expand_steps(c['steps'])}
+        values = {'cp': '61', 'cp2': '88', 'dos_pid': '70', 'dos2_pid': '90'}
+        k = self.kernel
+        lines = {'dos-vm': ['[launch-stage] name=dosbox pid=70 stage=vm-create window=Before',
+                            '[dosvm-window] video vm=3 gen=1 vbe=0 width=640 height=400 text=1'],
+                 'dos-closed': [k['close'] % (3, 1, 0, 0)],
+                 'dos2-vm': ['[launch-stage] name=dosbox pid=90 stage=vm-create window=After',
+                             '[dosvm-window] video vm=4 gen=1 vbe=0 width=640 height=400 text=1'],
+                 'cp-list': ['[user 9] [desktop] launch name=control pid=61 error=0 ms=30', r['summary'],
+                             r['entry']('bundled-dos', 0, 1384, name)],
+                 'rm-selected': [r['select']('bundled-dos', name)],
+                 'rm-begin': [r['begin']('bundled-dos', name)],
+                 'rm-result': [r['remove'](name, 'bundled-dos', 0)],
+                 'list-after': [r['summary'], r['entry']('bundled-dos', 0, 2000, 'DOOM (shareware)', 0)],
+                 'cp2-list': ['[user 9] [desktop] launch name=control pid=88 error=0 ms=30', r['summary'],
+                              r['entry']('bundled-dos', 0, 2000, 'DOOM (shareware)', 0)]}
+        for step, samples in lines.items():
+            for pattern, line in zip(acceptance.patterns(steps[step]['wait'], step), samples):
+                self.assertTrue(self.match(pattern, line, values), (step, pattern, line))
+        assertions = {a['name']: a for a in c['assertions']}
+        for key in ('list-without-title', 'not-back-after-restart'):
+            self.assertTrue(self.match(assertions[key]['pattern'], r['entry']('bundled-dos', 0, 1384, name), values))
+            self.assertFalse(self.match(assertions[key]['pattern'], r['entry']('bundled-dos', 0, 1384, 'DOOM (shareware)'), values))
+        self.assertTrue(self.match(assertions['other-titles-kept']['pattern'], r['entry']('bundled-dos', 0, 2000, 'DOOM (shareware)'), values))
+        self.assertTrue(self.match(assertions['view-dropped-title-once']['pattern'], k['apply'] % (0, 2, 1, 0), values))
+        self.assertFalse(self.match(assertions['view-dropped-title-once']['pattern'], k['apply'] % (0, 2, 0, 0), values))
+        disk = c['disk']
+        self.assertEqual(disk['unchanged'], [r'C:\SYSTEM\DOS\UNIFIED.IMG', r'C:\SYSTEM\DOS\UNIFIED.SHA'])
+        self.assertIn(r'C:\WOLF3D', disk['dos_c']['absent'])
+        self.assertIn(r'C:\GAME\KEEP\NOTE.TXT', disk['dos_c']['present'])
+        self.assertNotIn('nested_absent', disk)   # G10: the base keeps the title
+        # The removal targets the first catalogue title; its package and kernel directory.
+        catalog = (ROOT / 'apps/desktop/catalog.h').read_text()
+        self.assertIn('{"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\\\WOLF3D\\\\WOLF3D.EXE", "input-gaming"}', catalog)
+        self.assertIn('"wolf3d-shareware"', (ROOT / 'apps/control/programs.c').read_text())
+        self.assertIn('{"WOLF3D","DOOM","QUAKE","WAR2","DUKE3D"}', (ROOT / 'src/kernel/fs/program_tree.c').read_text())
+
+    def test_dos_patterns_match_the_record_formats(self):
+        r = self.records()
+        name = 'CIUKTEST (MS-DOS program)'
+        c = self.cases['acc-uninstall-dos']
+        steps = {s['name']: s for s in acceptance.expand_steps(c['steps'])}
+        k = self.kernel
+        values = {'cp': '61', 'dos_pid': '70'}
+        lines = {'dos-vm': ['[launch-stage] name=dosbox pid=70 stage=vm-create window=Uninstall',
+                            '[dosvm-window] video vm=3 gen=1 vbe=0 width=640 height=400 text=1'],
+                 'dos-focus': ['[user 9] [desktop] focus pid=70 window=5 titled=1 internal=0 app=dosbox'],
+                 'dos-closed': [k['close'] % (3, 1, 0, 0)],
+                 'cp-list': ['[user 9] [desktop] launch name=control pid=61 error=0 ms=30', r['summary-dos'](1),
+                             r['entry']('dos-c', 0, 96, name)],
+                 'rm-selected': [r['select']('dos-c', name)],
+                 'rm-begin': [r['begin']('dos-c', name)],
+                 'rm-result': [k['remove'] % ('CIUKTEST', 96, 0), r['remove'](name, 'dos-c', 0)],
+                 'list-after': [r['summary-dos'](0), r['entry']('native', 1, 12, 'calc', 0)]}
+        for step, samples in lines.items():
+            waits = acceptance.patterns(steps[step]['wait'], step)
+            self.assertEqual(len(waits), len(samples), step)
+            for pattern, line in zip(waits, samples):
+                self.assertTrue(self.match(pattern, line, values), (step, pattern, line))
+        self.assertFalse(self.match(steps['dos-closed']['wait'], k['close'] % (3, 1, 1, -5), values))
+        self.assertTrue(self.match(steps['rm-result']['fail'][1], k['remove'] % ('CIUKTEST', 0, -16), values))
+        assertions = {a['name']: a for a in c['assertions']}
+        self.assertTrue(self.match(assertions['desktop-c-opened']['pattern'], k['open'] % (3, 1, 0, 0, 268435456, 1), values))
+        self.assertFalse(self.match(assertions['desktop-c-opened']['pattern'], k['open'] % (3, 1, 0, 0, 268435456, 0), values))
+        self.assertTrue(self.match(assertions['list-without-title']['pattern'], r['entry']('dos-c', 0, 96, name), values))
+        self.assertTrue(self.match(assertions['listed-once-as-title']['pattern'], r['summary-dos'](1), values))
+        typed = [a['text'] for a in steps['dos-commands']['actions'] if 'text' in a]
+        self.assertIn(r'COPY C:\COMMAND.COM C:\GAME\CIUKTEST\CIUKTEST.COM', typed)
+        self.assertEqual(c['disk']['dos_c'], {'absent': [r'C:\GAME\CIUKTEST'],
+                                              'present': [r'C:\GAME\KEEP\NOTE.TXT', r'C:\COMMAND.COM']})
+
+    def test_dos_c_and_unchanged_checks(self):
+        spec = {'menu_links': False, 'unchanged': [r'C:\SYSTEM\DOS\UNIFIED.IMG'],
+                'dos_c': {'absent': [r'C:\WOLF3D'], 'present': [r'C:\GAME\KEEP\NOTE.TXT']}}
+        acceptance.validate_case(case(disk=spec, steps=[{'name': 'go', 'wait': '^L:CPU signature='}]))
+        good = {'paths': [{'path': r'C:\WOLF3D', 'want': 'absent', 'present': False},
+                          {'path': r'C:\GAME\KEEP\NOTE.TXT', 'want': 'present', 'present': True}], 'journal': 'x'}
+        delta = {'added': [], 'changed': [{'path': r'C:\SYSTEM\DOS\GONE1.FLG', 'kind': 'file'}], 'removed': [], 'probe': {'dos_c': good}}
+        self.assertEqual(acceptance.disk_check(spec, delta)['status'], 'pass')
+        for bad in ({**delta, 'changed': [{'path': r'C:\System\DOS\UNIFIED.IMG', 'kind': 'file'}]},
+                    {**delta, 'removed': [{'path': r'C:\SYSTEM\DOS\UNIFIED.IMG', 'kind': 'file'}]},
+                    {**delta, 'probe': {'dos_c': {'paths': [dict(good['paths'][0], present=True), good['paths'][1]]}}},
+                    {**delta, 'probe': {'dos_c': {'paths': [good['paths'][0], dict(good['paths'][1], present=False)]}}},
+                    {**delta, 'probe': {'dos_c': {'error': 'no desktop DOS Box C: journal for the base', 'paths': []}}},
+                    {**delta, 'probe': {}}):
+            with self.subTest(bad=bad):
+                self.assertEqual(acceptance.disk_check(spec, bad)['status'], 'fail')
+        self.assertEqual(acceptance.disk_probe(spec), {'dos_c': spec['dos_c']})
+        for wrong in ({'dos_c': {}}, {'dos_c': {'absent': ['WOLF3D']}}, {'dos_c': {'other': [r'C:\X']}},
+                      {'unchanged': ['relative']}):
+            with self.subTest(wrong=wrong), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(disk={'menu_links': False, **wrong}, steps=[{'name': 'go', 'wait': '^L:CPU signature='}]))
+
+    def test_disk_spec_validation(self):
+        good = {'menu_links': False, 'absent': [r'^C:\\Gone$']}
+        steps = [{'name': 'go', 'wait': '^L:CPU signature='}]
+        acceptance.validate_case(case(disk=good, steps=steps))
+        for bad in ({'menu_links': False},
+                    {'absent': [r'C:\\Gone$']},
+                    {'registry_absent': ['^HKLM\\\\X$'] * 33},
+                    {'text_absent': [{'path': 'relative.txt', 'pattern': '^x'}]},
+                    {'text_absent': [{'path': r'C:\x.txt', 'pattern': 'x'}]},
+                    {'nested_absent': {'image': r'C:\SYSTEM\DOS\UNIFIED.IMG', 'paths': []}},
+                    {'nested_absent': {'image': r'C:\SYSTEM\DOS\UNIFIED.IMG', 'paths': ['WOLF3D']}},
+                    {'absent': [r'^C:\\Gone$'], 'unknown': 1}):
+            with self.subTest(bad=bad), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(disk=bad, steps=steps))
+        self.assertIsNone(acceptance.disk_probe({'files': [{'path': r'C:\x'}]}))
+
+    def test_absence_probe_and_check(self):
+        texts = {r'C:\SYSTEM\SECURITY\REGISTRY\MACHINE\PROGRAMS.REG':
+                 b'; ciuki-registry generation=4\n[Programs]\n[Programs\\BundledGames]\n[Programs\\BundledGames\\doom-shareware]\nInstalled = 1\n'}
+        class Volume:
+            def content(self, record):
+                return texts[record['path'].upper()]
+        def row(path, directory=False):
+            return {'path': path, 'directory': directory, 'size': 1, 'first': 3, 'stamp': 1}
+        files = {p.upper(): row(p, d) for p, d in ((r'C:\Program Files\Kept', True), (r'C:\WINDOWS\Desktop\Kept.lnk', False),
+                                                    (r'C:\System\Security\Registry\Machine\Programs.reg', False))}
+        keys = {'HKLM\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL\\KEPT':
+                ('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kept', {})}
+        spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)', r'^C:\\.*\\Gone\.lnk$'],
+                'registry_absent': [r'^HK(?:LM|U\\[^\\]+)\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Gone$'],
+                'text_absent': [{'path': r'C:\System\Security\Registry\Machine\Programs.reg',
+                                 'pattern': r'^\[Programs\\BundledGames\\wolf3d-shareware\]'}]}
+        probe = win32_inventory.probe(Volume(), files, keys, acceptance.disk_probe(spec))
+        verdict = acceptance.disk_check(spec, {'added': [], 'changed': [], 'links': [], 'menu_links': [], 'probe': probe})
+        self.assertEqual(verdict['status'], 'pass', verdict)
+        # Each leftover kind fails the check on its own.
+        leftovers = [(dict(files, **{r'C:\PROGRAM FILES\GONE\A.EXE': row(r'C:\Program Files\Gone\a.exe')}), keys, dict(texts)),
+                     (dict(files, **{r'C:\WINDOWS\PROFILES\U1\DESKTOP\GONE.LNK': row(r'C:\WINDOWS\Profiles\u1\Desktop\Gone.lnk')}), keys, dict(texts)),
+                     (files, dict(keys, x=('HKU\\u1\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\gone', {})), dict(texts)),
+                     (files, keys, {k: v + b'[Programs\\BundledGames\\wolf3d-shareware]\n' for k, v in texts.items()})]
+        for leftover_files, leftover_keys, leftover_texts in leftovers:
+            texts_backup = dict(texts); texts.clear(); texts.update(leftover_texts)
+            probe = win32_inventory.probe(Volume(), leftover_files, leftover_keys, acceptance.disk_probe(spec))
+            texts.clear(); texts.update(texts_backup)
+            with self.subTest(probe=probe):
+                self.assertEqual(acceptance.disk_check(spec, {'probe': probe})['status'], 'fail')
+        # A probe that never ran, or a registry root that is missing, proves nothing.
+        self.assertEqual(acceptance.disk_check(spec, {})['status'], 'fail')
+        missing = {k: v for k, v in files.items() if not k.endswith('PROGRAMS.REG')}
+        self.assertEqual(acceptance.disk_check(spec, {'probe': win32_inventory.probe(Volume(), missing, keys, spec)})['status'], 'fail')
+        text = acceptance.describe({'outcome': 'fail', 'case': 'x', 'evidence': {'acceptance': {
+            'item': 9, 'title': 't', 'checks': {}, 'steps': [], 'assertions': [], 'figures': {},
+            'disk': acceptance.disk_check(spec, {'probe': win32_inventory.probe(Volume(), leftovers[0][0], keys, spec)})}}})
+        self.assertIn('disk absent: still present: C:\\Program Files\\Gone\\a.exe', '\n'.join(text) if isinstance(text, list) else text)
+
+    @unittest.skipUnless(shutil.which('mkfs.fat') and shutil.which('mmd'), 'dosfstools and mtools required')
+    def test_nested_unified_base(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
+            inner = Path(temp) / 'inner.img'
+            with inner.open('wb') as stream:
+                stream.truncate(16 * 1024 * 1024)
+            subprocess.run(['mkfs.fat', '--invariant', '-F', '16', '-s', '2', inner], check=True, capture_output=True, env=env)
+            for name in ('WOLF3D', 'DOOM'):
+                subprocess.run(['mmd', '-i', inner, '::/' + name], check=True, env=env)
+            data = inner.read_bytes()
+            mbr = bytearray(512); mbr[510:512] = b'\x55\xaa'; mbr[0x1be + 4] = 0x0e
+            struct.pack_into('<II', mbr, 0x1be + 8, 63, len(data) // 512)
+            for label, image in (('partitioned', bytes(mbr) + bytes(62 * 512) + data), ('superfloppy', data)):
+                path = Path(temp) / (label + '.img'); path.write_bytes(image)
+                class Outer:
+                    def __init__(self, stream):
+                        self.stream, self.offset = stream, 0
+                    def chain(self, first):
+                        return list(range(first, first + (len(image) + 4095) // 4096))
+                    def cluster_offset(self, cluster):
+                        return (cluster - 2) * 4096
+                    def read(self, at, length):
+                        self.stream.seek(at); return self.stream.read(length)
+                files = {self.IMAGE: {'path': self.IMAGE, 'directory': False, 'size': len(image), 'first': 2}}
+                spec = {'nested_absent': {'image': self.IMAGE, 'paths': [r'C:\WOLF3D', r'C:\QUAKE']}}
+                with path.open('rb') as stream, self.subTest(label=label):
+                    probe = win32_inventory.probe(Outer(stream), files, {}, spec)
+                    self.assertEqual(probe['nested_absent']['paths'], [{'path': r'C:\WOLF3D', 'present': True},
+                                                                      {'path': r'C:\QUAKE', 'present': False}])
+                    self.assertEqual(acceptance.disk_check(spec, {'probe': probe})['status'], 'fail')
+                    spec['nested_absent']['paths'] = [r'C:\QUAKE']
+                    self.assertEqual(acceptance.disk_check(spec, {'probe': win32_inventory.probe(Outer(stream), files, {}, spec)})['status'], 'pass')
+            fragmented = {self.IMAGE: {'path': self.IMAGE, 'directory': False, 'size': 8192, 'first': 2}}
+            class Broken:
+                stream, offset = None, 0
+                def chain(self, first):
+                    return [2, 4]
+            probe = win32_inventory.probe(Broken(), fragmented, {}, {'nested_absent': {'image': self.IMAGE, 'paths': [r'C:\WOLF3D']}})
+            self.assertIn('not contiguous', probe['nested_absent']['error'])
+            self.assertEqual(acceptance.disk_check({'nested_absent': {'image': self.IMAGE, 'paths': [r'C:\WOLF3D']}},
+                                                   {'probe': probe})['status'], 'fail')
+
+
 class SelftestAcceptanceTests(Base):
     # Serial line 448 quoted in integration-11 run 29674d44/result.json.
     ADMISSION = (b'CIUKI_TEST v=1 run=8defb872 seq=000030 probe=vm-window event=DATA group=admission '
@@ -991,7 +1283,7 @@ class SelftestAcceptanceTests(Base):
         table = source[source.index('const struct selftest_check selftest_phase1[]'):]
         self.assertEqual(tuple(re.findall(r'\{ "([^"]+)", \d+, \w+ \}', table)), st.CHECKS)
         suite = runner.load_suite('acc-t23')['cases']
-        extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
+        extra = [c for c in suite if 'dos_game' in c or 'guests' in c or c['id'].startswith(('acc-install-', 'acc-uninstall-'))]
         # A promoted installer is bounded by its measured run (lead 2026-10-30):
         # min(7200, max(2400, ceil(1.5 * measured_seconds))); the others keep 2400 s.
         for c in extra:
@@ -1285,8 +1577,9 @@ class SuiteTests(unittest.TestCase):
                     self.assertEqual((parsed['phase'], parsed['probe']), (6, 'browser'))
                     self.assertTrue(runner.browser_case(c))
                     self.assertEqual(c['device_exceptions'], {'network': 'i82559er'})
-        # fx-games20 adds twenty independent games and their bounded LAN pairs.
-        extra = [c for c in self.suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
+        # fx-games20 adds twenty independent games and their bounded LAN pairs;
+        # fx-accuninst the independent uninstall cases, each one bounded boot.
+        extra = [c for c in self.suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith(('acc-install-', 'acc-uninstall-'))]
         self.assertTrue(all(c['timeout'] <= (7200 if 'dos_install' in c else 2400) for c in extra))
         self.assertLessEqual(total, 7200 * 4 + sum(7200 if 'dos_install' in c else 2400 for c in extra))
 
@@ -1974,6 +2267,21 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(delta.call_count, 1)
         self.assertEqual(result['acceptance']['disk']['status'], 'pass')
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
+            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+        self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_disk_absence_probe_through_runner(self):
+        spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)']}
+        c = case(id='uninst', timeout=60, disk=spec, steps=[{'name': 'go', 'check': 'uninstall', 'wait': '^L:CPU signature='}])
+        clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
+                 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean) as delta:
+            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(delta.call_args.args[4], {'absent': spec['absent']})
+        self.assertEqual(result['acceptance']['disk']['absence']['absent'][0]['count'], 0)
+        left = {**clean, 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 1, 'present': [r'C:\Program Files\Gone']}]}}
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=left):
             result, _ = self.run_case(c, records=['L:CPU signature=1'])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
 
