@@ -63,6 +63,14 @@
   "driver-pack-removed": "6db255b2b661bae40a8471ad2d5f23be0c4f47b3ceb30d046f0183a91bec34e4",
   "firmware-devices": "0f774ce67bd872f88ca00b29a5f2cf6e75d5d3f172310fd41f55da6f42a419f5",
   "lease-details": "c970d92d3eae410ea41ed159daa2ab9b6e3671df2341cbca979f47eb9fbca1da",
+  "positions-control-display-fill": "4401e7aa2bdfa268fbc2af774853786d243273644cd168e0c2030b1ee1b90ebb",
+  "positions-control-display-fit": "492b6a86611eea5f2958463ceebafb4269999d22623aabb70102253e9a2f93a5",
+  "positions-control-display-migrated-fill": "23dcaefa6c6f785ee9ce4cd324745450b14c800eae892ba9146ac37b4dee66c2",
+  "positions-control-home": "79b9b3da8980b722622b50125cd61014d2777bb22e91695413676a620d5cb4ab",
+  "positions-control-keyboard": "5d840d7fe12bd7e79aa0928065409b4143de7ef590b1056a12ccee0ca3c0ec21",
+  "positions-control-mouse": "1fa4cebd20d1e37d5bf3d15683620374615bcde0165db1d284b0d001b42be020",
+  "positions-control-mouse-pointers": "c22c5cea5ae03f24dccea1f518e4c9e5a9a9c0d2675bd53834f7a518ac0c9a3b",
+  "positions-control-taskbar": "9457288deb9a67889ad56fd18c8fbf3280ecc8d734dd7c20aac4f04b8a47d5f9",
   "system-advanced": "e71e6fc503d033044759c931860ccf5b4ee23384fc5de4623fab207b75a6a5db",
   "system-hardware": "ad61243eb989624b22efeb50db96e2960f430fd6aef4c85263df9aed37159821"
 }

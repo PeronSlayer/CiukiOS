@@ -478,7 +478,9 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-mouse-pointers", "control-taskbar"])
             for name in names:
                 width, height = map(int, (renders / f"{name}.size").read_text().split())
-                control_frame(self,name,(renders / f"{name}.xrgb").read_bytes(),width,height)
+                # Own namespace: test_devices pins control-keyboard in its initial state,
+                # this harness after Save ("Saved and applied.").
+                control_frame(self,f"positions-{name}",(renders / f"{name}.xrgb").read_bytes(),width,height)
             frames = os.environ.get("CIUKI_WALL_FRAMES")
             if frames:
                 Path(frames).mkdir(parents=True, exist_ok=True)

@@ -34,6 +34,8 @@ int cfg_writer_submit(struct cfg_writer *w,const char *text,size_t length)
 {(void)w;(void)text;(void)length;assert(0);return -1;}
 int cfg_writer_result(struct cfg_writer *w,int *error)
 {(void)w;(void)error;assert(0);return -1;}
+const char *cp_program_package(unsigned game)
+{(void)game;assert(0);return NULL;}
 /* The font services table (apps/control/main.c) retains these references. */
 uint32_t ciuki_syscall(uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,uint32_t f,uint32_t g)
 {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;assert(0);return (uint32_t)-1;}
