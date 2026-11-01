@@ -98,7 +98,7 @@ static void sfc_selection(struct msconfig_app *a,unsigned index)
     bool removed=index<a->sfc.count && a->sfc.problems[index].state==SFC_REMOVED_COMPONENT;
     du_get(a->ui,MC_T_SFC_UPDATE)->disabled=du_get(a->ui,MC_T_SFC_RESTORE)->disabled=index>=a->sfc.count || removed;
     if (removed) {
-        snprintf(a->message,sizeof(a->message),"%s was removed using Windows Setup. Use Windows Setup to re-add this component.",a->sfc.problems[index].component);
+        snprintf(a->message,sizeof(a->message),"%s was removed using CiukiOS Setup. Use CiukiOS Setup to re-add this component.",a->sfc.problems[index].component);
         status(a,a->message);
     }
 }
@@ -252,7 +252,7 @@ static void tool(struct msconfig_app *a, int id)
     } else if (id == MC_T_SFC_UPDATE || id == MC_T_SFC_RESTORE) {
         struct du_widget *w = du_get(u, MC_T_SFC_LIST);
         if (w->active >= a->sfc.count) return;
-        if (a->sfc.problems[w->active].state == SFC_REMOVED_COMPONENT) { status(a,"Use Windows Setup to re-add this component."); return; }
+        if (a->sfc.problems[w->active].state == SFC_REMOVED_COMPONENT) { status(a,"Use CiukiOS Setup to re-add this component."); return; }
         if (id == MC_T_SFC_RESTORE) { du_input_box(u, MC_DLG_SOURCE, "Restore File", "Restore from (folder holding the original files):", "/mnt/d"); return; }
         int e = sfc_update("", a->sfc.problems[w->active].path);
         snprintf(a->message, sizeof(a->message), e ? "The verification information could not be updated: %s." : "%s is now the verified version.",

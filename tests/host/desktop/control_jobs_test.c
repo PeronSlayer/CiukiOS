@@ -295,7 +295,7 @@ static void component_worker(void)
     snprintf(path,sizeof(path),"%s/Programs/mines",folder); assert(!unlink(path));
     snprintf(path,sizeof(path),"%s/system",folder); assert(!rmdir(path));
     snprintf(path,sizeof(path),"%s/Programs",folder); assert(!rmdir(path)); assert(!rmdir(folder));
-    puts("PASS Windows Setup production worker: real manifest scan, completion wake and next-turn UI adoption without a heartbeat");
+    puts("PASS CiukiOS Setup production worker: real manifest scan, completion wake and next-turn UI adoption without a heartbeat");
 }
 static void worker_pages(void)
 {

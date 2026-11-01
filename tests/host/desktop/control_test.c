@@ -244,7 +244,7 @@ static void setup_page(void)
     struct du_event forged={.type=DU_EV_ACTIVATE,.id=CP_SETUP_APPLY}; u.event(&u,&forged,u.user); assert(before==setup_calls);
     setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
     cp_detach(&a); du_release(&u); setup_is_admin=1;
-    puts("PASS Windows Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; DOS support warning and dependency confirmations; Startup Disk deferred after beta");
+    puts("PASS CiukiOS Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; DOS support warning and dependency confirmations; Startup Disk deferred after beta");
 }
 static void programs_page(void)
 {

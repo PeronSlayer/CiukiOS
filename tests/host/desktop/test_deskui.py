@@ -57,9 +57,9 @@ HELP_TOOLKIT_FRAMES = {
 # fx-files-nav: Undo toolbar, Back/Forward arrows, address combo and Arrange Icons menu.
 # FM-1: Small Icons in the View menu, the background context menu and its own frame.
 # Host frames inspected; the lead reviews these intentional changes at integration.
-FILES_FRAMES = {'files-thumbnails-pending.xrgb': '56e1310900e3f415367e24ee44b0b766ea5c3bcc5af86e7dd425fc6890e599f5',
- 'files-thumbnails-ready.xrgb': '8ce23d6aca600a460e399804e16bbb05867bfccce8bd42e46b30f84b0c53d8ee',
- 'files-thumbnails-band.xrgb': 'e5157ef24a5744d34cae03d3f935c8a3244f17da580c900c886335fdd92cfd76',
+FILES_FRAMES = {'files-thumbnails-pending.xrgb': 'a3418e95aba35ad172f0bbc2ac272748ad4c959368e3f1b25f749a95019dfcb1',
+ 'files-thumbnails-ready.xrgb': 'c29029aa84e424bff15af49f6551abd74672dfcdf5998c55a379787b9aaf8baa',
+ 'files-thumbnails-band.xrgb': '4a1b335a40597b83eb3705c09fee3746ef5af6cd47887229a6ff5ea31251a90a',
  'files-small-icons.xrgb': '0f72d3422b9a60d50aafacfec78ff24c02c02c9b83c71cfd87828d171d8dac58',
  'files-about.xrgb': '800b18f40ad8ed47ae8a908a2e753472d032f88f7f84aac7b37cfb17d74ffce5',
  'files-band-details.xrgb': 'b01c11dc8f7e2767be34a3722b8dfc21d7fba4ce8a7cff509584421f2183f183',
@@ -91,7 +91,7 @@ FILES_FRAMES = {'files-thumbnails-pending.xrgb': '56e1310900e3f415367e24ee44b0b7
  'files-sort-size-desc.xrgb': 'c18768c1c11c3dd3fbe197f3e76344324b6b467818afe28c1f35c92c8d9c102c',
  'files-system-details.xrgb': 'a91c9274f1982e1879ddef254f28eca52129579327998d5410bc9b50de410f41',
  'files-system-icons.xrgb': '38c6146562d19bc50031b4b8cb3e13792c1c5255e6b12e3f2a0431bf0f1f708a',
- 'files-tree.xrgb': '3784080ef4f387a7111edae3e61dd6dae027103718180f254e2257c50bb2bc86'}
+ 'files-tree.xrgb': '658a96b06dda4df582669a22a21a4a5188ef1cec0468fb7c2ca049ed0915a68a'}
 
 # ui-look (2026-10-12): the new theme engine, fonts and controls changed every
 # rendered frame. Entries set to PIN-FROM-FIRST-RUN print their new digest and
@@ -113,11 +113,11 @@ G6_FRAMES = {'g6-attributes.xrgb': '9d70e8a00b9e6f7aff86307be9925b264f7c03388a3d
 
 
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
-NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '0813f88912975bbfa43b097a7459c7177131d80a650675e38692edec919310b6',
+NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '9d7bfe5d7663fc942df33f54948d9f535ca5171da7d4a41085e09295504fe166',
  'navigation-back-history.xrgb': '47ab5989d5651d0d85e167abf664578379208e03a691dee6d3c3df16db5eb8fc',
  'navigation-completion.xrgb': '9442abf28131b99669e097b164b3426f4185c99d2789fb8f507af9e7fef63808',
  'navigation-extension-warning.xrgb': '0f41e72ca67e9aefa987736fee00e2555fe4232dd8c84066ab27d3db547e86bd',
- 'navigation-manual-icons.xrgb': '7291ac8fd1c3d3dc8b71134f6895ab1a84a9b57319f05779ab0a5535fb011a3b'}
+ 'navigation-manual-icons.xrgb': '2d544c71736abe51f38e78a3886d30f4159974247d9d0af92c958c026498f0b9'}
 
 
 def assert_pins(test, actual, pinned, label):

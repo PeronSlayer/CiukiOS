@@ -9,7 +9,7 @@ static int component_service(void *ctx,const char *id,const char *path,const cha
     return ciuki_component_change(&r) ? -errno : 0;
 }
 #endif
-/* Windows Setup worker. SPDX-License-Identifier: MIT */
+/* CiukiOS Setup worker. SPDX-License-Identifier: MIT */
 static void component_forget(void *ctx,const char *label)
 { struct cp_main *m=ctx; cfg_icon_forget(m->setup_cfg,label); }
 static int component_persist(void *ctx)
