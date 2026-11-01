@@ -553,9 +553,9 @@
 @@ -2070,0 +2104 @@
 +        lr.ES = r.ES;
 @@ -2071,0 +2106,5 @@
-+        /* fx-dosdrive: 122Bh returns the same query registers as 44xxh. */
-+        r.AX = lr.AX; r.BX = lr.BX; r.CX = lr.CX; r.DX = lr.DX;
-+        r.SI = lr.SI; r.DI = lr.DI; r.DS = lr.DS; r.ES = lr.ES;
++        /* fx-dosdrive: 122Bh returns the same query registers as 44xxh,
++           AX and DX: no 44xxh path (upstream or the VMM's) changes others. */
++        r.AX = lr.AX; r.DX = lr.DX;
 +        if (rc >= SUCCESS)
 +          r.FLAGS &= ~FLG_CARRY;
 --- a/kernel/ioctl.c
@@ -575,9 +575,9 @@
 +    ir.FLAGS = 0;
 +    if (ciuki_direct(&ir))
 +    {
-+      fmemcpy(r, &ir, sizeof(lregs) - 4);
-+      r->DS = ir.DS;
-+      r->ES = ir.ES;
++      /* 44xxh results: AX and DX only (the VMM's 44xxh claims change no */
++      r->AX = ir.AX;             /* other register; inthndlr.c 122Bh) */
++      r->DX = ir.DX;
 +      return (ir.FLAGS & FLG_CARRY) ? -(COUNT)ir.AX : SUCCESS;
 +    }
 +  }

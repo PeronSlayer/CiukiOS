@@ -33,8 +33,9 @@ object gates. A local disk identity must not enable raw host-sector access.
 The fork distinguishes IFS transport using CDS's IFS byte (offset 51h,
 value 2), while publishing physical/local flags (4000h). Native file and
 raw-sector routing retains the same ownership checks. Query DPBs live in
-resident kernel storage, are validated at binding, and describe the mounted
-volume rather than the bootstrap disk. The direct channel answers only
+resident DOS storage (kernel data until fx-dosmem; since then a DOS data
+sub-block, in the UMBs with DOS=UMB), are validated at binding, and describe
+the mounted volume rather than the bootstrap disk. The direct channel answers only
 owned-drive queries; genuine floppy and other unowned calls remain upstream.
 
 ## Installer investigation
@@ -67,7 +68,7 @@ The private final-bind record reuses the previously reserved bytes A8h–AFh:
 
 | Offset | Value |
 | --- | --- |
-| A8h | Far pointer to resident query DPBs in kernel data |
+| A8h | Far pointer to resident query DPBs: kernel data, or since fx-dosmem a DOS data `E` sub-block (conventional or UMB) |
 | ACh | Count, 26 |
 | AEh | Stride, 61 bytes (K2043 extended DPB) |
 | B0h–CFh | Existing direct-call claim bitmap, unchanged |
@@ -77,6 +78,10 @@ writability, kernel-data ownership, and disjointness from SDA, LoL, CDS,
 SFTs, root PSP, driver/text, NLS, bind record and device headers. A backend
 without drive ownership may omit the bank; activating the live IFS without
 it fails closed. The bank uses 1,586 guest bytes; no memory limit changes.
+In kernel data those bytes lowered the DOS prompt block below its floor;
+fx-dosmem ([fx-dosmem.md](fx-dosmem.md)) allocates the bank at the late
+bind as DOS data (UMB arena with DOS=UMB) and the adapter accepts that
+sub-block (type `E`, start, size) in conventional or published upper memory.
 Unowned DPBs, including the floppy, keep their contents except the next
 pointer needed to link managed DPBs into the same List of Lists chain.
 

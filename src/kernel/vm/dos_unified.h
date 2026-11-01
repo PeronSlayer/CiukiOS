@@ -64,7 +64,8 @@ struct dfv2_layout {
     uint16_t data_seg,data_bytes,text_seg,text_bytes,sda_bytes,sft_entry,sft_count;
     uint16_t cds_count,cds_stride,root,blocks;
     struct dos_file_far lol,sda,field[DFV2_SDA_FIELDS],sft_head,cds,nul,nls[DFV2_NLS_TABLES];
-    struct dos_file_far drive_dpb; /* optional resident 26 x 61 query-only DPBs */
+    struct dos_file_far drive_dpb; /* optional 26 x 61 query-only DPBs: kernel data, or a DOS
+                                    * data 'E' sub-block, conventional or UMB (fx-dosmem) */
     struct dos_file_far block[DFV2_SFT_BLOCKS],slot[DFV2_SFT_MAX];
     uint16_t block_count[DFV2_SFT_BLOCKS];
     /* the one country-1/CP437 definition, snapshotted at the final bind */
