@@ -881,6 +881,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       break;
     case W32_F_MKDIR:
       e = px_mkdir_as_locked(s, cwd, path, 0777, px_process_subject(p));
+      /* fx-acc10: CreateDirectory of an existing name fails with
+       * ERROR_ALREADY_EXISTS (183), not CreateFile's CREATE_NEW
+       * ERROR_FILE_EXISTS (80): Microsoft's CreateDirectory contract and
+       * Wine's NT status mapping. NSIS 2.51 creates every component of
+       * an install path and fails on any other code. */
+      if (e == -EEXIST) { e = 0; error = 183; }
       break;
     case W32_F_MOVE:
       e = px_resolve_as_locked(s, cwd, path2, true, px_process_subject(p), &r);
@@ -893,6 +899,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           if (!e && px_share_locked(from.node,4,0)) error=32;
           if (!e && !error) e = px_rename_as_locked(s, cwd, path, path2, px_process_subject(p));
           if (e==-EBUSY) { e=0; error=32; }
+          /* fx-acc10: an existing target is ERROR_ALREADY_EXISTS, as the
+           * resolved-target check above (MoveFile without REPLACE_EXISTING). */
+          if (e==-EEXIST) { e=0; error=183; }
         }
       }
       break;
