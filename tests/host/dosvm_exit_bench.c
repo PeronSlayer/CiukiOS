@@ -353,11 +353,100 @@ static void exit_cost_bench(void)
     perf_switch(0); destroy(v, true); empty();
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-oplpoll: one OPL register write as the trial's games issue it (the
+ * shapes of tests/host/dosvm_oplpoll_test.inc; no game bytes), every exit
+ * on trap entry first (cost_step), the instructions that do not trap on
+ * libcvx. Exits per write, of them taken at trap entry, status reads
+ * retired without an exit, and the host TSC cycles inside the exits per
+ * write (the CPU model's own time excluded). The VM clock moves 97 cycles
+ * a read at the T23's 1.13 GHz, as in exit_cost_bench. With
+ * -DOPLPOLL_HEAD_BASELINE the same cases build against the sources before
+ * fx-oplpoll. */
+#ifdef OPLPOLL_HEAD_BASELINE
+#define OPLPOLL_READS(v) 0u
+#else
+#define OPLPOLL_READS(v) ((v)->perf.oplpoll.reads)
+#endif
+static void exit_oplwrite_case(const char *name, bool pm, const struct oplpoll_code *code, uint16_t port, unsigned writes)
+{
+    struct dosvm *v = fx27_vm(pm);
+    dosvm_pit_init(v); dosvm_opl_init(v);
+    perf_switch(v);
+    v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+    CHECK(!dosvm_write(v, fx27_linear(pm) + 0x100, code->b, code->n));
+    uint16_t var = port;                         /* DMX's port variable at DS:2345h */
+    CHECK(!dosvm_write(v, (pm ? 0 : 0x20000u) + 0x2345, &var, sizeof(var)));
+    uint32_t start = fx27_code(pm) + 0x100, end = start + code->n - 1;
+    unsigned exits = 0, fast = 0, reads = OPLPOLL_READS(v);
+    uint64_t cycles = 0;
+    long long insn = 0;
+    for (unsigned w = 0; w < writes; w++) {
+        cur.tf.eip = start; cur.tf.ecx = port; cur.tf.edx = port; cur.tf.eax = 0x20 + (w & 15);
+        while (cur.tf.eip != end) {
+            if (!oplpoll_native(v)) continue;
+            long long i0 = insn_count();
+            uint64_t t0 = __builtin_ia32_rdtsc();
+            fast += cost_step(v, 13, 0);
+            cycles += __builtin_ia32_rdtsc() - t0;
+            long long i1 = insn_count();
+            insn = insn < 0 || i0 < 0 || i1 < 0 ? -1 : insn + (i1 - i0);
+            exits++;
+            CHECK(!left && v->info.state < DOSVM_STOPPING);
+        }
+    }
+    printf("oplwrite_bench case=%s writes=%u exits_per_write=%.2f trap_entry_per_write=%.2f retired_reads_per_write=%.2f "
+           "host_tsc_cycles_per_write=%llu host_tsc_cycles_per_exit=%llu host_insn_per_write=%lld\n", name, writes,
+           (double)exits / writes, (double)fast / writes, (double)(OPLPOLL_READS(v) - reads) / writes,
+           (unsigned long long)(cycles / writes), (unsigned long long)(cycles / exits), insn < 0 ? -1 : insn / writes);
+    perf_switch(0); destroy(v, true); empty();
+}
+static void exit_oplwrite_bench(void)
+{
+    const unsigned writes = 2000;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    /* Apogee AL_SendOutputToPort, Watcom 32-bit (Duke Nukem 3D, ECX = port):
+     * mov edx,ecx; mov ebx,6; out dx,al; L1: mov edx,ecx; dec ebx; sub eax,eax;
+     * in al,dx; test ebx,ebx; jg L1; mov al,31h; mov edx,ecx; inc edx;
+     * mov ebx,27; out dx,al; L2: (the same); nop. */
+    struct oplpoll_code duke = {0};
+    unsigned l;
+    for (unsigned w = 0; w < 2; w++) {
+        if (w) { oc(&duke, 2, 0xB0, 0x31); }
+        oc(&duke, 2, 0x89, 0xCA);
+        if (w) oc(&duke, 1, 0x42);
+        oc(&duke, 5, 0xBB, w ? 27 : 6, 0, 0, 0); oc(&duke, 1, 0xEE); l = duke.n;
+        oc(&duke, 2, 0x89, 0xCA); oc(&duke, 1, 0x4B); oc(&duke, 2, 0x29, 0xC0); oc(&duke, 1, 0xEC);
+        oc(&duke, 2, 0x85, 0xDB); oc_jcc(&duke, 0x7F, l);
+    }
+    oc(&duke, 1, 0x90);
+    /* DMX, the port reloaded from DS:[2345h] before every read. */
+    struct oplpoll_code dmx = {0};
+    for (unsigned w = 0; w < 2; w++) {
+        oc(&dmx, 6, 0x8B, 0x15, 0x45, 0x23, 0, 0);
+        if (w) { oc(&dmx, 1, 0x42); oc(&dmx, 2, 0xB0, 0x01); }
+        oc(&dmx, 1, 0xEE); oc(&dmx, 5, 0xBB, w ? 27 : 6, 0, 0, 0); l = dmx.n;
+        oc(&dmx, 6, 0x8B, 0x15, 0x45, 0x23, 0, 0); oc(&dmx, 1, 0x4B); oc(&dmx, 2, 0x29, 0xC0); oc(&dmx, 1, 0xEC);
+        oc(&dmx, 2, 0x85, 0xDB); oc_jcc(&dmx, 0x7F, l);
+    }
+    oc(&dmx, 1, 0x90);
+    /* id Software alOut (16-bit, DX = port): out; 6x in; inc dx; mov al,1;
+     * out; dec dx; 35x in; nop. */
+    struct oplpoll_code id = {0};
+    oc(&id, 2, 0x89, 0xCA); oc(&id, 1, 0xEE); oc_rep(&id, 0xEC, 6); oc(&id, 1, 0x42); oc(&id, 2, 0xB0, 0x01);
+    oc(&id, 1, 0xEE); oc(&id, 1, 0x4A); oc_rep(&id, 0xEC, 35); oc(&id, 1, 0x90);
+    exit_oplwrite_case("pm_apogee_220", true, &duke, 0x220, writes);
+    exit_oplwrite_case("pm_apogee_222", true, &duke, 0x222, writes);
+    exit_oplwrite_case("pm_dmx_388", true, &dmx, 0x388, writes);
+    exit_oplwrite_case("rm_id_alout_388", false, &id, 0x388, writes);
+    tsc_clock_hook = 0; g_tsc_per_ms = rate;
+}
 int main(void)
 {
     const unsigned n=20000;
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     exit_cost_bench();
+    exit_oplwrite_bench();
     exit_poll_bench();
     exit_time_bench();
     struct dosvm *v=exit_vm(false);

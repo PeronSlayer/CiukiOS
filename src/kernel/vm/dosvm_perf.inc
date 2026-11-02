@@ -421,8 +421,12 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
             id, gen, n, v->read_pages, v->read_reclaimed, v->read_regrown, v->sector_count);
     }
     uint64_t wall = (uint64_t)s->ms * 1000, cpu = s->guest_us + s->monitor_us;
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_cpu vm=%u gen=%u n=%u ms=%u guest_us=%llu monitor_us=%llu",
-                  id, gen, n, s->ms, s->guest_us, s->monitor_us);
+    /* fx-oplpoll: oplpoll=runs/reads/insns, the exits that retired an OPL
+     * status-read run (dosvm_opl_poll.inc), the reads (exits saved) and the
+     * instructions they retired; on this row, the one with room for it
+     * within the 240-byte record (vm_perf_exits has 34 bytes left). */
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_cpu vm=%u gen=%u n=%u ms=%u guest_us=%llu monitor_us=%llu oplpoll=%u/%u/%u",
+                  id, gen, n, s->ms, s->guest_us, s->monitor_us, s->oplpoll.runs, s->oplpoll.reads, s->oplpoll.insns);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_share vm=%u gen=%u n=%u guest_permille=%llu monitor_permille=%llu off_cpu_us=%llu",
                   id, gen, n, wall ? s->guest_us * 1000 / wall : 0,
                   wall ? s->monitor_us * 1000 / wall : 0, wall > cpu ? wall - cpu : 0);
@@ -578,6 +582,10 @@ static void perf_disk_report(struct dosvm *v)
      * excludes a second reporter until this detached bank is cleared. */
     v->perf.active_interval ^= 1u;
     irq_restore(flags);
+    /* fx-oplpoll: read after the IRQ-off capture (its block bound, f3-31,
+     * has no room): only this VM's #GP exits change these counters, and a
+     * word read skews the window boundary by at most an exit, never a count. */
+    r->oplpoll = v->perf.oplpoll;
 #define DELTA(field, last) (r->field - v->perf.last)
     struct dosvm_perf_sample *s = &v->perf.sample[perf_sample_slot(v->perf.sample_count)];
     *s = (struct dosvm_perf_sample){
@@ -637,6 +645,10 @@ static void perf_disk_report(struct dosvm *v)
     s->lean_exits = DELTA(lean_exits, last_lean_exits);
     s->fast_exits = DELTA(fast_exits, last_fast_exits);
     v->perf.last_fast_exits = r->fast_exits;
+    s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;
+    s->oplpoll.reads = r->oplpoll.reads - v->perf.last_oplpoll.reads;
+    s->oplpoll.insns = r->oplpoll.insns - v->perf.last_oplpoll.insns;
+    v->perf.last_oplpoll = r->oplpoll;
     s->dac_batched = DELTA(dac_batched, last_dac_batched);
     s->dac_counted = DELTA(dac_counted, last_dac_counted);
     v->perf.last_dac_counted = r->dac_counted;

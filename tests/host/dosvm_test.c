@@ -649,6 +649,7 @@ static char tracker_record[256], vm_start_record[256], game_launch_record[256], 
 static char fault_pc_record[256], fault_regs_record[256], fault_stack_record[256];
 static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
 static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
+static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
 static unsigned phase_row_count;
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
@@ -665,6 +666,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_fault ")) { strcpy(fault_regs_record, wire); fault_regs_records++; }
     if (strstr(extra, "group=vm_stack part=0 ")) { strcpy(fault_stack_record, wire); fault_stack_records++; }
     if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
+    if (strstr(extra, "group=vm_perf_cpu ")) strcpy(cpu_row, wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
@@ -1276,6 +1278,7 @@ static void test_t23dosperf(void) {}
 #endif
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
 #include "dosvm_exitcost_test.inc"  /* fx-exitcost: trial 93d20d3f per-exit cost */
+#include "dosvm_oplpoll_test.inc"   /* fx-oplpoll: OPL status-read delays in one exit */
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
 #include "dosvm_egablank_test.inc"  /* fx-egablank: full-screen BIOS services keep the display */
@@ -1357,6 +1360,9 @@ int main(void)
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMWIN")) { test_doomwin(); printf("fx-doomwin checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXITCOST")) { test_exitcost(); printf("fx-exitcost checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+#ifndef OPLPOLL_HEAD_BASELINE
+    if (getenv("CIUKI_VM_OPLPOLL")) { test_oplpoll(); printf("fx-oplpoll checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+#endif
     if (getenv("CIUKI_VM_SERIAL")) { test_serial_uart(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAIT_PRESENT")) {
         test_wait_present(); test_client_boundary(); test_video_presenter(); test_fullscreen_vbe();
@@ -1431,6 +1437,9 @@ int main(void)
 #endif
     test_doomwin();
     test_exitcost();
+#ifndef OPLPOLL_HEAD_BASELINE
+    test_oplpoll();
+#endif
     test_101_video();
     test_exit_cost();
     test_idle();
