@@ -127,6 +127,26 @@ static bool lean_port(const struct dosvm *v, uint16_t port, unsigned width)
         port == 0xA1 || port == 0x201 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
         (port >= 0x80 && port <= 0x8F) || (port >= 0xC0 && port <= 0xDF);
 }
+/* fx-exitcost: the byte ports dosvm_trap_fast retires (with the VGA
+ * selects), and the imm8 sites where lean_io met one. */
+static bool fast_port(const struct dosvm *v, uint16_t port)
+{
+    uint16_t sb = v->audio.sb.base;
+    return (port >= 0x388 && port <= 0x38B) || (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 ||
+        port == sb + 9)) || port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1 ||
+        (port >= 0x40 && port <= 0x43);
+}
+static unsigned fast_slot(uint16_t cs, uint32_t eip) { return (eip ^ (eip >> 4) ^ cs) & 15u; }
+static bool fast_site_known(const struct dosvm *v, bool pm, uint16_t cs, uint32_t eip)
+{
+    unsigned i = fast_slot(cs, eip);
+    return v->fast_site[i].eip == eip && v->fast_site[i].cs == cs && v->fast_site[i].pm == pm;
+}
+static void fast_site_learn(struct dosvm *v, bool pm, uint16_t cs, uint32_t eip)
+{
+    unsigned i = fast_slot(cs, eip);
+    v->fast_site[i].eip = eip; v->fast_site[i].cs = cs; v->fast_site[i].pm = pm;
+}
 static bool lean_fetch(struct dosvm *v, const struct v86_frame *f, const struct dpmi_seg *cs,
                        unsigned at, uint8_t *byte)
 {
@@ -169,6 +189,7 @@ static bool lean_before(const struct dosvm *v, const struct v86_frame *f)
 /* IF clear: nothing may become pending between this check and IRET. */
 static bool lean_after(struct dosvm *v, const struct v86_frame *f)
 {
+    dosvm_perf_mark(v, DOSVM_PH_RETURN);
     dosvm_pit_sync(v); /* elapsed I/O time may require the IRQ injection tail */
     /* A DMA channel just programmed (or completed) is pinned at the
      * ordinary settle point (f3-46 dosvm_pool_settle), never later. */
@@ -255,6 +276,7 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
     if (op < 0xE8) {
         if (!lean_fetch(v, f, cs, len++, &imm)) return 0;
         port = imm;
+        if (len == 2 && fast_port(v, port)) fast_site_learn(v, v->frame_pm, (uint16_t)f->tf.cs, f->tf.eip);
     }
     if (!(op & 1)) width = 1;
     bool write = op & 2;
@@ -313,32 +335,109 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
  * hands the retired instruction to dosvm_trap's ordinary tail
  * (fast_retired), exactly as lean_io's result 2. For everything else it is
  * false with no VM state changed (at most the monitor's entry stamp taken),
- * and trap_dispatch continues as before. */
+ * and trap_dispatch continues as before.
+ * fx-exitcost: the same route for the byte ports Win9x VxDs answer
+ * without a VM switch (VPICD, VTD, the sound VxDs' I/O trap handlers): the
+ * OPL aliases (388h-38Bh, SB base+0..3, +8/9; Duke Nukem 3D's status polls
+ * of 220h/222h, 45,000 exits and 440 ms per 5 s at 8-10 us each in T23
+ * trial 93d20d3f), the PICs (EOI, IMR) and the PIT's counter reads and
+ * latch commands, as IN/OUT AL,DX or AL,imm8. They go through
+ * dosvm_io_hot, the handler dispatch lean_io uses (its hint checks refuse
+ * anything else with no state changed). A PIT access followed by an
+ * instruction dosvm_port_bursts could retire stays on lean_io, which
+ * retires the run in one exit. Only a likely port access is decoded (DX
+ * names a hot port, or lean_io met a hot imm8 access at this CS:EIP), so a
+ * #GP that is none (INT, IRET, flags) leaves after a few compares; the
+ * first imm8 access at a site takes the lean path once. */
 static struct dosvm *owner(const struct task *t);
+/* The IRQ-off part of dosvm_trap_fast; its I/O time on the phase clock. */
+static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpmi_seg *cs,
+                        uint8_t op, unsigned len, uint16_t port, bool select)
+{
+    struct v86_frame *f = (struct v86_frame *)tf;
+    bool pm = !(tf->eflags & V86_VM);
+    perf_io_begin(v, true);
+    if ((pm ? v->dpmi.shadow : v->monitor.shadow) || !lean_before(v, f)) return false;
+    if (v->monitor.io != dosvm_io) return false;
+    bool write = op == 0xEE || op == 0xEF || op == 0xE6;
+    unsigned width = op == 0xEF ? 2 : 1;
+    if (select) {
+        unsigned video = v->port_hint[2];
+        if (video >= DOSVM_PORTS || v->ports[video].handler != dosvm_vga_port ||
+            port < v->ports[video].first || port > v->ports[video].last) return false;
+        if (!dosvm_vga_select_ok(v, port, width, tf->eax)) return false;
+    }
+    v->perf.trap_active = true; v->perf.trap_cycles = 0;
+    v->perf.io_valid = false;
+    if (select) {
+        v->perf.cause = DOSVM_COST_VGA_IO;
+        v->perf.io_port = port; v->perf.io_valid = true;
+        v->perf.io_dispatches++;
+        dosvm_perf_mark(v, DOSVM_PH_HANDLER);
+        dosvm_vga_select_fast(v, port, width, tf->eax);
+        dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
+    } else {
+        uint32_t value = tf->eax;
+        int e = 0;
+        if (!dosvm_io_hot(v, port, 1, write, &value, &e)) {
+            /* Refused before any device state changed (a hint, a PIT
+             * programming write): the ordinary exit decodes it again. */
+            v->perf.trap_active = false; v->perf.io_valid = false;
+            return false;
+        }
+        if (e) {
+            /* A device error: lean_io's result 2, reported by the tail. */
+            v->fast_retired = true; v->fast_error = e;
+            v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
+            (void)dosvm_io_clock(v);
+            v->perf.trap_active = false; v->perf.io_valid = false;
+            return false;
+        }
+        if (!write) tf->eax = (tf->eax & ~0xFFu) | (value & 0xFFu);
+    }
+    tf->eip += len;
+    if (!cs || !cs->big) tf->eip &= 0xFFFF;
+    if (pm) dpmi_lean_retire(v, f);
+    else {
+        v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
+        if (v->dpmi.active) v->dpmi.if_steps = 0; /* dpmi_deliver's if_recovery_end */
+    }
+    if (!lean_after(v, f)) {
+        /* An obligation: dosvm_trap runs the ordinary tail only. */
+        v->fast_retired = true; v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
+        (void)dosvm_io_clock(v);
+        v->perf.trap_active = false; v->perf.io_valid = false;
+        return false;
+    }
+    if (!pm) v86_prepare_return(&v->monitor, f);   /* fx-27's lean return sequence */
+    v->perf.exits[0]++;
+    if (pm) v->perf.exits[5]++;
+    v->perf.lean_exits++; v->perf.fast_exits++;
+    v->perf.phase_route = DOSVM_ROUTE_FAST;
+    perf_exit_end(v);
+    v->perf.phase = 1;      /* guest time starts at the closing stamp */
+    return true;
+}
 bool dosvm_trap_fast(struct trap_frame *tf)
 {
     if (tf->vector != 13 || tf->err) return false;
-    uint16_t port = (uint16_t)tf->edx;
-    if (port != 0x3C4 && port != 0x3C5 && port != 0x3CE && port != 0x3CF) return false;
     struct dosvm *v = owner(g_current);
     if (!v || !v->continuation || v->fast_retired) return false;
     bool pm = !(tf->eflags & V86_VM);
     /* trap_dispatch hands a ring-3 frame to the monitor only for a running
      * DPMI client (dosvm_client); anything else keeps its ordinary route. */
     if (pm != v->frame_pm || (pm && !v->dpmi.active)) return false;
+    /* Decode only a likely port access: DX names a hot port (IN/OUT AL,DX)
+     * or lean_io met a hot imm8 access at this CS:EIP. Anything else (INT,
+     * IRET, flags, other ports) leaves here for a dozen instructions. */
+    uint16_t dx = (uint16_t)tf->edx;
+    if (dx != 0x3C4 && dx != 0x3C5 && dx != 0x3CE && dx != 0x3CF && !fast_port(v, dx) &&
+        !fast_site_known(v, pm, (uint16_t)tf->cs, tf->eip)) return false;
     /* The monitor's time starts here, refused or not: dosvm_perf_enter
      * and dosvm_trap find phase 2 and keep this stamp (or, as dosvm_trap,
      * an earlier monitor stamp still pending). */
-    crit_begin();
-    if (crit_label) crit_label("dosvm_fast");
-    if (v->perf.phase != 2) perf_boundary(v, 2);
-    perf_io_begin(v, true);
+    if (v->perf.phase != 2) perf_exit_begin(v);
     struct v86_frame *f = (struct v86_frame *)tf;
-    if ((pm ? v->dpmi.shadow : v->monitor.shadow) || !lean_before(v, f)) return false;
-    if (v->monitor.io != dosvm_io) return false;
-    unsigned video = v->port_hint[2];
-    if (video >= DOSVM_PORTS || v->ports[video].handler != dosvm_vga_port ||
-        port < v->ports[video].first || port > v->ports[video].last) return false;
     struct dpmi_seg seg, *cs = 0;
     if (pm) {
         if (!dpmi_seg(v, (uint16_t)tf->cs, &seg) || !seg.code || !seg.present) return false;
@@ -352,35 +451,30 @@ bool dosvm_trap_fast(struct trap_frame *tf)
         wide = !wide;
         if (!lean_fetch(v, f, cs, len++, &op)) return false;
     }
-    if (op != 0xEE && (op != 0xEF || wide)) return false;
-    unsigned width = op == 0xEE ? 1 : 2;
-    if (!dosvm_vga_select_ok(v, port, width, tf->eax)) return false;
-    v->perf.trap_active = true; v->perf.trap_cycles = 0;
-    v->perf.cause = DOSVM_COST_VGA_IO;
-    v->perf.io_port = port; v->perf.io_valid = true;
-    v->perf.io_dispatches++;
-    dosvm_vga_select_fast(v, port, width, tf->eax);
-    tf->eip += len;
-    if (!cs || !cs->big) tf->eip &= 0xFFFF;
-    if (pm) dpmi_lean_retire(v, f);
-    else {
-        v->monitor.stats.insn[V86_OUT]++;
-        if (v->dpmi.active) v->dpmi.if_steps = 0; /* dpmi_deliver's if_recovery_end */
+    uint16_t port = (uint16_t)tf->edx;
+    bool select = (op == 0xEE || (op == 0xEF && !wide)) &&
+        (port == 0x3C4 || port == 0x3C5 || port == 0x3CE || port == 0x3CF);
+    if (!select) {
+        uint8_t imm;
+        if (len != 1 || (op != 0xEC && op != 0xEE && op != 0xE4 && op != 0xE6)) return false;
+        if (op < 0xE8) {
+            if (!lean_fetch(v, f, cs, len++, &imm)) return false;
+            port = imm;
+        }
+        if (!fast_port(v, port)) return false;
+        if (port >= 0x40 && port <= 0x43) {
+            uint8_t next;
+            if (!lean_fetch(v, f, cs, len, &next) || io_burst_candidate(next)) return false;
+        }
     }
-    if (!lean_after(v, f)) {
-        /* An obligation: dosvm_trap runs the ordinary tail only. */
-        v->fast_retired = true; v->fast_port = port;
-        (void)dosvm_io_clock(v);
-        v->perf.trap_active = false; v->perf.io_valid = false;
-        return false;
-    }
-    if (!pm) v86_prepare_return(&v->monitor, f);   /* fx-27's lean return sequence */
-    v->perf.exits[0]++;
-    if (pm) v->perf.exits[5]++;
-    v->perf.lean_exits++; v->perf.fast_exits++;
-    perf_exit_end(v);
-    v->perf.phase = 1;      /* guest time starts at the closing stamp */
-    return true;
+    crit_begin();
+    if (crit_label) crit_label("dosvm_fast");
+    dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
+    v->perf.io_raw = true;
+    bool retired = fast_retire(v, tf, cs, op, len, port, select);
+    v->perf.io_raw = false;
+    if (!retired) dosvm_perf_mark(v, DOSVM_PH_ENTRY);  /* trap_dispatch's route follows */
+    return retired;
 }
 
 void dosvm_launch_video(struct dosvm *v)
@@ -1150,7 +1244,8 @@ static void idle_track_poll(struct dosvm *v, const struct v86_frame *f, bool pm)
     v->idle.poll[i].sp = pm ? f->tf.user_esp : (uint16_t)f->tf.user_esp;
     v->idle.poll[i].pm = pm;
 }
-static void idle_poll_return(struct dosvm *v, const struct v86_frame *f)
+/* True when it entered idle_wait (input poll, maybe a sleep). */
+static bool idle_poll_return(struct dosvm *v, const struct v86_frame *f)
 {
     for (unsigned n = v->idle.depth; n; n--) {
         unsigned i = n - 1;
@@ -1158,16 +1253,18 @@ static void idle_poll_return(struct dosvm *v, const struct v86_frame *f)
             f->tf.user_ss != v->idle.poll[i].ss ||
             (v->frame_pm ? f->tf.user_esp : (uint16_t)f->tf.user_esp) != v->idle.poll[i].sp) continue;
         v->idle.depth = i;
-        if (!(f->tf.eflags & V86_ZF)) { v->idle.polls = 0; return; }
-        if (!idle_safe(v)) return;
+        if (!(f->tf.eflags & V86_ZF)) { v->idle.polls = 0; return false; }
+        if (!idle_safe(v)) return false;
         if (v->idle.poll_tick != g_ticks) { v->idle.poll_tick = g_ticks; v->idle.polls = 0; }
         unsigned threshold=v->window_idle ? 1u+(101u-v->window_idle)*15u/100u : DOSVM_IDLE_POLLS;
         if (++v->idle.polls >= threshold) {
             v->idle.polls = 0;
             idle_wait(v, DOSVM_IDLE_16);
+            return true;
         }
-        return;
+        return false;
     }
+    return false;
 }
 #pragma weak input_read_domain /* sec-k07 */
 void dosvm_input_poll(struct dosvm *v)
@@ -1222,7 +1319,7 @@ int dosvm_wait(struct dosvm *v, bool keyboard, uint64_t deadline)
 void dosvm_perf_enter(void)
 {
     struct dosvm *v = owner(g_current);
-    if (v && v->continuation && v->perf.phase == 1) perf_boundary(v, 2);
+    if (v && v->continuation && v->perf.phase == 1) perf_exit_begin(v);
 }
 
 /* f3-46: IRQ arbitration and frame construction run with physical IF clear
@@ -1284,7 +1381,7 @@ bool dosvm_trap(struct trap_frame *tf)
     crit_begin();
     if (crit_label) crit_label("dosvm_entry");
     bool pm = !(tf->eflags & V86_VM);
-    if (v->perf.phase != 2) perf_boundary(v, 2);
+    if (v->perf.phase != 2) perf_exit_begin(v);
     /* fx-dosvm-beta1: a PM software interrupt (#GP with an IDT selector, or
      * the INT 80h gate) is timed like a V86 sensitive instruction. */
     perf_io_begin(v, (tf->vector == 13 && (!tf->err || (pm && (tf->err & 3) == 2))) || (pm && tf->vector == 0x80));
@@ -1305,17 +1402,24 @@ bool dosvm_trap(struct trap_frame *tf)
     v->video_dac_burst = false;
     crit_end();
     sti();
+    dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
     int lean_error = 0, lean = 0;
     if (v->fast_retired) {
-        /* fx-doomwin: dosvm_trap_fast retired the plane select already. */
+        /* fx-doomwin, fx-exitcost: dosvm_trap_fast retired the port access already. */
         v->fast_retired = false;
         lean = 2;
-        v->perf.cause = DOSVM_COST_VGA_IO;
+        v->perf.cause = v->fast_cause;
         v->perf.io_port = v->fast_port; v->perf.io_valid = true;
+        if (v->fast_error) {
+            int e = v->fast_error;
+            v->fast_error = 0;
+            lean_error = pm ? (e < 0 ? e : -EFAULT) : v86_abort(&v->monitor, f, e);
+        }
     } else if (tf->vector == 13 && !tf->err) lean = lean_io(v, f, &lean_error);
     if (lean == 1) {
         /* fx-27: the ordinary return sequence below, IF already clear. */
         if (!v->frame_pm) v86_prepare_return(&v->monitor, f);
+        v->perf.phase_route = DOSVM_ROUTE_LEAN;
         perf_exit_end(v);
         /* Guest time starts at the exit's closing stamp: one serialized
          * TSC read (two CPUIDs) fewer than perf_phase(v, 1). */
@@ -1439,6 +1543,7 @@ bool dosvm_trap(struct trap_frame *tf)
         else if (tf->vector < 0x20 || tf->vector >= 0x30) e = -EFAULT;
     }
     if (!v->frame_pm) v86_retire_shadow(&v->monitor, f);
+    dosvm_perf_mark(v, DOSVM_PH_TAIL);
     /* Observe the completed DOS IRET before IRQ construction replaces this
      * return frame. No stepping or guest patching. */
     if (!v->frame_pm && v->launch_exec && f->tf.cs == v->launch_cs && f->tf.eip == v->launch_ip &&
@@ -1459,9 +1564,13 @@ bool dosvm_trap(struct trap_frame *tf)
     }
     /* Restored IF can expose an audio edge now. Commit it before any idle
      * wait, preemption point or UART/report work. */
-    if (!e && v->info.state < DOSVM_STOPPING && v->monitor.state != V86_HALTED)
+    bool delivered = false;
+    uint32_t switched = v->perf.switched_out;
+    if (!e && v->info.state < DOSVM_STOPPING && v->monitor.state != V86_HALTED) {
         e = dosvm_deliver_irq(v, f);
-    if (e >= 0 && v->info.state < DOSVM_STOPPING) idle_poll_return(v, f);
+        delivered = !e;
+    }
+    if (e >= 0 && v->info.state < DOSVM_STOPPING && idle_poll_return(v, f)) delivered = false;
     /* f3-46: the instruction is complete. Virtual DMA pins follow the
      * device state just programmed; then the VM's pages are pageable again. */
     if (v->info.state < DOSVM_STOPPING) dosvm_pool_settle(v);
@@ -1486,7 +1595,14 @@ bool dosvm_trap(struct trap_frame *tf)
             dosvm_stop(v->info.key, DOSVM_TIMEOUT);
             break;
         }
-        e = dosvm_deliver_irq(v, f);
+        /* fx-exitcost: the delivery above already ran at this boundary
+         * (about 900 host instructions: UART/print/network service, stack
+         * prefault, flags boundary, keyboard, IPX, mouse, PIC) unless the
+         * VM left the CPU, waited for input or halted since; the IF-clear
+         * return below still delivers any virtual IRQ raised meanwhile. */
+        e = delivered && v->perf.switched_out == switched && v->monitor.state != V86_HALTED ?
+            0 : dosvm_deliver_irq(v, f);
+        delivered = false;
         if (e < 0) {
             v->info.fault_vector = tf->vector;
             v->info.fault_eip = dpmi_fault_linear(v, f);
@@ -1531,6 +1647,7 @@ stop_return:
     dosvm_perf_report(v); dosvm_kbd_report(v);
     if (v->monitor.vif) stack_prefault(v, f);
     cli();
+    dosvm_perf_mark(v, DOSVM_PH_RETURN);
     /* A tick may have arrived in a checkpoint, scheduler or report above.
      * With physical IF clear there is no new gap between this and IRET. */
     dosvm_pit_sync(v);

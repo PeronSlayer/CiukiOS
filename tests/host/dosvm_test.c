@@ -59,9 +59,12 @@ static uint32_t read_cr3(void) { return cpu_cr3; }
 uint64_t g_tsc_per_ms;
 static uint64_t fake_tsc;
 static uint64_t (*tsc_clock_hook)(void);
-static uint64_t read_tsc_serialized(void) { return tsc_clock_hook ? tsc_clock_hook() : fake_tsc; }
+/* fx-exitcost: primitive counts per exit for dosvm_exit_bench's P-III model
+ * (RDTSC alone, RDTSC between two CPUIDs, PUSHF/CLI/POPF sections). */
+unsigned long long fake_tsc_reads[2], fake_irq_saves; /* global: read only by the bench */
+static uint64_t read_tsc_serialized(void) { fake_tsc_reads[1]++; return tsc_clock_hook ? tsc_clock_hook() : fake_tsc; }
 /* fx-doomwin: exit boundary stamps (dosvm_perf_stamp) read the same fake TSC. */
-static uint64_t read_tsc_unserialized(void) { return read_tsc_serialized(); }
+static uint64_t read_tsc_unserialized(void) { fake_tsc_reads[0]++; return tsc_clock_hook ? tsc_clock_hook() : fake_tsc; }
 static void write_cr3(uint32_t x) { cpu_cr3 = x; cr3_reloads++; }
 static uint32_t fake_cr2 = 0xDEAD000;
 static uint32_t read_cr2(void) { return fake_cr2; }
@@ -70,7 +73,7 @@ static void sti(void) { cpu_flags = V86_IF; }
 static unsigned invalidations;
 static void invlpg(uint32_t va) { (void)va; invalidations++; }
 static uint32_t *table_va(uint32_t p) { return P2V(p); }
-static uint32_t irq_save(void) { uint32_t f=cpu_flags; cli(); return f; }
+static uint32_t irq_save(void) { fake_irq_saves++; uint32_t f=cpu_flags; cli(); return f; }
 static void irq_restore(uint32_t f) { cpu_flags=f; }
 /* f3-04 architectural seams: LDT register, debug registers, CPUID family. */
 static const void *ldt_loaded; static unsigned ldt_entries;
@@ -352,8 +355,9 @@ void kpreempt_point(void)
     if (preempt_hook) preempt_hook();
     if (g_need_resched) schedule();
 }
-void crit_begin(void) { }
-void crit_end(void) { }
+unsigned long long fake_crit[2]; /* fx-exitcost: crit_begin/crit_end, one RDTSC each in the kernel */
+void crit_begin(void) { fake_crit[0]++; }
+void crit_end(void) { fake_crit[1]++; }
 void task_sleep_ms(uint32_t ms)
 {
     CHECK(cpu_flags & V86_IF);
@@ -644,6 +648,8 @@ static unsigned disk_records;
 static char tracker_record[256], vm_start_record[256], game_launch_record[256], page_records[3][256];
 static char fault_pc_record[256], fault_regs_record[256], fault_stack_record[256];
 static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
+static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
+static unsigned phase_row_count;
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
     char extra[240],wire[256]; va_list ap; va_start(ap,fmt);
@@ -658,6 +664,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_fault_pc ")) { strcpy(fault_pc_record, wire); fault_pc_records++; }
     if (strstr(extra, "group=vm_fault ")) { strcpy(fault_regs_record, wire); fault_regs_records++; }
     if (strstr(extra, "group=vm_stack part=0 ")) { strcpy(fault_stack_record, wire); fault_stack_records++; }
+    if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
@@ -1268,6 +1275,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_doswin3_test.inc"
 #endif
 #include "dosvm_doomwin_test.inc"   /* fx-doomwin: trial 6c3b7800 DOOM window */
+#include "dosvm_exitcost_test.inc"  /* fx-exitcost: trial 93d20d3f per-exit cost */
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
 #include "dosvm_egablank_test.inc"  /* fx-egablank: full-screen BIOS services keep the display */
@@ -1346,6 +1354,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOOMFS2")) { test_doomfs2(); printf("fx-doomfs2 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMWIN")) { test_doomwin(); printf("fx-doomwin checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_EXITCOST")) { test_exitcost(); printf("fx-exitcost checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_SERIAL")) { test_serial_uart(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAIT_PRESENT")) {
         test_wait_present(); test_client_boundary(); test_video_presenter(); test_fullscreen_vbe();
@@ -1418,6 +1427,7 @@ int main(void)
     test_doswin3();
 #endif
     test_doomwin();
+    test_exitcost();
     test_101_video();
     test_exit_cost();
     test_idle();

@@ -79,7 +79,11 @@ static bool perf_guest_isr(const struct dosvm *v)
 static uint64_t perf_io_stamp(const struct dosvm *v)
 {
     if (!g_tsc_per_ms) return 0;
-    if (cpu_path_clock)
+    /* fx-exitcost: an exit retired at trap entry (dosvm_trap_fast) keeps
+     * IF clear from the gate to its IRET: no IRQ or task switch enters it,
+     * so the monitor phase clock is its I/O clock, without cpu_path_clock
+     * (an RDTSC and a PUSHF/CLI/POPF section a call, three calls an exit). */
+    if (cpu_path_clock && !v->perf.io_raw)
         return g_current == v->task ? cpu_path_clock() : v->task->run_cycles;
     return v->perf.monitor_cycles +
         (v->perf.phase == 2 ? dosvm_perf_stamp() - v->perf.stamp : 0);
@@ -88,13 +92,14 @@ static void perf_io_begin(struct dosvm *v, bool candidate)
 {
     v->perf.io_timed = candidate; v->perf.soft_valid = false;
     if (!candidate) return;
-    v->perf.io_stamp = perf_io_stamp(v);
+    /* fx-exitcost: on the phase clock the exit's entry stamp opened it. */
+    v->perf.io_stamp = v->perf.io_raw && v->perf.phase == 2 ? v->perf.monitor_cycles : perf_io_stamp(v);
     v->perf.io_foreground = !perf_guest_isr(v);
 }
-uint64_t dosvm_io_clock(struct dosvm *v)
+static uint64_t perf_io_close(struct dosvm *v, uint64_t now)
 {
     if (v->perf.io_timed && v->perf.trap_active && (v->perf.io_valid || v->perf.soft_valid)) {
-        uint64_t now = perf_io_stamp(v), cycles = now - v->perf.io_stamp;
+        uint64_t cycles = now - v->perf.io_stamp;
         v->perf.io_stamp = now;
         if (!v->fullscreen_parked) {
             v->perf.io_cycles += cycles;
@@ -103,10 +108,21 @@ uint64_t dosvm_io_clock(struct dosvm *v)
     }
     return v->perf.io_cycles;
 }
-static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
+uint64_t dosvm_io_clock(struct dosvm *v)
+{
+    bool timed = v->perf.io_timed && v->perf.trap_active && (v->perf.io_valid || v->perf.soft_valid);
+    return perf_io_close(v, timed ? perf_io_stamp(v) : 0);
+}
+/* fx-exitcost: every phase change reads the TSC without CPUID, the exit
+ * boundary rule above, now also at task switches, the worker's mode-switch
+ * boundaries and the INT/BIOS vector stamps (perf_monitor_stamp): a PM INT
+ * or V86 INT exit took four CPUIDs there (two serialized reads), a mode
+ * switch four more, about 0.5 us each on the T23 against an error of the
+ * P6 reorder window. */
+static void perf_phase(struct dosvm *v, unsigned phase)
 {
     uint32_t flags = irq_save();
-    uint64_t now = boundary ? dosvm_perf_stamp() : dosvm_perf_clock();
+    uint64_t now = dosvm_perf_stamp();
     if (v->perf.phase == 1) {
         uint64_t cycles = now - v->perf.stamp;
         v->perf.guest_cycles += cycles;
@@ -117,12 +133,38 @@ static void perf_phase_clock(struct dosvm *v, unsigned phase, bool boundary)
         v->perf.monitor_cycles += cycles;
         if (v->perf.trap_active) v->perf.trap_cycles += cycles;
     }
+    /* fx-exitcost: a sampled exit's phase clock stops off the monitor
+     * (a task switch, the guest) and restarts with it. */
+    if (v->perf.phase_on) {
+        if (v->perf.phase == 2) v->perf.phase_cycles[v->perf.phase_now] += now - v->perf.phase_at;
+        v->perf.phase_at = now;
+    }
     v->perf.stamp = now; v->perf.phase = phase;
     irq_restore(flags);
 }
-static void perf_phase(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, false); }
-/* An exit boundary stamp (dosvm_perf_stamp). */
-static void perf_boundary(struct dosvm *v, unsigned phase) { perf_phase_clock(v, phase, true); }
+/* An exit boundary stamp: the same clock since fx-exitcost. */
+static void perf_boundary(struct dosvm *v, unsigned phase) { perf_phase(v, phase); }
+/* fx-exitcost: the first monitor stamp of an exit (trap entry, the host
+ * IRQ entry or dosvm_trap), and every DOSVM_PHASE_EVERY-th exit sampled. */
+static void perf_exit_begin(struct dosvm *v)
+{
+    perf_boundary(v, 2);
+    v->perf.phase_on = !(++v->perf.phase_seq % DOSVM_PHASE_EVERY);
+    if (!v->perf.phase_on) return;
+    memset(v->perf.phase_cycles, 0, sizeof(v->perf.phase_cycles));
+    v->perf.phase_now = DOSVM_PH_ENTRY; v->perf.phase_route = DOSVM_ROUTE_ORDINARY;
+    v->perf.phase_at = v->perf.stamp;
+}
+/* A sampled exit enters phase next: one RDTSC (dosvm_perf_mark). */
+void dosvm_perf_phase_mark(struct dosvm *v, unsigned next)
+{
+    if (!v->perf.phase_on || v->perf.phase != 2 || v->perf.phase_now == next) return;
+    uint32_t flags = irq_save();
+    uint64_t now = dosvm_perf_stamp();
+    v->perf.phase_cycles[v->perf.phase_now] += now - v->perf.phase_at;
+    v->perf.phase_at = now; v->perf.phase_now = (uint8_t)next;
+    irq_restore(flags);
+}
 /* Include an open guest interval without closing/reclassifying accounting.
  * Caller serializes this snapshot with the phase/task-switch boundaries. */
 uint64_t dosvm_guest_clock(const struct dosvm *v)
@@ -136,6 +178,7 @@ static void perf_switch(struct dosvm *next)
     if (perf_current) {
         perf_current->perf.resume_phase = perf_current->perf.phase;
         perf_phase(perf_current, 0);
+        perf_current->perf.switched_out++;
     }
     perf_current = next;
     if (next) perf_phase(next, next->perf.resume_phase ? next->perf.resume_phase : 1);
@@ -227,8 +270,18 @@ void dosvm_startup_report(struct dosvm *v, bool force)
 static void perf_exit_end(struct dosvm *v)
 {
     uint32_t flags = irq_save();
-    (void)dosvm_io_clock(v); /* close I/O time before clearing trap_active */
-    perf_boundary(v, 2);
+    /* Close I/O time before clearing trap_active. On the phase clock
+     * (fx-exitcost) the closing stamp is the I/O clock's last reading. */
+    if (v->perf.io_raw) { perf_boundary(v, 2); (void)perf_io_close(v, v->perf.monitor_cycles); }
+    else { (void)dosvm_io_clock(v); perf_boundary(v, 2); }
+    if (v->perf.phase_on) {
+        /* The closing stamp ends the sampled exit's last phase. */
+        struct dosvm_phase_cost *c = &v->perf.interval[v->perf.active_interval].phase[v->perf.cause];
+        v->perf.phase_cycles[v->perf.phase_now] += v->perf.stamp - v->perf.phase_at;
+        c->exits[v->perf.phase_route]++;
+        for (unsigned i = 0; i < DOSVM_PHASES; i++) c->cycles[i] += v->perf.phase_cycles[i];
+        v->perf.phase_on = false;
+    }
     {
         v->perf.cost_count[v->perf.cause]++;
         v->perf.cost_cycles[v->perf.cause] += v->perf.trap_cycles;
@@ -442,6 +495,34 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
         hot->id & 255, hot->ax, hot->count, perf_us(hot->cycles), s->irqs[0]);
 }
 
+/* fx-exitcost: the window's DOSVM_PHASE_ROWS costliest causes, each with
+ * its sampled exits by route (exits=fast/lean/ordinary) and the average
+ * nanoseconds of a sampled exit in each phase (ns=entry/dispatch/handler/
+ * tail/return, enum dosvm_exit_phase). Formatted after the bank is
+ * detached, IF enabled; one row stays within the 240-byte record. */
+static void perf_phase_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n,
+                            const struct dosvm_phase_cost phase[DOSVM_COST_COUNT])
+{
+    bool shown[DOSVM_COST_COUNT] = {0};
+    for (unsigned row = 0; row < DOSVM_PHASE_ROWS; row++) {
+        unsigned top = DOSVM_COST_COUNT;
+        for (unsigned i = 0; i < DOSVM_COST_COUNT; i++) {
+            const struct dosvm_phase_cost *c = &phase[i];
+            if (shown[i] || !(c->exits[0] + c->exits[1] + c->exits[2])) continue;
+            if (top == DOSVM_COST_COUNT || s->cost_us[i] > s->cost_us[top]) top = i;
+        }
+        if (top == DOSVM_COST_COUNT) return;
+        shown[top] = true;
+        const struct dosvm_phase_cost *c = &phase[top];
+        uint32_t sampled = c->exits[0] + c->exits[1] + c->exits[2];
+        uint64_t ns[DOSVM_PHASES];
+        for (unsigned i = 0; i < DOSVM_PHASES; i++)
+            ns[i] = c->cycles[i] * 1000000u / g_tsc_per_ms / sampled;
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_phase vm=%u gen=%u n=%u cause=%s exits=%u/%u/%u ns=%llu/%llu/%llu/%llu/%llu",
+            v->info.key.id, v->info.key.generation, n, perf_names[top], c->exits[0], c->exits[1], c->exits[2],
+            ns[0], ns[1], ns[2], ns[3], ns[4]);
+    }
+}
 static void perf_disk_report(struct dosvm *v)
 {
     if (!g_tsc_per_ms || g_ticks - v->perf.report_tick < DOSVM_PERF_INTERVAL) return;
@@ -603,7 +684,9 @@ static void perf_disk_report(struct dosvm *v)
      * preempting STATUS call from overwriting this sample during emission. */
     uint64_t begin = dosvm_perf_clock();
     perf_live(v, s, n, &bank->disk);
+    perf_phase_live(v, s, n, bank->phase);
     memset(&bank->disk, 0, sizeof(bank->disk));
+    memset(bank->phase, 0, sizeof(bank->phase));
     v->perf.log_cycles += dosvm_perf_clock() - begin;
     v->perf.reporting = false;
 #undef DELTA

@@ -32,6 +32,7 @@ struct dosvm_pit {
     bool irq0_paced, halted;
     uint8_t refresh; /* fx-port61: 61h bit 4 flip-flop, one change per read */
     uint64_t refresh_edges; /* counter 1 periods since that read */
+    uint32_t io_delay_us;   /* fx-exitcost: ISA cycle time retired, applied at the next sync */
 };
 struct dosvm_kbd {
     uint8_t bytes[DOSVM_KBD_BYTES], held[64];

@@ -593,7 +593,7 @@ group_dosvm_exit() {
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_exit_bench.c" \
-    "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
+    "$root/tests/host/dosvm_uaddr_model.c" "$root/tests/host/dosvm_touch.c" "${network_sources[@]}" \
     "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/sha256.c" \
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \

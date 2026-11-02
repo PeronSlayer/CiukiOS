@@ -220,10 +220,144 @@ static void exit_vga_bench(bool pm)
     printf("exit_bench vga_sequence=%s exits_per_sequence=%.2f\n",pm ? "pm" : "rm",(double)exits/n);
     cpu_cr3=0; destroy(v,true); empty();
 }
+/* fx-exitcost: the primitives each exit executes, with the VM clock
+ * calibrated (the T23's 1.13 GHz TSC, an hour after boot so every cycle
+ * count has a high word) and the clock moving 97 cycles a read. Counts per
+ * exit: RDTSC alone (raw), RDTSC between two CPUIDs (ser), PUSHF/CLI/POPF
+ * sections (save), crit_begin/crit_end (one RDTSC each in the kernel) and,
+ * in a -m32 build linked with a counting divdi3, the 64-bit divisions and
+ * those of them that took the helper's 64-step loop (slow). The P-III
+ * estimate weighs only these primitives (docs/validation/fx-exitcost.md:
+ * RDTSC 42, CPUID 130, a save 30, a helper call 60, the loop 2400 cycles)
+ * and adds the trap_dispatch/trap_return stamps the fake transport skips:
+ * cpu_trap_enter, dosvm_perf_enter and cpu_user_return on the generic
+ * route, the closing crit_end on every route. Not in the estimate: the
+ * ring transitions (about 250 cycles), cache and TLB misses. */
+extern unsigned long long div_calls __attribute__((weak)), div_slow __attribute__((weak));
+static uint64_t cost_tsc;
+static uint64_t cost_clock(void) { return cost_tsc += 97; }
+uint64_t cpu_path_clock(void)
+{ uint32_t f = irq_save(); uint64_t t = read_tsc_unserialized(); irq_restore(f); return t; }
+struct cost_counts { unsigned long long raw, ser, save, crit, calls, slow; };
+static struct cost_counts cost_now(void)
+{
+    return (struct cost_counts){fake_tsc_reads[0], fake_tsc_reads[1], fake_irq_saves,
+        fake_crit[0] + fake_crit[1], &div_calls ? div_calls : 0, &div_slow ? div_slow : 0};
+}
+/* One exit as trap_dispatch runs it: dosvm_trap_fast first (entry), else
+ * dosvm_perf_enter and dosvm_trap. Returns true when the fast path took it. */
+static bool cost_step(struct dosvm *v, unsigned vector, uint32_t err)
+{
+    left = false;
+    if (vector == 13 && !err) {
+        struct v86_frame hw = cur; hw.tf.vector = 13; hw.tf.err = 0;
+        g_current = v->task; v->continuation = 0x12345678; cpu_flags = 0;
+        bool fast = dosvm_trap_fast(&hw.tf);
+        g_current = &caller; sti();
+        if (fast) { cur = hw; cur.tf.vector = cur.tf.err = 0; return true; }
+    }
+    g_current = v->task; v->continuation = 0x12345678; dosvm_perf_enter(); g_current = &caller;
+    step(v, vector, err);
+    return false;
+}
+/* The 4 KiB pages of the VM's control block (struct dosvm, 800 KiB) one
+ * exit touches (dosvm_touch.c: every page protected, the first access to
+ * each recorded and reopened). A TLB-footprint proxy for the P-III: 64
+ * data TLB entries for 4 KiB pages, no global kernel pages. */
+void touch_arm(void *base, size_t bytes);
+unsigned touch_disarm(void);
+long long insn_count(void);
+static unsigned cost_pages(struct dosvm *v, unsigned vector, uint32_t err)
+{
+    v->continuation = 0x12345678;
+    touch_arm(v, sizeof(*v));
+    cost_step(v, vector, err);
+    return touch_disarm();
+}
+/* Each case at its own address (the trap-entry path learns imm8 sites). */
+static void cost_case(struct dosvm *v, const char *name, const uint8_t *code, unsigned len, uint32_t address,
+                      uint16_t dx, uint32_t ax, unsigned vector, uint32_t err, unsigned n)
+{
+    if (len) CHECK(!dosvm_write(v, address, code, len));
+    uint32_t ip = in_pm() ? address : address - 0x30000u, flags = cur.tf.eflags, cs = cur.tf.cs;
+    uint16_t sp = (uint16_t)cur.tf.user_esp;
+    unsigned fast = 0;
+    for (unsigned i = 0; i < 64; i++) {   /* warm: hints, decode caches */
+        cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+        cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+        cost_step(v, vector, err); CHECK(!left);
+    }
+    struct cost_counts a = cost_now();
+    long long insn = insn_count();
+    uint64_t start = exit_ns();
+    for (unsigned i = 0; i < n; i++) {
+        cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+        cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+        fast += cost_step(v, vector, err); CHECK(!left);
+    }
+    uint64_t ns = exit_ns() - start;
+    long long insn_end = insn_count();
+    struct cost_counts b = cost_now();
+    cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+    cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+    unsigned pages = cost_pages(v, vector, err); CHECK(!left);
+    cur.tf.cs = cs;
+    double raw = (double)(b.raw - a.raw) / n, ser = (double)(b.ser - a.ser) / n, save = (double)(b.save - a.save) / n;
+    double crit = (double)(b.crit - a.crit) / n, calls = (double)(b.calls - a.calls) / n, slow = (double)(b.slow - a.slow) / n;
+    double route = fast == n ? 1 : 4;     /* crit_end at trap_return; + three trap_dispatch stamps */
+    double p3 = (raw + crit + route) * 42 + ser * (42 + 2 * 130) + save * 30 + calls * 60 + slow * 2400;
+    printf("exit_cost case=%s exits=%u fast=%u host_ns=%llu raw=%.2f ser=%.2f save=%.2f crit=%.2f div=%.2f slow=%.2f "
+           "p3_primitive_cycles=%.0f p3_primitive_us=%.2f vm_pages=%u host_insn=%lld\n", name, n, fast, (unsigned long long)(ns / n),
+           raw, ser, save, crit, calls, slow, p3, p3 / 1130, pages, insn < 0 || insn_end < 0 ? -1 : (insn_end - insn) / n);
+}
+static void exit_cost_bench(void)
+{
+    const unsigned n = 20000;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    struct dosvm *v = exit_vm(false);
+    dosvm_pit_init(v); dosvm_opl_init(v);
+    perf_switch(v);         /* the running VM, as dosvm_task_switch leaves it */
+    const uint8_t in_dx[] = {0xEC, 0x90}, out_dx[] = {0xEE, 0x90}, out20[] = {0xE6, 0x20, 0x90};
+    const uint8_t in40[] = {0xE4, 0x40, 0x90}, pushf[] = {0x9C, 0x90}, popf[] = {0x9D, 0x90};
+    cur.tf.user_ss = 0x2000; cur.tf.user_esp = 0x1000;
+    cost_case(v, "rm_opl_status_388", in_dx, 2, 0x30000, 0x388, 0, 13, 0, n);
+    cost_case(v, "rm_opl_status_220", in_dx, 2, 0x30010, 0x220, 0, 13, 0, n);
+    cost_case(v, "rm_opl_bank1_222", in_dx, 2, 0x30020, 0x222, 0, 13, 0, n);
+    cost_case(v, "rm_opl_index_220", out_dx, 2, 0x30030, 0x220, 0x20, 13, 0, n);
+    cost_case(v, "rm_opl_data_221", out_dx, 2, 0x30040, 0x221, 0x00, 13, 0, n);
+    cost_case(v, "rm_pic_eoi", out20, 3, 0x30050, 0, 0x20, 13, 0, n);
+    cost_case(v, "rm_pit_read_40", in40, 3, 0x30060, 0, 0, 13, 0, n);
+    cost_case(v, "rm_pushf", pushf, 2, 0x30070, 0, 0, 13, 0, n);
+    cost_case(v, "rm_popf", popf, 2, 0x30080, 0, 0, 13, 0, n);
+    cost_case(v, "rm_host_timer", 0, 0, 0x30090, 0, 0, 0x20, 0, n);
+    /* A V86 INT reflected through the IVT (the IRET is the next exit). */
+    const uint8_t int1c[] = {0xCD, 0x1C, 0x90}, iret = 0xCF; const uint16_t vec1c[] = {0, 0x50};
+    CHECK(!dosvm_write(v, 0x500, &iret, 1) && !dosvm_write(v, 0x70, vec1c, 4));
+    cost_case(v, "rm_int_reflect", int1c, 3, 0x300a0, 0, 0, 13, 0, n);
+    perf_switch(0); destroy(v, true); empty();
+    v = exit_vm(true);
+    dosvm_pit_init(v); dosvm_opl_init(v);
+    perf_switch(v);
+    v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+    v->dpmi.cli_settled = true; v->dpmi.cli_miss_tick = 0; if (g_ticks < 5000) g_ticks = 5000;
+    cost_case(v, "pm_opl_status_220", in_dx, 2, 0x300b0, 0x220, 0, 13, 0, n);
+    cost_case(v, "pm_opl_bank1_222", in_dx, 2, 0x300c0, 0x222, 0, 13, 0, n);
+    cost_case(v, "pm_opl_index_220", out_dx, 2, 0x300d0, 0x220, 0x20, 13, 0, n);
+    cost_case(v, "pm_opl_data_221", out_dx, 2, 0x300e0, 0x221, 0x00, 13, 0, n);
+    cost_case(v, "pm_pic_eoi", out20, 3, 0x300f0, 0, 0x20, 13, 0, n);
+    cost_case(v, "pm_host_timer", 0, 0, 0x30100, 0, 0, 0x20, 0, n);
+    /* A DPMI host service from the client: INT 31h AX=0400h (version). */
+    const uint8_t pm31[] = {0xCD, 0x31, 0x90};
+    cost_case(v, "pm_int31_version", pm31, 3, 0x30110, 0, 0x0400, 13, 0x31u << 3 | 2, n);
+    perf_switch(0); destroy(v, true); empty();
+    tsc_clock_hook = 0; g_tsc_per_ms = rate;
+}
 int main(void)
 {
     const unsigned n=20000;
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    exit_cost_bench();
     exit_poll_bench();
     exit_time_bench();
     struct dosvm *v=exit_vm(false);
