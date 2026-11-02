@@ -29,6 +29,10 @@ static uint32_t read_cr3(void) { return cr3; }
 static unsigned invalidations, reloads;
 static void write_cr3(uint32_t p) { cr3=p; reloads++; }
 static void invlpg(uint32_t p) { (void)p; invalidations++; }
+#define CR4_PSE (1u << 4)                 /* fx-tlb: vmm_init's CR4 writes; this fixture never boots it */
+#define CR4_PGE (1u << 7)
+static uint32_t read_cr4(void) { return 0; }
+static void write_cr4(uint32_t v) { (void)v; }
 struct ciuki_boot_info g_boot;
 struct task *g_current;
 volatile uint64_t g_ticks;

@@ -11,6 +11,11 @@ bool mtrr_framebuffer_enable(uint32_t phys, uint32_t bytes);
 /* Runtime only: caller has quiesced/revoked ALL LFB aliases after firmware.
  * Replan for confirmed geometry, reusing only verified OS-owned pairs. */
 bool mtrr_framebuffer_reconfigure(uint32_t phys, uint32_t bytes);
+/* fx-tlb: true when one memory type covers [base, base + size): size is a
+ * power of two of at least 4 KiB, base is size-aligned, every enabled
+ * variable range holds all or none of its 4 KiB granules and no fixed range
+ * applies (Intel SDM Vol. 3A 12.11.9; Pentium III erratum E106). */
+bool mtrr_range_uniform(uint32_t base, uint32_t size);
 void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

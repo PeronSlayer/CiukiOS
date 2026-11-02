@@ -77,6 +77,10 @@ void kmain(uint32_t magic, uint32_t bi_phys)
         klog("[console] quiet boot: log on serial and disk until the desktop starts");
     klog("[mm] usable RAM %u KiB, free DMA %u pages, free NORMAL %u pages",
          pmm_total_usable() * 4, pmm_zone_free(ZONE_DMA), pmm_zone_free(ZONE_NORMAL));
+    struct vmm_tlb tlb;
+    vmm_tlb_state(&tlb);
+    klog("[mm] tlb pse=%u pge=%u large_pages=%u large_ro=%u kernel_tables=%u cpuid_pse=%u cpuid_pge=%u",
+         tlb.pse, tlb.pge, tlb.large, tlb.large_ro, tlb.tables, g_cpu_pse, g_cpu_pge);
     registry_init();
     fpu_init();
     sched_init();

@@ -15,6 +15,11 @@ extern char __text_start[], __rodata_end[];
 #define STACK_SLOTS    1360u
 #define MMIO_REGION    0xF8000000u
 #define MMIO_END       0xFF800000u
+#define LARGE_PAGE     0x400000u
+#ifndef KERNEL_RO_START                     /* host fixtures place a synthetic image */
+#define KERNEL_RO_START ((uint32_t)__text_start)
+#define KERNEL_RO_END   ((uint32_t)__rodata_end)
+#endif
 
 _Static_assert(KSTACK_SIZE % PAGE_SIZE == 0, "kernel stack must contain whole pages");
 _Static_assert(STACK_REGION + STACK_SLOTS * STACK_SLOT <= MMIO_REGION, "kernel stack region");
@@ -23,6 +28,10 @@ static uint32_t kpd_phys;
 static uint32_t *kpd;                        /* via direct map */
 static uint32_t mmio_next = MMIO_REGION;
 static uint8_t stack_slot_used[STACK_SLOTS];
+/* fx-tlb: PTE_G on every kernel leaf once CR4.PGE is on; never on a user
+ * entry (docs/validation/fx-tlb.md, invalidation audit). */
+static uint32_t kglobal;
+static struct vmm_tlb tlb;
 /* Only the PFN descriptor reservation is borrowed before the full RAM map.
  * 4.5 MiB at an arbitrary 4 MiB offset needs at most three page tables. */
 static uint32_t descriptor_boot_pt[3][1024] __attribute__((aligned(4096)));
@@ -47,21 +56,27 @@ static uint32_t *table_va(uint32_t phys) { return (uint32_t *)P2V(phys); }
 static uint32_t *kpte_ptr(uint32_t va)
 {
     uint32_t pde = kpd[va >> 22];
-    if (!(pde & PTE_P))
+    if (!(pde & PTE_P) || (pde & PTE_PS))
         return 0;
     return &table_va(pde & ~0xFFFu)[(va >> 12) & 1023];
 }
 
+/* Kernel leaves only change here. A new translation over a not-present
+ * entry needs no invalidation (Intel SDM Vol. 3A 4.10.4.3); every other
+ * change is followed by INVLPG, which also drops a global entry (SDM
+ * INVLPG). A 4 MiB page is never remapped or split after vmm_init. */
 static void kmap(uint32_t va, uint32_t phys, uint32_t flags)
 {
     uint32_t *pte = kpte_ptr(va);
     if (!pte)
         panic("kmap: no kernel table for %08x", va);
-    *pte = (phys & ~0xFFFu) | flags | PTE_P;
+    *pte = (phys & ~0xFFFu) | flags | PTE_P | kglobal;
 }
 
 static void kunmap(uint32_t va)
 {
+    if (kpd[va >> 22] & PTE_PS)
+        panic("kunmap: %08x is in a 4 MiB page", va);
     uint32_t *pte = kpte_ptr(va);
     if (pte) {
         *pte = 0;
@@ -71,10 +86,50 @@ static void kunmap(uint32_t va)
 
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 
+/* A 4 MiB page reads as the 4 KiB entry that would map the same byte, so
+ * frame checks (ATA DMA, SMBIOS, NDIS residency) see one rule. */
 uint32_t vmm_kernel_pte(uint32_t va)
 {
+    uint32_t pde = kpd[va >> 22];
+    if ((pde & (PTE_P | PTE_PS)) == (PTE_P | PTE_PS))
+        return ((pde & ~(LARGE_PAGE - 1)) | (va & (LARGE_PAGE - 1) & ~0xFFFu)) | (pde & 0x17Fu);
     uint32_t *p = kpte_ptr(va);
     return p ? *p : 0;
+}
+
+void vmm_tlb_state(struct vmm_tlb *out) { *out = tlb; }
+
+/* fx-tlb: a 4 MiB direct-map page for the physical block at `b` only when
+ * one PDE can carry exactly what the 4 KiB entries would: every byte is
+ * E820 RAM and no other descriptor touches it (the 4 KiB map covers RAM
+ * only); no framebuffer alias; not the first 4 MiB (fixed MTRRs and the
+ * uncached A0000-FFFFF window; Linux arch/x86/mm/init.c split_mem_range);
+ * one MTRR type (SDM Vol. 3A 12.11.9, Pentium III erratum E106); wholly
+ * inside or wholly outside the read-only image (CR0.WP keeps W^X).
+ * *flags gets PTE_W, or 0 for a read-only block. */
+static bool direct_large(uint32_t b, uint64_t fb_start, uint64_t fb_end, uint32_t *flags)
+{
+    uint64_t e = (uint64_t)b + LARGE_PAGE, at = b;
+    uint32_t ro = V2P(KERNEL_RO_START), ro_end = V2P(KERNEL_RO_END);
+    if (!g_cpu_pse || b < LARGE_PAGE || e > DIRECT_LIMIT || (fb_end > fb_start && fb_start < e && fb_end > b))
+        return false;
+    *flags = PTE_W;
+    if (KERNEL_RO_START < KERNEL_RO_END && b < ro_end && e > ro) {
+        if (b < ro || e > ro_end) return false;
+        *flags = 0;
+    }
+    for (uint32_t i = 0; i < g_boot.e820_count; i++) {
+        const struct ciuki_e820 *x = &g_boot.e820[i];
+        if (x->type != CBI_E820_RAM && x->length && x->base < e && x->base + x->length > b) return false;
+    }
+    for (bool grew = true; at < e && grew;) {
+        grew = false;
+        for (uint32_t i = 0; i < g_boot.e820_count; i++) {
+            const struct ciuki_e820 *x = &g_boot.e820[i];
+            if (x->type == CBI_E820_RAM && x->base <= at && x->length > at - x->base) { at = x->base + x->length; grew = true; }
+        }
+    }
+    return at >= e && mtrr_range_uniform(b, LARGE_PAGE);
 }
 
 bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags)
@@ -82,6 +137,12 @@ bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags)
     if (!bytes || (physical&4095) || (bytes&4095) || bytes-1>UINT32_MAX-physical) return false;
     uint64_t end=(uint64_t)physical+bytes;
     for (unsigned i=768;i<1024;i++) if (kpd[i]&PTE_P) {
+        if (kpd[i]&PTE_PS) {                 /* fx-tlb: one 4 MiB direct-map page */
+            uint64_t frame=kpd[i]&~0x3FFFFFu;
+            if (frame<end && frame+0x400000u>physical &&
+                (kpd[i]&(PTE_PCD|PTE_PWT))!=(flags&(PTE_PCD|PTE_PWT))) return false;
+            continue;
+        }
         uint32_t *pt=table_va(kpd[i]&~4095u);
         for (unsigned j=0;j<1024;j++) {
             uint32_t p=pt[j], frame=p&~4095u;
@@ -102,19 +163,39 @@ void vmm_init(void)
     mm_claim(kpd_phys, 1, MM_TABLE);
     kpd = table_va(kpd_phys);
     memset(kpd, 0, PAGE_SIZE);
+    uint64_t fb_start = 0, fb_end = 0;
+    if (g_boot.fb_phys && !(g_boot.flags & CBI_F_TEXT_MODE)) {
+        fb_start = g_boot.fb_phys;
+        fb_end = fb_start + (uint64_t)g_boot.fb_pitch * g_boot.fb_height;
+    }
+    /* fx-tlb: CR4.PGE makes every kernel leaf global: a CR3 load (task
+     * switch) keeps the kernel's translations (SDM Vol. 3A 4.10.2.4,
+     * 4.10.4.1). Kernel leaves change only in kmap/kunmap and the MTRR
+     * sequence, which toggles PGE (mtrr.c program_wc). */
+    kglobal = g_cpu_pge ? PTE_G : 0;
+    tlb = (struct vmm_tlb){ .pse = false, .pge = g_cpu_pge };
     /* Every address space copies PDEs 768-1022 at creation (as_create), and
      * they never change afterwards. The CPU sets the accessed flag of a PDE
      * in the directory it walks (Intel SDM Vol. 3A 4.8; the dirty flag only
      * in leaf entries), so a first kernel touch of a 4 MiB region would set
      * it in one copy only. Preset it, as Linux's _KERNPG_TABLE does: kernel
-     * PDEs then stay identical in every directory (f6-21b). */
+     * PDEs then stay identical in every directory (f6-21b). A 4 MiB page
+     * is its own leaf: the CPU sets A and D in the PDE of the directory it
+     * walks, so both are preset (Linux __PAGE_KERNEL has both). */
     for (unsigned i = 768; i < 1023; i++) {
+        uint32_t flags, b = (i - 768) << 22;
+        if (direct_large(b, fb_start, fb_end, &flags)) {
+            kpd[i] = b | flags | PTE_P | PTE_A | PTE_D | PTE_PS | kglobal;
+            tlb.large++; tlb.large_ro += !flags;
+            continue;
+        }
         uint32_t pt = pmm_alloc_zone(ZONE_DMA);
         if (!pt)
             panic("vmm: no page for kernel table %u", i);
         mm_claim(pt, 1, MM_TABLE);
         memset(table_va(pt), 0, PAGE_SIZE);
         kpd[i] = pt | PTE_P | PTE_W | PTE_A;
+        tlb.tables++;
     }
     kpd[1023] = kpd_phys | PTE_P | PTE_W;   /* recursive window */
 
@@ -122,12 +203,7 @@ void vmm_init(void)
     for (uint32_t p = 0; p < 0x100000u; p += PAGE_SIZE)
         kmap(KERNEL_VBASE + p, p, PTE_W | (p >= 0xA0000u ? (PTE_PCD | PTE_PWT) : 0));
 
-    /* Direct map of RAM descriptors. */
-    uint64_t fb_start = 0, fb_end = 0;
-    if (g_boot.fb_phys && !(g_boot.flags & CBI_F_TEXT_MODE)) {
-        fb_start = g_boot.fb_phys;
-        fb_end = fb_start + (uint64_t)g_boot.fb_pitch * g_boot.fb_height;
-    }
+    /* Direct map of RAM descriptors; 4 MiB pages already cover their blocks. */
     for (uint32_t i = 0; i < g_boot.e820_count; i++) {
         const struct ciuki_e820 *e = &g_boot.e820[i];
         if (e->type != CBI_E820_RAM)
@@ -139,6 +215,7 @@ void vmm_init(void)
         if (t > DIRECT_LIMIT)
             t = DIRECT_LIMIT;
         for (uint64_t p = s; p < t; p += PAGE_SIZE) {
+            if (kpd[768 + (uint32_t)(p >> 22)] & PTE_PS) { p |= LARGE_PAGE - PAGE_SIZE; continue; }
             /* Never alias the framebuffer with a cacheable mapping. */
             if (fb_end > fb_start && p + PAGE_SIZE > fb_start && p < fb_end)
                 continue;
@@ -146,10 +223,17 @@ void vmm_init(void)
         }
     }
     /* Kernel text and read-only data are read-only (CR0.WP is set). */
-    for (uint32_t va = (uint32_t)__text_start; va < (uint32_t)__rodata_end; va += PAGE_SIZE)
-        kmap(va, V2P(va), 0);
+    for (uint32_t va = KERNEL_RO_START; va < KERNEL_RO_END; va += PAGE_SIZE)
+        if (!(kpd[va >> 22] & PTE_PS)) kmap(va, V2P(va), 0);
 
+    /* CR4.PSE before the directory holding 4 MiB entries is loaded; PGE
+     * after paging is on (SDM Vol. 3A 2.5: "paging must be enabled ...
+     * before the PGE flag is set"). Neither write runs without CPUID's bit
+     * (i586 parts without PGE, or without PSE, keep 4 KiB entries); the
+     * CR3 load and the PGE change flush the boot map's translations. */
+    if (tlb.large) { write_cr4(read_cr4() | CR4_PSE); tlb.pse = true; }
     write_cr3(kpd_phys);
+    if (kglobal) write_cr4(read_cr4() | CR4_PGE);
 }
 
 static void *map_physical(uint32_t phys, uint32_t bytes, uint32_t flags)
@@ -278,7 +362,9 @@ void kstack_free(void *base)
 
 /* Global alias sampling is incremental even for sparse spaces. The cursor
  * is repaired before teardown can free an address-space owner. No user PTEs
- * are global; inactive spaces flush on their next CR3 load (UP kernel). */
+ * are global and no user PDE is a 4 MiB page (vmm_sample_step stops the
+ * kernel on either), so inactive spaces flush on their next CR3 load, also
+ * with CR4.PGE (UP kernel). */
 #define CIUKI_VMM_SAMPLER 1
 static struct aspace *sample_spaces, *sample_space;
 static uint32_t sample_va;
@@ -338,8 +424,10 @@ bool vmm_sample_step(uint32_t epoch)
     if (!sample_space) { irq_restore(f); return true; }
     struct aspace *as=sample_space;
     uint32_t de=table_va(as->pd_phys)[sample_va>>22];
+    if ((de&(PTE_P|PTE_PS))==(PTE_P|PTE_PS)) panic("vmm: user 4 MiB page %08x at %08x",de,sample_va);
     if (de&PTE_P) {
         uint32_t old=as_sample_page(as,sample_va);
+        if (old&PTE_G) panic("vmm: global user PTE %08x at %08x",old,sample_va);
         /* PTE_OWN also retains PROT_NONE translations. They cannot count as
          * physical references twice and a cleared bit never authorizes reuse. */
         if (old&(PTE_P|0x200u)) {
@@ -489,10 +577,10 @@ int as_replace_pages(struct aspace *as, uint32_t va, const uint32_t *frames,
         if (old & 0x20u) a |= 1u << i;
     }
     /* fx-27: invalidate exactly the changed entries (at most 32, below
-     * Linux's 33-page tlb_single_page_flush_ceiling). The kernel's own
-     * mappings are not global (no CR4.PGE), so a CR3 reload would also
-     * discard every kernel and guest translation the rest of the exit and
-     * the guest's next instructions need (Intel SDM Vol. 3A 4.10.4.1).
+     * Linux's 33-page tlb_single_page_flush_ceiling). A CR3 reload would
+     * discard every guest translation (and, without CR4.PGE, every kernel
+     * one) the rest of the exit and the guest's next instructions need
+     * (Intel SDM Vol. 3A 4.10.4.1).
      * INVLPG of an entry whose D was cleared makes the CPU set D again on
      * the next native store, so the next collection still sees it.
      * fx-doswin3: only a changed entry whose replaced value had A (or D) set.
@@ -502,16 +590,19 @@ int as_replace_pages(struct aspace *as, uint32_t va, const uint32_t *frames,
      * TLB Use"; this includes speculative and prefetch translations), and
      * every path that clears A in a present entry invalidates it while its
      * space is current (this function, as_sample_page, dosvm_pool
-     * pte_sample; a CR3 load flushes the others: no CR4.PGE), so an entry
+     * pte_sample; a CR3 load flushes the others: user entries are never
+     * global, fx-tlb), so an entry
      * replaced with A clear has no TLB entry to invalidate; SDM 5.10.4.3
      * "Optional Invalidation": changing the accessed flag from 0 to 1 needs
      * no invalidation (assuming one was performed when it last changed from
      * 1 to 0), "because no TLB entry or paging-structure cache entry is
      * created with information from a paging-structure entry in which the
      * accessed flag is 0". Preconditions, revisit if any changes: one CPU
-     * (no application processor is started, so no other TLB), CR4.PGE and
-     * CR4.PCIDE clear (entry.asm clears PGE; nothing sets either), and the
-     * A 1->0 writers named above invalidate while their space is current.
+     * (no application processor is started, so no other TLB), no global
+     * user entry (vmm_init sets CR4.PGE for kernel leaves only, fx-tlb;
+     * vmm_sample_step panics on a global user PTE), CR4.PCIDE clear
+     * (nothing sets it), and the A 1->0 writers named above invalidate
+     * while their space is current.
      * FreeBSD's i386 pmap_enter applies the same rule on every x86 vendor
      * (sys/i386/i386/pmap.c: invalidate only when the old PTE had PG_A),
      * the basis for the baseline's AMD desktops. INVLPG is a serializing instruction

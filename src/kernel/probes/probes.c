@@ -462,6 +462,10 @@ static int probe_protection(void)
             user_paths++;
         if (!(pd[i] & PTE_P))
             continue;
+        if (pd[i] & PTE_PS) {               /* fx-tlb: a 4 MiB page is its own leaf */
+            mapped += 1024;
+            continue;
+        }
         uint32_t *pt = P2V(pd[i] & ~0xFFFu);
         for (unsigned j = 0; j < 1024; j++) {
             if (!(pt[j] & PTE_P))

@@ -79,6 +79,37 @@ static bool range_safe(const struct mtrr_state *s, uint64_t base, uint64_t size,
     return true;
 }
 
+/* fx-tlb: a variable pair matches a granule when (address ^ base) & mask
+ * is zero over the address bits (SDM 12.11.2.3). Inside a size-aligned
+ * block only the mask bits below `size` vary: none set, every granule
+ * shares the block's membership; some set, the block holds both members
+ * and non-members unless its upper bits already miss the pair. Exact for
+ * discontinuous masks too. Without MTRRs (or with them disabled: all UC)
+ * the PTE alone decides. Read-only: no MSR or CR is written. */
+bool mtrr_range_uniform(uint32_t base, uint32_t size)
+{
+    uint32_t a, b, c, d;
+    if (size < PAGE_SIZE || (size & (size - 1)) || (base & (size - 1))) return false;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) return true;
+    cpuid(1, &a, &b, &c, &d);
+    if (!(d & (1u << 12))) return true;
+    if (!(d & (1u << 5))) return false;         /* MTRRs present but unreadable */
+    uint64_t cap = rdmsr(MTRR_CAP), def = rdmsr(MTRR_DEF);
+    if (!(def & MTRR_ENABLE)) return true;
+    if (base < 0x100000u && (cap & MTRR_CAP_FIXED) && (def & MTRR_FIXED)) return false;
+    uint64_t inside = (uint64_t)size - 1;
+    for (unsigned i = 0; i < (cap & 0xFF); i++) {
+        uint64_t mask = rdmsr(MTRR_BASE + 2 * i + 1);
+        if (!(mask & MTRR_VALID)) continue;
+        mask &= ~0xFFFull;
+        if (!(mask & inside)) continue;
+        if (((base ^ rdmsr(MTRR_BASE + 2 * i)) & mask & ~inside) != 0) continue;
+        return false;
+    }
+    return true;
+}
+
 /* Pure range planning against a synthetic/BIOS MSR snapshot. No MSR writes
  * occur unless the entire one- or two-pair plan has been accepted. */
 static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t bytes,

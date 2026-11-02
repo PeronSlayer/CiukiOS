@@ -39,7 +39,16 @@ bool reboot_pci_reset(const struct reboot_ops *ops, void *ctx)
     return hard_reset(ops, ctx);
 }
 #ifndef REBOOT_HOST
-static void disable(void *ctx) { (void)ctx; __asm__ volatile("cli" ::: "memory"); }
+/* fx-tlb: the keyboard pulse and the triple fault are a CPU INIT, and on the
+ * Pentium III INIT may keep global TLB entries (specification update
+ * 244453-058, E68/E101). Clearing CR4.PGE flushes them (SDM Vol. 3A
+ * 4.10.4.1) and no later fill is global. */
+static void disable(void *ctx)
+{
+    (void)ctx; __asm__ volatile("cli" ::: "memory");
+    uint32_t cr4 = read_cr4();
+    if (cr4 & CR4_PGE) write_cr4(cr4 & ~CR4_PGE);
+}
 static uint8_t status(void *ctx) { (void)ctx; return inb(0x64); }
 static void pulse(void *ctx) { (void)ctx; outb(0x64, 0xfe); }
 static void delay(void *ctx) { (void)ctx; outb(0x80, 0); }

@@ -67,7 +67,8 @@ unsigned pmm_reservations(const struct pmm_reservation **out);
 #define PTE_PCD  0x010u
 #define PTE_A    0x020u
 #define PTE_D    0x040u
-#define PTE_G    0x100u
+#define PTE_PS   0x080u                    /* PDE: 4 MiB page (CR4.PSE) */
+#define PTE_G    0x100u                    /* kernel leaves only (CR4.PGE) */
 /* Only for raw device address spaces (as.memory == NULL). Not a UA shared
  * page: this alias never owns, releases, copies or changes the backing. */
 #define PTE_BORROWED 0x800u
@@ -90,7 +91,10 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes);
 /* All console/presenter aliases must be revoked before runtime replacement. */
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
-uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0 */
+uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0; a 4 MiB page as its 4 KiB view */
+/* fx-tlb: CR4.PSE/PGE as vmm_init left them, for the boot record. */
+struct vmm_tlb { bool pse, pge; uint32_t large, large_ro, tables; };
+void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
 bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
@@ -126,7 +130,8 @@ int as_seal_borrowed(struct aspace *, uint32_t va, uint32_t phys);
  * D/A bits as page masks, clear D, and INVLPG each changed entry of the
  * active AS (fx-27: never a whole-TLB CR3 reload) whose replaced value had
  * A or D set (fx-doswin3; Intel SDM Vol. 3A 5.10.2.3, 5.10.4.3). Valid only
- * on one CPU with CR4.PGE and CR4.PCIDE clear, with every A 1->0 writer
+ * on one CPU with CR4.PCIDE clear and no global user entry (CR4.PGE marks
+ * kernel leaves only, fx-tlb), with every A 1->0 writer
  * invalidating while its space is current (vmm.c as_replace_pages).
  * frames == NULL keeps frames/permissions (dirty collection only). */
 int as_replace_pages(struct aspace *, uint32_t va, const uint32_t *frames,

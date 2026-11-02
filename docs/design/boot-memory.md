@@ -745,6 +745,18 @@ No boot-info ABI bits or fields are added.
   ranges whose pages all share the same permissions and cache attributes.
   The kernel image (read-only text and data), guard pages and MMIO always
   use 4 KiB pages. PGE MAY mark kernel pages global.
+  fx-tlb (2026-11-02, [validation](../validation/fx-tlb.md)): `vmm_init`
+  maps a 4 MiB direct-map block with one PDE (A and D preset, so it stays
+  bit-identical in every directory) only when CPUID reports PSE, the block
+  lies at or above 4 MiB, every byte is E820 RAM with no other descriptor in
+  it, no framebuffer overlaps it, the MTRRs give it one memory type, and it
+  is wholly outside the read-only image range (or wholly inside it, then
+  read-only). Other blocks, the image's mixed blocks, stacks and MMIO keep
+  4 KiB entries. When CPUID reports PGE, every kernel leaf carries G and
+  CR4.PGE is set after the CR3 load; no user entry is ever global. Kernel
+  leaves change only through `kmap`/`kunmap` (INVLPG) and the MTRR sequence
+  (PGE toggle); 4 MiB pages never change after boot. The boot record
+  `[mm] tlb` states the result.
 - Kernel pages are supervisor-only; `CR0.WP = 1`; kernel text and read-only
   data are mapped read-only.
 - RAM above 768 MiB is ignored and logged in F0–F4 (the targets have at most

@@ -7,6 +7,11 @@
  * two directories cloned around runtime kernel allocations, replaying the
  * QEMU run of image 8af310c2 (cr3_b=01bff000, pfn_b=7168: the first page of
  * the 28-32 MiB direct-map region was zeroed after both clones).
+ * fx-tlb: the same production vmm_init with CPUID's PSE/PGE bits: 4 MiB
+ * direct-map pages only on whole RAM blocks of one MTRR type outside the
+ * first 4 MiB and any framebuffer, read-only only inside the image's
+ * read-only range, global kernel leaves, never a global user entry, CR4.PSE
+ * before the CR3 load and CR4.PGE after it, and the 4 KiB fallback.
  * No privileged instruction is executed. ASan/UBSan host harness.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -19,9 +24,18 @@
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL kernel_pde:%d %s\n", __LINE__, #x); failures++; } } while (0)
 struct ciuki_boot_info g_boot;
-static uint32_t host_cr3;
+static uint32_t host_cr3, host_cr4, cr4_at_load;
 static uint32_t host_read_cr3(void) { return host_cr3; }
-static void host_write_cr3(uint32_t value) { host_cr3 = value; }
+static void host_write_cr3(uint32_t value) { host_cr3 = value; cr4_at_load = host_cr4; }
+static uint32_t host_read_cr4(void) { return host_cr4; }
+static void host_write_cr4(uint32_t value) { host_cr4 = value; }
+bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
+/* Two memory types inside the 4 MiB block at `split`, when nonzero. */
+#define LARGE_PAGE_TEST 0x400000u
+static uint32_t mtrr_split;
+bool mtrr_range_uniform(uint32_t base, uint32_t size)
+{ return !mtrr_split || mtrr_split + LARGE_PAGE_TEST <= base || base + size <= mtrr_split; }
+static uint32_t test_ro_start, test_ro_end;    /* kernel VAs of the read-only image */
 static void host_invlpg(uint32_t va) { (void)va; }
 static uint32_t host_irq_save(void) { return 0x200; }
 static void host_irq_restore(uint32_t flags) { (void)flags; }
@@ -47,10 +61,14 @@ void pmm_free(uint32_t phys) { (void)phys; }
 #define irq_restore host_irq_restore
 #define read_cr3 host_read_cr3
 #define write_cr3 host_write_cr3
+#define read_cr4 host_read_cr4
+#define write_cr4 host_write_cr4
 #define invlpg host_invlpg
+#define KERNEL_RO_START test_ro_start
+#define KERNEL_RO_END test_ro_end
 #undef P2V
 #define P2V(p) ((void *)(ram + (uint32_t)(p)))
-#define __rodata_end __text_start        /* no kernel image to protect here */
+#define __rodata_end __text_start        /* the image range comes from test_ro_* */
 char __text_start[1];
 #include "../../src/kernel/core/vmm.c"
 
@@ -61,6 +79,7 @@ static void cpu_access(uint32_t cr3, uint32_t va, bool write)
     CHECK(*pde & PTE_P);
     if (!(*pde & PTE_P)) return;
     *pde |= PTE_A;
+    if (*pde & PTE_PS) { *pde |= write ? PTE_D : 0; return; }   /* the PDE is the leaf */
     uint32_t *pte = &((uint32_t *)P2V(*pde & ~0xFFFu))[(va >> 12) & 1023];
     CHECK(*pte & PTE_P);
     *pte |= PTE_A | (write ? PTE_D : 0);
@@ -122,9 +141,118 @@ static unsigned replay(bool preset, unsigned *after_spawn, unsigned *first_index
     CHECK(vmm_kernel_pte(KERNEL_VBASE + 0x2400000u) & PTE_A);
     return errors;
 }
+/* fx-tlb: one boot of the production vmm_init on a 512 MiB machine with a
+ * split RAM map, an ACPI tail, a reserved page at 100 MiB, a framebuffer at
+ * 24 MiB, two MTRR types inside 32-36 MiB and a read-only image range. */
+#define MIB(n) ((uint32_t)(n) << 20)
+static void tlb_boot(bool pse, bool pge, uint32_t ro_start, uint32_t ro_end)
+{
+    memset(ram, 0, sizeof(ram)); next_page = 0x1000;
+    memset(&g_boot, 0, sizeof(g_boot)); mmio_next = MMIO_REGION; memset(stack_slot_used, 0, sizeof(stack_slot_used));
+    sample_spaces = sample_space = 0; sample_va = 0;
+    g_cpu_pse = pse; g_cpu_pge = pge; host_cr4 = 0; host_cr3 = 0; cr4_at_load = ~0u;
+    mtrr_split = MIB(32); test_ro_start = ro_start; test_ro_end = ro_end;
+    const struct ciuki_e820 map[] = {
+        {.base = 0, .length = 0x9F000, .type = CBI_E820_RAM},
+        {.base = MIB(1), .length = MIB(66) - MIB(1), .type = CBI_E820_RAM},
+        {.base = MIB(66), .length = MIB(100) - MIB(66), .type = CBI_E820_RAM},   /* block 16 spans two entries */
+        {.base = MIB(100), .length = PAGE_SIZE, .type = 2},
+        {.base = MIB(100) + PAGE_SIZE, .length = MIB(510) - MIB(100) - PAGE_SIZE, .type = CBI_E820_RAM},
+        {.base = MIB(510), .length = MIB(2), .type = 3},
+    };
+    g_boot.e820_count = ARRAY_SIZE(map);
+    memcpy(g_boot.e820, map, sizeof(map));
+    g_boot.fb_phys = MIB(24); g_boot.fb_pitch = 4096; g_boot.fb_height = 256;   /* 1 MiB inside RAM */
+    vmm_init();
+    CHECK(host_cr3 == vmm_kernel_pd());
+}
+static bool small_block(unsigned b, bool ro_block1)
+{ return b == 0 || b == 6 || b == 8 || b == 25 || b >= 127 || (b == 1 && !ro_block1); }
+static void tlb_tests(void)
+{
+    /* PSE and PGE, block 1 wholly read-only image (the layout that allows it). */
+    tlb_boot(true, true, KERNEL_VBASE + MIB(4), KERNEL_VBASE + MIB(8));
+    struct vmm_tlb t; vmm_tlb_state(&t);
+    CHECK(t.pse && t.pge && t.large == 123 && t.large_ro == 1 && t.tables == 255 - 123);
+    CHECK(cr4_at_load == CR4_PSE && host_cr4 == (CR4_PSE | CR4_PGE));    /* PSE before CR3, PGE after */
+    for (unsigned b = 0; b < 255; b++) {
+        uint32_t pde = kpd[768 + b];
+        if (b >= 192 || small_block(b, true)) {
+            CHECK((pde & (PTE_P | PTE_PS | PTE_W | PTE_A | PTE_U)) == (PTE_P | PTE_W | PTE_A) && !(pde & PTE_G));
+            continue;
+        }
+        CHECK(pde == ((b << 22) | (b == 1 ? 0 : PTE_W) | PTE_P | PTE_A | PTE_D | PTE_PS | PTE_G));
+    }
+    /* The 4 KiB view of a 4 MiB page: frame of that byte, the PDE's bits. */
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(40) + 0x12345) == (MIB(40) + 0x12000 + (PTE_P | PTE_W | PTE_A | PTE_D | PTE_G)));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(5)) == (MIB(5) + (PTE_P | PTE_A | PTE_D | PTE_G)));
+    /* Small blocks: global 4 KiB leaves, holes and the framebuffer unmapped. */
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(2)) == (MIB(2) | PTE_P | PTE_W | PTE_G));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + 0xB8000) == (0xB8000 | PTE_P | PTE_W | PTE_PCD | PTE_PWT | PTE_G));
+    CHECK(!vmm_kernel_pte(KERNEL_VBASE + MIB(24)) && !vmm_kernel_pte(KERNEL_VBASE + MIB(25) - PAGE_SIZE));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(25)) == (MIB(25) | PTE_P | PTE_W | PTE_G));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(33)) == (MIB(33) | PTE_P | PTE_W | PTE_G));
+    CHECK(!vmm_kernel_pte(KERNEL_VBASE + MIB(100)));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(100) + PAGE_SIZE) == ((MIB(100) + PAGE_SIZE) | PTE_P | PTE_W | PTE_G));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(508)) == (MIB(508) | PTE_P | PTE_W | PTE_G));
+    CHECK(!vmm_kernel_pte(KERNEL_VBASE + MIB(510)));
+    /* Cache-alias refusal sees the 4 MiB pages' write-back attribute. */
+    CHECK(vmm_cache_alias_ok(MIB(40), PAGE_SIZE, 0) && !vmm_cache_alias_ok(MIB(40), PAGE_SIZE, PTE_PCD | PTE_PWT));
+    CHECK(vmm_cache_alias_ok(MIB(24), MIB(1), PTE_PCD | PTE_PWT));
+    /* Runtime kernel mappings are global and invalidated (MMIO, stacks). */
+    uint32_t *mmio = vmm_map_mmio(0xFEB00000u, PAGE_SIZE, true);
+    CHECK(mmio && vmm_kernel_pte((uint32_t)(uintptr_t)mmio) == (0xFEB00000u | PTE_P | PTE_W | PTE_PCD | PTE_PWT | PTE_G));
+    void *stack = kstack_alloc();
+    CHECK(stack && !(vmm_kernel_pte(kstack_guard_va(stack)) & PTE_P) && (vmm_kernel_pte((uint32_t)(uintptr_t)stack) & PTE_G));
+    /* User spaces copy the 4 MiB PDEs bit for bit and hold no global entry;
+     * kernel touches under either directory keep them identical. */
+    static struct aspace a, b;
+    CHECK(!as_create(&a) && !as_create(&b));
+    CHECK(!as_map(&a, 0x400000u, MIB(40), PTE_W | PTE_U | PTE_G | PTE_PS));
+    uint32_t pte = 0; CHECK(as_lookup(&a, 0x400000u, &pte) && !(pte & (PTE_G | PTE_PS)));
+    CHECK(!(((uint32_t *)P2V(a.pd_phys))[1] & (PTE_G | PTE_PS)));
+    kernel_zero(a.pd_phys, MIB(44), 3 * PAGE_SIZE);
+    kernel_zero(vmm_kernel_pd(), MIB(48), PAGE_SIZE);
+    kernel_zero(b.pd_phys, MIB(52), PAGE_SIZE);
+    unsigned first; CHECK(!shared_kernel_errors(&a, &b, &first));
+    uint32_t frames[1] = {MIB(41)}; CHECK(!as_replace_pages(&a, 0x400000u, frames, 1, PTE_W | PTE_U | PTE_G, 0, 0));
+    CHECK(as_lookup(&a, 0x400000u, &pte) && !(pte & PTE_G));
+    for (unsigned n = 0; n < 4096 && !vmm_sample_step(1); n++) ;   /* panics on a global user PTE */
+    as_destroy(&a); as_destroy(&b);
+
+    /* The real image layout (1 MiB to 5.3 MiB read-only): block 1 mixes
+     * read-only and writable bytes and stays 4 KiB, read-only text pages. */
+    tlb_boot(true, true, KERNEL_VBASE + MIB(1), KERNEL_VBASE + 0x549000u);
+    vmm_tlb_state(&t);
+    CHECK(t.large == 122 && t.large_ro == 0 && !(kpd[769] & PTE_PS));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(5)) == (MIB(5) | PTE_P | PTE_G));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + 0x549000u) == (0x549000u | PTE_P | PTE_W | PTE_G));
+
+    /* PGE without PSE: no CR4.PSE write, 4 KiB global leaves. */
+    tlb_boot(false, true, 0, 0);
+    vmm_tlb_state(&t);
+    CHECK(!t.pse && t.pge && !t.large && t.tables == 255 && cr4_at_load == 0 && host_cr4 == CR4_PGE);
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(40)) == (MIB(40) | PTE_P | PTE_W | PTE_G));
+
+    /* PSE without PGE (an i586 part): 4 MiB pages, nothing global. */
+    tlb_boot(true, false, 0, 0);
+    vmm_tlb_state(&t);
+    CHECK(t.pse && !t.pge && t.large == 123 && host_cr4 == CR4_PSE && cr4_at_load == CR4_PSE);
+    CHECK(kpd[778] == ((10u << 22) | PTE_P | PTE_W | PTE_A | PTE_D | PTE_PS));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(2)) == (MIB(2) | PTE_P | PTE_W));
+
+    /* Neither: the directory before fx-tlb, CR4 never written. */
+    tlb_boot(false, false, 0, 0);
+    vmm_tlb_state(&t);
+    CHECK(!t.pse && !t.pge && !t.large && t.tables == 255 && host_cr4 == 0 && cr4_at_load == 0);
+    for (unsigned i = 768; i < 1023; i++) CHECK(!(kpd[i] & (PTE_PS | PTE_G)));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(40)) == (MIB(40) | PTE_P | PTE_W));
+    g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
+}
 int main(void)
 {
     unsigned spawn_errors, index, total; uint32_t xor;
+    tlb_tests();
     total = replay(false, &spawn_errors, &index, &xor);
     printf("f6-21b negative control (PDE without the accessed flag): after the two spawns shared_kernel_errors=%u first=%u xor=%03x; "
            "after the jitter buffer and a syscall touch %u\n", spawn_errors, index, xor, total);
@@ -136,6 +264,7 @@ int main(void)
     CHECK((kpd[1023] & ~0xFFFu) == vmm_kernel_pd() && !(kpd[1023] & PTE_U));
     if (failures) { printf("kernel_pde: %u/%u checks failed\n", failures, checks); return 1; }
     printf("f6-21b kernel PDEs: preset accessed flag keeps 768-1022 identical in every directory across runtime kernel "
-           "allocations (probe spawn, 256 KiB jitter buffer, syscall under a process CR3); %u checks PASS\n", checks);
+           "allocations (probe spawn, 256 KiB jitter buffer, syscall under a process CR3); fx-tlb 4 MiB/global kernel "
+           "pages, W^X, holes, MTRR split, user entries never global, PSE/PGE fallbacks; %u checks PASS\n", checks);
     return 0;
 }

@@ -379,12 +379,44 @@ static void firmware_mapping_tests(void)
     CHECK(!vmm_kernel_pte(MMIO_END-2*PAGE_SIZE) && !vmm_kernel_pte(MMIO_END-PAGE_SIZE));
     puts("VMM firmware window: bounded read-only supervisor PTEs, offsets, guard, revoke/TLB invalidation, 4 GiB bounds and arena exhaustion PASS");
 }
+/* fx-tlb: one memory type per 4 MiB direct-map page (SDM Vol. 3A 12.11.9,
+ * Pentium III E106). Read-only: no MSR or CR write, no cache disable. */
+static void uniform_tests(void)
+{
+    const uint32_t M = 1u << 20;
+    fresh();
+    CHECK(mtrr_range_uniform(4 * M, 4 * M) && mtrr_range_uniform(124 * M, 4 * M));   /* inside BIOS WB 0-128 MiB */
+    CHECK(mtrr_range_uniform(128 * M, 4 * M) && mtrr_range_uniform(0xE0000000, 4 * M)); /* outside every pair */
+    CHECK(!mtrr_range_uniform(0, 4 * M));                                             /* fixed ranges */
+    CHECK(!mtrr_range_uniform(2 * M, 4 * M) && !mtrr_range_uniform(4 * M, 3 * M) && !mtrr_range_uniform(4 * M, 2048));
+    bios_range(1, 33 * M, M, 0);                     /* a 1 MiB UC hole inside one block */
+    CHECK(!mtrr_range_uniform(32 * M, 4 * M) && mtrr_range_uniform(36 * M, 4 * M) && mtrr_range_uniform(28 * M, 4 * M));
+    CHECK(mtrr_range_uniform(33 * M, M) && mtrr_range_uniform(32 * M, M));
+    bios_range(1, 32 * M, 8 * M, 0);                 /* a whole-block override: one type */
+    CHECK(mtrr_range_uniform(32 * M, 4 * M) && mtrr_range_uniform(36 * M, 4 * M) && !mtrr_range_uniform(32 * M, 16 * M));
+    bios_range(1, 0x100000000ull, 4 * M, 0);         /* upper address bits miss the block */
+    CHECK(mtrr_range_uniform(0, 8 * M) == false && mtrr_range_uniform(4 * M, 4 * M));
+    fresh(); bios_range(1, 0, 4 * M, 0);
+    msrs[0x203] &= ~(1ull << 23);                    /* discontinuous mask: 0-4 and 8-12 MiB */
+    CHECK(mtrr_range_uniform(4 * M, 4 * M) && mtrr_range_uniform(8 * M, 4 * M) && !mtrr_range_uniform(8 * M, 8 * M));
+    msrs[0x203] |= 1ull << 21;                       /* now the low 2 MiB of 0-4 and 8-12 MiB */
+    CHECK(!mtrr_range_uniform(8 * M, 4 * M) && mtrr_range_uniform(4 * M, 4 * M) && mtrr_range_uniform(16 * M, 4 * M));
+    msrs[0x203] &= ~MTRR_VALID; CHECK(mtrr_range_uniform(4 * M, 4 * M));
+    fresh(); bios_range(1, 33 * M, M, 0); msrs[MTRR_DEF] &= ~MTRR_ENABLE;   /* all UC: one type */
+    CHECK(mtrr_range_uniform(32 * M, 4 * M) && mtrr_range_uniform(0, 4 * M));
+    fresh(); bios_range(1, 33 * M, M, 0); leaf_features &= ~(1u << 12);      /* no MTRRs */
+    CHECK(mtrr_range_uniform(32 * M, 4 * M));
+    fresh(); bios_range(1, 33 * M, M, 0); leaf_features &= ~(1u << 5);       /* MTRRs without RDMSR */
+    CHECK(!mtrr_range_uniform(32 * M, 4 * M));
+    fresh(); leaf_max = 0; CHECK(mtrr_range_uniform(32 * M, 4 * M));
+    fresh(); CHECK(mtrr_range_uniform(32 * M, 4 * M) && !msr_writes && !event_count);
+}
 int main(void)
 {
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
         sequence_tests(g, i, s);
-    gating_tests(); mapping_tests(); runtime_mapping_tests(); firmware_mapping_tests();
+    gating_tests(); mapping_tests(); runtime_mapping_tests(); firmware_mapping_tests(); uniform_tests();
     printf("MTRR host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }
