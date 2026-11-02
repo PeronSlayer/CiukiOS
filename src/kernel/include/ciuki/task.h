@@ -101,11 +101,18 @@ struct task {
     /* Completed blocked intervals, independent of sampled CPU time. */
     uint64_t blocked_ticks, blocked_since;
     bool blocked_open;
+    /* fx-acc10: the part of blocked_ticks spent in a Win32 call that is a
+     * declared wait (w32_deliberate_wait at the block: WaitFor*, Sleep, a
+     * USER channel receive or poll, a service wait). Diagnostic only. */
+    bool blocked_deliberate;
+    uint64_t deliberate_blocked_ticks;
     uint32_t w32_wait_kind;
     bool w32_deliberate_wait; /* private latency policy, not a wire record */
     uint32_t w32_wait_timeout; /* W32_INFINITE or requested milliseconds */
     uint32_t w32_activity_pid, w32_activity_tid; /* private diagnostic identity */
     uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
+    uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */
+    uint32_t w32_activity_long_op, w32_activity_long_action, w32_activity_long_ms; /* longest call ended in the window */
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;

@@ -221,6 +221,14 @@ static inline int desk_task_visible(const struct desk_client *c)
     return c->window && (c->version!=DESK_V3_VERSION ||
         ((c->v3_style&3)!=DESK_V3_TOOL && !c->owner_id && c->minimized!=2));
 }
+/* fx-acc10: a client the liveness PING covers. desk_tick sends PINGs and
+ * desktop_pause_ns takes PING deadlines from exactly this set; a hidden
+ * window (minimized==2) has neither, as fx-q3shortcut decided. */
+static inline int desk_ping_tracked(const struct desk_client *c)
+{
+    return c->channel>=0 && c->hello && c->minimized!=2 &&
+        (c->version!=DESK_V3_VERSION || c->window);
+}
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
     int (*info)(int, struct ciuki_surface_info *);

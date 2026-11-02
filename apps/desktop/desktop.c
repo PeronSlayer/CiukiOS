@@ -223,7 +223,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     reason=PAUSE_PING;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
-        if (c->channel<0 || !c->hello || (c->version==DESK_V3_VERSION && !c->window)) continue;
+        /* fx-acc10: exactly the clients desk_tick pings (client.c). A hidden
+         * window (minimized==2: VISE's CabinetWClass folder windows, dialogs
+         * created hidden) is never pinged, so its next_ping_ns stays in the
+         * past; counting it turned every wait into 1 ms. On beta-img10 the
+         * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
+         * for the six minutes the installer kept its hidden folder windows. */
+        if (!desk_ping_tracked(c)) continue;
         if (!c->ping_pending && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }

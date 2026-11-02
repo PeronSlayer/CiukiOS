@@ -128,6 +128,49 @@ def available_memory():
     return int(match[1])*1024
 
 
+# fx-acc10: FUSE mountpoints of the runner's qemu-storage-daemon exports.
+def _mountinfo_path(field):
+    """/proc/self/mountinfo escapes space, tab, newline and backslash as octal."""
+    return re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),field)
+
+
+def fuse_mounted(target,mountinfo=Path('/proc/self/mountinfo')):
+    """True when target is a FUSE mountpoint. os.path.ismount cannot tell: on a
+    dead connection its lstat fails with ENOTCONN and it answers False."""
+    target=os.path.abspath(target)
+    try:text=Path(mountinfo).read_text(errors='replace')
+    except OSError:return False
+    for line in text.splitlines():
+        fields=line.split(' ')
+        if '-' not in fields or len(fields)<5:continue
+        kind=fields[fields.index('-')+1]
+        if _mountinfo_path(fields[4])==target and (kind=='fuse' or kind.startswith('fuse.')):return True
+    return False
+
+
+def fuse_detach(target):
+    """Lazily detach a FUSE mountpoint this user owns; True when it is gone."""
+    for tool in ('fusermount3','fusermount'):
+        if not shutil.which(tool):continue
+        try:subprocess.run([tool,'-u','-z','--',str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        except (OSError,subprocess.SubprocessError):continue
+        if not fuse_mounted(target):return True
+    return not fuse_mounted(target)
+
+
+def fuse_mounts_below(root,mountinfo=Path('/proc/self/mountinfo')):
+    """FUSE mountpoints at or below root (a pruned run's stale export)."""
+    root=os.path.abspath(root);found=[]
+    try:text=Path(mountinfo).read_text(errors='replace')
+    except OSError:return found
+    for line in text.splitlines():
+        fields=line.split(' ')
+        if '-' not in fields or len(fields)<5:continue
+        kind=fields[fields.index('-')+1];path=_mountinfo_path(fields[4])
+        if (kind=='fuse' or kind.startswith('fuse.')) and (path==root or path.startswith(root+os.sep)):found.append(path)
+    return found
+
+
 def _entries(root):
     """(path, lstat) of everything below root. Parallel runs create and delete
     files while another slot walks (a live run replaces pace.ppm every second;
@@ -197,6 +240,10 @@ def prune(suite_root, keep=5, active_seconds=1800):
     runs.sort(key=lambda r:r[0],reverse=True)
     for _,own,p in runs[keep:]:
         if now-newest(p,own) < active_seconds: continue
+        # fx-acc10: an export daemon killed before its unmount left the run's
+        # check-volume.raw mounted (ENOTCONN); rmtree cannot unlink a
+        # mountpoint (EBUSY). The run is inactive, so detach it first.
+        for mount in fuse_mounts_below(p): fuse_detach(mount)
         shutil.rmtree(p,onexc=vanished)
 
 
