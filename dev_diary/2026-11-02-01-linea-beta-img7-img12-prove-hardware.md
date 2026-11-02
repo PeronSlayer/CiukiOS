@@ -1,6 +1,6 @@
 # Linea Beta: immagini da img7 a img12, prove su hardware reale e correzioni
 
-- **Data:** 2026-11-02 11:50
+- **Data:** 2026-11-02 11:43
 - **Tipo:** integrazione, modifica, verifica, decisione
 
 ## Fatti
