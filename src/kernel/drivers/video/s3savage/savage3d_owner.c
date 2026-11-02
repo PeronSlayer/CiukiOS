@@ -72,8 +72,9 @@ static bool probe_finished;
 /* fx-accellost: one deferred retry of a contended background attempt. */
 #define SAVAGE3D_PROBE_RETRY_MS 10000u
 static bool background_run, probe_deferred, probe_retried;
-/* A read-only refusal is deterministic for the device: once per boot. */
-static bool state_unreadable;
+/* A read-only refusal is deterministic for the device: once per boot.
+ * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
+static bool state_unreadable, refused_boot;
 static struct kwait probe_wait;
 static bool desktop_ready;
 static uint32_t desktop_generation;
@@ -118,7 +119,7 @@ static bool engine_restored(void)
 }
 static bool optional_contained(const char *gate)
 {
-    if (!optional_reason) return !budget_reason && !device.lost && !optional_stop;
+    if (!optional_reason) return !budget_reason && !device.lost && !device.refused && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
     klog("[3d] probe phase=optional_refused gate=%s reason=%s width=%u height=%u restored=1 marker=clear_pending elapsed_us=%llu",
@@ -420,7 +421,12 @@ int savage3d_owner_stop(struct savage2d *engine)
 }
 static void qualification(void);
 /* fx-savage3d trial evidence: the first minimum job's firmware registers,
- * each as BAR0 offset and value, the MM48C24 handling and the job time. */
+ * each as BAR0 offset and value, the MM48C24 handling and the job time.
+ * fx-savage3d2: restored= is the MM48C24 readback at the end of the job
+ * (left=1: still in S3's configuration because the engine never proved
+ * idle), then the documents the sequence follows and one record per step
+ * with the 2D owner's MM48C60 status (FIFO = used entries) and MM48C64
+ * event before and after it. */
 static void log_registers(const struct pci_func *pci)
 {
     const struct savage3d_evidence *v=&device.evidence;
@@ -428,9 +434,19 @@ static void log_registers(const struct pci_func *pci)
     klog("[3d] probe phase=registers bar0=%08x mm48c24=%08x mm48c18=%08x mm48c60=%08x mm48c64=%08x mm48c40=%08x mm850c=%08x mm48584=%08x mm485d4=%08x",
         pci ? pci->bar[0]&~15u : 0,v->bci_power,v->bci_control,v->status,v->event,v->tile0,v->agd,
         v->local_ctrl,v->zbuf_ctrl);
-    klog("[3d] probe phase=power firmware=%08x action=%s wrote=%08x readback=%08x restored=%08x job_us=%llu job_done=%u refusal=%s",
-        v->bci_power,v->power_written ? "vendor" : "kept",v->power_written,v->power_readback,v->power_restored,
+    klog("[3d] probe phase=power firmware=%08x clock3d=%s action=%s wrote=%08x readback=%08x restored=%08x left=%u job_us=%llu job_done=%u refusal=%s",
+        v->bci_power,(v->bci_power&1u) ? "auto" : (v->bci_power&SAVAGE3D_POWER_3D_OFF) ? "off" : "on",
+        v->power_written ? "vendor" : "kept",v->power_written,v->power_readback,v->power_restored,v->power_left,
         v->job_us,v->job_done,device.refusal ? device.refusal : "none");
+    klog("[3d] probe phase=sequence power=s3ssav.dll-6.13.10.1290:MM48C24=1F17 mm850c=none:xorg-2.3.9-SetGBD_PM tile=MM48C40>>6:xorg-2.3.9 state=mesa-7.7-savage4 stream=linux-6.1-savage_state wait=bci-event:MM48C64 steps=%u",
+        v->step_count);
+    uint32_t fifo=device.engine ? device.engine->fifo_mask : 0;
+    for (unsigned i=0;i<v->step_count && i<SAVAGE3D_STEPS;i++) {
+        const struct savage3d_step *t=&v->steps[i];
+        klog("[3d] probe phase=step index=%u name=%s reg=%08x value=%08x status_before=%08x fifo_before=%u status_after=%08x fifo_after=%u event=%08x us=%u error=%d",
+            i,t->name,t->reg,t->value,t->status_before,t->status_before&fifo,t->status_after,t->status_after&fifo,
+            t->event_after,t->us,t->error);
+    }
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
@@ -766,7 +782,7 @@ static void qualification(void)
                  * that stops the optional gates keeps what the T23 plays. */
                 const unsigned widths[]={640,1024,800},heights[]={480,768,600};
                 optional_gate=true;
-                for (unsigned i=0;i<3 && !budget_reason && !device.lost && !optional_stop;i++) {
+                for (unsigned i=0;i<3 && !budget_reason && !device.lost && !device.refused && !optional_stop;i++) {
                     device.mode_width=widths[i]; device.mode_height=heights[i];
                     device.sample_count=device.reference_checksum=device.hardware_checksum=0;
                     device.max_channel_error=device.max_depth_error=device.failed_phase=0;
@@ -782,7 +798,7 @@ static void qualification(void)
                     save_target(i);
                 }
                 optional_gate=false;
-                if (!budget_reason && !device.lost) {
+                if (!budget_reason && !device.lost && !device.refused) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
                     layout_key.cursor=engine->cursor_offset; layout_key.generation++;
@@ -791,7 +807,7 @@ static void qualification(void)
             } else klog("[3d] probe phase=revalidate layout=%u generation=%u pitch=%u width=%u height=%u bound_us=%u elapsed_us=%llu",
                 layout_key.generation,fb->generation,fb->pitch,fb->width,fb->height,SAVAGE3D_REVALIDATE_US,probe_now()-probe_started);
             select_target(fb);
-            if (device.lost) { layout_key.valid=false; e=-EIO; }
+            if (device.lost || device.refused) { layout_key.valid=false; e=-EIO; reason="engine_probe"; }
         }
     }
     if (!e) e=probe_check();
@@ -821,7 +837,14 @@ static void qualification(void)
     engine->render3d_qualified=device.qualified && !e && !clear_pending;
     if (!device.lost && device.engine) {
         int released=release_claims();
-        if (released) { device.lost=true; engine->quarantined=true; engine->active=false; }
+        if (released) {
+            /* fx-savage3d2: the claims stay quarantined in the registry
+             * (release_claims). The 2D engine is charged only without an
+             * idle proof, and then through its own fault path (cursor hide,
+             * record, recovery), never by writing its flags here. */
+            if (!engine->cpu_safe || engine->event_pending) { device.refused=false; savage3d_backend()->quarantine(&device); }
+            device.lost=true;
+        }
         else if (cache_borrowed) {
             int returned=cache_transfer(false);
             if (returned) klog("[3d] probe phase=cache_return error=%d",returned);
@@ -844,8 +867,12 @@ static void qualification(void)
      * background worker retries it once (probe_main). */
     probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device.lost &&
         !marker_fresh && !marker_retained && !marker_unknown && !device.packets;
-    const char *result=!e ? "qualified" : device.lost ? "failed" : probe_deferred ? "deferred" : "blocked";
+    /* fx-savage3d2: refused = a contained engine failure; the marker is
+     * cleared like any clean refusal and the next boot probes again. */
+    const char *result=!e ? "qualified" : device.lost ? "failed" : device.refused ? "refused" :
+        probe_deferred ? "deferred" : "blocked";
     if (e==-ENXIO) state_unreadable=true;
+    if (device.refused) refused_boot=true;
     {
         struct render3d_qualification_report *r=&last_report;
         r->qualified=!e && engine->render3d_qualified; r->lost=device.lost; r->error=e;
@@ -860,11 +887,12 @@ static void qualification(void)
         r->depth24=device.depth24_qualified; r->color565=device.color565_qualified;
         r->finished=true;
     }
-    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s elapsed_us=%llu",
+    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u elapsed_us=%llu",
         result,!e ? "pixel_depth_copy_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         engine->status,device.packets,device.triangles,device.copies,
-        marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",probe_now()-probe_started);
+        marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
+        device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
 }
 static bool probe_ready(void *ctx) { (void)ctx; return desktop_ready; }
 static void probe_main(void *ctx)
@@ -914,7 +942,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     if (cache_return_pending) return_heap(0);
     if (!token() || !engine || !engine->active || !fb ||
         (reported && scheduled_generation==fb->generation) || probe_task ||
-        marker_fresh || marker_retained || marker_unknown || device.lost || state_unreadable) return;
+        marker_fresh || marker_retained || marker_unknown || device.lost || state_unreadable || refused_boot) return;
     reported=true; scheduled_generation=fb->generation;
     pending_engine=engine; pending_fb=*fb;
     const struct pci_func *pci=display_driver_owner();

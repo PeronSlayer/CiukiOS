@@ -46,6 +46,11 @@ static bool jumped28;
  * under first-boot disk contention); it is retried after the pin. */
 static unsigned retries29, retry_sleeps29, registers10;
 static bool injected29;
+/* fx-savage3d2: variant 30 is a minimum that runs every command on a
+ * readable register file and draws nothing (wrong pixels): a contained
+ * failure, refused without charging the 2D engine or keeping the marker. */
+static unsigned refused30, steps30;
+static uint32_t regs30[0x80000/4];
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -102,8 +107,20 @@ void klog(const char *fmt,...)
     }
     if (variant3==28 && strstr(line,"phase=deferred reason=budget_phase retry_ms=10000")) deferred28++;
     /* fx-savage3d trial evidence: BAR0 base and each register's value. */
+    /* fx-savage3d2: the first BCI command fails without an idle proof, so
+     * MM48C24 stays in S3's configuration (left=1) and the loss is not
+     * contained; the sequence record names the documents. */
     if (variant3==10 && (strstr(line,"phase=registers bar0=d0000000 mm48c24=00000000 mm48c18=00000000") ||
-        strstr(line,"phase=power firmware=00000000 action=vendor wrote=00001f17 readback=00001f17"))) registers10++;
+        strstr(line,"phase=power firmware=00000000 clock3d=on action=vendor wrote=00001f17 readback=00001f17 restored=00001f17 left=1") ||
+        strstr(line,"phase=sequence power=s3ssav.dll-6.13.10.1290:MM48C24=1F17 mm850c=none") ||
+        strstr(line,"phase=step index=2 name=write_mask reg=960100d7 value=00000002") ||
+        (strstr(line,"[3d] probe result=failed reason=engine_probe error=-5 hardware=0 phase=3") &&
+         strstr(line,"marker=retained contained=0 accel2d=0")))) registers10++;
+    if (variant3==30 && strstr(line,"phase=step index=")) steps30++;
+    if (variant3==30 && strstr(line,"[3d] probe result=")) {
+        assert(strstr(line,"result=refused reason=engine_probe error=-5 hardware=0 phase=7") && strstr(line,"packets=24 triangles=1 copies=1"));
+        assert(strstr(line,"marker=clear contained=1 accel2d=1")); refused30++;
+    }
     if (variant3==29 && strstr(line,"phase=marker_clear_retry")) {
         assert(strstr(line,"attempt=1 error=-5 sleep_ms=1000") && !prepared3 && !engine3.render3d_qualified); retries29++;
     }
@@ -249,21 +266,30 @@ static uint32_t power3;
 static uint32_t read_engine3(void *ctx,uint32_t reg)
 {
     (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    if (variant3==30) return reg==SAVAGE3D_BCI_POWER ? power3 : reg<sizeof(regs30) ? regs30[reg/4] : 0;
     return variant3==7 ? UINT32_MAX : reg==SAVAGE3D_BCI_POWER ? power3 : 0;
 }
 static uint16_t read16_engine3(void *ctx,uint32_t reg) { return (uint16_t)read_engine3(ctx,reg); }
 static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
 {
     (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); stores3++;
+    assert(reg==SAVAGE3D_BCI_POWER || reg==0x48c40); /* never MM850C (fx-savage3d2) */
     if (reg==SAVAGE3D_BCI_POWER) power3=value;
+    else if (variant3==30) regs30[reg/4]=value;
 }
 static void drain_engine3(void *ctx) { (void)ctx; }
 static uint64_t clock_engine3(void *ctx) { (void)ctx; return now3; }
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(0); return -EIO; }
+/* Like the 2D owner: a command whose completion wait fails leaves the
+ * engine without an idle proof (wait_idle_budget: cpu_safe=false). */
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
-{ assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++; return -EIO; }
+{
+    assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++;
+    if (variant3==30) return 0;
+    engine3.cpu_safe=false; return -EIO;
+}
 /* Variants 21-23 test the owner's decisions after a restored, qualified
  * minimum (the engine model is the backend suite's); earlier variants call
  * the production gates unchanged (link-time --wrap). */
@@ -273,7 +299,7 @@ int __real_savage3d_color565_probe(struct savage3d_device *,struct render3d_serv
 int __real_savage3d_depth24_probe(struct savage3d_device *,struct render3d_service *);
 int __wrap_savage3d_probe(struct savage3d_device *d)
 {
-    if (variant3<21) return __real_savage3d_probe(d);
+    if (variant3<21 || variant3==30) return __real_savage3d_probe(d);
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
     assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
     observed3=d;
@@ -310,7 +336,7 @@ static int optional3(struct savage3d_device *d,bool depth24)
         int e=d->probe_checkpoint(d->probe_ctx); assert(e==-ETIMEDOUT);
         d->probe_phase(d->probe_ctx,"d24s8",1,false,e);
         /* Variant 27: the overrun left an engine that is not proven idle. */
-        if (variant3==27) savage3d_backend()->quarantine(d);
+        if (variant3==27) { d->engine->cpu_safe=false; savage3d_backend()->quarantine(d); }
         return e;
     }
     if (variant3==23 && !depth24) return -EILSEQ; /* clean numeric refusal */
@@ -383,7 +409,10 @@ int main(int argc,char **argv)
     /* Every marker operation reached the real block-request conversion. */
     assert(!commits || marker_checks3);
     if (claimed3) assert(reserves3==2);
-    assert(!packets3); /* every variant stops before the first BCI command */
+    /* Every variant stops before the first BCI command, except those that
+     * now reach it (fx-savage3d2: no MM850C write stops them in phase 2). */
+    bool commands=variant3==10 || variant3==17 || variant3==18 || variant3==19 || variant3==30;
+    assert(commands ? packets3>0 : !packets3);
     if (variant3==0) assert(!logs3 && !claimed3 && !commits);
     else if (variant3==1 || variant3==3 || variant3==8 || variant3==12 || variant3==13 || variant3==20) assert(!claimed3 && !commits && !stores3);
     else if (admitted) {
@@ -427,11 +456,24 @@ int main(int argc,char **argv)
         assert(logs3==logs); fb3.generation--;
         puts("all-ones MMIO window: clean refusal naming MM48C40 before any write, 2D kept, stop accepted, once per boot PASS");
     }
+    else if (variant3==30) {
+        /* fx-savage3d2: a contained minimum failure is a refusal. The 2D
+         * engine stays active and unquarantined, MM48C24 is back to the
+         * firmware value, claims and cache return, the marker clears, the
+         * 2D stop is accepted and no other mode probes again this boot. */
+        assert(refused30==1 && steps30>=10 && !engine3.quarantined && engine3.active && engine3.cpu_safe &&
+            !engine3.render3d_qualified && !quarantined3 && claimed3==2 && released3==2 &&
+            !size_of(THREE_KEY) && commits==2 && truncates==1 && engine3.rows==2048 && !power3);
+        assert(!savage3d_owner_stop(&engine3) && !lost_record3[0] && !stop_record3[0]);
+        fb3.generation++; unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
+        assert(logs3==logs); fb3.generation--;
+        puts("contained minimum failure: refused, 2D engine kept, MM48C24 restored, marker cleared, claims/cache returned, once per boot PASS");
+    }
     else if (variant3==10 || variant3==18 || variant3==19 || variant3==17) {
         assert(engine3.quarantined && !engine3.active && quarantined3==2 && !released3 &&
-            size_of(THREE_KEY)==14 && stores3==2);
-        /* fx-savage3d: the stores are MM48C24 (S3's clock configuration,
-         * verified) and the AGD write whose readback fails.
+            size_of(THREE_KEY)==14 && stores3==1 && packets3==1);
+        /* fx-savage3d2: the store is MM48C24 (S3's clock configuration,
+         * verified); the first BCI command then fails without idle proof.
          * fx-accellost (c): the minimum phase failed after its first write
          * (device lost). The owner still refuses while 2D idle is unproven;
          * once the 2D stop's sync or bounded reset proves it, the stop is
@@ -441,7 +483,7 @@ int main(int argc,char **argv)
         assert(!savage3d_owner_stop(&engine3) && strstr(lost_record3,"stop state=lost-retained") &&
             quarantined3==2 && !released3);
         if (variant3==19) assert(prepares3==4 && now3==3000);
-        if (variant3==10) assert(registers10==2);
+        if (variant3==10) assert(registers10==5);
     }
     else {
         assert(claimed3==2 && released3==2 && !quarantined3 && !stores3);

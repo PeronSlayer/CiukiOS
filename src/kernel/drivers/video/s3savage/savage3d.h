@@ -49,14 +49,38 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_BCI_POWER 0x48c24u
 #define SAVAGE3D_VENDOR_POWER 0x00001f17u
 #define SAVAGE3D_POWER_DOCUMENTED 0x00000f0fu
+/* fx-savage3d2: RE046-B p. 228 bit 8 (3D) is "0 = clock enabled, 1 =
+ * disabled"; the T23 firmware leaves 3F00h (A3D=0, bit 8=1: 3D clock off).
+ * Bits 12-15 are reserved; the SuperSavage IX/C reads bit 13 back as 1
+ * whatever is written (1F17h -> 3F17h), which is why only the documented
+ * bits are compared. */
+#define SAVAGE3D_POWER_3D_OFF 0x00000100u
+/* fx-savage3d2: shared registers a job has changed and not yet restored.
+ * A failure with none outstanding, on an idle, unquarantined engine and
+ * without a guard overrun, is contained: the 2D engine is not charged. */
+#define SAVAGE3D_DIRTY_TILE 1u
+#define SAVAGE3D_DIRTY_POWER 2u
+#define SAVAGE3D_DIRTY_BCI 4u
+/* One record per step of the first qualification job: the 2D owner's last
+ * MM48C60/MM48C64 reads before and after it (no extra status reads), the
+ * register the step writes or verifies and its readback, and the time. */
+#define SAVAGE3D_STEPS 12u
+struct savage3d_step {
+    const char *name;
+    uint32_t reg, value, status_before, status_after, event_after;
+    uint32_t us;
+    int error;
+};
 /* Read-only register evidence of the first qualification job (T23 trial
  * records; never a decision input beyond the documented checks). */
 struct savage3d_evidence {
-    bool valid, job_done;
+    bool valid, job_done, power_left;
     uint32_t bci_power, bci_control, status, event, tile0, agd;
     uint32_t local_ctrl, zbuf_ctrl;
     uint32_t power_written, power_readback, power_restored;
     uint64_t job_us;
+    unsigned step_count;
+    struct savage3d_step steps[SAVAGE3D_STEPS];
 };
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
@@ -97,9 +121,14 @@ struct savage3d_device {
     uint64_t slice_started, readback_until;
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-savage3d: a clean pre-command refusal names its reason (with
-     * expected/actual); power_programmed means this job wrote MM48C24. */
+     * expected/actual). */
     const char *refusal;
-    bool power_programmed;
+    /* fx-savage3d2: SAVAGE3D_DIRTY_* of the current job. refused: a
+     * contained qualification failure (3D refused for this boot, the 2D
+     * engine and the claims kept); contained: the last loss or refusal
+     * left the shared engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
     struct savage3d_evidence evidence;
     /* Private qualification callbacks: called only outside engine ownership. */
     void *probe_ctx;

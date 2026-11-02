@@ -18,9 +18,17 @@ static bool dropping3d, bad_restore3d;
 static bool state_block_dead3d, power_stuck3d;
 static unsigned power_writes3d, probe_power_writes3d;
 static uint32_t firmware_power3d;
+/* fx-savage3d2, T23 beta-img13 (e53ffd38): MM48C24 reads bit 13 back as 1
+ * whatever is written (firmware 3F00h, 1F17h -> 3F17h); MM850C reads 0 and
+ * keeps no write (bit 15 of the old AGD write failed its readback, -5 in
+ * phase 2); tile_dead3d: an MM48C40 write that does not stick. */
+static uint32_t power_reserved3d;
+static bool agd_dead3d, tile_dead3d;
 static uint32_t read_t23_3d(void *ctx,uint32_t reg)
 {
     if (state_block_dead3d && reg>=0x48500 && reg<0x48600) return UINT32_MAX;
+    if (agd_dead3d && reg==0x850c) return 0;
+    if (reg==SAVAGE3D_BCI_POWER) return model_read(ctx,reg)|power_reserved3d;
     return model_read(ctx,reg);
 }
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
@@ -256,8 +264,10 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
 {
     CHECK(locks==1);
     if (off<SAVAGE_BCI || off>=SAVAGE_BCI+128) {
-        CHECK(off==0x48c40 || off==0x850c || off==SAVAGE3D_BCI_POWER || test_engine.quarantined);
+        /* fx-savage3d2: never MM850C (no SuperSavage driver writes it). */
+        CHECK(off==0x48c40 || off==SAVAGE3D_BCI_POWER || test_engine.quarantined);
         if (off==SAVAGE3D_BCI_POWER) { power_writes3d++; if (power_stuck3d) return; }
+        if (off==0x48c40 && tile_dead3d) return;
         model_write(ctx,off,value); return;
     }
     CHECK(off>=SAVAGE_BCI && off<SAVAGE_BCI+128 && !(off&3));
@@ -509,6 +519,17 @@ static void backend3d(unsigned fault,bool variants)
         test_engine.io.write32=model_write;
         struct fb_rect pixel={0,0,1,1}; CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef));
     } else if (fault==5) CHECK(!writes3d && !memory3d && !gpu3d.lost);
+    else if (fault==2 || fault==3) {
+        /* fx-savage3d2: wrong pixels inside the attachments from a restored,
+         * idle engine are a contained failure: 3D refused, nothing lost, the
+         * 2D engine active with every shared register as it began. */
+        CHECK(e==-EIO && gpu3d.refused && gpu3d.contained && !gpu3d.lost && !gpu3d.qualified && !gpu3d.dirty &&
+            !test_engine.render3d_qualified && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe &&
+            !m.reg[0x48c40/4] && m.reg[0x48c24/4]==firmware_power3d && m.reg[0x8128/4]==UINT32_MAX);
+        struct fb_rect pixel={0,0,1,1};
+        test_engine.io.write32=model_write;
+        CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef) && !test_engine.quarantined);
+    }
     else if (fault==6) {
         /* An MM48C24 write that does not read back is undone before any
          * BCI command: a clean refusal, the 2D engine untouched. */
@@ -516,7 +537,7 @@ static void backend3d(unsigned fault,bool variants)
             gpu3d.refusal && !strcmp(gpu3d.refusal,"power_unverified") && gpu3d.expected==SAVAGE3D_VENDOR_POWER &&
             gpu3d.actual==firmware_power3d && probe_power_writes3d==2 && m.reg[0x48c24/4]==firmware_power3d);
     }
-    else CHECK(gpu3d.lost && test_engine.quarantined && !test_engine.active);
+    else CHECK(gpu3d.lost && !gpu3d.contained && test_engine.quarantined && !test_engine.active);
     /* Engine destroyed before fixture frees (models reboot, no recovery API). */
     CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes); finish();
 }
@@ -707,6 +728,64 @@ static void t23_power3d(void)
     puts("T23 MM48C24 write not verified: undone, clean power_unverified refusal before any BCI command PASS");
     state_block_dead3d=false; firmware_power3d=0;
 }
+/* fx-savage3d2: the T23 beta-img13 trial (e53ffd38). Firmware MM48C24=3F00h
+ * (3D clock off, RE046-B p. 228 bit 8), bit 13 reads back set (1F17h ->
+ * 3F17h), MM850C reads 0 and keeps nothing, MM485xx all ones. The old code
+ * failed phase 2 at the MM850C readback (-5, packets 0), left MM48C24 in
+ * S3's configuration and quarantined the 2D engine. */
+static void t23_img13_3d(void)
+{
+    static const char *const names[]={"save","power","upload","write_mask","clear_color","clear_depth",
+        "state","draw","copy","restore_bci","restore_mmio"};
+    state_block_dead3d=agd_dead3d=true; power_reserved3d=0x2000; firmware_power3d=0x3f00;
+    backend3d(0,false);
+    const struct savage3d_evidence *v=&gpu3d.evidence;
+    CHECK(v->valid && v->job_done && v->bci_power==0x3f00 && !v->agd && v->local_ctrl==UINT32_MAX &&
+        v->power_written==SAVAGE3D_VENDOR_POWER && v->power_readback==0x3f17 && v->power_restored==0x3f00 &&
+        !v->power_left && probe_power_writes3d==6 && v->step_count==11);
+    for (unsigned i=0;i<v->step_count && i<11;i++) CHECK(v->steps[i].name && !strcmp(v->steps[i].name,names[i]) && !v->steps[i].error);
+    CHECK(v->steps[1].reg==SAVAGE3D_BCI_POWER && v->steps[1].value==0x3f17 &&
+        v->steps[10].reg==SAVAGE3D_BCI_POWER && v->steps[10].value==0x3f00 && v->steps[7].reg==0x800300c8u);
+    puts("T23 img13 firmware MM48C24=3F00h, bit 13 sticky, MM850C dead, MM485xx all ones: minimum qualified without MM850C, 11 traced steps, 3F00h restored PASS");
+    /* The same chip with a minimum that draws wrong pixels: refused, the 2D
+     * engine and MM48C24 exactly as the probe began (no render3d_fault). */
+    backend3d(3,false);
+    puts("T23 img13 contained minimum failure: 3D refused, 2D BCI kept, MM48C24 back to 3F00h PASS");
+    state_block_dead3d=agd_dead3d=false; power_reserved3d=0; firmware_power3d=0;
+}
+/* fx-savage3d2: a runtime job that fails in phase 2 (no BCI command; here
+ * the MM48C40 write of an upload does not stick) after MM48C24 was set.
+ * MM48C24 and MM48C40 are restored through MMIO, the 3D device is lost for
+ * the boot, and the 2D engine is not charged. */
+static void t23_phase2_3d(void)
+{
+    prepare(32); m.exact_clock=true; device.width=64;
+    m.reg[SAVAGE3D_BCI_POWER/4]=0x3f00; power_reserved3d=0x2000; agd_dead3d=tile_dead3d=true;
+    gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
+        .qualified=true,.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d}};
+    test_engine.render3d_qualified=true; test_engine.io.write32=write_engine3d; test_engine.io.read32=read_t23_3d;
+    struct render3d_host host={0,allocate3d,free3d,clock3d,0};
+    render3d_init(&scratch3d,&host,42,savage3d_backend(),&gpu3d,gpu3d.heap); gpu3d.consumer=&scratch3d;
+    unsigned c,color,depth;
+    CHECK(!render3d_create_context(&scratch3d,7,R3D_HARDWARE_REQUIRED,&c));
+    CHECK(!render3d_create_resource(&scratch3d,7,c,R3D_COLOR,64,64,0,0,&color));
+    CHECK(!render3d_create_resource(&scratch3d,7,c,R3D_D16,64,64,0,0,&depth));
+    struct render3d_request q={.target=color,.depth=depth,.count=3,.flags=R3D_DEPTH_TEST|R3D_DEPTH_WRITE};
+    q.vertices[0]=(struct render3d_vertex){0,0,16384,65536,0xff00ff00,0,0};
+    q.vertices[1]=(struct render3d_vertex){0,8<<16,16384,65536,0xff00ff00,0,65536};
+    q.vertices[2]=(struct render3d_vertex){8<<16,0,16384,65536,0xff00ff00,65536,0};
+    struct render3d_fence fence; unsigned before=writes3d,powers=power_writes3d;
+    CHECK(!render3d_submit(&scratch3d,7,c,&q,sizeof(q),&fence) && render3d_step(&scratch3d)==-EIO);
+    CHECK(render3d_wait(&scratch3d,7,c,fence,0)<0 && scratch3d.quarantined);
+    CHECK(gpu3d.lost && gpu3d.contained && !gpu3d.dirty && gpu3d.failed_phase==2 && writes3d==before &&
+        power_writes3d==powers+2 && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00 && !m.reg[0x48c40/4]);
+    CHECK(test_engine.active && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.render3d_qualified);
+    test_engine.io.write32=model_write;
+    struct fb_rect pixel={0,0,1,1}; CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef));
+    CHECK(render3d_close(&scratch3d)==-EIO); /* lost device: resources retained for the boot */
+    agd_dead3d=tile_dead3d=false; power_reserved3d=0; finish();
+    puts("T23 runtime phase-2 failure: MM48C24 3F00h and MM48C40 restored by MMIO, 3D lost, 2D engine kept PASS");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -715,7 +794,7 @@ int main(int argc,char **argv)
     }
     else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_5653d(); resident3d(); }
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
-    else if (argc==2 && !strcmp(argv[1],"power")) t23_power3d();
+    else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
     else if (argc==2 && !strcmp(argv[1],"t23")) {
         attachments3d(1024,768,true,0,false); attachments3d(1024,768,true,0,true);
     }

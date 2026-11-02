@@ -203,12 +203,38 @@ int savage3d_mode_heap(const struct savage2d *s, const struct fb_device *fb,
  * the job saves and restores only the registers the 2D owner shares. */
 static const uint8_t selectors[]={0x1e,0x20,0x21,0x22,0x23,0x24,0x25,0x27,
                                  0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38};
-struct saved_state { uint32_t tile, agd, bitmap[4], write_mask, power; };
+/* fx-savage3d2: no MM850C. RE046-B (Savage4, printed p. 134) lists bit 15
+ * as reserved; X.Org 2.3.9 sets it (MS-1 tile mode) only for Savage4/
+ * Twister/ProSavage and Savage3D (savage_accel.c SavageSetGBD_Twister and
+ * _3D), never in SavageSetGBD_PM, its S3_SUPERSAVAGE path, and says of its
+ * DRI write "I don't think this does anything on 3D/MX/IX" (savage_dri.c
+ * line 1030). S3's SuperSavage driver (s3ssav.dll 6.13.10.1290/1270) has no
+ * MM850C access at all. On the T23 (e53ffd38) MM850C read 0 although CR66_0
+ * and CR58_4, which a Savage4 mirrors there, were set, and the verified
+ * write of bit 15 failed: the -5 of phase 2. The tiled aperture is set by
+ * MM48C40 alone, with the SuperSavage offset shift of 6 (X.Org). */
+struct saved_state { uint32_t tile, bitmap[4], write_mask, power; };
 static uint32_t mmio_read(struct savage3d_device *d,uint32_t reg)
 { return d->engine->io.read32(d->engine->io.ctx,reg); }
+static uint64_t now_us(struct savage3d_device *d)
+{ return d->engine->io.now_us(d->engine->io.ctx); }
+/* fx-savage3d2 trial evidence: the first qualification job, step by step.
+ * Status/event are the 2D owner's own last reads (MM48C60/MM48C64), so the
+ * trace adds no MMIO access; nothing is logged under the presenter. */
+static bool tracing(const struct savage3d_device *d)
+{ return d->probing && d->evidence.valid && !d->evidence.job_done; }
+static void trace(struct savage3d_device *d,const char *name,uint32_t reg,uint32_t value,
+                  uint32_t before,uint64_t started,int error)
+{
+    if (!tracing(d) || d->evidence.step_count>=SAVAGE3D_STEPS) return;
+    uint64_t us=now_us(d)-started;
+    d->evidence.steps[d->evidence.step_count++]=(struct savage3d_step){name,reg,value,before,
+        d->engine->status,d->engine->event_status,us>UINT32_MAX ? UINT32_MAX : (uint32_t)us,error};
+}
 static int packet(struct savage3d_device *d,const uint32_t *words,unsigned n)
 {
-    if (d->engine->io.now_us(d->engine->io.ctx)-d->slice_started>=20000) return -ETIMEDOUT;
+    if (now_us(d)-d->slice_started>=20000) return -ETIMEDOUT;
+    d->dirty|=SAVAGE3D_DIRTY_BCI; /* write mask and PBD/SBD may change */
     int e=savage2d_render3d_packet(d->engine,words,n);
     if (!e) d->packets++;
     return e;
@@ -222,7 +248,17 @@ static int checked_mmio(struct savage3d_device *d,uint32_t reg,uint32_t value)
 {
     d->engine->io.write32(d->engine->io.ctx,reg,value);
     d->engine->io.drain(d->engine->io.ctx);
-    return mmio_read(d,reg)==value ? 0 : -EIO;
+    uint32_t read=mmio_read(d,reg);
+    if (read==value) return 0;
+    if (!d->refusal) { d->expected=value; d->actual=read; }
+    return -EIO;
+}
+/* MM48C40 is the only MMIO register a job borrows besides MM48C24. */
+static int tile_restore(struct savage3d_device *d,uint32_t value)
+{
+    int e=checked_mmio(d,0x48c40,value);
+    if (!e) d->dirty&=~SAVAGE3D_DIRTY_TILE;
+    return e;
 }
 static uint32_t bitmap_read(struct savage3d_device *d,uint32_t reg)
 {
@@ -236,15 +272,13 @@ static int unreadable(struct savage3d_device *d,uint32_t reg,uint32_t value)
 { d->expected=reg; d->actual=value; d->refusal="state_unreadable"; return -ENXIO; }
 static int save_state(struct savage3d_device *d,struct saved_state *saved)
 {
-    d->power_programmed=false;
+    d->dirty=0;
     saved->write_mask=bitmap_read(d,0x8128);
-    /* MM48C40 and MM850C: X.Org SAVAGEDRISetupTiledSurfaceRegs and
-     * savage_accel.c read/write them through MMIO; S3's driver writes
-     * MM48C40-48C4C directly. MM48C24 shares the readable MM48Cxx bank. */
+    /* MM48C40: X.Org SAVAGEDRISetupTiledSurfaceRegs and savage_accel.c
+     * read/write it through MMIO; S3's driver writes MM48C40/44 directly.
+     * MM48C24 shares the readable MM48Cxx bank. */
     saved->tile=mmio_read(d,0x48c40);
     if (saved->tile==UINT32_MAX) return unreadable(d,0x48c40,saved->tile);
-    saved->agd=mmio_read(d,0x850c);
-    if (saved->agd==UINT32_MAX) return unreadable(d,0x850c,saved->agd);
     saved->power=mmio_read(d,SAVAGE3D_BCI_POWER);
     if (saved->power==UINT32_MAX) return unreadable(d,SAVAGE3D_BCI_POWER,saved->power);
     /* PBD/SBD are the only 2D descriptors this path modifies. Halfword
@@ -264,50 +298,79 @@ static int power_on(struct savage3d_device *d,const struct saved_state *saved)
 {
     struct savage_io *io=&d->engine->io;
     if (power_matches(saved->power,SAVAGE3D_VENDOR_POWER)) return 0;
+    d->dirty|=SAVAGE3D_DIRTY_POWER;
     io->write32(io->ctx,SAVAGE3D_BCI_POWER,SAVAGE3D_VENDOR_POWER);
     io->drain(io->ctx);
-    d->power_programmed=true;
     uint32_t check=mmio_read(d,SAVAGE3D_BCI_POWER);
-    if (d->probing && d->evidence.valid && !d->evidence.power_written) {
+    if (tracing(d) && !d->evidence.power_written) {
         d->evidence.power_written=SAVAGE3D_VENDOR_POWER; d->evidence.power_readback=check;
     }
     if (power_matches(check,SAVAGE3D_VENDOR_POWER)) return 0;
     io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
     io->drain(io->ctx);
     if (!power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) return -EIO;
-    d->power_programmed=false;
+    d->dirty&=~SAVAGE3D_DIRTY_POWER;
     d->expected=SAVAGE3D_VENDOR_POWER; d->actual=check; d->refusal="power_unverified";
     return -ENXIO;
 }
+/* fx-savage3d2: restore exactly what the job changed. The BCI part needs the
+ * engine (its event fence is the idle proof); the MMIO part (MM48C40,
+ * MM48C24) follows it, or runs alone when no command was submitted (a
+ * phase-2 failure used to leave MM48C24 in S3's configuration and charge
+ * the 2D engine: T23 e53ffd38 "restored=ffffffff"). */
 static int restore_state(struct savage3d_device *d,const struct saved_state *saved)
 {
-    int mask_error=setreg(d,0xd7,saved->write_mask);
-    if (mask_error || bitmap_read(d,0x8128)!=saved->write_mask) return mask_error ? mask_error : -EIO;
-    uint32_t bitmap[5]={0x960400e2u,saved->bitmap[0],saved->bitmap[1],saved->bitmap[2],saved->bitmap[3]};
-    int e=packet(d,bitmap,5); if (e) return e;
-    for (unsigned i=0;i<4;i++) if (bitmap_read(d,0x8170+i*4)!=saved->bitmap[i]) return -EIO;
-    e=checked_mmio(d,0x48c40,saved->tile);
-    if (!e) e=checked_mmio(d,0x850c,saved->agd);
-    if (!e && d->power_programmed) {
-        /* The last packet above proved both engines idle (event fence). */
+    uint32_t before=d->engine->status; uint64_t started=now_us(d);
+    if (d->dirty&SAVAGE3D_DIRTY_BCI) {
+        int mask_error=setreg(d,0xd7,saved->write_mask);
+        uint32_t mask=mask_error ? 0 : bitmap_read(d,0x8128);
+        if (mask_error || mask!=saved->write_mask) {
+            if (!mask_error && !d->refusal) { d->expected=saved->write_mask; d->actual=mask; }
+            trace(d,"restore_bci",0x8128,mask,before,started,mask_error ? mask_error : -EIO);
+            return mask_error ? mask_error : -EIO;
+        }
+        uint32_t bitmap[5]={0x960400e2u,saved->bitmap[0],saved->bitmap[1],saved->bitmap[2],saved->bitmap[3]};
+        int e=packet(d,bitmap,5);
+        for (unsigned i=0;!e && i<4;i++) {
+            uint32_t value=bitmap_read(d,0x8170+i*4);
+            if (value!=saved->bitmap[i]) {
+                if (!d->refusal) { d->expected=saved->bitmap[i]; d->actual=value; }
+                e=-EIO;
+            }
+        }
+        trace(d,"restore_bci",0x8128,mask,before,started,e);
+        if (e) return e;
+        d->dirty&=~SAVAGE3D_DIRTY_BCI;
+        before=d->engine->status; started=now_us(d);
+    }
+    int e=0;
+    if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,saved->tile);
+    if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
+        /* Engine idle: the last event fence, or no command at all. */
         struct savage_io *io=&d->engine->io;
         io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
         io->drain(io->ctx);
-        if (!power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) e=-EIO;
-        else d->power_programmed=false;
-    }
+        uint32_t read=mmio_read(d,SAVAGE3D_BCI_POWER);
+        if (!power_matches(read,saved->power)) {
+            if (!d->refusal) { d->expected=saved->power; d->actual=read; }
+            e=-EIO;
+        } else d->dirty&=~SAVAGE3D_DIRTY_POWER;
+        trace(d,"restore_mmio",SAVAGE3D_BCI_POWER,read,before,started,e);
+    } else trace(d,"restore_mmio",0x48c40,saved->tile,before,started,e);
     return e;
 }
 /* fx-savage3d trial evidence: the firmware register values before the first
  * write of the first qualification job. Reads only; the MM485xx reads are
- * the ones the T23 already answered with FFFFFFFFh without side effects. */
+ * the ones the T23 already answered with FFFFFFFFh without side effects, and
+ * MM850C is read here only, never written (fx-savage3d2). */
 static void evidence_before(struct savage3d_device *d,const struct saved_state *saved)
 {
     if (!d->probing || d->evidence.valid) return;
     struct savage3d_evidence *v=&d->evidence;
-    *v=(struct savage3d_evidence){.valid=true,.bci_power=saved->power,.tile0=saved->tile,.agd=saved->agd};
+    *v=(struct savage3d_evidence){.valid=true,.bci_power=saved->power,.tile0=saved->tile};
     /* BCI status/event: the 2D owner's last idle-proof reads (MM48C60/64). */
     v->bci_control=mmio_read(d,0x48c18); v->status=d->engine->status; v->event=d->engine->event_status;
+    v->agd=mmio_read(d,0x850c);
     v->local_ctrl=mmio_read(d,0x48584); v->zbuf_ctrl=mmio_read(d,0x485d4);
 }
 static unsigned pixel_bytes(const struct render3d_resource *r)
@@ -496,6 +559,7 @@ static int tile(struct savage3d_device *d,const struct render3d_resource *r)
 {
     unsigned depth=pixel_bytes(r)==2;
     unsigned tiles=(r->width+(depth ? 63 : 31))>>(depth ? 6 : 5);
+    d->dirty|=SAVAGE3D_DIRTY_TILE;
     return checked_mmio(d,0x48c40,(depth ? 0x80000000u : 0xc0000000u)|(tiles<<20)|(base(r)>>6));
 }
 static int guards(struct savage3d_device *d,struct render3d_resource *r,bool initialize)
@@ -726,42 +790,65 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct savage3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* no write on invalid extents */
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
-    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
+    d->slice_started=now_us(d);
     struct saved_state saved;
-    uint64_t job_start=d->slice_started;
+    uint64_t job_start=d->slice_started,started;
     d->failed_phase=1; e=save_state(d,&saved); if (e) return e;
     evidence_before(d,&saved);
+    trace(d,"save",SAVAGE3D_BCI_POWER,saved.power,d->engine->status,job_start,0);
     /* Only triangles need the 3D engine; clears and copies are 2D. */
     d->failed_phase=2;
-    if (q->count) { e=power_on(d,&saved); if (e) return e; }
-    e=checked_mmio(d,0x850c,saved.agd|0x8000u);
-    if (!d->probe_transfers) {
-        d->readback_until=d->engine->io.now_us(d->engine->io.ctx)+SAVAGE3D_READBACK_US;
+    if (q->count) {
+        uint32_t before=d->engine->status; started=now_us(d);
+        e=power_on(d,&saved);
+        trace(d,"power",SAVAGE3D_BCI_POWER,d->evidence.power_written ? d->evidence.power_readback : saved.power,
+            before,started,e);
+    }
+    if (!e && !d->probe_transfers) {
+        uint32_t before=d->engine->status; started=now_us(d);
+        d->readback_until=started+SAVAGE3D_READBACK_US;
         for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i],q);
         d->readback_until=0;
+        trace(d,"upload",0x48c40,0,before,started,e);
     }
     /* CPU transfers are separate bounded work from the engine's unchanged
      * execution window. No command has been submitted by upload(). */
-    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+    d->slice_started=now_us(d);
     if (!e) d->failed_phase=3;
-    if (!e) e=setreg(d,0xd7,UINT32_MAX);
-    if (!e && (q->flags&R3D_CLEAR_COLOR)) e=clear_resource(d,r[0],q->clear_color);
-    if (!e && (q->flags&(R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL))) e=clear_depth_stencil(d,q,r[1]);
+    if (!e) {
+        uint32_t before=d->engine->status; started=now_us(d);
+        e=setreg(d,0xd7,UINT32_MAX);
+        trace(d,"write_mask",0x960100d7u,2,before,started,e);
+    }
+    if (!e && (q->flags&R3D_CLEAR_COLOR)) {
+        uint32_t before=d->engine->status; started=now_us(d);
+        e=clear_resource(d,r[0],q->clear_color);
+        trace(d,"clear_color",0x4bcc8c00u,6,before,started,e);
+    }
+    if (!e && (q->flags&(R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL))) {
+        uint32_t before=d->engine->status; started=now_us(d);
+        e=clear_depth_stencil(d,q,r[1]);
+        trace(d,"clear_depth",0x4bcc8c00u,6,before,started,e);
+    }
     if (!e) d->failed_phase=4;
     if (!e && q->count) {
+        uint32_t before=d->engine->status; started=now_us(d);
         e=state(d,q,r);
+        trace(d,"state",0x96010000u|selectors[0],17,before,started,e);
         unsigned total=0;
         for (unsigned first=0;!e && first<q->count;first+=3) {
             unsigned count=0;
             e=draw_packet(q,r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u,first,d->commands+total,&count); total+=count;
         }
+        before=d->engine->status; started=now_us(d);
         if (!e && q->count<=3) e=packet(d,d->commands,total);
         else if (!e) {
-            if (d->engine->io.now_us(d->engine->io.ctx)-d->slice_started>=20000) e=-ETIMEDOUT;
-            else e=savage2d_render3d_batch(d->engine,d->commands,total);
+            if (now_us(d)-d->slice_started>=20000) e=-ETIMEDOUT;
+            else { d->dirty|=SAVAGE3D_DIRTY_BCI; e=savage2d_render3d_batch(d->engine,d->commands,total); }
             if (!e) d->packets++;
         }
+        trace(d,"draw",d->commands[0],total,before,started,e);
         if (!e) d->triangles+=q->count/3;
     }
     if (!e) d->failed_phase=5;
@@ -770,29 +857,34 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
          * DRM swap uses PBD source; SBD_NEW gives an owned linear target. */
         uint32_t words[]={0x4bcc14c0u,base(r[3]),descriptor(r[3],false),
             base(r[0]),descriptor(r[0],true),0,0,(r[0]->height<<16)|r[0]->width};
+        uint32_t before=d->engine->status; started=now_us(d);
         e=packet(d,words,8); if (!e) d->copies++;
+        trace(d,"copy",words[0],8,before,started,e);
         /* One sampled guard check per presented frame (see guards_sample). */
         for (unsigned i=0;!e && !d->probe_transfers && i<R3D_REFS;i++) if (r[i]) e=guards_sample(d,r[i]);
     }
     /* No readback here (f7-15 lead decision): attachments stay resident in
      * VRAM; render3d marks their shadows stale and downloads one only when
      * the CPU needs its pixels (READ, a scalar job, a CPU presentation). */
-    /* A completed event permits restoration even after a CPU read timeout or
-     * an expired work deadline. Never write again without that idle proof. */
-    if ((!e || e==-ETIMEDOUT || d->failed_phase>=3) &&
-        d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+    /* fx-savage3d2: whatever failed, give back every shared register this
+     * job changed once the engine is proven idle (a completed event, or no
+     * command at all). Never write again without that proof; a job that
+     * cannot restore stays dirty and its loss charges the 2D engine. */
+    int restored=0;
+    if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
         uint32_t phase=d->failed_phase;
-        d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        d->slice_started=now_us(d);
         d->failed_phase=6;
-        int restored=restore_state(d,&saved);
-        if (restored) { quarantine(d); return restored; }
-        d->failed_phase=phase;
+        restored=restore_state(d,&saved);
+        if (!restored) d->failed_phase=phase;
     }
-    if (d->probing && d->evidence.valid && !d->evidence.job_done) {
+    if (tracing(d)) {
         d->evidence.job_done=true;
-        d->evidence.job_us=d->engine->io.now_us(d->engine->io.ctx)-job_start;
-        d->evidence.power_restored=d->power_programmed ? UINT32_MAX : mmio_read(d,SAVAGE3D_BCI_POWER);
+        d->evidence.job_us=now_us(d)-job_start;
+        d->evidence.power_left=d->dirty&SAVAGE3D_DIRTY_POWER;
+        d->evidence.power_restored=mmio_read(d,SAVAGE3D_BCI_POWER);
     }
+    if (restored) { quarantine(d); return restored; }
     if (!e) d->failed_phase=0;
     return e;
 }
@@ -814,8 +906,7 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
     struct saved_state saved;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     int e=save_state(d,&saved); if (e) return e;
-    e=checked_mmio(d,0x850c,saved.agd|0x8000u);
-    if (!e) e=setreg(d,0xd7,UINT32_MAX);
+    e=setreg(d,0xd7,UINT32_MAX);
     uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
     unsigned ox=(fb->width-source->width)/2,oy=(fb->height-source->height)/2;
     if (!e && (ox || oy || fb->width!=source->width || fb->height!=source->height)) {
@@ -830,7 +921,7 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
         struct render3d_resource checked=*source;
         e=guards(d,&checked,false);
     }
-    if (d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+    if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
         d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
         int restored=restore_state(d,&saved);
         if (restored) { quarantine(d); return restored; }
@@ -838,8 +929,8 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
     return e;
 }
 /* On-demand download of one resident attachment into its canonical shadow
- * (render3d sync, inside enter/leave on proven-idle engines). Only AGD and
- * the tile register are borrowed, restored and verified at the end; the job
+ * (render3d sync, inside enter/leave on proven-idle engines). Only the tile
+ * register is borrowed, restored and verified at the end; the job
  * keeps its drawing claim across the presenter yields between windows, so
  * no other register user can observe them. One absolute deadline. */
 static int download(void *device,struct render3d_resource *r)
@@ -848,15 +939,13 @@ static int download(void *device,struct render3d_resource *r)
     if (!d || !d->locked || d->lost || !r || !r->hardware || !r->resident || r->kind==R3D_TEXTURE ||
         !extent(d,r) || !d->engine->cpu_safe || d->engine->event_pending) return -EINVAL;
     struct savage_io *io=&d->engine->io;
-    uint32_t saved_tile=mmio_read(d,0x48c40),saved_agd=mmio_read(d,0x850c);
-    if (saved_tile==UINT32_MAX || saved_agd==UINT32_MAX) return -EIO;
+    uint32_t saved_tile=mmio_read(d,0x48c40);
+    if (saved_tile==UINT32_MAX) return -EIO;
     d->failed_phase=8;
     d->readback_until=io->now_us(io->ctx)+SAVAGE3D_READBACK_US;
-    int e=checked_mmio(d,0x850c,saved_agd|0x8000u);
-    if (!e) e=read_resource(d,r);
+    int e=read_resource(d,r);
     d->readback_until=0;
-    int a=checked_mmio(d,0x48c40,saved_tile),b=checked_mmio(d,0x850c,saved_agd);
-    if (a || b) { quarantine(d); return -EIO; }
+    if (tile_restore(d,saved_tile)) { quarantine(d); return -EIO; }
     if (!e) { d->failed_phase=0; d->downloads++; d->download_pixels+=r->width*r->height; }
     return e;
 }
@@ -887,18 +976,37 @@ static int idle(void *device)
 /* The 2D owner (savage2d.c) hides its cursor before release and records the
  * quarantine; host backend fixtures that model only the engine omit it. */
 extern void savage2d_render3d_fault(struct savage2d *,bool locked) __attribute__((weak));
+/* fx-savage3d2 (T23 e53ffd38: a phase-2 failure with writes=0 quarantined
+ * the 2D BCI path for the boot and, through the retained 3D marker, for the
+ * next boots). The 2D engine is charged only when the shared engine is not
+ * proven intact: a shared register still changed (dirty), an engine write
+ * outside its attachment (guard), no idle proof, or an existing 2D
+ * quarantine. Otherwise 3D alone is refused (qualification) or lost
+ * (runtime), and the 2D engine keeps the state the job began with. */
+static bool contained(const struct savage3d_device *d)
+{
+    const struct savage2d *s=d->engine;
+    return !d->dirty && !d->guard_offset && s->active && !s->quarantined && s->cpu_safe && !s->event_pending;
+}
+static bool qualifying(const struct savage3d_device *d)
+{ return d->probing || d->fullsize_testing || d->depth24_testing || d->color565_testing; }
 static void quarantine(void *device)
 {
     struct savage3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
+    if (!d || d->lost || d->refused) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->depth24_qualified=d->color565_qualified=false;
     d->engine->render3d_qualified=false;
-    if (savage2d_render3d_fault) savage2d_render3d_fault(d->engine,d->locked);
-    else {
-        d->engine->quarantined=true; d->engine->active=false;
-        d->engine->reason="render3d_fault";
-        if (d->engine->io.fault) d->engine->io.fault(d->engine->io.ctx);
+    d->contained=contained(d);
+    if (d->contained && qualifying(d)) { d->refused=true; return; }
+    d->lost=true;
+    if (!d->contained) {
+        if (savage2d_render3d_fault) savage2d_render3d_fault(d->engine,d->locked);
+        else {
+            d->engine->quarantined=true; d->engine->active=false;
+            d->engine->reason="render3d_fault";
+            if (d->engine->io.fault) d->engine->io.fault(d->engine->io.ctx);
+        }
     }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
@@ -933,22 +1041,17 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
         if (d->fullsize_testing && y%16 && y!=r->height-1) continue;
         for (unsigned first=0;first<r->width;first+=128) {
             int e=probe_checkpoint(d); if (e) return e;
-            uint32_t saved_tile=0,saved_agd=0;
+            uint32_t saved_tile=0;
             if (lock) { e=probe_enter(d); if (e) return e; }
             if (alias) {
-                saved_tile=mmio_read(d,0x48c40); saved_agd=mmio_read(d,0x850c);
-                e=checked_mmio(d,0x850c,saved_agd|0x8000u);
-                if (!e) e=tile(d,r);
+                saved_tile=mmio_read(d,0x48c40);
+                e=saved_tile==UINT32_MAX ? -EIO : tile(d,r);
             }
             uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
             unsigned end=first+128; if (end>r->width) end=r->width;
             for (unsigned x=first;!e && x<end;x++) read_pixel(d,r,x,y);
             if (!e && d->engine->io.now_us(d->engine->io.ctx)-start>=1000) e=-ETIMEDOUT;
-            if (alias) {
-                int a=checked_mmio(d,0x48c40,saved_tile);
-                int b=checked_mmio(d,0x850c,saved_agd);
-                if (a || b) { quarantine(d); e=-EIO; }
-            }
+            if (alias && (d->dirty&SAVAGE3D_DIRTY_TILE) && tile_restore(d,saved_tile)) { quarantine(d); e=-EIO; }
             if (lock) leave(d);
             if (e) return e;
         }
@@ -1128,10 +1231,11 @@ int savage3d_probe(struct savage3d_device *d)
     if (!e) for (unsigned i=0;i<64*64;i++)
         if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
     if (!e) e=idle(d);
-    d->probing=false;
-    /* A clean -ENXIO refusal keeps its phase and register for the record. */
+    /* A clean -ENXIO refusal keeps its phase and register for the record.
+     * Still probing: a contained failure is a refusal (fx-savage3d2). */
     if (e && e!=-EBUSY && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     else if (e!=-ENXIO) { d->qualified=true; d->failed_phase=0; }
+    d->probing=false;
     if (e) d->qualified=false;
     return e;
 }
