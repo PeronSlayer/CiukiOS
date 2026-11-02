@@ -559,6 +559,16 @@ int channel_process_prepare(struct process *child)
 void channel_process_publish(struct process *child) { (void)child; }
 void channel_process_abort(struct process *child) { (void)child; }
 
+/* fx-q3ping, diagnostic only: the PID holding the other end of a channel
+ * descriptor, or 0. Read at the start of a Win32 thread's IPCReceive/IPCSend
+ * so its [win32] activity and syscall-slow records name the peer it waited
+ * on (acc-quake3 63fa5d2f could not tell the registry from w32srv). */
+uint32_t channel_peer_pid(struct process *p, int32_t fd)
+{
+    struct desktop_description *d = p ? desktop_fd(p, fd) : 0;
+    if (!d || d->kind != DESKTOP_CHANNEL) return 0;
+    return security_subject_pid(d->u.endpoint.channel->subjects[d->u.endpoint.side ^ 1]);
+}
 /* Readiness is observed before poll atomically registers/rechecks its global
  * wake generation; channel waits retain their existing queue predicates. */
 bool channel_service_pending(struct process *p, uint32_t service)

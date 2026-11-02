@@ -78,5 +78,5 @@ int main(void)
             server.broker.checker=&checker; /* sec-sysvc2 */
         }
     }
-    rb_server_destroy(&server);wr_destroy(&registry);return 0;
+    rb_server_destroy(&server);wr_destroy(&registry);rb_account_close();return 0;
 }

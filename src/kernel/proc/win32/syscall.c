@@ -146,6 +146,7 @@ static void w32_latency_begin(struct task *task, uint64_t now)
     task->w32_wait_kind=0;
     task->w32_deliberate_wait=false;
     task->w32_wait_timeout=0;
+    task->w32_call_peer=0;
     if (!task->w32_activity_valid) {
         task->w32_activity_start=now;
         task->w32_activity_user=task->user_ticks; task->w32_activity_kernel=task->kernel_ticks;
@@ -168,9 +169,10 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     }
     if (w32_latency_slow(task,elapsed,task->blocked_ticks-blocked)) {
         if (task->w32_slow_count++<8)
-            klog("[win32] syscall-slow pid=%u tid=%u task=%u name=%s op=%u action=%u start_ms=%llu end_ms=%llu ms=%llu wait=%s blocked_ms=%llu",
+            klog("[win32] syscall-slow pid=%u tid=%u task=%u name=%s op=%u action=%u start_ms=%llu end_ms=%llu ms=%llu wait=%s blocked_ms=%llu peer=%u",
                 thread->process->pid,thread->tid,task->id,w32_call_name(operation,action),operation,action,
-                start,end,elapsed,w32_wait_name(task->w32_wait_kind,task->blocked_ticks-blocked,operation),task->blocked_ticks-blocked);
+                start,end,elapsed,w32_wait_name(task->w32_wait_kind,task->blocked_ticks-blocked,operation),task->blocked_ticks-blocked,
+                task->w32_call_peer);
         else { task->w32_slow_suppressed++; if (elapsed>task->w32_slow_max) task->w32_slow_max=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed; }
     }
     /* fx-acc10: name the longest call of the activity window, so a window
@@ -180,6 +182,7 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     if (task->w32_activity_valid && elapsed>=task->w32_activity_long_ms) {
         task->w32_activity_long_ms=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed;
         task->w32_activity_long_op=operation; task->w32_activity_long_action=action;
+        task->w32_activity_long_peer=task->w32_call_peer;
     }
     /* A page fault between calls is not part of this call's declared wait. */
     task->w32_deliberate_wait=false;
@@ -205,7 +208,7 @@ int32_t w32_syscall(struct trap_frame *tf)
 struct w32_activity_record {
     uint32_t pid, tid, task;
     uint64_t start, end, user, kernel, blocked, deliberate;
-    uint32_t long_op, long_action, long_ms;
+    uint32_t long_op, long_action, long_ms, long_peer;
 };
 static struct w32_activity_record w32_activity_queue[W32_ACTIVITY_CAPACITY];
 static unsigned w32_activity_head, w32_activity_count, w32_activity_dropped;
@@ -226,7 +229,8 @@ void w32_activity_tick(struct task *task)
         task->w32_activity_start,now,task->user_ticks-task->w32_activity_user,
         task->kernel_ticks-task->w32_activity_kernel,task->blocked_ticks-task->w32_activity_blocked,
         task->deliberate_blocked_ticks-task->w32_activity_deliberate,
-        task->w32_activity_long_op,task->w32_activity_long_action,task->w32_activity_long_ms};
+        task->w32_activity_long_op,task->w32_activity_long_action,task->w32_activity_long_ms,
+        task->w32_activity_long_peer};
     task->w32_activity_start=now; task->w32_activity_user=task->user_ticks;
     task->w32_activity_kernel=task->kernel_ticks; task->w32_activity_blocked=task->blocked_ticks;
     task->w32_activity_deliberate=task->deliberate_blocked_ticks; task->w32_activity_long_ms=0;
@@ -244,7 +248,15 @@ void w32_activity_poll(void)
         /* fx-acc10: wait_ms is the part of blocked_ms spent in declared
          * waits; longest names the window's longest completed call. A call
          * still running at the sample (a wait) is named by a later window. */
-        if (r.long_ms)
+        /* fx-q3ping: peer names the process at the other end of a channel
+         * call (IPCReceive/IPCSend): the service a USER thread waited on. */
+        struct process *peer=r.long_peer ? proc_find(r.long_peer) : 0;
+        if (r.long_ms && r.long_peer)
+            klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu wait_ms=%llu longest=%s:%u:%u:%u peer=%u:%.15s",
+                r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked,r.deliberate,
+                w32_call_name(r.long_op,r.long_action),r.long_op,r.long_action,r.long_ms,
+                r.long_peer,peer && peer->name[0] ? peer->name : "-");
+        else if (r.long_ms)
             klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu wait_ms=%llu longest=%s:%u:%u:%u",
                 r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked,r.deliberate,
                 w32_call_name(r.long_op,r.long_action),r.long_op,r.long_action,r.long_ms);
@@ -258,6 +270,7 @@ void w32_activity_poll(void)
 }
 
 /* Native calls issued by the Win32 personality (core/syscall.c). */
+uint32_t channel_peer_pid(struct process *, int32_t); /* proc/channel.c, diagnostic */
 void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t *blocked)
 {
     *start=w32_now(); *blocked=g_current->blocked_ticks;
@@ -266,6 +279,10 @@ void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t 
         if (thread) { g_current->w32_activity_pid=thread->process->pid; g_current->w32_activity_tid=thread->tid; }
     }
     w32_latency_begin(g_current,*start);
+    if (tf->eax==CIUKI_SYS_CHANNEL_RECV || tf->eax==CIUKI_SYS_CHANNEL_SEND) {
+        struct proc_thread *thread=proc_thread_for(g_current);
+        g_current->w32_call_peer=thread ? channel_peer_pid(thread->process,(int32_t)tf->ebx) : 0;
+    }
     switch (tf->eax) {
     case CIUKI_SYS_SLEEP_MS:
         if (tf->ebx>60000) break;

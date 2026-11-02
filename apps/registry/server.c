@@ -32,6 +32,21 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
         int e=acct_sys_channel_send(c->fd,&m);if(e)return e;at+=take;
     }while(at<n);return 0;
 }
+/* fx-q3ping: a request that held the service for 100 ms or more names what
+ * it spent in ACCOUNTS lookups (rb_account_current, accounts.c), at most one
+ * record a second. Fixtures that link no account reader leave it weak. */
+#pragma weak rb_account_stats
+static uint64_t slow_logged;
+static void slow_request(const struct rb_client *c,uint64_t started,const struct rb_account_stats *before,int error)
+{
+    uint64_t now=acct_sys_monotonic_ms(),elapsed=now-started;
+    if(elapsed<100||(slow_logged&&now-slow_logged<1000))return;
+    struct rb_account_stats after={0};if(rb_account_stats)rb_account_stats(&after);
+    slow_logged=now;
+    fprintf(stderr,"[registry] slow-request op=%u ms=%llu account_calls=%llu account_ms=%llu account_connects=%u endpoint=%u error=%d\n",
+            c->op,(unsigned long long)elapsed,(unsigned long long)(after.calls-before->calls),
+            (unsigned long long)(after.ms-before->ms),after.connects-before->connects,c->endpoint,error);
+}
 static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_message *m)
 {
     if(m->length<64||m->fd_count)return -EINVAL;const uint8_t *p=m->data;
@@ -48,7 +63,10 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     if(c->received<c->total)return 0;
     uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return -ENOMEM;size_t n=0;
     int e=0;if(c->op<RB_WIN32&&c->total>=32&&rb_get64(c->body+16)!=expected)e=-EINVAL;
+    struct rb_account_stats before={0};if(rb_account_stats)rb_account_stats(&before);
+    uint64_t started=acct_sys_monotonic_ms();
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
+    slow_request(c,started,&before,e);
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
         fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;clear(c);

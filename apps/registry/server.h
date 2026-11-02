@@ -22,4 +22,9 @@ void rb_server_destroy(struct rb_server *);
 int rb_installation_identity(struct rb_identity *);
 int rb_account_users(void *,const struct rb_identity *,char **,size_t *);
 int rb_account_current(void *,uint32_t,struct rb_identity *,int *);
+/* fx-q3ping: the persistent ACCOUNTS link of rb_account_current and its
+ * cost (connects made, lookups, milliseconds spent in them). */
+struct rb_account_stats { unsigned connects; uint64_t calls, ms; };
+void rb_account_close(void);
+void rb_account_stats(struct rb_account_stats *);
 #endif

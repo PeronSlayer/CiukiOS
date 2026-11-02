@@ -29,6 +29,10 @@ static struct ciuki_message replies[FAKE_PEERS+1][64], inbound;
 static unsigned heads[FAKE_PEERS+1], tails[FAKE_PEERS+1];
 static int incoming;
 static unsigned registry_calls, account_calls;
+/* fx-q3ping: ACCOUNTS links the registry's identity checks opened, and a
+ * one-shot loss of the established link (EPIPE on its next send). */
+static unsigned registry_account_connects;
+static int drop_account_link;
 static const void *pointers[32];
 uint32_t runtime_pointer(const void *p){unsigned i=++serial%32;pointers[i]=p;return i+1;}
 static void *pointer(uint32_t i){assert(i>=1&&i<=32);return (void *)(uintptr_t)pointers[i-1];}
@@ -52,6 +56,7 @@ int ciuki_security(struct ciuki_security_args *a)
     memset(r,0,sizeof(*r));r->endpoint_generation=++serial;r->service_generation=1;
     if(q->service==2){
         assert(!open_account[caller]);open_account[caller]=1;
+        if(caller==4)registry_account_connects++;
         storage.peers[caller].last_request=0;
         storage.peers[caller].subject.endpoint_generation=r->endpoint_generation;
         r->endpoint_fd=500+(int)caller;r->server_role=CIUKI_SECURITY_ROLE_ACCOUNT;r->peer_pid=5;
@@ -79,6 +84,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
     (void)flags;reset_queue(fd);
     if(fd==500+FAKE_PEERS){if(!rb_get32(m->data+56))registry_calls++;assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
     else{
+        if(drop_account_link&&fd==504){drop_account_link=0;errno=EPIPE;return -1;}
         if(!rb_get32(m->data+56))account_calls++;
         unsigned p=queue_for(fd);struct acct_response result={0};int e=acct_frame(&decoder,&accounts,(int)p,m->data,m->length,&result);
         if(e<0){struct acct_subject s=storage.peers[p].subject;s.retained=1;s.request_id=rb_get64(m->data+24);
@@ -301,7 +307,7 @@ int main(int argc,char **argv)
     {
         caller=p;struct wr_server user;struct wr_io io;char directory[160];
         assert(wr_user_start(&user,&io,directory,0)&&user.session_only);wr_destroy(&user);
-        registry_init();
+        registry_init();registry_account_connects=0; /* libc's own per-call links above */
         unsigned before_registry=registry_calls,before_accounts=account_calls;
         assert(!desk_w32_ready());
         struct desk_startup_entry empty[8];assert(ciuki_win32_startup_list(empty,8)==0);
@@ -313,6 +319,20 @@ int main(int argc,char **argv)
         assert(registry_calls-before_registry<=17);
         assert(account_calls-before_accounts<100);
         desktop_matrix(p);assert(!desk_w32_flush());
+        /* fx-q3ping: every request above re-read the caller's account, over
+         * one ACCOUNTS link. A new link per check waited for the service's
+         * accept turn (250 ms idle wait): 515 ms per Win32 registry COMMIT. */
+        struct rb_account_stats st;rb_account_stats(&st);
+        printf("fx-q3ping registry ACCOUNTS link: connects=%u lookups=%llu\n",registry_account_connects,(unsigned long long)st.calls);
+        assert(st.calls>=4&&registry_account_connects==1&&st.connects==1);
+        /* The service drops the idle link (restart, revocation): one new link,
+         * and the request still succeeds. */
+        drop_account_link=1;
+        assert(ciuki_win32_uninstall_registered("Example")==1);
+        rb_account_stats(&st);
+        assert(!drop_account_link&&registry_account_connects==2&&st.connects==2);
+        puts("fx-q3ping registry ACCOUNTS link: persistent, one reconnect after a dropped link PASS");
+        rb_account_close();assert(!open_account[4]);
         /* The native desktop keeps its broker link. Release it through the
          * kernel seam at the end of this isolated caller instance. */
         runtime_close(500+FAKE_PEERS);wr_destroy(&hive);

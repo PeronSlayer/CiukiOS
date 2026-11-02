@@ -113,6 +113,7 @@ struct task {
     uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
     uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */
     uint32_t w32_activity_long_op, w32_activity_long_action, w32_activity_long_ms; /* longest call ended in the window */
+    uint32_t w32_call_peer, w32_activity_long_peer; /* fx-q3ping: pid at the other end of the call's channel (0: none) */
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;

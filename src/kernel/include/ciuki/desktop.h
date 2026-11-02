@@ -65,6 +65,7 @@ bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags);
 int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags);
+uint32_t channel_peer_pid(struct process *p, int32_t fd); /* fx-q3ping: diagnostic */
 
 /* No public syscall can install a grant. Caller is the bootstrap controller. */
 int grants_install(struct process *p, int32_t fds[2]);
