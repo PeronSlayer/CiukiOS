@@ -19,7 +19,11 @@
  * supplies listed mode and source layout; scale=0 chooses largest <=3.
  * FRAME/PALETTE/GAMMA: holder only, with exact token and framebuffer generation.
  * address: frame bytes / count RGB u32 entries / ciuki_present_gamma.
- * PALETTE updates [first, first+count), 1..256 entries. FRAME is whole surface.
+ * PALETTE updates [first, first+count), 1..256 entries. FRAME with count=0
+ * presents the whole surface; otherwise first=y<<16|x and count=height<<16|width
+ * name one damaged rectangle in surface pixels (EINVAL outside the surface)
+ * and only its native pixels are written. The first frame of a lease and the
+ * frame after PALETTE or GAMMA are whole whatever their damage.
  * GRANT returns token/generation/scale. Other operations return result=1.
  * error is native positive errno. No framebuffer mapping or display grant. */
 struct ciuki_w32_display_args {

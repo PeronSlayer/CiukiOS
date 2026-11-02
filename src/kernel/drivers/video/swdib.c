@@ -181,8 +181,18 @@ void swdib_write(const struct fb_device *d, const struct fb_rect *dst, const str
     for (int32_t y = c->y; y < c->y + c->height; y++) {
         const uint8_t *src = (const uint8_t *)rows + (uint32_t)(y - dst->y)*stride + (uint32_t)(c->x - dst->x)*bytes;
         uint8_t *dp = d->mapped + (uint32_t)y*d->pitch + (uint32_t)c->x*bytes;
-        if (bytes == 4 && !(((uintptr_t)dp | (uintptr_t)src) & 3u)) row_copy(dp, src, (size_t)c->width);
-        else for (uint32_t i = 0; i < (uint32_t)c->width*bytes; i++) dp[i] = src[i];
+        uint32_t width = (uint32_t)c->width;
+        /* fx-swpresent: 16 bpp rows with the same dword phase on both sides
+         * take rep movsd too; other unaligned rows use word stores, never a
+         * byte store per byte into the WC framebuffer. */
+        if (bytes == 4 && !(((uintptr_t)dp | (uintptr_t)src) & 3u)) row_copy(dp, src, width);
+        else if (bytes == 4) for (uint32_t i = 0; i < width; i++) ((fb_word *)dp)[i] = ((const fb_word *)src)[i];
+        else if (bytes == 2 && !(((uintptr_t)dp ^ (uintptr_t)src) & 3u)) {
+            if (width && ((uintptr_t)dp & 2u)) { *(fb_half *)dp = *(const fb_half *)src; dp += 2; src += 2; width--; }
+            if (width >= 2) row_copy(dp, src, width / 2);
+            if (width & 1u) *(fb_half *)(dp + (width & ~1u) * 2) = *(const fb_half *)(src + (width & ~1u) * 2);
+        } else if (bytes == 2) for (uint32_t i = 0; i < width; i++) ((fb_half *)dp)[i] = ((const fb_half *)src)[i];
+        else for (uint32_t i = 0; i < width*bytes; i++) dp[i] = src[i];
         row_written();
     }
 }

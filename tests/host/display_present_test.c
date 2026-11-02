@@ -90,11 +90,17 @@ int ua_read(const struct uaddr *u,void *dst,uint32_t base,uint32_t n){
 int copy_from_user(void *dst,uint32_t base,uint32_t n){return ua_read(NULL,dst,base,n);}
 void kpreempt_point(void){if(on_yield)on_yield();}
 void task_sleep_ms(uint32_t ms){g_ticks+=ms;if(on_sleep)on_sleep();}
-int fbdev_present_native(uint32_t generation,unsigned x,unsigned y,const void *p,unsigned count){
-    assert(generation==device.generation&&suspended&&x+count<=640&&y<480);
+/* fx-swpresent: one band of native rows per call, at most 32 KiB. */
+int fbdev_present_native_rows(uint32_t generation,unsigned x,unsigned y,unsigned w,unsigned rows,const void *p,uint32_t stride){
+    assert(generation==device.generation&&suspended&&x+w<=640&&y+rows<=480&&rows&&stride>=w*4&&w*4*rows<=32768);
     writes++;if(revoked_writes)assert(writes==revoked_writes);
-    memcpy(scanout+y*device.pitch+x*4,p,count*4);if(on_write)on_write();return 0;
+    for(unsigned i=0;i<rows;i++)memcpy(scanout+(y+i)*device.pitch+x*4,(const uint8_t *)p+i*stride,w*4);
+    if(on_write)on_write();return 0;
 }
+bool g_cpu_tsc;
+uint64_t g_tsc_per_ms;
+uint64_t framebuffer_cycles(void){return 0;}
+void klog_periodic(const char *fmt,...){(void)fmt;}
 #include "../../src/kernel/core/display_present.c"
 int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
     (void)u;assert(!lease_lock.owner);if(dst>sizeof(user)||n>sizeof(user)-dst)return -EFAULT;memcpy(user+dst,src,n);return 0;
@@ -332,7 +338,7 @@ int main(void)
         w32_display_call(&gt,&q);
         if(schedule<5)assert(q.error==EACCES);
         if(schedule==5||schedule==7)assert(q.error==EFAULT);
-        if(schedule==6)assert(q.error==ENOMEM);
+        if(schedule==6)assert(!q.error); /* fx-swpresent: frames allocate nothing */
         if(schedule==8){assert(!q.error);assert(scanout[40*2560+2]==255&&scanout[0]==0);}
         pin_fail=allocation_fail=read_fail=false;
         if(active)assert(display_present_revoke_kernel()==1);

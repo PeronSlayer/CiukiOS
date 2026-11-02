@@ -78,7 +78,8 @@ desktop submission. It stays suspended across confirmation, the final
 live-process/endpoint check and publication; failure resumes it after rollback.
 
 `active -> transfer (invalid) -> idle` on revocation. The lease lock serializes
-final validation and each <=256-pixel native write with revocation. Native
+final validation and each native band write (at most 32 KiB of whole native
+rows since fx-swpresent; before it, a 256-pixel tile) with revocation. Native
 writes also hold the framebuffer presenter mutex, validate registry/generation,
 synchronize acceleration and drain WC writes before returning. Revocation
 keeps the desktop grant suspended until restoration completes, then resumes
@@ -87,6 +88,17 @@ pinning, reading, pacing and yields run outside the lease lock and revalidate
 before a write. The last old frame must unwind before a new lease is granted.
 Palette/gamma updates are refused while a frame is in progress, so a frame
 cannot contain mixed LUT generations. Full FRAME submissions include borders.
+
+fx-swpresent (2026-11-02): a copy frame reads each contiguous source run with
+one `ua_read`, converts it in one table-driven pass (`cvp_surface_convert`,
+byte-identical to `cvp_surface_row`; an XRGB8888 source on an x8r8g8b8 scanout
+with identity gamma is only cleared of X) and writes each band with one
+presenter hold through `swdib_write` (`rep movsd` rows). A FRAME may name one
+damaged source rectangle (`first`/`count`, `present_abi.h`); the first frame of
+a lease and the frame after PALETTE or GAMMA stay whole, and only the damaged
+rows are pinned. The `[display] present at=first|periodic|revoke` record gives
+per-frame `us`, `bytes`, `bands` and `reads` and the lease's `avg_us`/`max_us`
+([fx-swpresent](../validation/fx-swpresent.md)).
 
 No mutex crosses firmware. The transfer flag excludes concurrent transactions
 while mode switching is asleep. Desktop death is recovered while its grant is

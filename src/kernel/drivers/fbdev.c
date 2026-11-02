@@ -513,28 +513,37 @@ int fbdev_fill(const struct fb_rect *rect, uint32_t colour)
     return rc;
 }
 
-int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
-                          const void *pixels, unsigned count)
+/* fx-swpresent: a band of native rows under one presenter hold. Rows go
+ * through swdib_write (rep movsd rows, sequential WC stores, one drain at
+ * present_end) instead of one volatile byte store per byte and one presenter
+ * hold per 256 pixels. The byte bound keeps one hold within the R1 budget:
+ * 32 KiB is about 0.2 ms at the 150 MB/s f1-40 target for the T23 LFB. */
+int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsigned width,
+                              unsigned rows, const void *pixels, uint32_t stride)
 {
-    if (!pixels || !count || count > 256) return -EINVAL;
+    if (!pixels || !width || !rows) return -EINVAL;
     kmutex_lock(&presenter);
     int e = 0;
-    struct fb_rect r = {(int32_t)x,(int32_t)y,(int32_t)count,1};
+    unsigned bytes = device.bpp/8;
+    struct fb_rect r = {(int32_t)x,(int32_t)y,(int32_t)width,(int32_t)rows};
     if (!live() || generation != device.generation) e = -EIO;
-    else if (x >= device.width || count > device.width-x || y >= device.height) e = -EINVAL;
+    else if (x >= device.width || width > device.width-x || y >= device.height || rows > device.height-y ||
+             !bytes || stride < width*bytes || (uint64_t)width*bytes*rows > FBDEV_NATIVE_BAND_BYTES) e = -EINVAL;
     else if (!present_begin(&device,&r)) e = -EBUSY;
     else {
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
-        if (!e) {
-            unsigned bytes = device.bpp/8;
-            uint8_t *dst = device.mapped+y*device.pitch+x*bytes;
-            const uint8_t *src = pixels;
-            for (unsigned i=0;i<count*bytes;++i) *(volatile uint8_t *)(dst+i)=src[i];
-        }
+        if (!e) swdib_write(&device,&r,&r,pixels,stride);
         (void)present_end(&device,&r,false);
     }
     presenter_unlock();
     return e;
+}
+
+int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
+                          const void *pixels, unsigned count)
+{
+    if (!pixels || !count || count > 256) return -EINVAL;
+    return fbdev_present_native_rows(generation,x,y,count,1,pixels,count*4u);
 }
 
 /* One-shot primary readback, never called by the upload/SwapBuffers path.
@@ -556,10 +565,18 @@ int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
         /* Only the native-byte snapshot is serialized with presentation.
          * Colour conversion and user copies run after both display locks. */
+        /* fx-swpresent: aligned dword reads where the row allows them; a
+         * byte read per byte costs four uncached/WC read transactions. */
         if (!e) for (unsigned y=0;y<device.height;y++) {
             volatile const uint8_t *src=device.mapped+y*device.pitch;
             uint8_t *dst=(uint8_t *)pixels+y*device.width*(device.bpp/8);
-            for (unsigned b=0;b<device.width*(device.bpp/8);b++) dst[b]=src[b];
+            unsigned n=device.width*(device.bpp/8), b=0;
+            if (!((uintptr_t)src&3u))
+                for (;b+4<=n;b+=4) {
+                    uint32_t v=*(volatile const uint32_t *)(src+b);
+                    dst[b]=(uint8_t)v; dst[b+1]=(uint8_t)(v>>8); dst[b+2]=(uint8_t)(v>>16); dst[b+3]=(uint8_t)(v>>24);
+                }
+            for (;b<n;b++) dst[b]=src[b];
         }
         (void)present_end(&device,&r,false);
     }

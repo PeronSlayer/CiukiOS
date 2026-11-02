@@ -111,6 +111,11 @@ int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst);
  * under the presenter lock, acceleration drained, WC writes drained. */
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
                           const void *pixels, unsigned count);
+/* fx-swpresent: the same contract for a band of rows (stride bytes apart in
+ * pixels), one presenter hold, at most FBDEV_NATIVE_BAND_BYTES native bytes. */
+#define FBDEV_NATIVE_BAND_BYTES 32768u
+int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsigned width,
+                              unsigned rows, const void *pixels, uint32_t stride);
 /* Snapshot packed native bytes (row padding removed) into a buffer with
  * width*height*4 capacity. Caller retains the mode description for conversion. */
 int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);

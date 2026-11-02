@@ -7,6 +7,9 @@
 #include <ciuki/supervisor.h>
 #include <ciuki/win32.h>
 #include <ciuki/selftest.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/mtrr.h>
+#include <ciuki/timing.h>
 #include "../vm/vga_presenter.h"
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
@@ -46,6 +49,140 @@ static void first_frame_record(uint32_t pid, uint32_t lease, const char *path)
          pid,lease,(unsigned long long)(g_ticks-granted_ticks),path);
 }
 
+/* fx-swpresent: the CPU copy present works in bands of whole native rows.
+ * acc-quake3 61ad9735 (beta-img10, TCG) measured 290-305 ms per 640x480x32
+ * Display call, ~200 ms of it kernel CPU: frame() made 1,440 tiles of 256
+ * pixels, each with its own ua_read, lease and presenter hold, per-pixel byte
+ * conversion and one volatile byte store per framebuffer byte.
+ * A band is at most FBDEV_NATIVE_BAND_BYTES of native rows: one user read per
+ * contiguous source run, one table-driven conversion pass (none beyond
+ * clearing X for XRGB8888 on x8r8g8b8 with identity gamma, where the source
+ * is read straight into the band), then one lease hold spanning one
+ * presenter hold and one rep movsd write. Between bands the frame yields
+ * with no lock held (R1 of win98-class-resource-management.md).
+ * The buffers belong to the frame_running owner: frame() and the
+ * render3d CPU copy exclude each other through that flag. */
+static uint8_t band_source[FBDEV_NATIVE_BAND_BYTES] __attribute__((aligned(64)));
+static uint8_t band_native[FBDEV_NATIVE_BAND_BYTES] __attribute__((aligned(64)));
+static struct cvp_surface_lut band_lut;
+/* The next copy frame covers the whole surface and its borders whatever its
+ * damage: set by a grant and by PALETTE/GAMMA, cleared by a complete frame. */
+static bool whole_frame;
+struct band_plan {
+    struct ciuki_present_surface s;
+    cvp_format fmt;
+    unsigned n, ox, oy, w, h, x0, y0, x1, y1, band_rows;
+    uint32_t stride, bytes, reads, bands;
+    struct uaddr *memory;
+    uint32_t address;
+    const uint8_t *pixels;
+};
+static cvp_format band_format(const struct fb_device *f)
+{
+    return (cvp_format){.pitch=f->pitch,.width=(uint16_t)f->width,.height=(uint16_t)f->height,
+        .bytes=f->bpp/8,.red_size=f->red_size,.red_pos=f->red_pos,.green_size=f->green_size,
+        .green_pos=f->green_pos,.blue_size=f->blue_size,.blue_pos=f->blue_pos};
+}
+/* damage: source rectangle x,y,w,h, or NULL for the whole native screen. */
+static void band_plan_init(struct band_plan *b, const struct ciuki_present_surface *s,
+                           const struct fb_device *f, unsigned n, const unsigned *damage)
+{
+    *b=(struct band_plan){.s=*s,.fmt=band_format(f),.n=n};
+    b->w=s->width*n; b->h=s->height*n; b->ox=(f->width-b->w)/2; b->oy=(f->height-b->h)/2;
+    if (damage) {
+        b->x0=b->ox+damage[0]*n; b->x1=b->ox+(damage[0]+damage[2])*n;
+        b->y0=b->oy+damage[1]*n; b->y1=b->oy+(damage[1]+damage[3])*n;
+    } else { b->x1=f->width; b->y1=f->height; }
+    b->stride=((b->x1-b->x0)*b->fmt.bytes+3u)&~3u;
+    /* Native rows per band, and no more source rows than band_source holds:
+     * rows <= k*n reads at most k source rows. */
+    unsigned k=FBDEV_NATIVE_BAND_BYTES/(s->width*cvp_surface_bytes(s->format));
+    b->band_rows=FBDEV_NATIVE_BAND_BYTES/b->stride;
+    if (b->band_rows>k*n) b->band_rows=k*n;
+}
+static int band_read(struct band_plan *b, uint8_t *dst, uint32_t offset, uint32_t bytes)
+{
+    b->reads++;
+    return ua_read(b->memory,dst,b->address+offset,bytes);
+}
+/* Native rows [y, y+rows) x [x0, x1) into band_native; may yield in ua_read. */
+static int band_fill(struct band_plan *b, unsigned y, unsigned rows)
+{
+    unsigned fb=b->fmt.bytes, span=(b->x1-b->x0)*fb;
+    unsigned l=b->x0>b->ox ? b->x0 : b->ox, r=b->x1<b->ox+b->w ? b->x1 : b->ox+b->w;
+    unsigned ya=y>b->oy ? y : b->oy, yb=y+rows<b->oy+b->h ? y+rows : b->oy+b->h;
+    bool visible=l<r && ya<yb;
+    for (unsigned i=0;i<rows;i++) {
+        uint8_t *row=band_native+i*b->stride;
+        if (!visible || y+i<ya || y+i>=yb) memset(row,0,span);
+        else {
+            if (l>b->x0) memset(row,0,(l-b->x0)*fb);
+            if (r<b->x1) memset(row+(r-b->x0)*fb,0,(b->x1-r)*fb);
+        }
+    }
+    if (!visible) return 0;
+    unsigned n=b->n, sb=cvp_surface_bytes(b->s.format), first=(l-b->ox)/n, count=(r-b->ox+n-1)/n-first;
+    unsigned s0=(ya-b->oy)/n, s1=(yb-1-b->oy)/n+1, run=count*sb, pitch=b->s.pitch;
+    int e=0;
+    if (!b->pixels && band_lut.identity && n==1) {
+        /* Same format: the user rows land at their native place; the only
+         * pass left is clearing X, in place. */
+        uint8_t *dst=band_native+(ya-y)*b->stride+(l-b->x0)*4;
+        if (b->stride==run && pitch==run) e=band_read(b,dst,s0*pitch+first*4,(s1-s0)*run);
+        else for (unsigned k=s0;k<s1 && !e;k++) e=band_read(b,dst+(k-s0)*b->stride,k*pitch+first*4,run);
+        for (unsigned k=s0;k<s1 && !e;k++) {
+            uint8_t *row=dst+(k-s0)*b->stride;
+            if (cvp_surface_convert(&band_lut,row,1,0,count,row,run)) e=-EINVAL;
+        }
+        return e;
+    }
+    const uint8_t *source; uint32_t source_pitch;
+    if (b->pixels) { source=b->pixels+s0*pitch+first*sb; source_pitch=pitch; }
+    else {
+        if (pitch==run) e=band_read(b,band_source,s0*pitch,(s1-s0)*run);
+        else for (unsigned k=s0;k<s1 && !e;k++) e=band_read(b,band_source+(k-s0)*run,k*pitch+first*sb,run);
+        source=band_source; source_pitch=run;
+    }
+    for (unsigned yy=ya;yy<yb && !e;yy++) {
+        uint8_t *row=band_native+(yy-y)*b->stride+(l-b->x0)*fb;
+        if (cvp_surface_convert(&band_lut,source+((yy-b->oy)/n-s0)*source_pitch,n,(l-b->ox)%n,r-l,
+            row,(b->x1-l)*fb)) e=-EINVAL;
+    }
+    return e;
+}
+/* fx-swpresent evidence: [display] present at=first|periodic|revoke. us is
+ * the wall time from the first user read to the last band write of the
+ * frame, preemption included; bytes, bands and reads are per frame; frames,
+ * avg_us and max_us cover the lease so far. */
+static struct present_record {
+    const char *path;
+    uint32_t us, bytes, bands, reads, frames, max_us, scale, width, height, bpp;
+    uint64_t total_us, logged;
+} record;
+static uint64_t present_cycles(void) { return g_cpu_tsc && g_tsc_per_ms ? framebuffer_cycles() : 0; }
+static uint32_t present_us(uint64_t start_cycles, uint64_t start_ticks)
+{
+    if (g_cpu_tsc && g_tsc_per_ms) return (uint32_t)((present_cycles()-start_cycles)*1000/g_tsc_per_ms);
+    return (uint32_t)((g_ticks-start_ticks)*1000);
+}
+static void present_log(const struct present_record *r, const char *at, bool periodic)
+{
+    (periodic ? klog_periodic : klog)("[display] present at=%s path=%s us=%u bytes=%u bands=%u reads=%u frames=%u avg_us=%u max_us=%u scale=%u dst=%ux%ux%u",
+        at,r->path ? r->path : "none",r->us,r->bytes,r->bands,r->reads,r->frames,
+        r->frames ? (uint32_t)(r->total_us/r->frames) : 0u,r->max_us,r->scale,r->width,r->height,r->bpp);
+}
+/* Lease lock held. Returns 1 for the first record, 2 for a periodic one. */
+static int present_account(const char *path, const struct band_plan *b, uint32_t us, struct present_record *out)
+{
+    record.path=path; record.us=us; record.bytes=b->bytes; record.bands=b->bands; record.reads=b->reads;
+    record.frames++; record.total_us+=us; if (us>record.max_us) record.max_us=us;
+    record.scale=b->n; record.width=b->fmt.width; record.height=b->fmt.height; record.bpp=b->fmt.bytes*8u;
+    *out=record;
+    if (record.frames==1) { record.logged=g_ticks; return 1; }
+    if (g_ticks-record.logged>=2000) { record.logged=g_ticks; return 2; }
+    return 0;
+}
+
 bool display_present_active(void) { return active || transfer; }
 static bool owner_live(uint32_t pid)
 {
@@ -70,7 +207,9 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
     uint32_t pid=desktop_pid;
     uint16_t mode=saved_mode;
+    struct present_record summary=record;
     kmutex_unlock(&lease_lock);
+    if (summary.frames) present_log(&summary,"revoke",false);
     struct process *d=proc_find(pid);
     int e=d ? display_set_for_present(d,mode,true) : -ESRCH;
     int resumed=grants_display_suspend(false);
@@ -153,6 +292,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         holder=a->pid; desktop_pid=d->pid; token=fresh; fb_generation=f->generation;
         scale=chosen; layout=a->surface; next_frame=0;
         awaiting_first_frame=true; first_frame_deadline=deadline_after_ms(10000); granted_ticks=g_ticks;
+        whole_frame=true; record=(struct present_record){0};
         for (unsigned i=0;i<256;++i) {
             palette[i]=0;
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
@@ -220,21 +360,39 @@ static void frame_cleanup(void *arg)
         kmutex_lock(&lease_lock); frame_running=false; kmutex_unlock(&lease_lock);
     }
 }
+/* FRAME damage (present_abi.h): count=0 is the whole surface; otherwise
+ * first=y<<16|x and count=height<<16|width in surface pixels. */
+static int frame_damage(const struct ciuki_present_surface *s, const struct ciuki_w32_display_args *a, unsigned d[4])
+{
+    if (!a->count) return 0;
+    d[0]=a->first&0xffffu; d[1]=a->first>>16; d[2]=a->count&0xffffu; d[3]=a->count>>16;
+    if (!d[2] || !d[3] || d[0]>=s->width || d[2]>s->width-d[0] || d[1]>=s->height || d[3]>s->height-d[1]) return -EINVAL;
+    return 1;
+}
 static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
+    unsigned damage[4];
     kmutex_lock(&lease_lock);
     if (!valid(p,a)) { kmutex_unlock(&lease_lock); return -EACCES; }
     if (frame_running) { kmutex_unlock(&lease_lock); return -EBUSY; }
     struct ciuki_present_surface s=layout;
     struct fb_device f=*fbdev_get();
     unsigned n=scale;
+    int partial=frame_damage(&s,a,damage);
+    if (partial<0 || (uint64_t)a->address+s.size>UINT32_MAX) {
+        kmutex_unlock(&lease_lock); return partial<0 ? partial : -EFAULT;
+    }
+    if (whole_frame) partial=0;
     uint64_t deadline=next_frame;
-    frame_running=true;
+    cvp_format fmt=band_format(&f);
+    /* PALETTE/GAMMA are refused while frame_running: the tables stay exact. */
+    int e=cvp_surface_lut_init(&band_lut,&s,palette,&gamma,&fmt) ? -EINVAL : 0;
+    if (!e) frame_running=true;
     kmutex_unlock(&lease_lock);
+    if (e) return e;
     struct frame_operation op={.memory=p->memory,.running=true};
     t->cleanup=frame_cleanup; t->operation=&op;
-    int e=0;
     while (g_ticks*UINT64_C(1000000)<deadline) {
         task_sleep_ms(1);
         kmutex_lock(&lease_lock);
@@ -242,52 +400,47 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
         kmutex_unlock(&lease_lock);
         if (!ok) { e=-EACCES; break; }
     }
+    unsigned sb=cvp_surface_bytes(s.format);
     if (!e) {
-        e=ua_pin(p->memory,&op.pin,a->address,s.size,false);
+        /* Only the damaged source rows are pinned. */
+        uint32_t base=partial ? a->address+damage[1]*s.pitch : a->address;
+        uint32_t bytes=partial ? (damage[3]-1)*s.pitch+(damage[0]+damage[2])*sb : s.size;
+        e=ua_pin(p->memory,&op.pin,base,bytes,false);
         op.pinned=!e;
     }
-    if (!e && !(op.page=pmm_alloc())) e=-ENOMEM;
-    uint8_t *input=op.page ? P2V(op.page) : 0, *out=input ? input+2048 : 0;
-    cvp_format fmt={.pitch=f.pitch,.width=(uint16_t)f.width,.height=(uint16_t)f.height,
-        .bytes=f.bpp/8,.red_size=f.red_size,.red_pos=f.red_pos,.green_size=f.green_size,
-        .green_pos=f.green_pos,.blue_size=f.blue_size,.blue_pos=f.blue_pos};
-    unsigned w=s.width*n, h=s.height*n, ox=(f.width-w)/2, oy=(f.height-h)/2;
-    for (unsigned y=0;y<f.height && !e;++y) {
-        for (unsigned x=0;x<f.width && !e;x+=256) {
-            unsigned count=f.width-x;
-            if (count>256) count=256;
-            memset(out,0,count*fmt.bytes);
-            unsigned l=x>ox ? x : ox, r=x+count<ox+w ? x+count : ox+w;
-            unsigned first=0, source_count=0, bytes=cvp_surface_bytes(s.format);
-            if (y>=oy && y<oy+h && l<r) {
-                first=(l-ox)/n;
-                source_count=(r-ox+n-1)/n-first;
-                e=ua_read(p->memory,input,a->address+(y-oy)/n*s.pitch+first*bytes,source_count*bytes);
-            }
-            /* Pin and reads may yield. The final proof is under the same lock
-             * as revocation and spans the complete bounded native write. */
-            kmutex_lock(&lease_lock);
-            if (!e && !valid(p,a)) e=-EACCES;
-            if (!e && source_count) {
-                struct ciuki_present_surface tile={source_count,1,source_count*bytes,source_count*bytes,s.format};
-                if (cvp_surface_row(&tile,input,palette,&gamma,&fmt,n,(l-ox)%n,r-l,
-                    out+(l-x)*fmt.bytes,2048-(l-x)*fmt.bytes)) e=-EINVAL;
-            }
-            if (!e) e=fbdev_present_native(a->generation,x,y,out,count);
-            kmutex_unlock(&lease_lock);
-            kpreempt_point();
-        }
+    struct band_plan plan;
+    band_plan_init(&plan,&s,&f,n,partial ? damage : NULL);
+    plan.memory=p->memory; plan.address=a->address;
+    uint64_t start_cycles=present_cycles(), start_ticks=g_ticks;
+    for (unsigned y=plan.y0;y<plan.y1 && !e;) {
+        unsigned rows=plan.y1-y<plan.band_rows ? plan.y1-y : plan.band_rows;
+        e=band_fill(&plan,y,rows);
+        /* Pin and reads may yield. The final proof is under the same lock
+         * as revocation and spans the complete bounded native write. */
+        kmutex_lock(&lease_lock);
+        if (!e && !valid(p,a)) e=-EACCES;
+        if (!e) e=fbdev_present_native_rows(a->generation,plan.x0,y,plan.x1-plan.x0,rows,band_native,plan.stride);
+        kmutex_unlock(&lease_lock);
+        if (!e) { plan.bands++; plan.bytes+=rows*(plan.x1-plan.x0)*plan.fmt.bytes; }
+        y+=rows;
+        kpreempt_point();
     }
+    uint32_t us=present_us(start_cycles,start_ticks);
     kmutex_lock(&lease_lock);
     if (!e && !valid(p,a)) e=-EACCES;
     bool first=false;
+    int log=0;
+    struct present_record snapshot;
     if (!e) {
         next_frame=cvp_present_deadline(g_ticks*UINT64_C(1000000));
         first=awaiting_first_frame;
         awaiting_first_frame=false;
+        if (!partial) whole_frame=false;
+        log=present_account(partial ? "copy-damage" : "copy",&plan,us,&snapshot);
     }
     kmutex_unlock(&lease_lock);
     if (first) first_frame_record(p->pid,a->token,"copy");
+    if (log) present_log(&snapshot,log==1 ? "first" : "periodic",log==2);
     t->cleanup=0; t->operation=0; frame_cleanup(&op);
     return e;
 }
@@ -303,8 +456,6 @@ int display_present_render3d(void *service, uint32_t pid,
     struct process *p=proc_find(pid);
     /* NULL pixels: the frame is GPU-resident; only the direct native path
      * may run, -EOPNOTSUPP asks the caller for the read-back CPU copy. */
-    uint32_t page=pixels ? pmm_alloc() : 0;
-    if (pixels && !page) return -ENOMEM;
     kmutex_lock(&lease_lock);
     int e=!valid(p,&a) ? -EACCES : frame_running ? -EBUSY : 0;
     struct ciuki_present_surface s=layout;
@@ -315,9 +466,15 @@ int display_present_render3d(void *service, uint32_t pid,
     bool direct=n==1 && s.width<=f.width && s.height<=f.height && service && render3d_scanout;
     const char *how="render3d-copy";
     if (!e && !pixels && !direct) e=-EOPNOTSUPP;
+    cvp_format fmt=band_format(&f);
+    if (!e && pixels && cvp_surface_lut_init(&band_lut,&s,palette,&gamma,&fmt)) e=-EINVAL;
     if (!e) frame_running=true;
     kmutex_unlock(&lease_lock);
-    if (e) { if (page) pmm_free(page); return e; }
+    if (e) return e;
+    struct band_plan plan;
+    band_plan_init(&plan,&s,&f,n,NULL);
+    plan.pixels=pixels;
+    uint64_t start_cycles=present_cycles(), start_ticks=g_ticks;
     if (direct) {
         /* A passing presenter/drawing conflict (2D activation, a cursor or
          * console write) is retried briefly outside the lease lock: one busy
@@ -335,42 +492,36 @@ int display_present_render3d(void *service, uint32_t pid,
         if (e!=-EOPNOTSUPP || !pixels) { how="render3d"; goto complete; }
         e=0;
     }
-    uint8_t *out=P2V(page);
-    cvp_format fmt={.pitch=f.pitch,.width=(uint16_t)f.width,.height=(uint16_t)f.height,
-        .bytes=f.bpp/8,.red_size=f.red_size,.red_pos=f.red_pos,.green_size=f.green_size,
-        .green_pos=f.green_pos,.blue_size=f.blue_size,.blue_pos=f.blue_pos};
-    unsigned w=s.width*n,h=s.height*n,ox=(f.width-w)/2,oy=(f.height-h)/2;
-    for (unsigned y=0;y<f.height && !e;y++) for (unsigned x=0;x<f.width && !e;x+=256) {
-        unsigned count=f.width-x;
-        if (count>256) count=256;
-        memset(out,0,count*fmt.bytes);
-        unsigned l=x>ox ? x : ox,rgt=x+count<ox+w ? x+count : ox+w;
+    /* fx-swpresent: the same bands as frame(), reading the owned copy. */
+    for (unsigned y=0;y<plan.y1 && !e;) {
+        unsigned rows=plan.y1-y<plan.band_rows ? plan.y1-y : plan.band_rows;
+        e=band_fill(&plan,y,rows);
         kmutex_lock(&lease_lock);
-        if (!valid(proc_find(pid),&a)) e=-EACCES;
-        if (!e && y>=oy && y<oy+h && l<rgt) {
-            unsigned first=(l-ox)/n,source_count=(rgt-ox+n-1)/n-first;
-            struct ciuki_present_surface tile={source_count,1,source_count*4,source_count*4,s.format};
-            const uint8_t *input=(const uint8_t *)pixels+(y-oy)/n*s.pitch+first*4;
-            if (cvp_surface_row(&tile,input,palette,&gamma,&fmt,n,(l-ox)%n,rgt-l,
-                out+(l-x)*fmt.bytes,PAGE_SIZE-(l-x)*fmt.bytes)) e=-EINVAL;
-        }
-        if (!e) e=fbdev_present_native(a.generation,x,y,out,count);
+        if (!e && !valid(proc_find(pid),&a)) e=-EACCES;
+        if (!e) e=fbdev_present_native_rows(a.generation,0,y,plan.x1,rows,band_native,plan.stride);
         kmutex_unlock(&lease_lock);
+        if (!e) { plan.bands++; plan.bytes+=rows*plan.x1*plan.fmt.bytes; }
+        y+=rows;
         kpreempt_point();
     }
-complete:
+complete:;
+    uint32_t us=present_us(start_cycles,start_ticks);
     kmutex_lock(&lease_lock);
     if (!e && !valid(proc_find(pid),&a)) e=-EACCES;
     bool first=false;
+    int log=0;
+    struct present_record snapshot;
     if (!e) {
         next_frame=cvp_present_deadline(g_ticks*UINT64_C(1000000));
         first=awaiting_first_frame;
         awaiting_first_frame=false;
+        whole_frame=false;
+        log=present_account(how,&plan,us,&snapshot);
     }
     frame_running=false;
     kmutex_unlock(&lease_lock);
     if (first) first_frame_record(pid,a.token,how);
-    if (page) pmm_free(page);
+    if (log) present_log(&snapshot,log==1 ? "first" : "periodic",log==2);
     return e;
 }
 struct capture_operation { struct uaddr *memory; struct ua_pin pin; uint32_t base, pages; bool pinned; };
@@ -473,6 +624,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) {
             if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
             else cvp_palette_update(palette,a->first,a->count,P2V(op.page));
+            whole_frame=true; /* every visible pixel may change */
         }
         kmutex_unlock(&lease_lock);
         t->cleanup=0; t->operation=0; frame_cleanup(&op);

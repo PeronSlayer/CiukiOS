@@ -165,7 +165,9 @@ void klog(const char *fmt, ...) {
 }
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 void kmutex_init(struct kmutex *m) { m->owner = 0; }
-void kmutex_lock(struct kmutex *m) { assert(!m->owner); m->owner = &timer; }
+/* fx-swpresent: display_present_frames_test.c counts lock holds per frame. */
+static void (*lock_observer)(struct kmutex *);
+void kmutex_lock(struct kmutex *m) { assert(!m->owner); m->owner = &timer; if (lock_observer) lock_observer(m); }
 void kmutex_unlock(struct kmutex *m) { assert(m->owner == &timer); m->owner = 0; }
 unsigned registry_count(void) { return resource_count; }
 const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : 0; }

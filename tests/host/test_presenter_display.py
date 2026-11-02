@@ -30,6 +30,19 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_copy_frames(self):
+        # fx-swpresent: production frame() through production fbdev/swdib;
+        # pixels against cvp_surface_blit, damage, per-frame lock/read bounds.
+        program,env=self.build('tests/host/display_present_frames_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
+    def test_copy_frame_cost(self):
+        program,env=self.build('tests/host/display_present_frames_test.c',['-O2'])
+        result=subprocess.run([program,'--bench'],check=True,capture_output=True,text=True,env=env)
+        (ROOT/'build/codex').mkdir(parents=True,exist_ok=True)
+        (ROOT/'build/codex/fx-swpresent-costs.txt').write_text(result.stdout)
+        print(result.stdout,end='')
     def test_cost(self):
         program,env=self.build('tests/host/present_surface_test.c',['-O2','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize'])
         result=subprocess.run([program,'--bench'],check=True,capture_output=True,text=True,env=env)
