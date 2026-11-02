@@ -24,6 +24,7 @@
 #include <ciuki/abi.h>
 #define SH_LEVELS 10
 #define SH_ITEMS 80
+#define SH_HELD_MAX 128   /* fx-menuhold: queued keyboard events (presses, releases, modifiers, text) */
 #define SH_PROGRAM_TRAY 8
 struct sh_program_tray {
     uint32_t window, id, callback;
@@ -254,11 +255,23 @@ struct desk_shell {
      * had the focus before; start_keyboard: the Start menu was opened by key. */
     unsigned logo_keys; uint16_t chord[4];
     struct sh_folder_snapshot *custom;
-    /* fx-verifyinput: menu keys typed while the folder snapshot is being
-     * rebuilt wait here, in order, and replay once it lands. */
-    struct sh_held_key { int code; unsigned modifiers; int alt_code; } held_keys[32];
-    unsigned held_count; uint64_t held_since;
-    int snap_active; uint64_t snap_start; unsigned snap_held, snap_replayed; int snap_capped;   /* one [desktop] menu snapshot record per open */
+    /* fx-verifyinput, fx-menuhold: type-ahead. A key pressed into a menu whose
+     * folder snapshot is not yet published starts a hold; from then on every
+     * keyboard event (keys, modifiers, releases, text) waits here in arrival
+     * order and is replayed through the whole input path once the snapshot
+     * lands, so a key that closes or replaces the menu hands the following
+     * keys to whatever then has the focus (Windows 98 serialises input in
+     * the system queue). Nothing is dropped: a full queue or the 10 s cap
+     * deliver it in order at once. */
+    struct ciuki_input_event held[SH_HELD_MAX];
+    unsigned held_count; uint64_t held_since; int replaying;
+    int snap_active; uint64_t snap_start; unsigned snap_held, snap_replayed, snap_passed; int snap_capped;   /* one [desktop] menu snapshot record per open */
+    /* fx-menuhold: Start-menu snapshot generations. Each Start or folder menu
+     * open asks for a scan newer than itself (menu_gen); a scan that started
+     * before the open does not satisfy it. The scan_* fields describe the
+     * scan that did (worker start/end, entries) for the snapshot record. */
+    unsigned custom_gen_want, custom_gen_have, menu_gen, custom_entries;
+    uint64_t custom_scan_start, custom_scan_end;
     struct sh_edit_request edit;
     int custom_refresh, custom_item, custom_menu_root, custom_drag, custom_dragging;
     int custom_press_x, custom_press_y, prompt_mode;
@@ -320,9 +333,14 @@ void desk_shell_topbar(struct desktop *, struct desk_box clip);
 void desk_shell_bar(struct desktop *, struct desk_box);
 void desk_shell_geometry(struct desktop *);
 void desk_shell_custom_updated(struct desktop *);
-/* fx-verifyinput: set by the desktop; non-zero while a Start-menu folder scan is queued or running. */
+/* fx-verifyinput: set by the desktop; non-zero while the open menu still waits
+ * for the folder snapshot it asked for (fx-menuhold: generation based). */
 extern int (*desk_snapshot_pending)(struct desktop *);
 void desk_shell_menu_keys_service(struct desktop *);
+/* fx-menuhold: input.c offers each keyboard event first; 1 when it was queued. */
+int desk_shell_typeahead(struct desktop *, const struct ciuki_input_event *);
+/* fx-menuhold: delivers every queued keyboard event now, in order (the input stream was cut). */
+void desk_shell_typeahead_flush(struct desktop *);
 void desk_shell_overlay(struct desktop *, struct desk_box clip);
 int desk_shell_button(struct desktop *, int button, int down);
 void desk_shell_motion(struct desktop *);

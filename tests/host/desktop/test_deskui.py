@@ -286,6 +286,7 @@ class DeskuiTests(unittest.TestCase):
             "apps/files/transfer.c", *TOOLKIT], frames=True)
         self.assertIn("PASS navigation model", stdout)
         self.assertIn("PASS navigation UI", stdout)
+        self.assertIn("PASS missing start folder", stdout)   # fx-menuhold
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
 
     def test_partition_tool(self):

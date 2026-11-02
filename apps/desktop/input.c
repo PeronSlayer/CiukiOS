@@ -389,6 +389,7 @@ static int32_t axis(int32_t old, int32_t delta, uint32_t limit)
 extern int desk_access_filter(struct desktop *, const struct ciuki_input_event *) __attribute__((weak));
 extern int desk_access_shortcut(struct desktop *, int code, int value) __attribute__((weak));
 extern void desk_access_resync(struct desktop *) __attribute__((weak));
+static void route_input(struct desktop *d, const struct ciuki_input_event *in);
 static void input(struct desktop *d, const struct ciuki_input_event *in)
 {
     /* Preserve the timestamp of a deferred menu action across the remaining
@@ -406,7 +407,14 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (in->monotonic_ns && d->now_ns>=in->monotonic_ns &&
         d->now_ns-in->monotonic_ns>d->pending_input_lag_ns)
         d->pending_input_lag_ns=d->now_ns-in->monotonic_ns;
+    route_input(d,in);
+}
+/* fx-menuhold: everything after the input statistics, so a held keyboard
+ * event replays through exactly the path it would have taken on arrival. */
+static void route_input(struct desktop *d, const struct ciuki_input_event *in)
+{
     struct ciuki_input_event e = *in;
+    uint64_t stamp=in->monotonic_ns ? in->monotonic_ns : d->now_ns;
     if (d->sh.want_power && !d->sh.gate && !d->power.state) return;
     if (d->power.state) {
         if (e.type==CIUKI_INPUT_MOTION) {
@@ -419,6 +427,13 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         return;
     }
     if (d->shell && desk_logon_input(d,&e)) return;
+    if (d->shell) {
+        /* fx-menuhold: Windows 98 type-ahead. Keys that wait for a Start-menu
+         * snapshot hold every later keyboard event in arrival order; a cut
+         * input stream first delivers what is held. */
+        if (e.type==CIUKI_INPUT_RESYNC) desk_shell_typeahead_flush(d);
+        else if ((e.type==CIUKI_INPUT_KEY || e.type==CIUKI_INPUT_TEXT) && desk_shell_typeahead(d,&e)) return;
+    }
     switch (e.type) {
     case CIUKI_INPUT_CONSUMER: {
         if (e.lost_count!=CIUKI_HID_VERSION || e.code<1 || e.code>6 || e.value<0 || e.value>1) break;
@@ -721,6 +736,10 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     }
     default: break;
     }
+}
+void desk_input_replay(struct desktop *d, const struct ciuki_input_event *in)
+{
+    route_input(d,in); desk_cursor_update(d);
 }
 void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
 {
