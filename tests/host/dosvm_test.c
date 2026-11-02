@@ -1290,6 +1290,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_fstext_test.inc"     /* fx-fstext: full-screen text cells on QEMU's and IBM's VGA memory layout */
 #include "dosvm_raptorkbd_test.inc"  /* fx-raptorkbd: no IRQ inside a traced CLI region; IRQ after STI's shadow */
 #include "dosvm_jazznp_test.inc"     /* fx-jazznp: RTM demand loads with IRQ 0 at every boundary */
+#include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
@@ -1312,6 +1313,7 @@ int main(void)
     if (getenv("CIUKI_VM_FSTEXT")) { test_fstext(getenv("CIUKI_VM_FSTEXT")); printf("fx-fstext checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RAPTORKBD")) { test_raptorkbd(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_JAZZNP")) { test_jazznp(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_Q1TRACK")) { test_q1track(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1420,6 +1422,7 @@ int main(void)
     test_tfleak();
     test_raptorkbd();
     test_jazznp();
+    test_q1track();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();

@@ -1798,7 +1798,7 @@ static void play_progress(uint64_t begin)
     if (getenv("GUEST_PLAY_PERF")) {
         const struct dpmi_cli_stats *c = &gv->dpmi.cli;
         const uint32_t *n = gv->perf.cost_count;
-        bool wanted = !gv->dpmi.cli_settled || g_ticks - gv->dpmi.cli_miss_tick < 1000u;
+        bool wanted = dpmi_seed_wanted(gv);
         if (getenv("GUEST_PLAY_STATE")) {
             uint8_t code[24] = {0};
             uint32_t at = gv->frame_pm ? dpmi_fault_linear(gv, &cpu) : ((cpu.tf.cs & 0xFFFFu) << 4) + (cpu.tf.eip & 0xFFFFu);

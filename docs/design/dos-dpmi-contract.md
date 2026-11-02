@@ -656,6 +656,25 @@ Proposed for the lead's decision with the fx-doomwin merge
    under the 240-byte record bound); a #DB of the STI-shadow step is
    attributed `pm_shadow` in the step-owner diagnostics.
 
+### fx-q1track amendment: the unsettled seed demand lapses (2026-11-02, proposed)
+
+Proposed for the lead's decision with the fx-q1track merge
+(`validation/fx-q1track.md`; T23 trial 93d20d3f, DOS Quake). The fx-16
+clause "or before any site was proven since the client started" now holds
+for `DPMI_SEED_IDLE_MS` (1 s) after `dpmi_cli_sites_reset` (client entry,
+termination, TSR). Every flags-saving candidate CLI either caches a site
+(settled) or restarts the demand by its miss (fx-doomwin rule 1), so an
+unsettled client past that second has executed no candidate CLI, and no
+seed can serve a proof. DJGPP v2 clients (DOS Quake) change the virtual
+interrupt flag only through INT 31h 0900h/0901h (DPMI 0.9 section 17),
+which the host performs itself: no PM CLI, no flags image, no site. Before,
+their demand never lapsed and every PM trap re-seeded the return tracker
+for the whole run (trial gen=58564: 27,793 checkpoint #DB exits and 41,700
+armed predictions per 5 s, `lean=0`). A first candidate CLI after the
+second still arms through the pattern rule, or misses once and restarts
+the demand. The tracker, its fallback steps and every fx-tfleak ownership
+rule are unchanged.
+
 ## DOS personality and VFS bridge
 
 **[F4]** Shared-drive routing MUST live inside CIUKIDOS before FAT/LFN
