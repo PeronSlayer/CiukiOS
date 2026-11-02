@@ -237,3 +237,103 @@ static void test_idle_wait(void) {
   puts("TRACE fx-w32idle disconnected session wake drained, application timeout preserved");
   discard();
 }
+/* fx-q3ping: a desktop PING that arrives while the window's owning thread
+ * waits for messages is answered from that wait, in every USER wait path
+ * (GetMessage, MsgWaitForMultipleObjects with a timeout, a PeekMessage and
+ * Sleep loop, a modal DialogBox loop) and, for a window of a second thread,
+ * by that thread after the first one routed the packet to it. The
+ * acc-quake3 63fa5d2f gaps were not this path: the installer thread was
+ * blocked in registry round trips (IPCReceive), not in a message wait. */
+static HWND qping_target;
+static UINT qping_post, qping_serial;
+static BOOL qping_armed;
+static DWORD qping_wire, qping_generation, qping_sent_tick, qping_pong_tick;
+/* The deterministic clock at the PONG: the answer is due in the same turn. */
+static void qping_pong_hook(const struct ciuki_message *m, BOOL after_result) {
+  if(!after_result && m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_PONG &&
+     desk_get32(m->data+8)==qping_wire && desk_get32(m->data+16)==qping_serial)
+    qping_pong_tick=ui_kernel_ticks();
+}
+static void qping_inject(HWND target) {
+  struct u32_window *w=u32_window(target);
+  CHECK(w && w->wire && in_tail-in_head<256);
+  qping_wire=w->wire;qping_generation=w->generation;
+  qping_sent_tick=ui_kernel_ticks();qping_pong_tick=0;
+  struct ciuki_message *m=&incoming[in_tail++%256];
+  desk_v3_message(m,DESK_PING,4,0,w->wire,w->generation);
+  desk_put32(m->data+16,++qping_serial);
+}
+static int32_t qping_backend_call(void *record, DWORD bytes) {
+  struct ciuki_w32_header *header=record;
+  if(header->operation==W32_WAIT && qping_armed) {
+    struct ciuki_w32_wait_args *a=record;
+    /* The kernel ends a message wait when the desktop channel has a packet
+     * (W32_WAIT_SERVICES, w32_service_ready): model that wake. */
+    if(a->timeout && (a->reserved&W32_WAIT_SERVICES)) {
+      qping_armed=0;ui_kernel_pause(10);qping_inject(qping_target);
+      if(qping_post) CHECK(PostMessageA(qping_target,qping_post,0,0));
+      a->result=W32_WAIT_SERVICE;return 0;
+    }
+  }
+  return ui_kernel_call(record,bytes);
+}
+static UINT qping_pongs(UINT from) {
+  UINT count=0;
+  for(UINT i=from;i<outgoing_count;i++) {
+    const struct ciuki_message *m=&outgoing[i];
+    if(m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_PONG && desk_get32(m->data+8)==qping_wire &&
+       desk_get32(m->data+12)==qping_generation && desk_get32(m->data+16)==qping_serial) count++;
+  }
+  return count;
+}
+static intptr_t W32API qping_dialog_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)wp;(void)lp;
+  if(m==WM_INITDIALOG){qping_target=h;qping_post=WM_USER+96;qping_armed=1;return 1;}
+  if(m==WM_USER+96){EndDialog(h,5);return 1;}
+  return 0;
+}
+static void test_ping_waits(void) {
+  discard();u32_backend.call=qping_backend_call;desk_reply_hook=qping_pong_hook;
+  MSG m;UINT from;uint64_t deadline;DWORD start;
+  /* GetMessage: the wait ends on the desktop packet, the PONG leaves before
+   * GetMessage returns the next application message. */
+  from=outgoing_count;qping_target=windows[0];qping_post=WM_USER+95;qping_armed=1;
+  CHECK(GetMessageA(&m,0,0,0) && m.message==WM_USER+95 && !qping_armed);
+  CHECK(qping_pongs(from)==1 && qping_pong_tick==qping_sent_tick);
+  /* MsgWaitForMultipleObjects with a timeout: answered, timeout kept. */
+  from=outgoing_count;qping_post=0;qping_armed=1;start=ui_kernel_ticks();
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0,0,500,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
+  CHECK(ui_kernel_idle_end(&deadline)==1 && ui_kernel_ticks()==start+500);
+  CHECK(!qping_armed && qping_pongs(from)==1 && qping_pong_tick==qping_sent_tick);
+  /* PeekMessage and Sleep: no USER wait at all; the next PeekMessage answers. */
+  from=outgoing_count;qping_inject(windows[0]);
+  for(UINT i=0;i<3;i++){
+    while(PeekMessageA(&m,0,0,0,PM_REMOVE))DispatchMessageA(&m);
+    CHECK(qping_pongs(from)==1 && qping_pong_tick==qping_sent_tick);
+    ui_kernel_pause(10);   /* the program's Sleep(10) */
+  }
+  /* A modal DialogBox loop: the dialog's own PING, answered in the loop. */
+  from=outgoing_count;
+  CHECK(DialogBoxIndirectParamA(0,&prompt_template.t,windows[0],qping_dialog_proc,0)==5);
+  CHECK(!qping_armed && qping_pongs(from)==1 && qping_pong_tick==qping_sent_tick);
+  /* A window of a second thread: the waiting first thread routes the PING
+   * to its owner (QS_POSTMESSAGE mark); the owner answers on entering its
+   * message wait, which then keeps its own timeout. The first thread never
+   * answers for it. */
+  while(PeekMessageA(&m,0,0,0,PM_REMOVE))DispatchMessageA(&m);   /* the dialog's end activated the owner */
+  from=outgoing_count;qping_target=windows[1];qping_post=0;qping_armed=1;
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0,0,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
+  (void)ui_kernel_idle_end(&deadline);
+  CHECK(!qping_armed && qping_pongs(from)==0);
+  ui_kernel_switch(1);start=ui_kernel_ticks();
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0,0,500,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
+  (void)ui_kernel_idle_end(&deadline);
+  CHECK(ui_kernel_ticks()==start+500 && qping_pongs(from)==1 && qping_pong_tick==start);
+  while(PeekMessageA(&m,0,0,0,PM_REMOVE))DispatchMessageA(&m);
+  ui_kernel_switch(0);
+  u32_backend.call=ui_kernel_call;desk_reply_hook=0;discard();
+  puts("TRACE fx-q3ping PING in a message wait: GetMessage, MsgWait timeout=500, PeekMessage+Sleep, DialogBox, second thread answered");
+}

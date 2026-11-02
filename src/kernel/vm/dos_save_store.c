@@ -25,7 +25,7 @@ static int save_file_write(void *arg,uint32_t at,const void *buf,unsigned n)
 static int save_file_flush(void *arg)
 { struct dos_save_file *f=arg; return f->writable ? vfs_commit(f->table,f->fd) : 0; }
 static int save_file_resize(void *arg,uint32_t size)
-{ struct dos_save_file *f=arg; f->read_cursor=(struct fat_cursor){0}; return f->writable ? vfs_pagefile_trim(f->table,f->fd,size) : 0; }
+{ struct dos_save_file *f=arg; f->read_cursor=(struct fat_cursor){0}; return f->writable ? vfs_journal_trim(f->table,f->fd,size) : 0; }
 static int save_file_append(struct dos_save *s,uint32_t at,unsigned n,
                              void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
     struct dos_save_file *f=s->io.arg;

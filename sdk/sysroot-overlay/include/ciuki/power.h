@@ -15,7 +15,11 @@
  * after storage has stopped: show "It is now safe to turn off your
  * computer" only when QUERY also reports STOPPED. EBUSY with no progress
  * bit means open files prevented flushing; UNCERTAIN means a stop proof
- * failed after shutdown began: retain a terminal diagnostic and require reset. */
+ * failed after shutdown began: retain a terminal diagnostic and require reset.
+ * fx-hlautorun: after a refused REBOOT/OFF, QUERY bits 8-15 name the
+ * refusing component (CIUKI_POWER_COMPONENT_*) and bits 16-23 its instance
+ * (the ATA channel of DISK); zero when nothing refused. Test bits, never
+ * compare QUERY's whole value. */
 /* G11B: CANCEL_STANDBY rejects a pending APM BIOS sleep request after an
  * application veto. Desktop only, idempotent, EBUSY once sleep starts. */
 /* T23 c42f556e: FORCE_REBOOT / FORCE_OFF end a shutdown that cannot finish

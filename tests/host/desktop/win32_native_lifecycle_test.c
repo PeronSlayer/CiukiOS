@@ -73,6 +73,8 @@ void desk_shell_notice_dialog(struct desktop *d,const char *title,const char *te
 void desk_launch_origin(struct desktop *d,unsigned origin,const char *label)
 {(void)label;d->launch_request.origin=origin;}
 
+static unsigned listens; /* fx-acceptwake: W32_SVC_LISTEN after registration */
+int desk_w32_listen_fd(void);
 uint32_t desk_w32_record(void *record,uint32_t bytes)
 {
     if(((struct ciuki_w32_header *)record)->operation==W32_SYSTEM){
@@ -88,6 +90,7 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
         return 0;
     }assert(a->service==1);
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
+    else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
     else {
         assert(a->action==3);
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
@@ -219,6 +222,7 @@ int main(void)
     static struct desktop d;
     authorized=0;desk_w32_start(&d);desk_w32_poll(&d);assert(!starts);
     authorized=1;desk_w32_start(&d);assert(starts==1);
+    assert(listens==1 && desk_w32_listen_fd()==62); /* fx-acceptwake: the listener joins the desktop's poll set */
     feedback_pending=2;accept_pending=1;desk_w32_poll(&d);
     assert(d.clients[1].pid==701 && d.clients[1].awaiting_frame && d.clients[1].launch_feedback_remote);
     assert(d.launch_remote_count==2 && d.launch_remote_until==5000000000ull && d.launch_presented);

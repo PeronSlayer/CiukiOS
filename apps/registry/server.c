@@ -32,6 +32,21 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
         int e=acct_sys_channel_send(c->fd,&m);if(e)return e;at+=take;
     }while(at<n);return 0;
 }
+/* fx-q3ping: a request that held the service for 100 ms or more names what
+ * it spent in ACCOUNTS lookups (rb_account_current, accounts.c), at most one
+ * record a second. Fixtures that link no account reader leave it weak. */
+#pragma weak rb_account_stats
+static uint64_t slow_logged;
+static void slow_request(const struct rb_client *c,uint64_t started,const struct rb_account_stats *before,int error)
+{
+    uint64_t now=acct_sys_monotonic_ms(),elapsed=now-started;
+    if(elapsed<100||(slow_logged&&now-slow_logged<1000))return;
+    struct rb_account_stats after={0};if(rb_account_stats)rb_account_stats(&after);
+    slow_logged=now;
+    fprintf(stderr,"[registry] slow-request op=%u ms=%llu account_calls=%llu account_ms=%llu account_connects=%u endpoint=%u error=%d\n",
+            c->op,(unsigned long long)elapsed,(unsigned long long)(after.calls-before->calls),
+            (unsigned long long)(after.ms-before->ms),after.connects-before->connects,c->endpoint,error);
+}
 static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_message *m)
 {
     if(m->length<64||m->fd_count)return -EINVAL;const uint8_t *p=m->data;
@@ -48,7 +63,10 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     if(c->received<c->total)return 0;
     uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return -ENOMEM;size_t n=0;
     int e=0;if(c->op<RB_WIN32&&c->total>=32&&rb_get64(c->body+16)!=expected)e=-EINVAL;
+    struct rb_account_stats before={0};if(rb_account_stats)rb_account_stats(&before);
+    uint64_t started=acct_sys_monotonic_ms();
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
+    slow_request(c,started,&before,e);
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
         fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;clear(c);
@@ -67,7 +85,7 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}
         s->clients[i]=(struct rb_client){.lease=lease,.fd=fd,.endpoint=generation,.slot=slot};
     }
-    int fds[RB_LINK_MAX];unsigned count=0;
+    int fds[RB_LINK_MAX+1];unsigned count=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;
         for(unsigned burst=0;burst<64&&c->lease;burst++){
@@ -75,9 +93,62 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
             if(r<=0){close_client(s,c);break;}
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)acct_sys_close(m.fds[j]);close_client(s,c);break;}
             if(frame(s,c,&m)){close_client(s,c);break;}
+            /* fx-acc12: one whole request per link per step. A program the
+             * reply wakes first (a foreground Win32 process outranks this
+             * service) has its next request queued before this receive; the
+             * burst then served it whole requests in a row while the other
+             * links' 5 s client deadline ran out (acc-uninstall-win32: the
+             * Control Panel's key check got 1062/-EPIPE behind Au_.exe).
+             * The fragments of one request still drain in this loop. */
+            if(!c->body)break;
         }
         if(c->lease)fds[count++]=c->fd;
     }
+    /* fx-acceptwake: the listening descriptor joins the wait set while a link
+     * slot is free, so a new connection ends the wait and the next pass (at
+     * once, accept before serve) takes it; with every slot in use it stays
+     * out and a pending link cannot spin the loop. Without one (LISTEN
+     * refused), new links are taken by polling every RB_ACCEPT_RETRY_MS. */
+    if(rb_server_slot_free(s)){
+        int listener=rb_kernel_listen(&s->kernel);
+        if(listener>=0)fds[count++]=listener;else if(idle_ms>RB_ACCEPT_RETRY_MS)idle_ms=RB_ACCEPT_RETRY_MS;
+    }
     acct_sys_wait_readable(fds,count,idle_ms);
 }
-void rb_server_destroy(struct rb_server *s){for(unsigned i=0;i<RB_LINK_MAX;i++)close_client(s,s->clients+i);rb_destroy(&s->broker);}
+int rb_server_slot_free(const struct rb_server *s)
+{
+    int client=0,link=0;
+    for(unsigned i=0;i<RB_LINK_MAX;i++){if(!s->clients[i].lease)client=1;if(!s->kernel.links[i].refs)link=1;}
+    return client&&link;
+}
+/* fx-acceptwake: the lazy commits rb_tick performs (wr_tick: the window
+ * directory, and the hives unless session_only, each 2000 ms after it became
+ * dirty). Only these deadlines: wr_deadline also names w32srv's session-end
+ * and power deadlines, which rb_tick never advances, so a past one would turn
+ * the wait into a zero-time loop. */
+static uint64_t commit_deadline(struct wr_server *w)
+{
+    uint64_t due=wr_directory_deadline(w);
+    if(!w->session_only)for(unsigned h=0;h<2;h++)
+        if(w->hive[h].dirty&&w->hive[h].dirty_since+2000<due)due=w->hive[h].dirty_since+2000;
+    return due;
+}
+/* fx-acceptwake: the earliest own timer of the service, as a wait bound:
+ * a stream's 5 s deadline (close_client in rb_server_step) and the lazy hive
+ * and directory commits of rb_tick (commit_deadline). A commit deadline before
+ * not_before (the retry time after a failed tick) waits for not_before.
+ * RB_WAIT_FOREVER when nothing is due: only readiness wakes it. */
+unsigned rb_server_wait_ms(const struct rb_server *s,uint64_t now,uint64_t not_before)
+{
+    uint64_t due=UINT64_MAX;
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].deadline&&s->clients[i].deadline<due)due=s->clients[i].deadline;
+    if(s->broker.win32&&!s->broker.faulted){
+        uint64_t commit=commit_deadline(s->broker.win32);
+        if(commit!=UINT64_MAX&&commit<not_before)commit=not_before;
+        if(commit<due)due=commit;
+    }
+    if(due==UINT64_MAX)return RB_WAIT_FOREVER;
+    if(due<=now)return 0;
+    return due-now>=RB_WAIT_FOREVER?RB_WAIT_FOREVER-1:(unsigned)(due-now);
+}
+void rb_server_destroy(struct rb_server *s){for(unsigned i=0;i<RB_LINK_MAX;i++)close_client(s,s->clients+i);rb_destroy(&s->broker);rb_kernel_shutdown(&s->kernel);}

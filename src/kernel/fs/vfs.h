@@ -535,6 +535,9 @@ int vfs_log_publish(struct vfs_table *, int, bool finish);
  * The on-disk EOF may include zero capacity; replay trims the unused tail. */
 int vfs_journal_write(struct vfs_table *,int,uint32_t,const void *,size_t,size_t *);
 int vfs_journal_reserve(struct vfs_table *,int,uint32_t);
+/* fx-acc12: replay's tail trim (size <= EOF; live clusters never move).
+ * Any table's deny-all read/write journal handle, WRITE for a subject. */
+int vfs_journal_trim(struct vfs_table *,int,uint32_t);
 /* Kernel journal owner only: positioned read of an immutable prefix while
  * the same deny-all description appends. Caller excludes truncation and
  * prefix rewrites. No shared description cursor or durability wait. */
@@ -557,8 +560,8 @@ struct vfs_pagefile_run { uint64_t lba; uint32_t sectors; };
  * any error. A zero cursor is empty. */
 struct vfs_pagefile_cursor { uint64_t generation; uint32_t first, cluster, index; };
 int vfs_pagefile_extend(struct vfs_table *, int, uint32_t size);
-/* Also used by the immutable journal to trim a validated aligned tail
- * without relocating its potentially multi-MiB committed prefix. */
+/* SYSTEM pager only (kernel tables). The journal trims through
+ * vfs_journal_trim, which a user's subject-bound table may call (fx-acc12). */
 int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);
 int vfs_pagefile_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint32_t index,
                      uint32_t count, struct vfs_pagefile_run *, unsigned max, unsigned *used,

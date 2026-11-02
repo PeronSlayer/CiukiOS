@@ -2220,6 +2220,7 @@ void desk_v3_fixture_report(const char *line)
 __attribute__((weak)) void desk_w32_start(struct desktop *d) { (void)d; }
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
+__attribute__((weak)) int desk_w32_listen_fd(void) { return -1; } /* fx-acceptwake */
 __attribute__((weak)) void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) int desk_w32_shutdown(void) { return 1; }
@@ -3967,7 +3968,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        struct pollfd fds[DESK_CLIENTS+5]; int fd_slot[DESK_CLIENTS+5]; unsigned nfds=0;
+        struct pollfd fds[DESK_CLIENTS+6]; int fd_slot[DESK_CLIENTS+6]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -3982,6 +3983,10 @@ int main(int argc, char **argv)
         watch=gate ? -1 : media_watch_fd(d);
         if (watch>=0) { media_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : desk_w32_console_fd();
+        if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
+        /* fx-acceptwake: a pending Win32 desktop link ends the wait; the next
+         * turn's desk_w32_poll accepts it. */
+        watch=gate ? -1 : desk_w32_listen_fd();
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0 && errno!=EINTR) { int saved=errno; fprintf(stderr,"desktop: exit: poll errno=%d nfds=%u\n",saved,nfds); return 1; }

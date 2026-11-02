@@ -3822,6 +3822,7 @@ static void run(void) {
   test_idle_service_retries();
   test_idle_desktop_ping();
   test_creating_window_ping();
+  test_ping_waits();
   puts("STEP send");
   test_send();
   puts("STEP queues");

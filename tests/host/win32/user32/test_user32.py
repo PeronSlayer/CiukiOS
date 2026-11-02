@@ -130,6 +130,7 @@ class User32Tests(unittest.TestCase):
             self.assertIn('TRACE fx-w32idle '+line,output)
         self.assertIn('TRACE fx-w32idle disconnected session wake drained, application timeout preserved',output)
         self.assertIn('TRACE fx-acc-q3hung idle PING: owner replies, foreign thread defers, application timeout=6000 ms',output)
+        self.assertIn('TRACE fx-q3ping PING in a message wait: GetMessage, MsgWait timeout=500, PeekMessage+Sleep, DialogBox, second thread answered',output)
         for line in ('timer publication race: 10/55/1000 ms, no sleep',
                      'nested session duplicate consumed, callback once, timeout=30 ms',
                      'repeated internal wakes: queue checked, finite timeout=7 ms',

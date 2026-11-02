@@ -17,7 +17,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define IDLE_WAIT_MS 250u
 #define IDENTITY_RETRY_MS 1000u
 #define IDENTITY_ATTEMPTS 5u
 #define STORE_DIRECTORY "/System/Security"
@@ -64,5 +63,7 @@ int main(void)
     snprintf(line,sizeof(line),"[accounts] sealed service starting; OWNER kernel volume=%016llx store=%s",
              (unsigned long long)volume,e?"none":store_open==1?"open":store_open==2?"unavailable":"unprovisioned");
     acct_sys_log(line);
-    for (;;) acct_server_step(&server,IDLE_WAIT_MS);
+    /* fx-acceptwake: no idle timer of its own; new links wake the loop through
+     * the listening descriptors (server.c), its own timers bound each wait. */
+    for (;;) acct_server_step(&server,ACCT_SERVER_WAIT_FOREVER);
 }

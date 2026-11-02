@@ -9,6 +9,7 @@ extern uint32_t net_socket_count(void) __attribute__((weak));
 struct process;
 extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
+#pragma weak w32_service_listen_ready /* fx-acceptwake: harnesses without the Win32 personality */
 #include <ciuki/desktop.h>
 #include <ciuki/signal.h>
 #include <ciuki/security.h>
@@ -559,6 +560,16 @@ int channel_process_prepare(struct process *child)
 void channel_process_publish(struct process *child) { (void)child; }
 void channel_process_abort(struct process *child) { (void)child; }
 
+/* fx-q3ping, diagnostic only: the PID holding the other end of a channel
+ * descriptor, or 0. Read at the start of a Win32 thread's IPCReceive/IPCSend
+ * so its [win32] activity and syscall-slow records name the peer it waited
+ * on (acc-quake3 63fa5d2f could not tell the registry from w32srv). */
+uint32_t channel_peer_pid(struct process *p, int32_t fd)
+{
+    struct desktop_description *d = p ? desktop_fd(p, fd) : 0;
+    if (!d || d->kind != DESKTOP_CHANNEL) return 0;
+    return security_subject_pid(d->u.endpoint.channel->subjects[d->u.endpoint.side ^ 1]);
+}
 /* Readiness is observed before poll atomically registers/rechecks its global
  * wake generation; channel waits retain their existing queue predicates. */
 bool channel_service_pending(struct process *p, uint32_t service)
@@ -568,6 +579,40 @@ bool channel_service_pending(struct process *p, uint32_t service)
             c->subjects[1]==p->subject && channel_security_server_fd(c,p)>=0 &&
             security_subject_live(c->subjects[0]) && security_subject_live(c->subjects[1])) return true;
     return false;
+}
+/* fx-acceptwake: the POSIX listening-endpoint rule. POSIX accept() says a
+ * listening socket "shall be readable" when a connection is available, and
+ * poll() reports POLLIN for it. A registered service's listening descriptor
+ * reports POLLIN exactly when SERVICE_ACCEPT (W32_SVC_ACCEPT for the Win32
+ * namespace) would return a link for the polling process: the same role
+ * check and the same pending-link predicate, so a server that accepts when
+ * poll says so cannot spin. Never POLLHUP/POLLERR: a listener has no peer. */
+int channel_listen_poll_events(struct process *p, const struct desktop_description *d)
+{
+    uint32_t service=d->u.listen.service;
+    if (!security_process_live(p)) return 0;
+    if (d->u.listen.w32) return w32_service_listen_ready && w32_service_listen_ready(p,service) ? POLLIN : 0;
+    const struct ciuki_credential *cred=security_credential(p);
+    if (security_service_server(service,cred ? cred->session_id : 0)!=p) return 0;
+    return channel_service_pending(p,service) ? POLLIN : 0;
+}
+/* Installs a listening descriptor for the caller's registered service.
+ * The caller (security.c call 101 or the Win32 service call) has checked
+ * the registration; the descriptor carries no authority of its own: its
+ * readiness re-checks the polling process's role every time. Noninheritable
+ * (desktop_description_new) and close-on-exec; never an attachment
+ * (surface_attachment accepts surfaces only). */
+int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_t *fd)
+{
+    int slot=desktop_fd_slot(p,0);
+    if (slot<0) return slot;
+    struct desktop_description *d=desktop_description_new(DESKTOP_LISTEN,O_RDONLY);
+    if (!d) return -ENFILE;
+    d->u.listen.service=service; d->u.listen.w32=w32;
+    p->fds[slot]=(struct proc_fd){&d->object,FD_CLOEXEC};
+    if (net_fd_changed) net_fd_changed(p,(unsigned)slot);
+    *fd=slot;
+    return 0;
 }
 int channel_poll_events(struct desktop_description *d)
 {
@@ -828,6 +873,16 @@ static void channel_security_message(struct channel *c, unsigned side, struct ci
         out->data[64+i]=((const uint8_t *)P2V(c->body_pages[sender][at/PAGE_SIZE]))[at%PAGE_SIZE];
     }
 }
+/* fx-acceptwake: a published pending link wakes the server wherever it
+ * waits: the W32 service wait (w32_changed_wake) and poll (net_fd_changed,
+ * which ends cu_wait_change for every poller to re-evaluate readiness), as a
+ * delivered message does in channel_send. Same context and rules: thread
+ * context of the connecting process, no lock held, no allocation. */
+void channel_service_offered(void)
+{
+    if (w32_changed_wake) w32_changed_wake();
+    if (net_fd_changed) net_fd_changed(0,0);
+}
 static void channel_link_output(struct channel *c, unsigned side, int32_t fd, struct ciuki_security_link *out)
 {
     struct security_subject *peer=c->subjects[side^1];
@@ -855,6 +910,16 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
         channel_security_discard(c); c->revoked[0]=c->revoked[1]=true;
         kwait_wake_all(&c->changed[0]); kwait_wake_all(&c->changed[1]);
         channel_security_reclaim(c);
+        return 0;
+    }
+    if (operation==CIUKI_SECURITY_SERVICE_LISTEN) {
+        const struct ciuki_credential *cred=security_credential(p);
+        if (security_service_server(in->service,cred ? cred->session_id : 0)!=p) return -EPERM;
+        int32_t fd=-1; int err=channel_service_listen(p,in->service,false,&fd);
+        if (err) return err;
+        *out=(struct ciuki_security_link){.version=1,.size=64,.service=in->service,.endpoint_fd=fd,
+            .server_role=security_role(p),.session_id=cred ? cred->session_id : 0,
+            .service_generation=security_role_generation(p)};
         return 0;
     }
     if (operation==CIUKI_SECURITY_SERVICE_ACCEPT) {
@@ -887,7 +952,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
     c->service=in->service; c->service_generation=generation;
     d->object.inheritable=false; desktop_fd(server,fds[1])->object.inheritable=false;
     channel_link_output(c,0,fds[0],out);
-    if (w32_changed_wake) w32_changed_wake();
+    channel_service_offered();
     return 0;
 }
 /* Private readiness dequeue. It consumes only the exact retained child end,

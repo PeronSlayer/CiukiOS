@@ -2710,6 +2710,25 @@ QUERY progress: after either bit is set, the session cannot resume.
 #define CIUKI_POWER_UNCERTAIN 8u
 ```
 
+fx-hlautorun: QUERY bits 8-15 name the component that refused the last
+orderly REBOOT/OFF (NONE when nothing refused), bits 16-23 its instance
+(the ATA channel of DISK). The kernel logs the same refusal with its
+errno before it returns.
+
+```c
+#define CIUKI_POWER_REFUSED_SHIFT 8u
+#define CIUKI_POWER_REFUSED_MASK 0xff00u
+#define CIUKI_POWER_INSTANCE_SHIFT 16u
+#define CIUKI_POWER_INSTANCE_MASK 0xff0000u
+#define CIUKI_POWER_COMPONENT_NONE 0u
+#define CIUKI_POWER_COMPONENT_STORAGE 1u
+#define CIUKI_POWER_COMPONENT_NETWORK 2u
+#define CIUKI_POWER_COMPONENT_AUDIO 3u
+#define CIUKI_POWER_COMPONENT_USB 4u
+#define CIUKI_POWER_COMPONENT_DISK 5u
+#define CIUKI_POWER_COMPONENT_PROVIDER 6u
+```
+
 Call 73 B=STATUS, C=record, D=sizeof(record). Cached read-only facts of
 the one active provider (ACPI or APM), available to native clients; never
 evaluates AML or calls firmware in the caller.
@@ -8705,6 +8724,10 @@ after storage has stopped: show "It is now safe to turn off your
 computer" only when QUERY also reports STOPPED. EBUSY with no progress
 bit means open files prevented flushing; UNCERTAIN means a stop proof
 failed after shutdown began: retain a terminal diagnostic and require reset.
+fx-hlautorun: after a refused REBOOT/OFF, QUERY bits 8-15 name the
+refusing component (CIUKI_POWER_COMPONENT_*) and bits 16-23 its instance
+(the ATA channel of DISK); zero when nothing refused. Test bits, never
+compare QUERY's whole value.
 
 G11B: CANCEL_STANDBY rejects a pending APM BIOS sleep request after an
 application veto. Desktop only, idempotent, EBUSY once sleep starts.

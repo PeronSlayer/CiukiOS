@@ -725,7 +725,8 @@ def blocked_split(rows, pid, tid, start, end):
     (the classification above stays fail-closed). Sums the overlapping
     `[win32] activity` windows of pid/tid: blocked_ms, wait_ms (blocked in a
     declared wait: WaitFor*, Sleep, a USER receive or poll, a service wait)
-    and the longest completed calls (`longest=<name>:<op>:<action>:<ms>`).
+    and the longest completed calls (`longest=<name>:<op>:<action>:<ms>`,
+    with `@<peer>` for an IPC call whose record names its peer process).
     Records of images before fx-acc10 have no wait_ms: None."""
     blocked = waited = 0; known = True; calls = {}
     for row in rows:
@@ -750,7 +751,15 @@ def blocked_split(rows, pid, tid, start, end):
             known = False
         parts = f.get('longest', '').split(':')
         if len(parts) == 4 and parts[3].isdigit():
-            calls[parts[0]] = max(calls.get(parts[0], 0), int(parts[3]))
+            # fx-q3ping: an IPC call names the process it waited on
+            # (`peer=<pid>:<name>`), e.g. IPCReceive@registry.
+            name = parts[0]
+            peer = f.get('peer', '').split(':', 1)
+            if len(peer) == 2 and peer[1] and peer[1] != '-':
+                name += '@' + peer[1]
+            elif peer[0].isdigit() and peer[0] != '0':
+                name += '@' + peer[0]
+            calls[name] = max(calls.get(name, 0), int(parts[3]))
     return {'blocked_total_ms': blocked, 'declared_wait_ms': waited if known else None,
             'longest_calls': sorted(calls.items(), key=lambda kv: -kv[1])[:3]}
 

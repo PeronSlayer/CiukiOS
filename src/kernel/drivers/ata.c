@@ -678,16 +678,49 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
 static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned length,
                           void *buf, uint32_t cap, uint32_t *done, uint32_t deadline)
 {
-    uint64_t start=now(d->channel);
-    int e = packet_raw(d, p, length, buf, cap, done, deadline);
-    if (e != -FS_EAGAIN) { if (e) *done=0; return e; }
-    *done=0;
-    uint64_t elapsed=now(d->channel)-start;
-    if (elapsed>=deadline) return failure(d,start,d->status);
+    uint64_t start=now(d->channel), elapsed=0;
+    /* fx-hlautorun: the other spin-up behaviour. A drive that answers a
+     * medium access during spin-up with CHECK CONDITION, NOT READY, 04/01
+     * "logical unit is in process of becoming ready" (instead of holding
+     * BSY) has not changed its medium: the command is repeated after
+     * ATAPI_BECOMING_READY_MS, within the same medium deadline, as Linux
+     * scsi_io_completion_action gives NOT READY 04/01 ACTION_DELAYED_RETRY.
+     * Only that sense and only medium-access packets; nothing was
+     * transferred (CHECK CONDITION before data), so a repeat is the same
+     * request. Other senses keep the single-shot rule below. */
+    bool medium = atapi_packet_deadline_ms(p, length) == ATAPI_MEDIUM_MS;
+    unsigned becoming = 0;
+    int e;
     uint8_t request[12] = { 3, 0, 0, 0, 18 }, sense[18]; uint32_t n;
-    e = packet_raw(d, request, sizeof(request), sense, sizeof(sense), &n, (uint32_t)(deadline-elapsed));
-    if (e || n < 14 || (sense[0] & 0x7e) != 0x70 || sense[7] < 6)
-        return failure(d, now(d->channel), d->status);
+    for (;;) {
+        e = packet_raw(d, p, length, buf, cap, done, (uint32_t)(deadline-elapsed));
+        if (e != -FS_EAGAIN) {
+            if (e) *done=0;
+            if (becoming)
+                klog("[optical] media channel=%u unit=%u stage=becoming-ready opcode=%02x retries=%u elapsed_ms=%llu result=%d",
+                     d->channel->index, d->unit, p[0], becoming, (unsigned long long)(now(d->channel)-start), e);
+            return e;
+        }
+        *done=0;
+        elapsed=now(d->channel)-start;
+        if (elapsed>=deadline) return failure(d,start,d->status);
+        e = packet_raw(d, request, sizeof(request), sense, sizeof(sense), &n, (uint32_t)(deadline-elapsed));
+        if (e || n < 14 || (sense[0] & 0x7e) != 0x70 || sense[7] < 6)
+            return failure(d, now(d->channel), d->status);
+        elapsed=now(d->channel)-start;
+        if (!medium || (sense[2] & 15) != 2 || sense[12] != 4 || sense[13] != 1 ||
+            elapsed + ATAPI_BECOMING_READY_MS >= deadline) break;
+        if (!becoming)
+            klog("[optical] media channel=%u unit=%u stage=becoming-ready opcode=%02x generation=%u elapsed_ms=%llu",
+                 d->channel->index, d->unit, p[0], d->block.media_generation, (unsigned long long)elapsed);
+        becoming++;
+        task_sleep_ms(ATAPI_BECOMING_READY_MS);
+        elapsed=now(d->channel)-start;
+        if (elapsed>=deadline) break;
+    }
+    if (becoming)
+        klog("[optical] media channel=%u unit=%u stage=becoming-ready opcode=%02x retries=%u elapsed_ms=%llu result=%d",
+             d->channel->index, d->unit, p[0], becoming, (unsigned long long)elapsed, -FS_EIO);
     bool new_sense = d->sense_key != (sense[2] & 15) || d->asc != sense[12] || d->ascq != sense[13];
     d->sense_key = sense[2] & 15; d->asc = sense[12]; d->ascq = sense[13];
     if (d->sense_key == 6) media_changed(d, ATAPI_CHANGED);
@@ -702,6 +735,23 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     d->elapsed_ms=now(d->channel)-start;
     if (d->elapsed_ms>d->max_packet_ms) d->max_packet_ms=d->elapsed_ms;
     return -FS_EIO; /* a failed data request is never retried */
+}
+/* The elapsed deadline of one packet, REQUEST SENSE included. Explicit
+ * (non-immediate) START STOP UNIT keeps ten seconds. fx-hlautorun: a command
+ * that reads the medium may first spin an idle drive up, BSY all the while
+ * (MMC-3 power conditions: Idle/Standby go Active on a media access); it
+ * gets ATAPI_MEDIUM_MS, as Linux sr gives every such command SR_TIMEOUT
+ * (30 s). TEST UNIT READY, REQUEST SENSE, INQUIRY, MODE SENSE, PREVENT
+ * ALLOW, STOP PLAY and the immediate start never wait for the spindle and
+ * keep the ordinary two seconds, so the media poller stays bounded. */
+uint32_t atapi_packet_deadline_ms(const uint8_t *p, unsigned length)
+{
+    if (!p || !length) return ATAPI_COMMAND_MS;
+    switch (p[0]) {
+    case 0x1b: return length < 2 || !(p[1] & 1) ? ATAPI_START_MS : ATAPI_COMMAND_MS;
+    case 0x25: case 0x28: case 0x42: case 0x43: case 0x47: case 0x4b: case 0xbe: return ATAPI_MEDIUM_MS;
+    default: return ATAPI_COMMAND_MS;
+    }
 }
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
                  void *buf, uint32_t cap, uint32_t *done, bool check_generation, uint32_t generation)
@@ -727,8 +777,7 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
         kmutex_unlock(&d->channel->mutex);
         return -FS_EAGAIN;
     }
-    int e = packet_checked(d, p, length, buf, cap, done,
-                          p[0] == 0x1b && (length < 2 || !(p[1] & 1)) ? ATAPI_START_MS : ATAPI_COMMAND_MS);
+    int e = packet_checked(d, p, length, buf, cap, done, atapi_packet_deadline_ms(p, length));
     if (!e) {
         d->sense_key = d->asc = d->ascq = d->error = 0;
         if (p[0] == 0x47) d->cd_playing = true;
@@ -1810,7 +1859,7 @@ static int ata_emergency_write(struct blkdev *b,uint64_t lba,const void *data) {
     return e;
 }
 
-static bool channel_fence(struct ata_channel *c, bool device_present)
+static bool channel_fence_master(struct ata_channel *c, bool device_present, bool *master_contained)
 {
     if (!c)
         return false;
@@ -1819,6 +1868,10 @@ static bool channel_fence(struct ata_channel *c, bool device_present)
     kwait_wake_all(&c->wait);        /* an issued waiter aborts, never issues another command */
     bool master_idle = ata_dma_stop(c);
     if (!master_idle) ata_dma_revoke(c);
+    /* ata_dma_revoke clears PCI bus mastering and verifies it by readback
+     * (it halts when it cannot); without a configuration address it writes
+     * nothing, and the master is then not proved contained. */
+    if (master_contained) *master_contained = master_idle || c->dma.pci_config;
     /* No queued driver callbacks exist. An uncertain busy device/master
      * cannot supply a release proof; quarantine retains its claims. A
      * channel discovery found empty has no device to read: its floating
@@ -1838,6 +1891,8 @@ static bool channel_fence(struct ata_channel *c, bool device_present)
     }
     return idle;
 }
+static bool channel_fence(struct ata_channel *c, bool device_present)
+{ return channel_fence_master(c, device_present, NULL); }
 bool ata_channel_idle(struct ata_channel *c) { return channel_fence(c, true); }
 /* A channel discovery found empty (no present device, QEMU's secondary
  * channel, a laptop's unused connector): bus mastering and the interrupt
@@ -1852,16 +1907,71 @@ bool ata_channel_fence_empty(struct ata_channel *c) { return channel_fence(c, fa
  * confirmed-empty channel is fenced without reading its floating status
  * (review 4, finding 4). 0 when every channel proved idle, -FS_EBUSY
  * otherwise. Terminal for the boot, as the orderly shutdown's device stop is. */
+/* fx-hlautorun (beta-img13 trial): an ATAPI READ(10) that outlived its
+ * deadline stopped the CD-ROM's channel (failure() above); the orderly
+ * power-off from the logon screen then failed with EBUSY (16) because a
+ * stopped channel could never prove itself idle here, for the rest of the
+ * boot. A stopped channel runs no command: failure() set nIEN, masked or
+ * quarantined its interrupt and claims, and the fence below stops or
+ * revokes its bus master. When it holds only packet devices (read-only, no
+ * write cache whose data the power-off could lose) and no task still owns
+ * it, it is contained, which is what soft-off needs. A stopped channel with
+ * a fixed disk, a channel still owned or active, or a live channel whose
+ * device stays BSY/DRQ keeps refusing, as before. */
+static uint32_t power_refused = UINT32_MAX;
+static const char *power_refused_cause;
+uint32_t ata_power_refused_channel(const char **cause)
+{
+    if (cause) *cause = power_refused_cause;
+    return power_refused;
+}
+int ata_channel_power_fence(struct ata_channel *c)
+{
+    if (!c) return -FS_EBUSY;
+    bool present = false, fixed = false;
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        present |= c->devices[u].present;
+        fixed |= c->devices[u].present && !c->devices[u].atapi;
+    }
+    bool faulted = c->stopped, master = false;
+    if (channel_fence_master(c, present, &master)) return 0;
+    const char *cause = c->active ? "active" : c->mutex.owner ? "owner" : !master ? "bus_master" :
+        !faulted ? "device_busy" : fixed ? "stopped_disk" : NULL;
+    if (!cause) {
+        klog("[ata%u] power fence contained cause=stopped_packet status=%02x", c->index, alternate(c));
+        return 0;
+    }
+    power_refused = c->index; power_refused_cause = cause;
+    klog("[ata%u] power fence refused cause=%s stopped=%u status=%02x", c->index, cause, faulted, alternate(c));
+    return -FS_EBUSY;
+}
+/* Read-only preflight for call 73 (no lock, no register access): the
+ * channel the fence will refuse whatever happens, a stopped channel with a
+ * fixed disk. Transient owners or BSY phases are not predicted. */
+int ata_power_quiesce_blocked(uint32_t *channel)
+{
+    for (unsigned i = 0; i < ATA_CHANNELS; i++) {
+        const struct ata_channel *c = &channels[i];
+        if (!c->discovered || !c->stopped) continue;
+        for (unsigned u = 0; u < ATA_DEVICES; u++)
+            if (c->devices[u].present && !c->devices[u].atapi) { if (channel) *channel = i; return -FS_EBUSY; }
+    }
+    return 0;
+}
 int ata_power_quiesce(void)
 {
     int e = 0;
+    /* Each attempt names its own refusal: the first channel that refused. */
+    uint32_t first = UINT32_MAX; const char *first_cause = NULL;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
         if (!c->discovered) continue;
-        bool present = false;
-        for (unsigned u = 0; u < ATA_DEVICES; u++) present |= c->devices[u].present;
-        if (!channel_fence(c, present)) e = -FS_EBUSY;
+        if (ata_channel_power_fence(c)) {
+            e = -FS_EBUSY;
+            if (first == UINT32_MAX) { first = power_refused; first_cause = power_refused_cause; }
+        }
     }
+    power_refused = first; power_refused_cause = first_cause;
     return e;
 }
 bool ata_registry_idle(int handle, gen_t generation)

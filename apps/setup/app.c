@@ -11,6 +11,7 @@
 #include "setup.h"
 #include "../hwreport/textframe.h"
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
+#include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
 #include <inttypes.h>
 #include <stdarg.h>
@@ -443,7 +444,7 @@ static void power_tick(struct st_app *a)
     st_record(a,"[setup] %s request refused: %d progress=%d",action==CIUKI_POWER_OFF ? "power off" : "restart",e,progress);
     char text[384];
     if (progress<0 || (progress&CIUKI_POWER_UNCERTAIN))
-        snprintf(text,sizeof(text),"Shutdown could not complete (error %d).\nA device or disk could not be stopped safely.\nIts resources remain reserved.\nUse the computer's reset button to restart CiukiOS.",-e);
+        du_power_uncertain_text(text,sizeof(text),-e,progress<0 ? 0u : (uint32_t)progress);   /* fx-hlautorun */
     else if (progress&CIUKI_POWER_STOPPED) {
         if (e==-ENOTSUP) snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.");
         else snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d.",-e);

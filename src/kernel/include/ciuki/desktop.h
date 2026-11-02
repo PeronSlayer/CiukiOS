@@ -9,14 +9,19 @@
 
 struct surface;
 struct channel;
-enum desktop_kind { DESKTOP_SURFACE, DESKTOP_CHANNEL, DESKTOP_DISPLAY, DESKTOP_INPUT };
+enum desktop_kind { DESKTOP_SURFACE, DESKTOP_CHANNEL, DESKTOP_DISPLAY, DESKTOP_INPUT, DESKTOP_LISTEN };
 struct desktop_description {
     struct proc_object object;
     enum desktop_kind kind;
     uint32_t references, flags, maximum, owner;
     void *display_fences;
     uint64_t display_sequence;
-    union { struct surface *surface; struct { struct channel *channel; unsigned side; } endpoint; } u;
+    union {
+        struct surface *surface;
+        struct { struct channel *channel; unsigned side; } endpoint;
+        /* fx-acceptwake: a service's listening descriptor (no queue). */
+        struct { uint32_t service; bool w32; } listen;
+    } u;
     /* sec-k07: grant domain (trusted logon UI or one session's desktop). */
     bool grant_trusted;
     uint32_t grant_session;
@@ -65,6 +70,17 @@ bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags);
 int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags);
+uint32_t channel_peer_pid(struct process *p, int32_t fd); /* fx-q3ping: diagnostic */
+/* fx-acceptwake: listening descriptors. POSIX accept(): a listening socket
+ * is readable while a connection is pending. LISTEN installs a
+ * noninheritable, close-on-exec descriptor for the caller's registered
+ * service; poll reports POLLIN exactly when ACCEPT would return a link. A
+ * new connection wakes poll waiters like a message (net_fd_changed). */
+int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_t *fd);
+int channel_listen_poll_events(struct process *p, const struct desktop_description *d);
+/* The Win32 service namespace (proc/win32/service.c); weak in channel.c. */
+bool w32_service_listen_ready(struct process *p, uint32_t service);
+void channel_service_offered(void); /* wakes servers after a link is published */
 
 /* No public syscall can install a grant. Caller is the bootstrap controller. */
 int grants_install(struct process *p, int32_t fds[2]);

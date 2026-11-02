@@ -34,6 +34,18 @@ Start=1, LoEj=0) per generation; later TUR must prove readiness. An empty tray
 is never loaded/closed automatically. Immediate start uses the ordinary
 two-second packet deadline; explicit non-immediate eject/start keeps ten seconds.
 Log command stages, completion status, sense and mount/detach decisions.
+Amendment fx-hlautorun (2026-11-02): medium-access packets (READ(10), READ
+CD, READ TOC, READ CAPACITY, READ SUB-CHANNEL, PLAY AUDIO MSF, PAUSE/RESUME)
+use `ATAPI_MEDIUM_MS` (30 s, Linux sr `SR_TIMEOUT`), because a drive that
+stopped its spindle while idle keeps BSY during spin-up; the real-hardware
+beta-img13 trial quarantined the channel of a drive idle for two minutes at
+2 s. TEST UNIT READY, REQUEST SENSE, INQUIRY, MODE SENSE, PREVENT ALLOW,
+STOP PLAY and the immediate start keep two seconds. A medium-access packet
+answered with NOT READY 04/01 (becoming ready) is repeated every 100 ms
+(`ATAPI_BECOMING_READY_MS`) within the same 30 s, without a new generation
+(Linux `scsi_io_completion_action`, ACTION_DELAYED_RETRY); at the deadline it
+is the old NOT READY result. Transport faults and every other sense are
+still never retried.
 Retain identified empty drives and poll each every 1000 ms from a dedicated
 device task, separate from FAT writeback. Start it only on ordinary boot, so
 the existing explicit ide-cd probe and QMP fixture remain unchanged. A ready,

@@ -11,7 +11,10 @@
 static struct cp_program_store store;
 static struct desk_uninstall_entry entries[96];
 static unsigned games=31,registered=1,keep_key,runs,logs,icons,save_failure,saves,key_checks,display_icon;
-static int check_key(void *ctx,const char *key){(void)ctx;assert(!strcmp(key,"HKCU/fixture"));key_checks++;return registered;}
+/* fx-acc12: the next check_fail checks answer check_error (a registry
+ * service that did not answer in time, or a lasting refusal). */
+static unsigned check_fail;static int check_error=-EPIPE;
+static int check_key(void *ctx,const char *key){(void)ctx;assert(!strcmp(key,"HKCU/fixture"));key_checks++;if(check_fail){check_fail--;return check_error;}return registered;}
 static int persist(void *ctx){(void)ctx;saves++;return save_failure ? -EIO : 0;}
 static char logged[256];
 static int registry(void *ctx,struct desk_uninstall_entry *out,unsigned cap)
@@ -33,6 +36,7 @@ static int game(void *ctx,unsigned id,int remove,uint32_t *bytes)
     if(remove){games&=~(1u<<(id-1));file(pending,"",0);return 1;}
     return exists(pending) ? 2 : !!(games&(1u<<(id-1)));
 }
+static unsigned traces;static void trace_line(void *ctx,const char *text){(void)ctx;assert(strstr(text,"[control] remove settle name=Zulu Win32 check="));traces++;}
 static void log_line(void *ctx,const char *text)
 {(void)ctx;logs++;snprintf(logged,sizeof(logged),"%s",text);}
 /* fx-accuninst fixtures: the bundled title's registration, the delegated
@@ -70,6 +74,7 @@ int main(int argc,char **argv)
     assert(argc==2);store=(struct cp_program_store){.root=argv[1],.registry_list=registry,.registry_run=run,.registry_check=check_key,.game=game,.log=log_line,.forget_icon=forget,.persist=persist,
         .profile="/Windows/Profiles/u000003e8", /* sec-user-04 */
         .unregister_game=unregister,.epoch=epoch,.newer=newer,.pause=pause_once, /* fx-accuninst */
+        .trace=trace_line, /* fx-acc12 */
         .dos_titles=dos_titles,.dos_remove=dos_remove};
     /* External-only launch record: no internal record may mask discovery. */
     link_file("/Games/External.ciuki","External DOS launch","C:\\Games\\Test\\GAME.EXE","");
@@ -235,6 +240,31 @@ int main(int argc,char **argv)
     assert(!pauses && newer_calls==1 && registered && exists("/Windows/Desktop/Zulu.lnk"));
     keep_key=0;
     puts("PASS fx-accuninst delegated uninstaller awaited until its key goes; a cancelled one reports at once and keeps its shortcuts");
+    /* fx-acc12: the registry service misses its deadline (1062, -EPIPE)
+     * while the delegate works: the removal keeps waiting and succeeds. */
+    unsigned traced=traces;
+    registered=1;keep_key=1;delegate=3;pauses=newer_calls=0;check_fail=2;check_error=-EPIPE;
+    link_file("/Windows/Desktop/Zulu.lnk","Zulu","C:\\Programs\\Win\\APP.EXE","");
+    i=find("Zulu Win32");assert(!cp_program_remove(&store,&entries[i]));
+    assert(pauses==3 && !registered && !check_fail && !exists("/Windows/Desktop/Zulu.lnk") && traces==traced+1);
+    /* After the delegate: unanswered checks are asked again, bounded. */
+    registered=0;keep_key=0;delegate=0;pauses=0;check_fail=3;
+    link_file("/Windows/Desktop/Zulu.lnk","Zulu","C:\\Programs\\Win\\APP.EXE","");
+    registered=1;i=find("Zulu Win32");assert(!cp_program_remove(&store,&entries[i]));
+    assert(pauses==3 && !check_fail && !exists("/Windows/Desktop/Zulu.lnk"));
+    /* A service that never answers: a real failure after the bound; the
+     * program stays listed with its shortcuts, and a later Remove retries. */
+    registered=1;keep_key=1;pauses=0;check_fail=1000;
+    link_file("/Windows/Desktop/Zulu.lnk","Zulu","C:\\Programs\\Win\\APP.EXE","");
+    i=find("Zulu Win32");assert(cp_program_remove(&store,&entries[i])==-EPIPE);
+    assert(pauses==CP_PROGRAM_CHECK_RETRIES && registered && exists("/Windows/Desktop/Zulu.lnk"));
+    check_fail=0;keep_key=0;i=find("Zulu Win32");assert(!cp_program_remove(&store,&entries[i]) && !registered && !exists("/Windows/Desktop/Zulu.lnk"));
+    /* A lasting refusal is an answer: no wait. */
+    registered=1;keep_key=1;pauses=0;check_fail=1;check_error=-EACCES;delegate=2;
+    i=find("Zulu Win32");assert(cp_program_remove(&store,&entries[i])==-EACCES && !pauses);
+    check_fail=0;check_error=-EPIPE;delegate=0;keep_key=0;registered=1;
+    assert(cp_program_transient(-EPIPE) && cp_program_transient(-ETIMEDOUT) && !cp_program_transient(-EACCES) && !cp_program_transient(-EIO));
+    puts("PASS fx-acc12 unanswered registry checks during and after a delegated uninstaller wait (bounded); a lasting failure keeps the program listed and a retry removes it");
     /* fx-accuninst 6: serial inventory records. The summary is written for
      * every adopted scan; entries only when the listed set changed. */
     struct cp_program_store recorder=store;recorder.log=capture;uint32_t digest=0;

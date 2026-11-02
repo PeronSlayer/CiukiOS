@@ -22,6 +22,7 @@ struct proc_thread *proc_thread_for(const struct task *task) { return task==g_cu
 uint64_t w32_now(void) { return g_ticks; }
 static uint32_t irq_save(void) { return 0; }      /* fx-acc10: the longest-call update */
 static void irq_restore(uint32_t flags) { (void)flags; }
+uint32_t channel_peer_pid(struct process *p,int32_t fd) { return p && fd==5 ? 33 : 0; } /* fx-q3ping */
 #include "syscall_latency_policy.inc"
 void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
@@ -51,6 +52,11 @@ int main(void) {
     CHECK(slow==3 && strstr(last,"name=IPCReceive")); /* nonblocking receive */
     tf=(struct trap_frame){.eax=CIUKI_SYS_CHANNEL_SEND};syscall_dispatch(&tf);
     CHECK(slow==4 && strstr(last,"name=IPCSend")); /* transport transaction */
+    /* fx-q3ping: a channel call names its peer; other calls clear it. */
+    delay_ms=300;tf=(struct trap_frame){.eax=CIUKI_SYS_CHANNEL_SEND,.ebx=5};syscall_dispatch(&tf);
+    CHECK(slow==5 && strstr(last,"name=IPCSend") && strstr(last," peer=33") && task.w32_call_peer==33);
+    tf=(struct trap_frame){.eax=CIUKI_SYS_SLEEP_MS,.ebx=1};syscall_dispatch(&tf);
+    CHECK(slow==6 && strstr(last,"name=Sleep") && strstr(last," peer=0") && !task.w32_call_peer);
     puts("PASS Win32 native syscall attribution: IPCReceive, blocked time, short Sleep, no double record for call 96, native callers unchanged");
     return 0;
 }

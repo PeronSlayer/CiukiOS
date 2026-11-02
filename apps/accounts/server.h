@@ -11,6 +11,12 @@
 
 #define ACCT_SERVER_OPEN_RETRY_MS 30000u
 #define ACCT_SERVER_FIRSTBOOT_RETRY_MS 100u
+/* fx-acceptwake: the loop's idle bound when no own timer is due (poll -1).
+ * New links wake it through the listening descriptors; the retry bound is
+ * kept only for its own work (a queued job without a retry time) and for a
+ * pass whose listening descriptor could not be created. */
+#define ACCT_SERVER_WAIT_FOREVER 0xffffffffu
+#define ACCT_SERVER_RETRY_MS 250u
 struct acct_tree_io; /* sec-own: production.h */
 struct acct_server {
     struct acct_kernel_adapter kernel;
@@ -50,7 +56,11 @@ void acct_server_serve(struct acct_server *, int fd);
 void acct_server_sweep(struct acct_server *);
 /* Runs queued work; returns the wait bound (ms) before the next pass. */
 unsigned acct_server_work(struct acct_server *, unsigned idle_ms);
-/* One pass of the image's loop: open, accept, work, wait, serve, sweep. */
+/* One pass of the image's loop: open, accept, work, wait, accept, serve,
+ * sweep. The wait set is the accepted links plus the AUTH/ACCOUNTS listening
+ * descriptors; it ends at the earliest own timer (next open attempt, work
+ * retry) or, with none, only on readiness (idle_ms ACCT_SERVER_WAIT_FOREVER).
+ * A connection that wakes the wait is accepted and served in the same pass. */
 void acct_server_step(struct acct_server *, unsigned idle_ms);
 /* Closes the service and every registered endpoint (host harness teardown). */
 void acct_server_close(struct acct_server *);

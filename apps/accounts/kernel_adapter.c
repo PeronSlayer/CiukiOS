@@ -495,7 +495,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
     if (!k || !out) return -EINVAL;
     memset(k,0,sizeof(*k));
     k->binding.context=k; k->binding.same_link=same_link_backend;
-    k->logon.fd=-1;
+    k->logon.fd=-1; k->listen_fd[0]=k->listen_fd[1]=-1;
     for (unsigned i=0;i<ACCT_KERNEL_LINKS;i++) k->links[i].fd=-1;
     memcpy(k->picture_root,ACCT_KERNEL_PICTURES,sizeof(ACCT_KERNEL_PICTURES));
     *out=(struct acct_kernel){ .ctx=&k->binding, .real=1,
@@ -545,5 +545,30 @@ unsigned acct_kernel_adapter_fds(const struct acct_kernel_adapter *k, int *fds, 
         if (k->links[i].occupied && !k->links[i].retiring) fds[n++]=k->links[i].fd;
     return n;
 }
+int acct_kernel_adapter_slot_free(const struct acct_kernel_adapter *k)
+{
+    for (unsigned i=0;k && i<ACCT_KERNEL_LINKS;i++) if (!k->links[i].occupied) return 1;
+    return 0;
+}
+unsigned acct_kernel_adapter_listeners(struct acct_kernel_adapter *k, int *fds, unsigned capacity)
+{
+    static const uint32_t services[2]={ CIUKI_SECURITY_SERVICE_AUTH, CIUKI_SECURITY_SERVICE_ACCOUNTS };
+    unsigned n=0;
+    for (unsigned i=0;acct_kernel_adapter_slot_free(k) && i<2 && n<capacity;i++) {
+        if (k->listen_fd[i]<0) {
+            struct ciuki_security_link in={ .version=1, .size=64, .service=services[i] }, out;
+            struct ciuki_security_args a={0};
+            if (security(CIUKI_SECURITY_SERVICE_LISTEN,&a,&in,64,&out,64)) continue; /* retried next pass */
+            if (out.service!=services[i] || out.server_role!=CIUKI_SECURITY_ROLE_ACCOUNT) { acct_sys_close(out.endpoint_fd); continue; }
+            k->listen_fd[i]=out.endpoint_fd;
+        }
+        fds[n++]=k->listen_fd[i];
+    }
+    return n;
+}
 void acct_kernel_adapter_shutdown(struct acct_kernel_adapter *k)
-{ if (k) drop_logon(k); }
+{
+    if (!k) return;
+    drop_logon(k);
+    for (unsigned i=0;i<2;i++) if (k->listen_fd[i]>=0) { acct_sys_close(k->listen_fd[i]); k->listen_fd[i]=-1; }
+}

@@ -20,11 +20,20 @@ int net_power_resume(void) { step('n',0); return resume_fail==1 ? -EIO : 0; }
 int audio_power_resume(void) { step('a',0); return resume_fail==2 ? -EIO : 0; }
 int usb_power_resume(void) { step('u',0); return resume_fail==3 ? -EIO : 0; }
 int ata_power_resume(void) { step('d',0); return resume_fail==4 ? -EIO : 0; }
-int net_power_quiesce(void) { return 0; }
-int audio_power_quiesce(void) { return 0; }
-int usb_power_quiesce(void) { return 0; }
+/* fx-hlautorun: which terminal step refuses (1 net, 2 audio, 3 USB, 4 ATA)
+ * and which one the read-only preflight predicts. */
+static int quiesce_fail, predict;
+static unsigned predictions;
+int net_power_quiesce(void) { return quiesce_fail==1 ? -16 : 0; }
+int audio_power_quiesce(void) { return quiesce_fail==2 ? -EIO : 0; }
+int usb_power_quiesce(void) { return quiesce_fail==3 ? -EIO : 0; }
 static unsigned ata_fences;   /* review 4, finding 5: the terminal ATA fence never runs on the suspend path */
-int ata_power_quiesce(void) { ata_fences++; return 0; }
+int ata_power_quiesce(void) { ata_fences++; return quiesce_fail==4 ? -16 : 0; }
+uint32_t ata_power_refused_channel(const char **cause) { if (cause) *cause="stopped_disk"; return 1; }
+int net_power_quiesce_blocked(void) { predictions++; return predict==1 ? -5 : 0; }
+int audio_power_quiesce_blocked(void) { predictions++; return predict==2 ? -5 : 0; }
+int usb_power_quiesce_blocked(void) { predictions++; return predict==3 ? -5 : 0; }
+int ata_power_quiesce_blocked(uint32_t *channel) { predictions++; if (predict==4) { *channel=1; return -16; } return 0; }
 #include "../../src/kernel/core/power_quiesce.c"
 int main(void)
 {
@@ -55,5 +64,26 @@ int main(void)
     assert(power_devices_resume()==-EIO && !strcmp(order,"NAUDduan"));
     assert(!power_devices_resume_ready() && power_devices_suspend()==-ENOTSUP);
     puts("PASS G11B device transaction: all owners required, reverse rollback at every boundary, no double suspend, failed resume disables sleep");
+    /* fx-hlautorun: the terminal barrier names its refusing step; the ATA
+     * step carries the refusing channel; a completed barrier clears it. */
+    const uint32_t components[]={0,CIUKI_POWER_COMPONENT_NETWORK,CIUKI_POWER_COMPONENT_AUDIO,
+                                 CIUKI_POWER_COMPONENT_USB,CIUKI_POWER_COMPONENT_DISK};
+    struct power_refusal r;
+    for (quiesce_fail=1;quiesce_fail<=4;quiesce_fail++) {
+        assert(power_devices_quiesce_terminal());
+        power_devices_refusal(&r);
+        assert(r.component==components[quiesce_fail] && r.error<0);
+        assert(r.instance==(quiesce_fail==4 ? 1u : 0u));
+    }
+    quiesce_fail=0; assert(!power_devices_quiesce_terminal());
+    power_devices_refusal(&r); assert(!r.component && !r.instance && !r.error);
+    /* The read-only preflight: nothing predicted, then each owner in order. */
+    assert(!power_devices_quiesce_preflight(&r) && !r.component && predictions==4);
+    for (predict=1;predict<=4;predict++) {
+        assert(power_devices_quiesce_preflight(&r) && r.component==components[predict] && r.error<0);
+        assert(r.instance==(predict==4 ? 1u : 0u));
+    }
+    predict=0;
+    puts("PASS fx-hlautorun refusal: terminal quiesce names network/audio/USB/ATA (with channel), clears on success; preflight predicts each owner read-only");
     return 0;
 }
