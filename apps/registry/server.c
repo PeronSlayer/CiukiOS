@@ -75,6 +75,14 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
             if(r<=0){close_client(s,c);break;}
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)acct_sys_close(m.fds[j]);close_client(s,c);break;}
             if(frame(s,c,&m)){close_client(s,c);break;}
+            /* fx-acc12: one whole request per link per step. A program the
+             * reply wakes first (a foreground Win32 process outranks this
+             * service) has its next request queued before this receive; the
+             * burst then served it whole requests in a row while the other
+             * links' 5 s client deadline ran out (acc-uninstall-win32: the
+             * Control Panel's key check got 1062/-EPIPE behind Au_.exe).
+             * The fragments of one request still drain in this loop. */
+            if(!c->body)break;
         }
         if(c->lease)fds[count++]=c->fd;
     }

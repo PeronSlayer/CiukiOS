@@ -34,11 +34,16 @@ struct cp_program_store {
      * (CIUKI_DOSVM_TITLE_LIST: "NAME\tKIB\n" lines, returns the count or
      * -errno; -EBUSY while a DOS window holds its C:) and their removal
      * (CIUKI_DOSVM_TITLE_REMOVE, one journal transaction). */
+    /* fx-acc12: optional diagnostic sink of the worker (the removal's
+     * transient registry answers); never the result record. */
+    void (*trace)(void *,const char *);
     int (*dos_titles)(void *,char *,unsigned);
     int (*dos_remove)(void *,const char *,uint32_t *);
     int dos_state; /* last listing: count, or -errno (summary record) */
 };
 #define CP_PROGRAM_SETTLE_POLLS 1200u /* 300 s at the native 250 ms interval */
+#define CP_PROGRAM_CHECK_RETRIES 40u /* 10 s of unanswered key checks after the delegate ended */
+int cp_program_transient(int);
 int cp_program_list(struct cp_program_store *,struct desk_uninstall_entry *,unsigned);
 int cp_program_remove(struct cp_program_store *,const struct desk_uninstall_entry *);
 /* fx-accuninst G9: remove = finish(begin). begin runs the uninstaller, the

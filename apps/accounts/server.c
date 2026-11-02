@@ -195,7 +195,13 @@ void acct_server_serve(struct acct_server *s, int fd)
             if (e<0 && request_complete(&m)) refuse(fd,m.data,e);
             acct_wipe(&s->response,sizeof(s->response));
         }
+        /* fx-acc12: one whole request per link per wakeup, as the registry
+         * service (apps/registry/server.c): a client the reply wakes first
+         * must not hold the service for a burst of requests while other
+         * links' deadlines run. Its next request keeps the fd readable. */
+        int whole=request_complete(&m);
         acct_wipe(&m,sizeof(m));
+        if (whole) return;
     }
 }
 void acct_server_sweep(struct acct_server *s)

@@ -66,6 +66,7 @@ class Win32BrokerTests(unittest.TestCase):
         print(result.stdout,end='')
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('H07 production adapter:',result.stdout)
+        self.assertIn('fx-acc12 registry fairness:',result.stdout)
 
     def test_durable_restart_storage_and_quarantine(self):
         out=ROOT/'build/host/security/restart-store'

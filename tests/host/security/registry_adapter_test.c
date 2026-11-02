@@ -20,7 +20,11 @@ int acct_sys_security(struct ciuki_security_args *a,const void *in,uint32_t in_b
     CHECK(!ua_read(p->memory,&copy,U_ARGS,64));copy.spawn_address=a->spawn_address;copy.output_address=a->output_address;copy.output_bytes=a->output_bytes;*a=copy;
     if(out)CHECK(!ua_read(p->memory,out,U_OUT,out_bytes));return 0;
 }
-int acct_sys_channel_send(int fd,const struct ciuki_message *m){struct process *p=current();CHECK(!ua_write(p->memory,U_MSG,m,sizeof(*m)));return channel_send(p,fd,U_MSG,DONTWAIT);}
+/* fx-acc12: a client woken by the server's reply that runs before the
+ * server's next receive (test_fairness); NULL elsewhere. */
+static void (*reply_sent)(int fd);
+int acct_sys_channel_send(int fd,const struct ciuki_message *m){struct process *p=current();CHECK(!ua_write(p->memory,U_MSG,m,sizeof(*m)));
+    int e=channel_send(p,fd,U_MSG,DONTWAIT);if(!e&&reply_sent)reply_sent(fd);return e;}
 int acct_sys_channel_recv(int fd,struct ciuki_message *m,int wait){(void)wait;struct process *p=current();int r=channel_recv(p,fd,U_MSG,DONTWAIT);if(r==1)CHECK(!ua_read(p->memory,m,U_MSG,sizeof(*m)));return r;}
 int acct_sys_close(int fd){return desktop_close(current(),fd);}
 int acct_sys_wait_readable(const int *fds,unsigned n,unsigned ms){(void)fds;g_ticks+=ms;return (int)n;}
@@ -58,6 +62,64 @@ static void checker_request(struct rb_server *s,struct proc_thread *server,struc
     CHECK(!acct_sys_channel_send(link->endpoint_fd,&m));acting=server;rb_server_step(s,0);acting=client;
     CHECK(acct_sys_channel_recv(link->endpoint_fd,&m,0)==1);
     CHECK(m.length==96 && !rb_get32(m.data+48) && rb_get32(m.data+64)==1);
+}
+/* fx-acc12 A: a link whose program sends its next request as soon as the
+ * reply wakes it (a foreground Win32 uninstaller outranks the service) must
+ * not keep the server for a burst of whole requests: the other links' 5 s
+ * client deadline (libreg transport) expired behind it, and Add/Remove
+ * Programs ended a removal with -EPIPE. One complete request per link per
+ * step; the fragments of one request still drain together. */
+static void fairness_read(struct proc_thread *t,const struct ciuki_security_link *l,uint64_t id)
+{
+    struct proc_thread *was=acting;acting=t;struct ciuki_message m={.length=96};uint8_t *h=m.data;
+    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,RB_NATIVE_READ);rb_put32(h+20,1);
+    rb_put64(h+24,id);rb_put32(h+32,l->endpoint_generation);rb_put32(h+36,32);rb_put32(h+52,32);
+    rb_put32(h+64,1);rb_put32(h+68,1);CHECK(!acct_sys_channel_send(l->endpoint_fd,&m));acting=was;
+}
+static unsigned fairness_replies(struct proc_thread *t,const struct ciuki_security_link *l)
+{
+    struct proc_thread *was=acting;acting=t;unsigned n=0;struct ciuki_message m;
+    while(acct_sys_channel_recv(l->endpoint_fd,&m,0)==1){CHECK(rb_get32(m.data+20)==2&&!rb_get32(m.data+48));n++;}
+    acting=was;return n;
+}
+/* The busy program: takes each reply at once and sends its next request
+ * before the server reads again, as many times as the test allows. */
+struct busy_link {struct proc_thread *server,*client;struct ciuki_security_link link;int server_fd;unsigned replies,left;uint64_t id;};
+static struct busy_link busy;
+static void busy_reply(int fd)
+{
+    if(acting!=busy.server||fd!=busy.server_fd)return;
+    void (*hook)(int)=reply_sent;reply_sent=NULL;
+    busy.replies+=fairness_replies(busy.client,&busy.link);
+    if(busy.left){busy.left--;fairness_read(busy.client,&busy.link,++busy.id);}
+    reply_sent=hook;
+}
+static void test_fairness(struct rb_server *s,struct proc_thread *server)
+{
+    struct process *users[2];struct proc_thread *threads[2];struct ciuki_security_link links[2];
+    for(unsigned w=0;w<2;w++){
+        threads[w]=make_process(proc_supervisor(),&users[w]);acting=threads[w];
+        struct ciuki_security_link in={.version=1,.size=64,.service=4};
+        struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+        CHECK(!acct_sys_security(&a,&in,64,&links[w],64));
+    }
+    acting=server;rb_server_step(s,0);
+    busy=(struct busy_link){.server=server,.client=threads[0],.link=links[0],.server_fd=-1,.left=8,.id=1};
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].endpoint==links[0].endpoint_generation)busy.server_fd=s->clients[i].fd;
+    CHECK(busy.server_fd>=0);
+    fairness_read(threads[0],&links[0],1);fairness_read(threads[1],&links[1],1);
+    reply_sent=busy_reply;
+    acting=server;rb_server_step(s,0);
+    unsigned other=fairness_replies(threads[1],&links[1]);
+    if(busy.replies!=1||other!=1)printf("fx-acc12 fairness: first step served busy=%u other=%u\n",busy.replies,other);
+    CHECK(busy.replies==1&&other==1);
+    /* Each later step serves the busy link's next request, once. */
+    for(unsigned step=2;step<=4;step++){acting=server;rb_server_step(s,0);CHECK(busy.replies==step);}
+    reply_sent=NULL;
+    for(unsigned w=0;w<2;w++){acting=threads[w];CHECK(!acct_sys_close(links[w].endpoint_fd));}
+    acting=server;rb_server_step(s,0);
+    for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
+    puts("fx-acc12 registry fairness: one whole request per link per step, a busy link never holds the others PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
@@ -202,6 +264,7 @@ int main(void)
     g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
     CHECK(checker_calls==2);
     puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
+    test_fairness(s,server_thread);acting=client_thread;
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;

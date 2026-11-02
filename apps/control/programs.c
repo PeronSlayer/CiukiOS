@@ -573,6 +573,12 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
     if (e) unlink(temporary);
     free(r); free(bytes); return e;
 }
+/* fx-acc12: errors that mean "the service did not answer now": the Win32
+ * registry transport's 1062 (-EPIPE: timeout or broken link, win32_registry.c
+ * native_error), a timeout, a busy or restarting service. A lasting answer
+ * (EACCES, EINVAL, EIO from the registry itself) is never retried here. */
+int cp_program_transient(int e)
+{ return e==-EPIPE || e==-ETIMEDOUT || e==-EAGAIN || e==-EBUSY || e==-ESRCH || e==-EINTR || e==-ECONNRESET || e==-ENOTCONN; }
 /* The long part of a removal (G9: a worker): uninstaller, kernel removal or
  * deletion, and the Win32 key wait. Never touches icons or settings. */
 int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninstall_entry *r)
@@ -613,14 +619,33 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
         /* Win32 success means the process exited, not that it unregistered.
          * Keep its shortcuts until a fresh inventory proves key absence. */
         if(r->kind==DESK_PROGRAM_WIN32 && s->registry_check){
-            int present=s->registry_check(s->ctx,r->key);
+            int present=s->registry_check(s->ctx,r->key),last=0;
+            unsigned retries=0;
             /* fx-accuninst: an uninstaller that delegated to a temporary
              * copy (NSIS: original exits, Au_.exe removes) is still at work
              * while a process started after the UninstallString lives. Wait
              * for the key to go, bounded; a cancelled or failed uninstaller
-             * leaves no such process and keeps its key: -EAGAIN at once. */
-            for(unsigned poll=0;present>0 && s->newer && s->pause && poll<CP_PROGRAM_SETTLE_POLLS;poll++){
-                if(s->newer(s->ctx,epoch)<=0)break;
+             * leaves no such process and keeps its key: -EAGAIN at once.
+             * fx-acc12: a check the registry service did not answer in time
+             * (cp_program_transient) says nothing about the key: keep
+             * waiting while the delegate lives, then ask again at most
+             * CP_PROGRAM_CHECK_RETRIES times. Only an answer (absent,
+             * present, or a lasting error) ends the removal. */
+            for(unsigned poll=0;s->pause && poll<CP_PROGRAM_SETTLE_POLLS;poll++){
+                if(!present || (present<0 && !cp_program_transient(present)))break;
+                if(present>0 && !s->newer)break;
+                int live=s->newer ? s->newer(s->ctx,epoch) : 0;
+                if(present>0 && live<=0)break;
+                if(present<0){
+                    if(present!=last && s->trace){
+                        char line[200],name[64];snprintf(name,sizeof(name),"%s",r->name);
+                        for(char *c=name;*c;c++)if((unsigned char)*c<32 || *c==127)*c='?';
+                        snprintf(line,sizeof(line),"[control] remove settle name=%s check=%d live=%d poll=%u\n",name,present,live,poll);
+                        s->trace(s->ctx,line);
+                    }
+                    last=present;
+                    if(live<=0 && ++retries>CP_PROGRAM_CHECK_RETRIES)break;
+                }
                 s->pause(s->ctx);present=s->registry_check(s->ctx,r->key);
             }
             result=present<0 ? present : present ? -EAGAIN : 0;
