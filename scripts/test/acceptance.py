@@ -720,6 +720,41 @@ def qemu_args(case):
 
 # ---- timeline ----------------------------------------------------------------
 
+def blocked_split(rows, pid, tid, start, end):
+    """fx-acc10: what the window's thread was blocked in, for the record only
+    (the classification above stays fail-closed). Sums the overlapping
+    `[win32] activity` windows of pid/tid: blocked_ms, wait_ms (blocked in a
+    declared wait: WaitFor*, Sleep, a USER receive or poll, a service wait)
+    and the longest completed calls (`longest=<name>:<op>:<action>:<ms>`).
+    Records of images before fx-acc10 have no wait_ms: None."""
+    blocked = waited = 0; known = True; calls = {}
+    for row in rows:
+        if not row['text'].startswith('[win32] activity '):
+            continue
+        f = dict(re.findall(r'\b([a-z_]+)=([^ ]+)', row['text']))
+        if f.get('pid') != pid or f.get('tid') != tid:
+            continue
+        try:
+            a, b = int(f['start_ms']), int(f['end_ms'])
+        except (KeyError, ValueError):
+            continue
+        if b <= start or a >= end:
+            continue
+        try:
+            blocked += int(f.get('blocked_ms', 0))
+        except ValueError:
+            pass
+        if 'wait_ms' in f and f['wait_ms'].isdigit():
+            waited += int(f['wait_ms'])
+        else:
+            known = False
+        parts = f.get('longest', '').split(':')
+        if len(parts) == 4 and parts[3].isdigit():
+            calls[parts[0]] = max(calls.get(parts[0], 0), int(parts[3]))
+    return {'blocked_total_ms': blocked, 'declared_wait_ms': waited if known else None,
+            'longest_calls': sorted(calls.items(), key=lambda kv: -kv[1])[:3]}
+
+
 def responsiveness_gap(hit, lines):
     """Fail closed unless this window's thread was runnable, doing user work.
 
@@ -771,6 +806,7 @@ def responsiveness_gap(hit, lines):
                 return result
             if blocked:
                 result.update(classification='ciukios-wait', evidence=row['i'] + 1, wait='blocked')
+                result.update(blocked_split(same_boot, pid, tid, start, end))
                 return result
             activity.append((a, b, user, kernel, f.get('task')))
     activity.sort()
@@ -1800,9 +1836,12 @@ def describe(row):
                     assertion['name'], assertion['raw_count'], assertion['count'],
                     sum(g['classification'] == 'tcg-user-work' for g in gaps)))
                 for g in gaps[:3]:
-                    out.append('gap line=%s pid=%s tid=%s %s user_ms=%s kernel_ms=%s blocked_ms=%s' % (
+                    out.append('gap line=%s pid=%s tid=%s %s user_ms=%s kernel_ms=%s blocked_ms=%s%s' % (
                         g['line'], g['pid'], g.get('tid', '?'), g['classification'],
-                        g.get('user_ms', '?'), g.get('kernel_ms', '?'), g.get('blocked_ms', '?')))
+                        g.get('user_ms', '?'), g.get('kernel_ms', '?'), g.get('blocked_ms', '?'),
+                        '' if 'blocked_total_ms' not in g else ' blocked_total_ms=%s declared_wait_ms=%s longest=%s' % (
+                            g['blocked_total_ms'], '?' if g['declared_wait_ms'] is None else g['declared_wait_ms'],
+                            ','.join('%s:%u' % tuple(c) for c in g['longest_calls']) or '-')))
             if assertion['status'] != 'pass':
                 out.append('assertion %s %s (count %s)%s' % (assertion['name'], assertion['status'].upper(), assertion.get('count'),
                            ' directive: ' + str(assertion['known_failure'].get('directive')) if assertion.get('known_failure') else ''))

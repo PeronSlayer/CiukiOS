@@ -648,6 +648,16 @@ int main(int argc, char **argv) {
   h = a.result;
   close_handle(h);
   CHECK(!path_request("C:\\WINDOWS\\subdir", W32_F_MKDIR));
+  /* fx-acc10 (acc-t23 run 8c8c0301): CreateDirectory of an existing
+   * directory fails with ERROR_ALREADY_EXISTS (183), as Windows documents
+   * and Wine maps STATUS_OBJECT_NAME_COLLISION; NSIS 2.51 EW_CREATEDIR
+   * creates each component of $INSTDIR and fails on any other code (the
+   * fixture installer exited 2 on ERROR_FILE_EXISTS for C:\Program Files).
+   * CREATE_NEW on an existing file keeps ERROR_FILE_EXISTS (80). */
+  CHECK(path_request("C:\\WINDOWS\\subdir", W32_F_MKDIR) == 183);
+  CHECK(path_request("C:\\WINDOWS", W32_F_MKDIR) == 183);
+  CHECK(path_request("C:\\WINDOWS\\LONGFI~1.TXT", W32_F_MKDIR) == 183);
+  CHECK(open_request("C:\\WINDOWS\\Long File.txt", 0x40000000u, 0, 1).error == 80);
   CHECK(!path_request("C:\\WINDOWS\\subdir", W32_F_CHDIR));
   put_path(USER, ".. \\Long File.txt. ");
   a = (struct ciuki_w32_file_args){.action = W32_F_STAT,

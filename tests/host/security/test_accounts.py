@@ -215,6 +215,10 @@ class AccountTests(unittest.TestCase):
     def test_endpoint_codecs_and_attempts(self):
         self.run_case("protocol")
 
+    def test_audit_operation_names(self):
+        """fx-acc10: a one-selector UPDATE is audited under its own operation."""
+        self.run_case("audit-operations")
+
     def test_service(self):
         self.run_case("service")
 

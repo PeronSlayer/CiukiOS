@@ -86,6 +86,27 @@ class ResponsivenessAttributionTests(unittest.TestCase):
     def test_blocked_thread_is_not_exempt(self):
         gap = self.replay(lambda t: [s.replace('blocked_ms=0', 'blocked_ms=300') for s in t])
         self.assertEqual(gap['classification'], 'ciukios-wait')
+        self.assertEqual((gap['blocked_total_ms'], gap['declared_wait_ms']), (2100, None))  # pre-fx-acc10 records
+
+    def test_blocked_split_names_the_declared_waits_without_exempting_them(self):
+        """fx-acc10: the VISE installer on beta-img10 was blocked for 7-30 s
+        with no slow syscall; the gap now says how much of that was a declared
+        wait and in which call. The classification stays fail-closed."""
+        def waits(texts):
+            out = []
+            for s in texts:
+                if s.startswith('[win32] activity ') and 'start_ms=3000 ' in s:
+                    s = s.replace('user_ms=800 kernel_ms=10 blocked_ms=0',
+                                  'user_ms=1 kernel_ms=2 blocked_ms=997 wait_ms=990 longest=Sleep:2147483648:5:990')
+                elif s.startswith('[win32] activity '):
+                    s += ' wait_ms=0'
+                out.append(s)
+            return out
+        gap = self.replay(waits)
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+        self.assertEqual(gap['blocked_total_ms'], 997)
+        self.assertEqual(gap['declared_wait_ms'], 990)
+        self.assertEqual(gap['longest_calls'], [('Sleep', 990)])
 
     def test_missing_samples_recovery_or_thread_identity_fail_closed(self):
         for change in (lambda t: t[1:], lambda t: t[:-1],

@@ -634,6 +634,65 @@ static void h13_accounts(void)
     printf("H13 accounts: %u refusals (Standard user and Guest: create, delete, enable, type, rename, password reset and picture of other accounts, own type/name/status, other profiles, AUTH operations) with no store write, allocation or peer reference PASS\n",cases);
 }
 /* ---- end sec-k08 ---- */
+/* ---- fx-acc10 (acc-t23 run 0d64560f): User Accounts sends an
+ * administrator's reset of another account's password, and its enable,
+ * type, rename and picture changes, as UPDATE with one selector. The audit
+ * record names each by its own operation (Windows XP events 628 password
+ * set, 626 enabled, 685 renamed); a compound UPDATE stays "update". */
+static struct { unsigned count, op; uint32_t caller, target; char type[16]; int status; } audit_seen;
+static void audit_record(void *ctx, unsigned op, uint32_t caller, uint32_t target, const char *type, int status)
+{
+    (void)ctx; audit_seen.count++; audit_seen.op=op; audit_seen.caller=caller; audit_seen.target=target;
+    snprintf(audit_seen.type,sizeof(audit_seen.type),"%s",type ? type : "-"); audit_seen.status=status;
+}
+static void expect_audit(unsigned count, unsigned op, uint32_t target, const char *type, int status)
+{
+    if(audit_seen.count!=count || audit_seen.op!=op || audit_seen.caller!=1000 || audit_seen.target!=target ||
+        strcmp(audit_seen.type,type) || audit_seen.status!=status)
+        printf("audit: count %u op %u caller %u target %u type %s status %d; expected %u op %u target %u type %s status %d\n",
+               audit_seen.count,audit_seen.op,audit_seen.caller,audit_seen.target,audit_seen.type,audit_seen.status,
+               count,op,target,type,status);
+    assert(audit_seen.count==count && audit_seen.op==op && audit_seen.caller==1000 && audit_seen.target==target &&
+           !strcmp(audit_seen.type,type) && audit_seen.status==status);
+}
+static void audit_operations(void)
+{
+    struct acct_request q; struct acct_response r;
+    /* The mapping itself: one selector, compound, and the direct operations. */
+    memset(&q,0,sizeof(q)); q.operation=ACCT_UPDATE;
+    const struct { uint32_t selectors; unsigned op; } map[]={{256,ACCT_ENABLE},{512,ACCT_ROLE},{1024,ACCT_RENAME},
+        {2048,ACCT_PASSWORD},{4096,ACCT_PICTURE},{1024|4096,ACCT_UPDATE},{256|2048,ACCT_UPDATE},{0,ACCT_UPDATE}};
+    for(unsigned i=0;i<sizeof(map)/sizeof(*map);i++) { q.selectors=map[i].selectors; assert(acct_audit_operation(&q)==map[i].op); }
+    q.operation=ACCT_PASSWORD; q.selectors=0; assert(acct_audit_operation(&q)==ACCT_PASSWORD);
+    q.operation=ACCT_CREATE; assert(acct_audit_operation(&q)==ACCT_CREATE);
+    q.operation=ACCT_DELETE; assert(acct_audit_operation(&q)==ACCT_DELETE);
+    assert(acct_audit_operation(NULL)==0);
+
+    /* The service: the acc-accounts Guest route through the same requests
+     * User Accounts sends (accounts_client.c mutate). */
+    struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f,&s);
+    s.store.kernel.audit=audit_record; memset(&audit_seen,0,sizeof(audit_seen));
+    password(&s,1000,"","newpass12"); expect_audit(1,ACCT_PASSWORD,1000,"admin",0);   /* own change: wire 2 */
+    fake_request(&q,ACCT_UPDATE,s.db.generation,501,NULL,"guestpass1"); q.selectors=q.flags=2048;
+    assert(!fake_run(&s,1,&q,&r)); expect_audit(2,ACCT_PASSWORD,501,"guest",0);       /* reset: wire 4, 2048 */
+    fake_request(&q,ACCT_ENABLE,s.db.generation,501,NULL,NULL); q.flags=1;
+    assert(!fake_run(&s,1,&q,&r)); expect_audit(3,ACCT_ENABLE,501,"guest",0);         /* turn on: wire 4, 256 */
+    create_user(&s,"Bob",1,ACCT_STANDARD); expect_audit(4,ACCT_CREATE,1001,"standard",0);
+    fake_request(&q,ACCT_ROLE,s.db.generation,1001,NULL,NULL); q.groups=ACCT_ADMIN;
+    assert(!fake_run(&s,1,&q,&r)); expect_audit(5,ACCT_ROLE,1001,"admin",0);          /* type: wire 4, 512 */
+    fake_request(&q,ACCT_RENAME,s.db.generation,1001,"Robert",NULL);
+    assert(!fake_run(&s,1,&q,&r)); expect_audit(6,ACCT_RENAME,1001,"admin",0);        /* rename: wire 4, 1024 */
+    fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL); strcpy(q.picture,"catalogue/ciuki.png");
+    q.operation=ACCT_UPDATE; q.selectors=1024u|4096u; q.flags=q.selectors; q.wire_operation=4; strcpy(q.name,"Bob");
+    assert(!fake_run(&s,1,&q,&r)); expect_audit(7,ACCT_UPDATE,1001,"admin",0);        /* compound: "update" */
+    /* A refused reset is audited under the same name with its error. */
+    f.active_uid=501;
+    fake_request(&q,ACCT_UPDATE,s.db.generation,501,NULL,"guestpass2"); q.selectors=q.flags=2048;
+    assert(fake_run(&s,1,&q,&r)==-EBUSY); expect_audit(8,ACCT_PASSWORD,501,"guest",-EBUSY);
+    f.active_uid=UINT32_MAX;
+    acct_service_close(&s); fake_destroy(&f);
+    printf("fx-acc10 audit operations: one-selector UPDATE named by its selector (password, enable, type, rename), compound UPDATE stays update PASS\n");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -670,6 +729,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1],"round3-distinct-handles")) round3_distinct_handles();
     else if(!strcmp(argv[1],"round3-intent-bounds")) round3_intent_bounds();
     else if(!strcmp(argv[1],"h13")) h13_accounts();   /* sec-k08 */
+    else if(!strcmp(argv[1],"audit-operations")) audit_operations();   /* fx-acc10 */
     else assert(0);
     return 0;
 }

@@ -1623,7 +1623,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
-        if (c->channel < 0 || !c->hello || c->minimized==2 || (c->version==DESK_V3_VERSION && !c->window)) continue;
+        if (!desk_ping_tracked(c)) continue;
         if (!c->ping_pending && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);

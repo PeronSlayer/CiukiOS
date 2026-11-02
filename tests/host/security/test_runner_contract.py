@@ -350,6 +350,14 @@ class RecordFormats(unittest.TestCase):
         self.assertIn('"admin" : groups == ACCT_GUEST ? "guest" : groups ? "standard"', types)
         self.match(self.steps['guest-pw-done']['wait'], line.replace('create', 'password').replace('1001', '501').replace('standard', 'guest'))
         self.match(self.steps['cp1-pw-done']['wait'], line.replace('create', 'password').replace('1001', '1000').replace('standard', 'admin'))
+        # fx-acc10 (run 0d64560f): User Accounts resets another account's
+        # password and turns it on through UPDATE (wire 4) with one selector;
+        # the record names the selector's operation, as the case waits for.
+        self.match(self.steps['guest-on-done']['wait'], line.replace('create', 'enable').replace('1001', '501').replace('standard', 'guest'))
+        self.assertIn('acct_audit_operation(q), s->active.subject.uid', types)
+        client = (ROOT / 'apps/control/accounts_client.c').read_text()
+        self.assertIn('else flags=SEL_PASSWORD;', client)
+        self.assertIn('case CPA_ENABLE: flags=SEL_ENABLE', client)
         opened = '[user 6] ' + render('apps/accounts/server.c', 'open; account database available')
         self.match(self.sec['su-13-crash']['assertions'][0]['pattern'], '[user 6] [accounts] open; account database available')
         self.assertIn('open; account database available', opened)

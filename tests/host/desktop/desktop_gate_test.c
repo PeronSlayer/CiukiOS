@@ -513,6 +513,25 @@ static void idle_policy_test(void)
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==4000000ull);
     c->ping_pending=1; c->ping_sent_ns=now-4995000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==5000000ull);
+    /* fx-acc10: a hidden v3 window (VISE's CabinetWClass folder windows on
+     * beta-img10) is never pinged, so its PING time stays in the past. It
+     * gave no deadline to desk_tick but a 1 ms one to the pause: 190-320
+     * turns/s and 52 % of the CPU for the installer's last six minutes. */
+    c->ping_pending=c->ping_queued=0; c->version=DESK_V3_VERSION; c->window=9;
+    c->minimized=2; c->next_ping_ns=now-5000000000ull;   /* hidden five seconds ago */
+    assert(!desk_ping_tracked(c));
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    {   /* Ten idle seconds with the hidden window: the loop sleeps, it does not turn. */
+        uint64_t t=now; unsigned turns=0;
+        while (t<now+10000000000ull && turns<100000) {
+            uint64_t w=desktop_pause_ns(d,t,0,UINT64_MAX);
+            turns++; t+=w==UINT64_MAX ? 10000000000ull : w;
+        }
+        assert(turns==1);
+    }
+    c->minimized=1;   /* minimised (not hidden) windows keep their liveness PING */
+    assert(desk_ping_tracked(c) && desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull);
+    c->minimized=0; c->window=0; c->version=0;
     c->channel=-1;
     d->shell=1; d->sh.notification.active=1; d->sh.notification.started=now-6000000ull; d->sh.notification.expires=now+1000000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull); d->sh.notification.active=0;

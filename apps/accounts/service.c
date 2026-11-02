@@ -455,6 +455,26 @@ static int execute(struct acct_service *s, struct acct_job *job, struct acct_res
     e=mutate(s,job);
     return acct_results_finish(s,q,e);
 }
+/* fx-acc10: the audited operation of a management request. The public wire
+ * has no enable, type, rename, picture or administrator-reset operation:
+ * User Accounts sends each as UPDATE (wire 4) with one selector. Windows
+ * XP audits each as its own account-management event (626/629 enabled or
+ * disabled, 628 password set by another user, 685 renamed; 642 for any
+ * other change), so an UPDATE carrying exactly one selector is recorded
+ * under that selector's operation; a compound UPDATE stays "update". */
+unsigned acct_audit_operation(const struct acct_request *q)
+{
+    if (!q) return 0;
+    if (q->operation != ACCT_UPDATE) return q->operation;
+    switch (q->selectors) {
+    case 256: return ACCT_ENABLE;
+    case 512: return ACCT_ROLE;
+    case 1024: return ACCT_RENAME;
+    case 2048: return ACCT_PASSWORD;
+    case 4096: return ACCT_PICTURE;
+    default: return ACCT_UPDATE;
+    }
+}
 /* sec-user-06: the management audit record (adapter.h audit). The new
  * account of a committed CREATE is the database's last record. */
 static void audit_management(const struct acct_service *s, int status)
@@ -465,10 +485,13 @@ static void audit_management(const struct acct_service *s, int status)
                                    op != ACCT_ROLE && op != ACCT_PASSWORD && op != ACCT_PICTURE && op != ACCT_UPDATE)) return;
     uint32_t target = q->uid, groups = q->groups;
     if (op == ACCT_CREATE && !status && s->db.count) target = s->db.records[s->db.count - 1].uid;
+    /* The type comes from the database (after the commit) except for CREATE
+     * and a direct ROLE request, which carry the new groups themselves; a
+     * type change sent as UPDATE carries none, so it reads the record. */
     for (uint32_t i = 0; op != ACCT_CREATE && op != ACCT_ROLE && i < s->db.count; i++)
         if (s->db.records[i].uid == target) groups = s->db.records[i].groups;
     const char *type = (groups & 1u) ? "admin" : groups == ACCT_GUEST ? "guest" : groups ? "standard" : "-";
-    s->store.kernel.audit(s->store.kernel.ctx, op, s->active.subject.uid, target, type, status);
+    s->store.kernel.audit(s->store.kernel.ctx, acct_audit_operation(q), s->active.subject.uid, target, type, status);
 }
 int acct_work(struct acct_service *s, struct acct_response *out)
 {

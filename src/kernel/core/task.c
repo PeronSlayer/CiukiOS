@@ -953,7 +953,10 @@ void task_start(struct task *t)
 {
     uint32_t f = irq_save();
     if (t->state != T_BLOCKED) { irq_restore(f); return; }
-    if (t->blocked_open) { t->blocked_ticks+=g_ticks-t->blocked_since; t->blocked_open=false; }
+    if (t->blocked_open) {
+        t->blocked_ticks+=g_ticks-t->blocked_since; t->blocked_open=false;
+        if (t->blocked_deliberate) t->deliberate_blocked_ticks+=g_ticks-t->blocked_since;
+    }
     ktimer_cancel(&t->wake_timer);
     t->wake_tick = 0;
     if (ksync_task_ready) ksync_task_ready(t);
@@ -1023,7 +1026,10 @@ void schedule(void)
         priority_update(prev);
     }
     if (prev->state == T_BLOCKED) {
-        if (!prev->blocked_open) { prev->blocked_since=g_ticks; prev->blocked_open=true; }
+        if (!prev->blocked_open) {
+            prev->blocked_since=g_ticks; prev->blocked_open=true;
+            prev->blocked_deliberate=prev->w32_deliberate_wait && !prev->w32_wait_kind;
+        }
         prev->device_ticks = 0;
     }
     if (prev->state == T_RUNNING && prev != idle_task) {

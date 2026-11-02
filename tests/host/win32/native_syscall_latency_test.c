@@ -20,6 +20,8 @@ void klog(const char *fmt,...) {
 }
 struct proc_thread *proc_thread_for(const struct task *task) { return task==g_current?&thread:NULL; }
 uint64_t w32_now(void) { return g_ticks; }
+static uint32_t irq_save(void) { return 0; }      /* fx-acc10: the longest-call update */
+static void irq_restore(uint32_t flags) { (void)flags; }
 #include "syscall_latency_policy.inc"
 void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));

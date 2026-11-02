@@ -1401,6 +1401,64 @@ def atomic_write(path,text):
     tmp.write_text(text);os.replace(tmp,path)
 
 
+# fx-acc10: the FUSE export's teardown. qemu-storage-daemon unmounts only in
+# its export delete, which runs after every in-flight FUSE request has dropped
+# its reference (block/export/fuse.c fuse_export_delete; the mount options
+# carry no auto_unmount). A daemon killed before that, or one that dies,
+# leaves the mountpoint mounted with a dead connection (ENOTCONN), and
+# unlinking a mountpoint is EBUSY (unlink(2)). On beta-img9/img10 three DOS
+# cases (duke3d 888119d6, cosmo 503167f9, keen4 3adb48f7) ended 2.4-2.5 s
+# after the export started: the old 2 s SIGTERM grace expired, SIGKILL left
+# the mount, and the run failed on EBUSY after its checks had all passed.
+# The grace is longer; a mount still present after the daemon is gone is
+# detached lazily (fusermount3 -u -z, as libfuse itself unmounts for an
+# unprivileged user) and recorded in export.log, never a failure of the case.
+FUSE_STOP_GRACE=10.0
+FUSE_UNLINK_RETRY=2.0
+
+
+def _daemon_state(pid):
+    """Thread states and wait channels of a daemon that ignored SIGTERM."""
+    states=[]
+    for task in sorted(Path(f'/proc/{pid}/task').glob('*')):
+        try:
+            stat=(task/'stat').read_text();state=stat[stat.rindex(')')+2:].split(' ',1)[0]
+            wchan=(task/'wchan').read_text().strip() or '-'
+        except (OSError,ValueError):continue
+        states.append(f'{task.name}:{state}:{wchan}')
+    return ' '.join(states) or 'unknown'
+
+
+def stop_fuse_export(process,target,log,grace=None,retry=None,clock=time.monotonic,sleep=time.sleep):
+    """Stop the export daemon and remove its mountpoint file; returns the record."""
+    grace=FUSE_STOP_GRACE if grace is None else grace
+    retry=FUSE_UNLINK_RETRY if retry is None else retry
+    record={'killed':False,'detached':False}
+    def note(text):
+        try:log.write(('[runner] '+text+'\n').encode());log.flush()
+        except (OSError,ValueError):pass
+    start=clock()
+    if process.poll() is None:process.terminate()
+    try:process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        note('qemu-storage-daemon pid %d ignored SIGTERM for %.1f s (threads %s); SIGKILL'%(process.pid,grace,_daemon_state(process.pid)))
+        process.kill();process.wait(timeout=5);record['killed']=True
+    record['stop_seconds']=round(clock()-start,3)
+    if res.fuse_mounted(target):
+        record['detached']=res.fuse_detach(target)
+        note('FUSE mount left on %s after the daemon exited (status %s); lazy unmount %s'%(
+            target.name,process.returncode,'done' if record['detached'] else 'FAILED'))
+    until=clock()+retry
+    while True:
+        try:target.unlink(missing_ok=True);break
+        except OSError as error:
+            if error.errno!=errno.EBUSY or clock()>=until:
+                raise res.Refusal('runner cleanup: %s stays mounted after the export daemon exited (%s)'%(target,error)) from error
+            if res.fuse_mounted(target):res.fuse_detach(target)
+            sleep(.05)
+    return record
+
+
 class Host:
     """Production boundary; host tests substitute only this boundary."""
     def preflight(self,root): return res.preflight(root)
@@ -1545,10 +1603,7 @@ class Host:
                     time.sleep(.025)
                 yield target
             finally:
-                process.terminate()
-                try:process.wait(timeout=2)
-                except subprocess.TimeoutExpired:process.kill();process.wait(timeout=2)
-                target.unlink(missing_ok=True)
+                stop_fuse_export(process,target,log)
     def checker(self,args,directory):
         # Bound output on disk, using the same cap as the guest collector.
         import resource

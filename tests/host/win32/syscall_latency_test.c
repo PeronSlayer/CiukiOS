@@ -116,6 +116,23 @@ int main(void) {
     w32_activity_tick(&task);
     CHECK(w32_activity_queue[w32_activity_head].end-w32_activity_queue[w32_activity_head].start==3000);
     w32_activity_poll();
+    /* fx-acc10: a window that is all blocked time says how much of it was a
+     * declared wait and which completed call was longest (the VISE installer
+     * on beta-img10: 7 s windows with 2 ms of CPU and no slow syscall). */
+    task=(struct task){.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23}; activity=0; g_ticks=20000;
+    w32_latency_begin(&task,g_ticks); w32_latency_expect(&task,&wait);
+    CHECK(task.w32_deliberate_wait);
+    task.blocked_ticks+=4000; task.deliberate_blocked_ticks+=4000;   /* scheduler: blocked in the wait */
+    w32_latency_record(&task,&thread,20000,24000,0,W32_WAIT,0);
+    CHECK(!task.w32_deliberate_wait);  /* a later page fault is not this wait */
+    w32_latency_begin(&task,24000);
+    task.blocked_ticks+=300; task.w32_wait_kind=4;
+    w32_latency_record(&task,&thread,24000,24300,task.blocked_ticks-300,W32_FILE,W32_F_READ);
+    g_ticks=25000; w32_activity_tick(&task); w32_activity_poll();
+    CHECK(activity==1 && strstr(last,"blocked_ms=4300 wait_ms=4000 longest=Wait:257:0:4000"));
+    g_ticks=26000; w32_activity_tick(&task); w32_activity_poll();   /* the next window starts empty */
+    CHECK(activity==2 && strstr(last,"blocked_ms=0 wait_ms=0") && !strstr(last,"longest="));
+    puts("PASS fx-acc10 activity wait split: declared-wait blocked time and the longest call per window");
     puts("PASS Win32 independent activity: 6800 ms user work, one record/second, bounded IRQ capture, worker output, blocked time, overflow");
     puts("PASS Win32 syscall latency: 250/251 ms, wait classes, rate limit, suppression, activity CPU split");
     return 0;

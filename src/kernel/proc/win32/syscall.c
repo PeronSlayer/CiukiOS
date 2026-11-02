@@ -150,6 +150,8 @@ static void w32_latency_begin(struct task *task, uint64_t now)
         task->w32_activity_start=now;
         task->w32_activity_user=task->user_ticks; task->w32_activity_kernel=task->kernel_ticks;
         task->w32_activity_blocked=task->blocked_ticks;
+        task->w32_activity_deliberate=task->deliberate_blocked_ticks;
+        task->w32_activity_long_ms=0;
         task->w32_activity_valid=true;
     }
 }
@@ -171,6 +173,17 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
                 start,end,elapsed,w32_wait_name(task->w32_wait_kind,task->blocked_ticks-blocked,operation),task->blocked_ticks-blocked);
         else { task->w32_slow_suppressed++; if (elapsed>task->w32_slow_max) task->w32_slow_max=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed; }
     }
+    /* fx-acc10: name the longest call of the activity window, so a window
+     * that is all blocked time says what the thread waited in. IRQ0 copies
+     * and resets these fields (w32_activity_tick). */
+    uint32_t flags=irq_save();
+    if (task->w32_activity_valid && elapsed>=task->w32_activity_long_ms) {
+        task->w32_activity_long_ms=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed;
+        task->w32_activity_long_op=operation; task->w32_activity_long_action=action;
+    }
+    /* A page fault between calls is not part of this call's declared wait. */
+    task->w32_deliberate_wait=false;
+    irq_restore(flags);
 }
 int32_t w32_syscall(struct trap_frame *tf)
 {
@@ -191,7 +204,8 @@ int32_t w32_syscall(struct trap_frame *tf)
 #define W32_ACTIVITY_CAPACITY CIUKI_THREAD_MAX
 struct w32_activity_record {
     uint32_t pid, tid, task;
-    uint64_t start, end, user, kernel, blocked;
+    uint64_t start, end, user, kernel, blocked, deliberate;
+    uint32_t long_op, long_action, long_ms;
 };
 static struct w32_activity_record w32_activity_queue[W32_ACTIVITY_CAPACITY];
 static unsigned w32_activity_head, w32_activity_count, w32_activity_dropped;
@@ -210,9 +224,12 @@ void w32_activity_tick(struct task *task)
         (w32_activity_head+w32_activity_count)%W32_ACTIVITY_CAPACITY];
     *r=(struct w32_activity_record){task->w32_activity_pid,task->w32_activity_tid,task->id,
         task->w32_activity_start,now,task->user_ticks-task->w32_activity_user,
-        task->kernel_ticks-task->w32_activity_kernel,task->blocked_ticks-task->w32_activity_blocked};
+        task->kernel_ticks-task->w32_activity_kernel,task->blocked_ticks-task->w32_activity_blocked,
+        task->deliberate_blocked_ticks-task->w32_activity_deliberate,
+        task->w32_activity_long_op,task->w32_activity_long_action,task->w32_activity_long_ms};
     task->w32_activity_start=now; task->w32_activity_user=task->user_ticks;
     task->w32_activity_kernel=task->kernel_ticks; task->w32_activity_blocked=task->blocked_ticks;
+    task->w32_activity_deliberate=task->deliberate_blocked_ticks; task->w32_activity_long_ms=0;
     w32_activity_count++;
 }
 void w32_activity_poll(void)
@@ -224,8 +241,16 @@ void w32_activity_poll(void)
         w32_activity_head=(w32_activity_head+1)%W32_ACTIVITY_CAPACITY;
         w32_activity_count--;
         irq_restore(flags);
-        klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu",
-            r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked);
+        /* fx-acc10: wait_ms is the part of blocked_ms spent in declared
+         * waits; longest names the window's longest completed call. A call
+         * still running at the sample (a wait) is named by a later window. */
+        if (r.long_ms)
+            klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu wait_ms=%llu longest=%s:%u:%u:%u",
+                r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked,r.deliberate,
+                w32_call_name(r.long_op,r.long_action),r.long_op,r.long_action,r.long_ms);
+        else
+            klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu wait_ms=%llu",
+                r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked,r.deliberate);
     }
     uint32_t flags=irq_save(); unsigned dropped=w32_activity_dropped;
     w32_activity_dropped=0; irq_restore(flags);

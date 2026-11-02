@@ -296,6 +296,9 @@ int acct_auth_result(struct acct_service *, struct acct_job *, struct acct_respo
                      unsigned disposition, const struct acct_record *);
 int acct_verify(const struct acct_record *, const char *);
 int acct_set_password(struct acct_service *, struct acct_record *, const char *);
+/* fx-acc10: the operation an audit record names (a one-selector UPDATE is
+ * recorded as that selector's operation). */
+unsigned acct_audit_operation(const struct acct_request *);
 struct acct_logon_attempt {
     struct acct_subject ui;
     struct acct_begin begin;
