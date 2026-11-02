@@ -42,6 +42,10 @@ static char stop_record3[512], lost_record3[512];
  * prepare-phase budget overrun deferred and retried once. */
 static unsigned refusals7, deferred28, retry_sleeps28, results28;
 static bool jumped28;
+/* fx-savage3d: variant 29 fails the first marker CLEAR (T23 712f000a: -205
+ * under first-boot disk contention); it is retried after the pin. */
+static unsigned retries29, retry_sleeps29, registers10;
+static bool injected29;
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -62,7 +66,8 @@ void task_yield(void)
 }
 void task_sleep_ms(uint32_t ms)
 {
-    assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++)));
+    assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++) ||
+        (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++)));
     now3+=ms*1000ull;
 }
 /* The real blkreq.c request scope (built with FS_HOST) converts the owner's
@@ -77,6 +82,10 @@ static void marker_deadline3(void)
     uint32_t left=blk_request_remaining_ms();
     assert(left>=SAVAGE3D_PROBE_MARKER_US/2000 && left<=SAVAGE3D_PROBE_MARKER_US/1000 && !blk_request_interrupted());
     marker_checks3++;
+    if (variant3==29 && !injected29 && size_of(THREE_KEY)==14 && !opened && !table_open) {
+        assert(prepared3); /* the first CLEAR, still under the display pin */
+        injected29=true; fail_step=step+1;
+    }
 }
 void klog(const char *fmt,...)
 {
@@ -88,10 +97,17 @@ void klog(const char *fmt,...)
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
     if (variant3==7 && strstr(line,"[3d] probe result=")) {
-        assert(strstr(line,"result=blocked reason=state_unreadable error=-6 hardware=0 phase=1 expected=00048584 actual=ffffffff"));
+        assert(strstr(line,"result=blocked reason=state_unreadable error=-6 hardware=0 phase=1 expected=00048c40 actual=ffffffff"));
         assert(strstr(line,"packets=0") && strstr(line,"marker=clear")); refusals7++;
     }
     if (variant3==28 && strstr(line,"phase=deferred reason=budget_phase retry_ms=10000")) deferred28++;
+    /* fx-savage3d trial evidence: BAR0 base and each register's value. */
+    if (variant3==10 && (strstr(line,"phase=registers bar0=d0000000 mm48c24=00000000 mm48c18=00000000") ||
+        strstr(line,"phase=power firmware=00000000 action=vendor wrote=00001f17 readback=00001f17"))) registers10++;
+    if (variant3==29 && strstr(line,"phase=marker_clear_retry")) {
+        assert(strstr(line,"attempt=1 error=-5 sleep_ms=1000") && !prepared3 && !engine3.render3d_qualified); retries29++;
+    }
+    if (variant3==29 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (variant3==28 && strstr(line,"[3d] probe result=")) {
         assert(results28++ ? strstr(line,"result=qualified") && strstr(line,"marker=clear") :
             strstr(line,"result=deferred reason=budget_phase error=-110 hardware=0") && strstr(line,"marker=clear"));
@@ -226,11 +242,21 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; }
 void fbdev_render3d_yield(void) { assert(locked3); }
+/* fx-savage3d: MM48C24 (BCI power management, readable MM48Cxx bank)
+ * keeps what was written; every other register reads zero (AGD readback
+ * fails, so the minimum's first verified 2D-shared write is lost). */
+static uint32_t power3;
 static uint32_t read_engine3(void *ctx,uint32_t reg)
-{ (void)ctx; (void)reg; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); return variant3==7 ? UINT32_MAX : 0; }
+{
+    (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    return variant3==7 ? UINT32_MAX : reg==SAVAGE3D_BCI_POWER ? power3 : 0;
+}
 static uint16_t read16_engine3(void *ctx,uint32_t reg) { return (uint16_t)read_engine3(ctx,reg); }
 static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
-{ (void)ctx; (void)reg; (void)value; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); stores3++; }
+{
+    (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); stores3++;
+    if (reg==SAVAGE3D_BCI_POWER) power3=value;
+}
 static void drain_engine3(void *ctx) { (void)ctx; }
 static uint64_t clock_engine3(void *ctx) { (void)ctx; return now3; }
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
@@ -345,7 +371,8 @@ int main(int argc,char **argv)
         printf("probe page failure index=%u scratch/fullsize/reference cleanup PASS\n",fail_page3);
         goto teardown;
     }
-    bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 || variant3==28;
+    bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
+        variant3==28 || variant3==29;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
@@ -385,8 +412,9 @@ int main(int argc,char **argv)
         assert(fullsize_calls3==1 && !optional_calls3[0] && optional_calls3[1]==1);
     }
     else if (variant3==7) {
-        /* fx-accellost (T23 74f361b1, phase 1, packets 0): an all-ones state
-         * read is a refusal before the first write. The 2D engine stays
+        /* fx-accellost (T23 74f361b1, phase 1, packets 0), fx-savage3d: a
+         * dead (all-ones) MMIO window is refused at the first register the
+         * job must restore (MM48C40), before the first write. The 2D engine stays
          * active, claims and cache return, the marker clears; nothing is
          * quarantined, so the later 2D stop and cursor are unaffected. */
         assert(refusals7==1 && !engine3.quarantined && engine3.active && engine3.cpu_safe && !quarantined3 &&
@@ -397,12 +425,14 @@ int main(int argc,char **argv)
          * probe here would create a second worker and abort). */
         fb3.generation++; unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
         assert(logs3==logs); fb3.generation--;
-        puts("T23 all-ones 3D state read: clean refusal naming MM48584, 2D kept, stop accepted, once per boot PASS");
+        puts("all-ones MMIO window: clean refusal naming MM48C40 before any write, 2D kept, stop accepted, once per boot PASS");
     }
     else if (variant3==10 || variant3==18 || variant3==19 || variant3==17) {
         assert(engine3.quarantined && !engine3.active && quarantined3==2 && !released3 &&
-            size_of(THREE_KEY)==14 && stores3==1);
-        /* fx-accellost (c): the minimum phase failed after its first write
+            size_of(THREE_KEY)==14 && stores3==2);
+        /* fx-savage3d: the stores are MM48C24 (S3's clock configuration,
+         * verified) and the AGD write whose readback fails.
+         * fx-accellost (c): the minimum phase failed after its first write
          * (device lost). The owner still refuses while 2D idle is unproven;
          * once the 2D stop's sync or bounded reset proves it, the stop is
          * accepted and the lost claims stay quarantined. */
@@ -411,6 +441,7 @@ int main(int argc,char **argv)
         assert(!savage3d_owner_stop(&engine3) && strstr(lost_record3,"stop state=lost-retained") &&
             quarantined3==2 && !released3);
         if (variant3==19) assert(prepares3==4 && now3==3000);
+        if (variant3==10) assert(registers10==2);
     }
     else {
         assert(claimed3==2 && released3==2 && !quarantined3 && !stores3);
@@ -520,6 +551,10 @@ int main(int argc,char **argv)
             assert(!render3d_close(client));
         }
         free(client);
+    }
+    if (variant3==29) {
+        assert(injected29 && retries29==1 && retry_sleeps29==1);
+        puts("T23 first-boot contention: failed marker CLEAR retried after the display pin, qualified, marker cleared PASS");
     }
     if (variant3==28) {
         assert(deferred28==1 && retry_sleeps28==1 && results28==2);

@@ -34,6 +34,30 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_READBACK_US 200000u
 #define SAVAGE3D_REVALIDATE_US 50000u
 #define SAVAGE3D_MODE_READY_US 2000000u
+/* fx-savage3d: the marker CLEAR runs after every hardware write ended and
+ * the engine is restored; a slow or failed CLEAR (T23 img8: -205 after
+ * 3.7 s of first-boot disk contention) is retried with its own budget
+ * instead of leaving a retained marker that refuses every later boot. */
+#define SAVAGE3D_MARKER_TRIES 10u
+#define SAVAGE3D_MARKER_RETRY_MS 1000u
+/* fx-savage3d: MM48C24, the BCI power management register (RE046-B
+ * p. 228, BCI index 5Fh; Mesa savage_bci.h CRI_BCI_Power). S3's own
+ * SuperSavage/IXC display driver (s3ssav.dll 6.13.10.1290 for 1014:01FC and
+ * 6.13.10.1270) writes 1F17h after enabling the BCI: automatic 3D/2D/MC
+ * clock management plus the engine enables. Only bits 3-0 and 11-8 are
+ * documented, so only those are compared. */
+#define SAVAGE3D_BCI_POWER 0x48c24u
+#define SAVAGE3D_VENDOR_POWER 0x00001f17u
+#define SAVAGE3D_POWER_DOCUMENTED 0x00000f0fu
+/* Read-only register evidence of the first qualification job (T23 trial
+ * records; never a decision input beyond the documented checks). */
+struct savage3d_evidence {
+    bool valid, job_done;
+    uint32_t bci_power, bci_control, status, event, tile0, agd;
+    uint32_t local_ctrl, zbuf_ctrl;
+    uint32_t power_written, power_readback, power_restored;
+    uint64_t job_us;
+};
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
 struct savage3d_memory {
@@ -72,6 +96,11 @@ struct savage3d_device {
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;
     uint64_t slice_started, readback_until;
     uint32_t failed_phase, expected, actual, guard_offset;
+    /* fx-savage3d: a clean pre-command refusal names its reason (with
+     * expected/actual); power_programmed means this job wrote MM48C24. */
+    const char *refusal;
+    bool power_programmed;
+    struct savage3d_evidence evidence;
     /* Private qualification callbacks: called only outside engine ownership. */
     void *probe_ctx;
     int (*probe_checkpoint)(void *);

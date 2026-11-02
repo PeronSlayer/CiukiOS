@@ -13,6 +13,16 @@ static uint8_t *ram_storage3d;
 static uint32_t batch3d[32], count3d, need3d;
 static unsigned draw3d, copy3d, writes3d, memory3d, corruption3d, allocations3d;
 static bool dropping3d, bad_restore3d;
+/* fx-savage3d: the T23 answers FFFFFFFFh for the 3D state block (MM485xx);
+ * power_stuck3d ignores MM48C24 writes; power_writes3d counts them. */
+static bool state_block_dead3d, power_stuck3d;
+static unsigned power_writes3d, probe_power_writes3d;
+static uint32_t firmware_power3d;
+static uint32_t read_t23_3d(void *ctx,uint32_t reg)
+{
+    if (state_block_dead3d && reg>=0x48500 && reg<0x48600) return UINT32_MAX;
+    return model_read(ctx,reg);
+}
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
 static uint64_t fragments3d;
 static bool slow_guard3d;
@@ -68,6 +78,8 @@ static void raster3d(void)
     CHECK(batch3d[0]==0x800300c8u || batch3d[0]==0x80030008u);
     unsigned stride=batch3d[0]==0x80030008u ? 9 : 7;
     uint32_t zctrl=m.reg[0x485d4/4],local=m.reg[0x48584/4];
+    /* Triangles run only in S3's SuperSavage clock configuration (MM48C24). */
+    CHECK((m.reg[0x48c24/4]&SAVAGE3D_POWER_DOCUMENTED)==(SAVAGE3D_VENDOR_POWER&SAVAGE3D_POWER_DOCUMENTED));
     bool depth_enabled=zctrl&0x20u,depth_write=local&0x08000000u;
     unsigned comparison=zctrl&7u;
     CHECK((zctrl&~0x00ff0027u)==0x80000000u); /* integer D16, W-to-Z */
@@ -198,7 +210,8 @@ static void interpret3d(void)
         for (unsigned i=0;i<n;i++) {
             uint32_t addr=reg+i==0xd7 ? 0x8128 : reg+i>=0xe2 ? 0x8170+(reg+i-0xe2)*4 : 0x4850c+(reg+i)*4;
             CHECK(addr!=0x8168 && addr!=0x816c); /* retained GBD */
-            if (!(bad_restore3d && reg==0x1e && draw3d)) m.reg[addr/4]=batch3d[i+1];
+            /* A dropped PBD/SBD restore (the shared 2D descriptors). */
+            if (!(bad_restore3d && reg==0xe2 && draw3d)) m.reg[addr/4]=batch3d[i+1];
         }
     } else if (cmd==0x4bcc8c00) {
         CHECK(need3d==6);
@@ -243,7 +256,8 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
 {
     CHECK(locks==1);
     if (off<SAVAGE_BCI || off>=SAVAGE_BCI+128) {
-        CHECK(off==0x48c40 || off==0x850c || test_engine.quarantined);
+        CHECK(off==0x48c40 || off==0x850c || off==SAVAGE3D_BCI_POWER || test_engine.quarantined);
+        if (off==SAVAGE3D_BCI_POWER) { power_writes3d++; if (power_stuck3d) return; }
         model_write(ctx,off,value); return;
     }
     CHECK(off>=SAVAGE_BCI && off<SAVAGE_BCI+128 && !(off&3));
@@ -430,7 +444,7 @@ static void variants3d(const struct render3d_host *host)
         }
         CHECK(!render3d_destroy_context(&scratch3d,7,c) && !allocations3d && !scratch3d.ram_bytes);
         CHECK(!locks && !drawing && !accel_inflight && !count3d);
-        CHECK(!m.reg[0x48c40/4] && !m.reg[0x48584/4] && !m.reg[0x485d4/4]);
+        CHECK(!m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
         cases++;
     }
     CHECK(cases==658 && texture_sizes==63);
@@ -444,6 +458,8 @@ static void backend3d(unsigned fault,bool variants)
 {
     CHECK(!allocations3d);
     prepare(32); m.exact_clock=true; m.reg[0x48578/4]=0;
+    m.reg[SAVAGE3D_BCI_POWER/4]=firmware_power3d; test_engine.io.read32=read_t23_3d;
+    power_stuck3d=fault==6; power_writes3d=0;
     uint32_t old_gbd[2]={m.reg[0x8168/4],m.reg[0x816c/4]};
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
     corruption3d=fault==1 || fault==2 ? fault : 0; dropping3d=fault==3; bad_restore3d=fault==4;
@@ -471,6 +487,7 @@ static void backend3d(unsigned fault,bool variants)
     CHECK(!fbdev_render3d_prepare(42)); CHECK(fbdev_change_begin()==-EBUSY);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
     int e=savage3d_probe(&gpu3d);
+    probe_power_writes3d=power_writes3d;
     gpu3d.probe_checkpoint=0;
     if (background_minimum3d) {
         CHECK(background_frames3d>0);
@@ -481,7 +498,7 @@ static void backend3d(unsigned fault,bool variants)
     CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
     if (!fault) {
         CHECK(gpu3d.qualified && test_engine.render3d_qualified && draw3d==3 && copy3d==3);
-        CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48584/4]);
+        CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && m.reg[0x48c24/4]==firmware_power3d);
         struct render3d_resource *r[R3D_REFS]={0}; for (unsigned i=0;i<4;i++) r[i]=&scratch3d.contexts[0].resources[i];
         struct render3d_request q={.flags=R3D_CLEAR_COLOR,.clear_color=0,.count=0};
         unsigned before=writes3d; r[0]->offset-=4096;
@@ -492,6 +509,13 @@ static void backend3d(unsigned fault,bool variants)
         test_engine.io.write32=model_write;
         struct fb_rect pixel={0,0,1,1}; CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef));
     } else if (fault==5) CHECK(!writes3d && !memory3d && !gpu3d.lost);
+    else if (fault==6) {
+        /* An MM48C24 write that does not read back is undone before any
+         * BCI command: a clean refusal, the 2D engine untouched. */
+        CHECK(e==-ENXIO && !gpu3d.lost && !test_engine.quarantined && test_engine.active && !writes3d &&
+            gpu3d.refusal && !strcmp(gpu3d.refusal,"power_unverified") && gpu3d.expected==SAVAGE3D_VENDOR_POWER &&
+            gpu3d.actual==firmware_power3d && probe_power_writes3d==2 && m.reg[0x48c24/4]==firmware_power3d);
+    }
     else CHECK(gpu3d.lost && test_engine.quarantined && !test_engine.active);
     /* Engine destroyed before fixture frees (models reboot, no recovery API). */
     CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes); finish();
@@ -661,6 +685,28 @@ static void scanout_5653d(void)
     puts("GPU scanout RGB565: native packed pixels, padded current stride, guards and restoration PASS");
 }
 #include "savage3d_review4.inc"
+/* fx-savage3d: T23 images 712f000a/93d20d3f read FFFFFFFFh at MM48584. The
+ * minimum no longer reads the 3D state block; it qualifies, records the
+ * firmware registers, and runs triangles in S3's clock configuration. */
+static void t23_power3d(void)
+{
+    const uint32_t firmware[]={0,SAVAGE3D_VENDOR_POWER,0x00000300u};
+    for (unsigned i=0;i<3;i++) {
+        state_block_dead3d=true; firmware_power3d=firmware[i];
+        backend3d(0,false);
+        const struct savage3d_evidence *v=&gpu3d.evidence;
+        bool vendor=firmware[i]==SAVAGE3D_VENDOR_POWER;
+        CHECK(v->valid && v->job_done && v->local_ctrl==UINT32_MAX && v->zbuf_ctrl==UINT32_MAX &&
+            v->bci_power==firmware[i] && v->bci_control==8 && v->power_restored==firmware[i]);
+        CHECK(vendor ? !v->power_written && !probe_power_writes3d :
+            v->power_written==SAVAGE3D_VENDOR_POWER && v->power_readback==SAVAGE3D_VENDOR_POWER && probe_power_writes3d==6);
+        printf("T23 state block FFFFFFFFh firmware MM48C24=%08x: minimum qualified, %u MM48C24 writes, restored PASS\n",
+            firmware[i],probe_power_writes3d);
+    }
+    firmware_power3d=0; backend3d(6,false);
+    puts("T23 MM48C24 write not verified: undone, clean power_unverified refusal before any BCI command PASS");
+    state_block_dead3d=false; firmware_power3d=0;
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -669,6 +715,7 @@ int main(int argc,char **argv)
     }
     else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_5653d(); resident3d(); }
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
+    else if (argc==2 && !strcmp(argv[1],"power")) t23_power3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {
         attachments3d(1024,768,true,0,false); attachments3d(1024,768,true,0,true);
     }
