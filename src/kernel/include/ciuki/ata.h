@@ -14,6 +14,18 @@
 #define ATA_FLUSH_MS 60000u
 #define ATAPI_COMMAND_MS 2000u
 #define ATAPI_START_MS 10000u
+/* fx-hlautorun: a medium-access packet (READ(10), READ CD, READ TOC, READ
+ * CAPACITY, READ SUB-CHANNEL, PLAY AUDIO MSF, PAUSE/RESUME) may have to spin
+ * an idle drive up first; the drive keeps BSY meanwhile (MMC power
+ * conditions). Linux sr uses SR_TIMEOUT 30 s for these commands, old ide-cd
+ * ATAPI_WAIT_PC 60 s. The 2 s ordinary deadline quarantined the channel of
+ * a drive that had idled for two minutes (beta-img13, LBA 29199). */
+#define ATAPI_MEDIUM_MS 30000u
+/* A medium-access packet answered with NOT READY 04/01 (becoming ready) is
+ * repeated after this pause, within ATAPI_MEDIUM_MS (Linux scsi_lib
+ * ACTION_DELAYED_RETRY; the USB storage bind uses the same 100 ms). */
+#define ATAPI_BECOMING_READY_MS 100u
+uint32_t atapi_packet_deadline_ms(const uint8_t *packet, unsigned length);
 #define ATAPI_MAX_BYTES 65536u
 enum atapi_media { ATAPI_UNKNOWN, ATAPI_READY, ATAPI_NO_MEDIUM, ATAPI_NOT_READY, ATAPI_CHANGED };
 /* f5-12B2: READ TOC format 0 (LBA) cached per media_generation. CONTROL
@@ -150,6 +162,14 @@ int ata_channel_discover(struct ata_channel *channel);
 void ata_channel_irq(struct ata_channel *channel);
 bool ata_channel_idle(struct ata_channel *channel);
 bool ata_channel_fence_empty(struct ata_channel *channel); /* a confirmed-empty channel: stop bus master and IRQ, no status read */
+/* fx-hlautorun: the power-off fence of one channel. 0 when it proved idle,
+ * or when an earlier fault stopped it, it holds only packet devices (no
+ * write cache to lose) and its bus master is stopped or revoked with no
+ * owner left; -FS_EBUSY otherwise. Terminal, like ata_channel_idle. */
+int ata_channel_power_fence(struct ata_channel *channel);
+/* The channel index and cause of the last channel that refused the power
+ * fence (UINT32_MAX and NULL when none refused). */
+uint32_t ata_power_refused_channel(const char **cause);
 bool ata_registry_idle(int handle, gen_t generation); /* registry_quiesce proof */
 int ata_init(void);                 /* thread context, after kwork_init */
 struct ata_device *ata_device_get(unsigned channel, unsigned unit);

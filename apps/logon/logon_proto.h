@@ -74,6 +74,13 @@ enum lgn_mode {
 #define LGN_STATE_RESTART 16u   /* LGN_MODE_POWER: restarting, not shutting down */
 #define LGN_STATE_POWER_STOPPED 64u     /* terminal: devices stopped, safe manual power off */
 #define LGN_STATE_POWER_UNCERTAIN 128u  /* terminal: stop proof failed or unavailable, reset required */
+/* fx-hlautorun: bits 8-15 name the component that refused the last
+ * shutdown/restart and bits 16-23 its instance, exactly call 73 QUERY's
+ * CIUKI_POWER_REFUSED_MASK and CIUKI_POWER_INSTANCE_MASK (component codes
+ * CIUKI_POWER_COMPONENT_*); zero when nothing refused. */
+#define LGN_STATE_REFUSED_MASK 0x00ffff00u
+#define LGN_STATE_REFUSED_SHIFT 8u
+#define LGN_STATE_INSTANCE_SHIFT 16u
 /* UI_STATE message codes: a one-shot notice for the trusted screen. */
 enum lgn_message {
     LGN_MSG_NONE = 0,

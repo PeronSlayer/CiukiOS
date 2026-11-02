@@ -117,6 +117,7 @@ struct lgn {
      * retried every LGN_POWER_RETRY_MS until power_deadline, as the desktop. */
     uint64_t power_next, power_deadline;
     uint32_t power_progress;             /* terminal LGN_STATE_POWER_* flags */
+    uint32_t power_refused;              /* fx-hlautorun: QUERY's refusing component bits (LGN_STATE_REFUSED_MASK) */
     char log_line[160];
     /* sec-user-04: the armed administrator log-off of the locked session
      * (UI_STATE OVERRIDE), the G32 enrollment workflow (LIST ENOENT or a

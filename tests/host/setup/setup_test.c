@@ -356,6 +356,12 @@ static void power_retries(void)
             assert(a.page==ST_PAGE_WELCOME && ui.dialog.kind && f.reboot+f.power_off==1);
             st_free(&a);
         }
+        /* fx-hlautorun: the refusing component QUERY names is in the text. */
+        fixture();init();f.power_busy=100;
+        f.power_progress=(int)(CIUKI_POWER_UNCERTAIN|CIUKI_POWER_COMPONENT_USB<<CIUKI_POWER_REFUSED_SHIFT);
+        st_action(&a,id);
+        assert(a.power_terminal && strstr(ui.dialog.text,"reset button") && strstr(ui.dialog.text,"It could not stop a USB controller safely."));
+        st_free(&a);
         fixture();init();f.power_error=-ENOTSUP;f.power_progress=CIUKI_POWER_STOPPED;
         st_action(&a,id);
         assert(a.power_terminal && strstr(ui.dialog.text,"safe to turn off") && !strstr(ui.dialog.text,"error"));

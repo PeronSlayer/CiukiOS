@@ -306,6 +306,14 @@ static void test_shutdown_sequence(void)
         shutdown_at(2000000000ull); assert(shutdown_calls==1);
         shutdown_cleanup();
     }
+    /* fx-hlautorun: QUERY bits 8-23 name the refusing component (here the
+     * trial's stopped CD-ROM channel, ata1); the terminal text names it. */
+    shutdown_setup(); shutdown_error=EBUSY;
+    shutdown_progress=(int)(CIUKI_POWER_UNCERTAIN|CIUKI_POWER_COMPONENT_DISK<<CIUKI_POWER_REFUSED_SHIFT|1u<<CIUKI_POWER_INSTANCE_SHIFT);
+    desk_power_begin(d,2); shutdown_at(1000000000ull);
+    assert(d->power.state==DESK_POWER_DONE && strstr(d->power.text,"reset button") && strstr(d->power.text,"error 16"));
+    assert(strstr(d->power.text,"It could not stop the disk or CD-ROM controller ata1 safely."));
+    shutdown_cleanup();
     /* fx-acpioff: ENOTSUP after STOPPED (no soft-off method) is a normal
      * ending without an error code; a method that left the machine on
      * (EIO) still names its error. */

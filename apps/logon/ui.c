@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "../libdeskui/keymap.h"
 #include "../desktop/theme.h"
+#include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -117,6 +118,12 @@ static int query(struct lui *u, uint32_t command)
     if (st.mode!=old) enter_mode(u,st.mode);
     if (st.generation!=u->last_generation) { u->last_generation=st.generation; u->dirty=1; }
     const char *text=message_text(st.message);
+    char refused[200], who[64];
+    if (st.message==LGN_MSG_POWER_FAILED && du_power_refused_phrase(st.flags,who,sizeof(who))) {
+        snprintf(refused,sizeof(refused),"CiukiOS could not shut down: %s did not stop (error %d). Try again in a moment.",
+                 who,-st.error);
+        text=refused;
+    }
     if (text) {
         status(u,text);
         (void)query(u,LGN_CMD_ACKNOWLEDGE);
@@ -641,7 +648,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         body="Please wait.";
         if (u->state.flags&LGN_STATE_POWER_UNCERTAIN) {
             head="Shutdown could not complete";
-            snprintf(line,sizeof(line),"Shutdown could not complete (error %d).\nA device or disk could not be stopped safely.\nIts resources remain reserved.\nUse the computer's reset button to restart CiukiOS.",-u->state.error);
+            du_power_uncertain_text(line,sizeof(line),-u->state.error,u->state.flags);   /* fx-hlautorun */
             body=line;
         } else if (u->state.flags&LGN_STATE_POWER_STOPPED) {
             head="It is now safe to turn off your computer";

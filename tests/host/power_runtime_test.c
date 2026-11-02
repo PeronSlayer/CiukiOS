@@ -28,14 +28,27 @@ bool setup_mode(void) { return setup_active; }
 static jmp_buf reboot_return;
 int power_devices_quiesce_terminal(void) __attribute__((weak));
 int ata_power_quiesce(void) __attribute__((weak));
+#include <ciuki/power_sleep.h>
+void power_devices_refusal(struct power_refusal *) __attribute__((weak));
+int power_devices_quiesce_preflight(struct power_refusal *) __attribute__((weak));
 static void stage(char c) { assert(stages<sizeof(order)-1); order[stages++]=c; order[stages]=0; }
 struct process *proc_current(void) { return &desktop; }
 uint32_t supervisor_desktop_pid(void) { return 42; }
 struct storage *storage_get(void) { return &disk; }
 static int (*during_sync)(void);
 static int nested_result;
+/* fx-hlautorun: the refusing quiesce step and the preflight prediction. */
+static struct power_refusal refusal, predicted;
+static unsigned preflights;
+static char before_sync[256];
+void power_devices_refusal(struct power_refusal *out) { *out=refusal; }
+int power_devices_quiesce_preflight(struct power_refusal *out)
+{
+    assert(!disk.stopped); preflights++; *out=predicted; return predicted.error;
+}
 int storage_sync(void)
 {
+    strcpy(before_sync,last);
     stage('S');
     if (during_sync) { int (*nested)(void)=during_sync; during_sync=0; nested_result=nested(); }
     if (!sync_error) disk.stopped=true;
@@ -62,7 +75,12 @@ static int provider_off(void *ctx)
     assert(stages>=3 && (order[0]=='S' || !strncmp(order,"AS",2)) && strstr(order,"NQ") && !power_source_orderly_shutdown(0));
     stage('P'); return off_error;
 }
-void klog(const char *fmt, ...) { va_list ap; va_start(ap,fmt); vsnprintf(last,sizeof(last),fmt,ap); va_end(ap); }
+static char history[4096];   /* fx-hlautorun: every record since reset() */
+void klog(const char *fmt, ...)
+{
+    va_list ap; va_start(ap,fmt); vsnprintf(last,sizeof(last),fmt,ap); va_end(ap);
+    size_t n=strlen(history); if (n+strlen(last)+2<sizeof(history)) { strcat(history,last); strcat(history,"\n"); }
+}
 int blackbox_checkpoint(void) { checkpoints++; strcpy(durable,last); return 0; }
 __attribute__((noreturn)) void kernel_reboot(void) { stage('R'); longjmp(reboot_return,1); }
 /* T23 c42f556e forced actions: a scripted clock and bounded flush worker. */
@@ -106,7 +124,47 @@ static void reset(void)
     during_sync=0; nested_result=0;
     order[0]=durable[0]=last[0]=0; sync_error=quiesce_error=0; off_error=-EIO; qualified=true;
     s5_qualified=false; s5_result=-EIO; s5_offs=s5_forced_offs=0;
+    power_refused_bits=0; refusal=predicted=(struct power_refusal){0}; preflights=0; before_sync[0]=history[0]=0;
     provide(POWER_SOURCE_ACPI);
+}
+/* fx-hlautorun (beta-img13 trial): the logon screen's power-off ended with
+ * "Shutdown could not complete (error 16)" and no record of the refusing
+ * device on the disk, because the storage flush closes BOOT.LOG first. */
+static void test_refusal_component(void)
+{
+    const uint32_t refused=CIUKI_POWER_REFUSED_MASK|CIUKI_POWER_INSTANCE_MASK;
+    /* The terminal quiesce names the stopped CD-ROM channel ata1. */
+    reset(); quiesce_error=-EBUSY;
+    refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_DISK,.instance=1,.error=-16};
+    predicted=refusal;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ") && preflights==1);
+    /* Logged before the flush, i.e. while BOOT.LOG is still written. */
+    assert(strstr(before_sync,"preflight refusal expected stage=quiesce component=ata instance=1 error=-16"));
+    assert(strstr(history,"shutdown refused stage=quiesce component=ata instance=1 error=-16"));
+    int q=power_syscall(CIUKI_POWER_QUERY);
+    assert(q>0 && (q&CIUKI_POWER_UNCERTAIN));
+    assert(((uint32_t)q&refused)==(CIUKI_POWER_COMPONENT_DISK<<CIUKI_POWER_REFUSED_SHIFT|1u<<CIUKI_POWER_INSTANCE_SHIFT));
+    /* No prediction: no preflight record; the refusal is still named. */
+    reset(); quiesce_error=-EIO; refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_NETWORK,.error=-5};
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strstr(before_sync,"preflight"));
+    assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_NETWORK<<CIUKI_POWER_REFUSED_SHIFT);
+    /* A storage refusal (EBUSY before any change) is named STORAGE and
+     * replaced by the next attempt's outcome: here the provider's Off
+     * returns, so PROVIDER. */
+    reset(); sync_error=-EBUSY;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S"));
+    assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
+    sync_error=0;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP"));
+    assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
+    /* A provider whose Off returned is named PROVIDER. */
+    reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
+    assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
+    /* No provider at all is the "safe to turn off" outcome, not a refusal. */
+    reset(); qualified=false; assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP);
+    assert(!((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused));
+    reset();
+    puts("PASS power runtime fx-hlautorun: refusing component and channel in QUERY bits 8-23 and in the [power] record; preflight prediction logged before the flush; cleared by a new attempt");
 }
 /* f9 Setup authority: only Setup's capability holder in Setup mode, and it
  * takes the desktop's orderly path (flush, quiesce, latch, reset or soft-off). */
@@ -145,7 +203,8 @@ static void test_repeated_requests(void)
 {
     reset(); sync_error=-EBUSY;
     assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
-    assert(power_syscall(CIUKI_POWER_QUERY)==3); /* no UNCERTAIN: the session continues */
+    /* no UNCERTAIN: the session continues; fx-hlautorun: STORAGE refused */
+    assert(power_syscall(CIUKI_POWER_QUERY)==(int)(3u|CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT));
     assert(strstr(durable,"storage flush failed: -16"));
     sync_error=0;
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP") && disk.stopped);
@@ -485,6 +544,7 @@ int main(void)
     setvbuf(stdout,NULL,_IOLBF,0);
     test_forced();
     test_audio_settings_flush();
+    test_refusal_component();
     reset(); assert(power_source_soft_off()==-EBUSY && !stages); /* no orderly proof yet */
     reset(); desktop.pid=7; assert(power_syscall(CIUKI_POWER_OFF)==-EPERM && !stages);
     reset(); assert(power_syscall(99)==-EINVAL && !stages);

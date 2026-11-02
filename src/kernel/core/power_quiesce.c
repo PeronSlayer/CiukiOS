@@ -22,11 +22,49 @@ int power_devices_quiesce(void)
  * the same, then the ATA storage fence (review 3, finding 3): the channels
  * refuse new submissions and stop or revoke their bus mastering and
  * interrupts, so no disk DMA outlives it. Terminal for this boot. */
+static struct power_refusal last_refusal;
+static int refuse(uint32_t component, uint32_t instance, int e)
+{
+    if (e) last_refusal = (struct power_refusal){.component = component, .instance = instance, .error = e};
+    return e;
+}
 int power_devices_quiesce_terminal(void)
 {
-    int e = power_devices_quiesce();
-    if (!e) e = ata_power_quiesce();
+    /* fx-hlautorun: the same steps as power_devices_quiesce, one at a time,
+     * so the first one that refuses is named (call 73 QUERY, [power] record
+     * and the logon screen's message). */
+    last_refusal = (struct power_refusal){0};
+    int e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
+    if (!e) e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce());
+    if (!e) e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce());
+    if (!e) {
+        e = ata_power_quiesce();
+        uint32_t channel = e ? ata_power_refused_channel(NULL) : 0;
+        refuse(CIUKI_POWER_COMPONENT_DISK, channel == UINT32_MAX ? 0 : channel, e);
+    }
     return e;
+}
+void power_devices_refusal(struct power_refusal *out)
+{
+    if (out) *out = last_refusal;
+}
+/* fx-hlautorun: call 73 shuts the boot log down with the storage flush, so
+ * a refusal of the terminal quiesce reached only the serial line. Before
+ * the flush, power.c asks which step would refuse whatever happens (a
+ * quarantined owner, a stopped disk channel) and logs it while BOOT.LOG is
+ * still written. Read-only: nothing is stopped here. */
+int power_devices_quiesce_preflight(struct power_refusal *out)
+{
+    struct power_refusal r = {0};
+    uint32_t channel = 0;
+    if ((r.error = net_power_quiesce_blocked())) r.component = CIUKI_POWER_COMPONENT_NETWORK;
+    else if ((r.error = audio_power_quiesce_blocked())) r.component = CIUKI_POWER_COMPONENT_AUDIO;
+    else if ((r.error = usb_power_quiesce_blocked())) r.component = CIUKI_POWER_COMPONENT_USB;
+    else if ((r.error = ata_power_quiesce_blocked(&channel))) {
+        r.component = CIUKI_POWER_COMPONENT_DISK; r.instance = channel;
+    }
+    if (out) *out = r;
+    return r.error;
 }
 /* Unlike S5, these owners keep all allocations and claims. A failed owner
  * rolls back its own partial work; this coordinator reverses earlier ones. */

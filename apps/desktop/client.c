@@ -10,6 +10,7 @@
 #include "browser_launch.h"
 #include "diag_record.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
+#include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -2787,7 +2788,7 @@ void desk_power_tick(struct desktop *d)
             snprintf(p->text,sizeof(p->text),"The computer could not be %s automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start.",
                      p->action==1 ? "restarted" : "turned off",error_text);
         else if (progress&CIUKI_POWER_UNCERTAIN)
-            snprintf(p->text,sizeof(p->text),"Shutdown could not complete (error %d).\nA device or disk could not be stopped safely.\nIts resources remain reserved.\nUse the computer's reset button to restart CiukiOS.",error);
+            du_power_uncertain_text(p->text,sizeof(p->text),error,(uint32_t)progress);   /* fx-hlautorun: names the refusing component */
         else if (error==ENOTSUP)
             snprintf(p->text,sizeof(p->text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.");
         else

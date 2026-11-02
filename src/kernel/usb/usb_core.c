@@ -541,6 +541,17 @@ int usb_power_quiesce(void)
     }
     return 0;
 }
+/* fx-hlautorun: read-only preflight of usb_power_quiesce for call 73 (no
+ * lock, no state change): an owned host quarantined for any reason other
+ * than an earlier proved shutdown stop cannot prove its stop (-USB_EIO). */
+int usb_power_quiesce_blocked(void)
+{
+    for (unsigned i = 0; i < host_count; i++) {
+        const struct usb_host *h = &hosts[i];
+        if (h->owned && h->quarantined && !(h->reason && !strncmp(h->reason, "shutdown_stopped", 17))) return -USB_EIO;
+    }
+    return 0;
+}
 bool usb_power_resume_ready(void)
 {
     for (unsigned i = 0; i < host_count; i++) {

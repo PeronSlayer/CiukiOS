@@ -737,6 +737,14 @@ int net_power_quiesce(void)
     if (worker) { task_reap(worker); worker = 0; }
     return 0;
 }
+/* fx-hlautorun: read-only preflight of net_power_quiesce for call 73, run
+ * while the boot log still reaches the disk: a quarantined interface makes
+ * stop_locked refuse (-NET_EIO). No lock, no state change. */
+int net_power_quiesce_blocked(void)
+{
+    for (unsigned i = 0; i < device_count; i++) if (devices[i].quarantined) return -NET_EIO;
+    return 0;
+}
 /* Reversible stop: retain netif identity, stack callbacks, claims, rings and
  * IRQ membership. No frame is replayed after stop/init. */
 bool net_power_resume_ready(void)

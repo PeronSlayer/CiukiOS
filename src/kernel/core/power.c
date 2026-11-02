@@ -40,6 +40,7 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/power_source.h>
+#include <ciuki/power_sleep.h>
 #include <ciuki/ata_power.h>
 #pragma weak blackbox_checkpoint
 #endif
@@ -425,6 +426,11 @@ bool acpi_firmware_extent(const struct ciuki_e820 *map, unsigned count, uint32_t
 #if !defined(POWER_HOST) || defined(POWER_HOST_RUNTIME)
 extern int power_devices_quiesce_terminal(void) __attribute__((weak));
 extern int ata_power_quiesce(void) __attribute__((weak));
+/* fx-hlautorun (core/power_quiesce.c, weak for the harnesses without it):
+ * which quiesce step refused, and the read-only preflight that logs the
+ * step expected to refuse while the boot log still reaches the disk. */
+extern void power_devices_refusal(struct power_refusal *) __attribute__((weak));
+extern int power_devices_quiesce_preflight(struct power_refusal *) __attribute__((weak));
 extern int audio_settings_flush(void) __attribute__((weak));
 /* fx-acpioff: the ACPI S5 register fallback (core/power_acpi_s5.c), weak so
  * host harnesses without it keep the two-provider behaviour. Provider order
@@ -462,13 +468,36 @@ int32_t power_status_query(uint32_t address, uint32_t bytes)
  * again, and a stopped machine goes straight to reset or soft-off. */
 static bool power_running, storage_flushed;
 static uint32_t power_requests;
+/* fx-hlautorun: the component (CIUKI_POWER_COMPONENT_*) and instance that
+ * refused the last REBOOT/OFF, reported in QUERY bits 8-23, so the logon
+ * screen and the desktop can name it; cleared by each new attempt. */
+static uint32_t power_refused_bits;
+static const char *power_component_name(uint32_t component)
+{
+    switch (component) {
+    case CIUKI_POWER_COMPONENT_STORAGE: return "storage";
+    case CIUKI_POWER_COMPONENT_NETWORK: return "network";
+    case CIUKI_POWER_COMPONENT_AUDIO: return "audio";
+    case CIUKI_POWER_COMPONENT_USB: return "usb";
+    case CIUKI_POWER_COMPONENT_DISK: return "ata";
+    case CIUKI_POWER_COMPONENT_PROVIDER: return "provider";
+    default: return "none";
+    }
+}
+static void power_refused(const char *stage, uint32_t component, uint32_t instance, int error)
+{
+    power_refused_bits = (component << CIUKI_POWER_REFUSED_SHIFT & CIUKI_POWER_REFUSED_MASK) |
+                         (instance << CIUKI_POWER_INSTANCE_SHIFT & CIUKI_POWER_INSTANCE_MASK);
+    klog("[power] shutdown refused stage=%s component=%s instance=%u error=%d",
+         stage, power_component_name(component), instance, error);
+}
 static int flush_storage(void)
 {
     if (storage_flushed) return 0;
     struct storage *s = storage_get();
     if (!s || !s->ready) return 0;
     int e = storage_sync();
-    if (e) { klog("[power] storage flush failed: %d", e); power_checkpoint(); }
+    if (e) { power_refused("flush", CIUKI_POWER_COMPONENT_STORAGE, 0, e); klog("[power] storage flush failed: %d", e); power_checkpoint(); }
     else storage_flushed = true;
     return e;
 }
@@ -483,12 +512,27 @@ static int power_sequence(bool off)
             int a = audio_settings_flush();
             if (a) klog("[power] audio settings not saved: %d", a);
         }
+        /* fx-hlautorun: the flush below shuts BOOT.LOG down; a step the
+         * quiesce will refuse whatever happens is logged now, while the
+         * record still reaches the disk. The sequence itself is unchanged. */
+        if (power_devices_quiesce_preflight && !storage_flushed) {
+            struct power_refusal r = {0};
+            if (power_devices_quiesce_preflight(&r))
+                klog("[power] preflight refusal expected stage=quiesce component=%s instance=%u error=%d",
+                     power_component_name(r.component), r.instance, r.error);
+        }
         e = flush_storage();
         /* EBUSY before any irreversible step: the session continues intact. */
         if (e) { if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN; return e; }
         power_progress = CIUKI_POWER_UNCERTAIN;
         e = power_devices_quiesce_terminal ? power_devices_quiesce_terminal() : -ENOTSUP;
-        if (e) { klog("[power] native quiesce failed: %d", e); power_checkpoint(); return -EBUSY; }
+        if (e) {
+            struct power_refusal r = {0};
+            if (power_devices_refusal) power_devices_refusal(&r);
+            power_refused("quiesce", r.component, r.instance, r.error ? r.error : e);
+            klog("[power] native quiesce failed: %d", e);
+            power_checkpoint(); return -EBUSY;
+        }
         power_progress = CIUKI_POWER_STOPPED;
         /* The orderly-shutdown proof for every provider: ACPI S5 and APM Off. */
         power_source_mark_stopped();
@@ -504,14 +548,16 @@ static int power_sequence(bool off)
     if (active) {
         klog("[power] stage=%s-off state=quiescent", name); power_checkpoint();
         e = power_source_soft_off();
+        if (e && !fallback) power_refused("soft-off", CIUKI_POWER_COMPONENT_PROVIDER, 0, e);
         klog("[power] %s soft-off returned error=%d; stopped devices and leases retained", name, e); power_checkpoint();
         if (!fallback) return e;
         klog("[power] stage=acpi-s5-off provider=fallback after=%s error=%d", name, e);
     } else klog("[power] stage=acpi-s5-off provider=fallback state=quiescent unqualified=%s", name);
     power_checkpoint();
     int fallback_error = power_s5_fallback_off(false);
-    klog("[power] acpi s5 fallback returned error=%d; stopped devices and leases retained", fallback_error); power_checkpoint();
     if (!active || fallback_error != -ENOTSUP) e = fallback_error;
+    if (e && e != -ENOTSUP) power_refused("soft-off", CIUKI_POWER_COMPONENT_PROVIDER, 0, e);
+    klog("[power] acpi s5 fallback returned error=%d; stopped devices and leases retained", fallback_error); power_checkpoint();
     return e;
 }
 /* T23 trial c42f556e (docs/validation/t23-win32-hang-shutdown-2026-10-25.md):
@@ -723,7 +769,7 @@ int32_t power_syscall(uint32_t action)
      * quiesce, the stopped latch, then reset or the active provider's
      * soft-off (ACPI S5 or APM Off). */
     if (action == CIUKI_POWER_QUERY)
-        return power_progress | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
+        return power_progress | power_refused_bits | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
                (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
                 power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0);
     if (!power_authorized(caller)) return -EPERM;
@@ -750,6 +796,7 @@ int32_t power_syscall(uint32_t action)
     if (busy) { klog("[power] %s request by pid %u refused: sequence in progress", off ? "power off" : "reboot", caller->pid); return -EBUSY; }
     klog("[power] %s requested by pid %u attempt=%u progress=%u storage=%s", off ? "power off" : "reboot", caller->pid,
          attempt, power_progress, storage_flushed ? "durable" : "pending");
+    power_refused_bits = 0;
     int e = power_sequence(off);
     f = irq_save(); power_running = false; irq_restore(f);
     return e;
