@@ -638,27 +638,45 @@ bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32
 {
     if (width!=1 || v->monitor.io!=dosvm_io || v->info.state>=DOSVM_STOPPING) return false;
     bool pit=port==0x40 || port==0x43;
-    bool opl=write && (port==0x388 || port==0x389);
+    /* fx-exitcost: every OPL alias, reads too (the status polls of 220h,
+     * 222h and 388h), through the same registered audio handler. */
+    uint16_t sb=v->audio.sb.base;
+    bool opl=(port>=0x388 && port<=0x38B) ||
+        (sb && ((port>=sb && port<=sb+3) || port==sb+8 || port==sb+9));
     bool pic=port==0x20 || port==0x21 || port==0xA0 || port==0xA1;
     bool joy=port==0x201 && dosvm_joystick_port;
     if (!pit && !opl && !pic && !joy) return false;
     /* Reprogramming a timer retains the trace/validation path. The polling
      * loop's latch command has no programming or IRQ-delivery side effect. */
     if (pit && write && !(port==0x43 && !(*value&0xf0u))) return false;
-    unsigned hint=v->port_hint[pit ? 0 : 3];
+    unsigned kind=pit ? 0 : 3, hint=v->port_hint[kind];
     dosvm_port_handler handler=pit ? dosvm_pit_port : joy ? dosvm_joystick_port : dosvm_audio_port;
     /* PIC is owned by the monitor itself; registered devices retain their
-     * authoritative hint/handler checks, including a replaced game port. */
+     * authoritative hint/handler checks, including a replaced game port.
+     * fx-exitcost: a stale hint (the 388h and SB OPL3 ranges, DMA and MPU
+     * ports share kind 3) is looked up as dosvm_io's registry search would
+     * (registrations never overlap), so the next exit is hot again. */
     if (!pic && (hint>=DOSVM_PORTS || v->ports[hint].handler!=handler ||
-        port<v->ports[hint].first || port>v->ports[hint].last)) return false;
+        port<v->ports[hint].first || port>v->ports[hint].last)) {
+        for (hint=0;hint<DOSVM_PORTS;hint++)
+            if (v->ports[hint].handler && port>=v->ports[hint].first && port<=v->ports[hint].last) break;
+        if (hint==DOSVM_PORTS || v->ports[hint].handler!=handler) return false;
+        v->port_hint[kind]=(uint8_t)hint;
+    }
     if (v->memory.pool.hold) v->memory.pool.effects++;
-    if (v->perf.trap_active && !v->perf.io_valid) { v->perf.io_port=port; v->perf.io_valid=true; }
+    /* fx-exitcost: the exit's first port handler is its handler phase. */
+    bool first=v->perf.trap_active && !v->perf.io_valid;
+    if (first) { v->perf.io_port=port; v->perf.io_valid=true; dosvm_perf_mark(v,DOSVM_PH_HANDLER); }
     v->perf.cause=(pit || pic) ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
     uint32_t flags=irq_save();
     *error=pic ? pic_io(v,port,write,value) : handler(v,port,1,write,value,v->ports[hint].arg);
     irq_restore(flags); v->perf.io_fast_cycles++;
+    if (first) dosvm_perf_mark(v,DOSVM_PH_DISPATCH);
     return true;
 }
+static int io_dispatch(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value);
+/* fx-exitcost: the exit's first port access (the one it is attributed
+ * to) is its handler phase, registry search included. */
 int dosvm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     struct dosvm *v = arg;
@@ -668,9 +686,15 @@ int dosvm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *val
      * is counted as late (the prefault rules should keep it at zero). */
     if (v->memory.pool.hold) v->memory.pool.effects++;
     /* Attribute a batched exit to its first port. No extra clock per OUT. */
-    if (v->perf.trap_active && !v->perf.io_valid) {
-        v->perf.io_port = port; v->perf.io_valid = true;
-    }
+    if (!v->perf.trap_active || v->perf.io_valid) return io_dispatch(v, port, width, write, value);
+    v->perf.io_port = port; v->perf.io_valid = true;
+    dosvm_perf_mark(v, DOSVM_PH_HANDLER);
+    int result = io_dispatch(v, port, width, write, value);
+    dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
+    return result;
+}
+static int io_dispatch(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value)
+{
     if (port == 0x20 || port == 0x21 || port == 0xA0 || port == 0xA1) {
         v->perf.cause = DOSVM_COST_PIT_PIC;
         if (width != 1) return -V86_EPERM;

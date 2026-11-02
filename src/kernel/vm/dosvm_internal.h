@@ -162,10 +162,28 @@ struct dosvm_memory_cost {
     uint32_t queries, first_largest, first_total, largest, total;
     uint32_t allocations, requested, after_largest, after_total;
 };
+/* fx-exitcost: where a sampled exit's monitor time goes. entry: the trap
+ * boundary stamp to the dispatch (frame copy, IF restore; for a host IRQ
+ * exit, the kernel's interrupt handler); dispatch: decoding, emulation and
+ * bursts outside the device handlers; handler: inside port handlers; tail:
+ * the ordinary path after the instruction (virtual IRQ delivery,
+ * checkpoints, preemption point, reports); return: the IF-clear return
+ * (PIT sync, last delivery, frame restore). One exit in DOSVM_PHASE_EVERY,
+ * routes: trap entry (dosvm_trap_fast), lean, ordinary. */
+enum dosvm_exit_phase { DOSVM_PH_ENTRY, DOSVM_PH_DISPATCH, DOSVM_PH_HANDLER,
+    DOSVM_PH_TAIL, DOSVM_PH_RETURN, DOSVM_PHASES };
+enum dosvm_exit_route { DOSVM_ROUTE_FAST, DOSVM_ROUTE_LEAN, DOSVM_ROUTE_ORDINARY, DOSVM_ROUTES };
+#define DOSVM_PHASE_EVERY 8u
+#define DOSVM_PHASE_ROWS 3u
+struct dosvm_phase_cost {
+    uint32_t exits[DOSVM_ROUTES];
+    uint64_t cycles[DOSVM_PHASES];
+};
 struct dosvm_perf_interval {
     struct dosvm_perf_raw raw;
     struct dosvm_disk_cost disk;
     struct dosvm_hot_cost ports[DOSVM_PERF_PORTS], vectors[3][256];
+    struct dosvm_phase_cost phase[DOSVM_COST_COUNT]; /* fx-exitcost: sampled exits by cause */
 };
 struct dosvm_vector_cost {
     uint64_t cycles, max_cycles;
@@ -196,6 +214,40 @@ struct dosvm {
         uint16_t owed; /* non-PIT requests retain one latched request/line */
     } irq;
     struct v86_frame frame;  /* working copy of the trapped frame (f3-04) */
+    /* fx-exitcost: the fields every exit reads sit beside the frame, in the
+     * first pages of this 800 KiB block (a P-III has 64 data TLB entries
+     * for 4 KiB pages and the kernel maps no global pages): the port
+     * registry, the trap-entry flags and the launch/EXEC return points. */
+    struct {
+        uint16_t first, last;
+        dosvm_port_handler handler;
+        void *arg;
+    } ports[DOSVM_PORTS];
+    uint8_t port_hint[4]; /* checked slot hints: PIT, keyboard, VGA, other */
+    bool video_dac_burst;      /* a DAC data/index OUT retired in this exit */
+    /* fx-doomwin: dosvm_trap_fast retired this exit's plane select (since
+     * fx-exitcost, or hot port access) but an obligation appeared
+     * (lean_after); dosvm_trap runs only the tail, with that port as the
+     * exit's cause. */
+    bool fast_retired;
+    uint8_t fast_cause;        /* fx-exitcost: the retired port's cost cause */
+    int fast_error;            /* fx-exitcost: a hot port's device error, for the tail */
+    uint16_t fast_port;
+    /* fx-exitcost: IN/OUT AL,imm8 sites of hot ports seen by lean_io, so
+     * dosvm_trap_fast decodes only where a port access is expected. */
+    struct { uint32_t eip; uint16_t cs; bool pm; } fast_site[16];
+    bool network_attached;     /* fx-27: IPX/NE2000 events are dispatched at exits */
+    /* Owner-armed command launch. The prompt never arms this gate. */
+    bool launch_armed, launch_enter_consumed, launch_exec, launch_ready, launch_failed;
+    uint16_t launch_cs, launch_ss, launch_sp;
+    uint32_t launch_ip, launch_error;
+    /* f3-61: the armed program returned to its shell (completed IRET of the
+     * EXEC frame without CF), and V86 INT 21h/4B00h frames still running
+     * (LIFO; an overflow is never treated as an idle shell). */
+    bool launch_returned, exec_overflow;
+    uint64_t launch_returned_tick;
+    uint8_t exec_pending;
+    struct { uint16_t cs, ss, sp; uint32_t ip; } exec_frame[4];
     struct dos_file *files; /* published only after f3-50's checked BIND */
     struct dos_file_volume *file_volume;
     struct v86_frame file_saved;
@@ -394,16 +446,9 @@ struct dosvm {
     /* fx-27: linear (chain-4) pages whose stores are not yet deinterleaved
      * into the planes, and the pages the presenter has not consumed yet. */
     uint16_t video_linear_stale, video_linear_damage;
-    bool video_dac_burst;      /* a DAC data/index OUT retired in this exit */
-    /* fx-doomwin: dosvm_trap_fast retired this exit's plane select but an
-     * obligation appeared (lean_after); dosvm_trap runs only the tail, with
-     * the select's port as the exit's cause. */
-    bool fast_retired;
-    uint16_t fast_port;
     bool video_index_linear;   /* video_indexes rows hold x-ordered linear bytes */
     bool video_linear_rows;    /* every chain-4 row base is dword aligned */
     bool video_row_proven;     /* the row being written differs from the last frame */
-    bool network_attached;     /* fx-27: IPX/NE2000 events are dispatched at exits */
     uint32_t video_pm_faults, video_starts, video_maps, video_flushes, video_burst;
     uint32_t video_linear_maps, video_linear_harvests;
     uint32_t video_seen_start, video_lut_display;
@@ -430,7 +475,33 @@ struct dosvm {
          * (INT n, IRET, PUSHF/POPF/CLI/STI, a PM INT); soft_valid marks it. */
         uint64_t io_cycles, io_stamp;
         bool io_timed, io_foreground, soft_valid;
+        bool io_raw;    /* fx-exitcost: I/O time from the phase clock (dosvm_trap_fast) */
         uint64_t stamp, report_tick;
+        /* fx-exitcost: the per-exit scalars ahead of the 8 KiB serial
+         * window and the 35 KiB interval banks. */
+        unsigned phase; /* 0 suspended, 1 guest, 2 monitor */
+        unsigned resume_phase;
+        bool trap_active;
+        unsigned cause;
+        uint64_t trap_cycles, cost_cycles[DOSVM_COST_COUNT], last_cost_cycles[DOSVM_COST_COUNT];
+        bool io_valid, reporting;
+        uint32_t io_dispatches, io_fast_cycles;
+        uint16_t io_port;
+        unsigned active_interval;
+        uint32_t cost_count[DOSVM_COST_COUNT], last_cost_count[DOSVM_COST_COUNT];
+        /* fx-27: exits retired on the lean port path, OUTs batched by the DAC
+         * burst, chain-4 pages presented without a plane deinterleave. */
+        uint32_t lean_exits, last_lean_exits, dac_batched, last_dac_batched;
+        /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
+         * (sequencer/graphics-controller selects at trap entry). */
+        uint32_t fast_exits, last_fast_exits;
+        /* fx-exitcost: the sampled exit's open phase, its start stamp and
+         * the cycles of each phase so far (dosvm_perf.inc perf_mark). */
+        uint32_t phase_seq;
+        bool phase_on;
+        uint8_t phase_now, phase_route;
+        uint64_t phase_at, phase_cycles[DOSVM_PHASES];
+        uint32_t switched_out;  /* fx-exitcost: task switches away from this VM */
         /* Independent UART window: leave every existing disk family at 5s. */
         struct {
             uint64_t tick, guest, monitor, cost_cycles[DOSVM_COST_COUNT];
@@ -443,30 +514,14 @@ struct dosvm {
             unsigned active;
             bool reporting;
         } serial;
-        unsigned phase; /* 0 suspended, 1 guest, 2 monitor */
-        unsigned resume_phase;
-        bool trap_active;
-        unsigned cause;
-        uint64_t trap_cycles, cost_cycles[DOSVM_COST_COUNT], last_cost_cycles[DOSVM_COST_COUNT];
-        bool io_valid, reporting;
-        uint32_t io_dispatches, io_fast_cycles;
-        uint16_t io_port;
         struct dosvm_perf_interval interval[2]; /* preallocated producer/reporter banks */
-        unsigned active_interval;
         uint32_t port_overflow, ticks, last_ticks;
         uint64_t timer_cycles, audio_cycles, last_timer, last_audio;
-        uint32_t cost_count[DOSVM_COST_COUNT], last_cost_count[DOSVM_COST_COUNT];
         uint32_t return_hits, return_segmented, return_fallbacks;
         uint32_t return_armed, return_expired, return_reacquired;
         uint32_t last_return_hits, last_return_segmented, last_return_fallbacks;
         uint32_t last_return_armed, last_return_expired, last_return_reacquired;
         uint32_t batched, last_batched;
-        /* fx-27: exits retired on the lean port path, OUTs batched by the DAC
-         * burst, chain-4 pages presented without a plane deinterleave. */
-        uint32_t lean_exits, last_lean_exits, dac_batched, last_dac_batched;
-        /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
-         * (sequencer/graphics-controller selects at trap entry). */
-        uint32_t fast_exits, last_fast_exits;
         uint32_t dac_counted, last_dac_counted;
         uint32_t linear_direct, last_linear_direct;
         /* t23-dosperf: WAIT_PRESENT returns with a VIDEO event and the
@@ -498,17 +553,6 @@ struct dosvm {
         bool started, busy;
         uint16_t text[80 * 25];
     } startup;
-    /* Owner-armed command launch. The prompt never arms this gate. */
-    bool launch_armed, launch_enter_consumed, launch_exec, launch_ready, launch_failed;
-    uint16_t launch_cs, launch_ss, launch_sp;
-    uint32_t launch_ip, launch_error;
-    /* f3-61: the armed program returned to its shell (completed IRET of the
-     * EXEC frame without CF), and V86 INT 21h/4B00h frames still running
-     * (LIFO; an overflow is never treated as an idle shell). */
-    bool launch_returned, exec_overflow;
-    uint64_t launch_returned_tick;
-    uint8_t exec_pending;
-    struct { uint16_t cs, ss, sp; uint32_t ip; } exec_frame[4];
     uint16_t boot_log_count;
     char boot_log[2048], console_line[81];
     unsigned console_length;
@@ -545,12 +589,6 @@ struct dosvm {
     bool verdict_text_valid;
     unsigned line_length;
     bool line_bad;
-    struct {
-        uint16_t first, last;
-        dosvm_port_handler handler;
-        void *arg;
-    } ports[DOSVM_PORTS];
-    uint8_t port_hint[4]; /* checked slot hints: PIT, keyboard, VGA, other */
     struct dpmi dpmi;        /* f3-04 kernel DPMI host, idle until the first entry */
     struct dpmi_fail_log dpmi_fail;
     /* f3-12: routine UART diagnostics wait for the outermost guest IRQ to
@@ -642,6 +680,11 @@ int dosvm_vga_dac_burst(struct dosvm *, struct v86_frame *);
 bool dosvm_io_fast(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, int *);
 uint64_t dosvm_perf_clock(void);
 uint64_t dosvm_perf_stamp(void);   /* fx-doomwin: exit boundary stamp, RDTSC without CPUID */
+/* fx-exitcost: a sampled exit enters a phase (enum dosvm_exit_phase); one
+ * test on the other exits. */
+void dosvm_perf_phase_mark(struct dosvm *, unsigned phase);
+static inline void dosvm_perf_mark(struct dosvm *v, unsigned phase)
+{ if (v->perf.phase_on) dosvm_perf_phase_mark(v, phase); }
 uint64_t dosvm_perf_task_clock(void);
 void dosvm_vif_restore(struct dosvm *, bool, enum dosvm_if_path);
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);

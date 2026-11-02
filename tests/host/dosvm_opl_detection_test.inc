@@ -43,6 +43,9 @@ static void test_calibrated_opl_detection(void)
                     pm, ports[alias], burst, exits, expected, v->perf.batched - batched);
         CHECK(exits == expected);
         CHECK(v->perf.batched - batched == 1224u - expected);
+        /* fx-exitcost: the helpers' accesses outside an exit reach the PIT
+         * at its next sync, as every production reader of PIT state does. */
+        dosvm_pit_sync(v);
         CHECK(v->pit.us - us == 1320); /* 110 retired accesses per trial */
         CHECK(v->pit.clocks - clocks == 1320u * DOSVM_PIT_HZ / 1000000u);
         CHECK(v->pit.foreground_cycles == foreground);

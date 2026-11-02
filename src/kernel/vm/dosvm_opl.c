@@ -16,7 +16,7 @@ void dosvm_opl_init(struct dosvm *v)
 {
     memset(&v->audio.opl, 0, sizeof(v->audio.opl));
     v->audio.opl.timer_rate = g_tsc_per_ms;
-    v->audio.opl.timer_at = g_tsc_per_ms ? dosvm_perf_clock() : g_ticks;
+    v->audio.opl.timer_at = g_tsc_per_ms ? dosvm_perf_stamp() : g_ticks;
     for (unsigned t = 0; t < 2; t++) v->audio.opl.timer[t].period = 256u * opl_clock_us[t];
 }
 
@@ -24,11 +24,15 @@ void dosvm_opl_init(struct dosvm *v)
  * yields through INT 28h or is descheduled. The guest-paced PIT deliberately
  * excludes those intervals. Keep an independent monotonic clock, retaining
  * fractional TSC microseconds and every retired ISA access, without the old
- * 999-us saturation/reset. See validation/fx-wackyopl-host.md. */
+ * 999-us saturation/reset. See validation/fx-wackyopl-host.md.
+ * fx-exitcost: RDTSC without CPUID (dosvm_perf_stamp), as the exit
+ * boundaries: every status read samples it, and Duke Nukem 3D polls the
+ * status port after each register write (about 12,000 reads a second on
+ * the T23, two CPUIDs, about 0.25 us, each). */
 void dosvm_opl_sync(struct dosvm *v)
 {
     struct dosvm_opl *o = &v->audio.opl;
-    uint64_t rate = g_tsc_per_ms, now = rate ? dosvm_perf_clock() : g_ticks;
+    uint64_t rate = g_tsc_per_ms, now = rate ? dosvm_perf_stamp() : g_ticks;
     if (rate != o->timer_rate) o->timer_fraction = 0;
     else if (!v->fullscreen_parked && now >= o->timer_at) {
         uint64_t elapsed = now - o->timer_at;
