@@ -188,13 +188,22 @@ int savage3d_mode_heap(const struct savage2d *s, const struct fb_device *fb,
 
 /* BCI selectors and MMIO addresses: Mesa 7.7 savage_3d_reg.h, RE046-B §10.
  * The latter starts local control at MM48584; selectors are NOT MMIO/4.
- * No palette/fog-table, stream, PLL, GBD, DMA or COB programming. */
+ * No palette/fog-table, stream, PLL, GBD, DMA or COB programming.
+ *
+ * fx-savage3d: the 3D state block is written through the BCI only, never
+ * read back. On the T23 SuperSavage IX/C (5333:8C2E rev 5) MM48584 read
+ * FFFFFFFFh on images 712f000a and 93d20d3f while MM48C60/64/18 read
+ * normally. No reference reads it: Linux savage_state.c keeps a software
+ * copy (SAVE_STATE), Mesa re-emits the complete state after a lost context
+ * (savage_xmesa.c, "we don't care about 2d contexts"), and S3's own
+ * SuperSavage display driver and ICD contain no MMIO access to MM485xx at
+ * all. RE046-B MM48C24 turns an idle engine's clock off under automatic
+ * clock management, which S3's driver enables. state() emits all 17
+ * registers before every triangle, and the 2D engine never uses them, so
+ * the job saves and restores only the registers the 2D owner shares. */
 static const uint8_t selectors[]={0x1e,0x20,0x21,0x22,0x23,0x24,0x25,0x27,
                                  0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38};
-static const uint32_t masks[]={0xfe0003ffu,0xffffffffu,0xffffffffu,0xfffffffbu,
-    0xfffffffbu,0xffffffffu,0xffffffffu,0xefffffffu,0xefffffffu,0x1fffffffu,
-    0xc3ff7fa7u,0xfe003fffu,0xe03fffffu,0xffffffffu,0xffffffffu,0x3f3f3f3fu,0xcfffffffu};
-struct saved_state { uint32_t state[17], tile, agd, bitmap[4], write_mask; };
+struct saved_state { uint32_t tile, agd, bitmap[4], write_mask, power; };
 static uint32_t mmio_read(struct savage3d_device *d,uint32_t reg)
 { return d->engine->io.read32(d->engine->io.ctx,reg); }
 static int packet(struct savage3d_device *d,const uint32_t *words,unsigned n)
@@ -220,34 +229,58 @@ static uint32_t bitmap_read(struct savage3d_device *d,uint32_t reg)
     struct savage_io *io=&d->engine->io;
     return io->read16(io->ctx,reg)|((uint32_t)io->read16(io->ctx,reg+2)<<16);
 }
-/* fx-accellost: the T23 SuperSavage IX/C failed here (phase 1, packets=0).
- * No upstream driver reads the 3D state block or MM48C40 (X.Org reads only
- * MM850C), so an all-ones read is a refusal before the first write, never
- * an engine fault: name the register and value, write nothing. */
+/* fx-accellost: an all-ones read of a register this path must restore is a
+ * refusal before the first write, never an engine fault: name the register
+ * and value, write nothing. */
 static int unreadable(struct savage3d_device *d,uint32_t reg,uint32_t value)
-{ d->expected=reg; d->actual=value; return -ENXIO; }
+{ d->expected=reg; d->actual=value; d->refusal="state_unreadable"; return -ENXIO; }
 static int save_state(struct savage3d_device *d,struct saved_state *saved)
 {
-    for (unsigned i=0;i<17;i++) {
-        uint32_t reg=0x4850cu+selectors[i]*4u, value=mmio_read(d,reg);
-        if (value==UINT32_MAX) return unreadable(d,reg,value);
-        saved->state[i]=value&masks[i];
-    }
+    d->power_programmed=false;
     saved->write_mask=bitmap_read(d,0x8128);
+    /* MM48C40 and MM850C: X.Org SAVAGEDRISetupTiledSurfaceRegs and
+     * savage_accel.c read/write them through MMIO; S3's driver writes
+     * MM48C40-48C4C directly. MM48C24 shares the readable MM48Cxx bank. */
     saved->tile=mmio_read(d,0x48c40);
     if (saved->tile==UINT32_MAX) return unreadable(d,0x48c40,saved->tile);
     saved->agd=mmio_read(d,0x850c);
     if (saved->agd==UINT32_MAX) return unreadable(d,0x850c,saved->agd);
+    saved->power=mmio_read(d,SAVAGE3D_BCI_POWER);
+    if (saved->power==UINT32_MAX) return unreadable(d,SAVAGE3D_BCI_POWER,saved->power);
     /* PBD/SBD are the only 2D descriptors this path modifies. Halfword
      * readback is mandatory for this bank (existing owner rule). */
     for (unsigned i=0;i<4;i++) saved->bitmap[i]=bitmap_read(d,0x8170+i*4);
     return 0;
 }
+static bool power_matches(uint32_t value,uint32_t expected)
+{ return (value&SAVAGE3D_POWER_DOCUMENTED)==(expected&SAVAGE3D_POWER_DOCUMENTED); }
+/* fx-savage3d: a triangle job runs the 3D engine in the configuration S3's
+ * SuperSavage driver establishes (SAVAGE3D_VENDOR_POWER). A firmware value
+ * that differs in the documented bits is replaced before the first command
+ * of the job and given back by restore_state, so outside a 3D job the 2D
+ * owner and the firmware keep what the video BIOS left. An unverifiable
+ * write is undone and refused before any BCI command. */
+static int power_on(struct savage3d_device *d,const struct saved_state *saved)
+{
+    struct savage_io *io=&d->engine->io;
+    if (power_matches(saved->power,SAVAGE3D_VENDOR_POWER)) return 0;
+    io->write32(io->ctx,SAVAGE3D_BCI_POWER,SAVAGE3D_VENDOR_POWER);
+    io->drain(io->ctx);
+    d->power_programmed=true;
+    uint32_t check=mmio_read(d,SAVAGE3D_BCI_POWER);
+    if (d->probing && d->evidence.valid && !d->evidence.power_written) {
+        d->evidence.power_written=SAVAGE3D_VENDOR_POWER; d->evidence.power_readback=check;
+    }
+    if (power_matches(check,SAVAGE3D_VENDOR_POWER)) return 0;
+    io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
+    io->drain(io->ctx);
+    if (!power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) return -EIO;
+    d->power_programmed=false;
+    d->expected=SAVAGE3D_VENDOR_POWER; d->actual=check; d->refusal="power_unverified";
+    return -ENXIO;
+}
 static int restore_state(struct savage3d_device *d,const struct saved_state *saved)
 {
-    for (unsigned i=0;i<17;i++) {
-        int e=setreg(d,selectors[i],saved->state[i]); if (e) return e;
-    }
     int mask_error=setreg(d,0xd7,saved->write_mask);
     if (mask_error || bitmap_read(d,0x8128)!=saved->write_mask) return mask_error ? mask_error : -EIO;
     uint32_t bitmap[5]={0x960400e2u,saved->bitmap[0],saved->bitmap[1],saved->bitmap[2],saved->bitmap[3]};
@@ -255,9 +288,27 @@ static int restore_state(struct savage3d_device *d,const struct saved_state *sav
     for (unsigned i=0;i<4;i++) if (bitmap_read(d,0x8170+i*4)!=saved->bitmap[i]) return -EIO;
     e=checked_mmio(d,0x48c40,saved->tile);
     if (!e) e=checked_mmio(d,0x850c,saved->agd);
-    if (!e) for (unsigned i=0;i<17;i++)
-        if ((mmio_read(d,0x4850cu+selectors[i]*4u)&masks[i])!=saved->state[i]) return -EIO;
+    if (!e && d->power_programmed) {
+        /* The last packet above proved both engines idle (event fence). */
+        struct savage_io *io=&d->engine->io;
+        io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
+        io->drain(io->ctx);
+        if (!power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) e=-EIO;
+        else d->power_programmed=false;
+    }
     return e;
+}
+/* fx-savage3d trial evidence: the firmware register values before the first
+ * write of the first qualification job. Reads only; the MM485xx reads are
+ * the ones the T23 already answered with FFFFFFFFh without side effects. */
+static void evidence_before(struct savage3d_device *d,const struct saved_state *saved)
+{
+    if (!d->probing || d->evidence.valid) return;
+    struct savage3d_evidence *v=&d->evidence;
+    *v=(struct savage3d_evidence){.valid=true,.bci_power=saved->power,.tile0=saved->tile,.agd=saved->agd};
+    /* BCI status/event: the 2D owner's last idle-proof reads (MM48C60/64). */
+    v->bci_control=mmio_read(d,0x48c18); v->status=d->engine->status; v->event=d->engine->event_status;
+    v->local_ctrl=mmio_read(d,0x48584); v->zbuf_ctrl=mmio_read(d,0x485d4);
 }
 static unsigned pixel_bytes(const struct render3d_resource *r)
 { return r->kind==R3D_D16 || r->kind==R3D_COLOR565 || r->kind==R3D_LINEAR565 ? 2u : 4u; }
@@ -678,8 +729,13 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     struct saved_state saved;
+    uint64_t job_start=d->slice_started;
     d->failed_phase=1; e=save_state(d,&saved); if (e) return e;
-    d->failed_phase=2; e=checked_mmio(d,0x850c,saved.agd|0x8000u);
+    evidence_before(d,&saved);
+    /* Only triangles need the 3D engine; clears and copies are 2D. */
+    d->failed_phase=2;
+    if (q->count) { e=power_on(d,&saved); if (e) return e; }
+    e=checked_mmio(d,0x850c,saved.agd|0x8000u);
     if (!d->probe_transfers) {
         d->readback_until=d->engine->io.now_us(d->engine->io.ctx)+SAVAGE3D_READBACK_US;
         for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i],q);
@@ -731,6 +787,11 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         int restored=restore_state(d,&saved);
         if (restored) { quarantine(d); return restored; }
         d->failed_phase=phase;
+    }
+    if (d->probing && d->evidence.valid && !d->evidence.job_done) {
+        d->evidence.job_done=true;
+        d->evidence.job_us=d->engine->io.now_us(d->engine->io.ctx)-job_start;
+        d->evidence.power_restored=d->power_programmed ? UINT32_MAX : mmio_read(d,SAVAGE3D_BCI_POWER);
     }
     if (!e) d->failed_phase=0;
     return e;

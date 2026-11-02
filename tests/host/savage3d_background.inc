@@ -7,7 +7,7 @@ static int background_checkpoint3d(void *ctx)
 {
     (void)ctx;
     FULL_CHECK(!locks && !drawing && !accel_inflight && !count3d);
-    FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48584/4]);
+    FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48c24/4]);
     /* A complete real framebuffer presentation, while qualification owns its
      * generation pin and scratch. The desktop's retained grant is untouched. */
     uint32_t pixels[96*64];

@@ -8,7 +8,7 @@ static int qualification_checkpoint3d(void *ctx)
 {
     (void)ctx;
     FULL_CHECK(!locks && !drawing && !accel_inflight && !count3d);
-    FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48584/4]);
+    FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48c24/4]);
     qualification_yields3d++;
     return 0;
 }
@@ -87,7 +87,7 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     if (fault==3) FULL_CHECK(m.fault_count==1); /* execute + caller report one loss */
     if (fault==5 || fault==6) {
         FULL_CHECK(test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);
-        FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48584/4]);
+        FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
         /* f7-15: the readback runs in restored windows after execute, so the
          * slow completed reads (fault 5) exceed 20 ms outside the engine
          * window; each window still stays under 1 ms. */
@@ -383,8 +383,10 @@ static void large_batch3d(void)
         FULL_CHECK(abs((int)((uint16_t *)hw[1]->shadow)[i]-(int)((uint16_t *)ref[1]->shadow)[i])<=1);
     }
     FULL_CHECK(draw3d==256 && copy3d==1 && test_engine.fifo_waits>before_waits && m.fifo_peak<=32 && !m.fifo_used);
-    /* Each batch has one event; state/clear/restore retain their small events. */
-    FULL_CHECK(gpu3d.packets-before_packets==41);
+    /* Each batch has one event; state/clear/restore retain their small events.
+     * fx-savage3d: mask, 2 clears, 17 state, batch, copy, then the restore of
+     * the 2D-shared mask and PBD/SBD only (no 3D state re-emission). */
+    FULL_CHECK(gpu3d.packets-before_packets==24);
     printf("large batch: 256 triangles/7168 words, one batch fence, FIFO peak=%u waits=%llu synthetic_us=%llu, scalar golden PASS\n",
         m.fifo_peak,(unsigned long long)(test_engine.fifo_waits-before_waits),(unsigned long long)(m.us-start));
     unsigned before=writes3d;
@@ -410,7 +412,7 @@ static void large_batch3d(void)
     struct render3d_resource *linear=&scratch3d.contexts[0].resources[3];
     unsigned copy_job_reads=memory3d-reads_before;
     FULL_CHECK(linear->stale && copy_job_reads==2*32); /* sampled frame guards of colour and linear only */
-    FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48584/4]);
+    FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
     read_delay3d=0;
     static uint32_t frame_copy[640*480];
     reads_before=memory3d;
@@ -433,7 +435,7 @@ static void large_batch3d(void)
     FULL_CHECK(render3d_wait(&scratch3d,7,context[0],fence,0)==-ETIMEDOUT);
     FULL_CHECK(!scratch3d.quarantined && !gpu3d.lost && gpu3d.fullsize_qualified &&
         test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);
-    FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48584/4]);
+    FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
     gpu3d.job_yield=0;
     uint32_t fresh_context,fresh_target;
     FULL_CHECK(!render3d_create_context(&scratch3d,7,R3D_HARDWARE_REQUIRED,&fresh_context));

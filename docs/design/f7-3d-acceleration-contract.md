@@ -319,6 +319,35 @@ Mesa 7.7 `savageDDDepthFunc_s4`, `savage_3d_reg.h`, `tileInfo_pro` and X.Org
 No additional register writes, hardware caps or silicon qualification follow
 from this host-model coverage.
 
+#### fx-savage3d amendment (2026-11-01): no 3D state readback, MM48C24, marker CLEAR
+
+This supersedes the "RE046-B §10 supplies MMIO readback addresses" rule
+above for the restore proof. Evidence and sources are recorded in
+[fx-savage3d](../validation/fx-savage3d.md).
+
+1. **No MMIO read of the 3D state block.** The T23 SuperSavage IX/C
+   answered FFFFFFFFh at MM48584 on every boot that reached hardware.
+   Linux, Mesa, X.Org and S3's own SuperSavage driver and ICD never read
+   MM485xx. The 3D state is emitted completely through the BCI before every
+   triangle (Mesa's lost-context rule). A job saves, restores and verifies
+   only the registers it shares with the 2D owner: BITPLANEWTMASK,
+   PBD/SBD, MM48C40, MM850C and MM48C24. An all-ones read of one of those
+   is still a clean refusal before the first write.
+2. **3D engine clock (MM48C24, BCI 5Fh).** A triangle job runs with S3's
+   SuperSavage value 1F17h (`s3ssav.dll` 6.13.10.1290, the T23's
+   1014:01FC driver). It is written only when the firmware value differs
+   in the documented bits 3–0 and 11–8, and it is verified by readback.
+   An unverifiable write is undone and refused (`power_unverified`) before
+   any BCI command. The firmware value is restored after the job's last
+   fence, so the 2D owner and the firmware handoff (fx-q3vbe) are
+   unchanged.
+3. **Marker CLEAR.** The first CLEAR keeps its 1 s reserve inside the 5 s
+   total. In the background worker, a failed CLEAR is retried after the
+   display pin and the claims are returned: up to 10 attempts, 1 s apart,
+   each with its own 1 s budget. Admission stays closed until it succeeds.
+   The total budget is not charged after the last hardware write. A
+   read-only or absent volume is final.
+
 ### f7-14 implementation note (2026-10-26): native API and Graphics Demo consumer
 
 [f7-14](../directives/f7-14-native-gl-hardware.md) implements the native half

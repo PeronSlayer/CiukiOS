@@ -157,11 +157,13 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
  * converts the remainder to milliseconds itself (blkreq.c). */
 static uint64_t marker_now(void *ctx) { (void)ctx; return probe_now(); }
 static void marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
-static int probe_marker(const struct pci_func *pci,bool clear,bool *previous)
+static int probe_marker(const struct pci_func *pci,bool clear,bool *previous,unsigned attempt)
 {
     const char *name=clear ? "marker_clear" : "marker_begin";
-    probe_phase(0,name,0,true,0);
-    uint64_t until=probe_started+SAVAGE3D_PROBE_TOTAL_US;
+    probe_phase(0,name,attempt,true,0);
+    /* The first CLEAR keeps its reserve inside the total budget; a retry
+     * runs after all hardware work and has only its own marker budget. */
+    uint64_t until=attempt ? phase_deadline : probe_started+SAVAGE3D_PROBE_TOTAL_US;
     if (until>phase_deadline) until=phase_deadline;
     struct vfs_request request={.deadline=until,.now=marker_now,.pause=marker_pause,
         .operation="3d-probe-marker",.site="native",.background=true};
@@ -169,7 +171,26 @@ static int probe_marker(const struct pci_func *pci,bool clear,bool *previous)
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"3d-s3savage",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
-    probe_phase(0,name,0,false,e);
+    probe_phase(0,name,attempt,false,e);
+    return e;
+}
+/* fx-savage3d: a failed CLEAR is retried (T23 712f000a: -205 after 3.74 s
+ * while the first boot provisioned accounts and grew the pager; 93d20d3f:
+ * 974 ms of its 1 s budget). It is idempotent and the engine is restored
+ * and idle; a read-only or absent volume is final. A marker left behind
+ * after a clean outcome would refuse 3D on every later boot. */
+static bool marker_retryable(int e)
+{ return e && e!=-FS_EROFS && e!=-FS_ENOENT && e!=-EINVAL; }
+/* Background worker only, after the display pin and claims are returned:
+ * admission stays closed (marker_fresh) and a mode change is not held up. */
+static int retry_clear(const struct pci_func *pci,int e)
+{
+    for (unsigned attempt=1;marker_retryable(e) && attempt<SAVAGE3D_MARKER_TRIES;attempt++) {
+        klog("[3d] probe phase=marker_clear_retry attempt=%u error=%d sleep_ms=%u elapsed_us=%llu",
+            attempt,e,SAVAGE3D_MARKER_RETRY_MS,probe_now()-probe_started);
+        task_sleep_ms(SAVAGE3D_MARKER_RETRY_MS);
+        e=probe_marker(pci,true,0,attempt);
+    }
     return e;
 }
 void savage3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
@@ -398,6 +419,19 @@ int savage3d_owner_stop(struct savage2d *engine)
     return e;
 }
 static void qualification(void);
+/* fx-savage3d trial evidence: the first minimum job's firmware registers,
+ * each as BAR0 offset and value, the MM48C24 handling and the job time. */
+static void log_registers(const struct pci_func *pci)
+{
+    const struct savage3d_evidence *v=&device.evidence;
+    if (!v->valid) return;
+    klog("[3d] probe phase=registers bar0=%08x mm48c24=%08x mm48c18=%08x mm48c60=%08x mm48c64=%08x mm48c40=%08x mm850c=%08x mm48584=%08x mm485d4=%08x",
+        pci ? pci->bar[0]&~15u : 0,v->bci_power,v->bci_control,v->status,v->event,v->tile0,v->agd,
+        v->local_ctrl,v->zbuf_ctrl);
+    klog("[3d] probe phase=power firmware=%08x action=%s wrote=%08x readback=%08x restored=%08x job_us=%llu job_done=%u refusal=%s",
+        v->bci_power,v->power_written ? "vendor" : "kept",v->power_written,v->power_readback,v->power_restored,
+        v->job_us,v->job_done,device.refusal ? device.refusal : "none");
+}
 int savage3d_owner_prepare(uint32_t generation)
 {
     if (layout_key.valid && generation!=device.generation && !revalidation_pending && !probe_active) {
@@ -691,7 +725,7 @@ static void qualification(void)
     probe_phase(0,"prepare",0,false,e);
     if (!e) {
         bool previous=false;
-        e=probe_marker(pci,false,&previous);
+        e=probe_marker(pci,false,&previous,0);
         marker_retained=previous;
         marker_unknown=e && !previous; /* failed commit/close may have left BEGIN */
         if (previous) e=-EACCES;
@@ -706,7 +740,9 @@ static void qualification(void)
         device.consumer=scratch;
         if (layout_key.valid) revalidate_deadline=probe_now()+SAVAGE3D_REVALIDATE_US;
         probe_phase(0,"minimum",0,true,0);
-        e=savage3d_probe(&device); reason=e==-ENXIO ? "state_unreadable" : "engine_probe";
+        e=savage3d_probe(&device);
+        reason=e==-ENXIO ? (device.refusal ? device.refusal : "state_unreadable") : "engine_probe";
+        log_registers(pci);
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
         device.consumer=0;
@@ -763,11 +799,14 @@ static void qualification(void)
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
         device.depth24_qualified=device.color565_qualified=false;
     revalidate_deadline=0;
+    int clear_pending=0;
     if (marker_fresh && !device.lost && !budget_reason) {
-        int clear=probe_marker(pci,true,0);
-        if (clear) { e=clear; reason="marker_clear"; }
-        else marker_fresh=false;
-        if (probe_check()) { e=-ETIMEDOUT; reason=budget_reason; }
+        /* Every hardware write is over here: the total budget was checked
+         * above and is not charged for a slow CLEAR (fx-savage3d). */
+        int clear=probe_marker(pci,true,0,0);
+        if (!clear) marker_fresh=false;
+        else if (background_run && marker_retryable(clear)) clear_pending=clear;
+        else { e=clear; reason="marker_clear"; }
         if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
             device.depth24_qualified=device.color565_qualified=false;
     }
@@ -779,7 +818,7 @@ static void qualification(void)
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
-    engine->render3d_qualified=device.qualified && !e;
+    engine->render3d_qualified=device.qualified && !e && !clear_pending;
     if (!device.lost && device.engine) {
         int released=release_claims();
         if (released) { device.lost=true; engine->quarantined=true; engine->active=false; }
@@ -791,6 +830,15 @@ static void qualification(void)
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
     device.probe_checkpoint=0; device.probe_phase=0;
+    if (clear_pending) {
+        int clear=retry_clear(pci,clear_pending);
+        if (!clear) marker_fresh=false;
+        else { e=clear; reason="marker_clear"; }
+        if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
+            device.depth24_qualified=device.color565_qualified=false;
+        /* A mode stop during the retries already cleared device.qualified. */
+        engine->render3d_qualified=device.qualified && !e && !device.lost;
+    }
     /* fx-accellost: a budget overrun before any marker or hardware command
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
