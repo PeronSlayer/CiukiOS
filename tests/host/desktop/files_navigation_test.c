@@ -241,4 +241,18 @@ static void ui_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS navigation UI: mouse/keyboard history and cursor jumps, Backspace, F4/address arrow, completion typing/arrows/Enter/Esc, divider drag/double-click, per-folder widths/reopen, Arrange/Auto/Line Up/manual placement, extension Yes/No, toolbar Undo and disabled state");
 }
-int main(int argc,char **argv) { frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); return 0; }
+/* fx-menuhold (beta-img10 759ddcbe): Files started on a folder that does not exist (the desktop's Pictures
+ * icon named the profile's missing Documents/Pictures) reported "Cannot open the folder" and then stood on an
+ * empty C:\ it had never read. It keeps the error and lists C:\. */
+static void missing_start_tests(void)
+{
+    fake_image_tree();
+    start("/Windows/Profiles/u000003e8/Documents/Pictures");
+    assert(du_dialog_id(&ui) && !app.reading && app.listed);
+    assert(!strcmp(app.model.path,"/") && app.model.count>0);
+    unsigned listed=app.model.count;
+    files_destroy(&app); start("/"); assert(!du_dialog_id(&ui) && app.model.count==listed);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS missing start folder: the error is shown and C:\\ is listed");
+}
+int main(int argc,char **argv) { frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); return 0; }

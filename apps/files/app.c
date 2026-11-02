@@ -1450,7 +1450,17 @@ static void scan_poll(struct files_app *a)
         else if ((floppy_drive(a, floppy) || empty_drive(a, floppy)) && s->kind == SCAN_NAVIGATE) insert_disk_prompt(a, floppy, s->target);
         else if (s->error != -ENOENT || s->kind != SCAN_HISTORY)
             error_box(a, "Files", s->kind == SCAN_SEARCH ? "Cannot search this location:" : "Cannot open the folder.", s->error);
+        /* fx-menuhold: the folder Files was started on cannot be read (beta-img10: the
+         * desktop's Pictures icon named a profile folder that does not exist). The
+         * window shows C:\ from the start; list it, as the error box leaves it,
+         * instead of an empty C:\ that was never read; Computer when C:\ itself fails. */
+        if (!a->listed && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) {
+            a->listed = 1;
+            if (strcmp(s->target, "/") && !files_navigate(a, "/")) a->listed = 0;
+            else (void)files_navigate(a, FM_COMPUTER);
+        }
     } else {
+        if (s->kind != SCAN_TREE && s->kind != SCAN_MEDIA) a->listed = 1;
         if (s->kind != SCAN_TREE && (s->kind != SCAN_MEDIA || (s->changed && !s->metadata_only))) {
             struct fm_model *m = &a->model, *n = &b->model;
             int refresh = s->kind == SCAN_REFRESH || s->kind == SCAN_MEDIA;

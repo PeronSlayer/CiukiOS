@@ -249,10 +249,13 @@ struct dpmi {
     /* fx-16: proven CLI sites and the boundary-seeding demand. Seeds
      * (return tracker breakpoints, IRQ-boundary proofs, stack snapshots)
      * serve only CLI proofs; once every flags-saving CLI is a proven site
-     * for DPMI_SEED_IDLE_MS, no seed is acquired until a CLI misses. */
+     * for DPMI_SEED_IDLE_MS, no seed is acquired until a CLI misses.
+     * fx-q1track: an unsettled client's demand lapses DPMI_SEED_IDLE_MS
+     * after the reset (client entry/exit) unless a CLI misses. */
     struct dpmi_cli_site cli_site[DPMI_CLI_SITES];
     uint32_t cli_clock;
     uint64_t cli_miss_tick;         /* fx-doomwin: last CLI left without a cached site */
+    uint64_t cli_reset_tick;        /* fx-q1track: dpmi_cli_sites_reset */
     bool cli_settled;               /* a site was proven since the last reset */
     struct dpmi_cli_stats cli;
     uint16_t shadow_cs;             /* STI shadow: CS:EIP of the shadowed instruction */

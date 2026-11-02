@@ -57,6 +57,7 @@ struct files_app {
     uint64_t media_poll_ns;
     int media_polled, poll_clipboard;
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
+    int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
     char loading_path[FM_PATH];
     struct du_ui *ui;
     struct fm_model model;

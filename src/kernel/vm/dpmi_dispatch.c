@@ -807,10 +807,19 @@ static bool flags_control_preceding(struct dosvm *v, struct v86_frame *f, const 
  * bytes are kept, and every later CLI at that address compares them before
  * the live image check that already guards every arm. */
 #define DPMI_SEED_IDLE_MS 1000u
+/* fx-q1track: "before any site was proven" lapses DPMI_SEED_IDLE_MS after
+ * the client's reset. Every flags-saving candidate CLI either caches a site
+ * (settled) or restarts the demand by its miss, so an unsettled client that
+ * long past its entry has executed no candidate and a seed proves nothing.
+ * DOS Quake (DJGPP v2, its disable/enable through INT 31h 0900h/0901h, no
+ * PM CLI at all; T23 trial 93d20d3f, gen=58564, cli_hits=cli_learned=
+ * cli_missed=0) kept the return tracker re-seeded at every PM trap of the
+ * game: armed=41,700 hits=27,793 per 5 s (#DB at 39 us), lean=0. */
 static bool dpmi_seed_wanted(const struct dosvm *v)
 {
     const struct dpmi *d = &v->dpmi;
-    return !d->cli_settled || g_ticks - d->cli_miss_tick < DPMI_SEED_IDLE_MS;
+    return (!d->cli_settled && g_ticks - d->cli_reset_tick < DPMI_SEED_IDLE_MS) ||
+           g_ticks - d->cli_miss_tick < DPMI_SEED_IDLE_MS;
 }
 static struct dpmi_cli_site *cli_site_find(struct dosvm *v, const struct dpmi_seg *cs, uint32_t linear)
 {
@@ -888,6 +897,7 @@ void dpmi_cli_sites_reset(struct dosvm *v)
     struct dpmi *d = &v->dpmi;
     memset(d->cli_site, 0, sizeof(d->cli_site));
     d->cli_settled = false;
+    d->cli_reset_tick = g_ticks;
 }
 static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming);
 /* t23-dosperf (2026-10-25): every rule that arms a CLI ends on the

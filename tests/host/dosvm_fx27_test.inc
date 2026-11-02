@@ -309,7 +309,7 @@ static void test_fx27_lean(void)
             if (k == 0) cur.tf.eflags |= V86_TF;
             if (k == 1) v->network_attached = true;
             if (k == 2) v->idle.depth = 1;
-            if (k == 3) v->dpmi.cli_settled = false;
+            if (k == 3) { v->dpmi.cli_settled = false; v->dpmi.cli_reset_tick = g_ticks; }  /* fx-q1track: first second */
             cur.tf.eip = fx27_code(pm); cur.tf.edx = 0x3C5; cur.tf.eax = 2;
             if (k == 4) {
                 if (pm) { v->dpmi.shadow = true; v->dpmi.shadow_cs = 1; }

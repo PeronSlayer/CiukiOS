@@ -1029,11 +1029,17 @@ static void menus_damage(struct desktop *d)
 {
     for (int l = 0; l < d->sh.levels; l++) damage(d, outer(d->sh.menus[l].box));
 }
+static void snap_begin(struct desktop *d);
 void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
 {
-    d->sh.start_keyboard = 0; d->sh.held_count = 0;
-    d->sh.snap_active = 1; d->sh.snap_start = d->now_ns; d->sh.snap_held = d->sh.snap_replayed = 0; d->sh.snap_capped = 0;
-    if (kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) d->sh.custom_refresh=1;
+    /* fx-menuhold: keys still held stay queued (they apply to this menu in order). */
+    d->sh.start_keyboard = 0;
+    snap_begin(d);
+    /* A Start or folder menu shows the file system as of its opening: it waits for a
+     * scan requested now, never for one already running (Windows 98 reads the
+     * folders inside the keystroke). Other menus need no snapshot. */
+    if (kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) { d->sh.custom_refresh=1; d->sh.menu_gen=++d->sh.custom_gen_want; }
+    else d->sh.menu_gen=0;
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
     if (d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));
@@ -5643,50 +5649,106 @@ static int menu_step(const struct sh_menu *m, int from, int dir)
  * keystroke, so type-ahead can never meet a half-built menu): the Start menu's
  * folder contents arrive from a worker, so a key typed meanwhile waits, in order,
  * until the new snapshot is published. The wait is bounded; after it the keys
- * apply to whatever the menu shows. */
+ * apply to whatever the menu shows.
+ *
+ * fx-menuhold: the hold covers the whole keyboard stream, not only the keys the
+ * menu would consume. Windows 98 posts every keystroke to the system message
+ * queue and removes them one at a time for the window that has the keyboard
+ * focus at that moment (Microsoft, "About Keyboard Input"); a key typed after
+ * the one that closes a menu therefore goes to whatever has the focus then.
+ * The earlier hold kept only menu keys: Ctrl+Esc (the shell shortcut) and any
+ * other key the shell handles before the menu ran out of order, and once the
+ * menu closed the keys still held were dropped. On beta-img10 the harness's
+ * Esc, Esc waited behind P, Ctrl+Esc overtook them and closed the menu, the
+ * two Esc were dropped and P, G, Enter, T, Enter reached the desktop icons
+ * (two Files windows instead of Programs > Games > Trial). */
 #define SH_HOLD_MAX_NS 10000000000ull
 int (*desk_snapshot_pending)(struct desktop *);
 static int menu_keys_blocked(struct desktop *d)
 {
-    if (!desk_snapshot_pending) return 0;
+    if (!d->sh.levels || !desk_snapshot_pending) return 0;
     if (d->sh.held_count && d->now_ns - d->sh.held_since > SH_HOLD_MAX_NS) return 0;
     return desk_snapshot_pending(d);
 }
-static int menu_key_hold(struct desktop *d, int code)
+static unsigned held_presses(const struct desk_shell *s)
+{
+    unsigned n = 0;
+    for (unsigned k = 0; k < s->held_count; k++) n += s->held[k].type == CIUKI_INPUT_KEY && s->held[k].value == 1;
+    return n;
+}
+/* One [desktop] menu snapshot record per open, written when the open ends its
+ * wait (or is closed or replaced): held key presses, those replayed into the
+ * menu, those passed on to the next focus after it closed, and the scan that
+ * satisfied it (worker start after the open, its duration and entries). */
+static void snap_finish(struct desktop *d)
 {
     struct desk_shell *s = &d->sh;
-    if (s->held_count == sizeof(s->held_keys) / sizeof(s->held_keys[0])) return 1;
-    if (!s->held_count) s->held_since = d->now_ns;
-    s->held_keys[s->held_count++] = (struct sh_held_key){code, s->modifiers, s->alt_code};
-    s->snap_held++;
+    if (!s->snap_active) return;
+    s->snap_active = 0;
+    uint64_t ms = (d->now_ns - s->snap_start) / 1000000ull;
+    if (!((s->levels && ms > 500) || s->snap_held)) return;
+    unsigned scan_ms = 0, wait_ms = 0, entries = 0;
+    if (s->menu_gen && (int)(s->custom_gen_have - s->menu_gen) >= 0 && s->custom_scan_end >= s->custom_scan_start) {
+        scan_ms = (unsigned)((s->custom_scan_end - s->custom_scan_start) / 1000000ull);
+        wait_ms = s->custom_scan_start > s->snap_start ? (unsigned)((s->custom_scan_start - s->snap_start) / 1000000ull) : 0;
+        entries = s->custom_entries;
+    }
+    char line[200];
+    int n = snprintf(line, sizeof(line), "[desktop] menu snapshot ms=%u held=%u replayed=%u passed=%u capped=%d wait_ms=%u scan_ms=%u entries=%u",
+                     (unsigned)ms, s->snap_held, s->snap_replayed, s->snap_passed, s->snap_capped, wait_ms, scan_ms, entries);
+    if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
+}
+static void snap_begin(struct desktop *d)
+{
+    struct desk_shell *s = &d->sh;
+    snap_finish(d);
+    /* Presses still queued from an earlier menu will be replayed into this one. */
+    s->snap_active = 1; s->snap_start = d->now_ns; s->snap_held = held_presses(s);
+    s->snap_replayed = s->snap_passed = 0; s->snap_capped = 0;
+}
+static void typeahead_replay(struct desktop *d, int force)
+{
+    struct desk_shell *s = &d->sh;
+    /* Past the bound the whole queue goes, not one event per turn. */
+    if (s->held_count && d->now_ns - s->held_since > SH_HOLD_MAX_NS) force = 1;
+    while (s->held_count) {
+        if (!force && menu_keys_blocked(d)) break;
+        if (s->levels && desk_snapshot_pending && desk_snapshot_pending(d)) s->snap_capped = 1;
+        struct ciuki_input_event e = s->held[0];
+        memmove(s->held, s->held + 1, (--s->held_count) * sizeof(e));
+        s->held_since = d->now_ns;
+        if (e.type == CIUKI_INPUT_KEY && e.value == 1) { if (s->levels) s->snap_replayed++; else s->snap_passed++; }
+        s->replaying = 1; desk_input_replay(d, &e); s->replaying = 0;
+    }
+}
+int desk_shell_typeahead(struct desktop *d, const struct ciuki_input_event *e)
+{
+    struct desk_shell *s = &d->sh;
+    if (!d->shell || s->replaying) return 0;
+    if (!s->held_count) {
+        /* Only a key press into a menu that still waits for its snapshot starts a hold. */
+        if (e->type != CIUKI_INPUT_KEY || !e->value || !menu_keys_blocked(d)) return 0;
+        s->held_since = d->now_ns;
+    }
+    if (s->held_count == SH_HELD_MAX) {
+        /* Never drop: deliver the queue in order, then this event as it arrives. */
+        s->snap_capped = 1; typeahead_replay(d, 1);
+        return 0;
+    }
+    s->held[s->held_count++] = *e;
+    if (e->type == CIUKI_INPUT_KEY && e->value == 1) s->snap_held++;
     return 1;
 }
-static int menu_key(struct desktop *d, int code);
+void desk_shell_typeahead_flush(struct desktop *d)
+{
+    if (d->sh.held_count && !d->sh.replaying) { d->sh.snap_capped = 1; typeahead_replay(d, 1); }
+}
 void desk_shell_menu_keys_service(struct desktop *d)
 {
     struct desk_shell *s = &d->sh;
-    while (s->held_count) {
-        if (!s->levels) { s->held_count = 0; break; }
-        if (menu_keys_blocked(d)) break;
-        if (d->now_ns - s->held_since > SH_HOLD_MAX_NS && desk_snapshot_pending && desk_snapshot_pending(d)) s->snap_capped = 1;
-        struct sh_held_key k = s->held_keys[0];
-        memmove(s->held_keys, s->held_keys + 1, (--s->held_count) * sizeof(k));
-        s->held_since = d->now_ns; s->snap_replayed++;
-        unsigned modifiers = s->modifiers; int alt_code = s->alt_code;
-        s->modifiers = k.modifiers; s->alt_code = k.alt_code;
-        menu_key(d, k.code);
-        s->modifiers = modifiers; s->alt_code = alt_code;
-    }
-    /* One record per menu open, only when the snapshot took over 500 ms or keys waited for it. */
-    if (s->snap_active && (!s->levels || (!s->held_count && (s->snap_capped || !(desk_snapshot_pending && desk_snapshot_pending(d)))))) {
-        uint64_t ms = (d->now_ns - s->snap_start) / 1000000ull;
-        if ((s->levels && ms > 500) || s->snap_held) {
-            char line[112]; int n = snprintf(line, sizeof(line), "[desktop] menu snapshot ms=%u held=%u replayed=%u capped=%d",
-                                             (unsigned)ms, s->snap_held, s->snap_replayed, s->snap_capped);
-            if (n > 0) desk_diag_record(line, n);
-        }
-        s->snap_active = 0;
-    }
+    typeahead_replay(d, 0);
+    if (s->snap_active && (!s->levels || (!s->held_count && (s->snap_capped || !(desk_snapshot_pending && desk_snapshot_pending(d))))))
+        snap_finish(d);
 }
 static int menu_key(struct desktop *d, int code)
 {
@@ -6425,8 +6487,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     }
     if (d->sh.levels) {
         if (!value) return 1;
-        if (d->sh.held_count || menu_keys_blocked(d)) return menu_key_hold(d, code);
-        return menu_key(d, code);
+        return menu_key(d, code);   /* fx-menuhold: type-ahead is held in input.c, before every shell shortcut */
     }
     if (d->sh.taskbar_key && d->focus < 0 && value && !d->sh.dnd.active) {
         if (taskbar_keys(d, code)) { swallow_press(d, code); return 1; }

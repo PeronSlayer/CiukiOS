@@ -2471,7 +2471,15 @@ static void user_service(struct desktop *d)
     s->cfg.keyboard=s->cfg.keyboard_default;
     d->text_dead=d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=0;
     settings_snapshot_loaded=1; settings_snapshot_error=0;
-    d->pictures_exists=!!s->profile.root[0] || d->pictures_exists;
+    {
+        /* fx-menuhold: the Pictures icon only for a folder that exists. A profile
+         * made by the accounts service has Documents but no Documents/Pictures
+         * (apps/accounts/owner_kernel.c skeleton); the icon then opened Files on a
+         * missing folder (beta-img10: "Cannot open the folder" over an empty C:\). */
+        char pictures[sizeof(s->profile.documents)+16]; struct stat st;
+        snprintf(pictures,sizeof(pictures),"%s/Pictures",s->profile.documents[0] ? s->profile.documents : "/Documents");
+        d->pictures_exists=!stat(pictures,&st) && S_ISDIR(st.st_mode);
+    }
     s->icon_count=0; desk_shell_apply(d);
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);

@@ -270,10 +270,10 @@ static void g20_type_ahead(void)
     key(DU_KEY_LCTRL,1);tap(DU_KEY_ESC);key(DU_KEY_LCTRL,0);
     assert(d.menu_open && d.sh.levels==1);
     tap(0x19);tap(DU_KEY_DOWN);tap(DU_KEY_DOWN);                 /* P, Down, Down */
-    assert(d.sh.levels==1 && d.sh.held_count==3);                /* waiting, none lost, none applied early */
+    assert(d.sh.levels==1 && d.sh.snap_held==3 && d.sh.held_count==6);   /* waiting (presses and releases), none lost, none applied early */
     d.sh.custom->count=0;desk_shell_custom_updated(&d);          /* the new snapshot lands... */
     desk_shell_menu_keys_service(&d);
-    assert(d.sh.held_count==3 && d.sh.levels==1);                /* ...but its publication is still pending */
+    assert(d.sh.held_count==6 && d.sh.levels==1);                /* ...but its publication is still pending */
     fx_verify_pending=0;desk_shell_menu_keys_service(&d);
     assert(!d.sh.held_count && d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_PROGRAMS);
     assert(!d.sh.snap_active && d.sh.snap_held==3 && d.sh.snap_replayed==3 && !d.sh.snap_capped);   /* the [desktop] menu snapshot record was written once */
@@ -284,11 +284,113 @@ static void g20_type_ahead(void)
     assert(d.sh.levels==2 && held_hot>=0 && d.sh.menus[1].hot==held_hot);
     /* A bounded wait: a snapshot that never lands does not swallow the keys. */
     desk_menu_close(&d);fx_verify_pending=1;desk_menu_open(&d,SH_MENU_START,0,0);
-    tap(0x19);assert(d.sh.held_count==1 && d.sh.levels==1);
+    tap(0x19);assert(d.sh.held_count==2 && d.sh.levels==1);
     d.now_ns+=11000000000ull;desk_shell_menu_keys_service(&d);
     assert(!d.sh.held_count && d.sh.levels==2);
     assert(!d.sh.snap_active && d.sh.snap_held==1 && d.sh.snap_replayed==1 && d.sh.snap_capped==1);
     desk_snapshot_pending=NULL;free(d.sh.custom);d.sh.custom=NULL;clean();
     puts("PASS fx-verifyinput: Start-menu type-ahead waits for the folder snapshot and replays in order");
 }
-static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_type_ahead();g20_toolbars();g20_user_programs();g20_merged_programs();puts("PASS G20 taskbar and Start menu customization"); }
+/* fx-menuhold: Programs > Games > Trial, as the DOS calibration harness types it. */
+static void fx_menuhold_snapshot(void)
+{
+    g20_snapshot();struct sh_folder_snapshot *s=d.sh.custom;
+    strcpy(s->folders[SH_ROOTS],SH_PROGRAMS_FOLDER "/Games");s->folders_count=SH_ROOTS+1;
+    struct sh_folder_item *e=&s->entries[s->count++];
+    e->parent=SH_ROOT_PROGRAMS;e->folder=SH_ROOTS;strcpy(e->label,"Games");snprintf(e->path,CFG_PATH_MAX,"%s",SH_PROGRAMS_FOLDER "/Games");
+    e=&s->entries[s->count++];
+    e->parent=SH_ROOTS;e->folder=-1;strcpy(e->label,"Trial Hocus");snprintf(e->path,CFG_PATH_MAX,"%s",SH_PROGRAMS_FOLDER "/Games/Trial Hocus.lnk");
+}
+static void fx_ctrl_esc(void) { key(DU_KEY_LCTRL,1);tap(DU_KEY_ESC);key(DU_KEY_LCTRL,0); }
+/* The real predicate's rule (customize_runtime.inc custom_snapshot_pending): the open menu waits for a
+ * scan of its own generation or newer. */
+static int fx_menuhold_gen_hook(struct desktop *desktop)
+{ return desktop->sh.menu_gen && (int)(desktop->sh.custom_gen_have-desktop->sh.menu_gen)<0; }
+/* fx-menuhold (beta-img10 759ddcbe and five more, img9 079d7832, 1c42b8ae, b0443178): the harness types
+ * menu-refresh "Ctrl+Esc, P, (5 s), Esc, Esc" and then launch "Ctrl+Esc, P, G, Enter, T, Enter" while the
+ * Start-menu snapshot is still pending. Before the fix P, Esc, Esc were held, Ctrl+Esc overtook them and
+ * closed the menu, the two Esc were dropped (levels==0), and P, G, Enter, T, Enter reached the desktop icons:
+ * Enter opened the Pictures icon twice ([desktop] menu snapshot held=3 replayed=1, two Files windows). */
+static void fx_menuhold(void)
+{
+    setup();fx_menuhold_snapshot();d.sh.cfg.desktop_icons=1;d.pictures_exists=1;d.sh.icon_count=0;desk_shell_apply(&d);
+    desk_snapshot_pending=fx_verify_hook;fx_verify_pending=1;
+    unsigned launches=launch_count;launched[0]=0;
+    fx_ctrl_esc();assert(d.menu_open && d.sh.levels==1);
+    tap(0x19);d.now_ns+=5000000000ull;desk_shell_menu_keys_service(&d);                   /* P, sleep 5 */
+    tap(DU_KEY_ESC);d.now_ns+=270000000ull;tap(DU_KEY_ESC);d.now_ns+=270000000ull;       /* Esc, Esc */
+    fx_ctrl_esc();tap(0x19);tap(0x22);tap(DU_KEY_ENTER);tap(0x14);tap(DU_KEY_ENTER);     /* Ctrl+Esc, P, G, Enter, T, Enter */
+    desk_shell_menu_keys_service(&d);
+    /* Ctrl+Esc waits behind the keys typed before it; nothing reached the desktop. */
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_START && d.sh.snap_held==10);
+    assert(!d.sh.custom_open[0] && launch_count==launches && !launched[0]);
+    fx_verify_pending=0;desk_shell_menu_keys_service(&d);                                 /* the snapshot lands */
+    assert(!d.sh.held_count && !d.sh.levels && !d.menu_open);
+    assert(!strcmp(d.sh.custom_open,SH_PROGRAMS_FOLDER "/Games/Trial Hocus.lnk"));      /* Programs > Games > Trial */
+    assert(launch_count==launches && !launched[0]);                                      /* no desktop icon opened */
+    /* The second open's record: the five launch keys, all replayed into it. */
+    assert(!d.sh.snap_active && d.sh.snap_held==5 && d.sh.snap_replayed==5 && !d.sh.snap_passed && !d.sh.snap_capped);
+    d.sh.custom_open[0]=0;
+    desk_snapshot_pending=NULL;fx_verify_pending=0;free(d.sh.custom);d.sh.custom=NULL;clean();
+    /* The exact beta-img10 signature (held=3 replayed=1): the first scan lands after P, P opens Programs and
+     * the Programs refresh is pending again while Esc, Esc and the launch keys arrive. Before the fix:
+     * Ctrl+Esc closed the menu, Esc, Esc were dropped and Enter opened the Pictures icon twice. */
+    for (int gen=0;gen<2;gen++) {
+        setup();fx_menuhold_snapshot();d.sh.cfg.desktop_icons=1;d.pictures_exists=1;d.sh.icon_count=0;desk_shell_apply(&d);
+        desk_snapshot_pending=gen ? fx_menuhold_gen_hook : fx_verify_hook;fx_verify_pending=1;
+        unsigned before=launch_count;launched[0]=0;
+        fx_ctrl_esc();tap(0x19);assert(d.sh.held_count==2);
+        fx_verify_pending=0;d.sh.custom_gen_have=d.sh.custom_gen_want;desk_shell_menu_keys_service(&d);   /* the scan lands: P opens Programs */
+        assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_PROGRAMS && d.sh.custom_refresh);
+        fx_verify_pending=!gen;                     /* fx-verifyinput's predicate: the Programs refresh is pending again */
+        tap(DU_KEY_ESC);tap(DU_KEY_ESC);desk_shell_menu_keys_service(&d);
+        assert(gen ? !d.sh.levels && !d.sh.held_count : d.sh.levels==2 && d.sh.held_count==4);   /* generation rule: applied at once */
+        fx_ctrl_esc();desk_shell_menu_keys_service(&d);
+        tap(0x19);tap(0x22);tap(DU_KEY_ENTER);tap(0x14);tap(DU_KEY_ENTER);desk_shell_menu_keys_service(&d);
+        assert(d.sh.levels && !d.sh.custom_open[0] && launch_count==before);              /* still waiting, nothing elsewhere */
+        fx_verify_pending=0;d.sh.custom_gen_have=d.sh.custom_gen_want;desk_shell_menu_keys_service(&d);
+        assert(!d.sh.levels && !d.sh.held_count && launch_count==before && !launched[0]);
+        assert(!strcmp(d.sh.custom_open,SH_PROGRAMS_FOLDER "/Games/Trial Hocus.lnk"));
+        desk_snapshot_pending=NULL;fx_verify_pending=0;free(d.sh.custom);d.sh.custom=NULL;clean();
+    }
+    /* A key that closes the menu passes the following keys to the new focus, exactly as if typed after it:
+     * Ctrl+Esc, Esc (the Start button keeps the focus), P, Down, Enter give the same result held or not. */
+    struct fx_outcome { int levels, kind, hot, taskbar, focus; unsigned launches; char launched[64]; } typed[2];
+    for (int held=0;held<2;held++) {
+        setup();fx_menuhold_snapshot();d.sh.cfg.desktop_icons=1;d.pictures_exists=1;d.sh.icon_count=0;desk_shell_apply(&d);
+        desk_snapshot_pending=fx_verify_hook;fx_verify_pending=held;launched[0]=0;unsigned before=launch_count;
+        fx_ctrl_esc();tap(DU_KEY_ESC);tap(0x19);tap(DU_KEY_DOWN);tap(DU_KEY_ENTER);
+        if (held) { assert(d.sh.levels==1 && d.sh.snap_held==4);fx_verify_pending=0;desk_shell_menu_keys_service(&d);assert(!d.sh.held_count); }
+        typed[held]=(struct fx_outcome){d.sh.levels,d.sh.levels ? d.sh.menus[0].kind : -1,d.sh.levels ? d.sh.menus[d.sh.levels-1].hot : -2,
+                                        d.sh.taskbar_key,d.focus,launch_count-before,""};
+        snprintf(typed[held].launched,sizeof(typed[held].launched),"%s",launched);
+        desk_snapshot_pending=NULL;fx_verify_pending=0;free(d.sh.custom);d.sh.custom=NULL;clean();
+    }
+    assert(!memcmp(&typed[0],&typed[1],sizeof(typed[0])));
+    setup();fx_menuhold_snapshot();
+    /* fx-menuhold: Programs asks for a refresh of its own (f2-95); keys typed into it do not wait for that
+     * second scan, and a scan older than the open does not end the wait. */
+    desk_snapshot_pending=fx_menuhold_gen_hook;
+    fx_ctrl_esc();assert(d.sh.levels==1 && d.sh.menu_gen && d.sh.menu_gen==d.sh.custom_gen_want);
+    tap(0x19);assert(d.sh.held_count==2 && d.sh.levels==1);
+    d.sh.custom_gen_have=d.sh.custom_gen_want-1;desk_shell_menu_keys_service(&d);
+    assert(d.sh.held_count==2 && d.sh.levels==1);                                        /* a scan from before the open */
+    d.sh.custom_gen_have=d.sh.custom_gen_want;desk_shell_menu_keys_service(&d);
+    assert(!d.sh.held_count && d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_PROGRAMS && d.sh.custom_refresh);
+    tap(DU_KEY_ESC);assert(d.sh.levels==1 && !d.sh.held_count);                          /* applied at once */
+    tap(DU_KEY_ESC);assert(!d.sh.levels);
+    /* A full queue or a cut input stream delivers everything, in order; nothing is dropped. */
+    desk_snapshot_pending=fx_verify_hook;fx_verify_pending=1;
+    fx_ctrl_esc();for (int k=0;k<101;k++) tap(DU_KEY_DOWN);
+    assert(d.sh.snap_capped && d.sh.levels==1);
+    fx_verify_pending=0;desk_shell_menu_keys_service(&d);assert(!d.sh.held_count);
+    int held_hot=d.sh.menus[0].hot;
+    desk_menu_close(&d);fx_ctrl_esc();for (int k=0;k<101;k++) tap(DU_KEY_DOWN);
+    assert(d.sh.menus[0].hot==held_hot);
+    desk_menu_close(&d);fx_verify_pending=1;fx_ctrl_esc();tap(0x19);assert(d.sh.held_count==2 && d.sh.levels==1);
+    event(CIUKI_INPUT_RESYNC,0,0,0);
+    assert(!d.sh.held_count && d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_PROGRAMS && d.sh.snap_capped);
+    desk_snapshot_pending=NULL;fx_verify_pending=0;free(d.sh.custom);d.sh.custom=NULL;clean();
+    puts("PASS fx-menuhold: held keys replay in order through the whole input path; Ctrl+Esc waits its turn and keys after a closing key reach the new focus");
+}
+static void g20_all(void) { g20_storage();g20_dock();g20_start();g20_type_ahead();fx_menuhold();g20_toolbars();g20_user_programs();g20_merged_programs();puts("PASS G20 taskbar and Start menu customization"); }

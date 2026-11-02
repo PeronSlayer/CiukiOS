@@ -3,6 +3,9 @@
 struct custom_worker {
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     int started,stop,pending,busy,ready,error,operation,seeded;
+    /* fx-menuhold: the menu generation a request serves, and the published
+     * scan's generation, monotonic start/end and entry count. */
+    unsigned gen,result_gen,result_entries; uint64_t result_start,result_end;
     unsigned seed_count;struct desk_program seed_programs[DESK_MENU_MAX];
     unsigned recent_serial;
     struct ciuki_settings cfg;
@@ -84,13 +87,16 @@ static int custom_open_path(const char *path)
     }
     free(r);return error;
 }
+/* fx-menuhold: the open Start or folder menu still waits for a scan requested
+ * at or after its opening. Opening a submenu (Programs asks for a refresh of
+ * its own, f2-95) or a scan already running when the menu opened neither
+ * satisfies nor extends the wait: before, the Programs refresh held the keys
+ * typed into Programs for a second full scan. Shell-thread fields only. */
 static int custom_snapshot_pending(struct desktop *d)
 {
     struct custom_worker *w=&custom_worker;
-    if (!w->started || w->desktop!=d) return 0;
-    if (pthread_mutex_trylock(&w->lock)) return 1;
-    int pending=w->busy || w->pending || w->ready || d->sh.custom_refresh;
-    pthread_mutex_unlock(&w->lock);return pending;
+    if (!w->started || w->desktop!=d || !d->sh.menu_gen) return 0;
+    return (int)(d->sh.custom_gen_have-d->sh.menu_gen)<0;
 }
 static void *custom_thread(void *arg)
 {
@@ -100,7 +106,8 @@ static void *custom_thread(void *arg)
         pthread_mutex_lock(&w->lock);
         while (!w->stop && !w->pending) pthread_cond_wait(&w->changed,&w->lock);
         if (w->stop) { pthread_mutex_unlock(&w->lock);break; }
-        w->pending=0;w->busy=1;pthread_mutex_unlock(&w->lock);
+        w->pending=0;w->busy=1;unsigned gen=w->gen;pthread_mutex_unlock(&w->lock);
+        uint64_t started=monotonic();
         int seed_error=w->seeded ? 0 : custom_seed(w);w->seeded=1;
         int error=sh_edit_apply(&w->edit);
         if (!error && seed_error) error=seed_error;
@@ -112,6 +119,7 @@ static void *custom_thread(void *arg)
         else sh_recent_merge(&w->cfg,SH_RECENT_FILE);
         pthread_mutex_lock(&w->lock);
         w->result=s;w->error=error;w->operation=w->edit.operation;w->ready=1;w->busy=0;
+        w->result_gen=gen;w->result_start=started;w->result_end=monotonic();w->result_entries=s ? s->count : 0;
         desk_wake(w->desktop);pthread_mutex_unlock(&w->lock);
     }
     return NULL;
@@ -159,7 +167,9 @@ static void custom_service(struct desktop *d)
             if (found==SH_FOLDERS) { desk_menu_close(d);break; }
             s->menus[l].kind=SH_MENU_FOLDER_BASE+(int)found;
         }
-        free(old);s->custom_refresh=0;desk_shell_custom_updated(d);
+        /* fx-menuhold: a scan older than the open menu leaves the refresh asked for. */
+        s->custom_gen_have=w->result_gen;s->custom_scan_start=w->result_start;s->custom_scan_end=w->result_end;s->custom_entries=w->result_entries;
+        free(old);s->custom_refresh=(int)(s->custom_gen_have-s->custom_gen_want)<0;desk_shell_custom_updated(d);
         if (w->error) desk_shell_notify_error(d,"Taskbar & Start Menu",w->error);
         else {
             if (w->operation==SH_EDIT_TOOLBAR) {
@@ -178,6 +188,7 @@ static void custom_service(struct desktop *d)
     if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
         w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
         snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
+        w->gen=s->custom_gen_want;
         s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
         pthread_cond_signal(&w->changed);
     }
