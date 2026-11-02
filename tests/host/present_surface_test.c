@@ -84,6 +84,58 @@ static void vectors(void)
     assert(cvp_present_deadline(999999999)==1000000000&&cvp_present_deadline(1000000000)==1016666667);
     puts("PASS surface oracle: formats/scales/pitches/gamma/palette/clipping/canaries/invalid extents/pacing");
 }
+/* fx-swpresent: the table-driven converter produces exactly the bytes of
+ * cvp_surface_row for every source format, target layout, scale, phase and
+ * count, with and without gamma, including the in-place identity case. */
+static uint32_t lcg=0x2468ace1u;
+static unsigned rnd(void){lcg=lcg*1664525u+1013904223u;return lcg>>8;}
+static void converter(void)
+{
+    static const cvp_format layouts[]={
+        {.pitch=2560,.width=640,.height=480,.bytes=4,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8},
+        {.pitch=2560,.width=640,.height=480,.bytes=2,.red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5},
+        {.pitch=2560,.width=640,.height=480,.bytes=2,.red_size=5,.red_pos=10,.green_size=5,.green_pos=5,.blue_size=5},
+        {.pitch=2560,.width=640,.height=480,.bytes=4,.red_size=8,.red_pos=0,.green_size=8,.green_pos=8,.blue_size=8,.blue_pos=16},
+    };
+    uint32_t pal[256];struct ciuki_present_gamma ramp,identity;
+    for(unsigned i=0;i<256;i++){
+        pal[i]=rnd()&0xffffff;
+        ramp.red[i]=(uint16_t)rnd();ramp.green[i]=(uint16_t)rnd();ramp.blue[i]=(uint16_t)((255-i)*257);
+        identity.red[i]=identity.green[i]=identity.blue[i]=(uint16_t)(i*257);
+    }
+    static uint8_t source[333*4],a[1024*4],b[1024*4],in_place[333*4];
+    unsigned checked=0,identities=0;
+    for(unsigned format=1;format<=4;format++)for(unsigned li=0;li<4;li++)for(unsigned scale=1;scale<=3;scale++)
+    for(unsigned gi=0;gi<3;gi++){
+        const struct ciuki_present_gamma *g=gi==0?NULL:gi==1?&identity:&ramp;
+        unsigned bytes=cvp_surface_bytes(format),width=1+rnd()%333;
+        struct ciuki_present_surface s={width,1,width*bytes,width*bytes,format};
+        for(unsigned i=0;i<width*bytes;i++)source[i]=(uint8_t)rnd();
+        struct cvp_surface_lut lut;
+        assert(!cvp_surface_lut_init(&lut,&s,pal,g,&layouts[li]));
+        assert(lut.identity==(format==CIUKI_PRESENT_XRGB8888&&li==0&&gi<2));
+        for(unsigned trial=0;trial<24;trial++){
+            unsigned first=rnd()%(width*scale),count=1+rnd()%(width*scale-first);
+            if(trial==0){first=0;count=width*scale;}
+            memset(a,0x5a,sizeof(a));memset(b,0x5a,sizeof(b));
+            assert(!cvp_surface_row(&s,source,pal,g,&layouts[li],scale,first,count,a,sizeof(a)));
+            assert(!cvp_surface_convert(&lut,source,scale,first,count,b,sizeof(b)));
+            assert(!memcmp(a,b,sizeof(a)));checked++;
+        }
+        if(lut.identity){
+            memcpy(in_place,source,width*4);
+            assert(!cvp_surface_convert(&lut,in_place,1,0,width,in_place,width*4));
+            assert(!cvp_surface_row(&s,source,pal,g,&layouts[li],1,0,width,a,sizeof(a)));
+            assert(!memcmp(a,in_place,width*4));identities++;
+        }
+        assert(cvp_surface_convert(&lut,source,scale,width*scale,1,b,sizeof(b))==CVP_BAD_FORMAT);
+        assert(cvp_surface_convert(&lut,source,4,0,1,b,sizeof(b))==CVP_BAD_FORMAT);
+        assert(cvp_surface_convert(&lut,source,1,0,2,b,2*layouts[li].bytes-1)==CVP_BAD_STORAGE||width<2);
+    }
+    struct ciuki_present_surface bad={0,1,0,0,1};struct cvp_surface_lut lut;
+    assert(cvp_surface_lut_init(&lut,&bad,pal,NULL,&layouts[0])==CVP_BAD_FORMAT);
+    printf("PASS fx-swpresent converter: %u rows equal cvp_surface_row (4 formats, 4 layouts, scales 1-3, no/identity/ramp gamma), %u in-place identity rows\n",checked,identities);
+}
 static uint64_t ns(void){struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
 static void bench(void)
 {
@@ -104,4 +156,4 @@ static void bench(void)
         free(source);free(target);
     }
 }
-int main(int argc,char **argv){if(argc>1&&!strcmp(argv[1],"--bench"))bench();else vectors();return 0;}
+int main(int argc,char **argv){if(argc>1&&!strcmp(argv[1],"--bench"))bench();else {vectors();converter();}return 0;}

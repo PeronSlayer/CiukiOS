@@ -112,6 +112,9 @@ struct dosvm_hot_cost {
 enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
     DOSVM_VGA_GC_INDEX, DOSVM_VGA_GC_READ, DOSVM_VGA_GC_MODE, DOSVM_VGA_GC_OTHER,
     DOSVM_VGA_CRTC, DOSVM_VGA_DAC, DOSVM_VGA_OTHER, DOSVM_VGA_REGS };
+/* fx-oplpoll: exits that retired an OPL status-read run, the reads they
+ * retired without an exit, and the instructions (reads included). */
+struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
 struct dosvm_perf_sample {
     uint32_t return_hits, return_segmented, return_fallbacks;
     uint32_t return_armed, return_expired, return_reacquired;
@@ -120,6 +123,7 @@ struct dosvm_perf_sample {
     uint64_t guest_us, monitor_us, present_us, harvest_us, log_us, edges, insn[V86_INSNS];
     uint32_t cost_count[DOSVM_COST_COUNT], batched, lean_exits, dac_batched, dac_counted, linear_direct;
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
+    struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
     uint32_t idle_blocks, idle_reasons, idle_count[DOSVM_IDLE_REASONS], busy_permille;
     uint32_t port_remaps, burst_insn, latch_read_windows;
@@ -142,6 +146,7 @@ struct dosvm_perf_raw {
     uint32_t ms, frames, starts, harvests, direct_pages, trapped_bytes, converted_bytes, rows;
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
+    struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
     uint64_t present_wait_cycles, present_wait_max_cycles;
     uint32_t exits[6], irqs[16], cost_count[DOSVM_COST_COUNT];
@@ -495,6 +500,8 @@ struct dosvm {
         /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
+        /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
+        struct dosvm_oplpoll_count oplpoll, last_oplpoll;
         /* fx-exitcost: the sampled exit's open phase, its start stamp and
          * the cycles of each phase so far (dosvm_perf.inc perf_mark). */
         uint32_t phase_seq;

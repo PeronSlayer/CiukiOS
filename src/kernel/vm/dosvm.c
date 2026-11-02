@@ -186,10 +186,10 @@ static bool lean_before(const struct dosvm *v, const struct v86_frame *f)
     if (v->monitor.shadow || (f->tf.eflags & V86_TF)) return false;
     return true;
 }
-/* IF clear: nothing may become pending between this check and IRET. */
-static bool lean_after(struct dosvm *v, const struct v86_frame *f)
+/* lean_after's conditions without its phase mark (fx-oplpoll checks them
+ * at each boundary of a retired status-read run). */
+static bool lean_quiet(struct dosvm *v, const struct v86_frame *f)
 {
-    dosvm_perf_mark(v, DOSVM_PH_RETURN);
     dosvm_pit_sync(v); /* elapsed I/O time may require the IRQ injection tail */
     /* A DMA channel just programmed (or completed) is pinned at the
      * ordinary settle point (f3-46 dosvm_pool_settle), never later. */
@@ -209,6 +209,13 @@ static bool lean_after(struct dosvm *v, const struct v86_frame *f)
     }
     return true;
 }
+/* IF clear: nothing may become pending between this check and IRET. */
+static bool lean_after(struct dosvm *v, const struct v86_frame *f)
+{
+    dosvm_perf_mark(v, DOSVM_PH_RETURN);
+    return lean_quiet(v, f);
+}
+#include "dosvm_opl_poll.inc"
 /* Returns 0 when the exit is not lean (nothing was done), 1 when the
  * instruction retired and the exit can return now (IF clear on return),
  * 2 when it retired and the ordinary tail must run (*error set). */
@@ -297,6 +304,14 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
     f->tf.eip += len;
     if (!cs || !cs->big) f->tf.eip &= 0xFFFF;
     if (!v->frame_pm) v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
+    /* fx-oplpoll: the status-read delay that follows, in this exit. */
+    if (!write && width == 1 && opl_poll_port(v, port)) {
+        e = dosvm_opl_poll(v, f, cs);
+        if (e) {
+            *error = v->frame_pm ? (e < 0 ? e : -EFAULT) : v86_abort(&v->monitor, f, e);
+            return 2;
+        }
+    }
     uint8_t next;
     if ((v->perf.cause == DOSVM_COST_VGA_IO || (v->perf.cause == DOSVM_COST_PIT_PIC &&
         v->perf.io_port >= 0x40 && v->perf.io_port <= 0x43)) &&
@@ -397,6 +412,18 @@ static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpm
     }
     tf->eip += len;
     if (!cs || !cs->big) tf->eip &= 0xFFFF;
+    /* fx-oplpoll: a status read retires the delay that follows with it. */
+    if (!select && !write && opl_poll_port(v, port)) {
+        int e = dosvm_opl_poll(v, f, cs);
+        if (e) {
+            /* A device error at a later read: reported by the tail. */
+            v->fast_retired = true; v->fast_error = e;
+            v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
+            (void)dosvm_io_clock(v);
+            v->perf.trap_active = false; v->perf.io_valid = false;
+            return false;
+        }
+    }
     if (pm) dpmi_lean_retire(v, f);
     else {
         v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;

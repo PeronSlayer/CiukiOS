@@ -692,6 +692,88 @@ int cvp_surface_blit(const struct ciuki_present_surface *s, const void *src,
     }
     return CVP_OK;
 }
+/* fx-swpresent: table-driven equivalent of surface_pixel. Unaligned 16/32-bit
+ * loads and stores are valid on i686 (Intel SDM Vol. 1, 4.1.1); the types
+ * carry the alignment and alias permission for C. */
+typedef uint32_t cvp_word __attribute__((aligned(1), may_alias));
+typedef uint16_t cvp_half __attribute__((aligned(1), may_alias));
+int cvp_surface_lut_init(struct cvp_surface_lut *l, const struct ciuki_present_surface *s,
+                         const uint32_t *palette, const struct ciuki_present_gamma *gamma,
+                         const cvp_format *f)
+{
+    if (!l || !cvp_surface_valid(s) || !surface_target_valid(f) ||
+        (s->format == CIUKI_PRESENT_INDEX8 && !palette)) return CVP_BAD_FORMAT;
+    int identity = s->format == CIUKI_PRESENT_XRGB8888 && f->bytes == 4 &&
+        f->red_size == 8 && f->red_pos == 16 && f->green_size == 8 && f->green_pos == 8 &&
+        f->blue_size == 8 && !f->blue_pos;
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned r = gamma ? gamma->red[i] >> 8 : i, g = gamma ? gamma->green[i] >> 8 : i;
+        unsigned b = gamma ? gamma->blue[i] >> 8 : i;
+        if (r != i || g != i || b != i) identity = 0;
+        l->red[i] = (uint32_t)(r >> (8 - f->red_size)) << f->red_pos;
+        l->green[i] = (uint32_t)(g >> (8 - f->green_size)) << f->green_pos;
+        l->blue[i] = (uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos;
+    }
+    for (unsigned i = 0; i < 256; ++i) {
+        uint32_t v = s->format == CIUKI_PRESENT_INDEX8 ? palette[i] : 0;
+        l->index[i] = l->red[(v >> 16) & 255] | l->green[(v >> 8) & 255] | l->blue[v & 255];
+    }
+    l->width = s->width; l->format = (uint8_t)s->format;
+    l->source_bytes = (uint8_t)cvp_surface_bytes(s->format); l->bytes = f->bytes;
+    l->identity = (uint8_t)identity;
+    return CVP_OK;
+}
+static inline uint32_t lut_pixel(const struct cvp_surface_lut *l, const uint8_t *p)
+{
+    unsigned v, r, g, b;
+    switch (l->format) {
+    case CIUKI_PRESENT_XRGB8888: return l->red[p[2]] | l->green[p[1]] | l->blue[p[0]];
+    case CIUKI_PRESENT_INDEX8: return l->index[*p];
+    case CIUKI_PRESENT_RGB565:
+        v = *(const cvp_half *)p;
+        r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31;
+        return l->red[(r << 3) | (r >> 2)] | l->green[(g << 2) | (g >> 4)] | l->blue[(b << 3) | (b >> 2)];
+    default:
+        v = *(const cvp_half *)p;
+        r = (v >> 10) & 31; g = (v >> 5) & 31; b = v & 31;
+        return l->red[(r << 3) | (r >> 2)] | l->green[(g << 3) | (g >> 2)] | l->blue[(b << 3) | (b >> 2)];
+    }
+}
+int cvp_surface_convert(const struct cvp_surface_lut *l, const uint8_t *src, unsigned scale,
+                        unsigned first, unsigned count, uint8_t *dest, size_t cap)
+{
+    if (!l || !src || !dest || !scale || scale > 3 || first > l->width * scale ||
+        count > l->width * scale - first) return CVP_BAD_FORMAT;
+    if ((size_t)count * l->bytes > cap) return CVP_BAD_STORAGE;
+    unsigned sb = l->source_bytes;
+    if (scale == 1) {
+        src += (size_t)first * sb;
+        if (l->identity) {
+            for (unsigned x = 0; x < count; ++x)
+                ((cvp_word *)dest)[x] = ((const cvp_word *)src)[x] & 0xffffffu;
+        } else if (l->bytes == 4) {
+            if (l->format == CIUKI_PRESENT_XRGB8888)
+                for (unsigned x = 0; x < count; ++x, src += 4)
+                    ((cvp_word *)dest)[x] = l->red[src[2]] | l->green[src[1]] | l->blue[src[0]];
+            else for (unsigned x = 0; x < count; ++x, src += sb) ((cvp_word *)dest)[x] = lut_pixel(l, src);
+        } else {
+            if (l->format == CIUKI_PRESENT_XRGB8888)
+                for (unsigned x = 0; x < count; ++x, src += 4)
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->red[src[2]] | l->green[src[1]] | l->blue[src[0]]);
+            else for (unsigned x = 0; x < count; ++x, src += sb) ((cvp_half *)dest)[x] = (uint16_t)lut_pixel(l, src);
+        }
+        return CVP_OK;
+    }
+    for (unsigned x = 0; x < count;) {
+        unsigned sx = (first + x) / scale, n = scale - (first + x) % scale;
+        if (n > count - x) n = count - x;
+        uint32_t c = l->identity ? *(const cvp_word *)(src + (size_t)sx * 4) & 0xffffffu
+                                 : lut_pixel(l, src + (size_t)sx * sb);
+        if (l->bytes == 4) for (unsigned j = 0; j < n; ++j, ++x) ((cvp_word *)dest)[x] = c;
+        else for (unsigned j = 0; j < n; ++j, ++x) ((cvp_half *)dest)[x] = (uint16_t)c;
+    }
+    return CVP_OK;
+}
 int cvp_palette_update(uint32_t *palette, unsigned first, unsigned count, const uint32_t *entries)
 {
     if (!palette || !entries || first >= 256 || !count || count > 256-first) return CVP_BAD_RECT;

@@ -738,7 +738,14 @@ int display_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
     if (!fullscreen_lfb.mapped) return -EIO;
     if (!data || offset>fullscreen_lfb.bytes || bytes>fullscreen_lfb.bytes-offset) return -EINVAL;
     const uint8_t *src=data;
-    for (uint32_t i=0;i<bytes;i++) fullscreen_lfb.mapped[offset+i]=src[i];
+    volatile uint8_t *dst=fullscreen_lfb.mapped+offset;
+    uint32_t i=0;
+    /* fx-swpresent: the DOS VBE shadow pages arrive page aligned; store
+     * dwords, not one WC transaction per byte (Intel SDM Vol. 3A 12.3). */
+    typedef uint32_t lfb_word __attribute__((may_alias));
+    if (!(((uintptr_t)dst|(uintptr_t)src)&3u))
+        for (;i+4<=bytes;i+=4) *(volatile uint32_t *)(dst+i)=*(const lfb_word *)(src+i);
+    for (;i<bytes;i++) dst[i]=src[i];
     return 0;
 }
 int display_fullscreen_lfb(struct display_lfb *out)
