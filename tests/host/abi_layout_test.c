@@ -128,6 +128,7 @@ _Static_assert(W32_WAIT_SERVICE == 0x104u, "fx-w32idle internal transport result
 _Static_assert(W32_SVC_WAIT == 7u, "fx-w32idle native service wait");
 _Static_assert(W32_SVC_NOTIFY == 8u, "fx-w32idle session notification");
 _Static_assert(W32_SVC_SESSION == 9u, "fx-w32idle consume notification");
+_Static_assert(W32_SVC_LISTEN == 10u, "fx-acceptwake W32 listening descriptor");
 /* sec-k06: additive token kind; transport reuses the existing object record. */
 _Static_assert(W32_OBJ_TOKEN == 15, "sec-k06 query-token object kind");
 _Static_assert(W32_MSG_INPUT_IDLE == 13u, "fx-q3hang input-idle query action");
@@ -1910,6 +1911,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_SERVICE_CONNECT", CIUKI_SECURITY_SERVICE_CONNECT, 12u},
     {"constant.CIUKI_SECURITY_SERVICE_ACCEPT", CIUKI_SECURITY_SERVICE_ACCEPT, 13u},
     {"constant.CIUKI_SECURITY_SERVICE_CANCEL", CIUKI_SECURITY_SERVICE_CANCEL, 14u},
+    {"constant.CIUKI_SECURITY_SERVICE_LISTEN", CIUKI_SECURITY_SERVICE_LISTEN, 15u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},

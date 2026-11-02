@@ -136,7 +136,7 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
     w32_accounts.endpoints++;
     client->w32->endpoint[service - 1] = (uint32_t)fds[0] + 1;
     *endpoint = (uint32_t)fds[0];
-    w32_changed_wake();
+    channel_service_offered(); /* fx-acceptwake: W32 wait and poll (listening descriptor) */
     /* sec-k07: a session W32SRV learns of the pending link on its
      * child_service_fd instead of only by polling ACCEPT. */
     if (service == W32_SERVICE_W32SRV && security_role(server) == CIUKI_SECURITY_ROLE_W32SRV &&
@@ -237,6 +237,32 @@ bool w32_service_ready(struct proc_thread *t, bool desktop)
         if (d && d->kind==DESKTOP_CHANNEL &&
             (channel_poll_events(d)&(POLLIN|POLLHUP))) return true;
     }
+    return false;
+}
+/* W32_SVC_ACCEPT's rules, shared with the listening descriptor's readiness
+ * (fx-acceptwake) so that poll reports POLLIN exactly when ACCEPT returns a
+ * link: the session's registered server (or, before LOGON, the global
+ * registration) and a live same-credential client whose ends are intact. */
+static bool accept_authorized(struct process *p, uint32_t service)
+{
+    const struct ciuki_credential *credential=security_credential(p);
+    bool session_server=credential && (service==W32_SERVICE_W32SRV ?
+        security_service_server(CIUKI_SECURITY_SERVICE_W32SRV,credential->session_id)==p :
+        security_session_desktop(credential->session_id)==p);
+    return session_server || (!security_roles_active() && server_for(service)==p);
+}
+static bool link_acceptable(const struct service_link *l, struct process *p, uint32_t service)
+{
+    return l->server==p && l->service==service && !l->accepted &&
+        security_same(p,l->client) && security_process_live(l->client) &&
+        p->fds && p->fds[l->server_fd].object==l->server_end &&
+        l->client->fds && l->client->fds[l->client_fd].object==l->client_end;
+}
+bool w32_service_listen_ready(struct process *p, uint32_t service)
+{
+    if (!p->w32 || service<1 || service>2 || !accept_authorized(p,service)) return false;
+    for (struct service_link *l=links;l;l=l->next)
+        if (link_acceptable(l,p,service)) return true;
     return false;
 }
 struct service_wait { struct proc_thread *thread; uint32_t service; };
@@ -353,20 +379,23 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
         }
         a->error = connect_service(p, a->service, &a->endpoint);
         a->result = !a->error;
+    } else if (a->action == W32_SVC_LISTEN) {
+        /* fx-acceptwake: the registered server's listening descriptor. */
+        if (a->pid || a->endpoint) { a->error=87; return 0; }
+        if (p->personality!=PROC_NATIVE || p->w32->service!=a->service || !accept_authorized(p,a->service)) {
+            a->error=5; return 0;
+        }
+        int32_t fd=-1; int err=channel_service_listen(p,a->service,true,&fd);
+        if (err) { a->error=err==-EMFILE ? 4 : 8; return 0; }
+        a->endpoint=(uint32_t)fd;
+        a->result=1;
     } else if (a->action == W32_SVC_ACCEPT) {
-        const struct ciuki_credential *credential=security_credential(p);
-        bool session_server=credential && (a->service==W32_SERVICE_W32SRV ?
-            security_service_server(CIUKI_SECURITY_SERVICE_W32SRV,credential->session_id)==p :
-            security_session_desktop(credential->session_id)==p);
-        if (!session_server && (security_roles_active() || server_for(a->service) != p)) {
+        if (!accept_authorized(p,a->service)) {
             a->error = 5;
             return 0;
         }
         for (struct service_link *l = links; l; l = l->next)
-            if (l->server == p && l->service == a->service && !l->accepted) {
-                if (!security_same(p,l->client) || !security_process_live(l->client) ||
-                    !p->fds || p->fds[l->server_fd].object!=l->server_end ||
-                    !l->client->fds || l->client->fds[l->client_fd].object!=l->client_end) continue;
+            if (link_acceptable(l,p,a->service)) {
                 l->accepted = true;
                 a->pid = l->client->pid;
                 a->endpoint = (uint32_t)l->server_fd;

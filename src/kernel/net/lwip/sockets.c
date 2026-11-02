@@ -991,6 +991,7 @@ int net_socket_option(struct process *p, int fd, unsigned set, int level, int na
 }
 
 extern int channel_poll_events(struct desktop_description *) __attribute__((weak));
+extern int channel_listen_poll_events(struct process *, const struct desktop_description *) __attribute__((weak));
 /* fx-26: state-change readiness of /dev/mixer (audio_dev.c) and /dev/media
  * (media_dev.c): POLLIN while the description has not read the current state. */
 extern int audio_mixer_poll_events(struct file_description *) __attribute__((weak));
@@ -1025,6 +1026,8 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
     }
     struct desktop_description *d = desktop_fd(p, fd);
     if (d && d->kind == DESKTOP_CHANNEL) return channel_poll_events ? channel_poll_events(d) : POLLNVAL;
+    /* fx-acceptwake: a listening descriptor is readable while a connection waits. */
+    if (d && d->kind == DESKTOP_LISTEN) return channel_listen_poll_events ? channel_listen_poll_events(p, d) : POLLNVAL;
     if (d && d->kind == DESKTOP_INPUT) {
         struct input_stats state; input_snapshot(&state); return state.pending ? POLLIN : 0;
     }

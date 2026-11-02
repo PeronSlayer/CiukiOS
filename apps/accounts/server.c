@@ -211,6 +211,9 @@ unsigned acct_server_work(struct acct_server *s, unsigned idle_ms)
     unsigned wait=idle_ms; int w;
     while ((w=acct_work(&s->service,&s->response))==1) acct_wipe(&s->response,sizeof(s->response));
     if (w==-EAGAIN && s->response.retry_after_ms && s->response.retry_after_ms<wait) wait=s->response.retry_after_ms;
+    /* fx-acceptwake: queued work refused without a retry time (lock contention)
+     * is the service's own timer; nothing else wakes the loop for it. */
+    else if ((w==-EAGAIN || w==-EBUSY) && wait>ACCT_SERVER_RETRY_MS) wait=ACCT_SERVER_RETRY_MS;
     acct_wipe(&s->response,sizeof(s->response));
     /* A storage fault closes authentication until close/open recovery. */
     if (s->service.faulted && !s->service.active.occupied) {
@@ -225,10 +228,22 @@ void acct_server_step(struct acct_server *s, unsigned idle_ms)
     acct_server_open(s,acct_sys_monotonic_ms());
     acct_server_accept(s);
     unsigned wait=acct_server_work(s,idle_ms);
-    int fds[ACCT_KERNEL_LINKS];
+    /* fx-acceptwake: while closed, the next open attempt is an own timer. */
+    if (!s->opened) {
+        uint64_t now=acct_sys_monotonic_ms(), left=s->next_open>now ? s->next_open-now : 0;
+        if (left<wait) wait=(unsigned)left;
+    }
+    int fds[ACCT_KERNEL_LINKS+2];
     unsigned n=acct_kernel_adapter_fds(&s->kernel,fds,ACCT_KERNEL_LINKS);
-    if (acct_sys_wait_readable(fds,n,wait)>0)
+    unsigned listening=acct_kernel_adapter_listeners(&s->kernel,fds+n,2);
+    /* No listening descriptor although a slot is free (LISTEN refused, for
+     * example ENFILE): accept by polling until one can be created. */
+    if (listening<2 && acct_kernel_adapter_slot_free(&s->kernel) && wait>ACCT_SERVER_RETRY_MS) wait=ACCT_SERVER_RETRY_MS;
+    if (acct_sys_wait_readable(fds,n+listening,wait)>0) {
+        if (listening) acct_server_accept(s); /* the connection poll reported, this pass */
+        n=acct_kernel_adapter_fds(&s->kernel,fds,ACCT_KERNEL_LINKS);
         for (unsigned i=0;i<n;i++) acct_server_serve(s,fds[i]);
+    }
     if (++s->sweep>=8) { s->sweep=0; acct_server_sweep(s); }
 }
 void acct_server_close(struct acct_server *s)

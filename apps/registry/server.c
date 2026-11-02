@@ -85,7 +85,7 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}
         s->clients[i]=(struct rb_client){.lease=lease,.fd=fd,.endpoint=generation,.slot=slot};
     }
-    int fds[RB_LINK_MAX];unsigned count=0;
+    int fds[RB_LINK_MAX+1];unsigned count=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;
         for(unsigned burst=0;burst<64&&c->lease;burst++){
@@ -96,6 +96,51 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         }
         if(c->lease)fds[count++]=c->fd;
     }
+    /* fx-acceptwake: the listening descriptor joins the wait set while a link
+     * slot is free, so a new connection ends the wait and the next pass (at
+     * once, accept before serve) takes it; with every slot in use it stays
+     * out and a pending link cannot spin the loop. Without one (LISTEN
+     * refused), new links are taken by polling every RB_ACCEPT_RETRY_MS. */
+    if(rb_server_slot_free(s)){
+        int listener=rb_kernel_listen(&s->kernel);
+        if(listener>=0)fds[count++]=listener;else if(idle_ms>RB_ACCEPT_RETRY_MS)idle_ms=RB_ACCEPT_RETRY_MS;
+    }
     acct_sys_wait_readable(fds,count,idle_ms);
 }
-void rb_server_destroy(struct rb_server *s){for(unsigned i=0;i<RB_LINK_MAX;i++)close_client(s,s->clients+i);rb_destroy(&s->broker);}
+int rb_server_slot_free(const struct rb_server *s)
+{
+    int client=0,link=0;
+    for(unsigned i=0;i<RB_LINK_MAX;i++){if(!s->clients[i].lease)client=1;if(!s->kernel.links[i].refs)link=1;}
+    return client&&link;
+}
+/* fx-acceptwake: the lazy commits rb_tick performs (wr_tick: the window
+ * directory, and the hives unless session_only, each 2000 ms after it became
+ * dirty). Only these deadlines: wr_deadline also names w32srv's session-end
+ * and power deadlines, which rb_tick never advances, so a past one would turn
+ * the wait into a zero-time loop. */
+static uint64_t commit_deadline(struct wr_server *w)
+{
+    uint64_t due=wr_directory_deadline(w);
+    if(!w->session_only)for(unsigned h=0;h<2;h++)
+        if(w->hive[h].dirty&&w->hive[h].dirty_since+2000<due)due=w->hive[h].dirty_since+2000;
+    return due;
+}
+/* fx-acceptwake: the earliest own timer of the service, as a wait bound:
+ * a stream's 5 s deadline (close_client in rb_server_step) and the lazy hive
+ * and directory commits of rb_tick (commit_deadline). A commit deadline before
+ * not_before (the retry time after a failed tick) waits for not_before.
+ * RB_WAIT_FOREVER when nothing is due: only readiness wakes it. */
+unsigned rb_server_wait_ms(const struct rb_server *s,uint64_t now,uint64_t not_before)
+{
+    uint64_t due=UINT64_MAX;
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].deadline&&s->clients[i].deadline<due)due=s->clients[i].deadline;
+    if(s->broker.win32&&!s->broker.faulted){
+        uint64_t commit=commit_deadline(s->broker.win32);
+        if(commit!=UINT64_MAX&&commit<not_before)commit=not_before;
+        if(commit<due)due=commit;
+    }
+    if(due==UINT64_MAX)return RB_WAIT_FOREVER;
+    if(due<=now)return 0;
+    return due-now>=RB_WAIT_FOREVER?RB_WAIT_FOREVER-1:(unsigned)(due-now);
+}
+void rb_server_destroy(struct rb_server *s){for(unsigned i=0;i<RB_LINK_MAX;i++)close_client(s,s->clients+i);rb_destroy(&s->broker);rb_kernel_shutdown(&s->kernel);}

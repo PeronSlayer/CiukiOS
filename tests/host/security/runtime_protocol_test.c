@@ -105,6 +105,10 @@ uint64_t acct_sys_monotonic_ms(void){return storage.now;}
 int rb_kernel_live(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;return 0;}
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *l,int *fd,uint32_t *g){(void)k;(void)l;(void)fd;(void)g;return -EAGAIN;}
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;}
+/* fx-acceptwake: this synchronous seam has no listening descriptor; the
+ * step then takes new links at each pass (rb_kernel_accept above). */
+int rb_kernel_listen(struct rb_kernel *k){(void)k;return -ENOSYS;}
+void rb_kernel_shutdown(struct rb_kernel *k){(void)k;}
 /* Persistent machine identity is a storage boundary, not an account reply. */
 FILE *runtime_fopen(const char *path,const char *mode)
 {

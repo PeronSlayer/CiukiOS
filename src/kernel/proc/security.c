@@ -956,7 +956,7 @@ int security_syscall(struct trap_frame *tf)
     if ((err = copy_from_user(&a, tf->ebx, 64))) return err;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > 14) return -EINVAL;
+    if (a.operation < 1 || a.operation > 15) return -EINVAL;
     bool extended = a.operation >= 8;
     bool query = a.operation <= CIUKI_SECURITY_QUERY_PEER;
     bool create = a.operation == CIUKI_SECURITY_SESSION_CREATE;
@@ -1074,6 +1074,7 @@ int security_syscall(struct trap_frame *tf)
     case CIUKI_SECURITY_SECURE_LEAVE:
         err=console_leave(p,a.session_id,&input.console,&output.console); break;
     case CIUKI_SECURITY_SERVICE_CONNECT: case CIUKI_SECURITY_SERVICE_ACCEPT: case CIUKI_SECURITY_SERVICE_CANCEL:
+    case CIUKI_SECURITY_SERVICE_LISTEN: /* fx-acceptwake */
         err=channel_security_link ? channel_security_link(p,a.operation,&input.link,&output.link,&a.result) : -EIO;
         break;
     }

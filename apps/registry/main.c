@@ -43,6 +43,7 @@ int main(void)
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;
     signal(SIGTERM,stop);signal(SIGINT,stop);
     struct rb_stop stop_state={0};int stop_reported=0;
+    uint64_t commit_retry=0; /* fx-acceptwake: after a failed lazy commit, the next try */
     for(;;){
         if(stopping){
             int done=rb_stop_step(&server.broker,&stop_state,acct_sys_monotonic_ms());
@@ -59,14 +60,22 @@ int main(void)
                 memcpy(q.sid,install.machine_sid,sizeof(q.sid));quarantined=!rj_quarantine_run(&q);
             }
         }
-        rb_server_step(&server,20);
+        /* fx-acceptwake: no 20 ms accept poll. New links end the wait through
+         * the listening descriptor (server.c); the wait lasts until the
+         * earliest own timer: a stream deadline, the lazy commit (2000 ms
+         * dirty), the quarantine retry; with none, only readiness ends it. */
+        uint64_t now=acct_sys_monotonic_ms();
+        unsigned wait=rb_server_wait_ms(&server,now,commit_retry);
+        if(!quarantined){uint64_t left=retry>now?retry-now:0;if(left<wait)wait=(unsigned)left;}
+        rb_server_step(&server,wait);
         /* fx-acc4: the lazy hive commit (dirty for 2000 ms). A failure is
          * logged once and retried at the interval, never a zero-time loop;
          * the hives stay dirty and a later tick, exit or flush commits them. */
-        uint64_t now=acct_sys_monotonic_ms();
+        now=acct_sys_monotonic_ms();
         if(rb_tick(&server.broker,now)){
             acct_sys_log("[registry] periodic-commit-failed");
             for(unsigned h=0;h<2;h++)if(registry.hive[h].dirty)registry.hive[h].dirty_since=now;
+            commit_retry=now+2000;
         }
         if(server.broker.faulted){
             rb_server_destroy(&server);wr_destroy(&registry);

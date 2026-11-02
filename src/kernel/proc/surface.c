@@ -53,7 +53,7 @@ static void description_release(struct proc_object *o)
         return;
     if (d->kind == DESKTOP_SURFACE) surface_release(d->u.surface);
     else if (d->kind == DESKTOP_CHANNEL) channel_release(d);
-    else grant_release(d);
+    else if (d->kind != DESKTOP_LISTEN) grant_release(d); /* fx-acceptwake: a listener owns nothing */
     desktop_objects.descriptions--;
     kfree(d);
 }

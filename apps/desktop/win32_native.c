@@ -198,6 +198,7 @@ uint32_t desk_w32_exchange(const void *input,uint32_t n,void *output,uint32_t ca
 }
 static struct desktop *owner;
 static int authorized;
+static int w32_listener=-1; /* fx-acceptwake: W32_SVC_LISTEN descriptor */
 static struct desk_w32_supervisor supervisor;
 /* The first server of this desktop resets the directory's client identities
  * only on a cold boot; after a desktop death in this boot the surviving
@@ -723,12 +724,26 @@ static void launch_feedback_poll(struct desktop *d,uint32_t presented)
         d->launch_remote_until=((uint64_t)a.high<<32 | a.low)*1000000ull;
     }
 }
+/* fx-acceptwake: readable while a Win32 program's desktop link waits for
+ * desk_w32_poll's W32_SVC_ACCEPT; -1 while that loop would not accept (an
+ * autoplay launch in flight), so a pending link never spins the main loop. */
+int desk_w32_listen_fd(void)
+{
+    if(!authorized || __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE))return -1;
+    return w32_listener;
+}
 void desk_w32_start(struct desktop *d)
 {
     d->launch_pid_origin=launch_pid_origin;
     owner=d;struct w32r_service a;uint32_t e=service(1,1,&a);
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e);return;}
     role_server=d->logon_session;
+    /* fx-acceptwake: the W32 desktop service's listening descriptor joins the
+     * main poll set (desk_w32_listen_fd): a Win32 program's connection ends
+     * the desktop's wait, as a POSIX listening socket's does. */
+    struct w32r_service listen;
+    if(!service(W32_SVC_LISTEN,1,&listen) && listen.result)w32_listener=(int)listen.endpoint;
+    else fprintf(stderr,"[win32] desktop listen unavailable error=%u\n",listen.error);
     authorized=1;d->launch_presented=launch_feedback_poll;d->w32_session=w32_session;d->w32_power=w32_power;d->power_w32_pids=w32_power_pids;
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,clock_ns());
 }

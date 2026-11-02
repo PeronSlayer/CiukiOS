@@ -29,6 +29,7 @@ struct acct_kernel_adapter {
     struct acct_kernel_link links[ACCT_KERNEL_LINKS];
     struct acct_kernel_lease leases[ACCT_KERNEL_LEASES];
     struct acct_kernel_link logon; /* private ACCOUNT->LOGON client link (service 5) */
+    int listen_fd[2];              /* fx-acceptwake: AUTH and ACCOUNTS listening descriptors, -1 until created */
     uint64_t logon_request;
     uint32_t serial, pid, generation, boot_flags;
     int leased, safe_mode;
@@ -50,6 +51,15 @@ int acct_kernel_adapter_link_live(struct acct_kernel_adapter *, int fd);
 int acct_kernel_adapter_retire(struct acct_kernel_adapter *, int fd);
 /* Registered endpoint descriptors that are not retiring, for the wait set. */
 unsigned acct_kernel_adapter_fds(const struct acct_kernel_adapter *, int *fds, unsigned capacity);
-/* Closes the private ACCOUNT->LOGON link (teardown). */
+/* fx-acceptwake: the AUTH and ACCOUNTS listening descriptors for the wait
+ * set (call 101 SERVICE_LISTEN, created on first use, kept for the life of
+ * the adapter). poll reports POLLIN on one while a connection to that
+ * service waits for ACCEPT. Returns how many it stored; none while every link
+ * slot is in use, so a pending link that cannot be accepted yet never makes
+ * the loop spin (a closing link frees a slot and wakes the loop itself). */
+unsigned acct_kernel_adapter_listeners(struct acct_kernel_adapter *, int *fds, unsigned capacity);
+/* 1 while a link slot is free (ACCEPT can register another endpoint). */
+int acct_kernel_adapter_slot_free(const struct acct_kernel_adapter *);
+/* Closes the private ACCOUNT->LOGON link and the listening descriptors (teardown). */
 void acct_kernel_adapter_shutdown(struct acct_kernel_adapter *);
 #endif

@@ -17,7 +17,13 @@ struct rb_server {
 };
 int rb_server_init(struct rb_server *,const struct rb_storage *,struct wr_server *,
                    int (*account)(void *,uint32_t,struct rb_identity *,int *),void *context);
+/* One pass: retire, accept, serve, then wait at most idle_ms (RB_WAIT_FOREVER:
+ * poll -1) on the links and the listening descriptor (fx-acceptwake). */
+#define RB_WAIT_FOREVER 0xffffffffu
+#define RB_ACCEPT_RETRY_MS 20u /* only while no listening descriptor exists */
 void rb_server_step(struct rb_server *,unsigned idle_ms);
+int rb_server_slot_free(const struct rb_server *);
+unsigned rb_server_wait_ms(const struct rb_server *,uint64_t now,uint64_t not_before);
 void rb_server_destroy(struct rb_server *);
 int rb_installation_identity(struct rb_identity *);
 int rb_account_users(void *,const struct rb_identity *,char **,size_t *);

@@ -805,6 +805,9 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_SERVICE_CONNECT 12u
 #define CIUKI_SECURITY_SERVICE_ACCEPT 13u
 #define CIUKI_SECURITY_SERVICE_CANCEL 14u
+/* fx-acceptwake: a listening descriptor; poll reports POLLIN while a
+ * connection to the caller's registered service waits for ACCEPT. */
+#define CIUKI_SECURITY_SERVICE_LISTEN 15u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u

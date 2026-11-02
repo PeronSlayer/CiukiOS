@@ -178,12 +178,33 @@ static void test_services(struct proc_thread *client)
     service = (struct ciuki_w32_service_args) { .action = W32_SVC_REGISTER, .service = 1 };
     CHECK(!w32_service_call(dt, &service) && !service.error);
     CHECK(!w32_service_desktop_client(desktop,client->process->pid));
+    /* fx-acceptwake: the desktop's W32 listening descriptor. POLLIN exactly
+     * while W32_SVC_ACCEPT returns a link; only the registered native server
+     * may create one; the Win32 client may not. */
+    struct ciuki_w32_service_args listen={.action=W32_SVC_LISTEN,.service=1};
+    CHECK(!w32_service_call(client,&listen) && listen.error==5);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=2};
+    CHECK(!w32_service_call(dt,&listen) && listen.error==5);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=1,.pid=1};
+    CHECK(!w32_service_call(dt,&listen) && listen.error==87);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=1};
+    CHECK(!w32_service_call(dt,&listen) && !listen.error && listen.result);
+    struct desktop_description *listener=desktop_fd(desktop,(int32_t)listen.endpoint);
+    CHECK(listener && listener->kind==DESKTOP_LISTEN && listener->u.listen.w32 && !listener->object.inheritable);
+    CHECK(!channel_listen_poll_events(desktop,listener));
     service=(struct ciuki_w32_service_args){.action=W32_SVC_CONNECT,.service=1};
     CHECK(!w32_service_call(client,&service)&&!service.error);
     uint32_t desktop_endpoint=service.endpoint;
+    CHECK(channel_listen_poll_events(desktop,listener)==POLLIN);
+    CHECK(!channel_listen_poll_events(server,listener)); /* not the desktop server */
     CHECK(!w32_service_desktop_client(desktop,client->process->pid));
     service=(struct ciuki_w32_service_args){.action=W32_SVC_ACCEPT,.service=1};
     CHECK(!w32_service_call(dt,&service)&&!service.error&&service.result);
+    CHECK(!channel_listen_poll_events(desktop,listener));
+    service=(struct ciuki_w32_service_args){.action=W32_SVC_ACCEPT,.service=1};
+    CHECK(!w32_service_call(dt,&service)&&!service.error&&!service.result);
+    CHECK(!desktop_close(desktop,(int32_t)listen.endpoint));
+    puts("fx-acceptwake W32 listen: registered native server only; POLLIN exactly while W32_SVC_ACCEPT returns a link PASS");
     CHECK(w32_service_desktop_client(desktop,client->process->pid));
     CHECK(!w32_service_desktop_client(server,client->process->pid));
     struct proc_object *connected_end=client->process->fds[desktop_endpoint].object;

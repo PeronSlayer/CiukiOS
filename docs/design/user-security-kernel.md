@@ -812,6 +812,7 @@ refer to the exact CIUKI_SECURITY_ names here.
 | CIUKI_SECURITY_SERVICE_CONNECT | 12 |
 | CIUKI_SECURITY_SERVICE_ACCEPT | 13 |
 | CIUKI_SECURITY_SERVICE_CANCEL | 14 |
+| CIUKI_SECURITY_SERVICE_LISTEN | 15 |
 | CIUKI_SECURITY_LAUNCH_DESKTOP | 1 |
 | CIUKI_SECURITY_LAUNCH_W32SRV | 2 |
 | CIUKI_SECURITY_LAUNCH_PREPARING | 1 |
@@ -1305,7 +1306,20 @@ peer pid/process generation/role, caller session_id and service_generation.
 No server: ESRCH. Forbidden role/scope: EPERM/EACCES. SERVICE_ACCEPT uses the same
 input/output shape and registered service id; only that server role/generation
 may accept. Empty backlog EAGAIN. It returns the server fd and actual retained
-client metadata, with server_role naming itself. Refuse before allocating if no
+client metadata, with server_role naming itself.
+SERVICE_LISTEN (15, fx-acceptwake) uses the same input/output shape and the
+same registered-server check as ACCEPT. It installs a noninheritable,
+close-on-exec listening descriptor and returns it in endpoint_fd, with
+service, server_role, session_id and service_generation. Following POSIX
+accept()/poll() for a listening socket, poll (call 88) reports POLLIN on it
+exactly while ACCEPT would return a link to the polling process, and never
+POLLHUP or POLLERR. Its readiness re-checks the role on every poll, so the
+descriptor carries no authority. Every CONNECT wakes poll waiters
+(`channel_service_offered`), as a delivered message does. A server includes
+the descriptor in its wait set while it has a free link slot, accepts in the
+pass that poll reports it, and keeps idle timeouts only for its own timers.
+The Win32 service namespace has the same descriptor (W32_SVC_LISTEN, 10)
+for the registered native desktop/w32srv. Refuse before allocating if no
 live registration, slot or capacity. Endpoint pairs are connected and both sides
 bound before publication with one shared endpoint_generation per pair,
 noninheritable/nontransferable even to a same-uid child.

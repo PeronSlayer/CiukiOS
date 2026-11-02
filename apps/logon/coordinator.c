@@ -997,8 +997,9 @@ void lgn_pass(struct lgn *g)
 void lgn_step(struct lgn *g, unsigned idle_ms)
 {
     lgn_pass(g);
-    int fds[LGN_LINKS+1];
-    unsigned n=lgn_wait_fds(g,fds,LGN_LINKS+1);
+    (void)lgn_links_listen(g); /* fx-acceptwake: retried each pass until it exists */
+    int fds[LGN_LINKS+2];
+    unsigned n=lgn_wait_fds(g,fds,LGN_LINKS+2);
     unsigned wait=idle_ms;
     uint32_t phase=g->session.phase;
     if (phase==LGN_LAUNCH_W32 || phase==LGN_LAUNCH_DESKTOP || (phase==LGN_CREATE && g->session.next_poll<=g->sys->now_ms(g->sys->ctx))) wait=0;
@@ -1019,4 +1020,5 @@ void lgn_close(struct lgn *g)
         if (g->links[i].occupied && g->links[i].fd>=0) g->sys->close(g->sys->ctx,g->links[i].fd);
         g->links[i].occupied=0; g->links[i].fd=-1;
     }
+    if (g->listener) { g->sys->close(g->sys->ctx,g->listener-1); g->listener=0; }
 }

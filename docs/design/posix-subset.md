@@ -603,6 +603,8 @@ no invented NXDOMAIN/transport distinction is exposed.
 Raw sockets, IPv6, multicast membership, fragments, ancillary messages,
 MSG_WAITALL/OOB, AF_UNIX/socketpair, reverse lookup, service names, IDN and
 unlisted options are outside this subset and fail explicitly. Poll supports
-sockets, regular files/directories, desktop channels and input queues. Other
+sockets, regular files/directories, desktop channels, input queues and service
+listening descriptors (call 101 SERVICE_LISTEN, W32_SVC_LISTEN): POLLIN while a
+connection waits for ACCEPT, as for a listening socket (fx-acceptwake). Other
 valid objects (surfaces, grants, console, audio, mixer, net/media controls)
 report POLLNVAL. Networking does not qualify native-game ports by itself.
