@@ -738,9 +738,91 @@ static void test_mpu_uart(void)
     }
     CHECK(key);
     a_out(v,0x331,0xff); CHECK(!v->audio.mpu_uart && !v->audio.midi.voice[1].key);
-    CHECK(a_in(v,0x330)==0xfe); CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
+    CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
+    CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
     destroy(v,true); destroy(w,true); empty();
     puts("DOS MPU-401 UART: reset/ACK/status/running MIDI/realtime/OPL events/VM isolation/no intelligent mode PASS");
+}
+
+static void test_mpu_uart_exit(void)
+{
+    struct dosvm *v=audio_vm_create(), *w=create();
+    unsigned logs=dosvm_logs;
+    /* Normal GM startup: command-mode reset and UART entry each ACK.
+     * Status polling alone must not consume either response. */
+    a_out(v,0x331,0xff);
+    for (unsigned i=0;i<16;i++) CHECK(a_in(v,0x331)==0x3f);
+    CHECK(a_in(v,0x330)==0xfe && a_in(v,0x331)==0xbf);
+    a_out(v,0x331,0x3f);
+    a_out(v,0x331,0x3f); /* ignored, must leave the existing ACK intact */
+    CHECK(a_in(v,0x331)==0x3f && a_in(v,0x330)==0xfe);
+    CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
+    /* Audit the entire UART command class: no extra replies or mode changes. */
+    for (unsigned cmd=0;cmd<0xff;cmd++) {
+        a_out(v,0x331,(uint8_t)cmd);
+        CHECK(v->audio.mpu_uart && a_in(v,0x331)==0xbf);
+    }
+    a_out(v,0x330,0x90); a_out(v,0x330,60); a_out(v,0x330,100);
+    CHECK(v->audio.midi.voice[0].key);
+    /* fx-gamecal D1: keyboard-only IMR, UART reset, then only status reads.
+     * No tick, data read or interrupt is allowed to rescue this loop. */
+    a_out(v,0x21,0xfd); a_out(v,0xa1,0xff);
+    unsigned reads=v->audio.mpu_diag.rd[0];
+    a_out(v,0x331,0xff);
+    unsigned polls=0;
+    while (polls<128 && !(a_in(v,0x331)&0x80)) polls++;
+    CHECK(polls==0 && v->audio.mpu_diag.rd[0]==reads);
+    CHECK(!v->audio.mpu_uart && !v->audio.mpu_ack && !v->audio.midi.voice[0].key);
+    CHECK(v->monitor.pic[0].imr==0xfd && v->monitor.pic[1].imr==0xff);
+    CHECK(dosvm_logs==logs); /* no serial I/O from the port trap */
+    CHECK(a_in(w,0x331)==0xbf && !w->audio.mpu_uart && !w->audio.mpu_diag.reset_pending);
+    /* A stale, unread Enter-UART ACK is also discarded by UART reset. */
+    a_out(v,0x331,0x3f); CHECK(a_in(v,0x331)==0x3f);
+    a_out(v,0x331,0xff); CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
+    /* Reset again is now command-mode and ACKs, allowing the next game to
+     * reinitialize normally. No title-specific exit behavior is needed. */
+    a_out(v,0x331,0xff); CHECK(a_in(v,0x331)==0x3f && a_in(v,0x330)==0xfe);
+    a_out(v,0x331,0x3f); CHECK(a_in(v,0x330)==0xfe && v->audio.mpu_uart);
+    destroy(v,true); destroy(w,true); empty();
+    puts("fx-mpuuart: UART shutdown status loop ends without data/IRQ/tick, stale ACK flushed, command class and GM restart PASS");
+}
+
+static void test_mpu_reset_log(void)
+{
+    struct dosvm *v=audio_vm_create();
+    uint32_t boot_flags=g_boot.flags;
+    g_boot.flags=0; /* evidence is required on ordinary boots after notes */
+    v->audio.diag.attachment=true; v->audio.diag.midi_activity=true;
+    v->audio.diag.next_log=0;
+    unsigned logs=dosvm_logs;
+    for (unsigned i=0;i<1000;i++) {
+        a_out(v,0x331,0x3f); a_out(v,0x331,0xff);
+        a_out(v,0x331,0xff);
+    }
+    CHECK(dosvm_logs==logs && v->audio.mpu_diag.reset_pending==3);
+    uint32_t flags=cpu_flags; cpu_flags &= ~V86_IF;
+    dosvm_audio_log(v); CHECK(dosvm_logs==logs && v->audio.mpu_diag.reset_pending==3);
+    cpu_flags=flags;
+    v->dpmi.depth=1; v->dpmi.rec[0].flags=DPMI_RF_HWINT;
+    dosvm_audio_log(v); CHECK(dosvm_logs==logs && v->audio.mpu_diag.reset_pending==3);
+    v->dpmi.depth=0;
+    dosvm_audio_log(v);
+    CHECK(dosvm_logs==logs+1 && v->audio.mpu_diag.reset_pending==1);
+    CHECK(strstr(last_dosvm_log,"[dosvm] mpu reset mode=uart ack=0 vm=") &&
+          strstr(last_dosvm_log," gen="));
+    dosvm_audio_log(v); CHECK(dosvm_logs==logs+1); /* same tick: rate limited */
+    g_ticks+=100; dosvm_audio_log(v);
+    CHECK(dosvm_logs==logs+2 && !v->audio.mpu_diag.reset_pending);
+    CHECK(strstr(last_dosvm_log,"[dosvm] mpu reset mode=intelligent ack=1 vm="));
+    g_ticks+=100; dosvm_audio_log(v); CHECK(dosvm_logs==logs+2);
+    /* Startup cannot exhaust a lifetime budget and hide the real exit. */
+    a_out(v,0x331,0x3f); a_out(v,0x331,0xff);
+    g_ticks+=100; dosvm_audio_log(v);
+    CHECK(dosvm_logs==logs+3 && !v->audio.mpu_diag.reset_pending);
+    CHECK(strstr(last_dosvm_log,"[dosvm] mpu reset mode=uart ack=0 vm="));
+    g_boot.flags=boot_flags;
+    destroy(v,true); empty();
+    puts("fx-mpuuart: reset evidence after notes, pre-reset mode, IF/IRQ guards, coalescing and 100 ms rate limit PASS");
 }
 
 static void test_audio(void)
@@ -765,6 +847,7 @@ static void test_audio(void)
         guest.serviced,busy->audio.sb.cadence.irq_latency_max_us);
     destroy(busy,true); empty();
     test_mpu_uart();
+    test_mpu_uart_exit(); test_mpu_reset_log();
     test_vm_late();
     test_audio_tiny_auto_init();
     test_audio_clock_lifetime();

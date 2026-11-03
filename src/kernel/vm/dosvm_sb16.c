@@ -602,8 +602,17 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
     }
     if (port) {
         if (value==0xff) {
-            midi_fm_reset(&a->midi,mpu_register,v); a->mpu_uart=false; a->mpu_ack=true;
-        } else if (value==0x3f) { a->mpu_uart=true; a->mpu_ack=true; }
+            /* Reset leaves UART mode and discards receive state, but only
+             * command-mode reset acknowledges. An exit waiting for DSR=1
+             * must not need a data read to clear a fabricated ACK.
+             * Roland/SMSC and DOSBox references: docs/validation/fx-mpuuart.md. */
+            bool uart=a->mpu_uart;
+            midi_fm_reset(&a->midi,mpu_register,v);
+            a->mpu_uart=false; a->mpu_ack=!uart;
+            a->mpu_diag.reset_pending |= uart ? 2u : 1u;
+        } else if (!a->mpu_uart && value==0x3f) { a->mpu_uart=true; a->mpu_ack=true; }
+        /* In UART mode every command except Reset is ignored (including
+         * another Enter UART); it must not create an unread ACK at exit. */
         /* No false intelligent-mode responses; only Reset and UART acknowledge. */
     } else {
         /* A UART-only interface (the SB16's MPU-401 port; DOSBox mpu401=uart)
@@ -957,7 +966,7 @@ void dosvm_audio_log(struct dosvm *v)
                    mpu->rd[0] + mpu->rd[1] + mpu->wr[0] + mpu->wr[1] >= 256;
     if (!verbose && v->audio.diag.attachment && !v->audio.diag.count &&
         (v->audio.diag.opl_activity || !v->audio.opl_key_writes) && !midi_due && !mpu_due &&
-        !v->audio.diag.cadence_pending) return;
+        !v->audio.diag.cadence_pending && !mpu->reset_pending) return;
     for (unsigned i = 0; i < v->dpmi.depth; i++)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return;
     /* One short line per 100 ms, physical IF enabled, outside the complete
@@ -1025,6 +1034,15 @@ void dosvm_audio_log(struct dosvm *v)
         irq_restore(f);
         klog("[vm-audio] vm=%u gen=%u irq_wait ms=%llu irq=%u isr=%04x irr=%04x imr=%04x",
              v->info.key.id, v->info.key.generation, (unsigned long long)age, irq, isr, irr, imr);
+        return;
+    }
+    if (v->audio.mpu_diag.reset_pending) {
+        bool uart = (v->audio.mpu_diag.reset_pending & 2u) != 0;
+        v->audio.mpu_diag.reset_pending &= (uint8_t)~(uart ? 2u : 1u);
+        irq_restore(f);
+        klog("[dosvm] mpu reset mode=%s ack=%u vm=%u gen=%u",
+             uart ? "uart" : "intelligent", (unsigned)!uart,
+             v->info.key.id, v->info.key.generation);
         return;
     }
     unsigned kind = 0; uint32_t a = 0, b = 0, c = 0;

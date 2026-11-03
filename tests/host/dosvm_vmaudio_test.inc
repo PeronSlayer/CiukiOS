@@ -976,7 +976,7 @@ static void test_vm_midi(void)
     CHECK(!v->audio.opl.regs[0x105] && v->audio.midi_regs[0x105]==1);
     static struct opl3_chip ref; opl3_init(&ref); opl_note(v,&ref);
     uint8_t adlib[512]; memcpy(adlib,v->audio.opl.regs,sizeof(adlib));
-    a_out(v,0x331,0xff); CHECK(a_in(v,0x330)==0xfe);
+    a_out(v,0x331,0xff); CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
     CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
     start=vq_n; vq_run(16); CHECK(first_sound(start)<vq_n);
     CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n); /* AdLib outlasts the queued MIDI/reset tail */

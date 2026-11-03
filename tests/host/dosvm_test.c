@@ -1334,7 +1334,15 @@ int main(void)
     if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_coverage(); test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2_FULLSCREEN")) { test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_MPU")) { test_mpu_uart(); test_vm_midi(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_MPU")) {
+        test_mpu_uart_exit(); test_mpu_reset_log();
+        if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_vm_midi(); }
+        free(ram); fflush(stdout); return 0;
+    }
+    if (getenv("CIUKI_VM_AUDIO")) {
+        test_audio(); test_vm_audio(); test_game_audio();
+        free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); test_pif_limits(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
