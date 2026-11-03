@@ -840,6 +840,7 @@ static struct {
   POINT anchor;
 } T;
 static void menu_bar_paint(struct u32_window *w);
+static HMENU system_popup(HWND h, const POINT *at, POINT *p);
 void u32_menu_paint(struct u32_window *w) { menu_bar_paint(w); }
 /* fx-mdi: a bitmap item of the menu bar. HBMMENU_SYSTEM is the small icon
  * of the window in the item data (a maximized MDI child's window menu);
@@ -1124,7 +1125,8 @@ static void close_from(UINT at) {
     if (l->window && IsWindow(l->window))
       DestroyWindow(l->window);
     if (!(T.flags & TPM_NONOTIFY) && T.owner && l->window)
-      SendMessageA(T.owner, WM_UNINITMENUPOPUP, (WPARAM)l->menu, 0);
+      SendMessageA(T.owner, WM_UNINITMENUPOPUP, (WPARAM)l->menu,
+                   T.system ? 0x10000u : 0);
     *l = (struct level){0, 0, -1, 0};
     T.depth--;
   }
@@ -1144,7 +1146,7 @@ static BOOL open_popup(HMENU hm, POINT p, RECT exclude, BOOL horizontal_parent,
   if (!(T.flags & TPM_NONOTIFY) && T.owner)
     SendMessageA(T.owner, WM_INITMENUPOPUP, (WPARAM)hm,
                  (LPARAM)(index | (T.system ? 0x10000u : 0)));
-  if (!(m = menu(hm)) || !m->count)
+  if (T.done || !IsWindow(T.owner) || !(m = menu(hm)) || !m->count)
     return 0;
   popup_layout(m, T.owner);
   int sw = GetSystemMetrics(0), sh = GetSystemMetrics(1);
@@ -1210,8 +1212,9 @@ static void open_selected(UINT at, BOOL select_first) {
   RECT r = screen_item(at, l->selected);
   POINT p = l->window ? (POINT){r.right - 3, r.top - 3}
                       : (POINT){r.left, r.bottom};
-  if (open_popup(it->sub, p, r, !l->window, (UINT)l->selected) && select_first) {
-    struct menu *s = menu(it->sub);
+  HMENU sub = it->sub;
+  if (open_popup(sub, p, r, !l->window, (UINT)l->selected) && select_first) {
+    struct menu *s = menu(sub);
     for (UINT i = 0; s && i < s->count; i++)
       if (selectable(&s->items[i])) {
         select_item(T.depth - 1, (int)i);
@@ -1272,6 +1275,84 @@ static int find_mnemonic(struct menu *m, UINT ch) {
       return (int)i;
   return -1;
 }
+/* WM_NEXTMENU crosses a top-level menu boundary. The returned window owns
+ * subsequent notifications and commands; callbacks can destroy either end.
+ * MDI's DefFrameProc/DefMDIChildProc supply the intermediate child menu. */
+static BOOL next_menu(UINT vk, BOOL open) {
+  if (!T.bar && !T.system)
+    return 0;
+  struct menu *m = menu(T.levels[0].menu);
+  if (!m)
+    return 0;
+  int last = (int)m->count - 1;
+  /* The merged MDI caption buttons are commands, not bar headings. */
+  while (last >= 0 && (!selectable(&m->items[last]) || system_bitmap(&m->items[last]) >= 2))
+    last--;
+  int first = 0;
+  while (first <= last && !selectable(&m->items[first]))
+    first++;
+  int selected = T.levels[0].selected;
+  if (T.bar && ((vk == VK_LEFT && selected > first) ||
+                (vk == VK_RIGHT && selected < last)))
+    return 0;
+  HWND old = T.owner;
+  HMENU current = T.levels[0].menu;
+  MDINEXTMENU next = {current, 0, 0};
+  SendMessageA(old, WM_NEXTMENU, vk, (LPARAM)&next);
+  if (T.done || !IsWindow(old) || !menu(current)) {
+    T.done = 1;
+    T.result = 0;
+    return 1;
+  }
+  if (!next.hmenuNext || !next.hwndNext) {
+    struct u32_window *w = u32_window(old);
+    next.hwndNext = old;
+    next.hmenuNext = T.system ? ((w->style & WS_CHILD) ? 0 : w->menu)
+                             : ((w->style & WS_SYSMENU) ? GetSystemMenu(old, 0) : 0);
+  }
+  struct u32_window *w = u32_window(next.hwndNext);
+  if (!w || !menu(next.hmenuNext))
+    return 0;
+  BOOL system = (w->style & WS_SYSMENU) && next.hmenuNext == w->system_menu;
+  if (!system && ((w->style & WS_CHILD) || next.hmenuNext != w->menu))
+    return 0;
+  close_from(0);
+  if (T.done || !IsWindow(next.hwndNext) || !menu(next.hmenuNext)) {
+    T.done = 1;
+    return 1;
+  }
+  T.owner = next.hwndNext;
+  T.system = system;
+  T.bar = !system;
+  SetCapture(T.owner);
+  SendMessageA(T.owner, WM_INITMENU, (WPARAM)next.hmenuNext, 0);
+  if (T.done || !IsWindow(T.owner) || !menu(next.hmenuNext)) {
+    T.done = 1;
+    return 1;
+  }
+  if (system) {
+    POINT p;
+    HMENU hm = system_popup(T.owner, 0, &p);
+    if (!hm || !open_popup(hm, p, (RECT){0, 0, 0, 0}, 0, 0))
+      T.done = 1;
+    else
+      move(0, 1);
+  } else {
+    T.levels[0] = (struct level){next.hmenuNext, 0, -1, 0};
+    T.depth = 1;
+    m = menu(next.hmenuNext);
+    last = (int)m->count - 1;
+    while (last >= 0 && (!selectable(&m->items[last]) || system_bitmap(&m->items[last]) >= 2))
+      last--;
+    if (vk == VK_LEFT)
+      select_item(0, last);
+    else
+      move(0, 1);
+    if (open && !T.done)
+      open_selected(0, 1);
+  }
+  return 1;
+}
 static void key(UINT vk) {
   UINT top = T.depth - 1;
   struct level *l = &T.levels[top];
@@ -1299,6 +1380,8 @@ static void key(UINT vk) {
   case VK_LEFT:
   case VK_RIGHT:
     if (bar_level) {
+      if (next_menu(vk, 0))
+        return;
       move(0, vk == VK_LEFT ? -1 : 1);
       return;
     }
@@ -1312,6 +1395,8 @@ static void key(UINT vk) {
       close_from(top);
       return;
     }
+    if (next_menu(vk, 1))
+      return;
     if (T.bar) {
       close_from(1);
       move(0, vk == VK_LEFT ? -1 : 1);
@@ -1393,16 +1478,17 @@ static void mouse(UINT message, POINT screen) {
   }
 }
 static UINT run(void) {
+  HWND loop_owner = T.owner;
+  BOOL popup_loop = !T.bar;
   if (T.owner && !(T.flags & TPM_NONOTIFY)) {
     SendMessageA(T.owner, WM_ENTERMENULOOP, !T.bar, 0);
     SendMessageA(T.owner, WM_INITMENU, (WPARAM)T.levels[0].menu, 0);
   }
-  HWND capture = T.owner;
-  if (capture)
-    SetCapture(capture);
+  if (T.owner && !T.done && IsWindow(T.owner))
+    SetCapture(T.owner);
   MSG msg;
   for (UINT guard = 0; !T.done && guard < 1000000; guard++) {
-    if (!T.depth || !IsWindow(T.owner))
+    if (!T.depth || !IsWindow(T.owner) || !menu(T.levels[0].menu))
       break;
     if (!PeekMessageA(&msg, 0, 0, 0, 0) && T.owner) {
       HWND popup = T.levels[T.depth - 1].window;
@@ -1416,7 +1502,14 @@ static UINT run(void) {
         PostQuitMessage((int)msg.wParam);
       break;
     }
+    if (!IsWindow(T.owner))
+      break;
     UINT m = msg.message;
+    if (m == 0x1fu /* WM_CANCELMODE */ && msg.hwnd == T.owner) {
+      T.done = 1;
+      T.result = 0;
+      continue;
+    }
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
       if (msg.wParam == VK_MENU || msg.wParam == VK_F10) {
         T.done = 1;
@@ -1460,7 +1553,7 @@ static UINT run(void) {
     TranslateMessage(&msg);
     DispatchMessageA(&msg);
   }
-  if (GetCapture() == capture)
+  if (GetCapture() == T.owner)
     ReleaseCapture();
   close_from(0);
   UINT result = T.done ? T.result : 0;
@@ -1468,8 +1561,9 @@ static UINT run(void) {
   BOOL notify = !(T.flags & TPM_NONOTIFY);
   if (owner && notify && IsWindow(owner)) {
     SendMessageA(owner, WM_MENUSELECT, 0xffff0000u, 0);
-    SendMessageA(owner, WM_EXITMENULOOP, !T.bar, 0);
   }
+  if (loop_owner && notify && IsWindow(loop_owner))
+    SendMessageA(loop_owner, WM_EXITMENULOOP, popup_loop, 0);
   return result;
 }
 static BOOL begin(HWND owner, UINT flags) {
@@ -1574,9 +1668,11 @@ static void track_bar(HWND h, int initial, BOOL keyboard, UINT ch, BOOL open) {
       open_selected(0, ch != 0 || open);
   }
   UINT result = T.done ? T.result : run();
+  HWND owner = T.owner;
+  BOOL system = T.system;
   end();
-  if (result)
-    PostMessageA(h, WM_COMMAND, result, 0);
+  if (result && IsWindow(owner))
+    PostMessageA(owner, system ? WM_SYSCOMMAND : WM_COMMAND, result, 0);
 }
 /* ---- system menu -------------------------------------------------------- */
 HMENU W32API GetSystemMenu(HWND h, BOOL revert) {
@@ -1617,6 +1713,41 @@ HMENU W32API GetSystemMenu(HWND h, BOOL revert) {
   }
   return w->system_menu;
 }
+static HMENU system_popup(HWND h, const POINT *at, POINT *p) {
+  struct u32_window *w = u32_window(h);
+  if (!w || !(w->style & WS_SYSMENU))
+    return 0;
+  BOOL is_child = !!(w->style & WS_CHILD);
+  HMENU s = GetSystemMenu(h, 0);
+  if (!s)
+    return 0;
+  BOOL minimized = !!(w->style & WS_MINIMIZE),
+       maximized = !!(w->style & WS_MAXIMIZE);
+  BOOL sizable = !!(w->style & WS_THICKFRAME);
+  EnableMenuItem(s, SC_RESTORE, minimized || maximized ? 0 : MF_GRAYED);
+  /* fx-mdi: USER moves and sizes child windows; a top-level window is moved
+   * and sized by the desktop, which has no request for it. */
+  EnableMenuItem(s, SC_MOVE, is_child && !maximized ? 0 : MF_GRAYED);
+  EnableMenuItem(s, SC_SIZE, is_child && sizable && !minimized && !maximized ? 0 : MF_GRAYED);
+  EnableMenuItem(s, SC_MINIMIZE,
+                 !minimized && (w->style & 0x20000u) ? 0 : MF_GRAYED);
+  EnableMenuItem(s, SC_MAXIMIZE,
+                 !maximized && sizable && (w->style & 0x10000u) ? 0 : MF_GRAYED);
+  if (at)
+    *p = *at;
+  else if (is_child) {
+    RECT r;
+    GetWindowRect(h, &r);
+    int f = sizable ? U32_CHILD_FRAME : 1;
+    *p = minimized ? (POINT){r.left, r.bottom} : (POINT){r.left + f, r.top + f + U32_CHILD_CAPTION};
+  } else {
+    POINT o = u32_surface_origin(w);
+    int bx, by;
+    u32_frame(w->style, w->exstyle, &bx, &by);
+    *p = (POINT){o.x - bx, o.y};
+  }
+  return s;
+}
 /* AT: the point to open the menu at (screen), or 0 for the window's own
  * place: under the caption icon of a child (MDI child), at the top-left of
  * a top-level window's surface. A maximized MDI child's window menu is the
@@ -1635,46 +1766,24 @@ static void track_system(HWND h, const POINT *at) {
       return;
     }
   }
-  HMENU s = GetSystemMenu(h, 0);
+  POINT p;
+  HMENU s = system_popup(h, at, &p);
   if (!s)
     return;
-  BOOL minimized = !!(w->style & WS_MINIMIZE),
-       maximized = !!(w->style & WS_MAXIMIZE);
-  BOOL sizable = !!(w->style & WS_THICKFRAME);
-  EnableMenuItem(s, SC_RESTORE, minimized || maximized ? 0 : MF_GRAYED);
-  /* fx-mdi: USER moves and sizes child windows; a top-level window is moved
-   * and sized by the desktop, which has no request for it. */
-  EnableMenuItem(s, SC_MOVE, is_child && !maximized ? 0 : MF_GRAYED);
-  EnableMenuItem(s, SC_SIZE, is_child && sizable && !minimized && !maximized ? 0 : MF_GRAYED);
-  EnableMenuItem(s, SC_MINIMIZE,
-                 !minimized && (w->style & 0x20000u) ? 0 : MF_GRAYED);
-  EnableMenuItem(s, SC_MAXIMIZE,
-                 !maximized && sizable && (w->style & 0x10000u) ? 0 : MF_GRAYED);
-  POINT p;
-  if (at)
-    p = *at;
-  else if (is_child) {
-    RECT r;
-    GetWindowRect(h, &r);
-    int f = sizable ? U32_CHILD_FRAME : 1;
-    p = minimized ? (POINT){r.left, r.bottom} : (POINT){r.left + f, r.top + f + U32_CHILD_CAPTION};
-  } else {
-    POINT o = u32_surface_origin(w);
-    int bx, by;
-    u32_frame(w->style, w->exstyle, &bx, &by);
-    p = (POINT){o.x - bx, o.y};
-  }
   if (!begin(h, 0))
     return;
   T.system = 1;
+  T.keyboard = !at;
   UINT result = 0;
   if (open_popup(s, p, (RECT){0, 0, 0, 0}, 0, 0)) {
     move(0, 1);
     result = run();
   }
+  HWND owner = T.owner;
+  BOOL system = T.system;
   end();
-  if (result)
-    PostMessageA(h, WM_SYSCOMMAND, result, 0);
+  if (result && IsWindow(owner))
+    PostMessageA(owner, system ? WM_SYSCOMMAND : WM_COMMAND, result, 0);
 }
 /* fx-mdi: a child window's system menu, at AT or under its caption icon. */
 void u32_menu_system(HWND h, const POINT *at) { track_system(h, at); }

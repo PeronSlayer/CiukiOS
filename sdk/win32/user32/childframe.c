@@ -365,24 +365,43 @@ static RECT proposed(RECT start, int dx, int dy, UINT edge, const MINMAXINFO *mm
     r.bottom = r.top + fix_y;
   return r;
 }
-/* Place W at R (parent client coordinates) after WM_MOVING or WM_SIZING
- * (screen coordinates) let the program adjust it. */
-static void place(HWND h, RECT r, UINT edge, BOOL size) {
+/* WM_MOVING/WM_SIZING lets the program adjust the proposed rectangle
+ * in screen coordinates; retain it in parent client coordinates. */
+static RECT track_proposal(HWND h, RECT r, UINT edge, BOOL size) {
   struct u32_window *w = u32_window(h);
   if (!w)
-    return;
+    return r;
   POINT o = u32_origin(u32_window(w->parent));
   OffsetRect(&r, o.x, o.y);
   SendMessageA(h, size ? WM_SIZING : WM_MOVING, size ? edge : 0, (LPARAM)&r);
   OffsetRect(&r, -o.x, -o.y);
-  if (!u32_window(h))
-    return;
-  SetWindowPos(h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top,
-               SWP_NOZORDER | SWP_NOACTIVATE | (size ? 0 : SWP_NOSIZE));
+  return r;
 }
-/* DefWindowProc SC_MOVE and SC_SIZE of a child window, in full-window
- * drag. From the mouse (SC_MOVE | HTCAPTION, SC_SIZE | WMSZ_x with the
- * pointer in lParam) the window follows the pointer, held inside the
+static void track_place(HWND h, RECT r, BOOL size) {
+  if (IsWindow(h))
+    SetWindowPos(h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | (size ? 0 : SWP_NOSIZE));
+}
+/* A band DC intentionally includes the parent's children: the tracking
+ * outline must remain visible over their captions and client contents. */
+static void track_outline(HWND parent, RECT r) {
+  struct u32_window *w = u32_window(parent), *root;
+  if (!w)
+    return;
+  RECT client;
+  GetClientRect(parent, &client);
+  POINT co = u32_origin(w), so = u32_surface_origin(w);
+  OffsetRect(&client, co.x - so.x, co.y - so.y);
+  OffsetRect(&r, co.x - so.x, co.y - so.y);
+  HDC dc = u32_band_dc(w, client, &root);
+  if (dc) {
+    DrawFocusRect(dc, &r);
+    u32_band_release(root, dc);
+  }
+}
+/* DefWindowProc SC_MOVE and SC_SIZE of a child window, following the
+ * SPI_GETDRAGFULLWINDOWS preference. From the mouse (SC_MOVE | HTCAPTION,
+ * SC_SIZE | WMSZ_x with the pointer in lParam) the window follows the pointer, held inside the
  * parent's client area, until the button is released; from the keyboard
  * (the system menu) the arrow keys move it by 8 pixels or pick the edge to
  * size, Enter or a click accept, and Esc puts the window back. A maximized
@@ -399,7 +418,10 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   MINMAXINFO mmi = limits(w);
   if (!(w = u32_window(h)))
     return;
-  RECT start = w->rect, area;
+  HWND parent = w->parent;
+  RECT start = w->rect, pending = start, area;
+  BOOL full = 1, changed = 0, accept = 0;
+  SystemParametersInfoA(38 /* SPI_GETDRAGFULLWINDOWS */, 0, &full, 0);
   GetClientRect(w->parent, &area);
   POINT po = u32_origin(u32_window(w->parent));
   OffsetRect(&area, po.x, po.y);
@@ -408,20 +430,29 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
     GetCursorPos(&anchor);
   int kx = 0, ky = 0;
   SendMessageA(h, WM_ENTERSIZEMOVE, 0, 0);
+  if (!IsWindow(h))
+    return;
   SetCapture(h);
   MSG msg;
   for (UINT guard = 0; guard < 1000000; guard++) {
-    if (!IsWindow(h))
+    if (!IsWindow(h) || GetCapture() != h)
       break;
+    BOOL outlined = !full && changed;
+    if (outlined)
+      track_outline(parent, pending);
     BOOL got = GetMessageA(&msg, 0, 0, 0);
+    if (outlined)
+      track_outline(parent, pending);
     if ((int)got <= 0) {
       if (!got)
         PostQuitMessage((int)msg.wParam);
       break;
     }
-    if (!IsWindow(h))
+    if (!IsWindow(h) || GetCapture() != h)
       break;
     UINT m = msg.message;
+    if (m == 0x1fu /* WM_CANCELMODE */ && msg.hwnd == h)
+      break;
     if (m == WM_MOUSEMOVE || m == WM_NCMOUSEMOVE) {
       POINT at = msg.pt;
       if (at.x < area.left)
@@ -432,34 +463,45 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
         at.y = area.top;
       if (at.y >= area.bottom)
         at.y = area.bottom - 1;
-      if (!size || edge)
-        place(h, proposed(start, at.x - anchor.x, at.y - anchor.y, edge, &mmi), edge, size);
+      if (!size || edge) {
+        pending = track_proposal(h, proposed(start, at.x - anchor.x, at.y - anchor.y, edge, &mmi), edge, size);
+        changed = 1;
+        if (full)
+          track_place(h, pending, size);
+      }
       continue;
     }
     if (m == WM_LBUTTONUP || m == WM_NCLBUTTONUP) {
-      if (mouse)
+      if (mouse) {
+        accept = 1;
         break;
+      }
       continue;
     }
     if (m == WM_LBUTTONDOWN || m == WM_NCLBUTTONDOWN || m == WM_RBUTTONDOWN) {
-      if (!mouse)
+      if (!mouse) {
+        accept = 1;
         break;
+      }
       continue;
     }
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
       UINT vk = (UINT)msg.wParam;
-      if (vk == VK_ESCAPE) {
-        place(h, start, edge, size);
+      if (vk == VK_ESCAPE)
+        break;
+      if (vk == VK_RETURN) {
+        accept = 1;
         break;
       }
-      if (vk == VK_RETURN)
-        break;
       if (vk >= VK_LEFT && vk <= VK_DOWN) {
         if (size && !edge)
           edge = vk == VK_LEFT ? 1 : vk == VK_RIGHT ? 2 : vk == VK_UP ? 3 : 6;
         kx += vk == VK_LEFT ? -8 : vk == VK_RIGHT ? 8 : 0;
         ky += vk == VK_UP ? -8 : vk == VK_DOWN ? 8 : 0;
-        place(h, proposed(start, kx, ky, edge, &mmi), edge, size);
+        pending = track_proposal(h, proposed(start, kx, ky, edge, &mmi), edge, size);
+        changed = 1;
+        if (full)
+          track_place(h, pending, size);
       }
       continue;
     }
@@ -470,6 +512,12 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
       break;
     TranslateMessage(&msg);
     DispatchMessageA(&msg);
+  }
+  if (changed && IsWindow(h)) {
+    if (!accept && full)
+      track_place(h, start, size);
+    else if (accept && !full)
+      track_place(h, pending, size);
   }
   if (GetCapture() == h)
     ReleaseCapture();

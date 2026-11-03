@@ -112,7 +112,7 @@ child window gets them.
   Close buttons. Hit codes HTCAPTION, HTSYSMENU, HTMINBUTTON, HTMAXBUTTON,
   HTCLOSE and the eight border codes; a caption button acts when released
   over it; caption and border drags move and size the child (SC_MOVE,
-  SC_SIZE, full-window drag with WM_ENTERSIZEMOVE, WM_MOVING/WM_SIZING,
+  SC_SIZE, full-window or outline drag with WM_ENTERSIZEMOVE, WM_MOVING/WM_SIZING,
   WM_EXITSIZEMOVE; from the keyboard by 8-pixel arrow steps); double
   clicks on the caption maximize or restore and on the icon close;
   non-client double clicks need no CS_DBLCLKS. Band DCs of a
@@ -202,16 +202,44 @@ child window gets them.
   maximized; the creation styles are remembered because SetScrollInfo
   hides a bar by clearing its style.
 
+## fx-os-mdi keyboard boundaries and drag policy (2026-11-04)
+
+Research and implementation decision:
+
+- Microsoft [WM_NEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-nextmenu)
+  and [MDINEXTMENU](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mdinextmenu)
+  define the arrow key, current menu, and returned menu/notification window.
+  Both returned handles must be set. The tracker sends the message at either
+  bar boundary and from a system menu, validates the handles after callbacks,
+  and transfers selection, popup notifications, capture and command delivery.
+  WM_ENTERMENULOOP/WM_EXITMENULOOP remain paired on the initiating window;
+  the final WM_MENUSELECT closing notification goes to the current owner.
+  With no complete override it uses the same window's bar/system menu.
+  Existing DefFrameProc/DefMDIChildProc replies insert the active restored
+  or minimized child's system menu between the frame's system menu and bar.
+- Windows 98 Resource Kit Appendix G, `wrkappg_1.htm` (local reference media,
+  lines 120–127 and 180–187), identifies Alt+Space as the window menu,
+  Alt+Hyphen as the active MDI child's menu, and Ctrl+F6/Ctrl+Tab as next
+  child. Those accelerators retain their existing implementation.
+- [Wine 10.0 menu tracking](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/menu.c)
+  (`menu_next_menu`, `track_keyboard_menu_bar`, `exit_tracking`) confirms
+  boundary notifications, the initiating window's loop notifications, and
+  skipping merged caption command buttons when entering the bar from the right. CiukiOS's
+  existing merged child system-menu item remains reachable in the bar.
+- Microsoft [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
+  defines SPI_GETDRAGFULLWINDOWS (0x26). Child move/size samples that existing
+  preference at entry: full mode places each proposed rectangle; outline
+  mode sends the same WM_MOVING/WM_SIZING callbacks and places only the final
+  accepted rectangle. Escape restores the exact original rectangle, without
+  letting another WM_MOVING/WM_SIZING adjustment change the cancellation.
+  The outline uses the existing XOR
+  [DrawFocusRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawfocusrect)
+  primitive on the parent surface and is removed before dispatching messages
+  that can repaint, then redrawn against the current surface.
+
 ## Limits
 
-- The menu engine does not send WM_NEXTMENU, so the arrow keys do not
-  leave the menu bar for the frame's or the active child's window menu
-  (true of every window); DefFrameProc and DefMDIChildProc still answer
-  WM_NEXTMENU. A maximized child's window menu is the first bar item and
-  is reached by the arrows.
-- Interactive move and size of a child are full-window drags; the outline
-  mode of Windows 98's Effects tab is not offered. A keyboard move does not
-  move the pointer to the caption.
+- A keyboard move does not move the pointer to the caption.
 - Minimized children are Windows 95-style caption bars; there are no icon
   title windows.
 - (Closed by fx-winpos, 2026-10-29: WM_MOVE carries the client origin on
