@@ -379,6 +379,19 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 } else if (v->safely_removed && v->part.parent) {
                     state.generation[d]=v->part.parent->media_generation;
                     state.type[d]=CIUKI_MEDIA_SAFE_REMOVED;
+                } else if (v->removable && v->part.parent && v->part.parent->quarantined &&
+                           v->part.parent->ctx) {
+                    struct usb_device *device=v->part.parent->ctx;
+                    /* The block view retains its USB device until reboot. A
+                     * real disconnect is ordinary surprise removal; a device
+                     * still present (or removed for another fault reason) was
+                     * lost to a transport/device failure. */
+                    if (&device->storage.block==v->part.parent &&
+                        (device->present || !device->reason ||
+                         strncmp(device->reason,"disconnected",sizeof("disconnected")))) {
+                        state.generation[d]=v->part.parent->media_generation;
+                        state.type[d]=CIUKI_MEDIA_USB_QUARANTINED;
+                    }
                 }
             }
             for (unsigned d=0;d<2;d++) if (floppy_drive(d)) {

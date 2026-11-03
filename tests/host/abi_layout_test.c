@@ -2727,6 +2727,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_remove.generation", __builtin_offsetof(struct ciuki_media_remove, generation), 12u},
     {"constant.MEDIA_GET_BLOCKERS", MEDIA_GET_BLOCKERS, 0x4d04u},
     {"constant.CIUKI_MEDIA_SAFE_REMOVED", CIUKI_MEDIA_SAFE_REMOVED, 3u},
+    {"constant.CIUKI_MEDIA_USB_QUARANTINED", CIUKI_MEDIA_USB_QUARANTINED, 4u},
     {"sizeof.ciuki_media_program", sizeof(struct ciuki_media_program), 36u},
     {"alignof.ciuki_media_program", _Alignof(struct ciuki_media_program), 4u},
     {"offsetof.ciuki_media_program.pid", __builtin_offsetof(struct ciuki_media_program, pid), 0u},

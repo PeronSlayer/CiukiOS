@@ -60,6 +60,18 @@ A failed GET_STATE observation preserves the last successful desktop snapshot;
 it cannot fabricate an unplug or dismiss a drive's notification. The service
 replay covers this alongside a ten-second removal request and busy-process names.
 
+## Quarantined-drive notification reason (fx-cdquarmsg)
+
+Microsoft's [`DBT_DEVICEREMOVECOMPLETE` documentation](https://learn.microsoft.com/en-us/windows/win32/devio/dbt-deviceremovecomplete)
+defines that notification as a physical device or media removal and notes it
+can occur without earlier query/pending events. Preserve the separate transport
+failure state in CiukiOS: optical faults report `CD drive stopped responding`,
+while a successful eject remains `Disc ejected`. For USB, GET_STATE's existing
+per-letter type field reports the quarantined-removal reason independently of
+successful safe removal and ordinary physical unplug. This adds no state-record
+fields and keeps the ABI version and layout unchanged. The desktop replay checks
+all these notification paths.
+
 The baseline compositor was rebuilt in a small host harness and fails on the
 precise client damage rectangle, producing the visibly overwritten panel in
 `build/host/f2-74/before/platinum-640x480-client-damage.png`. The fixed replay

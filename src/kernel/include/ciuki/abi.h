@@ -1332,6 +1332,8 @@ _Static_assert(sizeof(struct ciuki_time_zone) == 208, "time zone ABI");
 #define CIUKI_MEDIA_OPTICAL 2u
 /* Retained successful USB removal: absent from removable_mask, same generation. */
 #define CIUKI_MEDIA_SAFE_REMOVED 3u
+/* USB transport quarantined; absent from removable_mask, retained drive letter. */
+#define CIUKI_MEDIA_USB_QUARANTINED 4u
 #define MEDIA_GET_STATE 0x4d01u
 #define MEDIA_SAFE_REMOVE 0x4d02u
 #define MEDIA_GET_BLOCKERS 0x4d04u

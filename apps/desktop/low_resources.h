@@ -21,7 +21,8 @@ static inline void lr_read_space(struct lr_disk_sample *out, unsigned drive,
 {
     memset(out,0,sizeof(*out)); out->generation=state->generation[drive];
     if (state->type[drive]==CIUKI_MEDIA_OPTICAL || state->type[drive]==CIUKI_MEDIA_USB ||
-        state->type[drive]==CIUKI_MEDIA_FLOPPY || state->type[drive]==CIUKI_MEDIA_SAFE_REMOVED) return;
+        state->type[drive]==CIUKI_MEDIA_FLOPPY || state->type[drive]==CIUKI_MEDIA_SAFE_REMOVED ||
+        state->type[drive]==CIUKI_MEDIA_USB_QUARANTINED) return;
     out->fixed=1;
     if (drive!=2) {
         struct ciuki_media_volume v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};

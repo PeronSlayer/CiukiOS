@@ -101,6 +101,8 @@ static void sampling(void)
     lr_read_space(&sp,3,&state,sample_query,NULL); assert(!sp.fixed && space_queries==1);
     state.type[3]=CIUKI_MEDIA_USB;
     lr_read_space(&sp,3,&state,sample_query,NULL); assert(!sp.fixed && space_queries==1);
+    state.type[3]=CIUKI_MEDIA_USB_QUARANTINED;
+    lr_read_space(&sp,3,&state,sample_query,NULL); assert(!sp.fixed && space_queries==1);
     state.type[3]=0; sample_mode=1;
     lr_read_space(&sp,3,&state,sample_query,NULL); assert(!sp.fixed && space_queries==1);
     sample_mode=2; lr_read_space(&sp,2,&state,sample_query,NULL); assert(sp.fixed && !sp.valid);

@@ -116,9 +116,9 @@ static void quarantined_drive(struct ciuki_media_state *m)
     assert(desk_media_fault_mask(cd,4)==1u<<3);   /* absent or healthy drives never count */
     d.sh.media_fault=desk_media_fault_mask(cd,4);
     m->removable_mask=0;record_update(m);
-    assert(d.sh.notification.active && strstr(d.sh.notification.text,"D: Drive error"));
+    assert(d.sh.notification.active && strstr(d.sh.notification.text,"D: CD drive stopped responding"));
     assert(!strstr(d.sh.notification.text,"ejected") && d.sh.notification.icon==DU_DLG_ICON_WARNING);
-    assert(strstr(record,"[desktop] notify icon=warning title=\"Removable media\" text=\"D: Drive error. A device attached to the system is not functioning.\"\n"));
+    assert(strstr(record,"[desktop] notify icon=warning title=\"Removable media\" text=\"D: CD drive stopped responding\"\n"));
     assert(!strchr(record,'\''));
     settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
     /* The same drive's next disc and its real eject: "Disc ejected" again. */
@@ -172,6 +172,10 @@ static void replay(const char *dir,unsigned width,unsigned height,unsigned theme
     d.mouse_x=0;d.mouse_y=100;desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);assert(!d.sh.notification.active);redraw();
     quarantined_drive(&m);
     m.removable_mask=1u<<4;m.type[4]=CIUKI_MEDIA_USB;m.generation[4]++;desk_shell_media_update(&d,&m);
+    m.removable_mask=0;m.type[4]=CIUKI_MEDIA_USB_QUARANTINED;desk_shell_media_update(&d,&m);
+    assert(strstr(d.sh.notification.text,"E: USB drive stopped responding") && d.sh.notification.icon==DU_DLG_ICON_WARNING);
+    settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    m.removable_mask=1u<<4;m.type[4]=CIUKI_MEDIA_USB;m.generation[4]++;desk_shell_media_update(&d,&m);settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
     m.removable_mask=0;m.type[4]=0;desk_shell_media_update(&d,&m);settle();capture(dir,name,"unsafe");assert(d.sh.notification.balloon);
     blocker_overflow(width,height);
     usb_unrecognized(&m,width,height);
