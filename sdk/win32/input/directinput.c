@@ -4,6 +4,9 @@
 #include <w32/input_bridge.h>
 #include <w32/kernel32.h>
 extern BOOL W32API SetEvent(HANDLE);
+extern HANDLE W32API LoadLibraryA(const char *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void *W32API GetProcAddress(HANDLE,const char *);
 extern DWORD W32API GetCurrentProcessId(void);
 #define MAX_OBJECTS 256u
 #define MAX_BUFFER 65536u
@@ -23,6 +26,7 @@ struct input {
   struct input_view views[8];
   ULONG refs;
   DWORD version;
+  BOOL family8;
 };
 struct device {
   struct device_view views[8];
@@ -52,7 +56,14 @@ struct device {
 };
 static struct device *devices;
 static DWORD sequence;
-static ULONG live;
+static ULONG live, server_locks;
+#define E_POINTER ((HRESULT)0x80004003u)
+#define CLASS_NOT_AVAILABLE ((HRESULT)0x80040111u)
+#define OLD_VERSION ((HRESULT)0x8007047eu)
+#define BETA_VERSION ((HRESULT)0x80070481u)
+static const GUID cls_input = {0x25e609e0,0xb259,0x11cf,{0xbf,0xc7,0x44,0x45,0x53,0x54,0,0}};
+static const GUID cls_input8 = {0x25e609e4,0xb259,0x11cf,{0xbf,0xc7,0x44,0x45,0x53,0x54,0,0}};
+static const GUID iid_factory = {1,0,0,{0xc0,0,0,0,0,0,0,0x46}};
 static BOOL subscribed;
 static const IDirectInputVtbl input_vtable;
 static const IDirectInput8Vtbl input8_vtable;
@@ -92,15 +103,27 @@ static BOOL joy_call(UINT op, void *record, UINT bytes) {
   return !w32_ciuki_call(&a, sizeof(a)) && !a.error && a.result;
 }
 static GUID joy_guid(const struct ciuki_joystick_control *q) {
-  GUID g = {0xc10d1a00, q->device, 0xc105, {0}};
+  struct ciuki_joystick_identity id = {.version=CIUKI_JOY_IDENTITY_VERSION,
+      .size=sizeof(id),.device=q->device,.generation=q->generation};
+  GUID g;
+  if (joy_call(CIUKI_JOY_IDENTITY_QUERY,&id,sizeof(id)) &&
+      id.session==q->session && id.flags==CIUKI_JOY_IDENTITY_UNIQUE) {
+    uint8_t *bytes=(void *)&g;
+    for (UINT i=0;i<16;i++) bytes[i]=id.identity[i]^id.identity[i+16];
+    /* RFC variant, version 8: deterministic project-specific identity. */
+    g.Data3=(g.Data3&0x0fff)|0x8000;
+    g.Data4[0]=(g.Data4[0]&0x3f)|0x80;
+    return g;
+  }
+  g=(GUID){0xc10d1a00, q->device, 0xc105, {0}};
   w32_put32(g.Data4, q->generation);
   w32_put32(g.Data4 + 4, q->session);
   return g;
 }
 static BOOL joy_next(struct ciuki_joystick_control *q,
                      struct ciuki_hid_caps *caps) {
-  q->operation = CIUKI_JOY_NEXT;
-  q->generation = 0;
+  *q=(struct ciuki_joystick_control){.version=1,.size=sizeof(*q),
+      .operation=CIUKI_JOY_NEXT,.device=q->device};
   if (!joy_call(0, q, sizeof(*q)) || !q->attached)
     return 0;
   *caps = (struct ciuki_hid_caps){.version = 1,
@@ -112,7 +135,7 @@ static BOOL joy_next(struct ciuki_joystick_control *q,
 }
 static BOOL joy_find(const GUID *guid, struct ciuki_joystick_control *q,
                      struct ciuki_hid_caps *caps) {
-  if (!guid || guid->Data1 != 0xc10d1a00 || guid->Data3 != 0xc105)
+  if (!guid)
     return 0;
   *q = (struct ciuki_joystick_control){.version = 1, .size = sizeof(*q)};
   for (unsigned i = 0; i < CIUKI_JOYSTICK_LAST; i++) {
@@ -299,8 +322,9 @@ static void data(struct device *d, UINT id, DWORD value, DWORD time,
     SetEvent(d->event);
 }
 static HRESULT joy_refresh(struct device *d, BOOL emit) {
-  struct ciuki_joystick_control q = d->locator;
-  q.operation = CIUKI_JOY_QUERY;
+  struct ciuki_joystick_control q = {.version=1,.size=sizeof(q),
+      .operation=CIUKI_JOY_QUERY,.device=d->locator.device,
+      .generation=d->locator.generation};
   struct ciuki_hid_state s = {.version = 1,
                               .size = sizeof(s),
                               .device = q.device,
@@ -436,8 +460,8 @@ static HRESULT W32API iquery(IDirectInput *p, const GUID *iid, void **out) {
     return DIERR_INVALIDPARAM;
   *out = 0;
   struct input *o = iv(p)->owner;
-  int i = unknown(iid) ? 0 : input_index(iid);
-  if (i < 0 || (i >= 6 && o->version < 0x800))
+  int i = unknown(iid) ? (o->family8 ? 6 : 0) : input_index(iid);
+  if (i < 0 || (i >= 6) != !!o->family8)
     return DIERR_NOINTERFACE;
   *out = &o->views[i];
   o->refs++;
@@ -504,6 +528,10 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
     return DIERR_NOAGGREGATION;
   int index = device_index(iid);
   struct input *o = iv(p)->owner;
+  if (!o->version)
+    return DIERR_NOTINITIALIZED;
+  if (!guid)
+    return E_POINTER;
   if (index < 0 || (index >= 6 && o->version < 0x800))
     return DIERR_NOINTERFACE;
   BOOL keyboard = same(guid, &GUID_SysKeyboard);
@@ -591,6 +619,8 @@ static HRESULT W32API enumerate(IDirectInput *p, DWORD type, DIENUM callback,
   GUARD;
   if (!callback || flags & ~0x70101u)
     return DIERR_INVALIDPARAM;
+  if (!iv(p)->owner->version)
+    return DIERR_NOTINITIALIZED;
   if (flags & 0x100)
     return DI_OK;
   struct device d;
@@ -630,7 +660,9 @@ static HRESULT W32API enumerate(IDirectInput *p, DWORD type, DIENUM callback,
   return DI_OK;
 }
 static HRESULT W32API device_status(IDirectInput *p, const GUID *guid) {
-  (void)p;
+  GUARD;
+  if (!guid) return E_POINTER;
+  if (!iv(p)->owner->version) return DIERR_NOTINITIALIZED;
   struct ciuki_joystick_control q;
   struct ciuki_hid_caps caps;
   return same(guid, &GUID_SysKeyboard) || same(guid, &GUID_SysMouse) ||
@@ -639,19 +671,32 @@ static HRESULT W32API device_status(IDirectInput *p, const GUID *guid) {
              : DIERR_NOTFOUND;
 }
 static HRESULT W32API ipanel(IDirectInput *p, HWND h, DWORD flags) {
-  (void)p;
+  GUARD;
+  if (!iv(p)->owner->version) return DIERR_NOTINITIALIZED;
   (void)h;
   return flags ? DIERR_INVALIDPARAM : DI_OK;
 }
 static HRESULT W32API iinitialize(IDirectInput *p, HINSTANCE h, DWORD version) {
-  (void)p;
-  (void)h;
-  return version >= 0x300 && version <= 0x800 ? DI_OK : DIERR_INVALIDPARAM;
+  GUARD;
+  struct input *o=iv(p)->owner;
+  if (!h) return DIERR_INVALIDPARAM;
+  if (!version) return DIERR_NOTINITIALIZED;
+  if (version>(o->family8 ? 0x800u : 0x700u)) return OLD_VERSION;
+  if (o->family8 ? version!=0x800 :
+      (version!=0x300 && version!=0x500 && version!=0x50a &&
+       version!=0x5b2 && version!=0x602 && version!=0x61a && version!=0x700))
+    return BETA_VERSION;
+  if (!o->version) {
+    if (!subscribe()) return DIERR_OUTOFMEMORY;
+    o->version=version;
+  }
+  return DI_OK;
 }
 static HRESULT W32API find(IDirectInput *p, const GUID *guid, const void *name,
                            GUID *out) {
-  (void)p;
+  GUARD;
   (void)name;
+  if (!iv(p)->owner->version) return DIERR_NOTINITIALIZED;
   if (!out)
     return DIERR_INVALIDPARAM;
   if (!same(guid, &GUID_SysKeyboard) && !same(guid, &GUID_SysMouse))
@@ -661,7 +706,8 @@ static HRESULT W32API find(IDirectInput *p, const GUID *guid, const void *name,
 }
 static HRESULT W32API semantics(IDirectInput *p, const void *user, void *format,
                                 void *callback, void *context, DWORD flags) {
-  (void)p;
+  GUARD;
+  if (!iv(p)->owner->version) return DIERR_NOTINITIALIZED;
   (void)user;
   (void)format;
   (void)callback;
@@ -671,7 +717,8 @@ static HRESULT W32API semantics(IDirectInput *p, const void *user, void *format,
 }
 static HRESULT W32API configure(IDirectInput *p, void *callback, void *params,
                                 DWORD flags, void *context) {
-  (void)p;
+  GUARD;
+  if (!iv(p)->owner->version) return DIERR_NOTINITIALIZED;
   (void)callback;
   (void)params;
   (void)flags;
@@ -1217,35 +1264,34 @@ static const IDirectInputVtbl input_vtable = {
 static const IDirectInput8Vtbl input8_vtable = {
     iquery, iadd,        irelease, create,    enumerate, device_status,
     ipanel, iinitialize, find,     semantics, configure};
+static HRESULT input_new(BOOL family8, const GUID *iid, void **out) {
+  int index=unknown(iid) ? (family8 ? 6 : 0) : input_index(iid);
+  if (index<0 || (index>=6)!=!!family8) return DIERR_NOINTERFACE;
+  struct input *o=allocate(sizeof(*o));
+  if (!o) return DIERR_OUTOFMEMORY;
+  o->refs=1; o->family8=family8;
+  for (UINT i=0;i<8;i++)
+    o->views[i]=(struct input_view){
+        {i>=6 ? (const void *)&input8_vtable : &input_vtable},o,i};
+  *out=&o->views[index]; live++;
+  return DI_OK;
+}
 HRESULT W32API DirectInputCreateEx(HINSTANCE instance, DWORD version,
                                    const GUID *iid, void **out, void *outer) {
   GUARD;
   (void)instance;
-  if (!out)
-    return DIERR_INVALIDPARAM;
-  *out = 0;
-  if (outer)
-    return DIERR_NOAGGREGATION;
-  int index = input_index(iid);
-  if (version < 0x300 || version > 0x800)
-    return DIERR_INVALIDPARAM;
-  if (index < 0 || (index >= 6 && version < 0x800))
-    return DIERR_NOINTERFACE;
-  struct input *o = allocate(sizeof(*o));
-  if (!o)
-    return DIERR_OUTOFMEMORY;
-  if (!subscribe()) {
-    drop(o);
-    return DIERR_OUTOFMEMORY;
+  if (!out) return DIERR_INVALIDPARAM;
+  *out=0;
+  if (outer) return DIERR_NOAGGREGATION;
+  int index=input_index(iid);
+  if (version<0x300 || version>0x800) return DIERR_INVALIDPARAM;
+  if (index<0 || (index>=6 && version<0x800)) return DIERR_NOINTERFACE;
+  HRESULT hr=input_new(index>=6,iid,out);
+  if (!hr) {
+    if (!subscribe()) { irelease(*out); *out=0; return DIERR_OUTOFMEMORY; }
+    iv(*out)->owner->version=version;
   }
-  o->refs = 1;
-  o->version = version;
-  for (UINT i = 0; i < 8; i++)
-    o->views[i] = (struct input_view){
-        {i >= 6 ? (const void *)&input8_vtable : &input_vtable}, o, i};
-  *out = &o->views[index];
-  live++;
-  return DI_OK;
+  return hr;
 }
 HRESULT W32API DirectInputCreateA(HINSTANCE h, DWORD version,
                                   IDirectInput **out, void *outer) {
@@ -1268,18 +1314,94 @@ HRESULT W32API DirectInput8Create(HINSTANCE h, DWORD version, const GUID *iid,
 }
 HRESULT W32API DllCanUnloadNow(void) {
   GUARD;
-  return live ? 1 : 0;
+  return live || server_locks ? 1 : 0;
 }
-HRESULT W32API DllGetClassObject(const GUID *cls, const GUID *iid, void **out) {
-  (void)cls;
-  (void)iid;
-  if (out)
-    *out = 0;
-  static unsigned once;
-  if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
-    w32_diag("stub", "dinput.dll", "DllGetClassObject");
-  SetLastError(120);
-  return DIERR_UNSUPPORTED;
+/* Private COM ABI: no extra public SDK surface is needed. */
+struct factory;
+struct factory_vtable {
+  HRESULT (W32API *query)(struct factory *,const GUID *,void **);
+  ULONG (W32API *add)(struct factory *);
+  ULONG (W32API *release)(struct factory *);
+  HRESULT (W32API *create)(struct factory *,void *,const GUID *,void **);
+  HRESULT (W32API *lock)(struct factory *,BOOL);
+};
+struct factory { const struct factory_vtable *vt; ULONG refs; BOOL family8; };
+static ULONG W32API factory_add(struct factory *f) {
+  GUARD; live++; return ++f->refs;
 }
-HRESULT W32API DllRegisterServer(void) { return DI_OK; }
-HRESULT W32API DllUnregisterServer(void) { return DI_OK; }
+static ULONG W32API factory_release(struct factory *f) {
+  GUARD;
+  if (f->refs) { f->refs--; live--; release_subscription(); }
+  return f->refs;
+}
+static HRESULT W32API factory_query(struct factory *f,const GUID *iid,void **out) {
+  GUARD;
+  if (!out) return E_POINTER;
+  *out=0;
+  if (!iid) return E_POINTER;
+  if (!unknown(iid) && !same(iid,&iid_factory)) return DIERR_NOINTERFACE;
+  *out=f; factory_add(f); return DI_OK;
+}
+static HRESULT W32API factory_create(struct factory *f,void *outer,const GUID *iid,void **out) {
+  GUARD;
+  if (!out) return E_POINTER;
+  *out=0;
+  if (outer) return DIERR_NOAGGREGATION;
+  if (!iid) return E_POINTER;
+  return input_new(f->family8,iid,out);
+}
+static HRESULT W32API factory_lock(struct factory *f,BOOL lock) {
+  GUARD; (void)f;
+  if (lock) server_locks++;
+  else if (server_locks) server_locks--;
+  return DI_OK;
+}
+static const struct factory_vtable factory_vt={factory_query,factory_add,
+    factory_release,factory_create,factory_lock};
+static struct factory factories[2]={{&factory_vt,0,0},{&factory_vt,0,1}};
+HRESULT W32API DllGetClassObject(const GUID *cls,const GUID *iid,void **out) {
+  GUARD;
+  if (!out) return E_POINTER;
+  *out=0;
+  if (!cls || !iid) return E_POINTER;
+  if (same(cls,&cls_input)) return factory_query(&factories[0],iid,out);
+  if (same(cls,&cls_input8)) return factory_query(&factories[1],iid,out);
+  return CLASS_NOT_AVAILABLE;
+}
+/* Registration uses ADVAPI32 only when explicitly requested. */
+static HRESULT registration(BOOL remove) {
+  HANDLE lib=LoadLibraryA("advapi32.dll");
+  if (!lib) return (HRESULT)0x8007007eu;
+  LONG (W32API *create_key)(DWORD,const char *,DWORD,char *,DWORD,DWORD,void *,DWORD *,DWORD *);
+  LONG (W32API *set_value)(DWORD,const char *,DWORD,DWORD,const uint8_t *,DWORD);
+  LONG (W32API *close_key)(DWORD);
+  LONG (W32API *delete_key)(DWORD,const char *);
+  *(void **)&create_key=GetProcAddress(lib,"RegCreateKeyExA");
+  *(void **)&set_value=GetProcAddress(lib,"RegSetValueExA");
+  *(void **)&close_key=GetProcAddress(lib,"RegCloseKey");
+  *(void **)&delete_key=GetProcAddress(lib,"RegDeleteKeyA");
+  LONG error=0;
+  if (!create_key || !set_value || !close_key || !delete_key) error=127;
+  static const char *const paths[]={
+    "CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
+    "CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};
+  for (UINT i=0;!error && i<2;i++) {
+    if (remove) {
+      error=delete_key(0x80000000u,paths[i]);
+      if (error==2) error=0;
+    } else {
+      DWORD key=0;
+      error=create_key(0x80000000u,paths[i],0,0,0,0x20006,0,&key,0);
+      if (!error) {
+        const char *dll=i ? "dinput8.dll" : "dinput.dll";
+        error=set_value(key,"",0,1,(const uint8_t *)dll,w32_strlen(dll)+1);
+        if (!error) error=set_value(key,"ThreadingModel",0,1,(const uint8_t *)"Both",5);
+        LONG closed=close_key(key); if (!error) error=closed;
+      }
+    }
+  }
+  FreeLibrary(lib);
+  return error ? (HRESULT)(0x80070000u | (DWORD)error) : DI_OK;
+}
+HRESULT W32API DllRegisterServer(void) { return registration(0); }
+HRESULT W32API DllUnregisterServer(void) { return registration(1); }

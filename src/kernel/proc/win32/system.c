@@ -6,6 +6,7 @@
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern int joystick_identity_query(struct ciuki_joystick_identity *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak));
 #include <ciuki/systime.h>
@@ -114,6 +115,16 @@ uint32_t w32_system_call(struct proc_thread *t,
     struct ciuki_joystick_control q;
     if(!security_process_live(t->process) ||
        (!security_device_session(t->process) && !security_device_system(t->process))) a->error=5;
+    else if(a->value==CIUKI_JOY_IDENTITY_QUERY) {
+      struct ciuki_joystick_identity id;
+      if(a->extra!=sizeof(id) || copy_from_user(&id,a->low,sizeof(id))) a->error=998;
+      else {
+        int e=joystick_identity_query ? joystick_identity_query(&id) : -ENODEV;
+        if(e) a->error=e==-EINVAL ? 87 : 1167;
+        else if(copy_to_user(a->low,&id,sizeof(id))) a->error=998;
+        else a->result=1;
+      }
+    }
     else if(a->value==1 || a->value==2) {
       union {struct ciuki_hid_caps caps;struct ciuki_hid_state state;} u;
       unsigned size=a->value==1 ? sizeof(u.caps) : sizeof(u.state);

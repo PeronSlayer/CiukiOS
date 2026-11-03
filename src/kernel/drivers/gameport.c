@@ -59,6 +59,33 @@ int joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
     sha256(key,sizeof(key),out); return 0;
 }
 
+/* Retained cache only, shared with Game Controllers calibration identity.
+ * No port polling, storage access, or calibration mutation in this query. */
+int joystick_identity_query(struct ciuki_joystick_identity *q)
+{
+    struct ciuki_joystick_identity valid={.version=CIUKI_JOY_IDENTITY_VERSION,
+        .size=sizeof(*q),.device=q->device,.generation=q->generation};
+    if (!q->generation || memcmp(q,&valid,sizeof(valid))) return -EINVAL;
+    uint32_t irq=irq_save();
+    struct ciuki_joystick_control c={.version=1,.size=sizeof(c),
+        .device=q->device,.generation=q->generation};
+    int e=joystick_control(&c);
+    if (!e) e=joystick_identity(q->device,q->generation,valid.identity);
+    if (!e) {
+        valid.session=joystick_session(); valid.flags=CIUKI_JOY_IDENTITY_UNIQUE;
+        for (unsigned d=1;d<=CIUKI_JOYSTICK_LAST;d++) if (d!=q->device) {
+            struct ciuki_joystick_control other={.version=1,.size=sizeof(other),.device=d};
+            uint8_t id[32];
+            if (!joystick_control(&other) &&
+                !joystick_identity(d,other.generation,id) && !memcmp(id,valid.identity,32)) {
+                valid.flags=CIUKI_JOY_IDENTITY_AMBIGUOUS; break;
+            }
+        }
+        *q=valid;
+    }
+    irq_restore(irq); return e;
+}
+
 static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned requested, struct gameport_sample *out)
 {
     if (!io || !io->read || !io->trigger || !io->clock || !out) return -EINVAL;

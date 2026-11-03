@@ -231,6 +231,18 @@ static int only_twenty(void *unused,uint32_t pid){(void)unused;return pid==20;}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
+    static const char *const input_classes[][2]={
+        {"CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput.dll"},
+        {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"}};
+    for(unsigned i=0;i<2;i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,input_classes[i][0],"",0,NULL,0,0));
+        uint32_t key=r.key;CHECK(!get(&s,key,"") && r.type==1);
+        CHECK(r.data_bytes==2*(strlen(input_classes[i][1])+1));
+        for(size_t b=0;b<strlen(input_classes[i][1]);b++)
+            CHECK(result[40+b*2]==(uint8_t)input_classes[i][1][b] && !result[41+b*2]);
+        CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+    }
+
     /* --- sec-user-04: a new machine hive carries the Windows XP all-users
      * values (CSIDL_COMMON_STARTMENU/STARTUP/APPDATA/DOCUMENTS). --- */
     static const char *const common[][2]={{"Common Start Menu","C:\\WINDOWS\\Start Menu"},

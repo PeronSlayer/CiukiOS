@@ -1,5 +1,10 @@
 /* Public DirectInput calls; no AdapterInput host injection. LGPL-2.1-or-later */
 #include <w32/dinput.h>
+#include "com_activation.h"
+extern HANDLE W32API LoadLibraryA(const char *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void *W32API GetProcAddress(HANDLE,const char *);
+extern HANDLE W32API GetModuleHandleA(const char *);
 #include "../win32_core/fixture.h"
 extern int W32API GetKeyboardLayoutList(int,uintptr_t *);
 extern UINT W32API MapVirtualKeyExA(UINT,UINT,uintptr_t);
@@ -9,6 +14,25 @@ static LRESULT W32API procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 void W32API entry(void)
 {
     fixture_begin(W32_FIXTURE_INPUT);
+    HANDLE ole=LoadLibraryA("ole32.dll"),di=LoadLibraryA("dinput.dll");
+    CHECK(1,ole && di);
+    if(ole && di) {
+        HRESULT (W32API *init)(void *,DWORD)=(void *)GetProcAddress(ole,"CoInitializeEx");
+        void (W32API *uninit)(void)=(void *)GetProcAddress(ole,"CoUninitialize");
+        CHECK(1,init && uninit);
+        if(init && uninit) {
+            HRESULT hr=init(0,2);CHECK(1,hr>=0);
+            if(hr>=0) {
+                unsigned failed=di_com_probe((void *)GetProcAddress(ole,"CoCreateInstance"),
+                    (void *)GetProcAddress(di,"DllGetClassObject"),
+                    (void *)GetProcAddress(di,"DllCanUnloadNow"),GetModuleHandleA(0));
+                result->row[1].value[1]=failed;
+                CHECK(1,!failed);uninit();
+            }
+        }
+    }
+    if(di)FreeLibrary(di);
+    if(ole)FreeLibrary(ole);
     uintptr_t layouts[2]={0};uint8_t keys[256]={0};
     CHECK(0,GetKeyboardLayoutList(2,layouts)==2 && layouts[0]!=layouts[1]);
     for(unsigned i=0;i<2;i++) {

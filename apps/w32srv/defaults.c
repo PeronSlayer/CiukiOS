@@ -111,6 +111,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         {"CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32","ddraw.dll"},
         {"CLSID\\{47D4D946-62E8-11CF-93BC-444553540000}\\InprocServer32","dsound.dll"},
         {"CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput.dll"},
+        {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"},
         {"CLSID\\{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}\\InprocServer32","dplayx.dll"},
         {"CLSID\\{2FE8F810-B2A5-11D0-A787-0000F803ABFC}\\InprocServer32","dplayx.dll"},
         {"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}};

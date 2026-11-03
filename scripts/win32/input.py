@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def build(out,base,flags):
     out=Path(out);directory=out/'input-objects';directory.mkdir(parents=True,exist_ok=True)
     imports={
-        'kernel32':{'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0},
+        'kernel32':{'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0,'LoadLibraryA':4,'GetProcAddress':8,'FreeLibrary':4},
         'user32':{'CiukiUserInputLock':0,'CiukiUserInputUnlock':0,'CiukiUserInputPump':0,
                   'CiukiUserInputSubscribe':12,'CiukiUserInputSnapshot':4,'CiukiUserInputPointer':8,
                   'IsWindow':4,'GetWindowLongA':8,'GetWindowThreadProcessId':8,'GetKeyNameTextA':12}}
@@ -54,7 +54,7 @@ def build(out,base,flags):
         if names-set(available):raise ValueError('unaccounted input census: '+repr(names-set(available)))
         (out/(dll+'-coverage.json')).write_text(json.dumps({'schema':1,
             'scope':'provisional research union and authored fixtures; original media qualification pending',
-            'exports':[{'name':n,'status':'W21 stub' if n=='DllGetClassObject' else 'implemented'} for n in sorted(names)]},indent=2)+'\n')
+            'exports':[{'name':n,'status':'implemented'} for n in sorted(names)]},indent=2)+'\n')
         raw=image.read_bytes();pe=struct.unpack_from('<I',raw,60)[0];size=struct.unpack_from('<I',raw,pe+80)[0]
         result.append({'name':dll+'.dll','path':dll+'.dll','base':base,'size':size,
             'sha256':hashlib.sha256(raw).hexdigest(),'version':stubs.image_version(raw)})

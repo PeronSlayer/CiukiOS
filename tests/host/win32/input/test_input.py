@@ -62,6 +62,19 @@ class InputTests(unittest.TestCase):
             subprocess.run(['clang','--target='+target,'-ffreestanding','-Wall','-Wextra','-Werror',
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),'-c',str(HERE/'abi.c'),'-o',str(out/(target+'.obj'))],check=True)
 
+    def test_guest_com_probe_pe(self):
+        from unittest import mock
+        from scripts.win32 import core_observer_fixtures, census
+        out=ROOT/'build/host/win32/input/com';out.mkdir(parents=True,exist_ok=True)
+        with mock.patch.object(core_observer_fixtures,'NAMES',('input',)):
+            image,=core_observer_fixtures.build(out)
+        pe=census.inspect(image.read_bytes())
+        imports={n for row in pe['imports'] for n in row['symbols']}
+        self.assertTrue({'LoadLibraryA','GetProcAddress','GetModuleHandleA'}<=imports)
+        self.assertFalse(any(n.startswith(('IID_','GUID_')) for n in imports))
+        self.assertIn(b'CoCreateInstance\0',image.read_bytes())
+        self.assertIn(b'DllCanUnloadNow\0',image.read_bytes())
+
     def test_real_pe_input_fixture_and_census(self):
         import shutil
         from scripts.win32 import builtins,census,stubs
@@ -93,7 +106,7 @@ class InputTests(unittest.TestCase):
         for dll in ('dinput','dinput8'):
             shutil.copyfile(store/(dll+'.dll'),out/(dll+'.dll'))
         adapter=compile(HERE/'pe_adapter.c','adapter.obj')
-        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0,
+        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0,'LoadLibraryA':4,'FreeLibrary':4,'GetProcAddress':8,
             'CiukiUserInputLock':0,'CiukiUserInputUnlock':0,'CiukiUserInputPump':0,'CiukiUserInputSubscribe':12,
             'CiukiUserInputSnapshot':4,'CiukiUserInputPointer':8,'IsWindow':4,'GetWindowLongA':8,'GetWindowThreadProcessId':8,'GetKeyNameTextA':12,'AdapterInput':16}
         definition=out/'adapter.def';definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}=_{n}@{a}\n' for n,a in exports.items()))
@@ -111,7 +124,7 @@ class InputTests(unittest.TestCase):
         self.assertTrue((out/'user32.dll').is_file())
         objects=[compile(HERE/'fixture.c','fixture.obj'),compile(ROOT/'sdk/win32/input/formats.c','formats.obj')]
         libraries=[]
-        for dll,names in [('dinput',{'DirectInputCreateA':16}),('dinput8',{'DirectInput8Create':20}),('kernel32',{'AdapterInput':16})]:
+        for dll,names in [('dinput',{'DirectInputCreateA':16,'DllGetClassObject':12,'DllCanUnloadNow':0}),('dinput8',{'DirectInput8Create':20}),('kernel32',{'AdapterInput':16})]:
             definition=out/(dll+'-import.def');definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in names.items()))
             library=out/(dll+'-import.lib');libraries.append(str(library))
             subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True)
